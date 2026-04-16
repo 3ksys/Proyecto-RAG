@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__plugin_engram_engram__mem_search",
+      "mcp__plugin_engram_engram__mem_save",
+      "Bash(pandoc \"C:/Users/HP/Documents/Trabajos/Mobeats/IA knowledgebase/workspace-ai-knowledgebase/ai-knowledgebase/mobeats_knowledge_platform_requirements.docx\" -o /tmp/mobeats_requirements.md)",
+      "Bash(python -c ':*)",
+      "Bash(python -c \"import sys; print\\(sys.stdin.buffer.read\\(\\).decode\\('utf-8'\\)\\)\")",
+      "mcp__plugin_engram_engram__mem_get_observation",
+      "mcp__plugin_engram_engram__mem_session_summary"
+    ]
+  }
+}

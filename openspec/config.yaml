@@ -1,0 +1,60 @@
+schema: spec-driven
+initialized: 2026-04-14
+mode: hybrid
+
+context: |
+  Product: Mobeats Knowledge Platform — enterprise AI knowledge management
+  Stack: Next.js 14, LangGraph + Claude API, PostgreSQL + pgvector, OpenSearch, BullMQ + Redis, EKS, Terraform
+  Architecture: multi-tenant (K8s namespace + RLS), event-driven ingestion, hybrid RAG (semantic + BM25 + RRF)
+  Auth: AWS Cognito multi-tenant + RBAC Service (Node.js), JWT RS256, real-time revocation
+  Observability: OpenTelemetry + SigNoz + CloudWatch, custom LLM spans
+  CI/CD: GitLab, 6 stages, blue-green deploy, QA Gate (RAGAS + Playwright + k6)
+  IaC: Terraform modular, workspaces dev/staging/prod, remote state S3 + DynamoDB locking
+  Requirements: docs/requirements/prd-knowledge-platform-v1.0.0.md
+
+strict_tdd: false
+
+testing:
+  strict_tdd: false
+  reason: greenfield project — no test runner detected yet
+  note: re-run sdd-init after stack is bootstrapped to enable Strict TDD Mode
+  test_runner: null
+  layers:
+    unit: false
+    integration: false
+    e2e: false
+  coverage: false
+  quality_tools:
+    linter: false
+    type_checker: false
+    formatter: false
+
+rules:
+  proposal:
+    - Referencia explícita a la sección del PRD que implementa (trazabilidad)
+    - Incluir plan de rollback para cambios de infraestructura
+    - Identificar módulos y servicios afectados
+  specs:
+    - Formato Given/When/Then para escenarios
+    - Usar keywords RFC 2119 (MUST, SHALL, SHOULD, MAY)
+    - Cada spec debe mapear a al menos un caso de prueba futuro
+  design:
+    - Incluir diagramas de secuencia para flujos complejos
+    - Documentar decisiones arquitecturales con justificación (ADR)
+    - Considerar impacto en multi-tenancy y RBAC
+  tasks:
+    - Agrupar por fase (infraestructura, implementación, testing)
+    - Numeración jerárquica (1.1, 1.2, etc.)
+    - Cada tarea completable en una sesión
+    - Marcar dependencias explícitamente
+  apply:
+    - Seguir patrones de código existentes
+    - Todo cambio de infra debe tener su Terraform correspondiente
+    - OpenTelemetry spans requeridos en código nuevo
+  verify:
+    - Comparar implementación contra cada escenario del spec
+    - Validar que OpenAPI spec esté actualizada
+    - Confirmar que DoD esté completo
+  archive:
+    - Advertir antes de mergear deltas destructivos
+    - Incluir referencia a secciones del PRD implementadas
