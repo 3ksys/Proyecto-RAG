@@ -97,6 +97,12 @@ opensearch:
     storageClass: "hostpath"
     size: 5Gi
 
+  # Probes: se usan las del chart oficial de OpenSearch (tcpSocket :9200 + startupProbe),
+  # que ya llevan el pod a Ready de forma estable (verificado: green, 0 restarts).
+  # NO hacer override con httpGet: el chart deep-mergea el readinessProbe y quedarían dos
+  # handlers (tcpSocket + httpGet) → "may not specify more than 1 handler type" → el
+  # StatefulSet no puede crear el pod. Para usar httpGet habría que anular tcpSocket con null.
+
 minio:
   enabled: true
   # Local dev runs a single MinIO pod. The official chart defaults to distributed
@@ -171,6 +177,16 @@ valkey:
     limits:
       cpu: "200m"
       memory: "256Mi"
+
+# ---------------------------------------------------------------------------
+# Smoke test (Fase 7 — helm test hook)
+# smoke.enabled: false → the smoke-test Pod is NOT deployed with helm upgrade.
+# Enable with --set smoke.enabled=true to run: helm test mobeats-kb -n mobeats-kb-local --logs
+# Or via: task smoke (which runs helm test mobeats-kb -n mobeats-kb-local --logs)
+# ---------------------------------------------------------------------------
+smoke:
+  enabled: false
+  image: "ghcr.io/cloudnative-pg/postgresql:16"  # provides psql; curl and redis-cli added at runtime
 
 # External services: ALL disabled (using in-cluster above)
 externalPostgres:

@@ -1,0 +1,188 @@
+{{- if ((.Values.smoke).enabled) }}
+# smoke-test-pod.yaml — Helm test hook for B1 connectivity verification
+# Gated by smoke.enabled (default: false). Enable with:
+#   helm upgrade ... --set smoke.enabled=true
+# Or via: task smoke (which runs: helm test mobeats-kb -n mobeats-kb-local --logs)
+#
+# The pod runs scripts/smoke-test.sh inline (embedded as a ConfigMap below).
+# Reads credentials from the 4 service Secrets via secretKeyRef.
+# Cleanup: helm.sh/hook-delete-policy: hook-succeeded,before-hook-creation
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-smoke-test-script
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mobeats-kb.labels" . | nindent 4 }}
+  # NOT a helm test hook: a ConfigMap is not a Pod, so `helm test --logs` would error
+  # trying to read its logs ("pods not found") and return non-zero even when the test Pod
+  # passed. It's a normal resource gated by smoke.enabled — present when the test Pod runs.
+data:
+  smoke-test.sh: |
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    FAIL=0
+
+    ok()   { echo "[OK]   $*"; }
+    fail() { echo "[FAIL] $*"; FAIL=$((FAIL + 1)); }
+
+    echo ""
+    echo "=== [1/4] PostgreSQL + pgvector ==="
+    if psql "${DATABASE_URL}" -tAc "SELECT 1;" >/dev/null 2>&1; then
+      ok "postgres: connectivity SELECT 1"
+    else
+      fail "postgres: cannot connect to ${DATABASE_URL}"
+    fi
+    EXT=$(psql "${DATABASE_URL}" -tAc "SELECT extversion FROM pg_extension WHERE extname='vector';" 2>/dev/null || true)
+    if [ -n "${EXT}" ]; then
+      ok "postgres: pgvector extension present (version ${EXT})"
+    else
+      fail "postgres: pgvector extension NOT found in pg_extension"
+    fi
+
+    echo ""
+    echo "=== [2/4] Valkey (Redis protocol) ==="
+    PONG=$(redis-cli -h "${VALKEY_HOST}" -p "${VALKEY_PORT:-6379}" -a "${VALKEY_PASSWORD}" PING 2>/dev/null || true)
+    if [ "${PONG}" = "PONG" ]; then
+      ok "valkey: PING → PONG (auth OK)"
+    else
+      fail "valkey: PING did not return PONG — got: '${PONG}'"
+    fi
+
+    echo ""
+    echo "=== [3/4] OpenSearch ==="
+    OS_URL="http://${OPENSEARCH_HOST}:9200"
+    HEALTH_JSON=$(curl -sf "${OS_URL}/_cluster/health" 2>/dev/null || true)
+    if [ -z "${HEALTH_JSON}" ]; then
+      fail "opensearch: health endpoint not reachable at ${OS_URL}/_cluster/health"
+    else
+      STATUS=$(echo "${HEALTH_JSON}" | grep -o '"status":"[a-z]*"' | head -1 | sed 's/"status":"//;s/"//')
+      if echo "${STATUS}" | grep -qE '^(green|yellow)$'; then
+        ok "opensearch: cluster status=${STATUS}"
+      else
+        fail "opensearch: cluster status=${STATUS} (expected green or yellow)"
+      fi
+      BM25_IDX="smoke-bm25-test"
+      PUT_HTTP=$(curl -sf -o /dev/null -w "%{http_code}" -X PUT "${OS_URL}/${BM25_IDX}" \
+        -H "Content-Type: application/json" \
+        -d '{"settings":{"similarity":{"default":{"type":"BM25"}}}}' 2>/dev/null || echo "000")
+      if [ "${PUT_HTTP}" = "200" ] || [ "${PUT_HTTP}" = "201" ]; then
+        ok "opensearch: BM25 index create HTTP ${PUT_HTTP}"
+        curl -sf -X DELETE "${OS_URL}/${BM25_IDX}" >/dev/null 2>&1 || true
+      else
+        fail "opensearch: BM25 index PUT returned HTTP ${PUT_HTTP}"
+      fi
+    fi
+
+    echo ""
+    echo "=== [4/4] MinIO ==="
+    MINIO_URL="http://${MINIO_HOST}:9000"
+    HEALTH_HTTP=$(curl -sf -o /dev/null -w "%{http_code}" "${MINIO_URL}/minio/health/live" 2>/dev/null || echo "000")
+    if [ "${HEALTH_HTTP}" = "200" ]; then
+      ok "minio: health/live HTTP 200"
+    else
+      fail "minio: health endpoint returned HTTP ${HEALTH_HTTP} (expected 200)"
+    fi
+    mc alias set kb "${MINIO_URL}" "${MINIO_USER}" "${MINIO_PASSWORD}" >/dev/null 2>&1 || true
+    if mc ls "kb/${S3_BUCKET:-mobeats-kb-raw}" >/dev/null 2>&1; then
+      ok "minio: bucket ${S3_BUCKET:-mobeats-kb-raw} exists"
+    else
+      fail "minio: bucket ${S3_BUCKET:-mobeats-kb-raw} NOT found"
+    fi
+
+    echo ""
+    echo "======================================================="
+    if [ "${FAIL}" -eq 0 ]; then
+      echo "ALL SERVICES OK — smoke test passed"
+      exit 0
+    else
+      echo "SMOKE TEST FAILED — ${FAIL} check(s) failed"
+      exit 1
+    fi
+---
+# The smoke test Pod — runs the embedded script, reads creds from Secrets
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-smoke-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "mobeats-kb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: smoke-test
+  annotations:
+    "helm.sh/hook": test
+    "helm.sh/hook-weight": "0"
+    "helm.sh/hook-delete-policy": hook-succeeded,before-hook-creation
+spec:
+  restartPolicy: Never
+  volumes:
+    - name: smoke-script
+      configMap:
+        name: {{ .Release.Name }}-smoke-test-script
+        defaultMode: 0755
+  containers:
+    - name: smoke-test
+      # The smoke script needs psql + redis-cli + curl + mc. No single public image
+      # ships all four, so we use a slim Alpine base and install the clients at startup:
+      #   apk: postgresql-client (psql), redis (redis-cli, valkey-compatible), curl, bash
+      #   mc:  static binary fetched from dl.min.io
+      # This keeps the smoke self-contained without adding a custom toolbox image to the
+      # build pipeline (a dedicated toolbox image is a B3+ optimization).
+      image: "alpine:3.20"
+      imagePullPolicy: IfNotPresent
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          set -e
+          apk add --no-cache bash postgresql-client redis curl >/dev/null 2>&1
+          curl -sSL https://dl.min.io/client/mc/release/linux-amd64/mc -o /usr/local/bin/mc
+          chmod +x /usr/local/bin/mc
+          exec bash /scripts/smoke-test.sh
+      volumeMounts:
+        - name: smoke-script
+          mountPath: /scripts
+      env:
+        # Postgres — read-write Service (CNPG generates: <cluster-name>-rw)
+        - name: POSTGRES_USER
+          valueFrom:
+            secretKeyRef:
+              name: mobeats-kb-postgres-secret
+              key: username
+        - name: POSTGRES_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: mobeats-kb-postgres-secret
+              key: password
+        - name: DATABASE_URL
+          value: "postgresql://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@mobeats-kb-postgres-rw:5432/mobeats_kb"
+        # Valkey
+        - name: VALKEY_HOST
+          value: "mobeats-kb-valkey"
+        - name: VALKEY_PORT
+          value: "6379"
+        - name: VALKEY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: mobeats-kb-valkey-secret
+              key: redis-password
+        # OpenSearch (security disabled → no auth needed)
+        - name: OPENSEARCH_HOST
+          value: "opensearch-cluster-master"
+        # MinIO
+        - name: MINIO_HOST
+          value: "mobeats-kb-minio"
+        - name: MINIO_USER
+          valueFrom:
+            secretKeyRef:
+              name: mobeats-kb-minio-secret
+              key: rootUser
+        - name: MINIO_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: mobeats-kb-minio-secret
+              key: rootPassword
+        - name: S3_BUCKET
+          value: "mobeats-kb-raw"
+{{- end }}

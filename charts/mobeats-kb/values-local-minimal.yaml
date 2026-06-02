@@ -108,6 +108,20 @@ opensearch:
     storageClass: "hostpath"
     size: 5Gi
 
+  # Probes: se usan las del chart oficial de OpenSearch (tcpSocket :9200 + startupProbe),
+  # que ya llevan el pod a Ready de forma estable (verificado: green, 0 restarts).
+  # NO hacer override con httpGet: el chart deep-mergea el readinessProbe y quedarían dos
+  # handlers (tcpSocket + httpGet) → "may not specify more than 1 handler type" → el
+  # StatefulSet no puede crear el pod. Para usar httpGet habría que anular tcpSocket con null.
+  livenessProbe:
+    httpGet:
+      path: /_cluster/health
+      port: 9200
+    initialDelaySeconds: 60
+    periodSeconds: 15
+    failureThreshold: 10
+    timeoutSeconds: 10
+
 minio:
   enabled: true
   # Single MinIO pod. The official chart defaults to distributed mode (16 pods),
@@ -167,6 +181,28 @@ valkey:
     limits:
       cpu: "200m"
       memory: "256Mi"
+
+# ---------------------------------------------------------------------------
+# Smoke test (Fase 7 — helm test hook)
+# smoke.enabled: false → the smoke-test Pod is NOT deployed with helm upgrade.
+# Enable with --set smoke.enabled=true to run: helm test mobeats-kb -n mobeats-kb-local --logs
+# Or via: task smoke (which runs helm test with smoke.enabled=true as a one-shot)
+# ---------------------------------------------------------------------------
+smoke:
+  enabled: false
+  # Image must have: psql, redis-cli/valkey-cli, curl, mc (MinIO client)
+  image: "ghcr.io/cloudnative-pg/postgresql:16"  # provides psql; curl added separately
+
+# ---------------------------------------------------------------------------
+# Fase 6 — RAM budget check (perfil minimal)
+# Sum of resources.limits.memory across the 4 data services:
+#   CloudNativePG (Postgres):  512Mi
+#   Valkey:                    256Mi
+#   OpenSearch:               1024Mi (1Gi)
+#   MinIO:                     256Mi
+#   TOTAL:                    2048Mi (2Gi) — well within 8 GB Docker Desktop allocation.
+#   Operator CNPG + kubelet + system overhead leaves ~5-6 GB free.
+# ---------------------------------------------------------------------------
 
 # Heavy/optional services: DISABLED in minimal profile
 signoz:

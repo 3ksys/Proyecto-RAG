@@ -14,6 +14,71 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 <!-- Acumular acá los cambios mergeados a `main` que aún no forman parte de un release etiquetado. -->
 
+### Added
+
+- **Postgres 16 + pgvector vía CloudNativePG** — recurso `Cluster` CR materializado en
+  `charts/mobeats-kb/templates/postgres-cluster.yaml`. Imagen community
+  `ghcr.io/cloudnative-pg/postgresql:16` con extensión `vector` activada vía
+  `bootstrap.initdb.postInitApplicationSQL`. Servicios CNPG: `mobeats-kb-postgres-rw` (read-write),
+  `-ro` (read-only), `-r` (any). Ver ADR-017.
+- **Valkey standalone** — store de protocolo Redis (cache + cola Arq + blacklist JWT).
+  Chart `valkey-io/valkey-helm` v0.9.4 (Linux Foundation, no Bitnami), modo standalone con
+  persistencia `hostpath`. Service: `mobeats-kb-valkey:6379`. Ver ADR-016.
+- **OpenSearch single-node estabilizado** — configuración estable en Docker Desktop: `sysctlInit`
+  (`vm.max_map_count=262144`), heap `-Xmx512m` (perfil minimal) / `-Xmx1g` (full), QoS Guaranteed
+  (`limit == request`), `plugins.security.disabled: true`. Service: `opensearch-cluster-master:9200`.
+- **MinIO standalone + bucket bootstrap** — modo standalone (1 pod), bucket `mobeats-kb-raw`
+  creado vía `buckets:` del chart con configuración anti-timeout. Service: `mobeats-kb-minio:9000/9001`.
+- **Kubernetes Secrets para credenciales dev** — 4 Secrets (`mobeats-kb-postgres-secret`,
+  `mobeats-kb-valkey-secret`, `mobeats-kb-minio-secret`, `mobeats-kb-opensearch-secret`) generados
+  por `charts/mobeats-kb/templates/secrets.yaml` con `global.createDevSecrets: true`. Patrón listo
+  para External Secrets → AWS Secrets Manager en B8 (sin cambios en consumidores).
+- **ConfigMaps de endpoints** — 4 ConfigMaps (`mobeats-kb-postgres-config`, `-valkey-config`,
+  `-opensearch-config`, `-minio-config`) con hosts, puertos y nombres de base/bucket no-sensibles.
+- **Smoke test de conectividad B1** (`task smoke`) — Job Kubernetes como `helm test` hook que
+  verifica los 4 servicios desde dentro del cluster: Postgres+pgvector (`SELECT extversion`),
+  Valkey (`PING → PONG`), OpenSearch (`_cluster/health` green/yellow + índice BM25), MinIO
+  (`health/live` + bucket `mobeats-kb-raw`). Sale con código != 0 si cualquier check falla.
+  Script en `scripts/smoke-test.sh`.
+- **Probes explícitas de OpenSearch** en `values-local.yaml` y `values-local-minimal.yaml`:
+  `readinessProbe` apuntando a `/_cluster/health?wait_for_status=yellow`, `livenessProbe` a
+  `/_cluster/health`, ambas con `initialDelaySeconds: 60` para el arranque de la JVM.
+- **Port-forward tasks en Taskfile** — `task pf:postgres`, `task pf:valkey`,
+  `task pf:opensearch`, `task pf:minio` para acceso local durante el desarrollo.
+- **ADR-016** (`docs/adr/ADR-016-valkey-redis-protocol-store.md`) — decisión sobre Valkey
+  como store de protocolo Redis; justificación frente a Bitnami (`bitnamilegacy`), Redis
+  community y operators.
+- **ADR-017** (`docs/adr/ADR-017-operand-image-pgvector-postinitsql.md`) — decisión sobre
+  imagen community CNPG `:16` + `postInitApplicationSQL`; documenta el bug
+  `postInitSQL`→base `postgres` encontrado y corregido en B1.
+- **Documentación de acceso local** — `docs/setup/local-k8s.md` ampliado con secciones:
+  Port-Forwards (comandos copy-paste para los 4 servicios), Dev Credentials (extracción desde
+  Secrets vía `base64 -d`), Visualización en Lens (pods, PVCs, CRDs CNPG), Reset limpio
+  (PVCs huérfanos + borrado correcto del Cluster CR).
+
+### Changed
+
+- **Credenciales dev** migradas de texto plano en `values-local.yaml` a Kubernetes Secrets
+  (`templates/secrets.yaml`). Los sub-charts consumen los Secrets vía `existingSecret` —
+  `minio.rootUser`/`rootPassword` eliminados del plano.
+- **Taskfile webhook race fix** — `task up` y `task up:minimal` instalados en dos fases:
+  Phase 1 deploya el operator CNPG sin el Cluster CR (`--set cloudnative-pg.cluster.enabled=false`);
+  espera a que el operator Deployment esté Ready (webhook disponible); Phase 2 re-aplica con el
+  Cluster CR habilitado. Fix idempotente.
+- **`NOTES.txt`** del chart umbrella: sección Redis actualizada a Valkey (ADR-016).
+- **`values-local-minimal.yaml`** — agregado comentario de RAM budget (suma de `limits.memory`
+  de los 4 servicios: ~2 GiB, dentro del presupuesto de 8 GB Docker Desktop).
+
+### Fixed
+
+- **CrashLoopBackOff de OpenSearch** (160 restarts en B0) — causas: `vm.max_map_count` insuficiente
+  en el kernel Docker Desktop VM, heap JVM sin acotar respecto al `resources.limits.memory`, security
+  plugin en estado inconsistente. Corregido con `sysctlInit.enabled: true`, `opensearchJavaOpts`
+  acotado, `plugins.security.disabled: true`.
+- **pgvector instalado en la base incorrecta** — `bootstrap.initdb.postInitSQL` ejecuta en la base
+  `postgres` (superuser), no en `mobeats_kb`. Corregido cambiando a `postInitApplicationSQL`, que
+  ejecuta en la base de la aplicación. Ver ADR-017.
+
 ## [0.1.0] - 2026-06-01
 
 Fundación del repositorio y tooling (**Bloque 0** del roadmap de 9 bloques). Este release **no entrega

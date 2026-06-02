@@ -75,6 +75,48 @@ tasks:
     cmds:
       - kubectl logs -n {{.NAMESPACE}} -l app.kubernetes.io/name=mobeats-kb --tail=100 --follow=false
 
+  smoke:
+    desc: "Run the B1 connectivity smoke test via helm test (4 services: Postgres+pgvector, Valkey, OpenSearch, MinIO)"
+    # Enables the smoke test Pod (helm test hook) then runs it via helm test --logs.
+    # smoke.enabled=true is passed only for the test run — the release stays with smoke.enabled=false.
+    # helm test propagates the Pod exit code; task smoke fails if any check fails.
+    # Pre-requisite: task up (or task up:minimal) must have completed successfully.
+    cmds:
+      - helm upgrade {{.RELEASE}} {{.CHART}} -n {{.NAMESPACE}} -f {{.CHART}}/values-local.yaml --set smoke.enabled=true --reuse-values
+      - helm test {{.RELEASE}} -n {{.NAMESPACE}} --logs
+      - helm upgrade {{.RELEASE}} {{.CHART}} -n {{.NAMESPACE}} -f {{.CHART}}/values-local.yaml --set smoke.enabled=false --reuse-values
+
+  smoke:minimal:
+    desc: "Run smoke test against the minimal profile (RAM-restricted)"
+    cmds:
+      - helm upgrade {{.RELEASE}} {{.CHART}} -n {{.NAMESPACE}} -f {{.CHART}}/values-local-minimal.yaml --set smoke.enabled=true --reuse-values
+      - helm test {{.RELEASE}} -n {{.NAMESPACE}} --logs
+      - helm upgrade {{.RELEASE}} {{.CHART}} -n {{.NAMESPACE}} -f {{.CHART}}/values-local-minimal.yaml --set smoke.enabled=false --reuse-values
+
+  # ---------------------------------------------------------------------------
+  # Port-forward tasks (Fase 8) — forward a single service to localhost.
+  # Each task runs in the foreground; use Ctrl+C to stop.
+  # ---------------------------------------------------------------------------
+  pf:postgres:
+    desc: "Port-forward Postgres read-write service → localhost:5432"
+    cmds:
+      - kubectl port-forward svc/mobeats-kb-postgres-rw 5432:5432 -n {{.NAMESPACE}}
+
+  pf:valkey:
+    desc: "Port-forward Valkey (Redis-protocol) service → localhost:6379"
+    cmds:
+      - kubectl port-forward svc/mobeats-kb-valkey 6379:6379 -n {{.NAMESPACE}}
+
+  pf:opensearch:
+    desc: "Port-forward OpenSearch API → localhost:9200"
+    cmds:
+      - kubectl port-forward svc/opensearch-cluster-master 9200:9200 -n {{.NAMESPACE}}
+
+  pf:minio:
+    desc: "Port-forward MinIO API (S3) → localhost:9000 and Console → localhost:9001"
+    cmds:
+      - kubectl port-forward svc/mobeats-kb-minio 9000:9000 9001:9001 -n {{.NAMESPACE}}
+
   lint:
     desc: "Lint everything — delegates to backend:lint (ruff + mypy + import-linter)"
     cmds:
