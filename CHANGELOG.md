@@ -66,5 +66,5 @@ que se construyen los bloques B1–B8. Entrega el esqueleto ejecutable y las con
 - `docs/architecture/overview.md` — reemplazado por
   `docs/architecture/mobeats-knowledgebase-architecture.md`.
 
-[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.1.0...main
+[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.1.0...dev
 [0.1.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/tags/v0.1.0
