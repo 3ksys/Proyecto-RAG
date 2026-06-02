@@ -12,7 +12,14 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
-<!-- Acumular acá los cambios mergeados a `main` que aún no forman parte de un release etiquetado. -->
+<!-- Acumular acá los cambios mergeados a `dev` que aún no forman parte de un release etiquetado. -->
+
+## [0.2.0] - 2026-06-02
+
+Infraestructura base en Kubernetes (**Bloque 1**). Los cuatro servicios de datos
+(Postgres+pgvector, Valkey, OpenSearch, MinIO) corriendo, persistentes y verificados en el cluster
+local mediante el smoke test de conectividad. Sigue sin haber funcionalidad de usuario — habilita B2
+(Auth), B3 (Ingesta) y B4 (Embeddings).
 
 ### Added
 
@@ -131,5 +138,6 @@ que se construyen los bloques B1–B8. Entrega el esqueleto ejecutable y las con
 - `docs/architecture/overview.md` — reemplazado por
   `docs/architecture/mobeats-knowledgebase-architecture.md`.
 
-[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.1.0...dev
+[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.2.0...dev
+[0.2.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.1.0...v0.2.0
 [0.1.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/tags/v0.1.0
