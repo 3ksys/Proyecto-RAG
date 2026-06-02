@@ -54,7 +54,9 @@ opensearch:
 minio:
   enabled: false
 
-redis:
+# Valkey disabled in AWS — ElastiCache (Valkey engine) is used instead.
+# The externalRedis section below points to ElastiCache; secret name pattern is stable.
+valkey:
   enabled: false
 
 # External services: ALL enabled pointing to AWS managed endpoints

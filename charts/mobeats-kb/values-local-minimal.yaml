@@ -135,27 +135,38 @@ minio:
     annotations:
       "helm.sh/hook-delete-policy": hook-succeeded
 
-# TODO B1: Valkey chart not yet in Chart.yaml — see Task 2.1 for chart selection
-# valkey:
-#   enabled: true
-#   auth:
-#     enabled: true
-#     existingSecret: mobeats-kb-valkey-secret
-#     existingSecretPasswordKey: redis-password
-#   persistence:
-#     enabled: true
-#     storageClass: hostpath
-#     size: 1Gi
-#   resources:
-#     requests:
-#       cpu: "50m"
-#       memory: "64Mi"
-#     limits:
-#       cpu: "200m"
-#       memory: "256Mi"
-
-redis:
+# ---------------------------------------------------------------------------
+# Valkey — minimal profile (same as full, resources identical — already lightweight)
+# Chart: valkey-io/valkey-helm (NOT Bitnami). ADR-016.
+# See values-local.yaml for full comments on key naming differences vs Bitnami.
+# ---------------------------------------------------------------------------
+valkey:
   enabled: true
+
+  # standalone = replica.enabled: false
+  replica:
+    enabled: false
+
+  auth:
+    enabled: true
+    usersExistingSecret: mobeats-kb-valkey-secret
+    aclUsers:
+      default:
+        permissions: "~* &* +@all"
+        passwordKey: "redis-password"
+
+  dataStorage:
+    enabled: true
+    className: "hostpath"
+    requestedSize: "1Gi"
+
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
 
 # Heavy/optional services: DISABLED in minimal profile
 signoz:

@@ -126,28 +126,51 @@ minio:
     annotations:
       "helm.sh/hook-delete-policy": hook-succeeded
 
-# TODO B1: Valkey chart dependency not yet added to Chart.yaml (Q3 resolution pending chart selection)
-# Once the Valkey chart is added to Chart.yaml, uncomment and configure this section.
-# valkey:
-#   enabled: true
-#   auth:
-#     enabled: true
-#     existingSecret: mobeats-kb-valkey-secret
-#     existingSecretPasswordKey: redis-password
-#   persistence:
-#     enabled: true
-#     storageClass: hostpath
-#     size: 1Gi
-#   resources:
-#     requests:
-#       cpu: "50m"
-#       memory: "64Mi"
-#     limits:
-#       cpu: "200m"
-#       memory: "256Mi"
-
-redis:
+# ---------------------------------------------------------------------------
+# Valkey — Linux Foundation Redis-protocol store (ADR-016, Q3 resolved)
+# Chart: valkey-io/valkey-helm (NOT Bitnami). See Chart.yaml dependency comment.
+#
+# NOTE: the valkey-io chart uses DIFFERENT key names than Bitnami:
+#   auth.usersExistingSecret + auth.aclUsers  (ACL-based, not auth.existingSecret)
+#   dataStorage.*                             (not persistence.*)
+#   replica.enabled: false → standalone Deployment (not StatefulSet)
+#
+# The Secret mobeats-kb-valkey-secret (clave redis-password) is read via
+# auth.usersExistingSecret + auth.aclUsers.default.passwordKey: redis-password.
+# Backend receives: REDIS_URL=redis://:<password>@mobeats-kb-valkey:6379/0
+# Protocol is Redis-wire; the backend never knows it's Valkey (regla de oro).
+# ---------------------------------------------------------------------------
+valkey:
   enabled: true
+
+  # standalone = replica.enabled: false (single Deployment, no StatefulSet sentinel)
+  replica:
+    enabled: false
+
+  # Auth — ACL-based via existing Secret (no plaintext password in values)
+  auth:
+    enabled: true
+    # References Secret mobeats-kb-valkey-secret created by templates/secrets.yaml
+    # The default user maps to the key 'redis-password' in that Secret.
+    usersExistingSecret: mobeats-kb-valkey-secret
+    aclUsers:
+      default:
+        permissions: "~* &* +@all"
+        passwordKey: "redis-password"   # key name inside mobeats-kb-valkey-secret
+
+  # Persistence — data must survive pod restarts (JWT blacklist + Arq queue — B2/B3)
+  dataStorage:
+    enabled: true
+    className: "hostpath"   # Docker Desktop hostpath — data in Docker VM
+    requestedSize: "1Gi"
+
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
 
 # External services: ALL disabled (using in-cluster above)
 externalPostgres:
