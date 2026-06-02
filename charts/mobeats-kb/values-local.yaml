@@ -9,24 +9,93 @@
 global:
   namespace: mobeats-kb-local
   env: local
+  # createDevSecrets: true → templates/secrets.yaml generates K8s Secrets from .Values.secrets.*
+  # In AWS (values-aws.yaml): createDevSecrets: false — External Secrets Operator creates them
+  # from AWS Secrets Manager. Secret names and key names are IDENTICAL, so workloads don't change.
+  # See design.md §5.2 and spec secrets-config §patron-swap-external-secrets-b8.
+  createDevSecrets: true
 
+# ---------------------------------------------------------------------------
+# Dev credentials (local only — THROWAWAY values, never use in prod/AWS)
+# These populate templates/secrets.yaml → K8s Secrets mobeats-kb-*-secret.
+# Workloads consume the Secrets via secretKeyRef / existingSecret, NOT these values directly.
+# In AWS (B8): createDevSecrets: false and External Secrets provides the same Secret names.
+# ---------------------------------------------------------------------------
+secrets:
+  postgres:
+    username: mobeats_kb
+    password: postgres-dev-password
+  valkey:
+    password: redis-dev-password
+  minio:
+    rootUser: minio-admin
+    rootPassword: minio-secret-dev
+  opensearch:
+    username: admin
+    password: opensearch-dev-password
+
+# ---------------------------------------------------------------------------
 # In-cluster services: ALL enabled
+# ---------------------------------------------------------------------------
+
+# cloudnative-pg.enabled   → controls the OPERATOR sub-chart (installs CRDs + controller in mobeats-kb-infra)
+# cloudnative-pg.cluster.* → controls the Cluster CR (the actual Postgres instance — THIS is what B1 adds)
+# These are INDEPENDENT flags. See templates/postgres-cluster.yaml and design.md §1.2.
 cloudnative-pg:
   enabled: true
 
+  # Cluster CR configuration — gated by cloudnative-pg.cluster.enabled (distinct from operator flag above)
+  cluster:
+    enabled: true
+    # Operand image community (ADR-017, Q4 resolved):
+    # ghcr.io/cloudnative-pg/postgresql:16 includes pgvector binaries.
+    # Fallback pin: ghcr.io/cloudnative-pg/postgresql:16.x-system-trixie (reproducible, includes full extension set).
+    # Smoke test verifies: SELECT extversion FROM pg_extension WHERE extname='vector' must return a row.
+    image: "ghcr.io/cloudnative-pg/postgresql:16"
+    instances: 1  # single-node local (Docker Desktop RAM-constrained — R3); AWS uses RDS instead
+    storage:
+      size: 5Gi
+      storageClass: hostpath  # data in Docker VM — does NOT survive Reset Kubernetes Cluster
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "256Mi"
+      limits:
+        cpu: "500m"
+        memory: "1Gi"  # full profile; minimal uses 512Mi
+
 opensearch:
   enabled: true
+  singleNode: true
   replicas: 1
+
+  # (1) vm.max_map_count fix — initContainer privilegiado (solves CrashLoopBackOff R1 from B0)
+  sysctlInit:
+    enabled: true  # runs `sysctl -w vm.max_map_count=262144` in a privileged initContainer
+
+  # (2) Heap acotado — regla: -Xmx <= 50% de resources.limits.memory, -Xms == -Xmx (best practice)
+  # full profile: 1g heap, 2Gi limit. Heap = 50% of limit. QoS Guaranteed (limit == request).
+  opensearchJavaOpts: "-Xms1g -Xmx1g"
   resources:
     requests:
-      memory: "1Gi"
+      cpu: "250m"
+      memory: "2Gi"   # limit == request → QoS Guaranteed (no OOM kill by memory pressure)
     limits:
+      cpu: "1"
       memory: "2Gi"
+
+  # (3) Security plugin deshabilitado en local (dev-only, no se expone fuera del cluster)
+  # En AWS se usa AWS OpenSearch Service con su propia auth (IAM / fine-grained access control).
+  config:
+    opensearch.yml: |
+      cluster.name: mobeats-kb
+      network.host: 0.0.0.0
+      discovery.type: single-node
+      plugins.security.disabled: true
+
   persistence:
     storageClass: "hostpath"
     size: 5Gi
-  config:
-    discovery.type: single-node
 
 minio:
   enabled: true
@@ -36,14 +105,46 @@ minio:
   replicas: 1
   resources:
     requests:
-      memory: "256Mi"
+      memory: "128Mi"
     limits:
-      memory: "512Mi"
+      memory: "256Mi"
   persistence:
     storageClass: "hostpath"
     size: 5Gi
-  rootUser: minio-admin
-  rootPassword: minio-secret-dev
+  # Credentials now come from Secret mobeats-kb-minio-secret (migration B0 → B1).
+  # rootUser and rootPassword are removed from plaintext — see .Values.secrets.minio above.
+  existingSecret: mobeats-kb-minio-secret
+  # Bucket bootstrap via chart's buckets: key (standalone mode — no 16-pod timeout issue)
+  buckets:
+    - name: mobeats-kb-raw
+      policy: none
+      purge: false
+  makeBucketJob:
+    securityContext:
+      enabled: false
+  postJob:
+    annotations:
+      "helm.sh/hook-delete-policy": hook-succeeded
+
+# TODO B1: Valkey chart dependency not yet added to Chart.yaml (Q3 resolution pending chart selection)
+# Once the Valkey chart is added to Chart.yaml, uncomment and configure this section.
+# valkey:
+#   enabled: true
+#   auth:
+#     enabled: true
+#     existingSecret: mobeats-kb-valkey-secret
+#     existingSecretPasswordKey: redis-password
+#   persistence:
+#     enabled: true
+#     storageClass: hostpath
+#     size: 1Gi
+#   resources:
+#     requests:
+#       cpu: "50m"
+#       memory: "64Mi"
+#     limits:
+#       cpu: "200m"
+#       memory: "256Mi"
 
 redis:
   enabled: true
