@@ -19,22 +19,22 @@ context: |
   Requirements: docs/requirements/prd-knowledge-platform-v1.0.0.md
   Roadmap: docs/planning/implementation-roadmap-v0.1.0.md (9 bloques B0-B8)
 
-strict_tdd: false
+strict_tdd: true
 
 testing:
-  strict_tdd: false
-  reason: greenfield project — no test runner detected yet
-  note: re-run sdd-init after stack is bootstrapped to enable Strict TDD Mode
-  test_runner: null
+  strict_tdd: true
+  reason: pytest stack bootstrapped in B0 (apps/backend, uv) — Strict TDD active for B3+
+  detected: 2026-06-02
+  test_runner: "uv run pytest"
   layers:
-    unit: false
-    integration: false
-    e2e: false
-  coverage: false
+    unit: true          # pytest + pytest-asyncio
+    integration: true   # httpx + testcontainers
+    e2e: false          # no playwright/cypress/selenium yet (tests/e2e/ scaffolded, empty)
+  coverage: true        # pytest-cov (--cov=mobeats_kb)
   quality_tools:
-    linter: false
-    type_checker: false
-    formatter: false
+    linter: true        # ruff
+    type_checker: true  # mypy strict
+    formatter: true     # ruff format
 
 rules:
   proposal:

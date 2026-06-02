@@ -1,0 +1,9 @@
+test:backend:
+  stage: test
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  script:
+    - cd apps/backend
+    - uv sync
+    - uv run pytest -v
+  needs:
+    - lint:backend
