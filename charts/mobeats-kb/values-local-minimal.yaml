@@ -1,8 +1,16 @@
-# values-local-minimal.yaml — RAM-restricted profile for daily dev on Windows (R2 mitigation)
+# values-local-minimal.yaml — RAM-restricted profile for daily dev on Windows (R2/R3 mitigation)
 # Use: helm upgrade --install mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local-minimal.yaml -n mobeats-kb-local
 # Or:  task up:minimal
 #
 # REQUIREMENTS: Docker Desktop must have ≥8 GB RAM assigned (Settings → Resources → Memory)
+#
+# RAM budget — perfil minimal (sum of limits):
+#   Postgres (CNPG): 512Mi
+#   Valkey:          256Mi  (pending chart selection B1.2)
+#   OpenSearch:      1Gi
+#   MinIO:           256Mi
+#   TOTAL ≈ 2Gi — well within 8 GB Docker Desktop allocation.
+#   (operator CNPG + kubelet + system overhead leaves ~5-6 GB free)
 #
 # This profile is for DAY-TO-DAY development when you don't need the full stack.
 # Turn on specific heavy services only when working on that feature block:
@@ -16,24 +24,103 @@
 global:
   namespace: mobeats-kb-local
   env: local
+  # createDevSecrets: true → templates/secrets.yaml generates K8s Secrets from .Values.secrets.*
+  # In AWS (values-aws.yaml): createDevSecrets: false — External Secrets Operator creates them
+  # from AWS Secrets Manager. Secret names and key names are IDENTICAL, so workloads don't change.
+  createDevSecrets: true
 
+# ---------------------------------------------------------------------------
+# Dev credentials (local only — THROWAWAY values, never use in prod/AWS)
+# Same structure as values-local.yaml — both profiles share the same secrets section.
+# ---------------------------------------------------------------------------
+secrets:
+  postgres:
+    username: mobeats_kb
+    password: postgres-dev-password
+  valkey:
+    password: redis-dev-password
+  minio:
+    rootUser: minio-admin
+    rootPassword: minio-secret-dev
+  opensearch:
+    username: admin
+    password: opensearch-dev-password
+
+# ---------------------------------------------------------------------------
+# In-cluster services
+# ---------------------------------------------------------------------------
+
+# cloudnative-pg.enabled   → controls the OPERATOR sub-chart
+# cloudnative-pg.cluster.* → controls the Cluster CR (the actual Postgres instance)
+# These are INDEPENDENT flags. See templates/postgres-cluster.yaml and design.md §1.2.
 cloudnative-pg:
   enabled: true
 
+  # Cluster CR — minimal resource profile
+  cluster:
+    enabled: true
+    image: "ghcr.io/cloudnative-pg/postgresql:16"
+    instances: 1
+    storage:
+      size: 2Gi   # minimal: 2Gi vs 5Gi in full profile
+      storageClass: hostpath
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "256Mi"
+      limits:
+        cpu: "500m"
+        memory: "512Mi"  # minimal: 512Mi vs 1Gi in full profile
+
 opensearch:
   enabled: true
+  singleNode: true
   replicas: 1
-  # Reduced resources for RAM-constrained Windows dev
+
+  # (1) vm.max_map_count fix — critical for OpenSearch to start (CrashLoopBackOff R1 from B0)
+  # The initContainer runs sysctl -w vm.max_map_count=262144 before the main container starts.
+  # If privileged initContainers are blocked, alternative: set via Docker Desktop / WSL2:
+  #   wsl -d docker-desktop sysctl -w vm.max_map_count=262144
+  sysctlInit:
+    enabled: true
+
+  # (2) Heap acotado — regla: -Xmx = 50% de resources.limits.memory, -Xms == -Xmx
+  # minimal: 512m heap, 1Gi limit. limit == request → QoS Guaranteed (no OOM kill).
+  # full profile in values-local.yaml uses -Xmx1g with 2Gi limit.
+  opensearchJavaOpts: "-Xms512m -Xmx512m"
   resources:
     requests:
-      memory: "512Mi"
+      cpu: "250m"
+      memory: "1Gi"   # limit == request → QoS Guaranteed (heap 512m + overhead ≈ 1Gi)
     limits:
+      cpu: "1"
       memory: "1Gi"
+
+  # (3) Security plugin deshabilitado en local
+  config:
+    opensearch.yml: |
+      cluster.name: mobeats-kb
+      network.host: 0.0.0.0
+      discovery.type: single-node
+      plugins.security.disabled: true
+
   persistence:
     storageClass: "hostpath"
     size: 5Gi
-  config:
-    discovery.type: single-node
+
+  # Probes: se usan las del chart oficial de OpenSearch (tcpSocket :9200 + startupProbe),
+  # que ya llevan el pod a Ready de forma estable (verificado: green, 0 restarts).
+  # NO hacer override con httpGet: el chart deep-mergea el readinessProbe y quedarían dos
+  # handlers (tcpSocket + httpGet) → "may not specify more than 1 handler type" → el
+  # StatefulSet no puede crear el pod. Para usar httpGet habría que anular tcpSocket con null.
+  livenessProbe:
+    httpGet:
+      path: /_cluster/health
+      port: 9200
+    initialDelaySeconds: 60
+    periodSeconds: 15
+    failureThreshold: 10
+    timeoutSeconds: 10
 
 minio:
   enabled: true
@@ -49,11 +136,73 @@ minio:
   persistence:
     storageClass: "hostpath"
     size: 2Gi
-  rootUser: minio-admin
-  rootPassword: minio-secret-dev
+  # Credentials now come from Secret mobeats-kb-minio-secret (migration B0 → B1).
+  existingSecret: mobeats-kb-minio-secret
+  buckets:
+    - name: mobeats-kb-raw
+      policy: none
+      purge: false
+  makeBucketJob:
+    securityContext:
+      enabled: false
+  postJob:
+    annotations:
+      "helm.sh/hook-delete-policy": hook-succeeded
 
-redis:
+# ---------------------------------------------------------------------------
+# Valkey — minimal profile (same as full, resources identical — already lightweight)
+# Chart: valkey-io/valkey-helm (NOT Bitnami). ADR-016.
+# See values-local.yaml for full comments on key naming differences vs Bitnami.
+# ---------------------------------------------------------------------------
+valkey:
   enabled: true
+
+  # standalone = replica.enabled: false
+  replica:
+    enabled: false
+
+  auth:
+    enabled: true
+    usersExistingSecret: mobeats-kb-valkey-secret
+    aclUsers:
+      default:
+        permissions: "~* &* +@all"
+        passwordKey: "redis-password"
+
+  dataStorage:
+    enabled: true
+    className: "hostpath"
+    requestedSize: "1Gi"
+
+  resources:
+    requests:
+      cpu: "50m"
+      memory: "64Mi"
+    limits:
+      cpu: "200m"
+      memory: "256Mi"
+
+# ---------------------------------------------------------------------------
+# Smoke test (Fase 7 — helm test hook)
+# smoke.enabled: false → the smoke-test Pod is NOT deployed with helm upgrade.
+# Enable with --set smoke.enabled=true to run: helm test mobeats-kb -n mobeats-kb-local --logs
+# Or via: task smoke (which runs helm test with smoke.enabled=true as a one-shot)
+# ---------------------------------------------------------------------------
+smoke:
+  enabled: false
+  # Image must have: psql, redis-cli/valkey-cli, curl, mc (MinIO client)
+  image: "ghcr.io/cloudnative-pg/postgresql:16"  # provides psql; curl added separately
+
+# ---------------------------------------------------------------------------
+# Fase 6 — RAM budget check (perfil minimal)
+# Sum of resources.limits.memory across the 4 data services:
+#   CloudNativePG (Postgres):  512Mi
+#   Valkey:                    256Mi
+#   OpenSearch:               1024Mi (1Gi)
+#   MinIO:                     256Mi
+#   TOTAL:                    2048Mi (2Gi) — well within 8 GB Docker Desktop allocation.
+#   Operator CNPG + kubelet + system overhead leaves ~5-6 GB free.
+# ---------------------------------------------------------------------------
 
 # Heavy/optional services: DISABLED in minimal profile
 signoz:

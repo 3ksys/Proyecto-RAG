@@ -1,0 +1,97 @@
+# Spec: secrets-config (delta — bloque-1-infraestructura-k8s)
+
+| Campo | Valor |
+|-------|-------|
+| Capability | `secrets-config` |
+| Change | `bloque-1-infraestructura-k8s` |
+| Tarea roadmap | B1.5 |
+| Trazabilidad proposal | §What Changes §5 — "Secrets y ConfigMaps por servicio" |
+| Patrón de evolución | Local: K8s Secrets planos → B8: swap a External Secrets Operator → AWS Secrets Manager (sin tocar consumidores) |
+| ADR relacionado | ADR-011 (patrón cloud-agnostic; swap via values en B8) |
+| Habilita | Todos los servicios de B1 (consumen Secrets), B2 (Valkey auth), B3 (Postgres conn) |
+
+---
+
+## ADDED Requirements
+
+### Requirement: secrets-por-servicio
+
+MUST existir exactamente un Kubernetes Secret por cada uno de los 4 servicios de datos en el namespace `mobeats-kb-local`. Los nombres de los Secrets MUST seguir el patrón `mobeats-kb-<servicio>-secret`. Las credenciales dev NO MUST aparecer en texto plano en los values renderizados ni en `values-local.yaml` como strings directos (deben ir referenciados o generados por el chart).
+
+Los Secrets requeridos son:
+
+| Secret name | Servicio | Claves MUST contener |
+|-------------|----------|----------------------|
+| `mobeats-kb-postgres-secret` | PostgreSQL (CNPG) | `username`, `password` (o las claves que el Cluster CR espera) |
+| `mobeats-kb-valkey-secret` | Valkey | `redis-password` |
+| `mobeats-kb-opensearch-secret` | OpenSearch | `username`, `password` (o `OPENSEARCH_USERNAME`, `OPENSEARCH_INITIAL_ADMIN_PASSWORD`) |
+| `mobeats-kb-minio-secret` | MinIO | `rootUser`, `rootPassword` |
+
+#### Scenario: los 4 Secrets existen en el namespace
+
+- **GIVEN** el chart desplegado con `helm upgrade --install`
+- **WHEN** se listan los Secrets del namespace
+- **THEN** `kubectl get secret -n mobeats-kb-local` muestra los 4 Secrets: `mobeats-kb-postgres-secret`, `mobeats-kb-valkey-secret`, `mobeats-kb-opensearch-secret`, `mobeats-kb-minio-secret`
+- _Verificación:_ `for s in mobeats-kb-postgres-secret mobeats-kb-valkey-secret mobeats-kb-opensearch-secret mobeats-kb-minio-secret; do kubectl get secret $s -n mobeats-kb-local -o name; done` retorna los 4 nombres con código 0
+
+#### Scenario: cada Secret tiene las claves mínimas requeridas
+
+- **GIVEN** el Secret `mobeats-kb-valkey-secret` creado
+- **WHEN** se inspecciona el Secret
+- **THEN** `kubectl get secret mobeats-kb-valkey-secret -n mobeats-kb-local -o jsonpath='{.data.redis-password}'` retorna un valor base64 no vacío
+- _Verificación:_ análogamente para cada Secret y sus claves; automatizable con `kubectl get secret <name> -n mobeats-kb-local -o json | python3 -c "import sys,json,base64; d=json.load(sys.stdin); assert all(k in d['data'] for k in <expected-keys>)"`
+
+---
+
+### Requirement: credenciales-no-en-texto-plano
+
+Las passwords y credentials dev MUST NOT aparecer como strings planos en los manifiestos Helm renderizados (output de `helm template`). El chart MUST usar `secretKeyRef` o generación de secrets en templates para mantener los valores fuera del YAML renderizado del Deployment/StatefulSet.
+
+#### Scenario: helm template no expone passwords en texto plano
+
+- **GIVEN** el chart con credenciales referenciadas via `secretKeyRef`
+- **WHEN** se ejecuta `helm template charts/mobeats-kb/ -f charts/mobeats-kb/values-local.yaml`
+- **THEN** el output NO contiene las passwords dev conocidas (`minio-secret-dev`, `redis-dev-password`, u otras hardcodeadas en values)
+- _Verificación:_ `helm template charts/mobeats-kb/ -f charts/mobeats-kb/values-local.yaml | grep -E "(minio-secret-dev|redis-dev-password|postgres-dev-password)" | wc -l` retorna `0`
+
+---
+
+### Requirement: configmaps-config-no-sensible
+
+La configuración no sensible de cada servicio (URLs de conexión, nombres de base de datos, nombres de buckets, puertos) MUST estar en ConfigMaps, no mezclada con los Secrets. Los ConfigMaps MUST seguir el patrón `mobeats-kb-<servicio>-config`.
+
+Los ConfigMaps requeridos (SHOULD existir al menos para los servicios que el backend consuma directamente):
+
+| ConfigMap name | Servicio | Claves de ejemplo |
+|---------------|----------|-------------------|
+| `mobeats-kb-postgres-config` | PostgreSQL | `host`, `port`, `database`, `schema` |
+| `mobeats-kb-valkey-config` | Valkey | `host`, `port` |
+| `mobeats-kb-opensearch-config` | OpenSearch | `host`, `port` |
+| `mobeats-kb-minio-config` | MinIO | `endpoint`, `bucket` |
+
+#### Scenario: ConfigMap de Postgres existe con claves de conexión
+
+- **GIVEN** el chart desplegado
+- **WHEN** se obtiene el ConfigMap de Postgres
+- **THEN** `kubectl get configmap mobeats-kb-postgres-config -n mobeats-kb-local -o jsonpath='{.data.host}'` retorna `mobeats-kb-postgres-rw` (el Service name del CNPG cluster)
+- _Verificación:_ `kubectl get configmap mobeats-kb-postgres-config -n mobeats-kb-local -o json | python3 -c "import sys,json; d=json.load(sys.stdin); assert 'host' in d['data'] and 'port' in d['data']"` ejecuta con código 0
+
+#### Scenario: separación Secret vs ConfigMap verificable
+
+- **GIVEN** todos los Secrets y ConfigMaps creados
+- **WHEN** se inspeccionan los ConfigMaps
+- **THEN** `kubectl get configmap -n mobeats-kb-local -o json | grep -i "password"` NO retorna resultados (las passwords no están en ConfigMaps)
+- _Verificación:_ `kubectl get configmap -n mobeats-kb-local -o jsonpath='{.items[*].data}' | grep -i password | wc -l` retorna `0`
+
+---
+
+### Requirement: patron-swap-external-secrets-b8
+
+Los Secrets de B1 MUST estar estructurados para facilitar el swap a External Secrets Operator en B8 sin modificar los consumidores. Esto significa que los nombres de los Secrets y las claves dentro de ellos MUST ser estables (el patrón `mobeats-kb-<servicio>-secret` con claves fijas) — en B8 ESO se cumplirá creando los mismos Secrets con el mismo nombre pero generados por ExternalSecret CR en lugar de por el chart.
+
+#### Scenario: nombres y claves de Secrets son estables y documentados
+
+- **GIVEN** los 4 Secrets creados con el patrón de nombres acordado
+- **WHEN** se documenta el patrón en `docs/setup/local-k8s.md` o en el `values-aws.yaml`
+- **THEN** existe documentación que mapea cada Secret a su equivalente en AWS Secrets Manager (placeholder `REPLACE_ME` en `values-aws.yaml`); la estructura de claves dentro del Secret es idéntica entre local y AWS
+- _Verificación:_ presencia de comentarios en `values-aws.yaml` con `externalSecretRef` y las claves esperadas por servicio

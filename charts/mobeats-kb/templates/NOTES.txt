@@ -49,10 +49,10 @@ Environment: {{ .Values.global.env | default "local" }}
 {{- else }}
   S3: Using external → {{ .Values.externalS3.endpoint }}
 {{- end }}
-{{- if .Values.redis.enabled }}
-  Redis: in-cluster (cache + queue + JWT blacklist)
+{{- if .Values.valkey.enabled }}
+  Valkey: in-cluster (Redis-protocol store — cache + queue Arq + JWT blacklist; ADR-016)
 {{- else }}
-  Redis: Using external → {{ .Values.externalRedis.host }}
+  Valkey: Using external → {{ .Values.externalRedis.host }}
 {{- end }}
 
 --- Next steps ---

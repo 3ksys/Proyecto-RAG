@@ -8,10 +8,45 @@
 global:
   namespace: mobeats-kb-prod
   env: prod
+  # createDevSecrets: false — in AWS, Secrets are created by External Secrets Operator
+  # from AWS Secrets Manager. The chart does NOT generate them.
+  # Secret names and key names MUST match the local pattern exactly:
+  #   mobeats-kb-postgres-secret  → keys: username, password
+  #   mobeats-kb-valkey-secret    → key:  redis-password
+  #   mobeats-kb-minio-secret     → keys: rootUser, rootPassword
+  #   mobeats-kb-opensearch-secret → keys: username, password
+  # This is the B8 swap contract: workloads don't change, only the Secret provider changes.
+  # See design.md §5.2 and spec secrets-config §patron-swap-external-secrets-b8.
+  createDevSecrets: false
+
+# ---------------------------------------------------------------------------
+# B8: External Secrets placeholders
+# In B8, create ExternalSecret CRs pointing to AWS Secrets Manager paths below.
+# The ExternalSecrets controller will create K8s Secrets with the names and keys listed.
+# ---------------------------------------------------------------------------
+# externalSecretRef:
+#   postgres:
+#     secretStoreName: aws-secrets-manager          # SecretStore CR name (B8)
+#     remoteRef: mobeats-kb/prod/postgres            # AWS Secrets Manager secret path
+#     # Expected K8s Secret: mobeats-kb-postgres-secret → keys: username, password
+#   valkey:
+#     secretStoreName: aws-secrets-manager
+#     remoteRef: mobeats-kb/prod/valkey
+#     # Expected K8s Secret: mobeats-kb-valkey-secret → key: redis-password
+#   minio:
+#     secretStoreName: aws-secrets-manager
+#     remoteRef: mobeats-kb/prod/minio
+#     # Expected K8s Secret: mobeats-kb-minio-secret → keys: rootUser, rootPassword
+#   opensearch:
+#     secretStoreName: aws-secrets-manager
+#     remoteRef: mobeats-kb/prod/opensearch
+#     # Expected K8s Secret: mobeats-kb-opensearch-secret → keys: username, password
 
 # In-cluster services: ALL disabled (using AWS managed services below)
 cloudnative-pg:
   enabled: false
+  cluster:
+    enabled: false   # RDS replaces the Cluster CR in AWS
 
 opensearch:
   enabled: false
@@ -19,7 +54,9 @@ opensearch:
 minio:
   enabled: false
 
-redis:
+# Valkey disabled in AWS — ElastiCache (Valkey engine) is used instead.
+# The externalRedis section below points to ElastiCache; secret name pattern is stable.
+valkey:
   enabled: false
 
 # External services: ALL enabled pointing to AWS managed endpoints
@@ -28,26 +65,26 @@ externalPostgres:
   host: "REPLACE_ME"   # e.g., mydb.cluster-xyz.us-east-1.rds.amazonaws.com
   port: 5432
   database: "mobeats_kb"
-  secretRef: "pg-creds"
+  secretRef: "mobeats-kb-postgres-secret"   # matches local Secret name pattern
 
 externalRedis:
   enabled: true
-  host: "REPLACE_ME"   # e.g., mycluster.abc123.use1.cache.amazonaws.com
+  host: "REPLACE_ME"   # e.g., mycluster.abc123.use1.cache.amazonaws.com (ElastiCache Valkey)
   port: 6379
-  secretRef: "redis-creds"
+  secretRef: "mobeats-kb-valkey-secret"     # matches local Secret name pattern
 
 externalOpenSearch:
   enabled: true
   host: "REPLACE_ME"   # e.g., search-my-domain.us-east-1.es.amazonaws.com
   port: 443
-  secretRef: "opensearch-creds"
+  secretRef: "mobeats-kb-opensearch-secret" # matches local Secret name pattern
 
 externalS3:
   enabled: true
   endpoint: "REPLACE_ME"   # e.g., https://s3.us-east-1.amazonaws.com
   bucket: "mobeats-kb-prod"
   region: "us-east-1"
-  secretRef: "s3-creds"
+  secretRef: "mobeats-kb-minio-secret"      # matches local Secret name pattern (rootUser/rootPassword → AWS IAM keys)
 
 # Production resource requests (tune as needed)
 api:

@@ -19,14 +19,18 @@ dependencies:
     version: "~2.27.0"
     condition: opensearch.enabled
 
-  # TODO B1: evaluar Valkey vs Redis community chart — ver Q3 en design.md
-  # Decision deferred: Q3 in design.md covers the chart vendor selection.
-  # Options: Redis community chart, Valkey (OSS fork, drop-in compatible),
-  # or a Redis operator. Slot kept declared for B1 to resolve Q3.
-  # - name: redis
-  #   repository: <redis-official-TBD>
-  #   version: "~x"
-  #   condition: redis.enabled
+  # Valkey — Linux Foundation fork of Redis 7.2, drop-in Redis protocol compatible.
+  # Chart: official valkey-io/valkey-helm (NOT Bitnami — see ADR-016 and ADR-011).
+  # Repo: https://valkey.io/valkey-helm/ (project-maintained, no vendor lock-in)
+  # Version 0.9.4 ships Valkey 9.0.2. The chart uses different key names than Bitnami:
+  #   auth.usersExistingSecret / auth.aclUsers (ACL-based, not auth.existingSecret)
+  #   dataStorage.* (not persistence.*)
+  # Q3 resolved: Valkey selected over Redis-Bitnami (security) and operator (over-engineering).
+  # ADR-016 documents the full rationale.
+  - name: valkey
+    repository: https://valkey.io/valkey-helm/
+    version: "~0.9.4"
+    condition: valkey.enabled
 
   # MinIO official chart — min.io upstream; speaks S3 API → swap to AWS S3 via values-aws.yaml
   - name: minio

@@ -167,6 +167,122 @@ When writing chart templates or values for local:
 
 ---
 
+---
+
+## Port-Forwards
+
+After running `task up` (or `task up:minimal`), use these commands to reach each service from your local machine. Each command forwards the in-cluster Service to `localhost` on the conventional port.
+
+> All port-forward commands run in the foreground. Press `Ctrl+C` to stop. Use separate terminal tabs for each service you want to access simultaneously.
+
+| Service | Command | Local Access |
+|---------|---------|-------------|
+| PostgreSQL (read-write) | `kubectl port-forward svc/mobeats-kb-postgres-rw 5432:5432 -n mobeats-kb-local` | `psql postgresql://mobeats_kb:<pass>@localhost:5432/mobeats_kb` |
+| Valkey (Redis protocol) | `kubectl port-forward svc/mobeats-kb-valkey 6379:6379 -n mobeats-kb-local` | `redis-cli -p 6379 -a <pass> PING` |
+| OpenSearch | `kubectl port-forward svc/opensearch-cluster-master 9200:9200 -n mobeats-kb-local` | `curl http://localhost:9200/_cluster/health` |
+| MinIO S3 API | `kubectl port-forward svc/mobeats-kb-minio 9000:9000 -n mobeats-kb-local` | S3-compatible endpoint `http://localhost:9000` |
+| MinIO Console (UI) | `kubectl port-forward svc/mobeats-kb-minio 9001:9001 -n mobeats-kb-local` | Browser: `http://localhost:9001` |
+
+### Taskfile shortcuts
+
+The `Taskfile.yml` provides convenience tasks for the most-used port-forwards:
+
+```bash
+task pf:postgres      # forwards Postgres rw → localhost:5432
+task pf:valkey        # forwards Valkey → localhost:6379
+task pf:opensearch    # forwards OpenSearch → localhost:9200
+task pf:minio         # forwards MinIO API + Console → localhost:9000 + :9001
+```
+
+---
+
+## Dev Credentials
+
+Extract dev credentials from Kubernetes Secrets for use with desktop tools (DBeaver, RedisInsight, MinIO Console, etc.).
+
+> These are **throwaway dev-only credentials** stored in Kubernetes Secrets. They must never be used in production. See `values-local.yaml` section `secrets:` for the plaintext source.
+
+```bash
+# PostgreSQL — username and password
+kubectl get secret mobeats-kb-postgres-secret -n mobeats-kb-local \
+  -o jsonpath='{.data.username}' | base64 -d && echo
+kubectl get secret mobeats-kb-postgres-secret -n mobeats-kb-local \
+  -o jsonpath='{.data.password}' | base64 -d && echo
+
+# Valkey — redis-password
+kubectl get secret mobeats-kb-valkey-secret -n mobeats-kb-local \
+  -o jsonpath='{.data.redis-password}' | base64 -d && echo
+
+# MinIO — root user and password (use for Console login or mc alias)
+kubectl get secret mobeats-kb-minio-secret -n mobeats-kb-local \
+  -o jsonpath='{.data.rootUser}' | base64 -d && echo
+kubectl get secret mobeats-kb-minio-secret -n mobeats-kb-local \
+  -o jsonpath='{.data.rootPassword}' | base64 -d && echo
+
+# OpenSearch — admin credentials (security plugin disabled in local — no auth needed)
+kubectl get secret mobeats-kb-opensearch-secret -n mobeats-kb-local \
+  -o jsonpath='{.data.username}' | base64 -d && echo
+```
+
+### Connecting with desktop tools
+
+| Tool | Service | Connection details |
+|------|---------|-------------------|
+| DBeaver / DataGrip | PostgreSQL | Host: `localhost:5432`, DB: `mobeats_kb`, user/pass from Secret above |
+| RedisInsight | Valkey | Host: `localhost:6379`, password from `redis-password` key |
+| MinIO Console | MinIO | `http://localhost:9001`, credentials from `rootUser`/`rootPassword` |
+| curl / Postman | OpenSearch | `http://localhost:9200` (no auth — security disabled in local) |
+
+---
+
+## Visualización en Lens
+
+[Lens](https://k8slens.dev/) provides a real-time view of the cluster resources without memorizing `kubectl` flags.
+
+1. **Add the cluster:** Open Lens → **Catalog** → find the `docker-desktop` context → click **Connect**. Lens reads `~/.kube/config` automatically — no manual configuration needed.
+
+2. **Navigate to the namespace:** In Lens, go to **Workloads → Pods** and select the `mobeats-kb-local` namespace from the namespace dropdown. You will see the pods for all 4 data services (Postgres, Valkey, OpenSearch, MinIO) plus the app workloads.
+
+3. **View PersistentVolumeClaims:** Navigate to **Storage → Persistent Volume Claims** in the `mobeats-kb-local` namespace to see the `hostpath` PVCs created by each service. Remember: these PVCs are stored in the Docker Desktop VM — they do NOT survive **Reset Kubernetes Cluster**.
+
+4. **CloudNativePG Cluster CRD:** The Postgres instance managed by CNPG is a custom resource. In Lens, navigate to **Custom Resources → clusters.postgresql.cnpg.io** to see the `mobeats-kb-postgres` Cluster resource and its status (should show `Cluster in healthy state`). The CNPG operator itself lives in the `mobeats-kb-infra` namespace.
+
+5. **Real-time logs:** Click any pod → **Logs** tab for live log streaming. Particularly useful for monitoring the OpenSearch JVM startup (takes ~30-60 seconds) or debugging the CloudNativePG operator events.
+
+---
+
+## Reset limpio
+
+> **Warning:** `helm uninstall` does NOT remove PersistentVolumeClaims or the CloudNativePG `Cluster` resource. These have `helm.sh/resource-policy: keep` set by their respective controllers. If you reinstall without cleaning up, the new deploy will attempt to mount existing PVCs (possibly with stale data) and the CNPG Cluster CR may conflict with the new install.
+
+### Full cleanup procedure
+
+Run these commands in order:
+
+```bash
+# Step 1 — uninstall the Helm release (removes most resources, but NOT PVCs or CNPG Cluster)
+helm uninstall mobeats-kb -n mobeats-kb-local --ignore-not-found
+
+# Step 2 — delete the CloudNativePG Cluster CR (the Postgres instance)
+# The CNPG operator will then clean up the Postgres pods and associated resources
+kubectl delete cluster mobeats-kb-postgres -n mobeats-kb-local --ignore-not-found
+
+# Step 3 — delete all PersistentVolumeClaims in the namespace
+# WARNING: this permanently deletes all data (Postgres, OpenSearch indexes, MinIO buckets, Valkey snapshots)
+kubectl delete pvc --all -n mobeats-kb-local
+
+# Step 4 — verify everything is gone before reinstalling
+kubectl get pods,pvc,cluster -n mobeats-kb-local
+# Expected: No resources found in mobeats-kb-local namespace.
+
+# Step 5 — reinstall from scratch
+task up:minimal  # or: task up
+```
+
+> **When to use this:** before switching between branches with incompatible schema changes, when PVCs have stale/corrupt data, or when debugging a failed deploy from scratch. For normal development, `task down && task up` is sufficient (but keeps PVCs).
+
+---
+
 ## Quick reference
 
 ```bash
