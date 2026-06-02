@@ -1,0 +1,123 @@
+# values.yaml — defaults comunes del chart umbrella mobeats-kb
+# Override per environment with values-local.yaml / values-aws.yaml / values-local-minimal.yaml
+# NOTE: image.tag MUST follow SemVer+branch-shortSHA pattern (see naming-conventions ADR)
+
+global:
+  namespace: mobeats-kb-local
+  # Environment label for mobeats.io/env — override per values file
+  env: local
+
+# Workload image configuration
+image:
+  # Registry: git.mobeats.com.ar:5050/mobeatsproducts/ai-knowledgebase
+  repository: git.mobeats.com.ar:5050/mobeatsproducts/ai-knowledgebase
+  # Tag must follow pattern: {semver}-{branch}-{shortSHA} in CI, or local in dev
+  # Forbidden: do not use the unversioned "latest" tag in chart values
+  tag: "0.1.0-main-0000000"
+  pullPolicy: IfNotPresent
+
+# API deployment config
+api:
+  replicaCount: 1
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+  service:
+    type: ClusterIP
+    port: 8000
+  ingress:
+    enabled: false
+    host: "kb.local"
+
+# Worker deployment config
+worker:
+  replicaCount: 1
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+# RAG engine deployment config
+rag:
+  replicaCount: 1
+  resources:
+    requests:
+      memory: "256Mi"
+      cpu: "100m"
+    limits:
+      memory: "512Mi"
+      cpu: "500m"
+
+# --- In-cluster dependency toggles (all disabled by default; override in values-local.yaml) ---
+
+cloudnative-pg:
+  enabled: false
+
+opensearch:
+  enabled: false
+  replicas: 1
+  resources:
+    requests:
+      memory: "1Gi"
+    limits:
+      memory: "2Gi"
+  # StorageClass for Docker Desktop K8s: hostpath (see local-k8s gotcha doc)
+  persistence:
+    storageClass: "hostpath"
+    size: 5Gi
+  # Single-node config for local dev
+  config:
+    discovery.type: single-node
+
+minio:
+  enabled: false
+  resources:
+    requests:
+      memory: "256Mi"
+    limits:
+      memory: "512Mi"
+  persistence:
+    storageClass: "hostpath"
+    size: 5Gi
+  # Default credentials (dev only — override in production)
+  rootUser: minio-admin
+  rootPassword: minio-secret-dev
+
+# Redis slot (TODO B1: see Chart.yaml for Q3 decision)
+redis:
+  enabled: false
+
+# --- External services (active in values-aws.yaml when in-cluster is disabled) ---
+
+externalPostgres:
+  enabled: false
+  host: "REPLACE_ME"
+  port: 5432
+  database: "mobeats_kb"
+  secretRef: "pg-creds"
+
+externalRedis:
+  enabled: false
+  host: "REPLACE_ME"
+  port: 6379
+  secretRef: "redis-creds"
+
+externalOpenSearch:
+  enabled: false
+  host: "REPLACE_ME"
+  port: 443
+  secretRef: "opensearch-creds"
+
+externalS3:
+  enabled: false
+  endpoint: "REPLACE_ME"
+  bucket: "mobeats-kb"
+  region: "us-east-1"
+  secretRef: "s3-creds"

@@ -1,0 +1,65 @@
+================================================================
+  Mobeats Knowledge Base — {{ .Chart.Name }} v{{ .Chart.Version }}
+================================================================
+
+Release:    {{ .Release.Name }}
+Namespace:  {{ .Release.Namespace }}
+App:        {{ .Chart.AppVersion }}
+Environment: {{ .Values.global.env | default "local" }}
+
+--- Workloads deployed ---
+
+  API:     mobeats-kb-api    ({{ .Values.api.replicaCount | default 1 }} replica(s))
+  Worker:  mobeats-kb-worker ({{ .Values.worker.replicaCount | default 1 }} replica(s))
+  RAG:     mobeats-kb-rag    ({{ .Values.rag.replicaCount | default 1 }} replica(s))
+
+--- Health check ---
+
+  kubectl get pods -n {{ .Release.Namespace }}
+  kubectl logs -n {{ .Release.Namespace }} -l app.kubernetes.io/component=api --tail=50
+
+  Or via task runner (from repo root):
+    task logs -- api
+
+--- API endpoint ---
+
+{{- if .Values.api.ingress.enabled }}
+  http://{{ .Values.api.ingress.host | default "kb.local" }}/health
+  (Make sure {{ .Values.api.ingress.host | default "kb.local" }} → 127.0.0.1 in /etc/hosts or C:\Windows\System32\drivers\etc\hosts)
+{{- else }}
+  Ingress disabled. Port-forward to reach the API:
+    kubectl port-forward -n {{ .Release.Namespace }} svc/mobeats-kb-api 8000:8000
+    curl http://localhost:8000/health
+{{- end }}
+
+--- In-cluster services ---
+
+{{- if index .Values "cloudnative-pg" "enabled" }}
+  PostgreSQL: CloudNativePG operator installed. Cluster CRD in templates/postgres-cluster.yaml (B1).
+{{- else }}
+  PostgreSQL: Using external → {{ .Values.externalPostgres.host }}
+{{- end }}
+{{- if .Values.opensearch.enabled }}
+  OpenSearch: in-cluster (single-node, hostpath storage)
+{{- else }}
+  OpenSearch: Using external → {{ .Values.externalOpenSearch.host }}
+{{- end }}
+{{- if .Values.minio.enabled }}
+  MinIO: in-cluster (S3-compatible object storage, hostpath)
+{{- else }}
+  S3: Using external → {{ .Values.externalS3.endpoint }}
+{{- end }}
+{{- if .Values.redis.enabled }}
+  Redis: in-cluster (cache + queue + JWT blacklist)
+{{- else }}
+  Redis: Using external → {{ .Values.externalRedis.host }}
+{{- end }}
+
+--- Next steps ---
+
+  B1: Deploy CloudNativePG Cluster CRD, Alembic migrations, seed data
+  B2: Auth with Keycloak, JWT blacklist activation
+  B3: Document ingestion pipeline (RAG nodes + workers)
+
+  See docs/setup/local-k8s.md for cluster setup and PVC gotchas.
+================================================================

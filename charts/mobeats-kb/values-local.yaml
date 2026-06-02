@@ -1,0 +1,67 @@
+# values-local.yaml — Docker Desktop K8s (in-cluster, all services enabled)
+# Use: helm upgrade --install mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local.yaml -n mobeats-kb-local
+# Or:  task up
+#
+# All data services deployed in-cluster; external* flags disabled.
+# StorageClass: hostpath (Docker Desktop default — data lives in the Docker VM, not the Windows host)
+# See docs/setup/local-k8s.md §Gotchas for PVC hostpath caveats.
+
+global:
+  namespace: mobeats-kb-local
+  env: local
+
+# In-cluster services: ALL enabled
+cloudnative-pg:
+  enabled: true
+
+opensearch:
+  enabled: true
+  replicas: 1
+  resources:
+    requests:
+      memory: "1Gi"
+    limits:
+      memory: "2Gi"
+  persistence:
+    storageClass: "hostpath"
+    size: 5Gi
+  config:
+    discovery.type: single-node
+
+minio:
+  enabled: true
+  # Local dev runs a single MinIO pod. The official chart defaults to distributed
+  # mode (16 drives = 16 pods), which is wrong for a laptop cluster and starves RAM (R2).
+  mode: standalone
+  replicas: 1
+  resources:
+    requests:
+      memory: "256Mi"
+    limits:
+      memory: "512Mi"
+  persistence:
+    storageClass: "hostpath"
+    size: 5Gi
+  rootUser: minio-admin
+  rootPassword: minio-secret-dev
+
+redis:
+  enabled: true
+
+# External services: ALL disabled (using in-cluster above)
+externalPostgres:
+  enabled: false
+
+externalRedis:
+  enabled: false
+
+externalOpenSearch:
+  enabled: false
+
+externalS3:
+  enabled: false
+
+api:
+  ingress:
+    enabled: true
+    host: "kb.local"

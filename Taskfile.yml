@@ -1,0 +1,61 @@
+version: "3"
+
+# Mobeats Knowledge Base — Root Taskfile
+# All commands are cross-platform (Windows/Mac/Linux).
+# No Unix-only commands (rm -rf, cp, etc.) — uses helm/kubectl/uv which are all cross-platform.
+# See ADR-013 for the choice of Taskfile over Makefile (Windows-first rationale).
+
+includes:
+  backend:
+    taskfile: ./apps/backend/Taskfile.yml
+    dir: ./apps/backend
+  frontend:
+    taskfile: ./apps/frontend/Taskfile.yml
+    dir: ./apps/frontend
+    optional: true
+
+vars:
+  NAMESPACE: mobeats-kb-local
+  RELEASE: mobeats-kb
+  CHART: ./charts/mobeats-kb
+
+tasks:
+  context:
+    desc: "Show & switch to the local K8s context (docker-desktop), list namespaces"
+    cmds:
+      - kubectl config use-context docker-desktop
+      - kubectl get namespaces
+
+  up:
+    desc: "Deploy the umbrella chart into the local cluster (full profile)"
+    cmds:
+      - kubectl get namespace {{.NAMESPACE}} || kubectl create namespace {{.NAMESPACE}}
+      - helm dependency update {{.CHART}}
+      - helm upgrade --install {{.RELEASE}} {{.CHART}} -n {{.NAMESPACE}} -f {{.CHART}}/values-local.yaml
+
+  up:minimal:
+    desc: "Deploy with the RAM-restricted profile (R2 mitigation — Windows daily dev, requires ≥8 GB to Docker Desktop)"
+    cmds:
+      - kubectl get namespace {{.NAMESPACE}} || kubectl create namespace {{.NAMESPACE}}
+      - helm dependency update {{.CHART}}
+      - helm upgrade --install {{.RELEASE}} {{.CHART}} -n {{.NAMESPACE}} -f {{.CHART}}/values-local-minimal.yaml
+
+  down:
+    desc: "Uninstall the release from the local cluster (safe if not installed)"
+    cmds:
+      - helm uninstall {{.RELEASE}} -n {{.NAMESPACE}} --ignore-not-found
+
+  logs:
+    desc: "Show recent logs from all mobeats-kb pods in the local namespace. Usage: task logs"
+    cmds:
+      - kubectl logs -n {{.NAMESPACE}} -l app.kubernetes.io/name=mobeats-kb --tail=100 --follow=false
+
+  lint:
+    desc: "Lint everything — delegates to backend:lint (ruff + mypy + import-linter)"
+    cmds:
+      - task: backend:lint
+
+  test:
+    desc: "Run all tests — delegates to backend:test (pytest with coverage)"
+    cmds:
+      - task: backend:test

@@ -1,0 +1,79 @@
+# values-local-minimal.yaml — RAM-restricted profile for daily dev on Windows (R2 mitigation)
+# Use: helm upgrade --install mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-local-minimal.yaml -n mobeats-kb-local
+# Or:  task up:minimal
+#
+# REQUIREMENTS: Docker Desktop must have ≥8 GB RAM assigned (Settings → Resources → Memory)
+#
+# This profile is for DAY-TO-DAY development when you don't need the full stack.
+# Turn on specific heavy services only when working on that feature block:
+#   - opensearch: keep on (needed for search — reduced resources)
+#   - signoz: OFF (enable only for B7 observability work)
+#   - keycloak: OFF (use a JWT stub/mock for non-auth feature dev)
+#   - ollama: OFF (enable only for B4 embeddings work)
+#
+# Full stack profile: use values-local.yaml (requires ≥16 GB RAM recommended)
+
+global:
+  namespace: mobeats-kb-local
+  env: local
+
+cloudnative-pg:
+  enabled: true
+
+opensearch:
+  enabled: true
+  replicas: 1
+  # Reduced resources for RAM-constrained Windows dev
+  resources:
+    requests:
+      memory: "512Mi"
+    limits:
+      memory: "1Gi"
+  persistence:
+    storageClass: "hostpath"
+    size: 5Gi
+  config:
+    discovery.type: single-node
+
+minio:
+  enabled: true
+  # Single MinIO pod. The official chart defaults to distributed mode (16 pods),
+  # which is wrong for a laptop cluster and starves RAM (R2).
+  mode: standalone
+  replicas: 1
+  resources:
+    requests:
+      memory: "128Mi"
+    limits:
+      memory: "256Mi"
+  persistence:
+    storageClass: "hostpath"
+    size: 2Gi
+  rootUser: minio-admin
+  rootPassword: minio-secret-dev
+
+redis:
+  enabled: true
+
+# Heavy/optional services: DISABLED in minimal profile
+signoz:
+  enabled: false   # Enable only when working on B7 (observability)
+
+keycloak:
+  enabled: false   # Enable only when working on B2 (auth); use JWT stub for other features
+
+ollama:
+  enabled: false   # Enable only when working on B4 (embeddings)
+
+# External services: ALL disabled (using in-cluster above)
+externalPostgres:
+  enabled: false
+
+externalRedis:
+  enabled: false
+
+externalOpenSearch:
+  enabled: false
+
+externalS3:
+  enabled: false

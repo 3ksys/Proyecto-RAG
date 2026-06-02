@@ -1,0 +1,31 @@
+version: "3"
+
+# apps/backend/Taskfile.yml — Backend task runner
+# Included from the root Taskfile.yml as 'backend:*'
+# All paths relative to apps/backend/ (the dir: in the root includes).
+# Cross-platform: no Unix-only commands; uses uv run for all Python tooling.
+
+tasks:
+  install:
+    desc: "Sync Python dependencies with uv (creates/updates .venv)"
+    cmds:
+      - uv sync
+
+  lint:
+    desc: "Run full lint suite: ruff check + ruff format --check + mypy strict + import-linter"
+    cmds:
+      - uv run ruff check .
+      - uv run ruff format --check .
+      - uv run mypy src
+      - uv run lint-imports
+
+  format:
+    desc: "Auto-format Python code with ruff (applies fixes in place)"
+    cmds:
+      - uv run ruff format .
+      - uv run ruff check --fix .
+
+  test:
+    desc: "Run pytest with coverage (smoke tests + all tests found under tests/)"
+    cmds:
+      - uv run pytest -v

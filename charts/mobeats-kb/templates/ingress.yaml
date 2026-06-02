@@ -1,0 +1,26 @@
+{{- if .Values.api.ingress.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mobeats-kb-api
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" | quote }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "api" "root" .) | nindent 4 }}
+  annotations:
+    # ingress-nginx controller (installed per docs/setup/local-k8s.md)
+    kubernetes.io/ingress.class: nginx
+    nginx.ingress.kubernetes.io/rewrite-target: /
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: {{ .Values.api.ingress.host | default "kb.local" | quote }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: mobeats-kb-api
+                port:
+                  name: http
+{{- end }}
