@@ -1,8 +1,105 @@
-# AI-Knowledgebase
+# Mobeats Knowledge Base
 
+Plataforma de gestión del conocimiento con capacidades RAG (Retrieval-Augmented Generation)
+orientada a equipos de QA y producto. Arquitectura hexagonal Python/FastAPI, Kubernetes-native,
+cloud-agnostic (Docker Desktop local ↔ AWS EKS en producción).
 
+---
 
-## Getting started
+## Prerrequisitos
+
+| Herramienta | Versión mínima | Instalación |
+|-------------|----------------|-------------|
+| [uv](https://docs.astral.sh/uv/) | ≥0.5 | `curl -LsSf https://astral.sh/uv/install.sh \| sh` |
+| [task](https://taskfile.dev) | ≥3.0 | `scoop install task` / `brew install go-task` |
+| [kubectl](https://kubernetes.io/docs/tasks/tools/) | ≥1.28 | Incluido con Docker Desktop |
+| [helm](https://helm.sh/docs/intro/install/) | ≥3.14 | `scoop install helm` / `brew install helm` |
+| [docker](https://www.docker.com/products/docker-desktop/) | Docker Desktop ≥4.x con K8s habilitado | Ver `docs/setup/local-k8s.md` |
+| [lens](https://k8slens.dev/) | ≥2024 | Descarga desde k8slens.dev |
+
+---
+
+## Instalación
+
+```bash
+# 1. Clonar el repositorio
+git clone https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase.git
+cd ai-knowledgebase
+
+# 2. Instalar dependencias del backend
+uv sync --directory apps/backend
+
+# 3. Ver tareas disponibles
+task --list
+```
+
+---
+
+## Desarrollo local
+
+```bash
+# Activar contexto de Kubernetes local (Docker Desktop)
+task context
+
+# Levantar el stack completo en el cluster local
+task up
+
+# Levantar con perfil RAM-restringido (recomendado para dev diario con <16GB RAM)
+task up:minimal
+
+# Correr linting (ruff + mypy + import-linter)
+task lint
+
+# Correr tests
+task test
+
+# Ver logs de un componente
+task logs -- api
+
+# Bajar el stack
+task down
+```
+
+Ver `docs/setup/local-k8s.md` para la guía completa de configuración del cluster Kubernetes local.
+
+---
+
+## Arquitectura
+
+El backend sigue una arquitectura hexagonal estricta: el dominio es puro (cero SDKs externos),
+los puertos definen contratos por protocolo (S3 API, OIDC, Redis protocol), y los adaptadores
+son el único lugar donde viven los SDKs de terceros.
+
+- Documentación: [`docs/architecture/mobeats-knowledgebase-architecture.md`](docs/architecture/mobeats-knowledgebase-architecture.md)
+- Diseño técnico de fundación: [`openspec/changes/bloque-0-fundacion/design.md`](openspec/changes/bloque-0-fundacion/design.md)
+
+```
+api → application → ports ← infrastructure/adapters
+               ↓
+            domain  (puro: solo stdlib + pydantic)
+```
+
+El swap local↔AWS se hace únicamente cambiando el archivo de values de Helm:
+- `values-local.yaml` → servicios in-cluster (CloudNativePG, OpenSearch, Redis, MinIO)
+- `values-aws.yaml` → servicios gestionados de AWS (RDS, ElastiCache, OpenSearch Service, S3)
+
+---
+
+## ADRs
+
+Las decisiones de arquitectura están documentadas en [`docs/adr/`](docs/adr/).
+
+Decisiones clave de B0:
+- [ADR-001](docs/adr/ADR-001-python-fastapi-backend.md) — Backend: Python + FastAPI
+- [ADR-008](docs/adr/ADR-008-queue-arq.md) — Cola de tareas: Arq
+- [ADR-011](docs/adr/ADR-011-cloudnativepg-official-charts.md) — Postgres+pgvector: CloudNativePG
+- [ADR-012](docs/adr/ADR-012-package-manager-uv.md) — Package manager: uv
+- [ADR-013](docs/adr/ADR-013-task-runner-taskfile.md) — Task runner: Taskfile
+- [ADR-015](docs/adr/ADR-015-local-k8s-docker-desktop-lens.md) — K8s local: Docker Desktop + Lens
+
+---
+
+## Getting started (GitLab)
 
 To make it easy for you to get started with GitLab, here's a list of recommended next steps.
 

@@ -1,0 +1,84 @@
+# values-aws.yaml — EKS / AWS (managed services, in-cluster services disabled)
+# Use: helm upgrade --install mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-aws.yaml -n mobeats-kb-prod
+#
+# All data services are AWS-managed (RDS, ElastiCache, AWS OpenSearch Service, S3).
+# Replace "REPLACE_ME" values with actual endpoints from your Terraform output (B8).
+# Secrets are expected as Kubernetes Secrets in the target namespace.
+
+global:
+  namespace: mobeats-kb-prod
+  env: prod
+
+# In-cluster services: ALL disabled (using AWS managed services below)
+cloudnative-pg:
+  enabled: false
+
+opensearch:
+  enabled: false
+
+minio:
+  enabled: false
+
+redis:
+  enabled: false
+
+# External services: ALL enabled pointing to AWS managed endpoints
+externalPostgres:
+  enabled: true
+  host: "REPLACE_ME"   # e.g., mydb.cluster-xyz.us-east-1.rds.amazonaws.com
+  port: 5432
+  database: "mobeats_kb"
+  secretRef: "pg-creds"
+
+externalRedis:
+  enabled: true
+  host: "REPLACE_ME"   # e.g., mycluster.abc123.use1.cache.amazonaws.com
+  port: 6379
+  secretRef: "redis-creds"
+
+externalOpenSearch:
+  enabled: true
+  host: "REPLACE_ME"   # e.g., search-my-domain.us-east-1.es.amazonaws.com
+  port: 443
+  secretRef: "opensearch-creds"
+
+externalS3:
+  enabled: true
+  endpoint: "REPLACE_ME"   # e.g., https://s3.us-east-1.amazonaws.com
+  bucket: "mobeats-kb-prod"
+  region: "us-east-1"
+  secretRef: "s3-creds"
+
+# Production resource requests (tune as needed)
+api:
+  replicaCount: 2
+  resources:
+    requests:
+      memory: "512Mi"
+      cpu: "250m"
+    limits:
+      memory: "1Gi"
+      cpu: "1000m"
+  ingress:
+    enabled: true
+    host: "kb.mobeats.com.ar"
+
+worker:
+  replicaCount: 2
+  resources:
+    requests:
+      memory: "512Mi"
+      cpu: "250m"
+    limits:
+      memory: "1Gi"
+      cpu: "1000m"
+
+rag:
+  replicaCount: 2
+  resources:
+    requests:
+      memory: "512Mi"
+      cpu: "250m"
+    limits:
+      memory: "1Gi"
+      cpu: "1000m"

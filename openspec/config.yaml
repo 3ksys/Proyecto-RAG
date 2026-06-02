@@ -4,30 +4,37 @@ mode: hybrid
 
 context: |
   Product: Mobeats Knowledge Platform — enterprise AI knowledge management
-  Stack: Next.js 14, LangGraph + Claude API, PostgreSQL + pgvector, OpenSearch, BullMQ + Redis, EKS, Terraform
-  Architecture: multi-tenant (K8s namespace + RLS), event-driven ingestion, hybrid RAG (semantic + BM25 + RRF)
-  Auth: AWS Cognito multi-tenant + RBAC Service (Node.js), JWT RS256, real-time revocation
-  Observability: OpenTelemetry + SigNoz + CloudWatch, custom LLM spans
-  CI/CD: GitLab, 6 stages, blue-green deploy, QA Gate (RAGAS + Playwright + k6)
-  IaC: Terraform modular, workspaces dev/staging/prod, remote state S3 + DynamoDB locking
+  Architecture principle: Kubernetes-native, cloud-agnostic, AWS-first (standard protocols, NO vendor SDKs)
+  Backend: Python + FastAPI (single language for API + workers), hexagonal architecture (ports & adapters)
+  Frontend: Next.js 14 + TailwindCSS (atomic design)
+  AI/RAG: LangGraph + Claude API, hybrid RAG (semantic pgvector + BM25 OpenSearch + RRF)
+  Data: PostgreSQL + pgvector (CloudNativePG operator), OpenSearch, MinIO→S3, Redis
+  Queue: Arq (async, Redis-backed) — NOT BullMQ (Node)
+  Auth: OIDC/OAuth2 — Keycloak local, Cognito on AWS (both OIDC), JWT + Redis blacklist revocation
+  Packaging: Helm umbrella chart + values-{local,aws}; local K8s via Docker Desktop + Lens
+  Observability: OpenTelemetry + SigNoz, custom LLM spans
+  CI/CD: GitLab CI (git.mobeats.com.ar), Container Registry, K8s-native runners
+  IaC: Terraform modular (EKS/RDS/...) for cloud provisioning; Helm for workloads
+  Package manager: uv (Python)
   Requirements: docs/requirements/prd-knowledge-platform-v1.0.0.md
+  Roadmap: docs/planning/implementation-roadmap-v0.1.0.md (9 bloques B0-B8)
 
-strict_tdd: false
+strict_tdd: true
 
 testing:
-  strict_tdd: false
-  reason: greenfield project — no test runner detected yet
-  note: re-run sdd-init after stack is bootstrapped to enable Strict TDD Mode
-  test_runner: null
+  strict_tdd: true
+  reason: pytest stack bootstrapped in B0 (apps/backend, uv) — Strict TDD active for B3+
+  detected: 2026-06-02
+  test_runner: "uv run pytest"
   layers:
-    unit: false
-    integration: false
-    e2e: false
-  coverage: false
+    unit: true          # pytest + pytest-asyncio
+    integration: true   # httpx + testcontainers
+    e2e: false          # no playwright/cypress/selenium yet (tests/e2e/ scaffolded, empty)
+  coverage: true        # pytest-cov (--cov=mobeats_kb)
   quality_tools:
-    linter: false
-    type_checker: false
-    formatter: false
+    linter: true        # ruff
+    type_checker: true  # mypy strict
+    formatter: true     # ruff format
 
 rules:
   proposal:

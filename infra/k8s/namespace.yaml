@@ -1,0 +1,30 @@
+# namespace.yaml — Mobeats Knowledge Platform namespace manifests
+#
+# Apply with: kubectl apply -f infra/k8s/namespace.yaml
+# This is idempotent — safe to run multiple times.
+# See docs/setup/local-k8s.md §4 for context on these namespaces.
+#
+# Namespaces:
+#   mobeats-kb-local  — app workloads + in-cluster data services (local dev)
+#   mobeats-kb-infra  — platform operators (CloudNativePG operator, ingress-nginx)
+#
+# Staging and prod namespaces (mobeats-kb-staging, mobeats-kb-prod) are
+# created during B8 EKS deploy — not needed for local dev.
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mobeats-kb-local
+  labels:
+    app.kubernetes.io/part-of: mobeats-kb
+    mobeats.io/env: local
+
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: mobeats-kb-infra
+  labels:
+    app.kubernetes.io/part-of: mobeats-kb
+    mobeats.io/env: local

@@ -1,0 +1,20 @@
+deploy-staging:
+  stage: deploy-staging
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  script:
+    - echo "placeholder — helm upgrade en EKS staging, implementar en B8"
+  when: manual
+
+qa-gate:
+  stage: qa-gate
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  script:
+    - echo "placeholder — RAGAS + Playwright + k6, implementar en B5/B6"
+  when: manual
+
+deploy-prod:
+  stage: deploy-prod
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  script:
+    - echo "placeholder — deploy blue-green en EKS prod, implementar en B8"
+  when: manual

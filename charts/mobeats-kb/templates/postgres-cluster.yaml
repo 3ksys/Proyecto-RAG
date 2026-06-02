@@ -1,0 +1,16 @@
+{{/*
+postgres-cluster.yaml — CloudNativePG Cluster CRD placeholder.
+
+TODO B1: Activate after:
+  1. Q4 resolved — pgvector image source decided (see design.md §9 Q4):
+     Option A: ghcr.io/cloudnative-pg/postgresql:16-pgvector (community)
+     Option B: custom image from infra/docker/postgres-pgvector/
+  2. Q3 resolved — Redis chart vendor decided (see design.md §9 Q3)
+
+The operator itself is installed via the cloudnative-pg dependency in Chart.yaml.
+This file will hold the Cluster CR (the actual Postgres instance with pgvector).
+See design.md §3.1 for the operator vs Cluster distinction.
+
+Template is intentionally empty in B0 to avoid deploying an unconfigured cluster.
+*/}}
+{{- /* B0 placeholder: Cluster CRD will be added here in B1 after Q3+Q4 decisions */ -}}

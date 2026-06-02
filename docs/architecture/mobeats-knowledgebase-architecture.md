@@ -2,12 +2,14 @@
 
 | Campo | Valor |
 |-------|-------|
-| Versión | 0.1.0 |
-| Fecha | 16 de abril de 2026 |
-| Estado | Draft |
-| Basado en | PRD v1.0.0 |
+| Versión | 0.2.0 |
+| Fecha | 2026-06-01 |
+| Estado | Activo |
+| Basado en | PRD v1.0.0, Design Técnico B0 (bloque-0-fundacion) |
 
 > Este documento describe la arquitectura del sistema desde una perspectiva de alto nivel. Es un documento vivo — se actualiza a medida que las decisiones de implementación se concretan.
+>
+> **v0.2.0 — Cambios respecto de v0.1.0:** pivote a arquitectura cloud-agnostic y Kubernetes-native. El entorno local basado en `docker-compose` queda **DEROGADO** (ver ADR-015). El RBAC Service en Node.js queda **DEROGADO** (ver ADR-001 y ADR-008). La cola BullMQ queda **DEROGADA** (ver ADR-008). Se incorpora la arquitectura hexagonal Python/FastAPI, Arq como cola, GitLab CI con 6 stages, y la tabla de equivalencias local↔AWS.
 
 ---
 
@@ -39,8 +41,8 @@ graph TB
     end
 
     subgraph Auth["Auth & RBAC"]
-        COGNITO["AWS Cognito\nUser Pools"]
-        RBAC["RBAC Service\nNode.js"]
+        IDP["OIDC IdP\n(Keycloak local / Cognito AWS)"]
+        RBAC["RbacService\napplication/services/rbac.py\n(Python — hexagonal)"]
     end
 
     subgraph API["API Layer"]
@@ -48,8 +50,8 @@ graph TB
     end
 
     subgraph Processing["Procesamiento"]
-        QUEUE["BullMQ\n+ Redis"]
-        INGEST["Ingestion Workers"]
+        QUEUE["Arq\n+ Redis"]
+        INGEST["Ingestion Workers\n(Python/Arq)"]
         EMBED["Embedding Service\nBGE-m3 + Ollama"]
         RAG["RAG Engine\nLangGraph"]
         LLM["Claude API\n/ Bedrock"]
@@ -76,7 +78,7 @@ graph TB
 
     UI & BOT & MCP --> CF --> ALB
     ALB --> RBAC
-    RBAC --> COGNITO
+    RBAC --> IDP
     RBAC --> APIGW
 
     APIGW --> QUEUE
@@ -116,37 +118,43 @@ graph TB
 
 ### 3.3 Capa de Auth y RBAC
 
+> **v0.2.0 — RBAC Service en Node.js: DEROGADO** (ADR-001). El RBAC es ahora un `application/service` dentro del backend Python, no un proceso separado.
+
 | Componente | Tecnología | Responsabilidad |
 |-----------|-----------|----------------|
-| Identity Provider | AWS Cognito | Autenticación, user pools por organización, emisión de JWT |
-| RBAC Service | Node.js | Validación de permisos por recurso antes de cada operación |
+| Identity Provider | OIDC: Keycloak (local) / AWS Cognito (AWS) | Autenticación, emisión de JWT (RS256) con claims `{org_id, project_ids[], roles}` |
+| AuthPort + OIDCAuthAdapter | Python (`python-jose` + JWKS) | Valida firma del JWT + consulta blacklist Redis (`jti`) por cada request |
+| RbacService | `application/services/rbac.py` (Python) | Decide permitir/denegar por recurso antes de ejecutar el use case |
 
-**Flujo de auth resumido:**
+**Flujo de auth v0.2.0:**
 ```
-Cliente → Login con Cognito → JWT (RS256) con claims {org_id, project_ids[], roles}
-        → Cada request incluye JWT en Authorization: Bearer
-        → RBAC Service valida claims → autoriza o rechaza (403)
+Cliente → Login con IdP (Keycloak/Cognito) → JWT (RS256) {org_id, project_ids[], roles}
+        → Cada request: Authorization: Bearer {jwt}
+        → middleware/auth: AuthPort.verify_token() — verifica firma + blacklist Redis
+        → RbacService.authorize() — verifica rol sobre project_id
+        → use case ejecuta si autorizado, ForbiddenError (403) si no
 ```
 
 ### 3.4 Capa de API
 
-Punto de entrada unificado para todas las operaciones de la plataforma. Implementa los 4 endpoints del PRD v1.0.0 (`/query`, `/documents/generate`, `/projects/{id}/sources`, `/validate/test-case`).
+Punto de entrada unificado para todas las operaciones de la plataforma. Implementa los 4 endpoints del PRD v1.0.0 (`/query`, `/documents/generate`, `/projects/{id}/sources`, `/validate/test-case`). Tecnología: **FastAPI** (Python 3.12, arquitectura hexagonal — ADR-001).
 
 - Errores en formato RFC 7807 (Problem Details)
-- Todas las operaciones costosas son asincrónicas (BullMQ)
+- Todas las operaciones costosas son asincrónicas (**Arq** — ADR-008, reemplaza BullMQ)
 - Stateless — no almacena sesión, todo el estado viaja en el JWT
+- OpenAPI generado automáticamente por FastAPI (cumple PRD DoD §10.1)
 
 ### 3.5 Capa de Procesamiento
 
+> **v0.2.0 — BullMQ: DEROGADO** (ADR-008). Reemplazado por Arq (async-native Python, Redis broker).
+
 | Componente | Tecnología | Responsabilidad |
 |-----------|-----------|----------------|
-| Queue | BullMQ + Redis | Cola de jobs async con retry automático y dead-letter queue |
-| Ingestion Workers | — (*) | Descarga, parseo, chunking, coordinación del pipeline |
-| Embedding Service | BGE-m3 vía Ollama | Vectorización de chunks en 768 dimensiones (multilingüe ES+EN) |
-| RAG Engine | LangGraph | Grafo de estados para retrieval híbrido + generación |
+| Queue | **Arq** + Redis | Cola de jobs async con retry y dead-letter (Celery como fallback — ADR-008) |
+| Ingestion Workers | Python / Arq workers | Descarga, parseo, chunking, coordinación del pipeline de ingesta |
+| Embedding Service | BGE-m3 vía Ollama (HTTP) | Vectorización de chunks en 768 dimensiones (multilingüe ES+EN) |
+| RAG Engine | LangGraph (Python) | Grafo de estados para retrieval híbrido + generación |
 | LLM | Claude API / Bedrock | Generación de respuestas y documentos |
-
-> (*) El lenguaje de los workers no está definido — ver gaps del PRD.
 
 ### 3.6 Capa de Almacenamiento
 
@@ -420,24 +428,28 @@ ALB (Application Load Balancer)
     │
     ├──────────────────────────────────────────┐
     ▼                                          ▼
-EKS Cluster (Multi-AZ)               AWS Cognito
-  ├── Node Group: API                  └── User Pools por org
-  │     └── API Gateway pods
+EKS Cluster (Multi-AZ)               OIDC IdP
+  ├── Node Group: API                  └── AWS Cognito (prod)
+  │     └── mobeats-kb-api pods              o Keycloak self-hosted
   ├── Node Group: Workers
-  │     ├── Ingestion Worker pods
+  │     ├── mobeats-kb-worker pods (Arq)
   │     ├── Embedding Service pods (BGE-m3 + Ollama)
   │     └── Doc Gen Worker pods
   └── Node Group: AI / RAG
-        └── RAG Engine pods (LangGraph)
+        └── mobeats-kb-rag pods (LangGraph)
               │
     ┌─────────┼─────────────────────────┐
     ▼         ▼                         ▼
 RDS           ElastiCache               OpenSearch
 PostgreSQL    Redis                     Domain (Multi-AZ)
-+ pgvector    (BullMQ Queue)            (BM25 Index)
-(Multi-AZ)    (Query Cache)
++ pgvector    (Arq Queue + Cache        (BM25 Index)
+(Multi-AZ)     + JWT blacklist)
     │
     └── S3 (Raw Docs + Generated Docs)
+
+Infra K8s (namespace mobeats-kb-infra):
+  CloudNativePG operator (CNCF) — gestiona el Cluster de Postgres
+  ingress-nginx — terminación TLS, routing
 
 Observabilidad:
   OpenTelemetry SDK (en todos los pods)
@@ -447,29 +459,40 @@ Observabilidad:
 
 ### 6.2 Entornos
 
-| Entorno | Escala | Propósito |
-|---------|--------|-----------|
-| `dev` | Mínima (Single-AZ, t3.medium) | Desarrollo local del equipo, feature branches. Auto-destroy fuera de horario. |
-| `staging` | Media (Multi-AZ, t3.large) | QA automatizado, RAGAS + Playwright + k6, demos a cliente. |
-| `prod` | Completa (Multi-AZ, m5.xlarge+, auto-scaling) | Producción. SLA 99.9%. Deploy blue-green. |
+| Entorno | Namespace K8s | Escala | Propósito |
+|---------|--------------|--------|-----------|
+| `local` | `mobeats-kb-local` | Mínima (single-node Docker Desktop K8s) | Desarrollo local con paridad real de chart — ADR-015 |
+| `staging` | `mobeats-kb-staging` | Media (Multi-AZ, t3.large) | QA automatizado, RAGAS + Playwright + k6, demos a cliente |
+| `prod` | `mobeats-kb-prod` | Completa (Multi-AZ, m5.xlarge+, auto-scaling) | Producción. SLA 99.9%. Deploy blue-green |
 
-### 6.3 Equivalencias para desarrollo local
+> El entorno `dev` de la tabla v0.1.0 se reemplaza por `local` (Docker Desktop K8s). El mismo chart Helm corre en local y en staging/prod — solo cambia el archivo de values.
 
-| AWS | Docker local |
-|-----|-------------|
-| RDS PostgreSQL + pgvector | `postgres:16` + extensión pgvector |
-| ElastiCache Redis | `redis:7` |
-| OpenSearch | `opensearchproject/opensearch:2` |
-| S3 | MinIO (S3-compatible) |
-| AWS Cognito | Keycloak |
-| SigNoz (en EKS) | SigNoz Docker Compose |
+### 6.3 Equivalencias local↔AWS
+
+> **v0.2.0 — `docker compose up`: DEROGADO** (ADR-015). El entorno local usa **Kubernetes** (Docker Desktop K8s) con el mismo chart Helm que staging/prod. La única diferencia es el archivo de values. `docker-compose` queda documentado solo como referencia histórica — no es el mecanismo de desarrollo de este proyecto.
+
+| AWS (values-aws.yaml) | Kubernetes local (values-local.yaml) | Protocolo |
+|-----------------------|--------------------------------------|-----------|
+| RDS PostgreSQL + pgvector | CloudNativePG operator + imagen pgvector | Postgres-wire |
+| ElastiCache Redis | Redis (chart oficial in-cluster) | Redis protocol |
+| AWS OpenSearch Service | OpenSearch (chart oficial in-cluster) | OpenSearch API |
+| S3 | MinIO (chart oficial in-cluster, modo standalone) | S3 API |
+| AWS Cognito | Keycloak (in-cluster) | OIDC / OAuth2 |
+| SigNoz en EKS | SigNoz in-cluster (perfil completo) | OTLP |
+
+**Cómo funciona el swap:** el mismo chart Helm, con distinto values file:
 
 ```bash
-# Levantar todo el stack local
-docker compose up
-# → PostgreSQL :5432, Redis :6379, OpenSearch :9200,
-#   MinIO :9000, Keycloak :8080, SigNoz :3301
+# Local (in-cluster, todo prendido)
+task up
+# → helm upgrade --install mobeats-kb charts/mobeats-kb -f values-local.yaml
+
+# Local mínimo (sin SigNoz/Keycloak/Ollama — perfil RAM-restringido)
+task up:minimal
+# → helm upgrade --install mobeats-kb charts/mobeats-kb -f values-local-minimal.yaml
 ```
+
+El backend nunca sabe si atrás hay MinIO o S3: habla S3 API vía `StoragePort`. El chart resuelve el endpoint vía values. Ese es el significado real de cloud-agnostic — no en el PowerPoint, sino en el código y el packaging.
 
 ---
 
@@ -505,51 +528,72 @@ Spans custom en operaciones LLM:
 
 ## 8. Pipeline CI/CD
 
+> **v0.2.0 — Pipeline actualizado:** 6 stages, GitLab CI con includes modularizados (ADR-010). Jobs `lint` y `test` funcionales desde B0. `build`, `deploy-staging`, `qa-gate` y `deploy-prod` son placeholders que se implementan en B3 y B8.
+
 ```
-git push → GitLab CI
+git push → GitLab CI (git.mobeats.com.ar — ADR-010)
 
-Stage 1: BUILD
-  ├── Docker build (multi-stage, imagen optimizada)
-  └── Lint (sin warnings críticos)
+Stage 1: LINT
+  ├── lint:backend — ruff check + ruff format --check + mypy + lint-imports
+  └── (frontend lint — B6)
+  Imagen: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  Regla: solo corre si cambia apps/backend/**
 
-Stage 2: UNIT TESTS
-  └── Cobertura ≥ 80% en todos los servicios
+Stage 2: TEST
+  ├── test:backend — pytest -v (needs: lint:backend)
+  └── Cobertura objetivo ≥ 80% (enforzado desde B3)
 
-Stage 3: INTEGRATION TESTS
-  └── API contracts + connector tests
+Stage 3: BUILD
+  └── build:api — docker build multi-stage + push al registry :5050
+      Tag: ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+      (placeholder en B0 — implementar en B3)
 
 Stage 4: DEPLOY STAGING
-  └── Helm upgrade en EKS staging
-      └── Smoke test: GET /health de cada servicio → 200
+  └── helm upgrade en EKS staging -f values-aws.yaml
+      Smoke test: GET /health → 200
+      (placeholder en B0 — implementar en B8)
 
-Stage 5: QA GATE (los 3 en paralelo — cualquier falla bloquea)
-  ├── RAGAS: Faithfulness ≥ 0.85, Relevancy ≥ 0.80,
-  │          Precision ≥ 0.75, Recall ≥ 0.70
-  ├── Playwright E2E: un flujo crítico por rol
-  └── k6 load: P95 RAG < 2s @ 200 VUs, error rate < 1%
+Stage 5: QA GATE (paralelo — cualquier falla bloquea)
+  ├── RAGAS: Faithfulness ≥ 0.85, Relevancy ≥ 0.80 (B5)
+  ├── Playwright E2E: un flujo crítico por rol (B6)
+  └── k6 load: P95 RAG < 2s @ 200 VUs, error rate < 1% (B8)
 
 Stage 6: DEPLOY PROD (blue-green)
   ├── 10% tráfico → green
-  ├── Health check OK → 50% tráfico → green
-  ├── Health check OK → 100% tráfico → green
+  ├── Health check OK → 50% → green → 100%
   └── Health check FAIL → rollback automático a blue (< 2 min)
+      (placeholder en B0 — implementar en B8)
 ```
 
 ---
 
-## 9. Decisiones Arquitecturales Pendientes
+## 9. Decisiones Arquitecturales
 
-Las siguientes decisiones estaban abiertas al momento de redactar este documento. Se resolverán antes de la implementación de cada fase.
+### 9.1 Resueltas en v0.2.0 (B0)
+
+| # | Decisión | Resolución | ADR |
+|---|----------|-----------|-----|
+| AD-001 | Lenguaje del backend principal | Python ≥3.12 + FastAPI, arquitectura hexagonal | ADR-001 |
+| AD-002 | Mecanismo de revocación JWT | Tokens cortos (~15 min) + blacklist Redis por `jti` | ADR-002 |
+| AD-003 | Schema `config` por tipo de fuente | JSON Schema por `source.type`, discriminated unions Pydantic | ADR-003 |
+| AD-008 | Cola de tareas async | Arq (async-native, Redis broker); Celery como fallback | ADR-008 |
+| AD-010 | Plataforma CI/CD | GitLab CI, 6 stages, K8s executor, registry :5050 | ADR-010 |
+| — | Postgres+pgvector en K8s | CloudNativePG operator (CNCF) + charts oficiales | ADR-011 |
+| — | Package manager Python | uv | ADR-012 |
+| — | Task runner | Taskfile (go-task) | ADR-013 |
+| — | Topología del repo | Monorepo en git.mobeats.com.ar | ADR-014 |
+| — | Kubernetes local | Docker Desktop K8s + Lens; kind como alternativa | ADR-015 |
+
+### 9.2 Pendientes (B1+)
 
 | # | Decisión | Impacto | Estado |
 |---|----------|---------|--------|
-| AD-001 | Lenguaje del backend principal (API + workers) | Alto — define toda la codebase | ⏳ Pendiente |
-| AD-002 | Mecanismo de revocación JWT en tiempo real | Alto — crítico para RBAC | ⏳ Pendiente |
-| AD-003 | Schema `config` por tipo de fuente en `/sources` | Medio — bloquea conectores | ⏳ Pendiente |
-| AD-004 | Modelo de reranking (cross-encoder vs re-scoring) | Medio — afecta calidad RAG | ⏳ Pendiente |
-| AD-005 | Cálculo del campo `confidence` en respuesta query | Bajo — UX solamente | ⏳ Pendiente |
-| AD-006 | Deployment de Whisper (CPU vs GPU node group) | Medio — afecta infra y costos | ⏳ Pendiente |
-| AD-007 | Mecanismo de re-ingesta (replace vs versioning) | Medio — afecta integridad de datos | ⏳ Pendiente |
+| AD-004 | Modelo de reranking (cross-encoder vs RRF) | Medio — afecta calidad RAG | ⏳ Pendiente B4 |
+| AD-005 | Cálculo del campo `confidence` en respuesta query | Bajo — UX | ⏳ Pendiente B4 |
+| AD-006 | Deployment de Whisper (CPU vs GPU node group) | Medio — afecta infra y costos | ⏳ Pendiente B4 |
+| AD-007 | Mecanismo de re-ingesta (replace vs versioning) | Medio — integridad de datos | ⏳ Pendiente B3 |
+| Q3 | Chart de Redis (Valkey vs community chart vs operator) | Medio — broker Arq + cache | ⏳ Pendiente B1 |
+| Q4 | Imagen pgvector para CloudNativePG | Medio — bootstrap del Cluster | ⏳ Pendiente B1 |
 
 ---
 
@@ -559,4 +603,17 @@ Las siguientes decisiones estaban abiertas al momento de redactar este documento
 |-----------|-----------|
 | PRD v1.0.0 | `docs/requirements/prd-knowledge-platform-v1.0.0.md` |
 | RFC-001 MCP Server | `docs/requirements/rfc-001-knowledge-mcp.md` |
+| Design Técnico B0 | `openspec/changes/bloque-0-fundacion/design.md` |
 | SDD Config | `openspec/config.yaml` |
+| ADR-001 — Python+FastAPI | `docs/adr/ADR-001-python-fastapi-backend.md` |
+| ADR-002 — JWT Redis blacklist | `docs/adr/ADR-002-jwt-revocation-redis-blacklist.md` |
+| ADR-003 — Config JSON Schema | `docs/adr/ADR-003-source-config-json-schema.md` |
+| ADR-008 — Cola Arq | `docs/adr/ADR-008-queue-arq.md` |
+| ADR-010 — GitLab CI | `docs/adr/ADR-010-cicd-gitlab-ci.md` |
+| ADR-011 — CloudNativePG | `docs/adr/ADR-011-cloudnativepg-official-charts.md` |
+| ADR-012 — uv | `docs/adr/ADR-012-package-manager-uv.md` |
+| ADR-013 — Taskfile | `docs/adr/ADR-013-task-runner-taskfile.md` |
+| ADR-014 — Monorepo | `docs/adr/ADR-014-monorepo-structure.md` |
+| ADR-015 — K8s local | `docs/adr/ADR-015-local-k8s-docker-desktop-lens.md` |
+| Convenciones de naming | `docs/conventions/naming.md` |
+| Setup K8s local | `docs/setup/local-k8s.md` |

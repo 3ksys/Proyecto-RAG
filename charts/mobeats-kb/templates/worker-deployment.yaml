@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mobeats-kb-worker
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" | quote }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "worker" "root" .) | nindent 4 }}
+spec:
+  replicas: {{ .Values.worker.replicaCount | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "mobeats-kb.componentSelectorLabels" (dict "component" "worker" "root" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mobeats-kb.componentLabels" (dict "component" "worker" "root" .) | nindent 8 }}
+    spec:
+      containers:
+        - name: worker
+          # api and worker share the same image; differentiated by CMD/entrypoint
+          # See ADR-001 §Consequences: one image, two commands (uvicorn vs arq)
+          image: "{{ .Values.image.repository }}/api:{{ include "mobeats-kb.imageTag" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          # Worker entrypoint: arq runtime instead of uvicorn
+          command: ["uv", "run", "arq", "mobeats_kb.infrastructure.workers.main.WorkerSettings"]
+          env:
+            - name: APP_ENV
+              value: {{ .Values.global.env | default "local" | quote }}
+            {{- if .Values.externalRedis.enabled }}
+            - name: REDIS_HOST
+              value: {{ .Values.externalRedis.host | quote }}
+            - name: REDIS_PORT
+              value: {{ .Values.externalRedis.port | default 6379 | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}

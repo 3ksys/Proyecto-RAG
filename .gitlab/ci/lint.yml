@@ -1,0 +1,13 @@
+lint:backend:
+  stage: lint
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  script:
+    - cd apps/backend
+    - uv sync
+    - uv run ruff check .
+    - uv run ruff format --check .
+    - uv run mypy src
+    - uv run lint-imports
+  rules:
+    - changes:
+        - apps/backend/**

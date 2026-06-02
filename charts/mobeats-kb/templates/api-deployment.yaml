@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mobeats-kb-api
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" | quote }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "api" "root" .) | nindent 4 }}
+spec:
+  replicas: {{ .Values.api.replicaCount | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "mobeats-kb.componentSelectorLabels" (dict "component" "api" "root" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mobeats-kb.componentLabels" (dict "component" "api" "root" .) | nindent 8 }}
+    spec:
+      containers:
+        - name: api
+          image: "{{ .Values.image.repository }}/api:{{ include "mobeats-kb.imageTag" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - name: http
+              containerPort: 8000
+              protocol: TCP
+          env:
+            - name: APP_ENV
+              value: {{ .Values.global.env | default "local" | quote }}
+            # External Postgres config (active in values-aws.yaml)
+            {{- if .Values.externalPostgres.enabled }}
+            - name: DATABASE_HOST
+              value: {{ .Values.externalPostgres.host | quote }}
+            - name: DATABASE_PORT
+              value: {{ .Values.externalPostgres.port | default 5432 | quote }}
+            {{- end }}
+            # External Redis config (active in values-aws.yaml)
+            {{- if .Values.externalRedis.enabled }}
+            - name: REDIS_HOST
+              value: {{ .Values.externalRedis.host | quote }}
+            - name: REDIS_PORT
+              value: {{ .Values.externalRedis.port | default 6379 | quote }}
+            {{- end }}
+            # External OpenSearch config (active in values-aws.yaml)
+            {{- if .Values.externalOpenSearch.enabled }}
+            - name: OPENSEARCH_HOST
+              value: {{ .Values.externalOpenSearch.host | quote }}
+            - name: OPENSEARCH_PORT
+              value: {{ .Values.externalOpenSearch.port | default 443 | quote }}
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}

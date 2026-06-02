@@ -1,0 +1,34 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mobeats-kb-rag
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" | quote }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "rag" "root" .) | nindent 4 }}
+spec:
+  replicas: {{ .Values.rag.replicaCount | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "mobeats-kb.componentSelectorLabels" (dict "component" "rag" "root" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mobeats-kb.componentLabels" (dict "component" "rag" "root" .) | nindent 8 }}
+    spec:
+      containers:
+        - name: rag
+          image: "{{ .Values.image.repository }}/api:{{ include "mobeats-kb.imageTag" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          # RAG engine entrypoint: separate process for LangGraph orchestration
+          command: ["uv", "run", "python", "-m", "mobeats_kb.rag"]
+          env:
+            - name: APP_ENV
+              value: {{ .Values.global.env | default "local" | quote }}
+            {{- if .Values.externalOpenSearch.enabled }}
+            - name: OPENSEARCH_HOST
+              value: {{ .Values.externalOpenSearch.host | quote }}
+            - name: OPENSEARCH_PORT
+              value: {{ .Values.externalOpenSearch.port | default 443 | quote }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.rag.resources | nindent 12 }}

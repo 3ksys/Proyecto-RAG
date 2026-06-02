@@ -1,0 +1,139 @@
+[project]
+name = "mobeats-kb"
+version = "0.1.0"
+description = "Mobeats Knowledge Base — hexagonal Python/FastAPI backend"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi",
+    "uvicorn[standard]",
+    "pydantic",
+    "pydantic-settings",
+    "arq",
+    "anthropic",
+    "opensearch-py",
+    "aioboto3",
+    "sqlalchemy[asyncio]",
+    "asyncpg",
+    "alembic",
+    "redis",
+    "python-jose[cryptography]",
+    "httpx",
+    "langgraph",
+    "opentelemetry-sdk",
+    "opentelemetry-instrumentation-fastapi",
+]
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "mypy",
+    "pytest",
+    "pytest-asyncio",
+    "pytest-cov",
+    "import-linter",
+    "testcontainers",
+    "httpx",
+    "anyio[trio]",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mobeats_kb"]
+
+# =============================================================================
+# ruff — linter + formatter (replaces black + isort + flake8)
+# Correction applied: line-length = 100 (design §2.6 is authoritative)
+# =============================================================================
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "C4"]
+# E: pycodestyle errors
+# F: pyflakes
+# I: isort
+# B: flake8-bugbear
+# UP: pyupgrade
+# ASYNC: flake8-async (catches common async bugs)
+# S: flake8-bandit (security)
+# C4: flake8-comprehensions
+
+ignore = [
+    "S101",  # assert statements are fine in tests
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S", "B"]
+
+# =============================================================================
+# mypy — strict type checking
+# =============================================================================
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+exclude = [".venv", "build", "dist"]
+
+# =============================================================================
+# pytest — test runner
+# =============================================================================
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "--cov=mobeats_kb --cov-report=term-missing"
+
+# =============================================================================
+# import-linter — hexagonal boundary enforcement (design §2.2)
+# Runs in CI via: uv run lint-imports
+# Correction applied: opensearchpy (no underscore) — the real module name
+# =============================================================================
+[tool.importlinter]
+root_package = "mobeats_kb"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Hexagonal layers are respected"
+type = "layers"
+layers = [
+    "mobeats_kb.api",
+    "mobeats_kb.rag",
+    "mobeats_kb.application",
+    "mobeats_kb.ports",
+    "mobeats_kb.domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "Domain is pure (no external SDKs)"
+type = "forbidden"
+source_modules = [
+    "mobeats_kb.domain",
+    "mobeats_kb.application",
+]
+forbidden_modules = [
+    "anthropic",
+    "arq",
+    "boto3",
+    "aioboto3",
+    "opensearchpy",
+    "sqlalchemy",
+    "asyncpg",
+    "redis",
+    "httpx",
+]
+
+[[tool.importlinter.contracts]]
+name = "Only adapters touch infrastructure SDKs"
+type = "forbidden"
+source_modules = [
+    "mobeats_kb.domain",
+    "mobeats_kb.application",
+    "mobeats_kb.ports",
+]
+forbidden_modules = [
+    "mobeats_kb.infrastructure",
+]
