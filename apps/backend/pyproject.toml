@@ -88,6 +88,9 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "--cov=mobeats_kb --cov-report=term-missing"
+markers = [
+    "integration: tests that need a real backend (Docker/testcontainers).",
+]
 
 # =============================================================================
 # coverage — BRANCH mode (spec rbac-authorization §cobertura-de-matriz-completa
@@ -129,6 +132,7 @@ type = "forbidden"
 source_modules = [
     "mobeats_kb.domain",
     "mobeats_kb.application",
+    "mobeats_kb.ports",
 ]
 forbidden_modules = [
     "anthropic",
