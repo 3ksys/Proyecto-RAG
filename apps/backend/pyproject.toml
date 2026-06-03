@@ -80,6 +80,17 @@ strict = true
 plugins = ["pydantic.mypy"]
 exclude = [".venv", "build", "dist"]
 
+# python-jose ships NO py.typed marker (verified: 3.5.0 has no inline types and
+# no first-party stubs). The community `types-python-jose` stubs lag the real
+# package, so we treat the SDK as untyped HERE rather than adding a stale stub
+# dependency. The hexagonal contract already confines `jose` to
+# infrastructure/adapters/auth; values crossing that boundary are re-typed
+# explicitly (e.g. the header cast in oidc_adapter._unverified_header), so the
+# untyped surface stays contained to the adapter, not leaked into the domain.
+[[tool.mypy.overrides]]
+module = ["jose.*"]
+ignore_missing_imports = true
+
 # =============================================================================
 # pytest — test runner
 # =============================================================================
@@ -144,6 +155,12 @@ forbidden_modules = [
     "asyncpg",
     "redis",
     "httpx",
+    # `jose` (python-jose) is the OTHER auth-path infrastructure SDK. It was
+    # MISSING here, so a `from jose import jwt` in domain/application/ports passed
+    # CI silently (verified: planting that import left all 3 contracts KEPT). The
+    # design.md guarantee that "nothing outside infrastructure touches jose/httpx"
+    # was false for jose until this line. Now the hexagonal boundary is enforced.
+    "jose",
 ]
 
 [[tool.importlinter.contracts]]
