@@ -34,6 +34,8 @@ dev = [
     "testcontainers",
     "httpx",
     "anyio[trio]",
+    "fakeredis",
+    "pytest-httpx",
 ]
 
 [build-system]
@@ -86,6 +88,20 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "--cov=mobeats_kb --cov-report=term-missing"
+
+# =============================================================================
+# coverage — BRANCH mode (spec rbac-authorization §cobertura-de-matriz-completa
+# manda 100% de RAMAS, no de líneas). The per-module 100% gate is enforced in CI
+# as a dedicated step (NOT in addopts above, to avoid failing other B1 modules
+# that have no coverage yet). NOTE: `-o addopts=""` neutralizes the global
+# `--cov=mobeats_kb` so fail-under is measured ONLY against the rbac module
+# (otherwise the gate sees the whole-package total and fails spuriously):
+#   uv run pytest tests/unit/test_rbac_service.py -o addopts="" \
+#     --cov=mobeats_kb.application.services.rbac --cov-branch --cov-fail-under=100
+# =============================================================================
+[tool.coverage.run]
+branch = true
+source = ["mobeats_kb"]
 
 # =============================================================================
 # import-linter — hexagonal boundary enforcement (design §2.2)

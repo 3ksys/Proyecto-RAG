@@ -32,8 +32,8 @@
 - **GIVEN** `claims = Claims(sub="user-1", org_id="org-1", project_ids=("proj-A",), roles={"proj-A": "analyst"}, jti="jti-1", exp=9999999999)`
 - **AND** se solicita acceso al `project_id = "proj-B"` (proyecto al que el usuario NO pertenece)
 - **WHEN** se llama `rbac.authorize(claims, Action.READ, ProjectId("proj-B"))`
-- **THEN** lanza `ForbiddenError` con mensaje indicando que el usuario no es miembro del proyecto
-- _Verificación pytest:_ `test_non_member_raises_forbidden` — assert `pytest.raises(ForbiddenError)`
+- **THEN** lanza `ForbiddenError` con mensaje **genérico** (`"Forbidden"`) — NO revela si el motivo es falta de membresía o falta de rol (alineado con `forbidden-error-bien-definido`: el motivo exacto va a logs, nunca a la response). El mensaje MUST NOT contener el `project_id` solicitado ni el nombre del rol.
+- _Verificación pytest:_ `test_non_member_raises_forbidden` (assert `pytest.raises(ForbiddenError)`) y `test_non_member_message_does_not_leak` (assert que el mensaje no contiene `"proj-B"`)
 
 #### Scenario: usuario miembro del proyecto con rol adecuado recibe 200
 
@@ -131,6 +131,8 @@ Los tests de `RbacService` MUST cubrir la **matriz completa** de combinaciones `
 ### Requirement: forbidden-error-bien-definido
 
 `ForbiddenError` MUST ser una excepción del dominio de aplicación (no una excepción de FastAPI ni de una librería externa). MUST ser catcheable en el middleware para retornar HTTP 403 con body JSON `{"detail": "Forbidden"}`. MUST NOT exponer detalles internos del usuario ni del rol en la response HTTP.
+
+> **FASE DE VERIFICACIÓN (NO confundir con B2.5).** Los dos escenarios HTTP de abajo (`test_forbidden_error_returns_403`, `test_403_body_does_not_leak_role_info`) ejercitan el **exception handler del middleware**, que es código de la **Fase 5 / B2.4** (`jwt-middleware`), NO de la Fase 1 / B2.5 (`RbacService` puro). En la Fase 1 NO existe app FastAPI ni handler — `RbacService.authorize` es lógica pura sin I/O. Estos escenarios están anclados en **tasks 5.2 (RED) y 5.3b (GREEN)** y MUST verificarse allí. El test de la Fase 1 que cubre la **no-fuga a nivel de dominio** es `test_forbidden_error_does_not_leak_role_or_action` (sobre `str(exc)`), que NO sustituye a los dos tests HTTP. Un verify de B2.5 NO debe declarar estos dos escenarios cubiertos.
 
 #### Scenario: ForbiddenError se captura en el middleware como 403
 
