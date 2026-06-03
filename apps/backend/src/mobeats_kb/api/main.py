@@ -11,6 +11,8 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from mobeats_kb.api.error_handlers import register_exception_handlers
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -33,6 +35,10 @@ app = FastAPI(
     ),
     lifespan=lifespan,
 )
+
+# Map auth/authorization exceptions to HTTP responses (B2.4, design §3.2):
+# AuthError → 401 (WWW-Authenticate: Bearer, generic body), ForbiddenError → 403.
+register_exception_handlers(app)
 
 
 @app.get("/health", summary="Health check", tags=["infra"])

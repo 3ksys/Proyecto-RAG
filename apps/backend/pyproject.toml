@@ -66,6 +66,12 @@ select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "C4"]
 
 ignore = [
     "S101",  # assert statements are fine in tests
+    # B008: "do not call a function in argument defaults". This is the CANONICAL
+    # FastAPI dependency-injection idiom (`param: T = Depends(provider)`) — FastAPI
+    # reads the Depends marker from the default at decoration time, it is not a
+    # mutable-default bug. Ignored project-wide so the auth middleware (B2.4) and
+    # all future routers can use Depends without per-line noqa.
+    "B008",
 ]
 
 [tool.ruff.lint.per-file-ignores]
