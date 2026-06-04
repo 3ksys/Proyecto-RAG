@@ -75,9 +75,18 @@ pytestmark = [
 # --------------------------------------------------------------------------- #
 
 
+# Fixed UUIDs for stable assertions (B3.0: org_id + project_ids MUST be valid UUIDs)
+_TEST_ORG_ID = "550e8400-e29b-41d4-a716-446655440000"
+# Fixed project UUID for stable assertions; callers may override ``project_id``
+# but if they pass a custom string it must also be a valid UUID for B3.0 compliance.
+_TEST_PROJ_DEFAULT = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+_TEST_PROJ_A = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"  # alias
+_TEST_PROJ_B = "6ba7b811-9dad-11d1-80b4-00c04fd430c8"
+
+
 def _claims_payload(
     *,
-    project_id: str = "proj-test",
+    project_id: str = _TEST_PROJ_DEFAULT,
     role: str = "analyst",
     jti: str = "jti-e2e-1",
     exp_offset: int = 3600,
@@ -86,11 +95,13 @@ def _claims_payload(
 
     ``project_ids`` and ``roles_json`` are kept in sync so the membership check
     in RbacService passes for ``project_id`` (unless a test overrides them).
+
+    B3.0: org_id and project_ids must be valid UUIDs.
     """
     now = int(time.time())
     return {
         "sub": "user-1",
-        "org_id": "org-1",
+        "org_id": _TEST_ORG_ID,
         "project_ids": [project_id],
         "roles_json": f'{{"{project_id}": "{role}"}}',
         "jti": jti,
@@ -295,7 +306,7 @@ def test_valid_token_with_sufficient_role_returns_200(
 ) -> None:
     """Valid token, member of proj-test as analyst, READ → 200 (RbacService allows)."""
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
     assert response.json()["action"] == Action.READ
@@ -306,14 +317,14 @@ def test_claims_accessible_in_handler(
 ) -> None:
     """The verified Claims are injected into request.state and readable downstream."""
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
     body = response.json()
     assert body["sub"] == "user-1"
-    assert body["org_id"] == "org-1"
-    assert body["project_ids"] == ["proj-test"]
-    assert body["roles"] == {"proj-test": "analyst"}
+    assert body["org_id"] == _TEST_ORG_ID
+    assert body["project_ids"] == [_TEST_PROJ_DEFAULT]
+    assert body["roles"] == {_TEST_PROJ_DEFAULT: "analyst"}
     assert body["jti"] == "jti-e2e-1"
 
 
@@ -340,7 +351,7 @@ async def test_fixture_token_verifiable(
     claims = await adapter.verify_token(token)
 
     assert isinstance(claims, Claims)
-    assert claims.org_id == "org-1"
+    assert claims.org_id == _TEST_ORG_ID
 
 
 # --------------------------------------------------------------------------- #
@@ -353,7 +364,7 @@ def test_expired_token_returns_401(
 ) -> None:
     """exp 1h in the past → 401, Bearer challenge, generic body (no stack trace)."""
     token = make_jwt_token(_claims_payload(exp_offset=-3600))
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
@@ -386,7 +397,7 @@ def test_revoked_token_returns_401(
     token = make_jwt_token(_claims_payload(jti="jti-revoked"))
 
     # 1. Same token, NOT yet revoked → 200 (proves the token is otherwise valid).
-    before = client.get("/protected/proj-test/resource", headers=_auth(token))
+    before = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
     assert before.status_code == 200
 
     # 2. Logout over HTTP: the REAL adapter.revoke → blacklist.add runs server-side.
@@ -394,7 +405,7 @@ def test_revoked_token_returns_401(
     assert logout.status_code == 200
 
     # 3. Same token, now revoked → 401. The ONLY variable changed was the revoke.
-    after = client.get("/protected/proj-test/resource", headers=_auth(token))
+    after = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert after.status_code == 401
     assert after.headers.get("WWW-Authenticate") == "Bearer"
@@ -432,7 +443,7 @@ def test_viewer_write_returns_403(
     The body MUST be the generic {"detail": "Forbidden"} — no role/action leak.
     """
     token = make_jwt_token(_claims_payload(role="viewer"))
-    response = client.post("/protected/proj-test/resource", headers=_auth(token))
+    response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 403
     body = response.json()
@@ -454,9 +465,9 @@ def test_non_member_project_returns_403(
 
     Authentication SUCCEEDS (valid token); authorization fails (not a member).
     """
-    payload = _claims_payload(project_id="proj-A", role="analyst")
+    payload = _claims_payload(project_id=_TEST_PROJ_A, role="analyst")
     token = make_jwt_token(payload)
-    response = client.get("/protected/proj-B/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_B}/resource", headers=_auth(token))
 
     assert response.status_code == 403
     assert response.json() == {"detail": "Forbidden"}
@@ -476,7 +487,7 @@ def test_valkey_down_fail_closed_returns_401(
     (AuthError) → 401. NEVER fail-open (200) and NEVER 503.
     """
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client_valkey_down.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client_valkey_down.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.status_code not in (200, 503)
@@ -494,7 +505,7 @@ def test_valkey_down_fail_closed_on_write_returns_401(
     HTTP method, so the fail-closed contract must hold for state-changing verbs
     too — a down blacklist must NOT fail-OPEN into an accepted write."""
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client_valkey_down.post("/protected/proj-test/resource", headers=_auth(token))
+    response = client_valkey_down.post(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.status_code not in (200, 503)
@@ -508,7 +519,7 @@ def test_valkey_down_fail_closed_on_write_returns_401(
 
 def test_no_auth_header_protected_endpoint_returns_401(client: TestClient) -> None:
     """No Authorization header → 401 BEFORE any AuthPort call, Bearer challenge."""
-    response = client.get("/protected/proj-test/resource")
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource")
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
@@ -531,7 +542,7 @@ def test_token_for_other_client_rejected(
     payload = _claims_payload(role="analyst")
     payload["aud"] = "otro-client"
     token = make_jwt_token(payload)
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
@@ -553,7 +564,7 @@ def test_token_with_missing_audience_rejected(
     payload = _claims_payload(role="analyst")
     del payload["aud"]
     token = make_jwt_token(payload)
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
@@ -571,7 +582,7 @@ def test_analyst_write_returns_200(
     pair (the negative is viewer→403), proving the WRITE route + status_code wire
     a permitted action through RBAC correctly — not only that it denies."""
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client.post("/protected/proj-test/resource", headers=_auth(token))
+    response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
     assert response.json()["action"] == Action.WRITE
@@ -588,7 +599,7 @@ def test_project_manager_delete_returns_200(
 ) -> None:
     """project_manager DELETE → 200 (matrix grants DELETE to PM)."""
     token = make_jwt_token(_claims_payload(role="project_manager"))
-    response = client.delete("/protected/proj-test/resource", headers=_auth(token))
+    response = client.delete(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
     assert response.json()["action"] == Action.DELETE
@@ -600,7 +611,7 @@ def test_project_manager_admin_returns_403(
     """project_manager ADMIN → 403 — the finest matrix edge: PM has DELETE but NOT
     ADMIN. Exercises the ADMIN action over the wire (only org_admin may ADMIN)."""
     token = make_jwt_token(_claims_payload(role="project_manager"))
-    response = client.post("/protected/proj-test/admin", headers=_auth(token))
+    response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/admin", headers=_auth(token))
 
     assert response.status_code == 403
     assert response.json() == {"detail": "Forbidden"}
@@ -611,7 +622,7 @@ def test_org_admin_admin_returns_200(
 ) -> None:
     """org_admin ADMIN → 200 — the positive half of the ADMIN edge over the wire."""
     token = make_jwt_token(_claims_payload(role="org_admin"))
-    response = client.post("/protected/proj-test/admin", headers=_auth(token))
+    response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/admin", headers=_auth(token))
 
     assert response.status_code == 200
     assert response.json()["action"] == Action.ADMIN
@@ -643,9 +654,9 @@ def test_role_scoped_to_requested_project_e2e(
     now = int(time.time())
     payload = {
         "sub": "user-multi",
-        "org_id": "org-1",
-        "project_ids": ["proj-A", "proj-B"],
-        "roles_json": '{"proj-A": "viewer", "proj-B": "org_admin"}',
+        "org_id": _TEST_ORG_ID,
+        "project_ids": [_TEST_PROJ_A, _TEST_PROJ_B],
+        "roles_json": f'{{"{_TEST_PROJ_A}": "viewer", "{_TEST_PROJ_B}": "org_admin"}}',
         "jti": "jti-multi-role",
         "iss": _ISSUER,
         "aud": _AUDIENCE,
@@ -656,12 +667,12 @@ def test_role_scoped_to_requested_project_e2e(
     token = make_jwt_token(payload)
 
     # viewer-of-A must NOT be able to WRITE on proj-A (no inheritance from B).
-    denied = client.post("/protected/proj-A/resource", headers=_auth(token))
+    denied = client.post(f"/protected/{_TEST_PROJ_A}/resource", headers=_auth(token))
     assert denied.status_code == 403
     assert denied.json() == {"detail": "Forbidden"}
 
     # org_admin-of-B may WRITE on proj-B.
-    allowed = client.post("/protected/proj-B/resource", headers=_auth(token))
+    allowed = client.post(f"/protected/{_TEST_PROJ_B}/resource", headers=_auth(token))
     assert allowed.status_code == 200
     assert allowed.json()["action"] == Action.WRITE
 
@@ -683,7 +694,7 @@ def test_token_missing_jti_returns_401(
     payload = _claims_payload(role="analyst")
     del payload["jti"]
     token = make_jwt_token(payload)
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
@@ -716,7 +727,7 @@ def test_invalid_signature_returns_401(
     ).decode("ascii")
 
     token = make_jwt_token(_claims_payload(role="analyst"), key=other_pem)
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"

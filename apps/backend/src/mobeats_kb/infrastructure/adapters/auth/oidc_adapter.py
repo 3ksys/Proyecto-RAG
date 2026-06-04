@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -246,6 +247,43 @@ class OIDCAuthAdapter(AuthPort):
     # Claim mapping (defensive — mitigates R4 on the consumer side)         #
     # --------------------------------------------------------------------- #
 
+    @staticmethod
+    def _require_uuid(value: str, field: str) -> str:
+        """Validate and CANONICALIZE ``value`` as a UUID; raise AuthenticationError if not.
+
+        DESIGN DECISION (B3.0, G1, design §0.2 + finding B3.0-1):
+          ``Claims.org_id`` and each element of ``project_ids`` MUST be valid UUIDs
+          before they reach the RLS ``::uuid`` cast in Postgres. If a non-UUID value
+          arrives at the cast, Postgres raises an invalid-input-syntax error which
+          surfaces as HTTP 500. This method converts that 500 into a clean 401 at
+          the authentication boundary — BEFORE any SQL is executed.
+
+          CANONICALIZATION (B3.0-1 fix): Python's ``uuid.UUID()`` accepts several
+          non-canonical forms that Postgres ``::uuid`` REJECTS:
+            - URN form:          ``urn:uuid:550e8400-...``  → Postgres rejects
+            - Braces form:       ``{550e8400-...}``         → Postgres rejects
+            - Hex without dashes: ``550e8400e29b...``       → Postgres rejects
+            - Uppercase:          ``550E8400-E29B-...``     → Postgres accepts
+                                                               (case-insensitive),
+                                                               but canonical is lower
+
+          The previous implementation returned ``value`` (the original string)
+          unchanged. This caused HTTP 500 whenever a JWT carried any of these forms.
+          The fix: return ``str(uuid.UUID(value))`` which ALWAYS produces the
+          canonical 8-4-4-4-12 lower-case form that ``::uuid`` accepts.
+
+          ``Claims.org_id`` stays ``str`` — the type of the value object is unchanged.
+          ``set_tenant_guc`` receives the canonical string and passes it to
+          ``set_config`` without conversion. The RLS cast ``::uuid`` always succeeds.
+        """
+        try:
+            canonical = uuid.UUID(value)
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise AuthenticationError(
+                f"claim {field} is not a valid uuid: {value!r}"
+            ) from exc
+        return str(canonical)
+
     def _build_claims(self, payload: dict[str, Any]) -> Claims:
         """Map a verified payload to ``Claims``; any malformation → 401, not 500."""
         # Required standard claims — SECOND layer. jose's require_* already rejects
@@ -268,10 +306,18 @@ class OIDCAuthAdapter(AuthPort):
         except (TypeError, ValueError) as exc:
             raise AuthenticationError("claim 'exp' is not an integer") from exc
 
+        # B3.0 (G1): validate org_id and every project_id as UUID at the border.
+        # This prevents a non-UUID from reaching the ::uuid cast in RLS (→ 500).
+        # Claims.org_id stays str — the type of the value object is unchanged.
+        org_id = self._require_uuid(str(payload["org_id"]), "org_id")
+        validated_project_ids = tuple(
+            self._require_uuid(p, "project_ids[]") for p in project_ids
+        )
+
         return Claims(
             sub=str(payload["sub"]),
-            org_id=str(payload["org_id"]),
-            project_ids=project_ids,
+            org_id=org_id,
+            project_ids=validated_project_ids,
             roles=roles,
             jti=str(payload["jti"]),
             exp=exp,

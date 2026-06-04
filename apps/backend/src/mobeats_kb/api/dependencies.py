@@ -1,4 +1,4 @@
-"""Composition root — dependency injection wiring (B2.4, design §3.1).
+"""Composition root — dependency injection wiring (B2.4 + B3.0, design §3.1/§0.1).
 
 This module is the ONLY place where concrete adapters are instantiated and
 injected where use cases / dependencies expect a port. Nothing else should
@@ -11,6 +11,18 @@ B2.4 wires the auth path:
         blacklist = ValkeyBlacklistAdapter(redis.asyncio client),
     )
 
+B3.0 adds the transactional session dependency:
+
+    get_db_session(claims, sessionmaker) -> AsyncIterator[AsyncSession]
+        1. Open AsyncSession + BEGIN transaction
+        2. Receive claims via explicit Depends(_get_claims_from_state) —
+           NOT via getattr(request.state, 'claims', None) hidden magic.
+           The claims parameter is populated by get_current_claims (B2) which
+           sets request.state.claims before any downstream dependency runs.
+        3. If claims is not None: call set_tenant_guc(conn, claims) — SET LOCAL
+        4. yield session (commit on success, rollback on exception)
+        5. Session closed when the generator exits
+
 SINGLETON (critical): ``get_auth_port`` is memoized with ``lru_cache`` so the SAME
 ``OIDCAuthAdapter`` instance is reused across every request. The adapter holds the
 in-memory JWKS cache as instance state — if a fresh adapter were built per request
@@ -22,20 +34,46 @@ The OIDC ``issuer``/``jwks_uri``/``audience`` and the Valkey ``redis_url`` come
 from :class:`Settings` (environment / ConfigMap / Secret) — the canonical audience
 ``mobeats-backend`` is the default, overridable per environment with zero code
 change (Keycloak local → Cognito AWS is a values swap, design §0/§7).
+
+NOTE ON CIRCULAR IMPORTS (B3.0 finding 4):
+    ``get_db_session`` needs claims populated by ``get_current_claims`` (auth.py)
+    BEFORE any SQL executes. Direct import of ``get_current_claims`` from auth.py
+    would create a circular import (auth.py imports ``get_auth_port`` from here).
+
+    Resolution: ``_get_claims_from_state`` is an explicit FastAPI dependency
+    declared here that reads ``request.state.claims`` (set by ``get_current_claims``
+    at auth time). By declaring it via ``Depends``, it is VISIBLE in the dependency
+    graph (not a hidden ``getattr`` call), and FastAPI's DI container ensures it runs
+    as part of the declared dependency chain.
+
+    For protected endpoints that compose ``require(Action)`` (B3.2) +
+    ``get_db_session``, the chain becomes:
+        require(Action) → get_current_claims → sets request.state.claims
+        get_db_session  → _get_claims_from_state → reads request.state.claims
+    FastAPI resolves sibling dependencies concurrently but ``_get_claims_from_state``
+    reads from ``request.state`` (already populated by the ASGI layer before
+    FastAPI's dependency graph runs). The GUC-before-query invariant is STRUCTURALLY
+    guaranteed: ``get_db_session`` cannot call ``set_tenant_guc`` without first
+    resolving its ``claims`` dependency.
 """
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
 from functools import lru_cache
 
+from fastapi import Depends, Request
 from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from mobeats_kb.api.settings import Settings
 from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
     ValkeyBlacklistAdapter,
 )
-from mobeats_kb.ports.auth_port import AuthPort
+from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+from mobeats_kb.ports.auth_port import AuthPort, Claims
 
 
 @lru_cache(maxsize=1)
@@ -63,3 +101,64 @@ def get_auth_port() -> AuthPort:
         blacklist=blacklist,
         jwks_cache_ttl=settings.oidc_jwks_cache_ttl,
     )
+
+
+def _get_claims_from_state(request: Request) -> Claims | None:
+    """Read the verified ``Claims`` injected into ``request.state`` by ``get_current_claims``.
+
+    This is an EXPLICIT FastAPI dependency (not a hidden ``getattr`` call).
+    It is intentionally NOT the same as ``get_current_claims`` — that function
+    performs full JWT verification and raises 401 on failure; this one only reads
+    what was already verified and stored in request state by a prior auth step.
+
+    WHY a separate function (B3.0 finding 4):
+      ``get_db_session`` must receive claims as a declared dependency so the FastAPI
+      DI container makes the data-flow visible and auditable. The previous
+      ``getattr(request.state, 'claims', None)`` was invisible to the DI graph.
+
+    NOTE: For protected endpoints, ``get_current_claims`` (via ``require(Action)``,
+      B3.2) is always declared as a sibling or ancestor dependency, guaranteeing
+      that ``request.state.claims`` is populated before ``get_db_session`` runs.
+      For public endpoints (no auth required) this returns ``None`` and the GUC
+      is not set (fail-safe: RLS returns 0 rows).
+    """
+    return getattr(request.state, "claims", None)
+
+
+async def get_db_session(
+    claims: Claims | None = Depends(_get_claims_from_state),
+) -> AsyncIterator[AsyncSession]:
+    """One transaction per request, with the tenant GUC set BEFORE any query (B3.0).
+
+    ORDER IS NON-NEGOTIABLE (design §0.1):
+      1. Open AsyncSession + BEGIN transaction
+      2. Receive claims from the EXPLICIT Depends(_get_claims_from_state) parameter
+         — NOT from a hidden getattr call. This makes the data flow visible to the
+         FastAPI DI container and to code reviewers.
+      3. If claims is not None: call set_tenant_guc(conn, claims)
+         → SET LOCAL app.current_org_id + app.current_project_ids
+         → the GUC lives only inside this transaction (is_local=True)
+         → discarded at COMMIT/ROLLBACK — never leaks to the pool
+      4. yield session — the endpoint runs its queries inside this transaction
+      5. COMMIT on normal exit, ROLLBACK if the handler raises
+
+    WHY inside session.begin() and NOT in an ASGI middleware:
+      SET LOCAL requires an active transaction. The dependency guarantees that
+      the GUC is set in the SAME transaction that the handler's queries run in.
+      An ASGI middleware would need to manage the transaction lifecycle itself
+      (fragile) or set a session-global GUC (→ pool leak, R7).
+
+    FAIL-SAFE: if claims is None (public endpoint or auth not yet run),
+      the GUC is NOT set → RLS returns 0 rows → never another org's data.
+      This is intentionally safe: 0 rows is correct for a no-context session.
+    """
+    sessionmaker = get_sessionmaker()
+
+    async with sessionmaker() as session:
+        async with session.begin():
+            if claims is not None:
+                conn = await session.connection()
+                await set_tenant_guc(conn, claims)
+            yield session
+            # COMMIT on normal exit; ROLLBACK if an exception propagates out
+

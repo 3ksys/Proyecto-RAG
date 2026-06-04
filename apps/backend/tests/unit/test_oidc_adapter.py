@@ -83,14 +83,24 @@ def _jwks_doc(public_key: rsa.RSAPublicKey, kid: str) -> dict[str, Any]:
     return {"keys": [_public_jwk(public_key, kid)]}
 
 
+# Fixed UUIDs for stable assertions (B3.0: org_id + project_ids MUST be valid UUIDs)
+_TEST_ORG_ID = "550e8400-e29b-41d4-a716-446655440000"
+_TEST_PROJ_1 = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+_TEST_PROJ_2 = "6ba7b811-9dad-11d1-80b4-00c04fd430c8"
+
+
 def _valid_claims(**overrides: Any) -> dict[str, Any]:
-    """A baseline of valid claims; override individual fields per test."""
+    """A baseline of valid claims; override individual fields per test.
+
+    B3.0: org_id and project_ids MUST be valid UUIDs (validated in _build_claims).
+    Updated from 'org-abc'/'proj-1'/'proj-2' to stable UUID constants.
+    """
     now = int(time.time())
     claims: dict[str, Any] = {
         "sub": "user-123",
-        "org_id": "org-abc",
-        "project_ids": ["proj-1", "proj-2"],
-        "roles_json": json.dumps({"proj-1": "analyst", "proj-2": "viewer"}),
+        "org_id": _TEST_ORG_ID,
+        "project_ids": [_TEST_PROJ_1, _TEST_PROJ_2],
+        "roles_json": json.dumps({_TEST_PROJ_1: "analyst", _TEST_PROJ_2: "viewer"}),
         "jti": "tok-xyz",
         "iss": ISSUER,
         "aud": AUDIENCE,
@@ -559,15 +569,18 @@ async def test_custom_claims_mapped_correctly(
     make_jwt_token: Callable[..., str],
     serve_jwks: Callable[..., None],
 ) -> None:
-    """org_id / project_ids (tuple) / roles (dict) mapped field-by-field."""
+    """org_id / project_ids (tuple) / roles (dict) mapped field-by-field.
+
+    B3.0: uses UUID values for org_id and project_ids (_require_uuid validates them).
+    """
     serve_jwks()
     exp = int(time.time()) + 900
     token = make_jwt_token(
         _valid_claims(
             sub="user-123",
-            org_id="org-abc",
-            project_ids=["proj-1", "proj-2"],
-            roles_json=json.dumps({"proj-1": "analyst", "proj-2": "viewer"}),
+            org_id=_TEST_ORG_ID,
+            project_ids=[_TEST_PROJ_1, _TEST_PROJ_2],
+            roles_json=json.dumps({_TEST_PROJ_1: "analyst", _TEST_PROJ_2: "viewer"}),
             jti="tok-xyz",
             exp=exp,
         )
@@ -576,9 +589,9 @@ async def test_custom_claims_mapped_correctly(
     claims = await adapter.verify_token(token)
 
     assert claims.sub == "user-123"
-    assert claims.org_id == "org-abc"
-    assert claims.project_ids == ("proj-1", "proj-2")
-    assert claims.roles == {"proj-1": "analyst", "proj-2": "viewer"}
+    assert claims.org_id == _TEST_ORG_ID
+    assert claims.project_ids == (_TEST_PROJ_1, _TEST_PROJ_2)
+    assert claims.roles == {_TEST_PROJ_1: "analyst", _TEST_PROJ_2: "viewer"}
     assert claims.jti == "tok-xyz"
     assert claims.exp == exp
 

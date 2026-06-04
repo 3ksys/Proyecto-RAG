@@ -50,3 +50,13 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+asyncpg://mobeats_kb@mobeats-kb-postgres-rw:5432/mobeats_kb"
     )
+
+    # --- Runtime app database URL (B3.0) ------------------------------------- #
+    # DISTINCT from ``database_url`` (owner/Alembic). This URL connects as
+    # ``mobeats_app`` (no BYPASSRLS) — the role the API uses at runtime.
+    # Tests override this via the ``APP_DATABASE_URL`` env var to point at a
+    # testcontainer. Production sets it from the Secret mobeats-kb-postgres-secret.
+    app_database_url: str = (
+        "postgresql+asyncpg://mobeats_app:mobeats_app_local"
+        "@mobeats-kb-postgres-rw:5432/mobeats_kb"
+    )
