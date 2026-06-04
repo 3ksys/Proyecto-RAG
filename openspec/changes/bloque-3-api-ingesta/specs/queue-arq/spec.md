@@ -1,0 +1,107 @@
+# Spec: queue-arq (delta — bloque-3-api-ingesta)
+
+| Campo | Valor |
+|-------|-------|
+| Capability | `queue-arq` |
+| Change | `bloque-3-api-ingesta` |
+| Tarea roadmap | B3.3 + B3.4 |
+| Trazabilidad proposal | §What Changes §3 "Cola Arq sobre Valkey + dead-letter" + §4 "QueuePort + adaptador de cola"; §Riesgos R4 (fail-open en la cola) |
+| Decisiones resueltas | AD-008: Arq (async, Redis-native) sobre Valkey; dead-letter explícito tras N reintentos; `QueuePort` es el único contrato que el dominio/aplicación conoce; `ArqQueueAdapter` vive en `infrastructure/adapters/queue/`; el job lleva `org_id` + `project_id` como tenant context |
+| ADR relacionados | ADR-008 (Arq sobre Valkey), ADR-016 (Valkey protocolo Redis) |
+| Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/adapters/queue/arq_adapter.py` (nuevo), `apps/backend/src/mobeats_kb/infrastructure/workers/` (nuevo) |
+| Depende de | B1 (Valkey corriendo en `mobeats-kb-valkey`), B3.0 (gate) |
+| Habilita | B3.2 (`POST /sources` encola), B3.7 (ingestion worker) |
+| Modo testing | **Strict TDD — pytest** — `uv run pytest apps/backend/tests/unit/test_arq_adapter.py apps/backend/tests/integration/test_queue_arq.py -v --tb=short` |
+
+---
+
+## Nota de testing (Strict TDD)
+
+- **Unit tests** (`test_arq_adapter.py`): `ArqQueueAdapter` con Valkey fake (fakeredis async) — verifican enqueue, get_status, y que el adaptador no exporta Arq fuera de la capa infra.
+- **Integration tests** (`test_queue_arq.py`): testcontainer con Valkey real — verifican retry, dead-letter, y que el tenant context llega al worker.
+
+Los tests de dead-letter MUST existir antes de implementar el worker. El test que verifica que `job_agota_reintentos → dead-letter` DEBE fallar (RED) si no hay dead-letter configurado.
+
+Runner: `uv run pytest apps/backend/tests/ -k "queue or arq" -v --tb=short`
+
+---
+
+## ADDED Requirements
+
+### Requirement: queueport-adaptador-arq
+
+MUST existir `ArqQueueAdapter` que implementa `QueuePort` (`enqueue`, `get_status`) sobre Arq/Valkey. El adaptador MUST ser el único lugar en la codebase donde se importa `arq`. El dominio/aplicación MUST depender solo del `QueuePort` ABC — nunca de Arq directamente.
+
+#### Scenario: enqueue retorna un job_id string
+
+- **GIVEN** un `ArqQueueAdapter` conectado a Valkey (fakeredis async)
+- **WHEN** se llama `await adapter.enqueue("ingest_document", {"source_id": "abc", "org_id": "...", "project_id": "..."}, queue="default")`
+- **THEN** retorna un `str` no vacío (job_id de Arq)
+- _Verificación pytest:_ `test_enqueue_returns_job_id` — assert `isinstance(job_id, str)` y `len(job_id) > 0`
+
+#### Scenario: get_status retorna el estado del job
+
+- **GIVEN** un job encolado con `enqueue(...)`
+- **WHEN** se llama `await adapter.get_status(job_id)`
+- **THEN** retorna un dict con al menos `{"status": "queued" | "in_progress" | "complete" | "failed"}`
+- _Verificación pytest:_ `test_get_status_returns_dict_with_status`
+
+#### Scenario: arq no se importa fuera del adaptador
+
+- **GIVEN** el codebase completo
+- **WHEN** se buscan imports de `arq` en archivos fuera de `infrastructure/adapters/queue/`
+- **THEN** no se encuentra ningún `import arq` ni `from arq` en el dominio, aplicación, ni en otros adaptadores
+- _Verificación pytest:_ `test_arq_not_imported_outside_adapter` — `grep`/`ast.parse` sobre el tree; assert 0 hits fuera del directorio del adaptador
+
+---
+
+### Requirement: worker-base-con-retry
+
+MUST existir un worker base Arq que procese jobs con retry automático con backoff exponencial. El número máximo de reintentos MUST ser configurable (default: 3). El worker MUST registrar el error en logs en cada retry.
+
+#### Scenario: job que falla una vez se reintenta
+
+- **GIVEN** un job handler que falla en el primer intento y tiene éxito en el segundo
+- **AND** `max_tries = 3`
+- **WHEN** el worker procesa el job
+- **THEN** el job se ejecuta 2 veces en total; la segunda ejecución tiene éxito
+- **AND** el estado final del job es `complete`
+- _Verificación pytest:_ `test_job_retried_once_on_failure` — handler con contador de llamadas; assert `call_count == 2`; assert `status == "complete"`
+
+#### Scenario: job que falla N veces se envía a dead-letter
+
+- **GIVEN** un job handler que lanza excepción en cada intento
+- **AND** `max_tries = 3`
+- **WHEN** el worker procesa el job hasta agotar reintentos
+- **THEN** el job NO queda como `in_progress` ni como `queued`
+- **AND** existe un registro en el dead-letter (key dedicada en Valkey o flag en el job)
+- **AND** el estado final del job es `failed`
+- _Verificación pytest:_ `test_job_exhausted_retries_goes_to_dead_letter` — assert `status == "failed"`; assert dead-letter key existe en Valkey
+
+#### Scenario: dead-letter no se pierde silenciosamente
+
+- **GIVEN** un job en dead-letter
+- **WHEN** se consulta el estado con `get_status(job_id)`
+- **THEN** retorna `{"status": "failed", "dead_letter": true, "error": "..."}` (o equivalente)
+- **AND** el job NO aparece como `queued` ni `complete`
+- _Verificación pytest:_ `test_dead_letter_job_status_is_failed`
+
+---
+
+### Requirement: tenant-context-en-el-job
+
+Cada job encolado por B3 (específicamente el job de ingesta) MUST llevar el tenant context (`org_id`, `project_id`) como parte del payload. El worker MUST recibir y poder usar ese context (para invocar la capa de persistencia con RLS correcto en el worker).
+
+#### Scenario: payload del job incluye org_id y project_id
+
+- **GIVEN** un endpoint `POST /projects/{id}/sources` que encola un job de ingesta
+- **WHEN** se hace la request y se inspecciona el payload del job en Valkey
+- **THEN** el payload contiene `org_id` y `project_id` como strings UUID
+- _Verificación pytest:_ `test_ingestion_job_payload_has_tenant_context` — enqueue + inspect Valkey key; assert keys presentes
+
+#### Scenario: worker de ingesta recibe org_id y project_id del payload
+
+- **GIVEN** un job con payload `{"source_id": "...", "org_id": "<uuid>", "project_id": "<uuid>"}`
+- **WHEN** el worker procesa el job
+- **THEN** el handler del worker puede acceder a `ctx["job_payload"]["org_id"]` y `ctx["job_payload"]["project_id"]`
+- _Verificación pytest:_ `test_worker_receives_tenant_context_from_payload`
