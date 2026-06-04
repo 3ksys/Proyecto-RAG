@@ -12,12 +12,14 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
-### Added — Bloque 2: Auth & RBAC
+## [0.3.0] - 2026-06-04
 
-Identidad OIDC agnóstica + autorización por proyecto sobre el sustrato de B1
-(Valkey para revocación, Postgres para RLS). Todo el flujo verificado end-to-end con
-Strict TDD (187 tests; cobertura de los módulos de auth ≥ 90%). Habilita B3 (endpoints
-protegidos) y B6 (login del frontend).
+Auth & RBAC (**Bloque 2**). Identidad OIDC agnóstica + autorización por proyecto sobre el
+sustrato de B1 (Valkey para revocación, Postgres para RLS). Todo el flujo verificado
+end-to-end con Strict TDD (187 tests; cobertura de los módulos de auth ≥ 90%). Habilita
+B3 (endpoints protegidos) y B6 (login del frontend).
+
+### Added
 
 - **RBAC service** (`application/services/rbac.py`) — autorización por membresía a proyecto
   (`project_ids`) + matriz rol×acción para los 5 roles (`org_admin`, `project_manager`,
@@ -182,6 +184,7 @@ que se construyen los bloques B1–B8. Entrega el esqueleto ejecutable y las con
 - `docs/architecture/overview.md` — reemplazado por
   `docs/architecture/mobeats-knowledgebase-architecture.md`.
 
-[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.2.0...dev
+[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.3.0...dev
+[0.3.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.2.0...v0.3.0
 [0.2.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.1.0...v0.2.0
 [0.1.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/tags/v0.1.0
