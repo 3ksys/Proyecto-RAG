@@ -39,3 +39,14 @@ class Settings(BaseSettings):
     # B1 pattern: REDIS_URL from the ConfigMap ``mobeats-kb-valkey-config`` +
     # the password from the Secret ``mobeats-kb-valkey-secret``.
     redis_url: str = "redis://mobeats-kb-valkey:6379/0"
+
+    # --- Postgres / RLS (Alembic env.py + persistence layer) ----------------- #
+    # B1 pattern: the CloudNativePG Service ``mobeats-kb-postgres-rw`` and base
+    # ``mobeats_kb``. The async driver (``postgresql+asyncpg``) is used both by
+    # the Alembic ``env.py`` (migrations, owner role) and at runtime. Tests
+    # override this via the ``DATABASE_URL`` env var to point at a testcontainer.
+    # NOTE: migrations run as the OWNER role (``mobeats_kb``); the app runtime
+    # connects as ``mobeats_app`` (no BYPASSRLS) — different roles, same DB.
+    database_url: str = (
+        "postgresql+asyncpg://mobeats_kb@mobeats-kb-postgres-rw:5432/mobeats_kb"
+    )
