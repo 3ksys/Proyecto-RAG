@@ -94,6 +94,14 @@ minio:
 redis:
   enabled: false
 
+# Keycloak slot (B2 — IdP). Default OFF (heavy JVM); enabled only in values-local.yaml
+# (full profile). First-party Deployment with the official image quay.io/keycloak/keycloak
+# (ADR-018, NOT Bitnami). This base default keeps `helm lint` (which runs against values.yaml,
+# no -f) from a nil-pointer on .Values.keycloak.enabled in the keycloak-*/secrets/postgres
+# templates. In AWS: stays false — Cognito is the IdP.
+keycloak:
+  enabled: false
+
 # --- External services (active in values-aws.yaml when in-cluster is disabled) ---
 
 externalPostgres:

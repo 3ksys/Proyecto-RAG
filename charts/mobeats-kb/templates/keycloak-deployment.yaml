@@ -1,0 +1,151 @@
+{{/*
+keycloak-deployment.yaml — Keycloak IdP (B2.1), FIRST-PARTY template (NOT a chart dep).
+
+Per ADR-018 the Keycloak project publishes NO official Helm chart (maintainers
+declined a Bitnami successor — keycloak/keycloak #42143 / #42170). The ONLY official
+artifact is the container image quay.io/keycloak/keycloak. So Keycloak is deployed
+here as a first-party Deployment pulling that image directly — the same model B1 uses
+for the CNPG Cluster CR. Honours the hard no-Bitnami rule (ADR-011/016/018).
+
+Mode: PRODUCTION `start --import-realm` with a dev HTTP posture (KC_HTTP_ENABLED +
+hostname-strict off + dev admin). This is NOT `start-dev` — persistence is the
+dedicated Postgres DB, NOT H2 in-memory. Do NOT "fix" this to `start-dev`: that would
+reintroduce H2 and the non-reproducibility problem (R3) that ADR-018 explicitly rejected.
+The dev HTTP posture (no TLS, hostname-strict off) is LOCAL-ONLY (see ADR-018) — AWS does
+NOT deploy Keycloak (Cognito).
+
+Persistence: DB `keycloak` (dedicated) inside the B1 CNPG Postgres at
+mobeats-kb-postgres-rw:5432 — created via postInitSQL in postgres-cluster.yaml (8.5).
+Realm: imported declaratively from the mobeats-kb-keycloak-realm ConfigMap mounted at
+/opt/keycloak/data/import/. The confidential client secret is resolved at runtime from
+the env var KC_API_CLIENT_SECRET (Secret mobeats-kb-keycloak-secret) — never committed.
+
+Gated by keycloak.enabled (off in values-local-minimal — R5 — and values-aws — Cognito).
+
+See design.md §1.1/§1.2/§1.3, spec keycloak-realm, ADR-018.
+*/}}
+{{- if .Values.keycloak.enabled }}
+{{- $kc := .Values.keycloak }}
+{{- $img := $kc.image | default dict }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mobeats-kb-keycloak
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "keycloak" "root" .) | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "mobeats-kb.componentSelectorLabels" (dict "component" "keycloak" "root" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mobeats-kb.componentLabels" (dict "component" "keycloak" "root" .) | nindent 8 }}
+      annotations:
+        # Roll the pod when the realm content changes so the import re-runs.
+        checksum/realm: {{ .Files.Get "realm/mobeats-realm.json" | sha256sum }}
+    spec:
+      # Pod-level hardening: the official Keycloak image runs as non-root (UID 1000)
+      # by default, so declaring it explicit documents intent without breaking anything.
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: keycloak
+          # Official Keycloak image (ADR-018) — NOT Bitnami. Pinned in values-local.yaml.
+          image: "{{ $img.repository | default "quay.io/keycloak/keycloak" }}:{{ $img.tag | default "26.5.0" }}"
+          imagePullPolicy: {{ $img.pullPolicy | default "IfNotPresent" }}
+          # Container-level hardening. readOnlyRootFilesystem stays false: Keycloak
+          # writes to /opt/keycloak/data (the import dir + transient runtime state).
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop:
+                - ALL
+          args:
+            - "start"
+            - "--import-realm"
+          env:
+            # --- JVM heap acotado contra el limit de memoria (misma disciplina que
+            #     OpenSearch: -Xmx <= 50% de resources.limits.memory). Sin esto la
+            #     ergonomía de la JVM puede empujar el heap por encima del limit y
+            #     producir OOMKill bajo carga de import/sesiones. Parametrizado en values. ---
+            - name: JAVA_OPTS_KC_HEAP
+              value: {{ $kc.javaOptsHeap | default "-Xms256m -Xmx512m" | quote }}
+            # --- Bootstrap admin (dev only — LOCAL-ONLY posture, ADR-018) ---
+            - name: KC_BOOTSTRAP_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mobeats-kb-keycloak-secret
+                  key: admin-user
+            - name: KC_BOOTSTRAP_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mobeats-kb-keycloak-secret
+                  key: admin-password
+            # --- Confidential client secret — resolves ${KC_API_CLIENT_SECRET} in the realm JSON ---
+            - name: KC_API_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: mobeats-kb-keycloak-secret
+                  key: api-client-secret
+            # --- Database: dedicated `keycloak` DB in the B1 CNPG Postgres (design §1.2) ---
+            - name: KC_DB
+              value: "postgres"
+            - name: KC_DB_URL
+              value: {{ printf "jdbc:postgresql://%s:%d/%s" ($kc.db).host ((($kc.db).port) | int | default 5432) (($kc.db).database) | quote }}
+            - name: KC_DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: mobeats-kb-keycloak-secret
+                  key: db-username
+            - name: KC_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mobeats-kb-keycloak-secret
+                  key: db-password
+            # --- HTTP dev posture (LOCAL-ONLY — no TLS, hostname-strict off) ---
+            - name: KC_HTTP_ENABLED
+              value: "true"
+            - name: KC_HOSTNAME_STRICT
+              value: "false"
+            - name: KC_HEALTH_ENABLED
+              value: "true"
+            - name: KC_METRICS_ENABLED
+              value: "true"
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: management
+              containerPort: 9000
+              protocol: TCP
+          volumeMounts:
+            - name: realm-import
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /realms/mobeats
+              port: http
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 30
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: management
+            initialDelaySeconds: 60
+            periodSeconds: 20
+            failureThreshold: 10
+          resources:
+            {{- toYaml ($kc.resources | default dict) | nindent 12 }}
+      volumes:
+        - name: realm-import
+          configMap:
+            name: mobeats-kb-keycloak-realm
+{{- end }}

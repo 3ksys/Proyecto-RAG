@@ -59,6 +59,24 @@ minio:
 valkey:
   enabled: false
 
+# ---------------------------------------------------------------------------
+# Keycloak (B2.1) — DISABLED in AWS. The AWS IdP is Amazon Cognito (G1 / ADR-018),
+# NOT Keycloak-on-EKS. The OIDCAuthAdapter is IdP-agnostic: it reads issuer/jwksUri/
+# audience from config and validates standard RS256 JWTs, so the swap is values-only,
+# ZERO code changes (R6). Cognito emits RS256 + standard JWKS exactly like Keycloak.
+# ---------------------------------------------------------------------------
+keycloak:
+  enabled: false
+
+# Auth / OIDC slot — Cognito as the external IdP (B8 fills the real user-pool values).
+# audience CANÓNICO = mobeats-backend (Cognito app client id). Hard rule: this MUST match
+# the confidential clientId in the realm JSON and the OIDCAuthAdapter expected_audience —
+# same value end-to-end across local (Keycloak) and AWS (Cognito), so tokens validate (R1).
+auth:
+  issuer: "https://cognito-idp.<region>.amazonaws.com/<user-pool-id>"        # REPLACE_ME (B8 Terraform output)
+  jwksUri: "https://cognito-idp.<region>.amazonaws.com/<user-pool-id>/.well-known/jwks.json"  # REPLACE_ME
+  audience: "mobeats-backend"
+
 # External services: ALL enabled pointing to AWS managed endpoints
 externalPostgres:
   enabled: true

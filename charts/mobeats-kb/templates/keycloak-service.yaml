@@ -1,0 +1,31 @@
+{{/*
+keycloak-service.yaml — ClusterIP Service for Keycloak (B2.1).
+
+Service name `mobeats-kb-keycloak` follows the mobeats-kb-<svc> convention
+(_helpers.tpl, R-new1). The OIDCAuthAdapter (B2.4) reaches the issuer/JWKS at
+http://mobeats-kb-keycloak:8080/realms/mobeats — wired via auth.issuer / auth.jwksUri
+in values-local.yaml. On AWS this Service is absent (keycloak.enabled: false) and the
+adapter points at Cognito instead (values-aws.yaml auth.issuer/jwksUri).
+
+Gated by keycloak.enabled.
+
+See design.md §1.1, spec keycloak-realm.
+*/}}
+{{- if .Values.keycloak.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: mobeats-kb-keycloak
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "keycloak" "root" .) | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "mobeats-kb.componentSelectorLabels" (dict "component" "keycloak" "root" .) | nindent 4 }}
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP
+{{- end }}

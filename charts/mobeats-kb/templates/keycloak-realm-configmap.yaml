@@ -1,0 +1,30 @@
+{{/*
+keycloak-realm-configmap.yaml — declarative realm import for Keycloak (B2.1).
+
+Mounts charts/mobeats-kb/realm/mobeats-realm.json into the Keycloak pod at
+/opt/keycloak/data/import/ so that `start --import-realm` provisions the `mobeats`
+realm reproducibly on a clean cluster (G4 — mitigates R3 "realm no reproducible").
+The console-based manual setup is NOT the provisioning mechanism.
+
+SECURITY (confidential client secret): the realm JSON references the API client
+secret ONLY as the placeholder ${KC_API_CLIENT_SECRET}. Keycloak resolves that env
+var at import time from the Secret mobeats-kb-keycloak-secret (key api-client-secret),
+wired in keycloak-deployment.yaml. The secret material is NEVER materialised into this
+rendered ConfigMap — `helm template` shows the placeholder, not a resolved value.
+
+Gated by keycloak.enabled (off in values-local-minimal — R5 — and values-aws — Cognito).
+
+See design.md §1.3, spec keycloak-realm §realm-mobeats-importado-declarativamente, ADR-018.
+*/}}
+{{- if .Values.keycloak.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mobeats-kb-keycloak-realm
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "keycloak" "root" .) | nindent 4 }}
+data:
+  mobeats-realm.json: |-
+{{ .Files.Get "realm/mobeats-realm.json" | indent 4 }}
+{{- end }}

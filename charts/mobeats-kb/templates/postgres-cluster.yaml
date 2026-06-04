@@ -58,6 +58,30 @@ spec:
       # Idempotent: IF NOT EXISTS is safe on re-runs. Smoke test verifies it (R4).
       postInitApplicationSQL:
         - "CREATE EXTENSION IF NOT EXISTS vector;"
+      {{- if .Values.keycloak.enabled }}
+      # --- Keycloak dedicated DB (B2.1, design §1.2) ---
+      # postInitSQL runs in the `postgres` bootstrap DB — the ONLY place CREATE DATABASE /
+      # CREATE ROLE are valid (postInitApplicationSQL runs inside mobeats_kb and cannot create
+      # databases — gotcha inherited from ADR-017). Gated by keycloak.enabled.
+      #
+      # ⚠️ These hooks run ONCE at PGDATA bootstrap (R-new2): on a CLEAN cluster this is enough.
+      # If the B1 Cluster is already bootstrapped, the `keycloak` DB will NOT be created by a
+      # helm upgrade — create it out-of-band (idempotent psql/job) or re-bootstrap the local
+      # PGDATA (dev data is disposable). The CREATE ROLE is guarded by a DO/IF-NOT-EXISTS block so
+      # a manual re-run is safe; CREATE DATABASE cannot run inside a function block (not
+      # transaction-safe) and is only valid on the clean-bootstrap run anyway.
+      #
+      # Password is the dev throwaway from .Values.secrets.keycloak.dbPassword and MUST match the
+      # db-password key in Secret mobeats-kb-keycloak-secret (consumed by keycloak-deployment.yaml).
+      postInitSQL:
+        - >-
+          DO $$ BEGIN
+          IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'keycloak') THEN
+          CREATE ROLE keycloak LOGIN PASSWORD {{ (.Values.secrets.keycloak).dbPassword | default "keycloak-db-dev-password" | squote }};
+          END IF;
+          END $$;
+        - "CREATE DATABASE keycloak OWNER keycloak;"
+      {{- end }}
 
   storage:
     {{- $storageValues := index $clusterValues "storage" | default dict }}

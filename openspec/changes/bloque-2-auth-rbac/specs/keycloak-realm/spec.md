@@ -23,7 +23,7 @@ Esta capability es **infraestructura declarativa** (Helm/K8s). La verificación 
 
 ### Requirement: keycloak-desplegado-y-gateado
 
-Keycloak MUST desplegarse como dependencia del chart umbrella `charts/mobeats-kb` únicamente cuando `keycloak.enabled: true`. En `values-local-minimal.yaml` MUST configurarse `keycloak.enabled: false` para preservar recursos en entornos con RAM limitada (Windows/Docker Desktop). En `values-local.yaml` MUST configurarse `keycloak.enabled: true`. La imagen MUST ser `quay.io/keycloak/keycloak` (versión fijada en `Chart.yaml`), en cumplimiento de ADR-011 (NO Bitnami) y ADR-018.
+Keycloak MUST desplegarse como template first-party del chart umbrella `charts/mobeats-kb` únicamente cuando `keycloak.enabled: true`. En `values-local-minimal.yaml` MUST configurarse `keycloak.enabled: false` para preservar recursos en entornos con RAM limitada (Windows/Docker Desktop). En `values-local.yaml` MUST configurarse `keycloak.enabled: true`. La imagen MUST ser `quay.io/keycloak/keycloak`, con la versión fijada en `values-local.yaml` bajo `keycloak.image.tag` (Keycloak NO es una dependencia de chart — ADR-018 confirmó que el proyecto no publica chart oficial; se despliega vía template propio sobre la imagen oficial), en cumplimiento de ADR-011 (NO Bitnami) y ADR-018.
 
 #### Scenario: Keycloak habilitado levanta el pod
 
@@ -44,7 +44,7 @@ Keycloak MUST desplegarse como dependencia del chart umbrella `charts/mobeats-kb
 - **GIVEN** el pod de Keycloak corriendo
 - **WHEN** se inspecciona la spec del pod
 - **THEN** `kubectl get pod -n mobeats-kb-local -l app.kubernetes.io/name=keycloak -o jsonpath='{.items[0].spec.containers[0].image}'` retorna una imagen con prefijo `quay.io/keycloak/keycloak:`
-- _Verificación:_ el tag de versión coincide con el fijado en `Chart.yaml` bajo la dependencia de Keycloak
+- _Verificación:_ el tag de versión coincide con el fijado en `values-local.yaml` bajo `keycloak.image.tag` (NO en `Chart.yaml` — Keycloak no es dependencia de chart, ADR-018)
 
 ---
 
@@ -97,7 +97,7 @@ El realm `mobeats` MUST declarar exactamente los 5 roles del PRD: `org_admin`, `
 
 ### Requirement: clients-backend-y-frontend-configurados
 
-El realm MUST incluir un **client confidencial** (`mobeats-backend`) para el backend y un **client público** (`mobeats-frontend`) para el frontend (B6). El client `mobeats-backend` MUST tener habilitado `serviceAccountsEnabled: true` y `clientAuthenticationEnabled: true`. El client `mobeats-frontend` MUST tener `publicClient: true`. Los protocol mappers MUST proyectar `org_id`, `project_ids` y `roles` como claims del JWT (R4 mitigado).
+El realm MUST incluir un **client confidencial** (`mobeats-backend`) para el backend y un **client público** (`mobeats-frontend`) para el frontend (B6). El client `mobeats-backend` MUST tener `serviceAccountsEnabled: true` y MUST tener autenticación de client habilitada — en el formato de import JSON el flag canónico es `publicClient: false` (la admin-console lo muestra como `clientAuthenticationEnabled: true`; ambos representan el mismo invariante: el client requiere secret). El client `mobeats-frontend` MUST tener `publicClient: true`. Los protocol mappers MUST proyectar `org_id`, `project_ids` y `roles` como claims del JWT (R4 mitigado).
 
 #### Scenario: client confidencial mobeats-backend existe
 
