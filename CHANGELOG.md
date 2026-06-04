@@ -12,7 +12,51 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
-<!-- Acumular acá los cambios mergeados a `dev` que aún no forman parte de un release etiquetado. -->
+### Added — Bloque 2: Auth & RBAC
+
+Identidad OIDC agnóstica + autorización por proyecto sobre el sustrato de B1
+(Valkey para revocación, Postgres para RLS). Todo el flujo verificado end-to-end con
+Strict TDD (187 tests; cobertura de los módulos de auth ≥ 90%). Habilita B3 (endpoints
+protegidos) y B6 (login del frontend).
+
+- **RBAC service** (`application/services/rbac.py`) — autorización por membresía a proyecto
+  (`project_ids`) + matriz rol×acción para los 5 roles (`org_admin`, `project_manager`,
+  `analyst`, `qa`, `viewer`); `ForbiddenError` → 403 sin filtrar rol/acción. Aislamiento
+  cross-project verificado (un rol en un proyecto no autoriza en otro).
+- **Revocación de JWT** (AD-002) — `BlacklistPort` + `ValkeyBlacklistAdapter` con TTL =
+  `exp − now`, **fail-closed**: si Valkey no responde, deniega (401), nunca fail-open.
+- **Validación OIDC** (`OIDCAuthAdapter`) — firma vía JWKS con allowlist `RS256` chequeada
+  ANTES de resolver la clave (rechaza `alg=none` y confusión de algoritmo), valida
+  `iss`/`aud`/`exp`/`nbf` con `require_*`, consulta la blacklist en `verify_token`, JWKS
+  cacheado con refresh anti-stampede ante `kid` desconocido.
+- **Middleware JWT + composition root** — `get_current_claims` (Bearer → `AuthPort` →
+  `Claims` en `request.state`); handlers `AuthError`→401 / `ForbiddenError`→403 con body
+  genérico (sin oracle) + `WWW-Authenticate: Bearer`; `OIDCAuthAdapter` como singleton
+  (`lru_cache`), `audience` desde `Settings` (`mobeats-backend`).
+- **RLS multi-tenant** — migración Alembic con tablas `orgs`/`users`/`projects`/
+  `project_roles`, `ENABLE` + `FORCE ROW LEVEL SECURITY`, políticas por `org_id` con
+  deny-by-default, FKs compuestas `(id, org_id)` que impiden grants cross-tenant, rol de
+  app sin `BYPASSRLS`; propagación de tenant vía `SET LOCAL` GUC (no global). Aislamiento
+  2-orgs + no-fuga por pool verificados contra Postgres real (testcontainers).
+- **Keycloak** (ADR-018) — IdP local vía imagen oficial `quay.io/keycloak/keycloak`
+  (first-party template, no Bitnami) + realm declarativo (`mobeats`, 5 roles, client
+  confidencial `mobeats-backend` + client público `mobeats-frontend`, mappers de claims);
+  base `keycloak` dedicada en el Postgres CNPG. `keycloak.enabled` off en minimal/AWS
+  (Cognito es el IdP en AWS). Realm endurecido: sin ROPC, sin implicit flow, brute-force
+  protection, client público sin secret.
+- **ADRs**: ADR-016 (Valkey), ADR-017 (imagen pgvector + `postInitApplicationSQL`),
+  ADR-018 (imagen oficial de Keycloak).
+
+### Changed
+
+- `pyproject.toml` — dev-deps de testing: `fakeredis`, `pytest-httpx`; coverage en modo
+  branch; `jose` agregado a `forbidden_modules` del contrato hexagonal "Domain is pure".
+- Contrato import-linter "Domain is pure" extendido a `mobeats_kb.ports`.
+
+### Fixed
+
+- **Bypass de `aud`** — `python-jose` no rechaza el claim `aud` ausente por defecto;
+  agregado `require_aud`/`require_iss`/`require_sub` a `jwt.decode`.
 
 ## [0.2.0] - 2026-06-02
 

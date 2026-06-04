@@ -34,6 +34,8 @@ dev = [
     "testcontainers",
     "httpx",
     "anyio[trio]",
+    "fakeredis",
+    "pytest-httpx",
 ]
 
 [build-system]
@@ -64,6 +66,12 @@ select = ["E", "F", "I", "B", "UP", "ASYNC", "S", "C4"]
 
 ignore = [
     "S101",  # assert statements are fine in tests
+    # B008: "do not call a function in argument defaults". This is the CANONICAL
+    # FastAPI dependency-injection idiom (`param: T = Depends(provider)`) — FastAPI
+    # reads the Depends marker from the default at decoration time, it is not a
+    # mutable-default bug. Ignored project-wide so the auth middleware (B2.4) and
+    # all future routers can use Depends without per-line noqa.
+    "B008",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -78,6 +86,17 @@ strict = true
 plugins = ["pydantic.mypy"]
 exclude = [".venv", "build", "dist"]
 
+# python-jose ships NO py.typed marker (verified: 3.5.0 has no inline types and
+# no first-party stubs). The community `types-python-jose` stubs lag the real
+# package, so we treat the SDK as untyped HERE rather than adding a stale stub
+# dependency. The hexagonal contract already confines `jose` to
+# infrastructure/adapters/auth; values crossing that boundary are re-typed
+# explicitly (e.g. the header cast in oidc_adapter._unverified_header), so the
+# untyped surface stays contained to the adapter, not leaked into the domain.
+[[tool.mypy.overrides]]
+module = ["jose.*"]
+ignore_missing_imports = true
+
 # =============================================================================
 # pytest — test runner
 # =============================================================================
@@ -86,6 +105,23 @@ asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "--cov=mobeats_kb --cov-report=term-missing"
+markers = [
+    "integration: tests that need a real backend (Docker/testcontainers).",
+]
+
+# =============================================================================
+# coverage — BRANCH mode (spec rbac-authorization §cobertura-de-matriz-completa
+# manda 100% de RAMAS, no de líneas). The per-module 100% gate is enforced in CI
+# as a dedicated step (NOT in addopts above, to avoid failing other B1 modules
+# that have no coverage yet). NOTE: `-o addopts=""` neutralizes the global
+# `--cov=mobeats_kb` so fail-under is measured ONLY against the rbac module
+# (otherwise the gate sees the whole-package total and fails spuriously):
+#   uv run pytest tests/unit/test_rbac_service.py -o addopts="" \
+#     --cov=mobeats_kb.application.services.rbac --cov-branch --cov-fail-under=100
+# =============================================================================
+[tool.coverage.run]
+branch = true
+source = ["mobeats_kb"]
 
 # =============================================================================
 # import-linter — hexagonal boundary enforcement (design §2.2)
@@ -113,6 +149,7 @@ type = "forbidden"
 source_modules = [
     "mobeats_kb.domain",
     "mobeats_kb.application",
+    "mobeats_kb.ports",
 ]
 forbidden_modules = [
     "anthropic",
@@ -124,6 +161,12 @@ forbidden_modules = [
     "asyncpg",
     "redis",
     "httpx",
+    # `jose` (python-jose) is the OTHER auth-path infrastructure SDK. It was
+    # MISSING here, so a `from jose import jwt` in domain/application/ports passed
+    # CI silently (verified: planting that import left all 3 contracts KEPT). The
+    # design.md guarantee that "nothing outside infrastructure touches jose/httpx"
+    # was false for jose until this line. Now the hexagonal boundary is enforced.
+    "jose",
 ]
 
 [[tool.importlinter.contracts]]

@@ -37,3 +37,25 @@ dependencies:
     repository: https://charts.min.io/
     version: "~5.4.0"
     condition: minio.enabled
+
+# ---------------------------------------------------------------------------
+# Keycloak (B2.1) — NOT declared as a Helm dependency here. See ADR-018.
+#
+# The Keycloak project does NOT publish an official Helm chart: the maintainers
+# explicitly declined to host a successor to the (now legacy) Bitnami chart
+# (keycloak/keycloak issue #42143, discussion #42170). The ONLY artifact the
+# Keycloak project officially maintains is the container image
+# quay.io/keycloak/keycloak (verified — latest stable 26.5.0, Jan 2026).
+#
+# Per the non-negotiable no-Bitnami rule (ADR-011 / ADR-016 / ADR-018), Keycloak
+# is deployed via a FIRST-PARTY template in this chart
+# (templates/keycloak-deployment.yaml) that pulls the official quay.io image
+# directly — the SAME first-party-template-over-official-upstream-artifact model
+# B1 uses for the CloudNativePG Cluster CR. This honours every hard constraint
+# (official image, NO Bitnami, gated by keycloak.enabled, values swap to Cognito
+# on AWS) without depending on a third-party chart of uncertain provenance.
+#
+# Gating: keycloak.enabled false in values-local-minimal.yaml (RAM, R5) and
+# values-aws.yaml (Cognito is the AWS IdP — G1); true in values-local.yaml.
+# Image pin: quay.io/keycloak/keycloak:26.5.0 (values-local.yaml under keycloak.image).
+# ---------------------------------------------------------------------------

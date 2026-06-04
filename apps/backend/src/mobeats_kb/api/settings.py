@@ -1,0 +1,52 @@
+"""Application settings — typed configuration from the environment (B2.4).
+
+These values are NOT hardcoded in the composition root (``api/dependencies.py``):
+the OIDC ``issuer``/``jwks_uri``/``audience`` and the Valkey ``redis_url`` come
+from the environment (ConfigMap ``mobeats-kb-*-config`` + Secret in K8s, ``.env``
+in local dev). The canonical ``audience`` is ``mobeats-backend`` end-to-end
+(realm clientId == ``auth.audience`` in values == this default) — see tasks.md
+header. Swapping Keycloak (local) → Cognito (AWS, B8) is a values change only:
+``issuer``/``jwks_uri`` point at the IdP, zero code (design §0/§7, R6).
+"""
+
+from __future__ import annotations
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime configuration, populated from environment variables.
+
+    Env var names are derived from the field names (``oidc_issuer`` →
+    ``OIDC_ISSUER``). Defaults target the LOCAL Keycloak realm so dev works
+    out-of-the-box; production overrides them via the K8s ConfigMap/Secret.
+    """
+
+    model_config = SettingsConfigDict(env_prefix="", case_sensitive=False, extra="ignore")
+
+    # --- OIDC / JWT validation (consumed by OIDCAuthAdapter) ----------------- #
+    oidc_issuer: str = "http://mobeats-kb-keycloak:8080/realms/mobeats"
+    oidc_jwks_uri: str = (
+        "http://mobeats-kb-keycloak:8080/realms/mobeats/protocol/openid-connect/certs"
+    )
+    # CANONICAL audience — must equal the confidential client's clientId in the
+    # realm and ``auth.audience`` in the Helm values (tasks.md header).
+    oidc_audience: str = "mobeats-backend"
+    # JWKS in-memory cache TTL (seconds). Default 1h (design §2.2 point 5).
+    oidc_jwks_cache_ttl: int = 3600
+
+    # --- Valkey / Redis blacklist (consumed by ValkeyBlacklistAdapter) ------- #
+    # B1 pattern: REDIS_URL from the ConfigMap ``mobeats-kb-valkey-config`` +
+    # the password from the Secret ``mobeats-kb-valkey-secret``.
+    redis_url: str = "redis://mobeats-kb-valkey:6379/0"
+
+    # --- Postgres / RLS (Alembic env.py + persistence layer) ----------------- #
+    # B1 pattern: the CloudNativePG Service ``mobeats-kb-postgres-rw`` and base
+    # ``mobeats_kb``. The async driver (``postgresql+asyncpg``) is used both by
+    # the Alembic ``env.py`` (migrations, owner role) and at runtime. Tests
+    # override this via the ``DATABASE_URL`` env var to point at a testcontainer.
+    # NOTE: migrations run as the OWNER role (``mobeats_kb``); the app runtime
+    # connects as ``mobeats_app`` (no BYPASSRLS) — different roles, same DB.
+    database_url: str = (
+        "postgresql+asyncpg://mobeats_kb@mobeats-kb-postgres-rw:5432/mobeats_kb"
+    )

@@ -33,6 +33,56 @@ secrets:
   opensearch:
     username: admin
     password: opensearch-dev-password
+  # Keycloak dev credentials (B2 — local only, THROWAWAY).
+  # Populate Secret mobeats-kb-keycloak-secret (templates/secrets.yaml) when keycloak.enabled.
+  # dbUsername/dbPassword MUST match the `keycloak` role created by postInitSQL in
+  # postgres-cluster.yaml. apiClientSecret resolves ${KC_API_CLIENT_SECRET} in the realm JSON.
+  keycloak:
+    adminUser: admin
+    adminPassword: keycloak-admin-dev-password
+    dbUsername: keycloak
+    dbPassword: keycloak-db-dev-password
+    apiClientSecret: mobeats-backend-dev-client-secret
+
+# ---------------------------------------------------------------------------
+# Auth / OIDC (B2) — consumed by the OIDCAuthAdapter via config (issuer/jwksUri/audience).
+# audience CANÓNICO = mobeats-backend. Hard rule: this value == the confidential client's
+# clientId in realm/mobeats-realm.json == OIDCAuthAdapter expected_audience. If they drift,
+# real tokens are rejected (R1). Local issuer/JWKS point at the in-cluster Keycloak Service.
+# ---------------------------------------------------------------------------
+auth:
+  issuer: "http://mobeats-kb-keycloak:8080/realms/mobeats"
+  jwksUri: "http://mobeats-kb-keycloak:8080/realms/mobeats/protocol/openid-connect/certs"
+  audience: "mobeats-backend"
+
+# ---------------------------------------------------------------------------
+# Keycloak (B2.1) — IdP local. FIRST-PARTY Deployment (templates/keycloak-*.yaml),
+# official image quay.io/keycloak/keycloak (ADR-018 — NOT Bitnami). Enabled in the full
+# profile only (JVM, heavy — off in values-local-minimal by RAM, R5; off in AWS — Cognito).
+# DB = dedicated `keycloak` database in the B1 CNPG Postgres (mobeats-kb-postgres-rw).
+# ---------------------------------------------------------------------------
+keycloak:
+  enabled: true
+  image:
+    repository: quay.io/keycloak/keycloak
+    tag: "26.5.0"            # official stable (Jan 2026); pin — :latest PROHIBITED (ADR-018)
+    pullPolicy: IfNotPresent
+  db:
+    host: "mobeats-kb-postgres-rw"   # CNPG read-write Service from B1
+    port: 5432
+    database: "keycloak"             # dedicated DB created by postInitSQL (8.5)
+  # JVM heap acotado contra el limit de memoria — MISMA regla que OpenSearch
+  # (opensearchJavaOpts): -Xmx <= 50% de resources.limits.memory. Keycloak corre
+  # sobre JVM (Quarkus); sin fijar el heap, la ergonomía de la JVM podría empujarlo
+  # por encima del limit → OOMKill bajo carga de import/sesiones. -Xmx512m = 50% de 1Gi.
+  javaOptsHeap: "-Xms256m -Xmx512m"
+  resources:
+    requests:
+      cpu: "300m"
+      memory: "512Mi"
+    limits:
+      cpu: "1"
+      memory: "1Gi"
 
 # ---------------------------------------------------------------------------
 # In-cluster services: ALL enabled
