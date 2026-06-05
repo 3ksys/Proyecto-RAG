@@ -74,12 +74,24 @@ register_exception_handlers(app)
 # ---------------------------------------------------------------------------
 # Business routers (B3.2 — Fase 3)
 # ---------------------------------------------------------------------------
-# TODO: habilitar en B3.2 (Fase 3) cuando los endpoints estén implementados.
-# from mobeats_kb.api.routers import sources, query, generate, validate
-# app.include_router(sources.router, tags=["sources"])
-# app.include_router(query.router, tags=["query"])
-# app.include_router(generate.router, tags=["documents"])
-# app.include_router(validate.router, tags=["validate"])
+from mobeats_kb.api.routers import generate, query, sources, validate  # noqa: E402
+
+app.include_router(
+    sources.router,
+    tags=["sources"],
+)
+app.include_router(
+    query.router,
+    tags=["query"],
+)
+app.include_router(
+    generate.router,
+    tags=["documents"],
+)
+app.include_router(
+    validate.router,
+    tags=["validate"],
+)
 
 
 @app.get("/health", summary="Health check", tags=["infra"])

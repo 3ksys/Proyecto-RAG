@@ -67,16 +67,18 @@ La dependency MUST ser fail-closed: cualquier excepción interna también result
 
 ### Requirement: post-projects-sources
 
-`POST /projects/{project_id}/sources` MUST validar el payload (nombre, `source_type`, `config`), autorizar con `Action.WRITE`, persistir la `Source`, encolar el job de ingesta, y retornar HTTP 202 con `{"source_id": "...", "job_id": "...", "status_url": "/jobs/{job_id}"}`. El endpoint es el **entregable central de B3**.
+`POST /projects/{project_id}/sources` MUST validar el payload (nombre, `config`), autorizar con `Action.WRITE`, persistir la `Source`, encolar el job de ingesta, y retornar HTTP 201 con `{"source_id": "...", "job_id": "...", "status": "queued"}`. El endpoint es el **entregable central de B3**.
 
-#### Scenario: POST /projects/{id}/sources con payload válido retorna 202
+> **Reconciliado con design §2.1 (B3.2):** el código devuelve **201** (no 202) con `{source_id, job_id, status}` (no `status_url`). El planning original decía 202/status_url; la decisión-gate G materializada en el design fija 201/status. La persistencia real de la `Source` y el encolado real se cablean en Fase 6 (cola) y Fase 9/10 (tabla); en B3.2 el endpoint fija el contrato con `QueuePort` (stub) inyectado.
+
+#### Scenario: POST /projects/{id}/sources con payload válido retorna 201
 
 - **GIVEN** un JWT válido con rol `analyst` en `proj-1`
-- **AND** body `{"name": "Test Doc", "source_type": "manual", "config": {"text": "hello"}}`
+- **AND** body `{"name": "Test Doc", "config": {...}}`
 - **WHEN** se hace `POST /projects/proj-1/sources`
-- **THEN** la response es HTTP 202
-- **AND** el body contiene `source_id` (UUID), `job_id` (str), `status_url` (path)
-- _Verificación pytest:_ `test_post_sources_valid_returns_202` — assert `status_code == 202`; assert `"source_id" in body`
+- **THEN** la response es HTTP 201
+- **AND** el body contiene `source_id` (UUID), `job_id` (str), `status` (str)
+- _Verificación pytest:_ `test_post_sources_valid_returns_201` — assert `status_code == 201`; assert `"source_id" in body`
 
 #### Scenario: POST /projects/{id}/sources sin auth retorna 401
 
@@ -103,15 +105,17 @@ La dependency MUST ser fail-closed: cualquier excepción interna también result
 
 ### Requirement: post-query
 
-`POST /query` MUST validar el payload (`query_text`, `project_id`), autorizar con `Action.READ`, y retornar HTTP 200 con el contrato del PRD (`{"answer": null, "sources": [], "job_id": null}`). La lógica RAG real es B5; en B3 el endpoint responde la forma del contrato.
+`POST /query` MUST validar el payload (`question`, `project_id`, `top_k`), autorizar con `Action.READ`, y retornar HTTP 200 con el contrato (`{"answer": null, "sources": [], "status": "not_implemented_until_b5"}`). La lógica RAG real es B5; en B3 el endpoint responde la forma del contrato.
+
+> **Reconciliado con design §2.1 (B3.2):** campo `question` (no `query_text`); respuesta con `status: "not_implemented_until_b5"` (no `job_id: null`). El status explícito le da a B6 una forma estable contra la cual desarrollar.
 
 #### Scenario: POST /query con rol READ retorna 200 con contrato
 
 - **GIVEN** un JWT con rol `viewer` en `proj-1` (viewer puede leer)
-- **AND** body `{"query_text": "¿qué es X?", "project_id": "proj-1"}`
+- **AND** body `{"question": "¿qué es X?", "project_id": "proj-1"}`
 - **WHEN** se hace `POST /query`
 - **THEN** la response es HTTP 200
-- **AND** el body tiene la forma `{"answer": null, "sources": [], "job_id": null}` (o equivalente del PRD)
+- **AND** el body tiene la forma `{"answer": null, "sources": [], "status": "not_implemented_until_b5"}`
 - _Verificación pytest:_ `test_post_query_valid_returns_200_contract`
 
 #### Scenario: POST /query sin auth retorna 401
@@ -147,7 +151,9 @@ La dependency MUST ser fail-closed: cualquier excepción interna también result
 
 ### Requirement: post-validate-test-case
 
-`POST /validate/test-case` MUST validar el payload, autorizar con `Action.WRITE`, y retornar HTTP 200 con el contrato del PRD (`{"valid": true, "issues": []}`). El validador real es B5.
+`POST /validate/test-case` MUST validar el payload, autorizar con `Action.WRITE`, y retornar HTTP 200 con el contrato (`{"is_valid": null, "issues": [], "status": "not_implemented_until_b5"}`). El validador real es B5.
+
+> **Reconciliado con design §2.1 (B3.2):** campo `is_valid` (no `valid`) y valor `null` con `status: "not_implemented_until_b5"` — el validador real es B5; en B3 el endpoint solo fija el contrato.
 
 #### Scenario: POST /validate/test-case con WRITE retorna 200 con contrato
 
@@ -155,7 +161,7 @@ La dependency MUST ser fail-closed: cualquier excepción interna también result
 - **AND** body `{"project_id": "proj-1", "test_case": {"steps": []}}`
 - **WHEN** se hace `POST /validate/test-case`
 - **THEN** la response es HTTP 200
-- **AND** el body tiene la forma `{"valid": true, "issues": []}` (contrato PRD)
+- **AND** el body tiene la forma `{"is_valid": null, "issues": [], "status": "not_implemented_until_b5"}`
 - _Verificación pytest:_ `test_post_validate_test_case_returns_200_contract`
 
 #### Scenario: POST /validate/test-case sin auth retorna 401
@@ -167,15 +173,14 @@ La dependency MUST ser fail-closed: cualquier excepción interna también result
 
 ---
 
-### Requirement: proyecto-inexistente-retorna-404
+### Requirement: proyecto-invisible-retorna-403
 
-Un `project_id` en el path que no corresponde a ningún proyecto visible para la org del usuario MUST retornar HTTP 404 en formato problem+json (no 403, que filtraría información de existencia vs pertenencia — a definir en design si se unifica con 403 por seguridad).
+Un `project_id` que no corresponde a ningún proyecto del que el usuario sea miembro MUST retornar HTTP 403 en formato problem+json. **Decisión de seguridad confirmada en B3.2 (no existence oracle):** se unifica en 403 — NO se distingue "el proyecto no existe" de "existe pero no sos miembro". Devolver 404 para uno y 403 para otro filtraría la existencia de proyectos de otra org. El `RbacService.authorize` ya lanza `ForbiddenError` (→ 403) ante un `project_id` ausente de `claims.project_ids`, sin consultar si el proyecto existe.
 
-#### Scenario: POST /projects/{id}/sources con project_id no visible retorna 404
+#### Scenario: POST /projects/{id}/sources con project_id no visible retorna 403
 
 - **GIVEN** un JWT con rol `analyst` en `proj-1`
 - **AND** `proj-2` existe pero pertenece a otra org
 - **WHEN** se hace `POST /projects/proj-2/sources`
-- **THEN** la response es HTTP 404 (o 403 — a confirmar en design por seguridad)
-- **AND** el body es problem+json
-- _Verificación pytest:_ `test_post_sources_invisible_project_returns_4xx`
+- **THEN** la response es HTTP 403 en formato problem+json (sin revelar si `proj-2` existe)
+- _Verificación pytest:_ `test_post_sources_invisible_project_returns_403`

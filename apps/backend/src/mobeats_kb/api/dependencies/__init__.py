@@ -1,4 +1,4 @@
-"""Composition root — dependency injection wiring (B2.4 + B3.0, design §3.1/§0.1).
+"""Composition root — dependency injection wiring (B2.4 + B3.0 + B3.2).
 
 This module is the ONLY place where concrete adapters are instantiated and
 injected where use cases / dependencies expect a port. Nothing else should
@@ -22,6 +22,10 @@ B3.0 adds the transactional session dependency:
         3. If claims is not None: call set_tenant_guc(conn, claims) — SET LOCAL
         4. yield session (commit on success, rollback on exception)
         5. Session closed when the generator exits
+
+B3.2 adds:
+    get_queue_port() -> _StubQueuePort (stub; real ArqQueueAdapter is Fase 6 / B3.4)
+    get_rbac_service() -> RbacService (pure, exported from rbac.py sub-module)
 
 SINGLETON (critical): ``get_auth_port`` is memoized with ``lru_cache`` so the SAME
 ``OIDCAuthAdapter`` instance is reused across every request. The adapter holds the
@@ -55,12 +59,19 @@ NOTE ON CIRCULAR IMPORTS (B3.0 finding 4):
     FastAPI's dependency graph runs). The GUC-before-query invariant is STRUCTURALLY
     guaranteed: ``get_db_session`` cannot call ``set_tenant_guc`` without first
     resolving its ``claims`` dependency.
+
+NOTE ON QUEUE PORT (B3.2 scope deferral):
+    The real ArqQueueAdapter (Fase 6 / B3.4) is NOT implemented here. In B3.2,
+    ``get_queue_port`` returns a _StubQueuePort that generates UUIDs for job IDs
+    and logs the enqueue call. Tests override it via ``dependency_overrides``.
+    The real adapter will replace _StubQueuePort when Fase 6 closes.
 """
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from functools import lru_cache
+from typing import Any
 
 from fastapi import Depends, Request
 from redis.asyncio import Redis
@@ -74,6 +85,69 @@ from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import AuthPort, Claims
+from mobeats_kb.ports.queue_port import QueuePort
+
+
+# ---------------------------------------------------------------------------
+# Queue port stub (B3.2) — real ArqQueueAdapter is Fase 6 (B3.4, DEFERRED)
+# ---------------------------------------------------------------------------
+
+import logging
+import uuid as _uuid_mod
+
+_logger = logging.getLogger("mobeats_kb.queue")
+
+
+class _StubQueuePort(QueuePort):
+    """Stub QueuePort for B3.2 — returns a fake job_id and logs the call.
+
+    SCOPE DEFERRAL (design §4, tasks.md Fase 6):
+    The real ArqQueueAdapter that connects to Valkey via arq is implemented in
+    Fase 6 (B3.4). Until then, this stub fulfills the QueuePort contract so the
+    4 endpoints can be tested end-to-end without a running Valkey.
+
+    Tests OVERRIDE this via ``app.dependency_overrides[get_queue_port] = ...``.
+    """
+
+    async def enqueue(
+        self,
+        task_name: str,
+        payload: dict[str, Any],
+        queue: str = "default",
+    ) -> str:
+        job_id = str(_uuid_mod.uuid4())
+        _logger.info(
+            "StubQueuePort.enqueue task=%s job_id=%s payload_keys=%s",
+            task_name,
+            job_id,
+            list(payload.keys()),
+        )
+        return job_id
+
+    async def get_status(self, job_id: str) -> dict[str, Any]:
+        return {"status": "queued", "job_id": job_id}
+
+
+@lru_cache(maxsize=1)
+def _get_stub_queue_port() -> QueuePort:
+    return _StubQueuePort()
+
+
+def get_queue_port() -> QueuePort:
+    """Return the QueuePort implementation.
+
+    B3.2: returns a stub that generates fake job IDs (no Valkey required).
+    Fase 6 (B3.4): this function will be updated to return ArqQueueAdapter
+    backed by the real Valkey pool from the lifespan context.
+
+    Injectable via dependency_overrides in tests.
+    """
+    return _get_stub_queue_port()
+
+
+# ---------------------------------------------------------------------------
+# Auth port (B2.4)
+# ---------------------------------------------------------------------------
 
 
 @lru_cache(maxsize=1)
@@ -95,6 +169,11 @@ def get_auth_port() -> AuthPort:
         blacklist=blacklist,
         jwks_cache_ttl=settings.oidc_jwks_cache_ttl,
     )
+
+
+# ---------------------------------------------------------------------------
+# DB session dependency (B3.0)
+# ---------------------------------------------------------------------------
 
 
 def _get_claims_from_state(request: Request) -> Claims | None:
@@ -155,4 +234,3 @@ async def get_db_session(
                 await set_tenant_guc(conn, claims)
             yield session
             # COMMIT on normal exit; ROLLBACK if an exception propagates out
-

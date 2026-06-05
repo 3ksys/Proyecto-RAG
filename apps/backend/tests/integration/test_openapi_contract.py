@@ -99,16 +99,63 @@ def test_404_returns_problem_json(client: TestClient) -> None:
 
 
 # ---------------------------------------------------------------------------
-# NOTE: deferred to B3.2
-#
-# The following scenarios from spec §scaffold-fastapi-openapi CANNOT be
-# satisfied in B3.1 because the 4 business routers do not exist yet:
-#
-# - test_openapi_contains_all_prd_endpoints
-#     (requires POST /projects/{id}/sources, POST /query,
-#      POST /documents/generate, POST /validate/test-case)
-# - test_endpoints_have_tags_and_summary
-#     (requires the routers to be registered with tags/summary)
-#
-# These tests will be written and enabled in Fase 3 (B3.2).
+# B3.2 — The 4 PRD endpoints and their tags/summary (deferred from B3.1)
 # ---------------------------------------------------------------------------
+
+
+def test_openapi_contains_all_prd_endpoints(client: TestClient) -> None:
+    """The OpenAPI schema must contain all 4 PRD endpoints.
+
+    Spec §scaffold-fastapi-openapi: the 4 endpoints from the PRD are registered
+    and appear in the OpenAPI schema (previously deferred to B3.2).
+    """
+    response = client.get("/openapi.json")
+    assert response.status_code == 200
+    schema = response.json()
+    paths = schema.get("paths", {})
+
+    expected = [
+        "/projects/{project_id}/sources",
+        "/query",
+        "/documents/generate",
+        "/validate/test-case",
+    ]
+    for path in expected:
+        assert path in paths, (
+            f"PRD endpoint '{path}' missing from OpenAPI schema. "
+            f"Available paths: {list(paths.keys())}"
+        )
+        assert "post" in paths[path], (
+            f"Expected POST method on '{path}', got: {list(paths[path].keys())}"
+        )
+
+
+def test_endpoints_have_tags_and_summary(client: TestClient) -> None:
+    """Every PRD endpoint must have a tag and summary in the OpenAPI schema.
+
+    Spec §scaffold-fastapi-openapi: routers registered with tags/summary so
+    OpenAPI is autodocumented (previously deferred to B3.2).
+    """
+    response = client.get("/openapi.json")
+    assert response.status_code == 200
+    schema = response.json()
+    paths = schema.get("paths", {})
+
+    expected = {
+        "/projects/{project_id}/sources": "sources",
+        "/query": "query",
+        "/documents/generate": "documents",
+        "/validate/test-case": "validate",
+    }
+
+    for path, expected_tag in expected.items():
+        assert path in paths, f"Path '{path}' missing from schema"
+        post_op = paths[path].get("post", {})
+        tags = post_op.get("tags", [])
+        summary = post_op.get("summary", "")
+        assert expected_tag in tags, (
+            f"Expected tag '{expected_tag}' on '{path}', got tags: {tags}"
+        )
+        assert summary, (
+            f"Expected a non-empty summary on '{path}', got: {summary!r}"
+        )
