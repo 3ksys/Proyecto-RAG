@@ -595,6 +595,27 @@ async def test_invalid_org_id_returns_401_not_500(
         f"got {resp.status_code}. Body: {resp.text}"
     )
 
+    # B3.1 / GATE MEDIUM CLOSURE: the 401 MUST now be application/problem+json
+    # (RFC 7807 format — handlers migrated in Fase 2.2). Previously this test only
+    # checked the status code; after the B3.1 migration we can and MUST verify the
+    # full RFC 7807 contract (spec §errores-formato-rfc7807 + spec.md:91).
+    content_type = resp.headers.get("content-type", "")
+    assert "application/problem+json" in content_type, (
+        f"Expected 401 response to use 'application/problem+json' (RFC 7807), "
+        f"got '{content_type}'. Body: {resp.text}"
+    )
+    body = resp.json()
+    assert body.get("status") == 401, (
+        f"RFC 7807 body 'status' field MUST be 401, got: {body}"
+    )
+    assert "type" in body, f"RFC 7807 'type' field missing from 401 body: {body}"
+    assert "title" in body, f"RFC 7807 'title' field missing from 401 body: {body}"
+    assert "instance" in body, f"RFC 7807 'instance' field missing from 401 body: {body}"
+    # Generic detail — no oracle leak
+    assert body.get("detail") == "Invalid or missing credentials", (
+        f"401 detail must be generic, got: {body.get('detail')!r}"
+    )
+
     # Spec §validacion-org-id-uuid-en-el-borde: Postgres NEVER receives the bad value
     bad_org_str = "org-abc-no-uuid"
     leaking_stmts = [s for s in sql_statements if bad_org_str in str(s)]

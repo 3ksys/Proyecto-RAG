@@ -215,11 +215,25 @@ def test_401_response_format(client: TestClient, mock_auth: AsyncMock) -> None:
     response = client.get("/protected", headers=_VALID_BEARER)
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
+    # B3.1: response is now RFC 7807 application/problem+json (not plain {"detail"})
+    assert "application/problem+json" in response.headers.get("content-type", "")
     body = response.json()
     assert "detail" in body
+    assert "type" in body      # RFC 7807 required field
+    assert "status" in body    # RFC 7807 required field
+    assert "instance" in body  # RFC 7807 required field
+    # CLOSED-FORM (Finding 1): exactly 5 RFC 7807 fields — no extras that could carry
+    # oracle data (e.g. a future ``reason`` field that leaked the signature error).
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"401 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
     # MUST NOT leak the internal reason / stack trace / library internals.
-    assert "jose" not in str(body).lower()
-    assert "signature mismatch" not in str(body).lower()
+    # The test token uses the literal "jose.backends" and "signature mismatch" — these
+    # are the REAL scenario values, so if either leaked it would be caught here too.
+    body_str = str(body).lower()
+    assert "jose" not in body_str
+    assert "signature mismatch" not in body_str
 
 
 def test_missing_header_401_has_www_authenticate(client: TestClient) -> None:
@@ -232,17 +246,37 @@ def test_forbidden_error_returns_403(client: TestClient, mock_auth: AsyncMock) -
     mock_auth.verify_token.return_value = _make_claims()
     response = client.get("/forbidden", headers=_VALID_BEARER)
     assert response.status_code == 403
-    assert response.json() == {"detail": "Forbidden"}
+    # B3.1: response is now RFC 7807 application/problem+json (conscious contract change)
+    assert "application/problem+json" in response.headers.get("content-type", "")
+    body = response.json()
+    assert body.get("detail") == "Forbidden"  # generic detail preserved from B2
+    assert body.get("status") == 403
+    assert "type" in body
+    assert "instance" in body
+    # CLOSED-FORM (Finding 1): exactly 5 RFC 7807 fields — no extras that could carry
+    # RBAC oracle data (e.g. a ``role`` field from the ForbiddenError message).
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
 
 
 def test_403_body_does_not_leak_role_info(client: TestClient, mock_auth: AsyncMock) -> None:
     mock_auth.verify_token.return_value = _make_claims()
     response = client.get("/forbidden", headers=_VALID_BEARER)
     assert response.status_code == 403
-    body = str(response.json()).lower()
-    assert "viewer" not in body
-    assert "delete" not in body
-    assert "proj-a" not in body
+    # B3.1: RFC 7807 format — detail is still generic ("Forbidden"), no role/action leak
+    # The ForbiddenError message is "role viewer cannot delete in project proj-A" —
+    # these are the REAL scenario values for this test app's /forbidden endpoint.
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+    body = response.json()
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
+    body_str = str(body).lower()
+    assert "viewer" not in body_str
+    assert "delete" not in body_str
+    assert "proj-a" not in body_str
 
 
 # --------------------------------------------------------------------------- #

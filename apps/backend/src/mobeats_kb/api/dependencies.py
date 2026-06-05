@@ -66,7 +66,7 @@ from fastapi import Depends, Request
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from mobeats_kb.api.settings import Settings
+from mobeats_kb.api.settings import Settings, get_settings  # noqa: F401 — re-exported
 from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
     ValkeyBlacklistAdapter,
@@ -74,12 +74,6 @@ from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import AuthPort, Claims
-
-
-@lru_cache(maxsize=1)
-def get_settings() -> Settings:
-    """Return the process-wide :class:`Settings` (read once from the environment)."""
-    return Settings()
 
 
 @lru_cache(maxsize=1)

@@ -63,7 +63,7 @@ Todos los errores de la API (auth, autorización, validación, errores de negoci
 - **AND** `Content-Type` contiene `application/problem+json`
 - **AND** el body contiene `{"type": "...", "title": "Unauthorized", "status": 401, "detail": "Invalid or missing credentials", "instance": "/projects/.../sources"}`
 - **AND** el body NO contiene `traceback` ni `stack_trace` ni el nombre del claim
-- _Verificación pytest:_ `test_auth_error_returns_problem_json` — request con JWT de firma inválida; assert `content_type` + body structure
+- _Verificación pytest:_ `test_401_returns_problem_json` — request con JWT de firma inválida; assert `content_type` + body structure
 
 #### Scenario: ForbiddenError retorna problem+json con status 403
 
@@ -73,7 +73,7 @@ Todos los errores de la API (auth, autorización, validación, errores de negoci
 - **AND** `Content-Type` contiene `application/problem+json`
 - **AND** el body contiene `{"type": "...", "title": "Forbidden", "status": 403, "detail": "Forbidden", "instance": "..."}`
 - **AND** el body NO contiene el nombre del rol ni de la acción requerida
-- _Verificación pytest:_ `test_forbidden_error_returns_problem_json` — request con token viewer + endpoint WRITE; assert formato
+- _Verificación pytest:_ `test_403_returns_problem_json` — request con token viewer + endpoint WRITE; assert formato
 
 #### Scenario: ValidationError (422) retorna problem+json
 
@@ -82,7 +82,7 @@ Todos los errores de la API (auth, autorización, validación, errores de negoci
 - **THEN** la response es HTTP 422
 - **AND** `Content-Type` contiene `application/problem+json`
 - **AND** el body contiene `{"status": 422, "title": "Unprocessable Entity", "detail": "...", "instance": "..."}`
-- _Verificación pytest:_ `test_validation_error_returns_problem_json` — POST con body vacío; assert formato 422
+- _Verificación pytest:_ `test_422_returns_problem_json` — POST con body vacío; assert formato 422
 
 #### Scenario: error 404 retorna problem+json
 

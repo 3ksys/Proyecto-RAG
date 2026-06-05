@@ -362,17 +362,33 @@ async def test_fixture_token_verifiable(
 def test_expired_token_returns_401(
     client: TestClient, make_jwt_token: Callable[..., str]
 ) -> None:
-    """exp 1h in the past → 401, Bearer challenge, generic body (no stack trace)."""
+    """exp 1h in the past → 401, Bearer challenge, generic body (no stack trace).
+
+    CLOSED-FORM assertion (Finding 1): the body MUST have EXACTLY the 5 RFC 7807
+    fields.  The token used here is a real expired JWT — the error message from
+    python-jose may contain "expired" or timing details.  The closed-form check
+    ensures none of those values are added as extra fields.
+    """
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
     token = make_jwt_token(_claims_payload(exp_offset=-3600))
     response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
+    # B3.1: response is now RFC 7807 application/problem+json (conscious contract change)
+    assert "application/problem+json" in response.headers.get("content-type", "")
     body = response.json()
-    # Anchor the leak-free contract: the body is the GENERIC 401 message, never
+    # Anchor the leak-free contract: detail is the GENERIC 401 message, never
     # the exact JWT reason ("Signature has expired", the expected iss/aud, etc.).
-    # Mirrors the anti-oracle assert the 403 test applies to role/action.
-    assert body == {"detail": "Invalid or missing credentials"}
+    assert body.get("detail") == "Invalid or missing credentials"
+    assert body.get("status") == 401
+    assert "type" in body
+    assert "instance" in body
+    # CLOSED-FORM: exactly 5 RFC 7807 fields — no extras that could carry JWT internals
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"401 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
     assert "expired" not in str(body).lower()
     assert "Traceback" not in str(body)
 
@@ -440,17 +456,35 @@ def test_viewer_write_returns_403(
 ) -> None:
     """Authenticated viewer attempting WRITE → REAL RbacService denies → 403.
 
-    The body MUST be the generic {"detail": "Forbidden"} — no role/action leak.
+    B3.1: body is RFC 7807 application/problem+json with generic detail "Forbidden".
+
+    CLOSED-FORM assertion (Finding 1): exactly 5 RFC 7807 fields.  The JWT carries
+    role "viewer" and the action is WRITE — if either leaked as an extra field it
+    would be caught here.
     """
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
     token = make_jwt_token(_claims_payload(role="viewer"))
     response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 403
+    # B3.1: RFC 7807 format (conscious contract change — tasks.md R8)
+    assert "application/problem+json" in response.headers.get("content-type", "")
     body = response.json()
-    assert body == {"detail": "Forbidden"}
-    # No RBAC oracle: the body must not name the role or the action.
-    assert "viewer" not in str(body).lower()
-    assert "write" not in str(body).lower()
+    assert body.get("detail") == "Forbidden"  # generic detail preserved from B2
+    assert body.get("status") == 403
+    assert "type" in body
+    # CLOSED-FORM: exactly 5 RFC 7807 fields — no extras that could carry RBAC oracle data
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
+    # No RBAC oracle: the body must not name the role or the action in ``detail``.
+    # "viewer" is the REAL role in this token; "write" is the REAL action attempted.
+    # NOTE: the ``instance`` field legitimately reflects the request path per RFC 7807 §3.3;
+    # oracle checks are scoped to ``detail`` only.
+    detail = body.get("detail", "").lower()
+    assert "viewer" not in detail
+    assert "write" not in detail
 
 
 # --------------------------------------------------------------------------- #
@@ -464,13 +498,35 @@ def test_non_member_project_returns_403(
     """Token scoped to proj-A only; accessing proj-B → REAL RbacService denies → 403.
 
     Authentication SUCCEEDS (valid token); authorization fails (not a member).
+    B3.1: body is RFC 7807 application/problem+json.
+
+    CLOSED-FORM assertion (Finding 1): exactly 5 RFC 7807 fields.  The token carries
+    project_id _TEST_PROJ_A (a real UUID) and the request targets _TEST_PROJ_B (a
+    different real UUID) — if either UUID leaked as an extra field it would be caught.
     """
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
     payload = _claims_payload(project_id=_TEST_PROJ_A, role="analyst")
     token = make_jwt_token(payload)
     response = client.get(f"/protected/{_TEST_PROJ_B}/resource", headers=_auth(token))
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Forbidden"}
+    # B3.1: RFC 7807 format (conscious contract change)
+    body = response.json()
+    assert body.get("detail") == "Forbidden"
+    assert body.get("status") == 403
+    # CLOSED-FORM: exactly 5 RFC 7807 fields
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
+    # The real project UUIDs must NOT appear in the ``detail`` field (no project oracle).
+    # NOTE: the ``instance`` field legitimately reflects the request path (RFC 7807 §3.3),
+    # which may contain the requested project UUID (_TEST_PROJ_B) — that is expected and
+    # not a leak (the client already knows the path they requested).  The oracle risk is
+    # only in ``detail``, which must never name the internal membership state.
+    detail = body.get("detail", "")
+    assert _TEST_PROJ_A not in detail, "Project UUID A leaked in 403 detail"
+    assert _TEST_PROJ_B not in detail, "Project UUID B leaked in 403 detail"
 
 
 # --------------------------------------------------------------------------- #
@@ -609,12 +665,32 @@ def test_project_manager_admin_returns_403(
     client: TestClient, make_jwt_token: Callable[..., str]
 ) -> None:
     """project_manager ADMIN → 403 — the finest matrix edge: PM has DELETE but NOT
-    ADMIN. Exercises the ADMIN action over the wire (only org_admin may ADMIN)."""
+    ADMIN. Exercises the ADMIN action over the wire (only org_admin may ADMIN).
+    B3.1: body is RFC 7807 application/problem+json.
+
+    CLOSED-FORM assertion (Finding 1): exactly 5 RFC 7807 fields.  The JWT carries
+    role "project_manager" and the action is ADMIN — if either leaked as an extra
+    field it would be caught here.
+    """
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
     token = make_jwt_token(_claims_payload(role="project_manager"))
     response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/admin", headers=_auth(token))
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Forbidden"}
+    # B3.1: RFC 7807 format (conscious contract change)
+    body = response.json()
+    assert body.get("detail") == "Forbidden"
+    assert body.get("status") == 403
+    # CLOSED-FORM: exactly 5 RFC 7807 fields
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
+    # The real role must NOT appear in ``detail`` (no RBAC oracle).
+    # NOTE: the ``instance`` field legitimately contains the request path (/admin suffix)
+    # per RFC 7807 §3.3 — that is not a leak.  The oracle risk is in ``detail`` only.
+    detail = body.get("detail", "").lower()
+    assert "project_manager" not in detail, "Role 'project_manager' leaked in 403 detail"
 
 
 def test_org_admin_admin_returns_200(
@@ -669,7 +745,22 @@ def test_role_scoped_to_requested_project_e2e(
     # viewer-of-A must NOT be able to WRITE on proj-A (no inheritance from B).
     denied = client.post(f"/protected/{_TEST_PROJ_A}/resource", headers=_auth(token))
     assert denied.status_code == 403
-    assert denied.json() == {"detail": "Forbidden"}
+    # B3.1: RFC 7807 format (conscious contract change)
+    denied_body = denied.json()
+    assert denied_body.get("detail") == "Forbidden"
+    assert denied_body.get("status") == 403
+    # CLOSED-FORM (Finding 1): exactly 5 RFC 7807 fields.  The multi-role token carries
+    # both project UUIDs and both roles — none should leak as extra fields.
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+    assert set(denied_body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(denied_body.keys())!r}"
+    )
+    # Oracle check scoped to ``detail`` only — the ``instance`` field legitimately
+    # reflects the request path (RFC 7807 §3.3), which includes the project UUID.
+    denied_detail = denied_body.get("detail", "").lower()
+    assert "viewer" not in denied_detail, "Role 'viewer' leaked in 403 detail"
+    assert "org_admin" not in denied_detail, "Role 'org_admin' leaked in 403 detail"
+    assert _TEST_PROJ_A not in denied_body.get("detail", ""), "Proj-A UUID leaked in 403 detail"
 
     # org_admin-of-B may WRITE on proj-B.
     allowed = client.post(f"/protected/{_TEST_PROJ_B}/resource", headers=_auth(token))
