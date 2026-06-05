@@ -8,8 +8,6 @@ Queue adapter (ArqQueueAdapter) is DEFERRED to Fase 6 (B3.4).
 
 from __future__ import annotations
 
-import uuid
-
 from fastapi import APIRouter, Depends
 
 from mobeats_kb.api.dependencies import get_queue_port
@@ -49,11 +47,13 @@ async def generate_document(
 
     SCOPE DEFERRAL: Real ArqQueueAdapter is Fase 6 (B3.4).
     """
+    # Payload contract (design §4.3): project_ids (plural) required by
+    # generate_document_stub. org_id ALWAYS from claims (security invariant).
     job_id = await queue.enqueue(
         "generate_document_stub",
         {
-            "project_id": body.project_id,
             "org_id": claims.org_id,
+            "project_ids": list(claims.project_ids),
             "template": body.template,
             "parameters": body.parameters,
         },

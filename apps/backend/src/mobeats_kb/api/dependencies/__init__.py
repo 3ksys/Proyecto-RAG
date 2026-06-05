@@ -89,60 +89,39 @@ from mobeats_kb.ports.queue_port import QueuePort
 
 
 # ---------------------------------------------------------------------------
-# Queue port stub (B3.2) — real ArqQueueAdapter is Fase 6 (B3.4, DEFERRED)
+# Queue port (B3.4 / Fase 6 — ArqQueueAdapter backed by ArqRedis from lifespan)
 # ---------------------------------------------------------------------------
 
-import logging
-import uuid as _uuid_mod
-
-_logger = logging.getLogger("mobeats_kb.queue")
+from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
 
 
-class _StubQueuePort(QueuePort):
-    """Stub QueuePort for B3.2 — returns a fake job_id and logs the call.
+def get_queue_port(request: Request) -> QueuePort:
+    """Return the ArqQueueAdapter backed by the ArqRedis pool from the lifespan.
 
-    SCOPE DEFERRAL (design §4, tasks.md Fase 6):
-    The real ArqQueueAdapter that connects to Valkey via arq is implemented in
-    Fase 6 (B3.4). Until then, this stub fulfills the QueuePort contract so the
-    4 endpoints can be tested end-to-end without a running Valkey.
+    Fase 6 (B3.4): the real ArqQueueAdapter that connects to Valkey via arq.
+    The ArqRedis pool is created in the app lifespan (api/main.py startup) and
+    stored in ``app.state.arq_pool``. Each call to this dependency returns a
+    new ArqQueueAdapter wrapping the SAME shared pool — lightweight, no extra
+    connections opened.
 
-    Tests OVERRIDE this via ``app.dependency_overrides[get_queue_port] = ...``.
+    Injectable via dependency_overrides in tests:
+        app.dependency_overrides[get_queue_port] = lambda: mock_queue_port
+
+    NOTE: tests from B3.2 (test_api_endpoints.py) override this dependency via
+    ``app.dependency_overrides[get_queue_port] = lambda: mock_queue_port`` and
+    DO NOT need a running Valkey — the override is applied before the fixture
+    makes any requests, so ``app.state.arq_pool`` is never accessed.
     """
-
-    async def enqueue(
-        self,
-        task_name: str,
-        payload: dict[str, Any],
-        queue: str = "default",
-    ) -> str:
-        job_id = str(_uuid_mod.uuid4())
-        _logger.info(
-            "StubQueuePort.enqueue task=%s job_id=%s payload_keys=%s",
-            task_name,
-            job_id,
-            list(payload.keys()),
+    arq_pool = getattr(request.app.state, "arq_pool", None)
+    if arq_pool is None:
+        # Fallback for tests that don't start the lifespan (TestClient without
+        # lifespan=True). In practice, all tests override get_queue_port via
+        # dependency_overrides before reaching this point.
+        raise RuntimeError(
+            "ArqRedis pool not initialized. Ensure the app lifespan has started "
+            "(api/main.py lifespan) or override get_queue_port in test fixtures."
         )
-        return job_id
-
-    async def get_status(self, job_id: str) -> dict[str, Any]:
-        return {"status": "queued", "job_id": job_id}
-
-
-@lru_cache(maxsize=1)
-def _get_stub_queue_port() -> QueuePort:
-    return _StubQueuePort()
-
-
-def get_queue_port() -> QueuePort:
-    """Return the QueuePort implementation.
-
-    B3.2: returns a stub that generates fake job IDs (no Valkey required).
-    Fase 6 (B3.4): this function will be updated to return ArqQueueAdapter
-    backed by the real Valkey pool from the lifespan context.
-
-    Injectable via dependency_overrides in tests.
-    """
-    return _get_stub_queue_port()
+    return ArqQueueAdapter(pool=arq_pool)
 
 
 # ---------------------------------------------------------------------------

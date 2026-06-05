@@ -26,28 +26,35 @@ from mobeats_kb.infrastructure.persistence.postgres.session import get_engine, g
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan handler.
 
-    Startup (B3.0): build the AsyncEngine + sessionmaker singletons. NOTE:
-    ``create_async_engine`` is LAZY — it does NOT open a connection here, so this
-    does NOT fail-fast if Postgres is unreachable at boot. ``pool_pre_ping`` only
-    validates a connection on the FIRST checkout (first request that touches the
-    DB), not at startup. DB readiness for liveness/readiness probes belongs in a
-    dedicated health check (B3.2), not in this lifespan — we intentionally do not
-    couple boot to the DB so rolling deploys survive a momentarily slow database.
+    Startup (B3.0): build the AsyncEngine + sessionmaker singletons.
+    Startup (B3.4/Fase 6): create ArqRedis pool for the QueuePort adapter.
 
-    Shutdown (B3.0): dispose the engine — closes all pooled connections and
-    prevents ResourceWarning from unclosed asyncpg sockets.
+    NOTE: ``create_async_engine`` is LAZY — no connection is opened here.
+    ArqRedis pool (arq.create_pool) IS eager — it connects to Valkey at startup.
+    If Valkey is unreachable, startup will fail. This is intentional for the queue:
+    the worker needs a live connection to accept jobs.
+
+    Shutdown (B3.0): dispose the engine.
+    Shutdown (B3.4): close the ArqRedis pool.
     """
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.adapters.queue.arq_adapter import create_arq_pool
+
     # --- Startup ---
-    # Build the engine singleton (lazy: no connection opened until first checkout).
     engine = get_engine()
-    get_sessionmaker()  # build the sessionmaker singleton as well
+    get_sessionmaker()
+
+    settings = get_settings()
+    # Create ArqRedis pool via the adapter factory — keeps arq imports inside
+    # the adapter package (import-linter boundary enforcement).
+    arq_pool = await create_arq_pool(settings.redis_url)
+    app.state.arq_pool = arq_pool
 
     yield
 
     # --- Shutdown ---
+    await arq_pool.aclose()
     await engine.dispose()
-    # Clear the lru_cache so a fresh engine is created on the next startup
-    # (relevant for testing where the app is started/stopped multiple times).
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()
 

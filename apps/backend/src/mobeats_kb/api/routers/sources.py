@@ -74,15 +74,20 @@ async def create_source(
     # The domain entity Source.config is dict[str, object] OPAQUE — call
     # model_dump() here so the worker/domain never receives a Pydantic model
     # (requirement: config-opaco-en-la-entidad, design §6).
+    # Payload contract (design §4.3): {org_id, project_ids, source_id, source_type,
+    # config, storage_key}. 'name' is a Source entity field persisted in Fase 9 (B3.11)
+    # — it must NOT travel in the job payload (the worker has no sources table yet).
+    # 'source_type' is taken from the config discriminator (body.config.type).
+    # org_id ALWAYS from claims — never from the request body (security invariant).
     job_id = await queue.enqueue(
         "ingest_source",
         {
-            "source_id": source_id,
-            "project_id": project_id,
             "org_id": claims.org_id,
             "project_ids": list(claims.project_ids),
-            "name": body.name,
+            "source_id": source_id,
+            "source_type": body.config.type,
             "config": body.config.model_dump(),
+            "storage_key": None,
         },
     )
 
