@@ -34,12 +34,21 @@ def test_create_source_request_requires_name() -> None:
 
 
 def test_create_source_request_valid_minimal() -> None:
-    """CreateSourceRequest with name + config (dict placeholder for Fase 4) is valid."""
+    """CreateSourceRequest with name + valid SourceConfig is valid (Fase 4 / B3.6).
+
+    Reconciliation: config is now a typed discriminated union (SourceConfig),
+    NOT a plain dict. body.config resolves to the correct Pydantic model.
+    The handler calls config.model_dump() before enqueueing so Source.config
+    stays dict[str, object] opaque in the domain.
+    """
     from mobeats_kb.api.schemas.sources import CreateSourceRequest
+    from mobeats_kb.api.schemas.source_config import ManualConfig
 
     req = CreateSourceRequest(name="My Source", config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"})
     assert req.name == "My Source"
-    assert isinstance(req.config, dict)
+    # B3.6: config is a typed SourceConfig model, not a plain dict
+    assert isinstance(req.config, ManualConfig)
+    assert req.config.filename == "a.pdf"
 
 
 def test_create_source_response_defaults() -> None:

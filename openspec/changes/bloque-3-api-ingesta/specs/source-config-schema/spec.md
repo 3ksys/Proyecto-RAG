@@ -12,6 +12,39 @@
 | Depende de | B3.0 (gate), B3.1 (RFC 7807 para el 422) |
 | Habilita | B3.2 (`POST /sources` valida config), B3.7 (worker sabe qué tipo de source parsear) |
 | Modo testing | **Strict TDD — pytest** — `uv run pytest apps/backend/tests/unit/test_source_config_schema.py -v --tb=short` |
+| Estado | **IMPLEMENTADO** (Fase 4 / B3.6 cerrada) |
+
+---
+
+## Reconciliación spec ↔ design (aplicada en Fase 4)
+
+> **Fuente de verdad:** design §6 (AD-003). Los tres puntos siguientes divergían entre la spec y el design. Se resolvieron a favor del design. Los scenarios de la spec fueron actualizados para alinearlos.
+
+### 1. openproject: campos renombrados
+
+| | Spec original | Design §6 (implementado) |
+|---|---|---|
+| Campo 1 | `project_url` | `project_identifier` |
+| Campo 2 | `api_key` | `api_url` |
+
+Razón: `project_identifier` refleja el identificador de proyecto en OpenProject (no una URL); `api_url` es la URL base de la API (no una clave secreta). El design §6 fija el contrato del worker y del payload del job — la spec estaba usando un borrador anterior.
+
+### 2. manual: campos renombrados
+
+| | Spec original | Design §6 (implementado) |
+|---|---|---|
+| Campo único | `text` (string no vacío) | `filename` (str) + `content_type` (str) |
+
+Razón: el design §6 modela la metadata del archivo a subir (`filename` + `content_type` como `application/pdf`, DOCX MIME, o `text/plain`). La spec original modelaba el contenido ya extraído (`text`), lo que no corresponde al flujo de ingesta (el texto lo extrae el worker en B3.8, no el API). El scenario de validación "texto vacío → error" se reemplaza por "filename/content_type faltante → error".
+
+### 3. Discriminador: solo `config.type` (sin `source_type` redundante)
+
+| | Spec original | Design §6 (implementado) |
+|---|---|---|
+| Discriminador | mezcla `source_type` (payload padre) + `config.type` | solo `config.type` (Field(discriminator="type")) |
+| Payload ejemplo | `{"name": "...", "source_type": "google_drive", "config": {"type": "google_drive", ...}}` | `{"name": "...", "config": {"type": "google_drive", ...}}` |
+
+Razón: `source_type` en el payload padre es redundante y crea una inconsistencia (dos fuentes del mismo discriminador). El design §6 fija un solo discriminador (`config.type`) con `CreateSourceRequest = {name, config: SourceConfig}` sin `source_type` en el cuerpo de la request. Pydantic resuelve el tipo concreto por `config.type` solo.
 
 ---
 
@@ -19,7 +52,7 @@
 
 Tests son **puramente unit** (sin HTTP ni DB): instanciar los schemas Pydantic con payloads válidos e inválidos y verificar comportamiento. El test de `google_drive` con `folder_id` faltante DEBE fallar (RED) antes de definir el schema; luego el discriminated union lo hace pasar (GREEN).
 
-Fixtures de test: dicts Python con configs válidas e inválidas por cada `source_type` — definidos en `conftest.py` o en el propio test module.
+Fixtures de test: dicts Python con configs válidas e inválidas por cada `source_type` — definidos directamente en el test module.
 
 Runner: `uv run pytest apps/backend/tests/unit/test_source_config_schema.py -v --tb=short`
 
@@ -29,64 +62,89 @@ Runner: `uv run pytest apps/backend/tests/unit/test_source_config_schema.py -v -
 
 ### Requirement: discriminated-union-por-source-type
 
-MUST existir un schema Pydantic con discriminated union que valide el campo `config` según el `source_type` de la `Source`. Cada tipo MUST tener su propio modelo Pydantic con los campos requeridos y opcionales definidos. El discriminador MUST ser el campo `type` dentro del `config` dict (o el `source_type` del payload padre, según el diseño de `sdd-design`).
+MUST existir un schema Pydantic con discriminated union que valide el campo `config` según el `source_type` de la `Source`. Cada tipo MUST tener su propio modelo Pydantic con los campos requeridos y opcionales definidos. El discriminador MUST ser el campo `type` dentro del `config` dict (`Field(discriminator="type")`). **NO** existe `source_type` en el payload padre — solo `config.type` discrimina.
+
+Los 5 modelos con sus campos EXACTOS (design §6):
+- `GoogleDriveConfig`: `type=Literal["google_drive"]`, `folder_id: str`
+- `OpenProjectConfig`: `type=Literal["openproject"]`, `project_identifier: str`, `api_url: str`
+- `TranscriptConfig`: `type=Literal["transcript"]`, `meeting_id: str`
+- `VideoConfig`: `type=Literal["video"]`, `video_url: str`
+- `ManualConfig`: `type=Literal["manual"]`, `filename: str`, `content_type: str`
 
 #### Scenario: config válido para google_drive pasa la validación
 
-- **GIVEN** payload `{"source_type": "google_drive", "config": {"type": "google_drive", "folder_id": "1aBcDeFgHiJkL"}}`
+- **GIVEN** payload `{"config": {"type": "google_drive", "folder_id": "1aBcDeFgHiJkL"}}`
 - **WHEN** se valida con el schema Pydantic
 - **THEN** la validación pasa sin errores
 - **AND** el objeto resultante tiene `config.folder_id == "1aBcDeFgHiJkL"`
-- _Verificación pytest:_ `test_google_drive_valid_config_passes`
+- _Verificación pytest:_ `test_google_drive_config_valid`
 
 #### Scenario: config de google_drive sin folder_id retorna error de validación
 
-- **GIVEN** payload `{"source_type": "google_drive", "config": {"type": "google_drive"}}` (sin `folder_id`)
+- **GIVEN** payload `{"config": {"type": "google_drive"}}` (sin `folder_id`)
 - **WHEN** se valida con el schema Pydantic
 - **THEN** se lanza `ValidationError` con mensaje que menciona `folder_id`
-- _Verificación pytest:_ `test_google_drive_missing_folder_id_raises_validation_error`
+- _Verificación pytest:_ `test_google_drive_missing_folder_id_raises`
 
 #### Scenario: config válido para openproject pasa la validación
 
-- **GIVEN** payload con `source_type = "openproject"` y config que incluye `project_url` y `api_key`
+- **GIVEN** payload con config `{"type": "openproject", "project_identifier": "my-project", "api_url": "https://op.example.com"}`
 - **WHEN** se valida
-- **THEN** la validación pasa; el objeto tiene los campos esperados
-- _Verificación pytest:_ `test_openproject_valid_config_passes`
+- **THEN** la validación pasa; el objeto tiene `project_identifier` y `api_url`
+- **RECONCILIACIÓN:** la spec original tenía `project_url` y `api_key`; el design §6 usa `project_identifier` y `api_url`. Se implementa según el design.
+- _Verificación pytest:_ `test_openproject_config_valid`
 
-#### Scenario: config de openproject sin project_url retorna error de validación
+#### Scenario: config de openproject sin project_identifier retorna error de validación
 
-- **GIVEN** payload con `source_type = "openproject"` y config sin `project_url`
+- **GIVEN** payload con config `{"type": "openproject", "api_url": "https://op.example.com"}` (sin `project_identifier`)
 - **WHEN** se valida
 - **THEN** se lanza `ValidationError`
-- _Verificación pytest:_ `test_openproject_missing_project_url_raises_error`
+- **RECONCILIACIÓN:** la spec original validaba la ausencia de `project_url`; este scenario valida `project_identifier` (design §6).
+- _Verificación pytest:_ `test_openproject_missing_project_identifier_raises`
 
 #### Scenario: config válido para manual pasa la validación
 
-- **GIVEN** payload con `source_type = "manual"` y config que incluye `text` (string no vacío)
+- **GIVEN** payload con config `{"type": "manual", "filename": "report.pdf", "content_type": "application/pdf"}`
 - **WHEN** se valida
 - **THEN** la validación pasa
-- _Verificación pytest:_ `test_manual_valid_config_passes`
+- **RECONCILIACIÓN:** la spec original tenía `text` (string no vacío); el design §6 usa `filename` + `content_type`. Se implementa según el design.
+- _Verificación pytest:_ `test_manual_config_valid`
 
-#### Scenario: config de manual con texto vacío retorna error de validación
+#### Scenario: config de manual sin filename retorna error de validación
 
-- **GIVEN** payload con `source_type = "manual"` y `config = {"type": "manual", "text": ""}`
+- **GIVEN** payload con config `{"type": "manual", "content_type": "application/pdf"}` (sin `filename`)
 - **WHEN** se valida
-- **THEN** se lanza `ValidationError` (texto vacío no es válido)
-- _Verificación pytest:_ `test_manual_empty_text_raises_error`
+- **THEN** se lanza `ValidationError`
+- **RECONCILIACIÓN:** la spec original tenía el scenario "texto vacío → error"; se reemplaza por "filename faltante → error" (design §6).
+- _Verificación pytest:_ `test_manual_missing_filename_raises`
 
 #### Scenario: config válido para transcript pasa la validación (sin parseo en B3)
 
-- **GIVEN** payload con `source_type = "transcript"` y config que incluye `meeting_id`
+- **GIVEN** payload con config `{"type": "transcript", "meeting_id": "meet-xyz-123"}`
 - **WHEN** se valida
-- **THEN** la validación pasa (transcript se acepta en B3, parseo real es B4)
-- _Verificación pytest:_ `test_transcript_valid_config_passes`
+- **THEN** la validación pasa (transcript se acepta en B3, parseo real es B4 / G7)
+- _Verificación pytest:_ `test_transcript_config_valid`
 
 #### Scenario: config válido para video pasa la validación (sin parseo en B3)
 
-- **GIVEN** payload con `source_type = "video"` y config que incluye `video_url`
+- **GIVEN** payload con config `{"type": "video", "video_url": "https://example.com/video.mp4"}`
 - **WHEN** se valida
-- **THEN** la validación pasa (video se acepta en B3, parseo real es B4)
-- _Verificación pytest:_ `test_video_valid_config_passes`
+- **THEN** la validación pasa (video se acepta en B3, parseo real es B4 / G7)
+- _Verificación pytest:_ `test_video_config_valid`
+
+#### Scenario: discriminador enruta al modelo correcto
+
+- **GIVEN** payloads de cada uno de los 5 tipos
+- **WHEN** se valida con `SourceConfig` (TypeAdapter)
+- **THEN** cada payload resuelve a su clase Pydantic concreta (`GoogleDriveConfig`, `OpenProjectConfig`, etc.)
+- _Verificación pytest:_ `test_discriminator_routes_to_correct_model`
+
+#### Scenario: type desconocido → ValidationError
+
+- **GIVEN** payload con `{"type": "unknown_type", ...}`
+- **WHEN** se valida con `SourceConfig`
+- **THEN** se lanza `ValidationError`
+- _Verificación pytest:_ `test_unknown_type_raises_validation_error`
 
 ---
 
@@ -94,32 +152,41 @@ MUST existir un schema Pydantic con discriminated union que valide el campo `con
 
 Cuando `POST /projects/{id}/sources` recibe un `config` inválido para el `source_type` declarado, el endpoint MUST retornar HTTP 422 en formato `application/problem+json` (RFC 7807). La validación MUST ocurrir en la capa API antes de llegar al use case.
 
+El payload de la request NO incluye `source_type` en el nivel padre — el discriminador es solo `config.type` (**RECONCILIACIÓN** respecto a los ejemplos originales de la spec).
+
 #### Scenario: POST /sources con config inválido retorna 422 problem+json
 
 - **GIVEN** un JWT válido con rol `analyst`
-- **AND** body `{"name": "Test", "source_type": "google_drive", "config": {"type": "google_drive"}}` (sin `folder_id`)
+- **AND** body `{"name": "Test", "config": {"type": "google_drive"}}` (sin `folder_id`)
 - **WHEN** se hace `POST /projects/proj-1/sources`
 - **THEN** la response es HTTP 422
 - **AND** `Content-Type` contiene `application/problem+json`
 - **AND** el body contiene `"status": 422` y `"detail"` describiendo el campo faltante
-- _Verificación pytest:_ `test_post_sources_invalid_config_returns_422_problem_json`
+- _Verificación pytest:_ `test_post_sources_invalid_config_returns_422`
 
-#### Scenario: source_type desconocido retorna 422
+#### Scenario: type desconocido retorna 422
 
-- **GIVEN** payload con `source_type = "unknown_type"` (no en `SourceType`)
+- **GIVEN** body `{"name": "Test", "config": {"type": "rss_feed", "url": "..."}}`
 - **WHEN** se hace `POST /projects/{id}/sources`
 - **THEN** la response es HTTP 422
-- _Verificación pytest:_ `test_post_sources_unknown_source_type_returns_422`
+- _Verificación pytest:_ `test_post_sources_unknown_type_returns_422`
 
 ---
 
 ### Requirement: config-opaco-en-la-entidad
 
-La entidad `Source.config` MUST seguir siendo `dict[str, object]` opaco (sin cambio al dominio, como documenta su docstring). La validación con discriminated union ocurre SOLO en la capa API; el use case recibe el dict ya validado sin revalidar.
+La entidad `Source.config` MUST seguir siendo `dict[str, object]` opaco (sin cambio al dominio, como documenta su docstring). La validación con discriminated union ocurre SOLO en la capa API; el handler llama `config.model_dump()` antes de encolar/persistir para que el dominio nunca reciba un modelo Pydantic.
 
-#### Scenario: use case recibe config como dict, no como modelo Pydantic
+#### Scenario: el handler serializa config a dict antes de encolar
 
-- **GIVEN** una request válida que pasa la validación del schema
-- **WHEN** el use case `IngestDocumentUseCase.execute()` recibe la `Source`
-- **THEN** `source.config` es de tipo `dict`, no un subclase de `BaseModel`
-- _Verificación pytest:_ `test_use_case_receives_config_as_dict` — unit test del use case con Source construida; assert `isinstance(source.config, dict)`
+- **GIVEN** una request válida con `config: SourceConfig`
+- **WHEN** el handler llama `queue.enqueue(...)` con el payload del job
+- **THEN** `payload["config"]` es de tipo `dict`, no una subclase de `BaseModel`
+- _Verificación:_ `body.config.model_dump()` en el handler de `POST /sources` (verificado en `api/routers/sources.py`)
+
+#### Scenario: SourceConfig.model_dump() produce dict serializable
+
+- **GIVEN** una instancia de cualquiera de los 5 modelos
+- **WHEN** se llama `cfg.model_dump()`
+- **THEN** el resultado es un `dict` con los campos del modelo
+- _Verificación pytest:_ `test_source_config_model_dump_produces_dict`

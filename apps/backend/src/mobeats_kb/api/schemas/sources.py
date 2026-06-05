@@ -1,19 +1,23 @@
-"""Pydantic schemas for POST /projects/{project_id}/sources (B3.2).
+"""Pydantic schemas for POST /projects/{project_id}/sources (B3.2 + B3.6).
 
 Reconciliation note (design §2.1 is the source of truth):
   - Response is 201 + {source_id, job_id, status="queued"}
     (NOT 202+status_url — that was the old spec; design/tasks confirm 201)
 
-SourceConfig discriminated union is DEFERRED to Fase 4 (B3.6).
-In B3.2, config is a plain dict[str, object] placeholder. The endpoint
-validates that config is a JSON object; detailed type validation comes in B3.6.
+B3.6 (Fase 4): config is now a typed SourceConfig discriminated union
+(Field(discriminator="type")). Unknown types or missing required fields raise
+ValidationError → RequestValidationError → 422 application/problem+json.
+
+The domain entity Source.config remains dict[str, object] OPAQUE — the handler
+calls config.model_dump() before enqueueing/persisting so the domain never
+receives a Pydantic model (requirement: config-opaco-en-la-entidad).
 """
 
 from __future__ import annotations
 
-from typing import Any
-
 from pydantic import BaseModel
+
+from mobeats_kb.api.schemas.source_config import SourceConfig
 
 
 class CreateSourceRequest(BaseModel):
@@ -21,13 +25,14 @@ class CreateSourceRequest(BaseModel):
 
     Args:
         name: Human-readable name for the source.
-        config: Source configuration dict. In B3.2 this is an opaque dict
-            placeholder; Fase 4 (B3.6) replaces it with a typed discriminated
-            union (SourceConfig) keyed on the 'type' field.
+        config: Source configuration validated by the SourceConfig discriminated
+            union (Fase 4 / B3.6). The 'type' field routes to the correct
+            concrete model (GoogleDriveConfig, OpenProjectConfig, etc.).
+            Unknown types or missing required fields → 422.
     """
 
     name: str
-    config: dict[str, Any] = {}
+    config: SourceConfig
 
 
 class CreateSourceResponse(BaseModel):

@@ -69,6 +69,11 @@ async def create_source(
     # Enqueue the ingestion job with tenant context.
     # The real adapter (Fase 6) will connect to Valkey. Tests override via
     # dependency_overrides[get_queue_port].
+    #
+    # IMPORTANT: body.config is a SourceConfig Pydantic model (Fase 4 / B3.6).
+    # The domain entity Source.config is dict[str, object] OPAQUE — call
+    # model_dump() here so the worker/domain never receives a Pydantic model
+    # (requirement: config-opaco-en-la-entidad, design §6).
     job_id = await queue.enqueue(
         "ingest_source",
         {
@@ -77,7 +82,7 @@ async def create_source(
             "org_id": claims.org_id,
             "project_ids": list(claims.project_ids),
             "name": body.name,
-            "config": body.config,
+            "config": body.config.model_dump(),
         },
     )
 

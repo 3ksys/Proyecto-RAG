@@ -203,20 +203,28 @@ def test_post_sources_analyst_returns_201(client: TestClient) -> None:
 
 
 def test_post_sources_no_auth_returns_401(no_auth_client: TestClient) -> None:
-    """No Authorization header → POST /sources → 401 problem+json."""
+    """No Authorization header → POST /sources → 401 problem+json.
+
+    B3.6 update: config must be a valid SourceConfig to avoid early 422.
+    Auth dependency runs after body validation — use a valid config so the
+    request reaches the auth layer (where the mock raises AuthError → 401).
+    """
     resp = no_auth_client.post(
         f"/projects/{_PROJECT_ID}/sources",
-        json={"name": "Test Source", "config": {}},
+        json={"name": "Test Source", "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},
         headers=_BEARER,  # header present but token rejected by mock
     )
     _assert_problem_json(resp, 401)
 
 
 def test_post_sources_without_header_returns_401(client: TestClient) -> None:
-    """Missing Authorization header entirely → 401 problem+json."""
+    """Missing Authorization header entirely → 401 problem+json.
+
+    B3.6 update: config must be a valid SourceConfig to avoid early 422.
+    """
     resp = client.post(
         f"/projects/{_PROJECT_ID}/sources",
-        json={"name": "Test Source", "config": {}},
+        json={"name": "Test Source", "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},
         # No headers → no Bearer token
     )
     assert resp.status_code == 401
@@ -229,10 +237,13 @@ def test_post_sources_viewer_returns_403(viewer_client: TestClient) -> None:
 
     The 'instance' field intentionally contains the request URL (RFC 7807 §3.1).
     The security constraint is that 'detail' and 'title' MUST NOT leak role/action.
+
+    B3.6 update: config must be a valid SourceConfig. Body validation runs
+    before RBAC — use a valid config so the request reaches the RBAC layer.
     """
     resp = viewer_client.post(
         f"/projects/{_PROJECT_ID}/sources",
-        json={"name": "Test Source", "config": {}},
+        json={"name": "Test Source", "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},
         headers=_BEARER,
     )
     body = _assert_problem_json(resp, 403)
@@ -250,7 +261,43 @@ def test_post_sources_invalid_body_returns_422(client: TestClient) -> None:
     """Missing required 'name' field → 422 problem+json."""
     resp = client.post(
         f"/projects/{_PROJECT_ID}/sources",
-        json={"config": {}},  # name is missing
+        json={"config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},  # name is missing
+        headers=_BEARER,
+    )
+    _assert_problem_json(resp, 422)
+
+
+def test_post_sources_invalid_config_returns_422(client: TestClient) -> None:
+    """Invalid SourceConfig (google_drive missing folder_id) → 422 application/problem+json.
+
+    B3.6 / AD-003: the SourceConfig discriminated union validates config fields.
+    An invalid config raises RequestValidationError → RFC 7807 handler returns
+    422 application/problem+json (design §6, spec requirement config-invalido-retorna-422-via-http).
+    """
+    resp = client.post(
+        f"/projects/{_PROJECT_ID}/sources",
+        json={
+            "name": "Test Source",
+            "config": {"type": "google_drive"},  # folder_id is missing
+        },
+        headers=_BEARER,
+    )
+    body = _assert_problem_json(resp, 422)
+    # detail should describe the validation error (field-level info is OK for 422 — not an auth oracle)
+    assert body["detail"] is not None, "422 must include detail describing the validation error"
+
+
+def test_post_sources_unknown_type_returns_422(client: TestClient) -> None:
+    """Unknown source type in config → 422 application/problem+json.
+
+    B3.6: an unknown 'type' value is rejected by the discriminated union discriminator.
+    """
+    resp = client.post(
+        f"/projects/{_PROJECT_ID}/sources",
+        json={
+            "name": "Test Source",
+            "config": {"type": "rss_feed", "url": "https://example.com/feed.xml"},
+        },
         headers=_BEARER,
     )
     _assert_problem_json(resp, 422)
@@ -280,7 +327,9 @@ def test_post_sources_invisible_project_returns_403(mock_queue: _MockQueuePort) 
     try:
         resp = tc.post(
             f"/projects/{_OTHER_PROJECT_ID}/sources",
-            json={"name": "Invisible", "config": {}},
+            # B3.6 update: config must be valid SourceConfig so body validation
+            # passes and the request reaches the RBAC layer (non-member → 403).
+            json={"name": "Invisible", "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},
             headers=_BEARER,
         )
     finally:
