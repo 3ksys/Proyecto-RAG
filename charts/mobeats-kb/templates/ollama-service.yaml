@@ -1,0 +1,28 @@
+{{/*
+ollama-service.yaml — ClusterIP Service for Ollama (B4.1).
+
+Service name: mobeats-kb-ollama (mobeats-kb-<component> convention, _helpers.tpl).
+Port: 11434 (Ollama default). The backend settings.py default ollama_base_url points here.
+
+Gated by ollama.enabled.
+
+See spec ollama-helm-deploy §ollama-helm-chart-existencia, design §8.
+*/}}
+{{- if .Values.ollama.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: mobeats-kb-ollama
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "ollama" "root" .) | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "mobeats-kb.componentSelectorLabels" (dict "component" "ollama" "root" .) | nindent 4 }}
+  ports:
+    - name: ollama
+      port: 11434
+      targetPort: ollama
+      protocol: TCP
+{{- end }}

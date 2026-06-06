@@ -66,6 +66,30 @@ data:
   host: "mobeats-kb-opensearch"
   port: "9200"
 ---
+# ConfigMap: mobeats-kb-ollama-config (B4.1)
+# Topology config for the Ollama embeddings server.
+# When ollama.enabled=true (local): OLLAMA_BASE_URL → in-cluster Service mobeats-kb-ollama:11434.
+# When ollama.enabled=false (AWS): OLLAMA_BASE_URL → external/managed Ollama (REPLACE_ME for B8).
+# EMBEDDING_MODEL: the model used by the OllamaEmbeddingAdapter (default: bge-m3, 1024 dims).
+# Both api and worker Deployments consume this ConfigMap via envFrom (same chain as
+# DATABASE_URL/REDIS_URL from B1/B3). See design §8, spec ollama-helm-deploy §configmap-backend-ollama.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mobeats-kb-ollama-config
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  labels:
+    {{- include "mobeats-kb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: "ollama"
+data:
+  {{- if .Values.ollama.enabled }}
+  OLLAMA_BASE_URL: "http://mobeats-kb-ollama:11434"
+  {{- else }}
+  # Ollama in-cluster disabled (AWS mode). Set to external/managed Ollama endpoint (B8).
+  OLLAMA_BASE_URL: "http://REPLACE_ME_EXTERNAL_OLLAMA:11434"
+  {{- end }}
+  EMBEDDING_MODEL: {{ (.Values.ollama).model | default "bge-m3" | quote }}
+---
 # ConfigMap: mobeats-kb-minio-config
 # Host: expected Service name from the MinIO chart (standalone mode, release name mobeats-kb).
 # R-new1: confirm actual Service name after deploy. MinIO chart typically uses

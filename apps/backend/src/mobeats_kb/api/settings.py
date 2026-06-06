@@ -70,6 +70,20 @@ class Settings(BaseSettings):
         "@mobeats-kb-postgres-rw:5432/mobeats_kb"
     )
 
+    # --- Ollama embeddings (B4.1) -------------------------------------------- #
+    # Swap local (in-cluster mobeats-kb-ollama) ↔ AWS (SageMaker / managed Ollama)
+    # by changing OLLAMA_BASE_URL in the ConfigMap — zero code changes (design §8, D7).
+    ollama_base_url: str = "http://mobeats-kb-ollama:11434"
+    # BGE-m3 is 1024 dims (D1 — NOT 768, that was a copy-paste from BGE-base/large).
+    embedding_model: str = "bge-m3"
+    # HTTP timeout for embed_batch calls (D7: aggressive, rollback-on-timeout).
+    ollama_timeout_seconds: int = 30
+
+    # --- OpenSearch (B4.5) --------------------------------------------------- #
+    # opensearch-master is the default Service name from the OpenSearch chart
+    # (confirmed in values-local.yaml: opensearch.enabled=true).
+    opensearch_url: str = "http://opensearch-master:9200"
+
     # --- Object storage / S3 (B3.5) ----------------------------------------- #
     # Swap MinIO (local/dev) <-> AWS S3 (production) by changing these values only.
     # Code path: endpoint_url=None → aioboto3 targets AWS S3 real; str → MinIO.

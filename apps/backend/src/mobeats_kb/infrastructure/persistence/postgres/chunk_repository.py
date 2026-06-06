@@ -68,6 +68,18 @@ class SQLAChunkRepository(ChunkRepositoryPort):
                 "chunk_index": chunk.chunk_index,
                 "language": chunk.language,
                 "version": version,
+                # D4 (design §5): embedding written in the INSERT, never a separate UPDATE.
+                # Format: pgvector literal string "[v1,v2,...,v1024]" + CAST(:embedding AS vector).
+                # None → SQL NULL (CAST(NULL AS vector) = NULL).
+                # repr(float(v)) preserves full float precision. NOTE: it MAY emit
+                # scientific notation (e.g. 1e-05) for small components — that is FINE:
+                # pgvector's vector input parser accepts sci-notation. Do NOT assume the
+                # literal is sci-notation-free (a normalized BGE-m3 vector has several).
+                "embedding": (
+                    "[" + ",".join(repr(float(v)) for v in chunk.embedding.values) + "]"
+                    if chunk.embedding is not None
+                    else None
+                ),
             }
             for chunk in chunks
         ]
@@ -76,9 +88,10 @@ class SQLAChunkRepository(ChunkRepositoryPort):
             sa.text(
                 "INSERT INTO chunks "
                 "(id, org_id, project_id, source_id, text, source_type, "
-                "source_url, chunk_index, language, version) "
+                "source_url, chunk_index, language, version, embedding) "
                 "VALUES (:id, :org_id, :project_id, :source_id, :text, "
-                ":source_type, :source_url, :chunk_index, :language, :version)"
+                ":source_type, :source_url, :chunk_index, :language, :version, "
+                "CAST(:embedding AS vector))"
             ),
             rows,
         )

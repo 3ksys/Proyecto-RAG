@@ -43,12 +43,13 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.integration
 
-# Official Postgres 16 image. We use the stock image rather than the CNPG one
-# (ghcr.io/cloudnative-pg/postgresql:16) because that image is built to run UNDER
-# the CloudNativePG operator (custom entrypoint) and does not boot as a standalone
-# container via POSTGRES_USER/PASSWORD/DB — it exits immediately. RLS is a core
-# Postgres 16 feature identical in both, so version 16 is the parity that matters.
-_PG_IMAGE = "postgres:16"
+# Postgres 16 + pgvector binaries (pgvector/pgvector:pg16). We use a standalone image
+# rather than the CNPG one (ghcr.io/cloudnative-pg/postgresql:16) because that image
+# runs UNDER the CloudNativePG operator (custom entrypoint) and does not boot
+# standalone via POSTGRES_USER/PASSWORD/DB — it exits immediately. The pgvector image
+# is required because `alembic upgrade head` now includes the B4 migration
+# (CREATE EXTENSION vector + vector(1024) column). RLS is identical across PG16 images.
+_PG_IMAGE = "pgvector/pgvector:pg16"
 _OWNER_USER = "postgres"
 _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DB_NAME = "mobeats_kb"

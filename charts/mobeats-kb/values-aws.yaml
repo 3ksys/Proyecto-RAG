@@ -60,6 +60,16 @@ valkey:
   enabled: false
 
 # ---------------------------------------------------------------------------
+# Ollama (B4.1) — DISABLED in AWS.
+# In AWS, embeddings are served by an external/managed Ollama node (SageMaker Jumpstart
+# or a dedicated EC2/node group). The backend reaches it via OLLAMA_BASE_URL in the
+# ConfigMap — change only values, zero code (design §8 swap rule).
+# Set OLLAMA_BASE_URL=http://<external-ollama-host>:11434 in the ConfigMap for B8.
+# ---------------------------------------------------------------------------
+ollama:
+  enabled: false
+
+# ---------------------------------------------------------------------------
 # Keycloak (B2.1) — DISABLED in AWS. The AWS IdP is Amazon Cognito (G1 / ADR-018),
 # NOT Keycloak-on-EKS. The OIDCAuthAdapter is IdP-agnostic: it reads issuer/jwksUri/
 # audience from config and validates standard RS256 JWTs, so the swap is values-only,

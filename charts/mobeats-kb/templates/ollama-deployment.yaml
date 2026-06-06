@@ -1,0 +1,121 @@
+{{/*
+ollama-deployment.yaml — Ollama LLM/embedding server (B4.1).
+
+Deploys the official ollama/ollama image (first-party Deployment, ADR-018 pattern —
+same as Keycloak: no Bitnami, no community helm chart, just the official container image).
+
+Warm-up strategy: init container that calls `ollama pull bge-m3` via the Ollama HTTP API.
+The init container runs ollama serve in background, waits for the server to be ready,
+then pulls the model. This ensures bge-m3 is on disk before the main container starts
+and the Pod becomes Ready (D3: /api/embed responds with 1024-dim vectors once Ready).
+
+PVC mobeats-kb-ollama-models mounts at /root/.ollama/models so the pull is persisted
+across Pod restarts (spec §pvc-modelos-ollama).
+
+Image: ollama/ollama with a pinned tag (NEVER :latest — convention from ADR-011/016/018).
+Tag is set in values-local.yaml; base values.yaml sets a sensible default.
+
+Gated by ollama.enabled.
+
+See spec ollama-helm-deploy §ollama-helm-chart-existencia, §ollama-model-warm-up, design §8.
+*/}}
+{{- if .Values.ollama.enabled }}
+{{- $ol := .Values.ollama }}
+{{- $img := $ol.image | default dict }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mobeats-kb-ollama
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "ollama" "root" .) | nindent 4 }}
+spec:
+  replicas: {{ $ol.replicaCount | default 1 }}
+  selector:
+    matchLabels:
+      {{- include "mobeats-kb.componentSelectorLabels" (dict "component" "ollama" "root" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "mobeats-kb.componentLabels" (dict "component" "ollama" "root" .) | nindent 8 }}
+    spec:
+      # Init container: pull bge-m3 before the main container starts.
+      # Strategy: start ollama serve in the background, wait until /api/tags responds,
+      # then pull the configured model. Ollama writes model files to /root/.ollama/models
+      # (the shared PVC mount), so the main container finds them on startup.
+      initContainers:
+        - name: model-puller
+          # Same image as the main container — reuses the ollama CLI.
+          image: "{{ $img.repository | default "ollama/ollama" }}:{{ $img.tag | default "0.6.5" }}"
+          imagePullPolicy: {{ $img.pullPolicy | default "IfNotPresent" }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              echo "[init] Starting ollama server for model pull..."
+              ollama serve &
+              SERVER_PID=$!
+              # Wait until the Ollama HTTP API is ready (up to 60 s)
+              RETRIES=0
+              until curl -sf http://localhost:11434/api/tags > /dev/null 2>&1; do
+                RETRIES=$((RETRIES + 1))
+                if [ "$RETRIES" -ge 30 ]; then
+                  echo "[init] Ollama server did not start in time — aborting"
+                  exit 1
+                fi
+                sleep 2
+              done
+              echo "[init] Ollama ready. Pulling model {{ $ol.model | default "bge-m3" }}..."
+              ollama pull {{ $ol.model | default "bge-m3" }}
+              echo "[init] Model {{ $ol.model | default "bge-m3" }} pulled successfully."
+              # Stop the background server; main container will start its own instance.
+              kill $SERVER_PID
+              wait $SERVER_PID 2>/dev/null || true
+          volumeMounts:
+            - name: ollama-models
+              mountPath: /root/.ollama/models
+          # Init containers can be resource-intensive during pull; keep limits generous.
+          resources:
+            {{- toYaml ($ol.initResources | default (dict "requests" (dict "memory" "256Mi" "cpu" "100m") "limits" (dict "memory" "512Mi" "cpu" "500m"))) | nindent 12 }}
+      containers:
+        - name: ollama
+          # Official Ollama image (first-party, ADR-018). Tag MUST be pinned in values.
+          # NEVER use :latest (ADR-011/016/018).
+          image: "{{ $img.repository | default "ollama/ollama" }}:{{ $img.tag | default "0.6.5" }}"
+          imagePullPolicy: {{ $img.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - name: ollama
+              containerPort: 11434
+              protocol: TCP
+          env:
+            # Ollama stores models in OLLAMA_MODELS (or /root/.ollama/models by default).
+            # Explicitly set to match the PVC mount path.
+            - name: OLLAMA_MODELS
+              value: /root/.ollama/models
+          volumeMounts:
+            - name: ollama-models
+              mountPath: /root/.ollama/models
+          readinessProbe:
+            # The pod is Ready once /api/tags responds — meaning Ollama has fully loaded.
+            # The model should already be present on the PVC from the init container.
+            httpGet:
+              path: /api/tags
+              port: ollama
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            failureThreshold: 12
+          livenessProbe:
+            httpGet:
+              path: /api/tags
+              port: ollama
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            failureThreshold: 6
+          resources:
+            {{- toYaml ($ol.resources | default (dict "requests" (dict "memory" "1Gi" "cpu" "250m") "limits" (dict "memory" "4Gi" "cpu" "2"))) | nindent 12 }}
+      volumes:
+        - name: ollama-models
+          persistentVolumeClaim:
+            claimName: mobeats-kb-ollama-models
+{{- end }}
