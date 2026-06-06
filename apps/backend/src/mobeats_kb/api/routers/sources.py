@@ -2,44 +2,58 @@
 
 Entrypoint for source ingestion:
   1. Authorize WRITE on the project (require(Action.WRITE)).
-  2. Generate a source_id (UUID).
-  3. INSERT the source row into the sources table (B3.11 — Fase 9).
+  2. Generate a source_id (UUID) and build the Source domain entity.
+  3. Persist the Source row via SourceRepositoryPort (status='queued').
   4. Enqueue the ingest_source job via QueuePort.
   5. Return 201 Created with {source_id, job_id, status="queued"}.
 
-B3.11 closes the gap: the endpoint persists the Source row BEFORE enqueuing so
-the worker can UPDATE sources.status and INSERT chunks (FK: chunks.source_id
-REFERENCES sources.id) without a ForeignKeyViolationError.
+The endpoint persists the Source row BEFORE enqueuing so the worker can UPDATE
+sources.status and INSERT chunks (FK: chunks.(source_id, org_id) REFERENCES
+sources(id, org_id)) without a ForeignKeyViolationError.
+
+HEXAGONAL BOUNDARY (deuda #1 refactor):
+  The raw INSERT lived inline here as sa.text(...). It now lives behind
+  SourceRepositoryPort (SQLASourceRepository) — the SAME pattern the worker uses
+  with ChunkRepositoryPort/SQLAChunkRepository. This router no longer knows the
+  sources table schema; it speaks the domain (Source entity) + a port. The router
+  remains the composition root for the request: it owns the transaction and sets
+  the tenant GUC, exactly as the worker owns its own transaction.
 
 TRANSACTION DESIGN (B3.11):
-  The INSERT is committed in its OWN atomic transaction (a single async with
-  sessionmaker().begin() block) BEFORE queue.enqueue() is called. This guarantees:
+  The INSERT is committed in its OWN atomic transaction (a single
+  ``async with sessionmaker().begin()`` block) BEFORE queue.enqueue(). This
+  guarantees:
   - In production: the worker (async, later) sees the committed row.
   - In E2E tests with InlineExecutingQueuePort: the worker runs synchronously
     during the request, but after the INSERT transaction has already committed,
     so it sees the row under READ COMMITTED isolation.
-  Using get_db_session (a yield dependency that commits after the endpoint
-  returns) would NOT work for the inline queue case because the INSERT would
-  still be in-flight (uncommitted) when run_ingest_source executes.
+  Using a yield dependency that commits after the endpoint returns would NOT work
+  for the inline queue case (the INSERT would still be uncommitted when the
+  worker runs).
 
 Queue adapter (ArqQueueAdapter) connects to Valkey (Fase 6 / B3.4).
 """
 
 from __future__ import annotations
 
-import json
 import uuid
+from datetime import datetime, timezone
 
-import sqlalchemy as sa
 from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import async_sessionmaker, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies import get_queue_port
 from mobeats_kb.api.dependencies.rbac import require
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.sources import CreateSourceRequest, CreateSourceResponse
 from mobeats_kb.application.services.rbac import Action
+from mobeats_kb.domain.entities.source import Source
+from mobeats_kb.domain.value_objects.enums import SourceType
+from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
+    SQLASourceRepository,
+)
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.queue_port import QueuePort
@@ -68,9 +82,9 @@ async def create_source(
     """Create a new ingestion source for a project (B3.11).
 
     1. Validate body + RBAC (WRITE on project_id via claims).
-    2. Generate a source UUID.
-    3. INSERT INTO sources in an immediately-committed atomic transaction.
-       The GUC is set inside the transaction (design §0.1 invariant).
+    2. Build the Source domain entity (source_id generated here).
+    3. Persist it via SourceRepositoryPort in an immediately-committed atomic
+       transaction with the tenant GUC set (design §0.1 invariant).
     4. Enqueue the ingest_source background job (QueuePort).
     5. Return 201 Created {source_id, job_id, status="queued"}.
 
@@ -81,56 +95,52 @@ async def create_source(
         so the worker can set the tenant GUC in its own transaction.
       - source_type comes from body.config.type (discriminated union).
 
-    WHY INSERT before enqueue (in its own committed transaction):
+    WHY persist before enqueue (in its own committed transaction):
       The worker's IngestDocumentUseCase calls persist_chunks which INSERT INTO
       chunks with a FK (source_id, org_id) REFERENCES sources(id, org_id).
       Without the sources row the worker fails with ForeignKeyViolationError.
 
-      The INSERT MUST be in its own committed transaction (not get_db_session's
-      yield dependency) because InlineExecutingQueuePort (E2E test) runs the
-      worker synchronously during the request — if the INSERT were still open
-      (uncommitted), the worker's READ COMMITTED session would not see it.
-      In production, Arq picks up the job AFTER the request transaction commits,
-      so timing is not an issue there — but using a separate committed txn here
-      is the correct design for both cases (design §4.3 / B3.11).
+      The INSERT MUST be in its own committed transaction (not a yield
+      dependency) because InlineExecutingQueuePort (E2E test) runs the worker
+      synchronously during the request — if the INSERT were still open
+      (uncommitted), the worker's READ COMMITTED session would not see it. In
+      production, Arq picks up the job AFTER the request transaction commits.
     """
     source_id = str(uuid.uuid4())
 
-    # Step 3: INSERT INTO sources in an immediately-committed atomic transaction.
-    # The GUC must be SET LOCAL inside the same transaction that does the INSERT
-    # (design §0.1: GUC before any SQL, SET LOCAL so it clears after commit).
+    # config is opaque to the domain (dict[str, object]); model_dump() once,
+    # reuse for both the entity and the queue payload so the worker/domain never
+    # receive a Pydantic model (requirement: config-opaco-en-la-entidad, design §6).
+    config_dict = body.config.model_dump()
+
+    # Build the domain entity. org_id ALWAYS from claims (security invariant);
+    # project_id from the URL path (RBAC already validated membership).
+    source = Source(
+        id=SourceId(source_id),
+        org_id=OrgId(claims.org_id),
+        project_id=ProjectId(project_id),
+        name=body.name,
+        source_type=SourceType(body.config.type),
+        config=config_dict,
+        created_at=datetime.now(timezone.utc),
+    )
+
+    # Persist the Source via the repository port, inside an immediately-committed
+    # atomic transaction. The GUC is SET LOCAL inside the same transaction (design
+    # §0.1: GUC before any SQL, cleared after commit). The repo owns NO transaction
+    # and sets NO GUC — this router is the composition root, like the worker.
     async with sm() as session:
         async with session.begin():
             conn = await session.connection()
             await set_tenant_guc(conn, claims)
-            await conn.execute(
-                sa.text(
-                    "INSERT INTO sources "
-                    "(id, org_id, project_id, name, source_type, config, status) "
-                    "VALUES (:id, :org_id, :project_id, :name, :source_type, "
-                    "CAST(:config AS jsonb), :status)"
-                ),
-                {
-                    "id": source_id,
-                    "org_id": claims.org_id,
-                    "project_id": project_id,
-                    "name": body.name,
-                    "source_type": body.config.type,
-                    "config": json.dumps(body.config.model_dump()),
-                    "status": "queued",
-                },
-            )
+            repo = SQLASourceRepository(conn)
+            await repo.insert(source)
         # session.begin() auto-commits here — the row is visible to other connections
 
-    # Step 4: Enqueue the ingestion job with tenant context.
-    # IMPORTANT: body.config is a SourceConfig Pydantic model (Fase 4 / B3.6).
-    # The domain entity Source.config is dict[str, object] OPAQUE — call
-    # model_dump() here so the worker/domain never receives a Pydantic model
-    # (requirement: config-opaco-en-la-entidad, design §6).
+    # Enqueue the ingestion job with tenant context.
     # Payload contract (design §4.3): {org_id, project_ids, source_id, source_type,
     # config, storage_key}. storage_key=None means the worker derives the key as
-    # {org_id}/{source_id}/{filename} (design §4.3 fallback).
-    # org_id ALWAYS from claims — never from the request body (security invariant).
+    # {org_id}/{source_id}/{filename}. org_id ALWAYS from claims.
     job_id = await queue.enqueue(
         "ingest_source",
         {
@@ -138,7 +148,7 @@ async def create_source(
             "project_ids": list(claims.project_ids),
             "source_id": source_id,
             "source_type": body.config.type,
-            "config": body.config.model_dump(),
+            "config": config_dict,
             "storage_key": None,
         },
     )
