@@ -1,0 +1,1122 @@
+"""Integration tests: Ingestion Worker E2E (Fase 10 / B3.7).
+
+Tests the full pipeline: MinIO (raw storage) + Postgres (chunks + source status).
+Uses real testcontainers for both services.
+
+Covers spec ingestion-pipeline + design §7.1/§7.4:
+  - pipeline-descarga-raw-parsea-chunk-persiste
+  - transcript-video-encolados-no-parseados (pending_transcription)
+  - source-marcada-como-fallida-sin-crash-worker
+
+RECONCILIATION decisions tested here:
+  1. config.text -> storage_key: raw is always fetched from MinIO by storage_key.
+     Tests pre-populate MinIO with put_object BEFORE running the pipeline.
+  2. Worker file: ingest.py (design §7.1 wins over spec ingestion_worker.py).
+  3. Status 'pending_transcription' (table CHECK) not 'pending_parser' (old spec).
+
+STRICT TDD: written FIRST (10.1 RED), then implementation (10.2 GREEN).
+
+TESTCONTAINERS_RYUK_DISABLED=true (Windows Docker Desktop gotcha).
+MinIO health: poll /minio/health/live (NOT "ready to accept connections" pattern).
+Postgres: _connect_with_retry (2nd "ready" gotcha on Windows Docker Desktop).
+Flakiness: if a test gives ERROR in full suite, run it isolated.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import subprocess
+import sys
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+
+pytestmark = pytest.mark.integration
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+_PG_IMAGE = "postgres:16"
+_OWNER_USER = "postgres"
+_OWNER_PASSWORD = "postgres"  # noqa: S105
+_DB_NAME = "mobeats_kb"
+_APP_USER = "mobeats_app"
+_APP_PASSWORD = "mobeats_app_local"  # noqa: S105
+_BUCKET = "mobeats-kb-raw"
+
+_BACKEND_DIR = Path(__file__).resolve().parents[2]  # apps/backend/
+_FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
+
+
+def _pg_async_url(host: str, port: int, user: str, password: str) -> str:
+    return f"postgresql+asyncpg://{user}:{password}@{host}:{port}/{_DB_NAME}"
+
+
+# ---------------------------------------------------------------------------
+# Postgres testcontainer + Alembic (module-scoped)
+# ---------------------------------------------------------------------------
+
+
+async def _connect_with_retry(url: str, *, attempts: int = 30, delay: float = 1.0) -> None:
+    """Poll until Postgres accepts asyncpg connections (same pattern as other tests)."""
+    last: Exception | None = None
+    for _ in range(attempts):
+        engine = create_async_engine(url, poolclass=sa.pool.NullPool)
+        try:
+            async with engine.connect() as conn:
+                await conn.execute(sa.text("SELECT 1"))
+            return
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+            await asyncio.sleep(delay)
+        finally:
+            await engine.dispose()
+    raise RuntimeError(f"Postgres not connectable after {attempts} attempts: {last}")
+
+
+@pytest.fixture(scope="module")
+def pg_container() -> Iterator[tuple[str, int]]:
+    """Start Postgres, run alembic upgrade head, yield (host, port)."""
+    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
+    try:
+        from testcontainers.core.container import DockerContainer
+        from testcontainers.core.waiting_utils import wait_for_logs
+    except ImportError as exc:
+        pytest.skip(f"testcontainers not available: {exc}")
+
+    try:
+        container = (
+            DockerContainer(_PG_IMAGE)
+            .with_exposed_ports(5432)
+            .with_env("POSTGRES_USER", _OWNER_USER)
+            .with_env("POSTGRES_PASSWORD", _OWNER_PASSWORD)
+            .with_env("POSTGRES_DB", _DB_NAME)
+        )
+        container.start()
+    except Exception as exc:
+        pytest.skip(f"Docker/Postgres unavailable: {exc}")
+
+    try:
+        wait_for_logs(container, r"database system is ready to accept connections", timeout=60)
+        host = container.get_container_host_ip()
+        port = int(container.get_exposed_port(5432))
+
+        owner_url = _pg_async_url(host, port, _OWNER_USER, _OWNER_PASSWORD)
+        asyncio.run(_connect_with_retry(owner_url))
+
+        env = {**os.environ, "DATABASE_URL": owner_url}
+        result = subprocess.run(
+            [sys.executable, "-m", "alembic", "upgrade", "head"],
+            cwd=str(_BACKEND_DIR),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if result.returncode != 0:
+            pytest.fail(
+                "alembic upgrade head failed:\n"
+                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+            )
+        yield host, port
+    finally:
+        container.stop()
+
+
+@pytest.fixture(scope="module")
+def app_engine_url(pg_container: tuple[str, int]) -> str:
+    host, port = pg_container
+    return _pg_async_url(host, port, _APP_USER, _APP_PASSWORD)
+
+
+@pytest.fixture(scope="module")
+def owner_engine_url(pg_container: tuple[str, int]) -> str:
+    host, port = pg_container
+    return _pg_async_url(host, port, _OWNER_USER, _OWNER_PASSWORD)
+
+
+@pytest.fixture
+async def app_conn(app_engine_url: str) -> AsyncIterator[AsyncConnection]:
+    """Fresh async connection as mobeats_app (no BYPASSRLS), NullPool."""
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    async with engine.connect() as conn:
+        yield conn
+    await engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Helpers: seed tenant data in Postgres
+# ---------------------------------------------------------------------------
+
+
+async def _seed_tenant(
+    owner_engine_url: str,
+    org_id: str,
+    project_id: str,
+    source_id: str,
+    source_type: str = "manual",
+    source_status: str = "queued",
+) -> None:
+    """Insert org, project, source (owner connection bypasses RLS for setup)."""
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            # Set GUC so policies allow write (FORCE RLS applies even to owner)
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO orgs (id, name) VALUES (:id, :n) "
+                    "ON CONFLICT (id) DO NOTHING"
+                ),
+                {"id": org_id, "n": f"Test Org {org_id[:8]}"},
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "ON CONFLICT (id) DO NOTHING"
+                ),
+                {"id": project_id, "org": org_id, "n": f"Test Proj {project_id[:8]}"},
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO sources (id, org_id, project_id, name, source_type, status) "
+                    "VALUES (:id, :org, :proj, :name, :stype, :status) "
+                    "ON CONFLICT (id) DO NOTHING"
+                ),
+                {
+                    "id": source_id,
+                    "org": org_id,
+                    "proj": project_id,
+                    "name": "Test Source",
+                    "stype": source_type,
+                    "status": source_status,
+                },
+            )
+    finally:
+        await engine.dispose()
+
+
+async def _get_source_status(owner_engine_url: str, org_id: str, source_id: str) -> str:
+    """Fetch the status column of a source row (owner role)."""
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            row = (
+                await conn.execute(
+                    sa.text("SELECT status FROM sources WHERE id = :id"),
+                    {"id": source_id},
+                )
+            ).fetchone()
+            return str(row[0]) if row else ""
+    finally:
+        await engine.dispose()
+
+
+async def _get_source_config(owner_engine_url: str, org_id: str, source_id: str) -> dict[str, Any]:
+    """Fetch the config JSONB of a source row (owner role)."""
+    import json
+
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            row = (
+                await conn.execute(
+                    sa.text("SELECT config FROM sources WHERE id = :id"),
+                    {"id": source_id},
+                )
+            ).fetchone()
+            if row:
+                val = row[0]
+                if isinstance(val, str):
+                    return json.loads(val)
+                return dict(val) if val else {}
+            return {}
+    finally:
+        await engine.dispose()
+
+
+async def _get_chunks(
+    owner_engine_url: str, org_id: str, source_id: str
+) -> list[dict[str, Any]]:
+    """Fetch all chunks for a source (owner role)."""
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            rows = (
+                await conn.execute(
+                    sa.text(
+                        "SELECT id, org_id, project_id, source_id, text, "
+                        "source_type, chunk_index, language "
+                        "FROM chunks WHERE source_id = :sid "
+                        "ORDER BY chunk_index"
+                    ),
+                    {"sid": source_id},
+                )
+            ).fetchall()
+            return [dict(r._mapping) for r in rows]
+    finally:
+        await engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# Helpers: MinIO operations
+# ---------------------------------------------------------------------------
+
+
+def _build_storage_adapter(minio_container: dict[str, Any]):
+    """Build an S3StorageAdapter pointed at the test MinIO."""
+    from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
+
+    return S3StorageAdapter(
+        endpoint_url=minio_container["endpoint_url"],
+        access_key=minio_container["access_key"],
+        secret_key=minio_container["secret_key"],
+        region="us-east-1",
+        bucket_raw=_BUCKET,
+    )
+
+
+async def _pre_populate_minio(
+    minio_container: dict[str, Any],
+    key: str,
+    data: bytes,
+    content_type: str,
+) -> None:
+    """Pre-upload raw bytes to MinIO (simulates what the API endpoint does)."""
+    adapter = _build_storage_adapter(minio_container)
+    await adapter.put_object(bucket=_BUCKET, key=key, data=data, content_type=content_type)
+
+
+# ---------------------------------------------------------------------------
+# Helper: build sessionmaker pointing at test Postgres
+# ---------------------------------------------------------------------------
+
+
+def _build_sessionmaker(app_engine_url: str):
+    """Build an async_sessionmaker pointing at the testcontainer Postgres."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    engine = create_async_engine(app_engine_url, pool_pre_ping=True)
+    return async_sessionmaker(engine, expire_on_commit=False)
+
+
+# ---------------------------------------------------------------------------
+# Helper: run the real use case end-to-end
+# ---------------------------------------------------------------------------
+
+
+async def _run_pipeline(
+    *,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+    org_id: str,
+    project_id: str,
+    source_id: str,
+    source_type: str,
+    storage_key: str,
+    content_type: str,
+    language: str = "en",
+    filename: str = "document",
+    source_url: str = "",
+) -> None:
+    """Run IngestDocumentUseCase inside a real transaction with tenant GUC.
+
+    This is the integration harness — mirrors what ingest.py does at worker runtime.
+    """
+    from mobeats_kb.application.services.chunking import ChunkingService
+    from mobeats_kb.application.use_cases.ingest_document import IngestDocumentUseCase
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+    from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
+        SQLAChunkRepository,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+    from mobeats_kb.ports.auth_port import Claims
+
+    storage = _build_storage_adapter(minio_container)
+    sessionmaker = _build_sessionmaker(app_engine_url)
+
+    claims = Claims(
+        sub="worker",
+        org_id=org_id,
+        project_ids=(project_id,),
+        roles={},
+        jti="",
+        exp=0,
+    )
+
+    async with sessionmaker() as session:
+        async with session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)
+
+            repo = SQLAChunkRepository(conn)
+            use_case = IngestDocumentUseCase(
+                storage=storage,
+                parser_factory=ParserFactory(),
+                chunking_service=ChunkingService(),
+                chunk_repo=repo,
+            )
+
+            await use_case.execute(
+                org_id=org_id,
+                project_id=project_id,
+                source_id=source_id,
+                source_type=source_type,
+                storage_key=storage_key,
+                content_type=content_type,
+                language=language,
+                filename=filename,
+                source_url=source_url,
+            )
+
+
+# ============================================================================
+# Test 1 — manual source with inline text produces chunks with correct metadata
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_manual_source_ingestion_produces_chunks_with_metadata(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Pipeline: manual text -> chunks with org_id/project_id/source_id/index/language/embedding IS NULL.
+
+    GIVEN a source of type 'manual' with a plain-text raw file in MinIO
+    WHEN the ingestion pipeline runs
+    THEN at least one chunk is persisted with:
+      - org_id == the source's org_id
+      - project_id == the source's project_id
+      - source_id == the source's id
+      - chunk_index >= 0
+      - language == 'en'
+      - embedding column absent (B3 — no embedding yet)
+    AND source status == 'completed'
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/document.txt"
+
+    raw_text = b"This is a manual knowledge base entry about the Mobeats platform. " * 20
+    await _pre_populate_minio(minio_container, storage_key, raw_text, "text/plain")
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    await _run_pipeline(
+        app_engine_url=app_engine_url,
+        minio_container=minio_container,
+        org_id=org_id,
+        project_id=project_id,
+        source_id=source_id,
+        source_type="manual",
+        storage_key=storage_key,
+        content_type="text/plain",
+        language="en",
+        filename="document.txt",
+    )
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) >= 1, f"Expected >= 1 chunk, got {len(chunks)}"
+
+    for c in chunks:
+        assert str(c["org_id"]) == org_id, f"Chunk org_id mismatch: {c['org_id']!r} != {org_id!r}"
+        assert str(c["project_id"]) == project_id
+        assert str(c["source_id"]) == source_id
+        assert c["chunk_index"] >= 0
+        assert c["language"] == "en"
+        # B3: no embedding column in chunks table (verified by schema test in test_chunks_persistence_rls.py)
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "completed", f"Expected 'completed', got {status!r}"
+
+
+# ============================================================================
+# Test 2 — real PDF fixture produces non-empty chunks
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_pdf_fixture_ingestion_produces_nonempty_chunks(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Pipeline: real sample.pdf fixture -> >= 1 chunk with non-empty text.
+
+    GIVEN the real tests/fixtures/sample.pdf uploaded to MinIO
+    WHEN the ingestion pipeline runs with content_type='application/pdf'
+    THEN at least one chunk is produced AND each chunk.text is non-empty
+    AND source status == 'completed'
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/sample.pdf"
+
+    pdf_bytes = (_FIXTURES_DIR / "sample.pdf").read_bytes()
+    await _pre_populate_minio(minio_container, storage_key, pdf_bytes, "application/pdf")
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    await _run_pipeline(
+        app_engine_url=app_engine_url,
+        minio_container=minio_container,
+        org_id=org_id,
+        project_id=project_id,
+        source_id=source_id,
+        source_type="manual",
+        storage_key=storage_key,
+        content_type="application/pdf",
+        language="en",
+        filename="sample.pdf",
+    )
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) >= 1, f"Expected >= 1 chunk from sample.pdf, got {len(chunks)}"
+    for c in chunks:
+        assert c["text"] != "", "Chunk text must not be empty"
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "completed", f"Expected 'completed', got {status!r}"
+
+
+# ============================================================================
+# Test 3 — real DOCX fixture produces chunks
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_docx_fixture_ingestion_produces_chunks(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Pipeline: real sample.docx fixture -> >= 1 chunk.
+
+    GIVEN the real tests/fixtures/sample.docx uploaded to MinIO
+    WHEN the ingestion pipeline runs with content_type='application/.../wordprocessingml'
+    THEN at least one chunk is produced
+    AND source status == 'completed'
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/sample.docx"
+    docx_ct = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+
+    docx_bytes = (_FIXTURES_DIR / "sample.docx").read_bytes()
+    await _pre_populate_minio(minio_container, storage_key, docx_bytes, docx_ct)
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    await _run_pipeline(
+        app_engine_url=app_engine_url,
+        minio_container=minio_container,
+        org_id=org_id,
+        project_id=project_id,
+        source_id=source_id,
+        source_type="manual",
+        storage_key=storage_key,
+        content_type=docx_ct,
+        language="en",
+        filename="sample.docx",
+    )
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) >= 1, f"Expected >= 1 chunk from sample.docx, got {len(chunks)}"
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "completed", f"Expected 'completed', got {status!r}"
+
+
+# ============================================================================
+# Test 4 — raw saved to MinIO BEFORE chunks persisted (ordering guarantee)
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_raw_saved_to_minio_before_chunks_persisted(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """put_object MUST be called BEFORE any chunk is persisted in the DB.
+
+    Design §7.1 step 3 says: save the canonical raw copy BEFORE parsing.
+    This test verifies ordering by spying on put_object and persist_chunks
+    and recording their call order.
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/order_test.txt"
+
+    raw_text = b"Order test: this text verifies that put_object is called before persist_chunks. " * 10
+    await _pre_populate_minio(minio_container, storage_key, raw_text, "text/plain")
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    from mobeats_kb.application.services.chunking import ChunkingService
+    from mobeats_kb.application.use_cases.ingest_document import IngestDocumentUseCase
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+    from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
+        SQLAChunkRepository,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+    from mobeats_kb.ports.auth_port import Claims
+
+    storage = _build_storage_adapter(minio_container)
+    sessionmaker = _build_sessionmaker(app_engine_url)
+    claims = Claims(
+        sub="worker",
+        org_id=org_id,
+        project_ids=(project_id,),
+        roles={},
+        jti="",
+        exp=0,
+    )
+
+    call_order: list[str] = []
+
+    # Wrap put_object to record calls
+    original_put = storage.put_object
+
+    async def spy_put(bucket: str, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
+        call_order.append("put_object")
+        return await original_put(bucket=bucket, key=key, data=data, content_type=content_type)
+
+    storage.put_object = spy_put  # type: ignore[method-assign]
+
+    async with sessionmaker() as session:
+        async with session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)
+
+            repo = SQLAChunkRepository(conn)
+
+            # Wrap persist_chunks to record calls
+            original_persist = repo.persist_chunks
+
+            async def spy_persist(chunks):
+                call_order.append("persist_chunks")
+                return await original_persist(chunks)
+
+            repo.persist_chunks = spy_persist  # type: ignore[method-assign]
+
+            use_case = IngestDocumentUseCase(
+                storage=storage,
+                parser_factory=ParserFactory(),
+                chunking_service=ChunkingService(),
+                chunk_repo=repo,
+            )
+
+            await use_case.execute(
+                org_id=org_id,
+                project_id=project_id,
+                source_id=source_id,
+                source_type="manual",
+                storage_key=storage_key,
+                content_type="text/plain",
+                language="en",
+                filename="order_test.txt",
+            )
+
+    # put_object must appear BEFORE persist_chunks in the call order
+    assert "put_object" in call_order, "put_object was never called"
+    assert "persist_chunks" in call_order, "persist_chunks was never called"
+    put_idx = call_order.index("put_object")
+    persist_idx = call_order.index("persist_chunks")
+    assert put_idx < persist_idx, (
+        f"put_object (call #{put_idx}) must come BEFORE persist_chunks (call #{persist_idx}). "
+        f"Full call order: {call_order}"
+    )
+
+
+# ============================================================================
+# Test 5 — transcript source sets pending_transcription, no parser invoked
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_transcript_source_not_parsed_in_b3(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """transcript source_type -> status='pending_transcription', no chunks, no crash.
+
+    GIVEN a source of type 'transcript'
+    WHEN the ingestion pipeline runs
+    THEN source status == 'pending_transcription'
+    AND zero chunks are persisted
+    AND no parser is invoked (G7 decision: transcript -> deferred to B4+)
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/recording.mp3"
+
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "transcript")
+
+    # ParserFactory.get_parser MUST NOT be called for transcript
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+
+    original_get_parser = ParserFactory.get_parser
+    get_parser_called = []
+
+    def spy_get_parser(self, content_type: str):
+        get_parser_called.append(content_type)
+        return original_get_parser(self, content_type)
+
+    with patch.object(ParserFactory, "get_parser", spy_get_parser):
+        await _run_pipeline(
+            app_engine_url=app_engine_url,
+            minio_container=minio_container,
+            org_id=org_id,
+            project_id=project_id,
+            source_id=source_id,
+            source_type="transcript",
+            storage_key=storage_key,
+            content_type="audio/mpeg",
+            filename="recording.mp3",
+        )
+
+    assert get_parser_called == [], (
+        f"ParserFactory.get_parser MUST NOT be called for transcript, got: {get_parser_called}"
+    )
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "pending_transcription", f"Expected 'pending_transcription', got {status!r}"
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) == 0, f"Expected 0 chunks for transcript, got {len(chunks)}"
+
+
+# ============================================================================
+# Test 6 — video source sets pending_transcription, no parser invoked
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_video_source_not_parsed_in_b3(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """video source_type -> status='pending_transcription', no chunks, no crash.
+
+    Same as transcript: video is a G7 deferred type.
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/clip.mp4"
+
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "video")
+
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+
+    original_get_parser = ParserFactory.get_parser
+    get_parser_called = []
+
+    def spy_get_parser(self, content_type: str):
+        get_parser_called.append(content_type)
+        return original_get_parser(self, content_type)
+
+    with patch.object(ParserFactory, "get_parser", spy_get_parser):
+        await _run_pipeline(
+            app_engine_url=app_engine_url,
+            minio_container=minio_container,
+            org_id=org_id,
+            project_id=project_id,
+            source_id=source_id,
+            source_type="video",
+            storage_key=storage_key,
+            content_type="video/mp4",
+            filename="clip.mp4",
+        )
+
+    assert get_parser_called == [], (
+        f"ParserFactory.get_parser MUST NOT be called for video, got: {get_parser_called}"
+    )
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "pending_transcription", f"Expected 'pending_transcription', got {status!r}"
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) == 0, f"Expected 0 chunks for video, got {len(chunks)}"
+
+
+# ============================================================================
+# Test 7 — corrupt PDF marks source failed, worker does NOT crash
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_corrupt_pdf_marks_source_failed_no_worker_crash(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Corrupt PDF bytes -> source status='failed', no exception propagated.
+
+    GIVEN a file that looks like a PDF (b'%PDF') but is corrupt/truncated
+    WHEN the ingestion pipeline runs
+    THEN source status == 'failed'
+    AND zero chunks are persisted
+    AND the pipeline does NOT raise (worker is unaffected)
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/corrupt.pdf"
+
+    corrupt_pdf = b"%PDF-1.4 this is not a real pdf \x00\xff\xfe corrupt content" * 5
+    await _pre_populate_minio(minio_container, storage_key, corrupt_pdf, "application/pdf")
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    # Must NOT raise
+    await _run_pipeline(
+        app_engine_url=app_engine_url,
+        minio_container=minio_container,
+        org_id=org_id,
+        project_id=project_id,
+        source_id=source_id,
+        source_type="manual",
+        storage_key=storage_key,
+        content_type="application/pdf",
+        filename="corrupt.pdf",
+    )
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "failed", f"Expected 'failed' for corrupt PDF, got {status!r}"
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) == 0, f"Expected 0 chunks for corrupt PDF, got {len(chunks)}"
+
+
+# ============================================================================
+# Test 8 — PDF with no text layer marks source failed ("No text extracted")
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_empty_text_after_parse_marks_source_failed(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """sample_no_text.pdf (image-only PDF) -> status='failed', 'No text extracted'.
+
+    GIVEN the real tests/fixtures/sample_no_text.pdf (scanned/image PDF, no text layer)
+    WHEN the ingestion pipeline runs
+    THEN source status == 'failed'
+    AND config->>'error' contains 'No text extracted from document'
+    AND zero chunks are persisted
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/sample_no_text.pdf"
+
+    no_text_pdf = (_FIXTURES_DIR / "sample_no_text.pdf").read_bytes()
+    await _pre_populate_minio(minio_container, storage_key, no_text_pdf, "application/pdf")
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    await _run_pipeline(
+        app_engine_url=app_engine_url,
+        minio_container=minio_container,
+        org_id=org_id,
+        project_id=project_id,
+        source_id=source_id,
+        source_type="manual",
+        storage_key=storage_key,
+        content_type="application/pdf",
+        filename="sample_no_text.pdf",
+    )
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "failed", f"Expected 'failed' for no-text PDF, got {status!r}"
+
+    config = await _get_source_config(owner_engine_url, org_id, source_id)
+    error_msg = str(config.get("error", ""))
+    assert "No text extracted from document" in error_msg, (
+        f"Expected 'No text extracted from document' in config error, got: {error_msg!r}"
+    )
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) == 0, f"Expected 0 chunks for no-text PDF, got {len(chunks)}"
+
+
+# ============================================================================
+# Tests added for adversarial review findings (Fase 10 / B3.7)
+# ============================================================================
+
+# ----------------------------------------------------------------------------
+# Finding 1: run_ingest_source (the real worker entrypoint) has ZERO test
+# coverage.  Tests 1-8 above exercise IngestDocumentUseCase via _run_pipeline
+# (a local harness that duplicates wiring).  Tests below call run_ingest_source
+# directly with a real {sessionmaker, storage} ctx — the same wiring the worker
+# uses at runtime.  This closes the coverage gap on ingest.py lines 96-162+.
+# ----------------------------------------------------------------------------
+
+
+def _build_worker_ctx(app_engine_url: str, minio_container: dict[str, Any]) -> dict[str, Any]:
+    """Build the arq-style ctx dict that run_ingest_source expects at runtime."""
+    return {
+        "sessionmaker": _build_sessionmaker(app_engine_url),
+        "storage": _build_storage_adapter(minio_container),
+    }
+
+
+@pytest.mark.asyncio
+async def test_run_ingest_source_happy_path_produces_chunks(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Finding 1: run_ingest_source (real worker entrypoint) produces chunks E2E.
+
+    GIVEN a manual/plain-text source pre-populated in MinIO and seeded in Postgres
+    WHEN run_ingest_source is called with a real {sessionmaker, storage} ctx
+    THEN at least one chunk is persisted with correct metadata
+    AND source status == 'completed'
+    AND the return dict has status='ok'
+
+    This test exercises ingest.py directly — NOT the _run_pipeline harness.
+    """
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/worker_e2e.txt"
+
+    raw_text = b"Worker E2E test: the real run_ingest_source entrypoint must be covered. " * 20
+    await _pre_populate_minio(minio_container, storage_key, raw_text, "text/plain")
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    ctx = _build_worker_ctx(app_engine_url, minio_container)
+    result = await run_ingest_source(
+        ctx,
+        org_id=org_id,
+        project_ids=[project_id],
+        source_id=source_id,
+        source_type="manual",
+        config={"content_type": "text/plain", "filename": "worker_e2e.txt", "language": "en"},
+        storage_key=storage_key,
+    )
+
+    assert result["status"] == "ok", f"Expected status='ok', got {result!r}"
+    assert result["source_id"] == source_id
+    assert result["org_id"] == org_id
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) >= 1, f"Expected >= 1 chunk from run_ingest_source, got {len(chunks)}"
+    for c in chunks:
+        assert str(c["org_id"]) == org_id
+        assert str(c["project_id"]) == project_id
+        assert str(c["source_id"]) == source_id
+        assert c["chunk_index"] >= 0
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "completed", f"Expected 'completed', got {status!r}"
+
+
+@pytest.mark.asyncio
+async def test_run_ingest_source_transcript_sets_pending_transcription(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Finding 1: run_ingest_source with transcript source_type sets pending_transcription.
+
+    GIVEN a source of type 'transcript'
+    WHEN run_ingest_source is called
+    THEN source status == 'pending_transcription'
+    AND zero chunks are persisted
+    AND the call does NOT raise
+    """
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "transcript")
+
+    ctx = _build_worker_ctx(app_engine_url, minio_container)
+    result = await run_ingest_source(
+        ctx,
+        org_id=org_id,
+        project_ids=[project_id],
+        source_id=source_id,
+        source_type="transcript",
+        config={"content_type": "audio/mpeg", "filename": "recording.mp3"},
+        storage_key=f"{org_id}/{source_id}/recording.mp3",
+    )
+
+    assert result["status"] == "ok"
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "pending_transcription", f"Expected 'pending_transcription', got {status!r}"
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) == 0, f"Expected 0 chunks for transcript, got {len(chunks)}"
+
+
+# ----------------------------------------------------------------------------
+# Finding 2: StorageKeyNotFoundError (missing MinIO object) leaves source in
+# 'queued' forever because the exception propagates through the data transaction,
+# causing a ROLLBACK that undoes any update_source_status inside that txn.
+# Fix: ingest.py must catch the exception and open a SEPARATE txn to mark failed.
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_run_ingest_source_missing_storage_key_marks_source_failed(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Finding 2: StorageKeyNotFoundError must mark source 'failed', not leave it 'queued'.
+
+    GIVEN a source seeded in Postgres with status='queued'
+    AND the storage_key does NOT exist in MinIO (object not pre-populated)
+    WHEN run_ingest_source is called
+    THEN source status == 'failed' (NOT 'queued')
+    AND zero chunks are persisted
+    AND the exception is re-raised (dead-letter wrapper must still fire)
+    """
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    # Intentionally do NOT pre-populate MinIO — key does not exist
+    missing_key = f"{org_id}/{source_id}/does_not_exist.txt"
+
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    ctx = _build_worker_ctx(app_engine_url, minio_container)
+
+    # The worker must re-raise (dead-letter wrapper requires it)
+    with pytest.raises(Exception):  # noqa: B017 — catching base class intentionally
+        await run_ingest_source(
+            ctx,
+            org_id=org_id,
+            project_ids=[project_id],
+            source_id=source_id,
+            source_type="manual",
+            config={"content_type": "text/plain", "filename": "does_not_exist.txt"},
+            storage_key=missing_key,
+        )
+
+    # After the exception the source MUST be 'failed', not still 'queued'
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "failed", (
+        f"Expected 'failed' after StorageKeyNotFoundError, got {status!r}. "
+        "Finding 2: source left 'queued' because the failed-status update was inside "
+        "the rolled-back data transaction."
+    )
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) == 0, f"Expected 0 chunks after storage error, got {len(chunks)}"
+
+
+# ----------------------------------------------------------------------------
+# Finding 3: project_ids=[] fallback to org_id fabricates tenancy and causes a
+# FK violation (chunks_project_id_org_id_fkey).  Fix: fail explicitly and mark
+# source 'failed' with a clear error, never invent a project_id.
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_run_ingest_source_empty_project_ids_marks_source_failed(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Finding 3: empty project_ids must mark source 'failed', never fabricate project_id.
+
+    GIVEN a source seeded in Postgres with status='queued'
+    AND project_ids=[] (invalid payload — no project to associate chunks with)
+    WHEN run_ingest_source is called
+    THEN source status == 'failed' (NOT 'queued')
+    AND zero chunks are persisted
+    AND the call does NOT re-raise (it's an input validation failure, not a transient error)
+
+    Previously the worker used 'org_id' as project_id fallback which produced
+    an FK violation on chunks_project_id_org_id_fkey and left the source 'queued'.
+    """
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/test.txt"
+
+    raw_text = b"Some content" * 10
+    await _pre_populate_minio(minio_container, storage_key, raw_text, "text/plain")
+    # Seed org + project + source (we need org to exist for the failed-status update)
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    ctx = _build_worker_ctx(app_engine_url, minio_container)
+
+    # Empty project_ids — must NOT raise, must return gracefully with status='failed'
+    result = await run_ingest_source(
+        ctx,
+        org_id=org_id,
+        project_ids=[],  # <-- the invalid payload
+        source_id=source_id,
+        source_type="manual",
+        config={"content_type": "text/plain", "filename": "test.txt"},
+        storage_key=storage_key,
+    )
+
+    assert result["status"] == "failed", (
+        f"Expected status='failed' for empty project_ids, got {result!r}"
+    )
+
+    # Source in DB must be 'failed', not 'queued'
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "failed", (
+        f"Expected 'failed' for empty project_ids, got {status!r}. "
+        "Finding 3: worker was silently using org_id as project_id fallback."
+    )
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) == 0, f"Expected 0 chunks for empty project_ids, got {len(chunks)}"
