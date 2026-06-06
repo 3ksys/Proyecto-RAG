@@ -53,8 +53,9 @@ sobre los chunks) y B5 (query/generación reales). Propuesto como **v0.4.0**.
   `run_ingest_source`: descarga el raw de `StoragePort` por `storage_key` → parsea → chunkea →
   persiste chunks (sin embedding) bajo RLS → marca la `Source` `completed`/`failed`.
   `transcript`/`video` → `pending_transcription` (Whisper diferido, G7). El endpoint
-  `POST /sources` **persiste la fila `Source`** (`status="queued"`) en una txn commiteada antes
-  de encolar, cerrando el gap de FK `chunks → sources`.
+  `POST /sources` **persiste la fila `Source`** (`status="queued"`) vía `SourceRepositoryPort`
+  (adapter `SQLASourceRepository`, mismo patrón que el worker con `ChunkRepositoryPort`) en una
+  txn commiteada antes de encolar, cerrando el gap de FK `chunks → sources`.
 - **Re-ingesta: versioning + soft-delete (ADR-021)** — nunca `DELETE FROM chunks`; los chunks
   viejos se marcan `deleted_at = now()` y se inserta la versión nueva con `version` bumpeada,
   todo en una txn (queries concurrentes ven un set consistente). `has_active_chunks` distingue
@@ -75,9 +76,6 @@ sobre los chunks) y B5 (query/generación reales). Propuesto como **v0.4.0**.
 
 ### Known limitations / deuda (no bloqueante)
 
-- El endpoint `POST /sources` persiste la `Source` con **SQL directo** (`sa.text`) en el router
-  en vez de un `SourceRepositoryPort` — refactor pendiente para alinearlo al patrón repo del
-  worker.
 - El **upload del raw a storage está diferido a B4** (conectores `google_drive`/`openproject` y/o
   upload multipart): en B3 el pipeline asume que el raw ya está en `mobeats-kb-raw`.
 - Telemetría del worker reporta `chunks_count=0` aunque persista N (ADR-019).
