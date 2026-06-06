@@ -24,13 +24,15 @@ Traces to:
 from __future__ import annotations
 
 import uuid
+from contextlib import asynccontextmanager
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
 from mobeats_kb.api.dependencies import get_auth_port, get_queue_port
+from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.queue_port import QueuePort
 
@@ -107,16 +109,54 @@ def _make_auth_mock(claims: Claims | None) -> AsyncMock:
     return mock
 
 
+def _make_mock_sessionmaker() -> Any:
+    """Return a no-op async_sessionmaker mock for tests that do not need a real DB.
+
+    sources.py (B3.11) now calls ``Depends(get_sessionmaker)`` to INSERT the Source
+    row before enqueueing. Unit/integration tests that mock auth + queue but have no
+    testcontainer must also override ``get_sessionmaker`` with a mock that accepts
+    the INSERT without opening a real Postgres connection.
+
+    The mock mimics the async context-manager protocol used in sources.py:
+        async with sm() as session:
+            async with session.begin():
+                conn = await session.connection()
+                await conn.execute(...)
+    All awaitable calls are no-ops; ``execute`` returns a MagicMock (ignored).
+    """
+    mock_conn = AsyncMock()
+    mock_conn.execute = AsyncMock()
+
+    mock_session = AsyncMock()
+    mock_session.connection = AsyncMock(return_value=mock_conn)
+
+    # session.begin() must work as an async context manager
+    mock_begin_ctx = AsyncMock()
+    mock_begin_ctx.__aenter__ = AsyncMock(return_value=None)
+    mock_begin_ctx.__aexit__ = AsyncMock(return_value=False)
+    mock_session.begin = MagicMock(return_value=mock_begin_ctx)
+
+    # sm() must work as an async context manager yielding mock_session
+    mock_session_ctx = AsyncMock()
+    mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
+
+    mock_sm = MagicMock(return_value=mock_session_ctx)
+    return mock_sm
+
+
 @pytest.fixture
 def client(mock_queue: _MockQueuePort) -> TestClient:
-    """TestClient with analyst claims + mock QueuePort. No real Valkey/Postgres."""
+    """TestClient with analyst claims + mock QueuePort + mock sessionmaker. No real Valkey/Postgres."""
     from mobeats_kb.api.main import app
 
     analyst_claims = _make_claims()
     mock_auth = _make_auth_mock(analyst_claims)
+    mock_sm = _make_mock_sessionmaker()
 
     app.dependency_overrides[get_auth_port] = lambda: mock_auth
     app.dependency_overrides[get_queue_port] = lambda: mock_queue
+    app.dependency_overrides[get_sessionmaker] = lambda: mock_sm
     tc = TestClient(app, raise_server_exceptions=False)
     yield tc
     app.dependency_overrides.clear()
@@ -129,9 +169,11 @@ def viewer_client(mock_queue: _MockQueuePort) -> TestClient:
 
     viewer_claims = _make_claims(roles={_PROJECT_ID: "viewer"})
     mock_auth = _make_auth_mock(viewer_claims)
+    mock_sm = _make_mock_sessionmaker()
 
     app.dependency_overrides[get_auth_port] = lambda: mock_auth
     app.dependency_overrides[get_queue_port] = lambda: mock_queue
+    app.dependency_overrides[get_sessionmaker] = lambda: mock_sm
     tc = TestClient(app, raise_server_exceptions=False)
     yield tc
     app.dependency_overrides.clear()
@@ -143,9 +185,11 @@ def no_auth_client(mock_queue: _MockQueuePort) -> TestClient:
     from mobeats_kb.api.main import app
 
     mock_auth = _make_auth_mock(None)
+    mock_sm = _make_mock_sessionmaker()
 
     app.dependency_overrides[get_auth_port] = lambda: mock_auth
     app.dependency_overrides[get_queue_port] = lambda: mock_queue
+    app.dependency_overrides[get_sessionmaker] = lambda: mock_sm
     tc = TestClient(app, raise_server_exceptions=False)
     yield tc
     app.dependency_overrides.clear()

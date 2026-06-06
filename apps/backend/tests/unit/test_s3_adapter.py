@@ -735,3 +735,99 @@ async def test_endpoint_connection_error_raises_unavailable_unit() -> None:
 
     with pytest.raises(StorageUnavailableError):
         await adapter.put_object(bucket="b", key="k", data=b"d")
+
+
+# ---------------------------------------------------------------------------
+# Branch coverage: non-permanent ClientError + EndpointConnectionError
+# for put_object, get_object, and delete_object (lines 135, 170, 174, 195, 205)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_put_object_non_permanent_client_error_raises_unavailable() -> None:
+    """put_object: non-permanent ClientError (e.g. InternalError) → StorageUnavailableError.
+
+    Permanent errors (AccessDenied, NoSuchBucket) are tested separately; this test
+    covers the else-branch (line 135): any ClientError with a code NOT in
+    _PERMANENT_ERROR_CODES raises StorageUnavailableError, not StoragePermanentError.
+    """
+    from mobeats_kb.ports.storage_port import StorageUnavailableError
+
+    s3_mock = AsyncMock()
+    s3_mock.put_object.side_effect = _make_client_error("InternalError", "transient server error")
+    adapter = _make_adapter_with_fake_client(_fake_client_cm(s3_mock))
+
+    with pytest.raises(StorageUnavailableError, match="put_object"):
+        await adapter.put_object(bucket="b", key="k", data=b"d", content_type="text/plain")
+
+
+@pytest.mark.asyncio
+async def test_get_object_non_permanent_client_error_raises_unavailable() -> None:
+    """get_object: non-permanent ClientError (e.g. ServiceUnavailable) → StorageUnavailableError.
+
+    Covers the else-branch at line 170: a ClientError whose code is not in
+    _NOT_FOUND_ERROR_CODES and not in _PERMANENT_ERROR_CODES is treated as
+    a transient error and re-raised as StorageUnavailableError.
+    """
+    from mobeats_kb.ports.storage_port import StorageUnavailableError
+
+    s3_mock = AsyncMock()
+    s3_mock.get_object.side_effect = _make_client_error("ServiceUnavailable", "try again later")
+    adapter = _make_adapter_with_fake_client(_fake_client_cm(s3_mock))
+
+    with pytest.raises(StorageUnavailableError, match="get_object"):
+        await adapter.get_object(bucket="b", key="k")
+
+
+@pytest.mark.asyncio
+async def test_get_object_endpoint_connection_error_raises_unavailable() -> None:
+    """get_object: EndpointConnectionError → StorageUnavailableError (line 174).
+
+    Complements the existing put_object EndpointConnectionError test.
+    """
+    from botocore.exceptions import EndpointConnectionError
+
+    from mobeats_kb.ports.storage_port import StorageUnavailableError
+
+    s3_mock = AsyncMock()
+    s3_mock.get_object.side_effect = EndpointConnectionError(endpoint_url="http://dead:9999")
+    adapter = _make_adapter_with_fake_client(_fake_client_cm(s3_mock))
+
+    with pytest.raises(StorageUnavailableError, match="get_object"):
+        await adapter.get_object(bucket="b", key="missing.txt")
+
+
+@pytest.mark.asyncio
+async def test_delete_object_endpoint_connection_error_raises_unavailable() -> None:
+    """delete_object: EndpointConnectionError → StorageUnavailableError (line 195).
+
+    Complements the get_object / put_object EndpointConnectionError tests.
+    """
+    from botocore.exceptions import EndpointConnectionError
+
+    from mobeats_kb.ports.storage_port import StorageUnavailableError
+
+    s3_mock = AsyncMock()
+    s3_mock.delete_object.side_effect = EndpointConnectionError(endpoint_url="http://dead:9999")
+    adapter = _make_adapter_with_fake_client(_fake_client_cm(s3_mock))
+
+    with pytest.raises(StorageUnavailableError, match="delete_object"):
+        await adapter.delete_object(bucket="b", key="k")
+
+
+@pytest.mark.asyncio
+async def test_delete_object_non_permanent_client_error_raises_unavailable() -> None:
+    """delete_object: non-permanent ClientError → StorageUnavailableError (line 205).
+
+    Permanent errors (NoSuchBucket, AccessDenied) are tested separately. This
+    test covers the else-branch: any ClientError with a code NOT in
+    _PERMANENT_ERROR_CODES raises StorageUnavailableError.
+    """
+    from mobeats_kb.ports.storage_port import StorageUnavailableError
+
+    s3_mock = AsyncMock()
+    s3_mock.delete_object.side_effect = _make_client_error("RequestTimeout", "timeout")
+    adapter = _make_adapter_with_fake_client(_fake_client_cm(s3_mock))
+
+    with pytest.raises(StorageUnavailableError, match="delete_object"):
+        await adapter.delete_object(bucket="b", key="k")
