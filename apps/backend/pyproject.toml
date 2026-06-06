@@ -156,6 +156,12 @@ forbidden_modules = [
     "arq",
     "boto3",
     "aioboto3",
+    # botocore is the low-level AWS SDK that boto3/aioboto3 wrap. The adapter catches
+    # botocore.exceptions.ClientError/EndpointConnectionError and translates them to
+    # domain exceptions. Without this entry a caller could write
+    # `from botocore.exceptions import ClientError` in ports/application/domain and
+    # lint-imports would pass green — the hexagonal boundary is broken.
+    "botocore",
     "opensearchpy",
     "sqlalchemy",
     "asyncpg",

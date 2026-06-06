@@ -1,23 +1,32 @@
-"""Shared pytest fixtures for the auth/RBAC test suite (Bloque 2).
+"""Shared pytest fixtures for the Mobeats KB test suite.
 
-Scaffolding (design §8.1) — NOT production code, NOT a RED→GREEN cycle.
-These fixtures let the OIDC adapter tests (Fase 4+) run without a real Keycloak:
-a test RSA keypair signs JWTs, and a fake JWKS endpoint serves the public key.
+Scaffolding — NOT production code, NOT a RED→GREEN cycle.
 
 Fixtures provided:
+
+--- B2 auth/RBAC fixtures ---
 - ``rsa_keypair``      (session-scoped) — a freshly generated RSA-2048 keypair.
 - ``make_jwt_token``   — factory that signs arbitrary JWTs (valid *and* malicious:
   ``alg=none``, ``HS256``, expired ``exp``, future ``nbf``, wrong ``aud``/``iss``,
   signed with another key).
 - ``fake_jwks``        — serves the public key as a JWKS document at a given
   ``jwks_uri`` via ``pytest-httpx`` (no real network).
+
+--- B3.5 storage fixtures (Fase 0.3 scaffolding) ---
+- ``minio_container``  (session-scoped) — starts a real MinIO container via
+  testcontainers, waits for the health endpoint /minio/health/live, creates the
+  bucket mobeats-kb-raw, and exposes the endpoint URL + credentials for tests.
+  Requires a running Docker daemon; skips cleanly if unavailable.
+  TESTCONTAINERS_RYUK_DISABLED=true (gotcha Windows).
 """
 
 from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Callable
+import os
+import time
+from collections.abc import Callable, Iterator
 from typing import Any, NamedTuple
 
 import pytest
@@ -138,3 +147,113 @@ def fake_jwks(
     jwks = {"keys": [_public_jwk(rsa_keypair.public_key, DEFAULT_KID)]}
     httpx_mock.add_response(url=DEFAULT_JWKS_URI, json=jwks)
     return jwks
+
+
+# =============================================================================
+# B3.5 MinIO testcontainer fixture (Fase 0.3 — ANDAMIAJE, NOT RED→GREEN)
+# =============================================================================
+
+_MINIO_IMAGE = "minio/minio"
+_MINIO_ROOT_USER = "minioadmin"
+_MINIO_ROOT_PASSWORD = "minioadmin"  # noqa: S105 - throwaway test container credential
+_MINIO_BUCKET_RAW = "mobeats-kb-raw"
+_MINIO_PORT = 9000
+
+
+@pytest.fixture(scope="session")
+def minio_container() -> Iterator[dict[str, Any]]:
+    """Start a real MinIO container, wait for health, create the raw bucket.
+
+    Yields a dict with keys:
+        endpoint_url: str  — e.g. "http://127.0.0.1:<mapped_port>"
+        access_key:   str  — MINIO_ROOT_USER
+        secret_key:   str  — MINIO_ROOT_PASSWORD
+        bucket_raw:   str  — "mobeats-kb-raw"
+
+    Requires a running Docker daemon; skips cleanly if Docker is unavailable.
+
+    GOTCHA Windows (testcontainers): TESTCONTAINERS_RYUK_DISABLED=true because
+    Ryuk (the reaper container) does not work reliably with Docker Desktop on Windows.
+    Cleanup is done MANUALLY in the finally block (container.stop()).
+
+    Health check: polls GET /minio/health/live until it returns 200.
+    This is the MinIO-specific endpoint — NOT the "ready to accept connections"
+    Postgres pattern. The health endpoint is available before the S3 API is ready,
+    so we add a brief polling loop with urllib.
+    """
+    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
+
+    try:
+        from testcontainers.core.container import DockerContainer
+    except ImportError as exc:  # pragma: no cover - environment guard
+        pytest.skip(f"testcontainers not available: {exc}")
+
+    try:
+        from testcontainers.core.waiting_utils import wait_for_logs
+        import urllib.request
+
+        container = (
+            DockerContainer(_MINIO_IMAGE)
+            .with_exposed_ports(_MINIO_PORT)
+            .with_env("MINIO_ROOT_USER", _MINIO_ROOT_USER)
+            .with_env("MINIO_ROOT_PASSWORD", _MINIO_ROOT_PASSWORD)
+            .with_command("server /data --console-address ':9001'")
+        )
+        container.start()
+    except Exception as exc:  # pragma: no cover - environment guard
+        pytest.skip(f"Docker/MinIO unavailable: {exc}")
+
+    try:
+        # Wait for MinIO to log that it is ready — this also ensures the port
+        # mapping is populated before we call get_exposed_port (Docker Desktop
+        # Windows gotcha: port mapping is only available after the container
+        # has fully started).
+        wait_for_logs(container, r"API:", timeout=60)
+
+        # Extra poll to let Docker Desktop map the port on Windows
+        time.sleep(1.0)
+
+        host = container.get_container_host_ip()
+        port = int(container.get_exposed_port(_MINIO_PORT))
+        endpoint_url = f"http://{host}:{port}"
+
+        # Poll /minio/health/live until it returns 200 (max ~30s)
+        health_url = f"{endpoint_url}/minio/health/live"
+        deadline = time.monotonic() + 30.0
+        ready = False
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(health_url, timeout=2) as resp:  # noqa: S310
+                    if resp.status == 200:
+                        ready = True
+                        break
+            except Exception:  # noqa: BLE001 - polling until ready
+                time.sleep(0.5)
+        if not ready:
+            pytest.fail(f"MinIO health check timed out after 30s at {health_url}")
+
+        # Create the mobeats-kb-raw bucket via boto3 (sync, setup only)
+        import boto3
+        from botocore.config import Config
+
+        s3 = boto3.client(
+            "s3",
+            endpoint_url=endpoint_url,
+            aws_access_key_id=_MINIO_ROOT_USER,
+            aws_secret_access_key=_MINIO_ROOT_PASSWORD,
+            region_name="us-east-1",
+            config=Config(signature_version="s3v4"),
+        )
+        # Create the bucket (idempotent — skip if already exists)
+        existing = [b["Name"] for b in s3.list_buckets().get("Buckets", [])]
+        if _MINIO_BUCKET_RAW not in existing:
+            s3.create_bucket(Bucket=_MINIO_BUCKET_RAW)
+
+        yield {
+            "endpoint_url": endpoint_url,
+            "access_key": _MINIO_ROOT_USER,
+            "secret_key": _MINIO_ROOT_PASSWORD,
+            "bucket_raw": _MINIO_BUCKET_RAW,
+        }
+    finally:
+        container.stop()
