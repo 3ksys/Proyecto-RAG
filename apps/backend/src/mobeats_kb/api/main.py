@@ -1,7 +1,14 @@
-"""FastAPI application entry point.
+"""FastAPI application entry point (B3.1).
 
-This module defines the app instance, lifespan, and the /health endpoint.
-Additional routers are registered in B3+ as features are implemented.
+This module defines the app instance, lifespan, /health endpoint, and
+RFC 7807 error handlers. Additional business routers are registered in
+B3.2 when the endpoint implementations are ready.
+
+B3.1 changes (Fase 2):
+  - ``register_exception_handlers`` migrated to RFC 7807 (application/problem+json)
+    for ALL error responses (AuthError→401, ForbiddenError→403, 422, 404, 500).
+  - ``api/routers/`` package scaffolded; router includes are commented until B3.2.
+  - ``title`` / ``description`` / ``version`` set for autodocumented OpenAPI.
 """
 
 from __future__ import annotations
@@ -12,33 +19,86 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from mobeats_kb.api.error_handlers import register_exception_handlers
+from mobeats_kb.infrastructure.persistence.postgres.session import get_engine, get_sessionmaker
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     """Application lifespan handler.
 
-    Startup: initialize connections, run migrations, etc. (B3+)
-    Shutdown: close connections, flush buffers, etc. (B3+)
+    Startup (B3.0): build the AsyncEngine + sessionmaker singletons.
+    Startup (B3.4/Fase 6): create ArqRedis pool for the QueuePort adapter.
+
+    NOTE: ``create_async_engine`` is LAZY — no connection is opened here.
+    ArqRedis pool (arq.create_pool) IS eager — it connects to Valkey at startup.
+    If Valkey is unreachable, startup will fail. This is intentional for the queue:
+    the worker needs a live connection to accept jobs.
+
+    Shutdown (B3.0): dispose the engine.
+    Shutdown (B3.4): close the ArqRedis pool.
     """
-    # Startup
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.adapters.queue.arq_adapter import create_arq_pool
+
+    # --- Startup ---
+    engine = get_engine()
+    get_sessionmaker()
+
+    settings = get_settings()
+    # Create ArqRedis pool via the adapter factory — keeps arq imports inside
+    # the adapter package (import-linter boundary enforcement).
+    arq_pool = await create_arq_pool(settings.redis_url)
+    app.state.arq_pool = arq_pool
+
     yield
-    # Shutdown
+
+    # --- Shutdown ---
+    await arq_pool.aclose()
+    await engine.dispose()
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
 
 
 app = FastAPI(
     title="Mobeats Knowledge Base API",
-    version="0.1.0",
+    version="0.3.1",
     description=(
-        "Knowledge management platform with RAG capabilities. "
-        "Multi-tenant, hexagonal architecture, cloud-agnostic."
+        "Multi-tenant knowledge management platform with RAG capabilities. "
+        "Hexagonal architecture, cloud-agnostic (MinIO↔S3 / Valkey↔ElastiCache). "
+        "All error responses use RFC 7807 application/problem+json."
     ),
     lifespan=lifespan,
 )
 
-# Map auth/authorization exceptions to HTTP responses (B2.4, design §3.2):
-# AuthError → 401 (WWW-Authenticate: Bearer, generic body), ForbiddenError → 403.
+# Map ALL exceptions to RFC 7807 application/problem+json responses (B3.1):
+#   AuthError        → 401 (WWW-Authenticate: Bearer, generic body — no auth oracle)
+#   ForbiddenError   → 403 (generic body — no RBAC oracle)
+#   RequestValidationError → 422 (Pydantic details — safe to expose to client)
+#   StarletteHTTPException → 4xx (covers 404, 405, …)
+#   Exception (catch-all) → 500 (generic — no stack trace to client)
 register_exception_handlers(app)
+
+# ---------------------------------------------------------------------------
+# Business routers (B3.2 — Fase 3)
+# ---------------------------------------------------------------------------
+from mobeats_kb.api.routers import generate, query, sources, validate  # noqa: E402
+
+app.include_router(
+    sources.router,
+    tags=["sources"],
+)
+app.include_router(
+    query.router,
+    tags=["query"],
+)
+app.include_router(
+    generate.router,
+    tags=["documents"],
+)
+app.include_router(
+    validate.router,
+    tags=["validate"],
+)
 
 
 @app.get("/health", summary="Health check", tags=["infra"])

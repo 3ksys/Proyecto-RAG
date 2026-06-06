@@ -75,9 +75,18 @@ pytestmark = [
 # --------------------------------------------------------------------------- #
 
 
+# Fixed UUIDs for stable assertions (B3.0: org_id + project_ids MUST be valid UUIDs)
+_TEST_ORG_ID = "550e8400-e29b-41d4-a716-446655440000"
+# Fixed project UUID for stable assertions; callers may override ``project_id``
+# but if they pass a custom string it must also be a valid UUID for B3.0 compliance.
+_TEST_PROJ_DEFAULT = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+_TEST_PROJ_A = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"  # alias
+_TEST_PROJ_B = "6ba7b811-9dad-11d1-80b4-00c04fd430c8"
+
+
 def _claims_payload(
     *,
-    project_id: str = "proj-test",
+    project_id: str = _TEST_PROJ_DEFAULT,
     role: str = "analyst",
     jti: str = "jti-e2e-1",
     exp_offset: int = 3600,
@@ -86,11 +95,13 @@ def _claims_payload(
 
     ``project_ids`` and ``roles_json`` are kept in sync so the membership check
     in RbacService passes for ``project_id`` (unless a test overrides them).
+
+    B3.0: org_id and project_ids must be valid UUIDs.
     """
     now = int(time.time())
     return {
         "sub": "user-1",
-        "org_id": "org-1",
+        "org_id": _TEST_ORG_ID,
         "project_ids": [project_id],
         "roles_json": f'{{"{project_id}": "{role}"}}',
         "jti": jti,
@@ -295,7 +306,7 @@ def test_valid_token_with_sufficient_role_returns_200(
 ) -> None:
     """Valid token, member of proj-test as analyst, READ → 200 (RbacService allows)."""
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
     assert response.json()["action"] == Action.READ
@@ -306,14 +317,14 @@ def test_claims_accessible_in_handler(
 ) -> None:
     """The verified Claims are injected into request.state and readable downstream."""
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
     body = response.json()
     assert body["sub"] == "user-1"
-    assert body["org_id"] == "org-1"
-    assert body["project_ids"] == ["proj-test"]
-    assert body["roles"] == {"proj-test": "analyst"}
+    assert body["org_id"] == _TEST_ORG_ID
+    assert body["project_ids"] == [_TEST_PROJ_DEFAULT]
+    assert body["roles"] == {_TEST_PROJ_DEFAULT: "analyst"}
     assert body["jti"] == "jti-e2e-1"
 
 
@@ -340,7 +351,7 @@ async def test_fixture_token_verifiable(
     claims = await adapter.verify_token(token)
 
     assert isinstance(claims, Claims)
-    assert claims.org_id == "org-1"
+    assert claims.org_id == _TEST_ORG_ID
 
 
 # --------------------------------------------------------------------------- #
@@ -351,17 +362,33 @@ async def test_fixture_token_verifiable(
 def test_expired_token_returns_401(
     client: TestClient, make_jwt_token: Callable[..., str]
 ) -> None:
-    """exp 1h in the past → 401, Bearer challenge, generic body (no stack trace)."""
+    """exp 1h in the past → 401, Bearer challenge, generic body (no stack trace).
+
+    CLOSED-FORM assertion (Finding 1): the body MUST have EXACTLY the 5 RFC 7807
+    fields.  The token used here is a real expired JWT — the error message from
+    python-jose may contain "expired" or timing details.  The closed-form check
+    ensures none of those values are added as extra fields.
+    """
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
     token = make_jwt_token(_claims_payload(exp_offset=-3600))
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
+    # B3.1: response is now RFC 7807 application/problem+json (conscious contract change)
+    assert "application/problem+json" in response.headers.get("content-type", "")
     body = response.json()
-    # Anchor the leak-free contract: the body is the GENERIC 401 message, never
+    # Anchor the leak-free contract: detail is the GENERIC 401 message, never
     # the exact JWT reason ("Signature has expired", the expected iss/aud, etc.).
-    # Mirrors the anti-oracle assert the 403 test applies to role/action.
-    assert body == {"detail": "Invalid or missing credentials"}
+    assert body.get("detail") == "Invalid or missing credentials"
+    assert body.get("status") == 401
+    assert "type" in body
+    assert "instance" in body
+    # CLOSED-FORM: exactly 5 RFC 7807 fields — no extras that could carry JWT internals
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"401 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
     assert "expired" not in str(body).lower()
     assert "Traceback" not in str(body)
 
@@ -386,7 +413,7 @@ def test_revoked_token_returns_401(
     token = make_jwt_token(_claims_payload(jti="jti-revoked"))
 
     # 1. Same token, NOT yet revoked → 200 (proves the token is otherwise valid).
-    before = client.get("/protected/proj-test/resource", headers=_auth(token))
+    before = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
     assert before.status_code == 200
 
     # 2. Logout over HTTP: the REAL adapter.revoke → blacklist.add runs server-side.
@@ -394,7 +421,7 @@ def test_revoked_token_returns_401(
     assert logout.status_code == 200
 
     # 3. Same token, now revoked → 401. The ONLY variable changed was the revoke.
-    after = client.get("/protected/proj-test/resource", headers=_auth(token))
+    after = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert after.status_code == 401
     assert after.headers.get("WWW-Authenticate") == "Bearer"
@@ -429,17 +456,35 @@ def test_viewer_write_returns_403(
 ) -> None:
     """Authenticated viewer attempting WRITE → REAL RbacService denies → 403.
 
-    The body MUST be the generic {"detail": "Forbidden"} — no role/action leak.
+    B3.1: body is RFC 7807 application/problem+json with generic detail "Forbidden".
+
+    CLOSED-FORM assertion (Finding 1): exactly 5 RFC 7807 fields.  The JWT carries
+    role "viewer" and the action is WRITE — if either leaked as an extra field it
+    would be caught here.
     """
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
     token = make_jwt_token(_claims_payload(role="viewer"))
-    response = client.post("/protected/proj-test/resource", headers=_auth(token))
+    response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 403
+    # B3.1: RFC 7807 format (conscious contract change — tasks.md R8)
+    assert "application/problem+json" in response.headers.get("content-type", "")
     body = response.json()
-    assert body == {"detail": "Forbidden"}
-    # No RBAC oracle: the body must not name the role or the action.
-    assert "viewer" not in str(body).lower()
-    assert "write" not in str(body).lower()
+    assert body.get("detail") == "Forbidden"  # generic detail preserved from B2
+    assert body.get("status") == 403
+    assert "type" in body
+    # CLOSED-FORM: exactly 5 RFC 7807 fields — no extras that could carry RBAC oracle data
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
+    # No RBAC oracle: the body must not name the role or the action in ``detail``.
+    # "viewer" is the REAL role in this token; "write" is the REAL action attempted.
+    # NOTE: the ``instance`` field legitimately reflects the request path per RFC 7807 §3.3;
+    # oracle checks are scoped to ``detail`` only.
+    detail = body.get("detail", "").lower()
+    assert "viewer" not in detail
+    assert "write" not in detail
 
 
 # --------------------------------------------------------------------------- #
@@ -453,13 +498,35 @@ def test_non_member_project_returns_403(
     """Token scoped to proj-A only; accessing proj-B → REAL RbacService denies → 403.
 
     Authentication SUCCEEDS (valid token); authorization fails (not a member).
+    B3.1: body is RFC 7807 application/problem+json.
+
+    CLOSED-FORM assertion (Finding 1): exactly 5 RFC 7807 fields.  The token carries
+    project_id _TEST_PROJ_A (a real UUID) and the request targets _TEST_PROJ_B (a
+    different real UUID) — if either UUID leaked as an extra field it would be caught.
     """
-    payload = _claims_payload(project_id="proj-A", role="analyst")
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
+    payload = _claims_payload(project_id=_TEST_PROJ_A, role="analyst")
     token = make_jwt_token(payload)
-    response = client.get("/protected/proj-B/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_B}/resource", headers=_auth(token))
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Forbidden"}
+    # B3.1: RFC 7807 format (conscious contract change)
+    body = response.json()
+    assert body.get("detail") == "Forbidden"
+    assert body.get("status") == 403
+    # CLOSED-FORM: exactly 5 RFC 7807 fields
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
+    # The real project UUIDs must NOT appear in the ``detail`` field (no project oracle).
+    # NOTE: the ``instance`` field legitimately reflects the request path (RFC 7807 §3.3),
+    # which may contain the requested project UUID (_TEST_PROJ_B) — that is expected and
+    # not a leak (the client already knows the path they requested).  The oracle risk is
+    # only in ``detail``, which must never name the internal membership state.
+    detail = body.get("detail", "")
+    assert _TEST_PROJ_A not in detail, "Project UUID A leaked in 403 detail"
+    assert _TEST_PROJ_B not in detail, "Project UUID B leaked in 403 detail"
 
 
 # --------------------------------------------------------------------------- #
@@ -476,7 +543,7 @@ def test_valkey_down_fail_closed_returns_401(
     (AuthError) → 401. NEVER fail-open (200) and NEVER 503.
     """
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client_valkey_down.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client_valkey_down.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.status_code not in (200, 503)
@@ -494,7 +561,7 @@ def test_valkey_down_fail_closed_on_write_returns_401(
     HTTP method, so the fail-closed contract must hold for state-changing verbs
     too — a down blacklist must NOT fail-OPEN into an accepted write."""
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client_valkey_down.post("/protected/proj-test/resource", headers=_auth(token))
+    response = client_valkey_down.post(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.status_code not in (200, 503)
@@ -508,7 +575,7 @@ def test_valkey_down_fail_closed_on_write_returns_401(
 
 def test_no_auth_header_protected_endpoint_returns_401(client: TestClient) -> None:
     """No Authorization header → 401 BEFORE any AuthPort call, Bearer challenge."""
-    response = client.get("/protected/proj-test/resource")
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource")
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
@@ -531,7 +598,7 @@ def test_token_for_other_client_rejected(
     payload = _claims_payload(role="analyst")
     payload["aud"] = "otro-client"
     token = make_jwt_token(payload)
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
@@ -553,7 +620,7 @@ def test_token_with_missing_audience_rejected(
     payload = _claims_payload(role="analyst")
     del payload["aud"]
     token = make_jwt_token(payload)
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
@@ -571,7 +638,7 @@ def test_analyst_write_returns_200(
     pair (the negative is viewer→403), proving the WRITE route + status_code wire
     a permitted action through RBAC correctly — not only that it denies."""
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client.post("/protected/proj-test/resource", headers=_auth(token))
+    response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
     assert response.json()["action"] == Action.WRITE
@@ -588,7 +655,7 @@ def test_project_manager_delete_returns_200(
 ) -> None:
     """project_manager DELETE → 200 (matrix grants DELETE to PM)."""
     token = make_jwt_token(_claims_payload(role="project_manager"))
-    response = client.delete("/protected/proj-test/resource", headers=_auth(token))
+    response = client.delete(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
     assert response.json()["action"] == Action.DELETE
@@ -598,12 +665,32 @@ def test_project_manager_admin_returns_403(
     client: TestClient, make_jwt_token: Callable[..., str]
 ) -> None:
     """project_manager ADMIN → 403 — the finest matrix edge: PM has DELETE but NOT
-    ADMIN. Exercises the ADMIN action over the wire (only org_admin may ADMIN)."""
+    ADMIN. Exercises the ADMIN action over the wire (only org_admin may ADMIN).
+    B3.1: body is RFC 7807 application/problem+json.
+
+    CLOSED-FORM assertion (Finding 1): exactly 5 RFC 7807 fields.  The JWT carries
+    role "project_manager" and the action is ADMIN — if either leaked as an extra
+    field it would be caught here.
+    """
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
     token = make_jwt_token(_claims_payload(role="project_manager"))
-    response = client.post("/protected/proj-test/admin", headers=_auth(token))
+    response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/admin", headers=_auth(token))
 
     assert response.status_code == 403
-    assert response.json() == {"detail": "Forbidden"}
+    # B3.1: RFC 7807 format (conscious contract change)
+    body = response.json()
+    assert body.get("detail") == "Forbidden"
+    assert body.get("status") == 403
+    # CLOSED-FORM: exactly 5 RFC 7807 fields
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
+    # The real role must NOT appear in ``detail`` (no RBAC oracle).
+    # NOTE: the ``instance`` field legitimately contains the request path (/admin suffix)
+    # per RFC 7807 §3.3 — that is not a leak.  The oracle risk is in ``detail`` only.
+    detail = body.get("detail", "").lower()
+    assert "project_manager" not in detail, "Role 'project_manager' leaked in 403 detail"
 
 
 def test_org_admin_admin_returns_200(
@@ -611,7 +698,7 @@ def test_org_admin_admin_returns_200(
 ) -> None:
     """org_admin ADMIN → 200 — the positive half of the ADMIN edge over the wire."""
     token = make_jwt_token(_claims_payload(role="org_admin"))
-    response = client.post("/protected/proj-test/admin", headers=_auth(token))
+    response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/admin", headers=_auth(token))
 
     assert response.status_code == 200
     assert response.json()["action"] == Action.ADMIN
@@ -643,9 +730,9 @@ def test_role_scoped_to_requested_project_e2e(
     now = int(time.time())
     payload = {
         "sub": "user-multi",
-        "org_id": "org-1",
-        "project_ids": ["proj-A", "proj-B"],
-        "roles_json": '{"proj-A": "viewer", "proj-B": "org_admin"}',
+        "org_id": _TEST_ORG_ID,
+        "project_ids": [_TEST_PROJ_A, _TEST_PROJ_B],
+        "roles_json": f'{{"{_TEST_PROJ_A}": "viewer", "{_TEST_PROJ_B}": "org_admin"}}',
         "jti": "jti-multi-role",
         "iss": _ISSUER,
         "aud": _AUDIENCE,
@@ -656,12 +743,27 @@ def test_role_scoped_to_requested_project_e2e(
     token = make_jwt_token(payload)
 
     # viewer-of-A must NOT be able to WRITE on proj-A (no inheritance from B).
-    denied = client.post("/protected/proj-A/resource", headers=_auth(token))
+    denied = client.post(f"/protected/{_TEST_PROJ_A}/resource", headers=_auth(token))
     assert denied.status_code == 403
-    assert denied.json() == {"detail": "Forbidden"}
+    # B3.1: RFC 7807 format (conscious contract change)
+    denied_body = denied.json()
+    assert denied_body.get("detail") == "Forbidden"
+    assert denied_body.get("status") == 403
+    # CLOSED-FORM (Finding 1): exactly 5 RFC 7807 fields.  The multi-role token carries
+    # both project UUIDs and both roles — none should leak as extra fields.
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+    assert set(denied_body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(denied_body.keys())!r}"
+    )
+    # Oracle check scoped to ``detail`` only — the ``instance`` field legitimately
+    # reflects the request path (RFC 7807 §3.3), which includes the project UUID.
+    denied_detail = denied_body.get("detail", "").lower()
+    assert "viewer" not in denied_detail, "Role 'viewer' leaked in 403 detail"
+    assert "org_admin" not in denied_detail, "Role 'org_admin' leaked in 403 detail"
+    assert _TEST_PROJ_A not in denied_body.get("detail", ""), "Proj-A UUID leaked in 403 detail"
 
     # org_admin-of-B may WRITE on proj-B.
-    allowed = client.post("/protected/proj-B/resource", headers=_auth(token))
+    allowed = client.post(f"/protected/{_TEST_PROJ_B}/resource", headers=_auth(token))
     assert allowed.status_code == 200
     assert allowed.json()["action"] == Action.WRITE
 
@@ -683,7 +785,7 @@ def test_token_missing_jti_returns_401(
     payload = _claims_payload(role="analyst")
     del payload["jti"]
     token = make_jwt_token(payload)
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"
@@ -716,7 +818,7 @@ def test_invalid_signature_returns_401(
     ).decode("ascii")
 
     token = make_jwt_token(_claims_payload(role="analyst"), key=other_pem)
-    response = client.get("/protected/proj-test/resource", headers=_auth(token))
+    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.headers.get("WWW-Authenticate") == "Bearer"

@@ -7,9 +7,16 @@ in local dev). The canonical ``audience`` is ``mobeats-backend`` end-to-end
 (realm clientId == ``auth.audience`` in values == this default) — see tasks.md
 header. Swapping Keycloak (local) → Cognito (AWS, B8) is a values change only:
 ``issuer``/``jwks_uri`` point at the IdP, zero code (design §0/§7, R6).
+
+B3.1 cleanup: ``get_settings()`` lives HERE (not in ``api/dependencies.py`` or
+``infrastructure/persistence/postgres/session.py``). Both callers import from this
+module, so there is ONE canonical singleton and no circular-import risk
+(``settings.py`` has no local imports from other mobeats_kb modules).
 """
 
 from __future__ import annotations
+
+from functools import lru_cache
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -50,3 +57,29 @@ class Settings(BaseSettings):
     database_url: str = (
         "postgresql+asyncpg://mobeats_kb@mobeats-kb-postgres-rw:5432/mobeats_kb"
     )
+
+    # --- Runtime app database URL (B3.0) ------------------------------------- #
+    # DISTINCT from ``database_url`` (owner/Alembic). This URL connects as
+    # ``mobeats_app`` (no BYPASSRLS) — the role the API uses at runtime.
+    # Tests override this via the ``APP_DATABASE_URL`` env var to point at a
+    # testcontainer. Production sets it from the Secret mobeats-kb-postgres-secret.
+    app_database_url: str = (
+        "postgresql+asyncpg://mobeats_app:mobeats_app_local"
+        "@mobeats-kb-postgres-rw:5432/mobeats_kb"
+    )
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return the process-wide :class:`Settings` singleton.
+
+    Memoized with ``lru_cache(maxsize=1)`` so the Settings object is constructed
+    ONCE per process (reads environment variables at construction time). This is
+    the CANONICAL singleton — both ``api/dependencies.py`` and
+    ``infrastructure/persistence/postgres/session.py`` import from here to avoid
+    duplicating the singleton pattern and the associated cache-clear calls in tests.
+
+    Tests must call ``get_settings.cache_clear()`` before overriding env vars, and
+    ``get_settings.cache_clear()`` again in teardown to restore the default.
+    """
+    return Settings()

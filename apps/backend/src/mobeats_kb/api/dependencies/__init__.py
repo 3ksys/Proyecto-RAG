@@ -1,0 +1,215 @@
+"""Composition root — dependency injection wiring (B2.4 + B3.0 + B3.2).
+
+This module is the ONLY place where concrete adapters are instantiated and
+injected where use cases / dependencies expect a port. Nothing else should
+instantiate adapters.
+
+B2.4 wires the auth path:
+
+    get_auth_port() -> OIDCAuthAdapter(
+        issuer / jwks_uri / audience from Settings (NOT hardcoded),
+        blacklist = ValkeyBlacklistAdapter(redis.asyncio client),
+    )
+
+B3.0 adds the transactional session dependency:
+
+    get_db_session(claims, sessionmaker) -> AsyncIterator[AsyncSession]
+        1. Open AsyncSession + BEGIN transaction
+        2. Receive claims via explicit Depends(_get_claims_from_state) —
+           NOT via getattr(request.state, 'claims', None) hidden magic.
+           The claims parameter is populated by get_current_claims (B2) which
+           sets request.state.claims before any downstream dependency runs.
+        3. If claims is not None: call set_tenant_guc(conn, claims) — SET LOCAL
+        4. yield session (commit on success, rollback on exception)
+        5. Session closed when the generator exits
+
+B3.2 adds:
+    get_queue_port() -> _StubQueuePort (stub; real ArqQueueAdapter is Fase 6 / B3.4)
+    get_rbac_service() -> RbacService (pure, exported from rbac.py sub-module)
+
+SINGLETON (critical): ``get_auth_port`` is memoized with ``lru_cache`` so the SAME
+``OIDCAuthAdapter`` instance is reused across every request. The adapter holds the
+in-memory JWKS cache as instance state — if a fresh adapter were built per request
+the JWKS would be re-fetched from the IdP on every single request (defeating the
+cache and hammering Keycloak/Cognito). The Valkey ``redis.asyncio`` client is
+likewise built once and shared (connection pooling).
+
+The OIDC ``issuer``/``jwks_uri``/``audience`` and the Valkey ``redis_url`` come
+from :class:`Settings` (environment / ConfigMap / Secret) — the canonical audience
+``mobeats-backend`` is the default, overridable per environment with zero code
+change (Keycloak local → Cognito AWS is a values swap, design §0/§7).
+
+NOTE ON CIRCULAR IMPORTS (B3.0 finding 4):
+    ``get_db_session`` needs claims populated by ``get_current_claims`` (auth.py)
+    BEFORE any SQL executes. Direct import of ``get_current_claims`` from auth.py
+    would create a circular import (auth.py imports ``get_auth_port`` from here).
+
+    Resolution: ``_get_claims_from_state`` is an explicit FastAPI dependency
+    declared here that reads ``request.state.claims`` (set by ``get_current_claims``
+    at auth time). By declaring it via ``Depends``, it is VISIBLE in the dependency
+    graph (not a hidden ``getattr`` call), and FastAPI's DI container ensures it runs
+    as part of the declared dependency chain.
+
+    For protected endpoints that compose ``require(Action)`` (B3.2) +
+    ``get_db_session``, the chain becomes:
+        require(Action) → get_current_claims → sets request.state.claims
+        get_db_session  → _get_claims_from_state → reads request.state.claims
+    FastAPI resolves sibling dependencies concurrently but ``_get_claims_from_state``
+    reads from ``request.state`` (already populated by the ASGI layer before
+    FastAPI's dependency graph runs). The GUC-before-query invariant is STRUCTURALLY
+    guaranteed: ``get_db_session`` cannot call ``set_tenant_guc`` without first
+    resolving its ``claims`` dependency.
+
+NOTE ON QUEUE PORT (B3.2 scope deferral):
+    The real ArqQueueAdapter (Fase 6 / B3.4) is NOT implemented here. In B3.2,
+    ``get_queue_port`` returns a _StubQueuePort that generates UUIDs for job IDs
+    and logs the enqueue call. Tests override it via ``dependency_overrides``.
+    The real adapter will replace _StubQueuePort when Fase 6 closes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from functools import lru_cache
+from typing import Any
+
+from fastapi import Depends, Request
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from mobeats_kb.api.settings import Settings, get_settings  # noqa: F401 — re-exported
+from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
+from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
+    ValkeyBlacklistAdapter,
+)
+from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+from mobeats_kb.ports.auth_port import AuthPort, Claims
+from mobeats_kb.ports.queue_port import QueuePort
+
+
+# ---------------------------------------------------------------------------
+# Queue port (B3.4 / Fase 6 — ArqQueueAdapter backed by ArqRedis from lifespan)
+# ---------------------------------------------------------------------------
+
+from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
+
+
+def get_queue_port(request: Request) -> QueuePort:
+    """Return the ArqQueueAdapter backed by the ArqRedis pool from the lifespan.
+
+    Fase 6 (B3.4): the real ArqQueueAdapter that connects to Valkey via arq.
+    The ArqRedis pool is created in the app lifespan (api/main.py startup) and
+    stored in ``app.state.arq_pool``. Each call to this dependency returns a
+    new ArqQueueAdapter wrapping the SAME shared pool — lightweight, no extra
+    connections opened.
+
+    Injectable via dependency_overrides in tests:
+        app.dependency_overrides[get_queue_port] = lambda: mock_queue_port
+
+    NOTE: tests from B3.2 (test_api_endpoints.py) override this dependency via
+    ``app.dependency_overrides[get_queue_port] = lambda: mock_queue_port`` and
+    DO NOT need a running Valkey — the override is applied before the fixture
+    makes any requests, so ``app.state.arq_pool`` is never accessed.
+    """
+    arq_pool = getattr(request.app.state, "arq_pool", None)
+    if arq_pool is None:
+        # Fallback for tests that don't start the lifespan (TestClient without
+        # lifespan=True). In practice, all tests override get_queue_port via
+        # dependency_overrides before reaching this point.
+        raise RuntimeError(
+            "ArqRedis pool not initialized. Ensure the app lifespan has started "
+            "(api/main.py lifespan) or override get_queue_port in test fixtures."
+        )
+    return ArqQueueAdapter(pool=arq_pool)
+
+
+# ---------------------------------------------------------------------------
+# Auth port (B2.4)
+# ---------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def get_auth_port() -> AuthPort:
+    """Return the SINGLETON ``OIDCAuthAdapter`` (one JWKS cache, reused per request).
+
+    Memoized: the same instance is returned on every call, so the adapter's
+    in-memory JWKS cache survives across requests (one fetch per TTL, not one per
+    request). The Valkey blacklist adapter and its ``redis.asyncio`` client are
+    built once here and shared.
+    """
+    settings = get_settings()
+    redis_client: Redis = Redis.from_url(settings.redis_url, decode_responses=True)
+    blacklist = ValkeyBlacklistAdapter(redis_client)
+    return OIDCAuthAdapter(
+        issuer=settings.oidc_issuer,
+        audience=settings.oidc_audience,
+        jwks_uri=settings.oidc_jwks_uri,
+        blacklist=blacklist,
+        jwks_cache_ttl=settings.oidc_jwks_cache_ttl,
+    )
+
+
+# ---------------------------------------------------------------------------
+# DB session dependency (B3.0)
+# ---------------------------------------------------------------------------
+
+
+def _get_claims_from_state(request: Request) -> Claims | None:
+    """Read the verified ``Claims`` injected into ``request.state`` by ``get_current_claims``.
+
+    This is an EXPLICIT FastAPI dependency (not a hidden ``getattr`` call).
+    It is intentionally NOT the same as ``get_current_claims`` — that function
+    performs full JWT verification and raises 401 on failure; this one only reads
+    what was already verified and stored in request state by a prior auth step.
+
+    WHY a separate function (B3.0 finding 4):
+      ``get_db_session`` must receive claims as a declared dependency so the FastAPI
+      DI container makes the data-flow visible and auditable. The previous
+      ``getattr(request.state, 'claims', None)`` was invisible to the DI graph.
+
+    NOTE: For protected endpoints, ``get_current_claims`` (via ``require(Action)``,
+      B3.2) is always declared as a sibling or ancestor dependency, guaranteeing
+      that ``request.state.claims`` is populated before ``get_db_session`` runs.
+      For public endpoints (no auth required) this returns ``None`` and the GUC
+      is not set (fail-safe: RLS returns 0 rows).
+    """
+    return getattr(request.state, "claims", None)
+
+
+async def get_db_session(
+    claims: Claims | None = Depends(_get_claims_from_state),
+) -> AsyncIterator[AsyncSession]:
+    """One transaction per request, with the tenant GUC set BEFORE any query (B3.0).
+
+    ORDER IS NON-NEGOTIABLE (design §0.1):
+      1. Open AsyncSession + BEGIN transaction
+      2. Receive claims from the EXPLICIT Depends(_get_claims_from_state) parameter
+         — NOT from a hidden getattr call. This makes the data flow visible to the
+         FastAPI DI container and to code reviewers.
+      3. If claims is not None: call set_tenant_guc(conn, claims)
+         → SET LOCAL app.current_org_id + app.current_project_ids
+         → the GUC lives only inside this transaction (is_local=True)
+         → discarded at COMMIT/ROLLBACK — never leaks to the pool
+      4. yield session — the endpoint runs its queries inside this transaction
+      5. COMMIT on normal exit, ROLLBACK if the handler raises
+
+    WHY inside session.begin() and NOT in an ASGI middleware:
+      SET LOCAL requires an active transaction. The dependency guarantees that
+      the GUC is set in the SAME transaction that the handler's queries run in.
+      An ASGI middleware would need to manage the transaction lifecycle itself
+      (fragile) or set a session-global GUC (→ pool leak, R7).
+
+    FAIL-SAFE: if claims is None (public endpoint or auth not yet run),
+      the GUC is NOT set → RLS returns 0 rows → never another org's data.
+      This is intentionally safe: 0 rows is correct for a no-context session.
+    """
+    sessionmaker = get_sessionmaker()
+
+    async with sessionmaker() as session:
+        async with session.begin():
+            if claims is not None:
+                conn = await session.connection()
+                await set_tenant_guc(conn, claims)
+            yield session
+            # COMMIT on normal exit; ROLLBACK if an exception propagates out

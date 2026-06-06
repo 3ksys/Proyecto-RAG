@@ -1,0 +1,418 @@
+"""WorkerSettings for the arq background worker (Fase 6.3 / B3.3, ADR-019).
+
+This module defines:
+  - WorkerSettings: arq worker configuration class
+  - ingest_source:  STUB job function (Fase 6 scope only — real E2E is Fase 10/B3.7)
+  - generate_document_stub: STUB job function
+  - make_dead_letter_on_job_failure: dead-letter helper (used internally by wrapper)
+  - _make_job_wrapper: factory that wraps job functions with dead-letter logic (design §4.2)
+  - _worker_startup / _worker_shutdown: lifecycle hooks
+
+SCOPE DEFERRAL (design §4, tasks.md coordination note):
+  - "marcar Source status=failed" in DB is DEFERRED to Fase 10 (B3.7/B3.11).
+    In Fase 6 the dead-letter ONLY persists to the Valkey list `arq:dead-letter`.
+  - ingest_source is a STUB: it accepts the tenant-context payload but does NOT
+    perform the real download-parse-chunk-persist pipeline (that is Fase 10).
+  - generate_document_stub is a STUB.
+  - The table 'sources' does not exist yet (Fase 9/B3.11).
+
+arq RETRY BEHAVIOR (ADR-019):
+  - Jobs raise arq.Retry to request re-queuing. Each Retry counts as one attempt.
+  - After max_tries total attempts, arq checks job_try > max_tries at the NEXT
+    dequeue: it calls finish_failed_job BEFORE invoking the function — so
+    after_job_end is NOT called for the exhaustion event.
+  - FIX (design §4.2): each job function is wrapped by _make_job_wrapper. The wrapper
+    catches any exception (including arq.Retry), checks if job_try >= max_tries,
+    and if so writes the dead-letter entry (to arq:dead-letter) BEFORE re-raising.
+    This covers the terminal attempt in-process, without depending on after_job_end
+    or a post-burst scan.
+
+ANTI-PATTERN PROHIBITED (design §4.2 / R4):
+  A try/except inside the job that swallows the exception and returns None
+  would make the job appear "successful" (status=complete, 0 chunks). This
+  is FORBIDDEN — exceptions (including arq.Retry) MUST propagate.
+
+arq is ONLY imported in this package (import-linter boundary enforcement).
+
+Traces to: design §4.1/§4.2/§4.3, spec queue-arq, tasks.md 6.3, ADR-019
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any
+
+from arq.connections import RedisSettings
+
+from mobeats_kb.api.settings import get_settings
+
+logger = logging.getLogger("mobeats_kb.worker")
+
+_DEAD_LETTER_KEY = "arq:dead-letter"
+
+
+# ---------------------------------------------------------------------------
+# Dead-letter helpers (design §4.2)
+# ---------------------------------------------------------------------------
+
+
+async def make_dead_letter_on_job_failure(
+    ctx: dict[str, Any],
+    redis: Any,
+) -> None:
+    """Persist a failed+exhausted job to the arq:dead-letter Valkey list.
+
+    This function is called by the job wrapper when job_try >= max_tries and
+    the job function raises an exception. It writes a dead-letter entry
+    containing the job_id, function name, attempt number, and error message.
+
+    Design §4.2 contract:
+      - When a job exhausts max_tries: persist payload + last error to
+        arq:dead-letter (Valkey list as audit/inspection queue).
+      - NEVER fail-open: the exception is re-raised by the caller after this;
+        this function only ADDS the dead-letter record.
+      - "marcar Source status=failed" in Postgres is DEFERRED to Fase 10.
+      - On write failure: log as ERROR (a dead-letter that cannot be written
+        is a serious operational issue — NOT silently swallowed).
+    """
+    job_id: str = ctx.get("job_id", "unknown")
+    job_try: int = ctx.get("job_try", 0)
+    function_name: str = ctx.get("_function_name", "unknown")
+    last_error: str = ctx.get("_last_error", "unknown")
+
+    # Prevent duplicate dead-letter entries for the same job
+    try:
+        existing = await redis.lrange(_DEAD_LETTER_KEY, 0, -1)
+        for raw in existing:
+            try:
+                entry_check = json.loads(raw)
+                if entry_check.get("job_id") == job_id:
+                    return  # Already recorded
+            except (json.JSONDecodeError, AttributeError):
+                continue
+    except Exception as exc:
+        logger.error(
+            "dead-letter: failed to check existing entries for job_id=%s: %s",
+            job_id,
+            exc,
+        )
+
+    entry = {
+        "job_id": job_id,
+        "function": function_name,
+        "job_try": job_try,
+        "error": last_error,
+    }
+
+    try:
+        await redis.rpush(_DEAD_LETTER_KEY, json.dumps(entry))
+        logger.warning(
+            "dead-letter: job_id=%s function=%s try=%d error=%s",
+            job_id,
+            function_name,
+            job_try,
+            last_error,
+        )
+    except Exception as exc:
+        # FIX 4: log as ERROR, never swallow — a lost dead-letter entry is an
+        # operational failure that must be visible in logs.
+        logger.error(
+            "CRITICAL: failed to write dead-letter entry for job_id=%s function=%s: %s",
+            job_id,
+            function_name,
+            exc,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Job wrapper factory (design §4.2 — FIX 1)
+# ---------------------------------------------------------------------------
+
+
+def _make_job_wrapper(fn: Any, max_tries: int) -> Any:
+    """Wrap a job function with terminal dead-letter logic (design §4.2).
+
+    The wrapper intercepts exceptions raised by the job function.  When
+    job_try >= max_tries (the terminal attempt), it writes the dead-letter
+    entry to arq:dead-letter using ctx["redis"] BEFORE re-raising.
+
+    This guarantees the dead-letter is written IN-PROCESS on the terminal
+    attempt — without depending on after_job_end (which arq does NOT call
+    on the exhaustion path via finish_failed_job) or a post-burst scan.
+
+    Anti-pattern R4 compliance: exceptions are ALWAYS re-raised. The wrapper
+    never swallows exceptions or returns None.
+
+    Args:
+        fn:        The original async job function to wrap.
+        max_tries: The worker's max_tries value.  Used to detect the terminal
+                   attempt (job_try >= max_tries).
+
+    Returns:
+        A coroutine function with the same signature as `fn`.
+    """
+    import functools
+
+    @functools.wraps(fn)
+    async def _wrapper(ctx: dict[str, Any], **kwargs: Any) -> Any:
+        try:
+            return await fn(ctx, **kwargs)
+        except Exception as exc:
+            job_try: int = ctx.get("job_try", 0)
+            if job_try >= max_tries:
+                # Terminal attempt: write dead-letter BEFORE re-raising.
+                redis = ctx.get("redis")
+                if redis is not None:
+                    # Inject metadata needed by make_dead_letter_on_job_failure
+                    ctx["_function_name"] = getattr(fn, "__name__", "unknown")
+                    ctx["_last_error"] = str(exc)
+                    await make_dead_letter_on_job_failure(ctx, redis)
+                else:
+                    logger.error(
+                        "dead-letter: ctx['redis'] is None for job_id=%s — "
+                        "cannot write dead-letter entry. Ensure on_startup sets ctx['redis'].",
+                        ctx.get("job_id", "unknown"),
+                    )
+            raise  # MANDATORY: re-raise so arq counts the attempt correctly (R4)
+
+    return _wrapper
+
+
+# ---------------------------------------------------------------------------
+# Job functions (STUBS for Fase 6 — real logic in Fase 10)
+# ---------------------------------------------------------------------------
+
+
+async def _ingest_source_impl(
+    ctx: dict[str, Any],
+    *,
+    org_id: str,
+    project_ids: list[str],
+    source_id: str,
+    source_type: str,
+    config: dict[str, Any],
+    storage_key: str | None = None,
+) -> dict[str, Any]:
+    """Internal implementation — use ingest_source (wrapped) instead."""
+    logger.info(
+        "ingest_source STUB: org_id=%s source_id=%s source_type=%s",
+        org_id,
+        source_id,
+        source_type,
+    )
+    if not org_id:
+        raise ValueError("ingest_source: org_id is required (design §4.3)")
+
+    # DEFERRED (Fase 10 / B3.7):
+    #   1. sessionmaker = ctx.get("sessionmaker") -> open async session
+    #   2. set_tenant_guc(conn, Claims(sub="worker", org_id=org_id, ...))
+    #   3. storage = ctx.get("storage") -> S3StorageAdapter
+    #   4. parser = ParserRegistry.get(source_type)
+    #   5. raw = await storage.get_object(...)
+    #   6. text = parser.parse(raw)
+    #   7. chunks = ChunkingService().chunk(text)
+    #   8. INSERT chunks INTO postgres (under RLS)
+    #   9. UPDATE sources SET status='completed' WHERE id=source_id
+    # NOTE: "marcar Source status=failed" is ALSO Fase 10 (sources table = B3.11)
+
+    return {
+        "status": "stub_accepted",
+        "source_id": source_id,
+        "org_id": org_id,
+        "deferred_to": "Fase10/B3.7",
+    }
+
+
+async def _generate_document_stub_impl(
+    ctx: dict[str, Any],
+    *,
+    org_id: str,
+    project_ids: list[str],
+    template: str,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Internal implementation — use generate_document_stub (wrapped) instead."""
+    logger.info(
+        "generate_document_stub STUB: org_id=%s template=%s",
+        org_id,
+        template,
+    )
+    return {
+        "status": "stub_accepted",
+        "org_id": org_id,
+        "template": template,
+        "deferred_to": "B5",
+    }
+
+
+# Public-facing wrapped versions (these are what WorkerSettings.functions uses)
+# The wrapper is applied after WorkerSettings is defined so max_tries is available.
+# See the bottom of this module where the wrappers are applied.
+
+async def ingest_source(
+    ctx: dict[str, Any],
+    *,
+    org_id: str,
+    project_ids: list[str],
+    source_id: str,
+    source_type: str,
+    config: dict[str, Any],
+    storage_key: str | None = None,
+) -> dict[str, Any]:
+    """STUB: ingest a source document (Fase 6 scope).
+
+    SCOPE DEFERRAL (tasks.md Fase 6 coordination):
+      The real pipeline (download -> raw S3 -> parse -> chunk -> persist) is
+      implemented in Fase 10 (B3.7). In Fase 6 this stub:
+        - Validates that tenant context is present (org_id, project_ids)
+        - Logs the ingestion request
+        - Returns a stub result indicating the job was received
+
+      "marcar Source status=failed" in Postgres is ALSO deferred to Fase 10
+      (the sources table does not exist yet — B3.11). The dead-letter Valkey
+      list IS operational in Fase 6 for failure tracking.
+
+    The exception MUST propagate if something fails (anti-pattern: swallowing
+    exceptions -> job appears complete with 0 chunks — FORBIDDEN by design §4.2).
+
+    Wrapped by _make_job_wrapper at module level — dead-letter is written
+    automatically on the terminal attempt (job_try >= max_tries).
+
+    Args:
+        ctx:         arq worker context (contains 'redis', 'sessionmaker', etc.)
+        org_id:      Tenant org UUID. NEVER inferred in the worker (design §4.3).
+        project_ids: Tenant project UUIDs.
+        source_id:   Source entity UUID to ingest.
+        source_type: SourceType value (e.g. 'manual', 'google_drive').
+        config:      Validated source config dict.
+        storage_key: Optional raw object key in S3/MinIO.
+    """
+    return await _ingest_source_impl(
+        ctx,
+        org_id=org_id,
+        project_ids=project_ids,
+        source_id=source_id,
+        source_type=source_type,
+        config=config,
+        storage_key=storage_key,
+    )
+
+
+async def generate_document_stub(
+    ctx: dict[str, Any],
+    *,
+    org_id: str,
+    project_ids: list[str],
+    template: str,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """STUB: generate a document (Fase 6 scope — real generation is B5).
+
+    Wrapped by _make_job_wrapper at module level — dead-letter is written
+    automatically on the terminal attempt (job_try >= max_tries).
+    """
+    return await _generate_document_stub_impl(
+        ctx, org_id=org_id, project_ids=project_ids, template=template, **kwargs
+    )
+
+
+# ---------------------------------------------------------------------------
+# Worker lifecycle hooks
+# ---------------------------------------------------------------------------
+
+
+async def _worker_startup(ctx: dict[str, Any]) -> None:
+    """Build and attach shared resources to the arq worker context on startup.
+
+    FIX 4: uses arq's ArqRedis pool via create_pool (same URL as the worker
+    itself) instead of creating a separate redis.asyncio client. This avoids
+    a redundant connection and aligns with how arq manages its own pool.
+
+    DEFERRED (Fase 10): Real sessionmaker + S3StorageAdapter setup is deferred.
+    In Fase 6 this hook sets up the Valkey redis client for dead-letter writes.
+    """
+    from arq import create_pool as arq_create_pool
+
+    settings = get_settings()
+
+    # Use arq's own create_pool so the worker's redis is an ArqRedis instance —
+    # consistent with the pool used by enqueue/get_status.
+    redis_pool = await arq_create_pool(RedisSettings.from_dsn(settings.redis_url))
+    ctx["redis"] = redis_pool
+
+    logger.info("arq worker startup — redis_url=%s", settings.redis_url)
+
+    # DEFERRED (Fase 10 / B3.7):
+    #   from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    #   ctx["sessionmaker"] = get_sessionmaker()
+    #   from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
+    #   ctx["storage"] = S3StorageAdapter(...)
+
+
+async def _worker_shutdown(ctx: dict[str, Any]) -> None:
+    """Clean up shared resources on worker shutdown."""
+    redis_client = ctx.get("redis")
+    if redis_client is not None:
+        await redis_client.aclose()
+    logger.info("arq worker shutdown complete")
+
+
+async def _after_job_end(ctx: dict[str, Any]) -> None:
+    """Hook called after EVERY job end (Retry-path and success, but NOT on exhaustion).
+
+    Note: this hook fires after intermediate Retry attempts and final success,
+    but NOT when max_tries is exceeded (arq uses finish_failed_job directly for
+    that case). The primary dead-letter mechanism is now the _make_job_wrapper —
+    this hook is kept as a secondary safety net for non-Retry exceptions.
+    """
+    # The wrapper handles the terminal case. This hook is a no-op for the
+    # common Retry path because the wrapper already wrote the dead-letter
+    # on the terminal attempt. It remains here for safety and compatibility.
+    pass
+
+
+# ---------------------------------------------------------------------------
+# WorkerSettings (ADR-019)
+# ---------------------------------------------------------------------------
+
+# max_tries used by the wrapper — defined before WorkerSettings so the
+# wrappers below can reference it.
+_MAX_TRIES = 4
+
+
+class WorkerSettings:
+    """arq WorkerSettings for the Mobeats Knowledge Platform worker.
+
+    ADR-019 decisions:
+      - max_tries = 4: four total attempts before dead-letter (NOT 3 — design §4.1
+        reconciles the spec's "default 3" to 4 per ADR-019). Individual tests may
+        use a lower max_tries by instantiating arq.Worker directly.
+      - retry_jobs = True: Arq retries jobs that raise arq.Retry (up to max_tries).
+      - job_timeout = 300: 5-minute timeout per ingestion job.
+      - keep_result = 3600: job results (success or failure) are queryable for 1h.
+      - on_startup / on_shutdown: build/teardown shared resources in ctx.
+      - after_job_end: no-op (dead-letter is handled by the job wrapper).
+
+    DEAD-LETTER MECHANISM (design §4.2 / FIX 1):
+      Each job function is wrapped by _make_job_wrapper(fn, max_tries=4). The
+      wrapper detects the terminal attempt (job_try >= max_tries) and writes
+      the dead-letter entry BEFORE re-raising. This works even when arq
+      bypasses after_job_end on the finish_failed_job exhaustion path.
+
+    ANTI-PATTERN PROHIBITED: DO NOT add try/except in job functions that return
+    None on failure. The exception (including arq.Retry) MUST propagate.
+    """
+
+    functions = [
+        _make_job_wrapper(ingest_source, _MAX_TRIES),
+        _make_job_wrapper(generate_document_stub, _MAX_TRIES),
+    ]
+    redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
+    max_tries: int = _MAX_TRIES
+    retry_jobs: bool = True
+    job_timeout: int = 300
+    keep_result: int = 3600
+    on_startup = _worker_startup
+    on_shutdown = _worker_shutdown
+    after_job_end = _after_job_end

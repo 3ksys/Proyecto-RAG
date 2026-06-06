@@ -66,14 +66,22 @@ pytestmark = [
 ]
 
 
+# Fixed UUIDs for stable assertions (B3.0: org_id + project_ids MUST be valid UUIDs)
+_TEST_ORG_ID = "550e8400-e29b-41d4-a716-446655440000"
+_TEST_PROJ_A = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
+
+
 def _valid_claims() -> dict[str, Any]:
-    """A well-formed payload the REAL adapter must accept (all required claims)."""
+    """A well-formed payload the REAL adapter must accept (all required claims).
+
+    B3.0: org_id and project_ids must be valid UUIDs (validated in _build_claims).
+    """
     now = int(time.time())
     return {
         "sub": "user-1",
-        "org_id": "org-1",
-        "project_ids": ["proj-A"],
-        "roles_json": '{"proj-A": "analyst"}',
+        "org_id": _TEST_ORG_ID,
+        "project_ids": [_TEST_PROJ_A],
+        "roles_json": f'{{"{_TEST_PROJ_A}": "analyst"}}',
         "jti": "jti-http-flow-1",
         "iss": _ISSUER,
         "aud": _AUDIENCE,
@@ -183,8 +191,8 @@ def test_valid_rs256_token_passes_real_adapter_returns_200(
     assert response.status_code == 200
     body = response.json()
     assert body["sub"] == "user-1"
-    assert body["org_id"] == "org-1"
-    assert body["roles"] == {"proj-A": "analyst"}
+    assert body["org_id"] == _TEST_ORG_ID
+    assert body["roles"] == {_TEST_PROJ_A: "analyst"}
     assert body["jti"] == "jti-http-flow-1"
 
 

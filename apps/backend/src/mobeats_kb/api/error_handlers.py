@@ -1,20 +1,28 @@
-"""Exception handlers — map domain/infra exceptions to HTTP responses (B2.4).
+"""Exception handlers — RFC 7807 application/problem+json for ALL errors (B3.1).
 
-Centralizes the situation→HTTP mapping of design §3.2:
+Maps domain/infra exceptions to HTTP responses. B3.1 migrates all handlers from
+the plain ``{"detail": "..."}`` format (B2) to RFC 7807 ``application/problem+json``
+as the SINGLE error format end-to-end (design §1.2, G5).
 
-| Internal exception                         | HTTP |
-|--------------------------------------------|------|
-| ``AuthError`` (bad sig / alg / iss / aud / | 401  |
-|   exp / nbf / revoked / Valkey-down / ...)  |      |
-| ``ForbiddenError`` (RBAC: no role/membership)| 403 |
+| Internal exception                          | HTTP | B2 format       | B3.1 format      |
+|---------------------------------------------|------|-----------------|------------------|
+| ``AuthError`` (bad sig / alg / iss / aud /  | 401  | plain {"detail"}| RFC 7807 problem |
+|   exp / nbf / revoked / Valkey-down / ...)   |      |                 | +json            |
+| ``ForbiddenError`` (RBAC: no role/membership)| 403 | plain {"detail"}| RFC 7807 problem |
+| ``RequestValidationError`` (Pydantic/422)   | 422  | (FastAPI default)| RFC 7807 problem |
+| ``HTTPException`` (Starlette 404/etc.)      | 4xx  | (FastAPI default)| RFC 7807 problem |
+| ``Exception`` (catch-all)                   | 500  | (raw 500)       | RFC 7807 problem |
 
-SECURITY (design §3.2): the response body MUST NOT leak the internal reason — no
-stack trace, no library internals, no role/action name (no auth oracle, no RBAC
-oracle). The exact reason is logged; the client gets a GENERIC message. The 401
-also advertises ``WWW-Authenticate: Bearer`` (RFC 6750).
+SECURITY (design §3.2 / spec §compatibilidad-handlers-b2):
+  - 401/403 bodies MUST NOT leak: no stack trace, no library internals, no role/action
+    name, no JWT claim detail. The exact reason is logged; the client gets a GENERIC
+    message.
+  - 422 MAY be specific — input validation errors are client-visible by design (the
+    client needs to fix their payload).
+  - 500 MUST be generic: the internal stack trace goes to the log, never to the client.
+  - The 401 carries ``WWW-Authenticate: Bearer`` (RFC 6750) — maintained from B2.
 
-Registered on the app via ``register_exception_handlers(app)`` so the same mapping
-is shared between the production app (``main.py``) and the middleware tests.
+Registered via ``register_exception_handlers(app)`` in ``main.py``.
 """
 
 from __future__ import annotations
@@ -22,45 +30,228 @@ from __future__ import annotations
 import logging
 
 from fastapi import FastAPI, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
 
 logger = logging.getLogger("mobeats_kb.auth")
 
-# Generic, leak-free client messages. The real reason goes to the log only.
-_GENERIC_401 = "Invalid or missing credentials"
-_GENERIC_403 = "Forbidden"
+# ---------------------------------------------------------------------------
+# Generic, leak-free client messages (same contract as B2 — design §compatibilidad)
+# ---------------------------------------------------------------------------
+_GENERIC_401_DETAIL = "Invalid or missing credentials"
+_GENERIC_403_DETAIL = "Forbidden"
+_GENERIC_500_DETAIL = "An unexpected error occurred. Please try again later."
 _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
+
+# SECURITY: whitelist of safe, generic client-facing detail strings for each HTTP
+# status code. The _http_exception_handler MUST use these instead of forwarding
+# exc.detail verbatim — any exc.detail may contain internal resource paths, table
+# names, org IDs, role names, or other oracle data. The real detail is logged.
+# Only 422 is intentionally absent: its handler (_validation_error_handler) already
+# uses Pydantic errors that are client-safe by design (they describe the request, not
+# the server's internals). See design §1.2 / spec §compatibilidad-handlers-b2.
+_GENERIC_HTTP_DETAIL: dict[int, str] = {
+    400: "Bad Request",
+    401: _GENERIC_401_DETAIL,
+    403: _GENERIC_403_DETAIL,
+    404: "The requested resource was not found.",
+    405: "Method not allowed.",
+    409: "Conflict.",
+    410: "Gone.",
+    415: "Unsupported Media Type.",
+    429: "Too many requests. Please retry later.",
+}
+
+_PROBLEM_MEDIA_TYPE = "application/problem+json"
+
+
+def _problem_response(
+    problem: ProblemDetail,
+    *,
+    headers: dict[str, str] | None = None,
+) -> JSONResponse:
+    """Serialize ``problem`` as ``application/problem+json``."""
+    return JSONResponse(
+        status_code=problem.status,
+        content=problem.model_dump(mode="json"),
+        media_type=_PROBLEM_MEDIA_TYPE,
+        headers=headers,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 401 — authentication failure (migrated from B2)
+# ---------------------------------------------------------------------------
 
 
 async def _auth_error_handler(request: Request, exc: AuthError) -> JSONResponse:
-    """401 for any authentication failure — generic body, Bearer challenge."""
-    # The exact reason (str(exc)) is logged, NEVER returned to the client.
+    """401 for any authentication failure — generic body, Bearer challenge.
+
+    SECURITY: the exact reason (str(exc)) is logged, NEVER returned to the client
+    (no auth oracle). The body is ALWAYS the same generic detail.
+    """
     logger.warning("auth failure on %s: %s", request.url.path, exc)
-    return JSONResponse(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        content={"detail": _GENERIC_401},
-        headers=_WWW_AUTHENTICATE,
+    problem = ProblemDetail(
+        type="about:blank",
+        title="Unauthorized",
+        status=status.HTTP_401_UNAUTHORIZED,
+        detail=_GENERIC_401_DETAIL,
+        instance=request.url.path,
     )
+    return _problem_response(problem, headers=_WWW_AUTHENTICATE)
+
+
+# ---------------------------------------------------------------------------
+# 403 — authorization failure / RBAC (migrated from B2)
+# ---------------------------------------------------------------------------
 
 
 async def _forbidden_error_handler(request: Request, exc: ForbiddenError) -> JSONResponse:
-    """403 for an authorization (RBAC) failure — body never names role/action."""
+    """403 for an authorization (RBAC) failure — body never names role/action.
+
+    SECURITY: the exact reason (str(exc)) is logged, NEVER returned to the client.
+    The ``detail`` is ALWAYS the generic "Forbidden".
+    """
     logger.info("authorization denied on %s: %s", request.url.path, exc)
-    return JSONResponse(
-        status_code=status.HTTP_403_FORBIDDEN,
-        content={"detail": _GENERIC_403},
+    problem = ProblemDetail(
+        type="about:blank",
+        title="Forbidden",
+        status=status.HTTP_403_FORBIDDEN,
+        detail=_GENERIC_403_DETAIL,
+        instance=request.url.path,
     )
+    return _problem_response(problem)
+
+
+# ---------------------------------------------------------------------------
+# 422 — request validation error (new in B3.1)
+# ---------------------------------------------------------------------------
+
+
+async def _validation_error_handler(
+    request: Request, exc: RequestValidationError
+) -> JSONResponse:
+    """422 for Pydantic / FastAPI request validation errors.
+
+    Unlike auth/RBAC errors, validation details MAY be specific — they tell the
+    client what to fix in their payload (no security oracle risk here).
+    """
+    # Flatten Pydantic error details into a readable string
+    errors = exc.errors()
+    detail_parts = [
+        f"{' -> '.join(str(loc) for loc in err['loc'])}: {err['msg']}"
+        for err in errors
+    ]
+    detail = "; ".join(detail_parts) if detail_parts else "Validation failed"
+
+    problem = ProblemDetail(
+        type="about:blank",
+        title="Unprocessable Entity",
+        status=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        detail=detail,
+        instance=request.url.path,
+    )
+    return _problem_response(problem)
+
+
+# ---------------------------------------------------------------------------
+# 4xx — Starlette HTTP exceptions (404, 405, etc.) (new in B3.1)
+# ---------------------------------------------------------------------------
+
+
+async def _http_exception_handler(
+    request: Request, exc: StarletteHTTPException
+) -> JSONResponse:
+    """Convert Starlette HTTP exceptions (404, 405, …) to RFC 7807.
+
+    Covers the case of a request to a non-existent path (404 Not Found) and also
+    the ``HTTPException(401)`` raised by the auth middleware (missing/malformed
+    Authorization header). Headers from the original exception (e.g.
+    ``WWW-Authenticate: Bearer`` for 401) are preserved in the response.
+    """
+    # Map common status codes to a human-readable title
+    _TITLES: dict[int, str] = {
+        400: "Bad Request",
+        401: "Unauthorized",
+        403: "Forbidden",
+        404: "Not Found",
+        405: "Method Not Allowed",
+        409: "Conflict",
+        410: "Gone",
+        415: "Unsupported Media Type",
+        429: "Too Many Requests",
+    }
+    title = _TITLES.get(exc.status_code, "HTTP Error")
+    # SECURITY: NEVER forward exc.detail verbatim to the client — it may carry
+    # internal resource paths, table names, org IDs, role names or other oracle data.
+    # Use the pre-approved whitelist; fall back to the title for unknown status codes.
+    # The real exc.detail is logged so diagnostics are not lost.
+    generic_detail = _GENERIC_HTTP_DETAIL.get(exc.status_code, title)
+    if exc.detail is not None and exc.detail not in (generic_detail,):
+        logger.warning(
+            "HTTPException(%d) on %s suppressed internal detail: %r",
+            exc.status_code,
+            request.url.path,
+            exc.detail,
+        )
+    detail = generic_detail
+
+    problem = ProblemDetail(
+        type="about:blank",
+        title=title,
+        status=exc.status_code,
+        detail=detail,
+        instance=request.url.path,
+    )
+    # Preserve headers from the original exception (e.g. WWW-Authenticate: Bearer)
+    extra_headers: dict[str, str] | None = exc.headers  # type: ignore[assignment]
+    return _problem_response(problem, headers=extra_headers)
+
+
+# ---------------------------------------------------------------------------
+# 500 — catch-all (new in B3.1)
+# ---------------------------------------------------------------------------
+
+
+async def _internal_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    """500 catch-all for any unhandled exception.
+
+    SECURITY: stack trace + internal details go to the log only, NEVER to the
+    client. The client receives a generic, leak-free body.
+    """
+    logger.exception("unhandled exception on %s", request.url.path, exc_info=exc)
+    problem = ProblemDetail(
+        type="about:blank",
+        title="Internal Server Error",
+        status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        detail=_GENERIC_500_DETAIL,
+        instance=request.url.path,
+    )
+    return _problem_response(problem)
+
+
+# ---------------------------------------------------------------------------
+# Registration
+# ---------------------------------------------------------------------------
 
 
 def register_exception_handlers(app: FastAPI) -> None:
-    """Register the auth/authorization exception handlers on ``app``.
+    """Register ALL exception handlers on ``app`` (RFC 7807 format).
 
-    ``AuthError`` is the base of every 401 auth failure (its subclasses
-    ``AuthenticationError`` / ``BlacklistUnavailableError`` are caught by the same
-    handler), so registering the base covers them all.
+    Handlers registered (in order of specificity):
+    1. ``AuthError`` (and all subclasses) → 401 + WWW-Authenticate: Bearer
+    2. ``ForbiddenError`` → 403
+    3. ``RequestValidationError`` → 422 (with validation details)
+    4. ``StarletteHTTPException`` → 4xx RFC 7807 (covers 404, 405, …)
+    5. ``Exception`` catch-all → 500 (generic, no stack trace to client)
     """
     app.add_exception_handler(AuthError, _auth_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(ForbiddenError, _forbidden_error_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(RequestValidationError, _validation_error_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(StarletteHTTPException, _http_exception_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(Exception, _internal_error_handler)  # type: ignore[arg-type]

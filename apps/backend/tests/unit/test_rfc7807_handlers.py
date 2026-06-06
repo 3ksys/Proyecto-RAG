@@ -1,0 +1,581 @@
+"""Unit tests for RFC 7807 error handlers (B3.1 — Fase 2.1, RED first).
+
+ALL tests in this file verify that error responses use RFC 7807
+``application/problem+json`` format with the required fields
+(type / title / status / detail / instance).
+
+The handlers under test live in ``api/error_handlers.py``. B2 emits
+``{"detail": "..."}`` plain JSON. These tests MUST FAIL (RED) until the
+handlers are migrated to RFC 7807 in task 2.2.
+
+After task 2.2 these tests are the GREEN gate.
+
+Traces to: spec ``fastapi-rfc7807`` (all scenarios), design §1.2.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import Depends, FastAPI, Request
+from fastapi.testclient import TestClient
+
+from mobeats_kb.api.dependencies import get_auth_port
+from mobeats_kb.api.error_handlers import register_exception_handlers
+from mobeats_kb.api.middleware.auth import get_current_claims
+from mobeats_kb.domain.exceptions import ForbiddenError
+from mobeats_kb.infrastructure.adapters.auth.exceptions import (
+    AuthenticationError,
+    BlacklistUnavailableError,
+)
+from mobeats_kb.ports.auth_port import AuthPort, Claims
+
+
+# ---------------------------------------------------------------------------
+# App fixture shared across all tests
+# ---------------------------------------------------------------------------
+
+PROBLEM_CONTENT_TYPE = "application/problem+json"
+
+
+def _make_claims(
+    *,
+    sub: str = "user-1",
+    org_id: str = "550e8400-e29b-41d4-a716-446655440000",
+    project_ids: tuple[str, ...] = ("6ba7b810-9dad-11d1-80b4-00c04fd430c8",),
+    roles: dict[str, str] | None = None,
+    jti: str = "jti-1",
+    exp: int = 9999999999,
+) -> Claims:
+    return Claims(
+        sub=sub,
+        org_id=org_id,
+        project_ids=project_ids,
+        roles=roles if roles is not None else {"proj-A": "analyst"},
+        jti=jti,
+        exp=exp,
+    )
+
+
+@pytest.fixture
+def mock_auth() -> AsyncMock:
+    return AsyncMock(spec=AuthPort)
+
+
+@pytest.fixture
+def app(mock_auth: AsyncMock) -> FastAPI:
+    """Minimal FastAPI test app with: protected endpoint, forbidden endpoint,
+    a 422-triggering endpoint (POST with a required body field), a 500-triggering
+    endpoint, and a dummy endpoint that raises HTTPException(403) with a sensitive
+    detail — used to test E2E leak-closure via _http_exception_handler (Finding 6).
+    """
+    from fastapi import HTTPException
+    from pydantic import BaseModel
+
+    test_app = FastAPI()
+    register_exception_handlers(test_app)
+
+    class _Body(BaseModel):
+        required_field: str  # missing → 422
+
+    @test_app.get("/protected")
+    async def protected(claims: Claims = Depends(get_current_claims)) -> dict[str, str]:
+        return {"ok": "true"}
+
+    @test_app.get("/forbidden")
+    async def forbidden(claims: Claims = Depends(get_current_claims)) -> dict[str, str]:
+        raise ForbiddenError("role viewer cannot delete in proj-A")
+
+    @test_app.post("/with-body")
+    async def with_body(body: _Body) -> dict[str, str]:
+        return {"field": body.required_field}
+
+    @test_app.get("/boom")
+    async def boom() -> None:  # type: ignore[return]
+        raise RuntimeError("Something went very wrong internally")
+
+    # Finding 6: dummy endpoint that raises HTTPException(403) with a sensitive detail
+    # (ONLY in the test app — never in production).  Exercises _http_exception_handler
+    # via the full HTTP stack so the oracle-closure is end-to-end, not just unit.
+    @test_app.get("/rbac-http-403")
+    async def rbac_http_403(
+        claims: Claims = Depends(get_current_claims),
+    ) -> dict[str, str]:
+        raise HTTPException(
+            403,
+            detail="user X lacks DELETE on project secret-9f3",
+        )
+
+    test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    return test_app
+
+
+@pytest.fixture
+def client(app: FastAPI) -> TestClient:
+    return TestClient(app, raise_server_exceptions=False)
+
+
+_VALID_BEARER = {"Authorization": "Bearer eyJhbGciOiJSUzI1NiJ9.payload.sig"}
+
+
+# ---------------------------------------------------------------------------
+# Helper to assert problem+json shape
+# ---------------------------------------------------------------------------
+
+
+def _assert_problem_json(response: Any, expected_status: int) -> dict[str, Any]:
+    """Assert Content-Type contains application/problem+json and return parsed body."""
+    assert expected_status == response.status_code, (
+        f"Expected status {expected_status}, got {response.status_code}. "
+        f"Body: {response.text}"
+    )
+    content_type = response.headers.get("content-type", "")
+    assert PROBLEM_CONTENT_TYPE in content_type, (
+        f"Expected Content-Type to contain '{PROBLEM_CONTENT_TYPE}', "
+        f"got '{content_type}'. Body: {response.text}"
+    )
+    body = response.json()
+    return body
+
+
+# ---------------------------------------------------------------------------
+# 401 — auth errors
+# ---------------------------------------------------------------------------
+
+
+def test_401_returns_problem_json(client: TestClient, mock_auth: AsyncMock) -> None:
+    """AuthenticationError → 401 with application/problem+json Content-Type."""
+    mock_auth.verify_token.side_effect = AuthenticationError("bad signature")
+    body = _assert_problem_json(
+        client.get("/protected", headers=_VALID_BEARER), expected_status=401
+    )
+    assert "type" in body
+    assert "title" in body
+    assert "status" in body
+    assert body["status"] == 401
+
+
+def test_401_has_www_authenticate_header(client: TestClient, mock_auth: AsyncMock) -> None:
+    """401 response MUST carry WWW-Authenticate: Bearer (RFC 6750)."""
+    mock_auth.verify_token.side_effect = AuthenticationError("expired")
+    response = client.get("/protected", headers=_VALID_BEARER)
+    assert response.status_code == 401
+    assert response.headers.get("WWW-Authenticate") == "Bearer"
+
+
+def test_auth_401_body_does_not_leak_reason(client: TestClient, mock_auth: AsyncMock) -> None:
+    """Multiple AuthError causes → ALL return same generic detail (no oracle).
+
+    The spec requires: detail == "Invalid or missing credentials" regardless of
+    the internal reason (expired, revoked, bad signature, Valkey down, …).
+
+    CLOSED-FORM assertion (Finding 1): the body MUST have EXACTLY the 5 RFC 7807
+    fields — no more, no less.  A handler that added an extra field (e.g. a future
+    ``reason`` or ``jti`` field) would FAIL this test while passing the old
+    ``.get()`` check.
+    """
+    generic_detail = "Invalid or missing credentials"
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
+    causes = [
+        AuthenticationError("token validation failed: signature mismatch in module jose"),
+        AuthenticationError("Token expired at 2020-01-01"),
+        BlacklistUnavailableError("Valkey connection refused"),
+    ]
+    for exc in causes:
+        mock_auth.verify_token.side_effect = exc
+        response = client.get("/protected", headers=_VALID_BEARER)
+        assert response.status_code == 401, f"Expected 401 for {exc!r}"
+        body = response.json()
+        assert body.get("detail") == generic_detail, (
+            f"detail MUST be generic for {exc!r}, got {body.get('detail')!r}"
+        )
+        # CLOSED-FORM: exactly 5 RFC 7807 fields — no extras that could carry oracle data
+        assert set(body.keys()) == _RFC7807_KEYS, (
+            f"401 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r} "
+            f"for cause {exc!r}"
+        )
+        # Ensure internal reason not leaked anywhere in the body
+        body_str = str(body)
+        assert "jose" not in body_str.lower()
+        assert "valkey" not in body_str.lower()
+        assert "mismatch" not in body_str.lower()
+
+
+# ---------------------------------------------------------------------------
+# Finding 1 (CRITICAL) — GAP DEMONSTRATION
+# This test makes the regression VISIBLE: it shows that .get("detail") alone
+# does NOT protect against extra fields, and that the closed-form key-set check
+# is what actually enforces the contract.
+# ---------------------------------------------------------------------------
+
+
+def test_closed_form_catches_extra_field_that_get_does_not(
+    client: TestClient, mock_auth: AsyncMock
+) -> None:
+    """RED-evidence: demonstrates that body.get("detail") == "Forbidden" passes
+    even when the body contains an EXTRA field (e.g. ``role``), whereas the
+    closed-form ``set(body.keys()) == RFC7807_KEYS`` would catch it.
+
+    This test uses a mock body that SIMULATES what a future handler might return
+    (extra field injected) and verifies that:
+    1. The old ``.get()`` check would pass (UNSAFE — finds the right detail).
+    2. The closed-form check fails (SAFE — detects the extra field).
+
+    Because the REAL handler today emits exactly 5 fields, the test uses a
+    manually-constructed dict to prove the gap rather than patching the handler
+    (patching would be circular — we would prove nothing about the real code).
+
+    The presence of this test documents WHY the closed-form assertions are
+    necessary in every no-leak test above.
+    """
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
+    # Simulate a body that a future handler might emit with an extra field.
+    body_with_extra = {
+        "type": "about:blank",
+        "title": "Forbidden",
+        "status": 403,
+        "detail": "Forbidden",
+        "instance": "/test",
+        "role": "org_admin",  # <-- extra field leaking RBAC data
+    }
+
+    # Old check (UNSAFE): passes silently even with the leaking ``role`` field.
+    assert body_with_extra.get("detail") == "Forbidden"  # would have passed in B2 migration
+
+    # Closed-form check (SAFE): correctly fails because of the extra ``role`` key.
+    assert set(body_with_extra.keys()) != _RFC7807_KEYS, (
+        "Closed-form check MUST detect the extra 'role' field — this is the gap "
+        "that the old .get() check missed."
+    )
+
+
+# ---------------------------------------------------------------------------
+# 403 — forbidden
+# ---------------------------------------------------------------------------
+
+
+def test_403_returns_problem_json(client: TestClient, mock_auth: AsyncMock) -> None:
+    """ForbiddenError → 403 with application/problem+json Content-Type."""
+    mock_auth.verify_token.return_value = _make_claims()
+    body = _assert_problem_json(
+        client.get("/forbidden", headers=_VALID_BEARER), expected_status=403
+    )
+    assert "type" in body
+    assert "title" in body
+    assert "status" in body
+    assert body["status"] == 403
+
+
+def test_forbidden_403_body_no_role_leak(client: TestClient, mock_auth: AsyncMock) -> None:
+    """403 body MUST NOT name the role, action, or project_id (no RBAC oracle).
+
+    The spec requires detail == "Forbidden" — no internal reason leaked.
+
+    CLOSED-FORM assertion (Finding 1): the body MUST have EXACTLY the 5 RFC 7807
+    fields.  The ForbiddenError message contains "viewer", "delete", and "proj-A"
+    — if any of those were added as extra fields they would be caught here.
+    """
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
+    mock_auth.verify_token.return_value = _make_claims()
+    response = client.get("/forbidden", headers=_VALID_BEARER)
+    assert response.status_code == 403
+    body = response.json()
+    detail = body.get("detail", "")
+    assert detail == "Forbidden", f"Expected 'Forbidden', got {detail!r}"
+    # CLOSED-FORM: exactly 5 RFC 7807 fields — no extras that could carry RBAC oracle data
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
+    body_str = str(body).lower()
+    # Literal values from the ForbiddenError message — these are the REAL scenario values
+    assert "viewer" not in body_str
+    assert "delete" not in body_str
+    assert "proj-a" not in body_str
+
+
+# ---------------------------------------------------------------------------
+# 422 — validation errors
+# ---------------------------------------------------------------------------
+
+
+def test_422_returns_problem_json(client: TestClient) -> None:
+    """RequestValidationError → 422 with application/problem+json."""
+    body = _assert_problem_json(
+        client.post("/with-body", json={}),  # missing required_field
+        expected_status=422,
+    )
+    assert body.get("status") == 422
+    assert "title" in body
+    assert "detail" in body
+    # The 422 detail MAY be specific (it's client-side input, not an oracle)
+    assert body["detail"]  # non-empty
+
+
+# ---------------------------------------------------------------------------
+# 500 — internal server error
+# ---------------------------------------------------------------------------
+
+
+def test_500_returns_generic_problem_json(client: TestClient) -> None:
+    """Unhandled Exception (RuntimeError) → 500 application/problem+json without
+    stack trace in the body.
+    """
+    body = _assert_problem_json(
+        client.get("/boom"),
+        expected_status=500,
+    )
+    assert body.get("status") == 500
+    assert "Traceback" not in str(body)
+    assert "RuntimeError" not in str(body)
+    # Internal message must not leak
+    assert "Something went very wrong" not in str(body)
+
+
+# ---------------------------------------------------------------------------
+# Required fields contract
+# ---------------------------------------------------------------------------
+
+
+def test_problem_json_has_required_fields(client: TestClient, mock_auth: AsyncMock) -> None:
+    """Every RFC 7807 response MUST have type / title / status / detail / instance."""
+    mock_auth.verify_token.side_effect = AuthenticationError("bad sig")
+    response = client.get("/protected", headers=_VALID_BEARER)
+    assert response.status_code == 401
+    body = response.json()
+    for field in ("type", "title", "status", "detail", "instance"):
+        assert field in body, (
+            f"Required RFC 7807 field '{field}' missing from 401 body: {body}"
+        )
+    assert isinstance(body["status"], int)
+    assert isinstance(body["instance"], str)
+
+
+# ---------------------------------------------------------------------------
+# Finding B3.1-adversarial-1 (HIGH): _http_exception_handler leaks exc.detail
+# verbatim for any status != 401, reopening the auth/RBAC/resource oracle
+# closed by B2. Tests written RED-first; GREEN after the fix in error_handlers.py.
+# ---------------------------------------------------------------------------
+
+
+def test_http_exception_403_detail_is_generic(client: TestClient) -> None:
+    """HTTPException(403, detail='user bob lacks DELETE on project 9f3-internal-secret')
+    MUST NOT surface the internal detail to the client.
+
+    The RBAC handler (_forbidden_error_handler) sanitises ForbiddenError; but any
+    code that raises HTTPException(403, detail=<sensitive>) directly would bypass it.
+    The _http_exception_handler MUST apply the same whitelist as 401.
+    """
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from mobeats_kb.api.error_handlers import _http_exception_handler
+
+    class _FakeRequest:
+        url = type("URL", (), {"path": "/projects/9f3-internal-secret/sources"})()
+
+    exc = StarletteHTTPException(
+        403,
+        detail="user bob lacks DELETE on project 9f3-internal-secret",
+    )
+
+    import asyncio
+
+    response = asyncio.run(
+        _http_exception_handler(_FakeRequest(), exc)  # type: ignore[arg-type]
+    )
+    import json
+
+    body = json.loads(response.body.decode())
+    detail = body.get("detail", "")
+    # The `instance` field legitimately reflects the request path (RFC 7807 §3.3),
+    # which the client controls and already knows. The check is on `detail` only —
+    # that is the field _http_exception_handler constructs from exc.detail.
+    assert "9f3-internal-secret" not in detail, (
+        "HTTPException(403) exc.detail MUST NOT appear in response detail field — "
+        f"got detail={detail!r}"
+    )
+    assert "bob" not in detail, (
+        f"Username leaked in 403 response detail field — got: {detail!r}"
+    )
+    assert "DELETE" not in detail, (
+        f"Action name leaked in 403 response detail field — got: {detail!r}"
+    )
+    # detail must be the generic whitelist value
+    assert detail == "Forbidden", (
+        f"Expected generic 'Forbidden' detail, got: {detail!r}"
+    )
+
+
+def test_http_exception_404_detail_is_generic(client: TestClient) -> None:
+    """HTTPException(404, detail='source /var/internal/db/row/42 not found for org acme-corp')
+    MUST return a generic detail, not the internal path/org info.
+    """
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from mobeats_kb.api.error_handlers import _http_exception_handler
+
+    class _FakeRequest:
+        url = type("URL", (), {"path": "/projects/proj-1/sources/42"})()
+
+    exc = StarletteHTTPException(
+        404,
+        detail="source /var/internal/db/row/42 not found for org acme-corp",
+    )
+
+    import asyncio
+
+    response = asyncio.run(
+        _http_exception_handler(_FakeRequest(), exc)  # type: ignore[arg-type]
+    )
+    body_text = response.body.decode()
+    assert "/var/internal" not in body_text, (
+        "Internal path leaked in 404 response body — got: {body_text!r}"
+    )
+    assert "acme-corp" not in body_text, (
+        "Org name leaked in 404 response body — got: {body_text!r}"
+    )
+
+
+def test_http_exception_409_detail_is_generic(client: TestClient) -> None:
+    """HTTPException(409, detail='duplicate key on internal_table.secret_column')
+    MUST NOT expose internal table or column names.
+    """
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from mobeats_kb.api.error_handlers import _http_exception_handler
+
+    class _FakeRequest:
+        url = type("URL", (), {"path": "/projects/proj-1/sources"})()
+
+    exc = StarletteHTTPException(
+        409,
+        detail="duplicate key on internal_table.secret_column",
+    )
+
+    import asyncio
+
+    response = asyncio.run(
+        _http_exception_handler(_FakeRequest(), exc)  # type: ignore[arg-type]
+    )
+    body_text = response.body.decode()
+    assert "internal_table" not in body_text, (
+        "Internal table name leaked in 409 response body — got: {body_text!r}"
+    )
+    assert "secret_column" not in body_text, (
+        "Column name leaked in 409 response body — got: {body_text!r}"
+    )
+
+
+def test_http_exception_dict_detail_not_str_coerced(client: TestClient) -> None:
+    """HTTPException(404, detail={'nested':'dict','secret':'leak'}) MUST NOT be
+    str()-ified verbatim — that exposes the dict content as a string oracle.
+
+    The handler MUST use the whitelist mapping, never str(exc.detail).
+    """
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from mobeats_kb.api.error_handlers import _http_exception_handler
+
+    class _FakeRequest:
+        url = type("URL", (), {"path": "/some/path"})()
+
+    exc = StarletteHTTPException(
+        404,
+        detail={"nested": "dict", "secret": "leak"},
+    )
+
+    import asyncio
+
+    response = asyncio.run(
+        _http_exception_handler(_FakeRequest(), exc)  # type: ignore[arg-type]
+    )
+    body_text = response.body.decode()
+    assert "leak" not in body_text, (
+        "dict detail was str()-ified and leaked — got: {body_text!r}"
+    )
+    assert "secret" not in body_text.replace('"status"', ""), (
+        "dict key 'secret' leaked in response body — got: {body_text!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Backward-incompatibility assertion: the OLD plain {"detail": ...} shape is GONE
+# ---------------------------------------------------------------------------
+
+
+def test_b2_401_body_no_longer_plain_detail(client: TestClient, mock_auth: AsyncMock) -> None:
+    """The B2 shape {"detail": "Unauthorized"} MUST NOT be emitted anymore.
+
+    After migration the body is RFC 7807 — it still HAS a 'detail' key, but also
+    has 'type', 'title', 'status', 'instance'. A body with ONLY {"detail": ...}
+    (no other RFC 7807 fields) is the OLD format that must be gone.
+
+    Finding 4: the Content-Type MUST be application/problem+json — a body with 5
+    RFC 7807 fields served as plain application/json would still signal "old B2
+    format" to the client (wrong media type contract).
+    """
+    mock_auth.verify_token.side_effect = AuthenticationError("bad sig")
+    response = client.get("/protected", headers=_VALID_BEARER)
+    assert response.status_code == 401
+    # Finding 4: Content-Type MUST signal problem+json, not generic application/json
+    assert "application/problem+json" in response.headers.get("content-type", ""), (
+        "RFC 7807 requires Content-Type: application/problem+json — "
+        f"got {response.headers.get('content-type', '')!r}"
+    )
+    body = response.json()
+    # The body MUST have the additional RFC 7807 fields (not just "detail")
+    assert "type" in body, "RFC 7807 'type' field missing — body still in old B2 plain format"
+    assert "title" in body, "RFC 7807 'title' field missing — body still in old B2 plain format"
+    assert "status" in body, "RFC 7807 'status' field missing — body still in old B2 plain format"
+    assert "instance" in body, (
+        "RFC 7807 'instance' field missing — body still in old B2 plain format"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Finding 6: E2E oracle-closure for _http_exception_handler via the real HTTP
+# stack.  The unit tests above (test_http_exception_403_detail_is_generic etc.)
+# call the handler function directly with a _FakeRequest — they do NOT go through
+# FastAPI's routing, middleware, and exception-handler dispatch chain.  This test
+# mounts a dummy endpoint (ONLY in the test app — never in production) that raises
+# HTTPException(403) with a sensitive detail and verifies via TestClient that the
+# REAL HTTP round-trip sanitises the response correctly.
+# ---------------------------------------------------------------------------
+
+
+def test_http_exception_403_e2e_does_not_leak_sensitive_detail(
+    client: TestClient, mock_auth: AsyncMock
+) -> None:
+    """HTTPException(403, detail='user X lacks DELETE on project secret-9f3') raised
+    by an endpoint handler MUST NOT reach the client — the full HTTP stack
+    (_http_exception_handler → ProblemDetail → JSONResponse) sanitises it.
+
+    The dummy endpoint /rbac-http-403 is defined in the ``app`` fixture (test-only).
+    This exercises the handler via the REAL FastAPI dispatch, not a direct function
+    call — closing the oracle E2E.
+    """
+    mock_auth.verify_token.return_value = _make_claims()
+    response = client.get("/rbac-http-403", headers=_VALID_BEARER)
+
+    assert response.status_code == 403
+    assert "application/problem+json" in response.headers.get("content-type", ""), (
+        "E2E 403 MUST be application/problem+json"
+    )
+    body = response.json()
+    detail = body.get("detail", "")
+    assert detail == "Forbidden", (
+        f"E2E HTTPException(403) detail MUST be sanitised to 'Forbidden', got {detail!r}"
+    )
+    body_str = str(body)
+    assert "secret-9f3" not in body_str, "Internal project id leaked in E2E 403 response"
+    assert "user X" not in body_str, "Username leaked in E2E 403 response"
+    assert "DELETE" not in body_str, "Action name leaked in E2E 403 response"
+    # CLOSED-FORM: exactly 5 RFC 7807 keys in the E2E response
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"E2E 403 body MUST have exactly {_RFC7807_KEYS}, got {set(body.keys())!r}"
+    )
