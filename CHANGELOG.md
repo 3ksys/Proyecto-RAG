@@ -12,11 +12,13 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-06-06
+
 API skeleton + Ingesta (**Bloque 3**). Endpoints protegidos por RBAC sobre el sustrato de
 B1/B2 + el pipeline de ingesta asíncrono completo (cola → descarga de storage → parseo →
 chunking → persistencia de chunks bajo RLS). Verificado end-to-end con Strict TDD (cobertura
 agregada de los módulos B3 ≥ 90%; `import-linter` 3/3 contratos KEPT). Habilita B4 (embeddings
-sobre los chunks) y B5 (query/generación reales). Propuesto como **v0.4.0**.
+sobre los chunks) y B5 (query/generación reales).
 
 ### Added
 
@@ -253,7 +255,8 @@ que se construyen los bloques B1–B8. Entrega el esqueleto ejecutable y las con
 - `docs/architecture/overview.md` — reemplazado por
   `docs/architecture/mobeats-knowledgebase-architecture.md`.
 
-[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.3.0...dev
+[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.4.0...dev
+[0.4.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.3.0...v0.4.0
 [0.3.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.2.0...v0.3.0
 [0.2.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.1.0...v0.2.0
 [0.1.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/tags/v0.1.0
