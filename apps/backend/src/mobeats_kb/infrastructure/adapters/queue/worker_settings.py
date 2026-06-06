@@ -194,34 +194,22 @@ async def _ingest_source_impl(
     config: dict[str, Any],
     storage_key: str | None = None,
 ) -> dict[str, Any]:
-    """Internal implementation — use ingest_source (wrapped) instead."""
-    logger.info(
-        "ingest_source STUB: org_id=%s source_id=%s source_type=%s",
-        org_id,
-        source_id,
-        source_type,
+    """Internal implementation — use ingest_source (wrapped) instead.
+
+    Delegates to run_ingest_source (infrastructure/workers/ingest.py),
+    which contains the real E2E pipeline (Fase 10 / B3.7).
+    """
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    return await run_ingest_source(
+        ctx,
+        org_id=org_id,
+        project_ids=project_ids,
+        source_id=source_id,
+        source_type=source_type,
+        config=config,
+        storage_key=storage_key,
     )
-    if not org_id:
-        raise ValueError("ingest_source: org_id is required (design §4.3)")
-
-    # DEFERRED (Fase 10 / B3.7):
-    #   1. sessionmaker = ctx.get("sessionmaker") -> open async session
-    #   2. set_tenant_guc(conn, Claims(sub="worker", org_id=org_id, ...))
-    #   3. storage = ctx.get("storage") -> S3StorageAdapter
-    #   4. parser = ParserRegistry.get(source_type)
-    #   5. raw = await storage.get_object(...)
-    #   6. text = parser.parse(raw)
-    #   7. chunks = ChunkingService().chunk(text)
-    #   8. INSERT chunks INTO postgres (under RLS)
-    #   9. UPDATE sources SET status='completed' WHERE id=source_id
-    # NOTE: "marcar Source status=failed" is ALSO Fase 10 (sources table = B3.11)
-
-    return {
-        "status": "stub_accepted",
-        "source_id": source_id,
-        "org_id": org_id,
-        "deferred_to": "Fase10/B3.7",
-    }
 
 
 async def _generate_document_stub_impl(
@@ -329,10 +317,12 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     itself) instead of creating a separate redis.asyncio client. This avoids
     a redundant connection and aligns with how arq manages its own pool.
 
-    DEFERRED (Fase 10): Real sessionmaker + S3StorageAdapter setup is deferred.
-    In Fase 6 this hook sets up the Valkey redis client for dead-letter writes.
+    Fase 10: sessionmaker + S3StorageAdapter are now initialised here.
     """
     from arq import create_pool as arq_create_pool
+
+    from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
+    from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 
     settings = get_settings()
 
@@ -341,13 +331,17 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     redis_pool = await arq_create_pool(RedisSettings.from_dsn(settings.redis_url))
     ctx["redis"] = redis_pool
 
-    logger.info("arq worker startup — redis_url=%s", settings.redis_url)
+    # Fase 10: wire up sessionmaker and S3 storage adapter.
+    ctx["sessionmaker"] = get_sessionmaker()
+    ctx["storage"] = S3StorageAdapter(
+        endpoint_url=settings.storage_endpoint_url,
+        access_key=settings.storage_access_key,
+        secret_key=settings.storage_secret_key,
+        region=settings.storage_region,
+        bucket_raw=settings.storage_bucket_raw,
+    )
 
-    # DEFERRED (Fase 10 / B3.7):
-    #   from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
-    #   ctx["sessionmaker"] = get_sessionmaker()
-    #   from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
-    #   ctx["storage"] = S3StorageAdapter(...)
+    logger.info("arq worker startup — redis_url=%s", settings.redis_url)
 
 
 async def _worker_shutdown(ctx: dict[str, Any]) -> None:

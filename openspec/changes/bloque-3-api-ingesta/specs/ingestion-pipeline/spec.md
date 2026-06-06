@@ -28,6 +28,8 @@ Los fixtures de archivos (PDF, DOCX, TXT de prueba) MUST vivir en `apps/backend/
 
 Runner: `uv run pytest apps/backend/tests/integration/test_ingestion_pipeline.py -v --tb=short`
 
+> **Reconciliado con el código (Fase 10):** (1) el worker real vive en `infrastructure/workers/ingest.py` (`run_ingest_source`), no `ingestion_worker.py`; el `_make_job_wrapper` de Fase 6 lo envuelve para el dead-letter. (2) El raw NO viene de `config.text` inline — el worker lo descarga de `StoragePort` por `storage_key` (design §4.3); los tests pre-pueblan MinIO. `ManualConfig` es `{filename, content_type}` (Fase 4). (3) Source completada → estado `completed` (no `ingested`, que no existe en el CHECK de la tabla). (4) `transcript`/`video` → estado `pending_transcription` (no `pending_parser`). (5) **Cierre de la deuda de Fase 6:** un error de storage/persistencia marca la Source `failed` en una txn independiente (sobrevive al rollback de la txn de datos), no la deja `queued`. **DEUDA documentada (no bloqueante):** el `chunks_count` del retorno del worker es 0 aunque persista N (telemetría — decidir exponer el count real o quitarlo); sin idempotencia ante retry post-commit (atenuado por txn única); `update_source_status` sin chequeo de `rowcount`; el raw queda huérfano en MinIO si el parser falla (purga futura, ADR-021).
+
 ---
 
 ## ADDED Requirements

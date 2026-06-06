@@ -12,6 +12,75 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+API skeleton + Ingesta (**Bloque 3**). Endpoints protegidos por RBAC sobre el sustrato de
+B1/B2 + el pipeline de ingesta asíncrono completo (cola → descarga de storage → parseo →
+chunking → persistencia de chunks bajo RLS). Verificado end-to-end con Strict TDD (cobertura
+agregada de los módulos B3 ≥ 90%; `import-linter` 3/3 contratos KEPT). Habilita B4 (embeddings
+sobre los chunks) y B5 (query/generación reales). Propuesto como **v0.4.0**.
+
+### Added
+
+- **API skeleton (4 endpoints, design §2)** — `POST /projects/{id}/sources` (201, encola la
+  ingesta), `POST /query` y `POST /validate/test-case` (200 con contrato estable
+  `status="not_implemented_until_b5"`), `POST /documents/generate` (202 con `job_id` +
+  `status_url`). Todos detrás de `require(Action)` (RBAC de B2): `viewer` → 403 en escritura.
+- **RFC 7807 (`application/problem+json`)** — handlers de error con cuerpo de 5 claves
+  (`type`/`title`/`status`/`detail`/`instance`) y **whitelist anti-leak** (no se filtran
+  excepciones internas ni el rol/acción denegado). `config` inválido → 422; no autenticado →
+  401; sin permiso → 403.
+- **`SourceConfig` discriminated union (ADR-003 materializado)** — Pydantic
+  `Field(discriminator="type")` para `manual` / `google_drive` / `openproject` / `transcript` /
+  `video`; `type` desconocido o campos faltantes → 422 antes de encolar. La entidad
+  `Source.config` queda `dict` opaco (el handler hace `model_dump()`).
+- **Cola Arq (ADR-019)** — `ArqQueueAdapter` (`QueuePort`), `WorkerSettings` (`max_tries=4`,
+  retry con backoff, `job_timeout=300`), **dead-letter explícito** en la lista Valkey
+  `arq:dead-letter`, **tenant en el payload** (`org_id`/`project_ids`/…) para aplicar
+  `set_tenant_guc` en el worker. **No fail-open:** un job fallido marca la `Source` `failed` en
+  una txn independiente que sobrevive al rollback de la txn de datos.
+- **Tablas `sources` + `chunks` con RLS** — migración Alembic con `FORCE ROW LEVEL SECURITY`,
+  políticas por `org_id`, **FKs compuestas** `(project_id, org_id)` / `(source_id, org_id)`
+  (integridad cross-tenant), columnas `version` + `deleted_at`, índice parcial
+  `ix_chunks_source_active`.
+- **`StoragePort` adapter S3 (`aioboto3`)** — `put/get/delete_object` async; MinIO local ↔ S3
+  AWS por settings (`storage_*`), credenciales por IAM/IRSA en AWS; errores de red/cliente
+  traducidos a `StorageUnavailableError` (agnóstico del SDK).
+- **Parsers PDF/DOCX/TXT (ADR-020)** — interfaz `Parser` (`parse(bytes) -> str`) +
+  `ParserFactory` por `content_type`; PDF→`pypdf`, DOCX→`python-docx`, TXT→`charset-normalizer`.
+  Formato no soportado / sin texto / corrupto → `Source` `failed`, nunca crash del worker (R5).
+- **`ChunkingService` con `TokenCounter` inyectable** — `CharTokenCounter` (~4 chars/token) como
+  default de B3; deja el tokenizer real de BGE-m3 enchufable en B4 sin reescribir el pipeline.
+- **Pipeline de ingesta** — `IngestDocumentUseCase` (depende sólo de puertos) + worker
+  `run_ingest_source`: descarga el raw de `StoragePort` por `storage_key` → parsea → chunkea →
+  persiste chunks (sin embedding) bajo RLS → marca la `Source` `completed`/`failed`.
+  `transcript`/`video` → `pending_transcription` (Whisper diferido, G7). El endpoint
+  `POST /sources` **persiste la fila `Source`** (`status="queued"`) vía `SourceRepositoryPort`
+  (adapter `SQLASourceRepository`, mismo patrón que el worker con `ChunkRepositoryPort`) en una
+  txn commiteada antes de encolar, cerrando el gap de FK `chunks → sources`.
+- **Re-ingesta: versioning + soft-delete (ADR-021)** — nunca `DELETE FROM chunks`; los chunks
+  viejos se marcan `deleted_at = now()` y se inserta la versión nueva con `version` bumpeada,
+  todo en una txn (queries concurrentes ven un set consistente). `has_active_chunks` distingue
+  re-ingesta de ingesta inicial.
+- **E2E HTTP → chunks (B3.12)** — 7 escenarios sobre el path real (TestClient + JWT RS256 real →
+  RBAC → `QueuePort` inline → `run_ingest_source` → Postgres + MinIO testcontainers → chunks bajo
+  RLS), incluyendo aislamiento cross-tenant (org-B ve 0 chunks de org-A) y consecutividad de
+  `chunk_index` con fuente multi-chunk.
+- **ADRs**: ADR-019 (worker Arq: retry/dead-letter/tenant), ADR-020 (parsers de documentos),
+  ADR-021 (re-ingesta: versioning + soft-delete).
+
+### Changed
+
+- `pyproject.toml` — deps de runtime `arq`, `aioboto3`, `pypdf`, `python-docx`,
+  `charset-normalizer`; `boto3`/`aioboto3`/`botocore`/`pypdf`/`docx`/`charset_normalizer`
+  agregados a `forbidden_modules` del contrato hexagonal "Only adapters touch infrastructure
+  SDKs".
+
+### Known limitations / deuda (no bloqueante)
+
+- El **upload del raw a storage está diferido a B4** (conectores `google_drive`/`openproject` y/o
+  upload multipart): en B3 el pipeline asume que el raw ya está en `mobeats-kb-raw`.
+- Telemetría del worker reporta `chunks_count=0` aunque persista N (ADR-019).
+- Falta política de **purga/retención** de chunks soft-deleted + raw huérfano en MinIO (ADR-021).
+
 ## [0.3.0] - 2026-06-04
 
 Auth & RBAC (**Bloque 2**). Identidad OIDC agnóstica + autorización por proyecto sobre el

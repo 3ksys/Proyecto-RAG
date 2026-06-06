@@ -1,0 +1,84 @@
+"""Parser factory — maps content_type to the correct Parser implementation.
+
+Design §7.2 / spec text-parsers §interfaz-parser-por-tipo.
+
+Usage:
+    factory = ParserFactory()
+    parser = factory.get_parser("application/pdf")
+    text = parser.parse(raw_bytes)
+
+Supported content types (B3 scope):
+    application/pdf                                                   -> PDFParser
+    application/vnd.openxmlformats-officedocument.wordprocessingml.document -> DOCXParser
+    text/plain                                                        -> TXTParser
+
+Unsupported types (e.g. audio/mpeg, video/mp4) raise UnsupportedFormatError.
+Audio/video ingestion is deferred to B4+ (G7 decision).
+
+Nomenclature note (spec-authoritative — reconciled from spec vs tasks):
+    The spec uses: ParserFactory, UnsupportedFormatError
+    The tasks.md sketch used: ParserRegistry, UnsupportedContentTypeError
+    CHOSEN: spec names (ParserFactory / UnsupportedFormatError) because the
+    spec contains the actual test scenario names that pytest asserts against.
+"""
+
+from __future__ import annotations
+
+from mobeats_kb.infrastructure.parsers.base import Parser
+from mobeats_kb.infrastructure.parsers.docx_parser import DOCXParser
+from mobeats_kb.infrastructure.parsers.pdf_parser import PDFParser
+from mobeats_kb.infrastructure.parsers.txt_parser import TXTParser
+
+
+class UnsupportedFormatError(Exception):
+    """Raised when no parser exists for the requested content_type.
+
+    The ingestion worker MUST catch this and mark the Source as status="failed"
+    with a clear message rather than letting it propagate up.
+
+    Attributes:
+        content_type: The MIME type string that was not supported.
+    """
+
+    def __init__(self, content_type: str) -> None:
+        self.content_type = content_type
+        super().__init__(
+            f"No parser registered for content type {content_type!r}. "
+            "Supported types: application/pdf, "
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document, "
+            "text/plain."
+        )
+
+
+# Map of MIME content-type strings to their singleton Parser instances.
+# Singletons are safe here because all parsers are stateless.
+_REGISTRY: dict[str, Parser] = {
+    "application/pdf": PDFParser(),
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": DOCXParser(),
+    "text/plain": TXTParser(),
+}
+
+
+class ParserFactory:
+    """Returns the correct Parser instance for a given MIME content type.
+
+    The factory is intentionally stateless and thin — it wraps the module-level
+    registry dict so callers have a single, dependency-injectable entry point.
+    """
+
+    def get_parser(self, content_type: str) -> Parser:
+        """Return the Parser registered for the given content_type.
+
+        Args:
+            content_type: MIME type string (e.g. "application/pdf").
+
+        Returns:
+            Parser instance that can handle this content type.
+
+        Raises:
+            UnsupportedFormatError: If no parser is registered for content_type.
+        """
+        parser = _REGISTRY.get(content_type)
+        if parser is None:
+            raise UnsupportedFormatError(content_type)
+        return parser

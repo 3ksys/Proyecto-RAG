@@ -157,35 +157,58 @@ def app_url(pg_container: tuple[str, int]) -> str:
 
 @pytest.fixture(scope="module")
 async def sources_table(owner_url: str) -> None:
-    """Create a minimal ``sources`` table with RLS in the test container.
+    """Ensure ``sources`` table exists with RLS in the test container.
 
-    GATE B3.0 decision: DDL lives in the fixture, NOT in Alembic migration.
-    The real sources migration is Fase 9. This gate tests GUC wiring only.
+    GATE B3.0 decision: originally the DDL lived in this fixture. After Fase 9
+    migration (B3.11), ``alembic upgrade head`` (called in ``pg_container``) creates
+    the REAL ``sources`` table with the full schema. This fixture becomes a no-op
+    for everything already handled by the migration.
 
-    RLS pattern is identical to B2:
-      - NULLIF(current_setting('app.current_org_id', true), '')::uuid
-      - ENABLE ROW LEVEL SECURITY + FORCE ROW LEVEL SECURITY
-      - USING + WITH CHECK (same expression for both)
-      - GRANT DML to mobeats_app
+    RECONCILIATION (Fase 9): the migration now creates ``sources`` with the full
+    design §8 schema (id, org_id, project_id, name, source_type, config, source_url,
+    status, version, created_at, deleted_at + UNIQUE(id,org_id) + composite FK +
+    RLS policy + GRANT). The minimal DDL here would conflict. We use idempotent guards
+    so this fixture is safe whether Fase 9 migration has run or not.
     """
     engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
     async with engine.begin() as conn:
+        # Table: CREATE IF NOT EXISTS. After Fase 9, the migration already created
+        # the full-schema table, so this is a no-op.
+        # Pre-Fase-9: creates a minimal table for GUC wiring tests only.
         await conn.execute(sa.text("""
             CREATE TABLE IF NOT EXISTS sources (
-                id      uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-                org_id  uuid NOT NULL,
-                name    text NOT NULL
+                id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                org_id      uuid NOT NULL,
+                project_id  uuid,
+                name        text NOT NULL,
+                source_type text NOT NULL DEFAULT 'manual'
             )
         """))
+        # Grant is idempotent on Postgres (re-granting an existing privilege is safe).
         await conn.execute(sa.text(
             "GRANT SELECT, INSERT, UPDATE, DELETE ON sources TO mobeats_app"
         ))
+        # ALTER TABLE ... ENABLE/FORCE ROW LEVEL SECURITY is idempotent.
         await conn.execute(sa.text("ALTER TABLE sources ENABLE ROW LEVEL SECURITY"))
         await conn.execute(sa.text("ALTER TABLE sources FORCE ROW LEVEL SECURITY"))
+        # CREATE POLICY is NOT idempotent. Use DO block to skip if already exists
+        # (Fase 9 migration already created tenant_isolation_sources).
         await conn.execute(sa.text("""
-            CREATE POLICY tenant_isolation_sources ON sources FOR ALL
-                USING      (org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
-                WITH CHECK (org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
+            DO $$
+            BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_policies
+                    WHERE tablename = 'sources'
+                    AND policyname = 'tenant_isolation_sources'
+                ) THEN
+                    EXECUTE $policy$
+                        CREATE POLICY tenant_isolation_sources ON sources FOR ALL
+                            USING      (org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
+                            WITH CHECK (org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid)
+                    $policy$;
+                END IF;
+            END
+            $$
         """))
     await engine.dispose()
 
@@ -197,6 +220,37 @@ async def app_conn(app_url: str) -> AsyncIterator[AsyncConnection]:
     async with engine.connect() as conn:
         yield conn
     await engine.dispose()
+
+
+@pytest.fixture(scope="module")
+async def guc_test_seed(owner_url: str, sources_table: None) -> dict[str, str]:
+    """Seed a GUC-test org + project for tests that INSERT into sources.
+
+    After Fase 9 migration, sources has NOT NULL project_id FK → projects(id, org_id).
+    Tests that INSERT into sources need a valid (org_id, project_id) pair.
+    This fixture seeds one org + one project once per module.
+
+    Returns: {"org_id": ..., "project_id": ...}
+    """
+    seed_org = str(uuid.uuid4())
+    seed_project = str(uuid.uuid4())
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        # FORCE RLS applies even to owner; set GUC before inserts.
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+            {"o": seed_org},
+        )
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+            {"id": seed_org, "n": "GUC Test Org"},
+        )
+        await conn.execute(
+            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            {"id": seed_project, "org": seed_org, "n": "GUC Test Project"},
+        )
+    await engine.dispose()
+    return {"org_id": seed_org, "project_id": seed_project}
 
 
 def _build_test_app(app_database_url: str) -> FastAPI:
@@ -238,9 +292,19 @@ def _build_test_app(app_database_url: str) -> FastAPI:
     ) -> dict[str, str]:
         claims = getattr(request.state, "claims", None)
         org_id = claims.org_id if claims is not None else str(uuid.uuid4())
+        project_id = claims.project_ids[0] if (claims is not None and claims.project_ids) else str(uuid.uuid4())
         await session.execute(
-            sa.text("INSERT INTO sources (id, org_id, name) VALUES (:id, :org, :name)"),
-            {"id": str(uuid.uuid4()), "org": org_id, "name": "rollback-test"},
+            sa.text(
+                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "VALUES (:id, :org, :proj, :name, :stype)"
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "org": org_id,
+                "proj": project_id,
+                "name": "rollback-test",
+                "stype": "manual",
+            },
         )
         raise RuntimeError("simulated failure → rollback")
 
@@ -377,9 +441,12 @@ async def test_guc_set_before_first_query(app_url: str, sources_table: None) -> 
 
 
 async def test_transaction_rollback_on_exception(
-    app_url: str, sources_table: None
+    app_url: str, sources_table: None, guc_test_seed: dict[str, str]
 ) -> None:
-    """RuntimeError in handler → rollback → inserted row NOT persisted."""
+    """RuntimeError in handler → rollback → inserted row NOT persisted.
+
+    Uses guc_test_seed so sources INSERT satisfies project_id FK (Fase 9 migration).
+    """
     from mobeats_kb.infrastructure.persistence.postgres.session import (
         get_engine,
         get_sessionmaker,
@@ -388,11 +455,12 @@ async def test_transaction_rollback_on_exception(
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()
 
-    org_id = str(uuid.uuid4())
+    org_id = guc_test_seed["org_id"]
+    project_id = guc_test_seed["project_id"]
     claims = Claims(
         sub="test-user",
         org_id=org_id,
-        project_ids=(),
+        project_ids=(project_id,),
         roles={},
         jti="jti-rb",
         exp=9999999999,
@@ -775,28 +843,66 @@ async def test_org_a_cannot_see_org_b_sources_via_http(
 
     org_a_id = uuid.uuid4()
     org_b_id = uuid.uuid4()
+    proj_a_id = uuid.uuid4()
+    proj_b_id = uuid.uuid4()
 
-    # Seed as owner (FORCE RLS applies even to owner; we set GUC for each org)
+    # Seed as owner (FORCE RLS applies even to owner; we set GUC for each org).
+    # After Fase 9: sources requires project_id FK → projects(id, org_id),
+    # so we must insert orgs + projects first.
     owner_engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
     async with owner_engine.begin() as conn:
         await conn.execute(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"),
             {"o": str(org_a_id)},
         )
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n)"),
+            {"id": str(org_a_id), "n": "Iso Test Org A"},
+        )
+        await conn.execute(
+            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            {"id": str(proj_a_id), "org": str(org_a_id), "n": "Iso Project A"},
+        )
         for i in range(2):
             await conn.execute(
-                sa.text("INSERT INTO sources (id, org_id, name) VALUES (:id, :org, :name)"),
-                {"id": str(uuid.uuid4()), "org": str(org_a_id), "name": f"source-a-{i}"},
+                sa.text(
+                    "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                    "VALUES (:id, :org, :proj, :name, :stype)"
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "org": str(org_a_id),
+                    "proj": str(proj_a_id),
+                    "name": f"source-a-{i}",
+                    "stype": "manual",
+                },
             )
     async with owner_engine.begin() as conn:
         await conn.execute(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"),
             {"o": str(org_b_id)},
         )
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n)"),
+            {"id": str(org_b_id), "n": "Iso Test Org B"},
+        )
+        await conn.execute(
+            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            {"id": str(proj_b_id), "org": str(org_b_id), "n": "Iso Project B"},
+        )
         for i in range(2):
             await conn.execute(
-                sa.text("INSERT INTO sources (id, org_id, name) VALUES (:id, :org, :name)"),
-                {"id": str(uuid.uuid4()), "org": str(org_b_id), "name": f"source-b-{i}"},
+                sa.text(
+                    "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                    "VALUES (:id, :org, :proj, :name, :stype)"
+                ),
+                {
+                    "id": str(uuid.uuid4()),
+                    "org": str(org_b_id),
+                    "proj": str(proj_b_id),
+                    "name": f"source-b-{i}",
+                    "stype": "manual",
+                },
             )
     await owner_engine.dispose()
 
@@ -829,16 +935,19 @@ async def test_org_a_cannot_see_org_b_sources_via_http(
 
 
 async def test_session_without_guc_sees_no_rows(
-    app_url: str, owner_url: str, sources_table: None
+    app_url: str, owner_url: str, sources_table: None, guc_test_seed: dict[str, str]
 ) -> None:
     """Direct mobeats_app connection WITHOUT setting GUC → 0 rows (fail-safe).
 
     RLS NULLIF(current_setting('app.current_org_id', true), '')::uuid evaluates
     to NULL when GUC is not set → policy filters everything → 0 rows.
-    """
-    org_id = uuid.uuid4()
 
-    # Seed one source as owner
+    Uses guc_test_seed for the org/project IDs needed by sources FK (Fase 9).
+    """
+    org_id = uuid.UUID(guc_test_seed["org_id"])
+    project_id = guc_test_seed["project_id"]
+
+    # Seed one source as owner. After Fase 9, sources has project_id FK.
     owner_engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
     async with owner_engine.begin() as conn:
         await conn.execute(
@@ -846,8 +955,17 @@ async def test_session_without_guc_sees_no_rows(
             {"o": str(org_id)},
         )
         await conn.execute(
-            sa.text("INSERT INTO sources (id, org_id, name) VALUES (:id, :org, :name)"),
-            {"id": str(uuid.uuid4()), "org": str(org_id), "name": "no-guc-test"},
+            sa.text(
+                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "VALUES (:id, :org, :proj, :name, :stype)"
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "org": str(org_id),
+                "proj": project_id,
+                "name": "no-guc-test",
+                "stype": "manual",
+            },
         )
     await owner_engine.dispose()
 

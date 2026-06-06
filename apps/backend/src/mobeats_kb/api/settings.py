@@ -17,7 +17,9 @@ module, so there is ONE canonical singleton and no circular-import risk
 from __future__ import annotations
 
 from functools import lru_cache
+from typing import Any
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -67,6 +69,31 @@ class Settings(BaseSettings):
         "postgresql+asyncpg://mobeats_app:mobeats_app_local"
         "@mobeats-kb-postgres-rw:5432/mobeats_kb"
     )
+
+    # --- Object storage / S3 (B3.5) ----------------------------------------- #
+    # Swap MinIO (local/dev) <-> AWS S3 (production) by changing these values only.
+    # Code path: endpoint_url=None → aioboto3 targets AWS S3 real; str → MinIO.
+    # Local: set STORAGE_ENDPOINT_URL=http://mobeats-kb-minio:9000 via ConfigMap
+    #        (same pattern as DATABASE_URL/REDIS_URL — no hardcoded URL in code).
+    # Production AWS: omit STORAGE_ENDPOINT_URL → None → boto uses default S3 endpoint.
+    # IAM/IRSA: omit STORAGE_ACCESS_KEY/STORAGE_SECRET_KEY → None → boto default chain.
+    storage_endpoint_url: str | None = None
+    storage_access_key: str | None = None
+    storage_secret_key: str | None = None
+    storage_region: str = "us-east-1"
+    storage_bucket_raw: str = "mobeats-kb-raw"
+
+    @field_validator("storage_endpoint_url", mode="before")
+    @classmethod
+    def _coerce_empty_endpoint_to_none(cls, v: Any) -> Any:
+        """Coerce STORAGE_ENDPOINT_URL='' to None.
+
+        boto3.client('s3', endpoint_url='') raises ValueError: Invalid endpoint.
+        An empty string means 'not set' — treat the same as None (→ AWS S3 real).
+        """
+        if v == "":
+            return None
+        return v
 
 
 @lru_cache(maxsize=1)

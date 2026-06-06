@@ -6,18 +6,37 @@
 | Change | `bloque-3-api-ingesta` |
 | Tarea roadmap | B3.9 |
 | Trazabilidad proposal | §What Changes §9 "Chunking: 512 tokens, 10% overlap, con metadata"; §Decisiones G4 (TokenCounter inyectable); §Riesgos R6 (tokenizer aproximado vs real de BGE-m3) |
-| Decisiones resueltas | G4: `ChunkingService` recibe `TokenCounter` como dependencia inyectable; en B3 se usa aproximación por caracteres o tiktoken como proxy; en B4 se inyecta el tokenizer de BGE-m3 sin reescribir el servicio; chunk_size=512 tokens (objetivo), overlap_ratio=0.10 (10%); cada `Chunk` tiene metadata multi-tenant first-class: `org_id`, `project_id`, `source_id`, `source_type`, `source_url`, `chunk_index`, `language`, `embedding=None` |
+| Decisiones resueltas | G4: `ChunkingService` recibe `TokenCounter` como dependencia inyectable en el CONSTRUCTOR; en B3 se usa `CharTokenCounter` (~4 chars/token, stdlib only); en B4 se inyecta el tokenizer de BGE-m3 sin reescribir el servicio; chunk_size=512 tokens (objetivo), overlap_ratio=0.10 (10%); `chunk()` devuelve `list[str]` (texto plano — la materialización de objetos `Chunk` con metadata es responsabilidad del worker, Fase 10) |
 | ADR relacionados | ADR-001 (hexagonal), G4 (tokenizer inyectable) |
-| Archivos afectados | `apps/backend/src/mobeats_kb/application/services/chunking.py` (implementar `chunk()` que hoy devuelve `[]`) |
+| Archivos afectados | `apps/backend/src/mobeats_kb/application/services/chunking.py` (implementado en Fase 8.2) |
+| Test | `apps/backend/tests/unit/test_chunking_service.py` (25 tests, 95.79% branch coverage) |
 | Depende de | B3.0 (gate) |
 | Habilita | B3.7 (ingestion pipeline llama `chunk()`), B4 (se inyecta tokenizer de BGE-m3) |
-| Modo testing | **Strict TDD — pytest** — `uv run pytest apps/backend/tests/unit/test_chunking.py -v --tb=short` |
+| Modo testing | **Strict TDD — pytest** — `uv run pytest apps/backend/tests/unit/test_chunking_service.py -v --tb=short -o addopts="" --cov=mobeats_kb.application.services.chunking --cov-branch --cov-fail-under=90` |
+
+---
+
+## RECONCILIACION spec vs design (resuelta en Fase 8, 2026-06-06)
+
+**Divergencia detectada:** la spec original describía `chunk(text, source, token_counter) -> list[Chunk]` con metadata multi-tenant completa (`org_id`, `project_id`, `source_id`, `source_type`, `source_url`, `chunk_index`, `language` detectado, `embedding=None`). El design §7.3 + tasks 8.2 son la fuente de verdad y describen `chunk(text, language="en") -> list[str]`.
+
+**Resolución (design §7.1 pasos 4–5 es explícito):**
+
+1. `ChunkingService.chunk()` devuelve `list[str]` — texto plano de cada segmento. El servicio es PURO: sin metadata, sin detección de language, sin construcción de objetos `Chunk`.
+2. `TokenCounter` se inyecta en el **constructor** (`ChunkingService.__init__`), no en el método `chunk()`.
+3. `language` es un **parámetro de entrada** de `chunk()` (hint del llamador), no algo que el servicio detecta.
+4. La **materialización de objetos `Chunk`** con toda la metadata multi-tenant (`org_id`, `project_id`, `source_id`, `source_url`, `chunk_index`, `language`, `embedding=None`) es responsabilidad del **worker** en **Fase 10 (B3.7)** — el paso 5 del flujo `ingest_source`.
+5. Los requirements `metadata-multi-tenant-completa` y `language detectado` de la spec original quedan re-asignados a Fase 10, no a `ChunkingService`.
+
+**Resultado:** `ChunkingService` permanece puro (`application/services/`, sin imports de infra, verificado por `import-linter`). El worker (infra) es el único responsable de ensamblar el objeto `Chunk` con su metadata completa.
 
 ---
 
 ## Nota de testing (Strict TDD)
 
-Tests son **unit** (sin DB ni HTTP). El `ChunkingService` es puro — recibe texto y metadata, retorna `list[Chunk]`. Los tests DEBEN escribirse ANTES de implementar `chunk()`. El test `test_chunk_returns_nonempty_list` FALLA (RED) porque `chunk()` devuelve `[]`; se implementa y pasa (GREEN).
+Tests son **unit** (sin DB ni HTTP). El `ChunkingService` es puro — recibe texto, retorna `list[str]`. Los tests se escribieron ANTES de implementar `chunk()` (Fase 8.1 RED → 8.2 GREEN). El `TokenCounter` en tests es un fake determinístico (`WordTokenCounter` que cuenta palabras), no la heurística real de `CharTokenCounter`.
+
+Runner: `uv run pytest apps/backend/tests/unit/test_chunking_service.py -v --tb=short -o addopts="" --cov=mobeats_kb.application.services.chunking --cov-branch --cov-fail-under=90`
 
 El `TokenCounter` en tests MUST ser inyectado como fake/stub (e.g., contar palabras o usar tiktoken liviano) — sin dependencia de transformers en unit tests.
 
@@ -29,32 +48,29 @@ Runner: `uv run pytest apps/backend/tests/unit/test_chunking.py -v --tb=short`
 
 ### Requirement: chunking-service-implementado
 
-`ChunkingService.chunk(text, source, token_counter)` DEBE retornar una lista de `Chunk` no vacía para texto no vacío. Hoy devuelve `[]` (placeholder). MUST implementar la lógica real: dividir el texto en segmentos de aproximadamente `chunk_size` tokens con `overlap_ratio` de solapamiento. Cada `Chunk` DEBE tener toda la metadata multi-tenant correctamente poblada.
+`ChunkingService.chunk(text, language="en") -> list[str]` DEBE retornar una lista de strings no vacía para texto no vacío. Hoy devuelve `[]` (placeholder). MUST implementar la lógica real: dividir el texto en segmentos de aproximadamente `chunk_size` tokens con `overlap_ratio` de solapamiento. Devuelve `list[str]` (texto plano). La metadata multi-tenant (org_id, source_id, chunk_index, etc.) la construye el worker en Fase 10.
 
 #### Scenario: texto corto (< chunk_size) produce un único chunk
 
 - **GIVEN** texto de 100 tokens (`chunk_size=512`, `overlap_ratio=0.10`)
-- **AND** `Source` con `org_id=<uuid>`, `project_id=<uuid>`, `source_id=<uuid>`, `source_type="manual"`, `source_url="manual://..."`
-- **WHEN** `service.chunk(text, source, token_counter)`
-- **THEN** retorna una lista con exactamente 1 `Chunk`
-- **AND** el chunk tiene `chunk_index == 0`
-- **AND** `chunk.text` contiene el texto completo (no truncado)
-- _Verificación pytest:_ `test_short_text_produces_single_chunk`
+- **WHEN** `service.chunk(text)`
+- **THEN** retorna una lista con exactamente 1 string
+- **AND** el string contiene el texto completo (no truncado)
+- _Verificación pytest:_ `test_short_text_returns_single_chunk`
 
 #### Scenario: texto largo (> chunk_size) produce múltiples chunks
 
 - **GIVEN** texto de 2000 tokens (`chunk_size=512`, `overlap_ratio=0.10`)
-- **WHEN** `service.chunk(text, source, token_counter)`
-- **THEN** retorna una lista con al menos 3 chunks
-- **AND** los `chunk_index` son consecutivos empezando en 0
-- _Verificación pytest:_ `test_long_text_produces_multiple_chunks`
+- **WHEN** `service.chunk(text)`
+- **THEN** retorna una lista con al menos 3 strings
+- _Verificación pytest:_ `test_long_text_is_split_into_multiple_chunks`
 
-#### Scenario: texto vacío produce lista vacía (sin chunks)
+#### Scenario: texto vacío produce lista vacía
 
 - **GIVEN** texto `""` (vacío)
-- **WHEN** `service.chunk("", source, token_counter)`
+- **WHEN** `service.chunk("")`
 - **THEN** retorna `[]`
-- _Verificación pytest:_ `test_empty_text_produces_no_chunks`
+- _Verificación pytest:_ `test_empty_text_returns_empty_list`
 
 ---
 
@@ -79,55 +95,55 @@ Los chunks consecutivos DEBEN solaparse en aproximadamente el 10% del tamaño de
 
 ---
 
-### Requirement: metadata-multi-tenant-completa
+### Requirement: metadata-multi-tenant-completa [RESPONSABILIDAD DEL WORKER — FASE 10]
 
-Cada `Chunk` retornado DEBE tener todos los campos de metadata correctamente poblados desde la `Source`. `embedding` DEBE ser `None` (B4 lo llena). `language` DEBE ser detectado o inferido (no `""`).
+> **RECONCILIACION (Fase 8, 2026-06-06):** Los scenarios de metadata (org_id, project_id, source_id, source_type, source_url, chunk_index, language detectado, embedding=None) son responsabilidad del **worker en Fase 10 (B3.7)**, NO de `ChunkingService`. El servicio es PURO: recibe texto, devuelve `list[str]`. El worker materializa los objetos `Chunk` con toda la metadata (paso 5 de `ingest_source`).
+>
+> Los scenarios a continuación se re-asignan a la spec `ingestion-pipeline` (Fase 10) donde aplican.
 
-#### Scenario: chunk tiene org_id y project_id de la source
+#### Scenario: worker materializa chunks con org_id y project_id de la source [FASE 10]
 
-- **GIVEN** `Source` con `org_id = OrgId("org-uuid-1")` y `project_id = ProjectId("proj-uuid-1")`
-- **WHEN** `service.chunk(text, source, token_counter)`
-- **THEN** todos los chunks tienen `chunk.org_id.value == "org-uuid-1"` y `chunk.project_id.value == "proj-uuid-1"`
-- _Verificación pytest:_ `test_chunks_have_correct_org_and_project_ids`
+- **GIVEN** `Source` con `org_id`, `project_id` y texto chunkificado por `ChunkingService`
+- **WHEN** el worker ejecuta el paso 5 de `ingest_source` (materialización)
+- **THEN** cada objeto `Chunk` tiene `org_id` y `project_id` de la `Source`
+- _Pertenece a:_ spec `ingestion-pipeline` §materialización-de-chunks (Fase 10)
 
-#### Scenario: chunk tiene source_id, source_type, source_url de la source
+#### Scenario: worker materializa chunks con source_id, source_type, source_url [FASE 10]
 
-- **GIVEN** `Source` con `source_id`, `source_type = SourceType.MANUAL`, `source_url`
-- **WHEN** `service.chunk(text, source, token_counter)`
-- **THEN** todos los chunks tienen los campos correspondientes de la source
-- _Verificación pytest:_ `test_chunks_have_source_metadata`
+- _Pertenece a:_ spec `ingestion-pipeline` §materialización-de-chunks (Fase 10)
 
-#### Scenario: chunk tiene embedding = None en B3
+#### Scenario: embedding es None en B3 (lo llena B4) [FASE 10]
 
-- **GIVEN** cualquier texto y source válidos
-- **WHEN** `service.chunk(text, source, token_counter)`
-- **THEN** todos los chunks tienen `chunk.embedding is None`
-- _Verificación pytest:_ `test_chunks_have_no_embedding_in_b3`
+- _Pertenece a:_ spec `ingestion-pipeline` §materialización-de-chunks (Fase 10)
 
-#### Scenario: chunk tiene language detectado (no vacío)
+#### Scenario: language de los chunks viene del parámetro del worker [FASE 10]
 
-- **GIVEN** texto en español (`"El documento describe los requisitos del sistema..."`)
-- **WHEN** `service.chunk(text, source, token_counter)`
-- **THEN** el campo `language` de los chunks es `"es"` (o equivalente ISO 639-1 detectado)
-- **AND** NO es `""` ni `None`
-- _Verificación pytest:_ `test_chunks_have_detected_language`
+- `ChunkingService.chunk(text, language)` recibe `language` como INPUT del llamador (el worker)
+- El servicio NO detecta language — lo pasa a través al llamador que lo usa al materializar el `Chunk`
+- _Pertenece a:_ spec `ingestion-pipeline` §materialización-de-chunks (Fase 10)
 
 ---
 
 ### Requirement: token-counter-inyectable
 
-`ChunkingService` DEBE recibir el `TokenCounter` como dependencia inyectable (parámetro en el constructor o en el método `chunk()`). En B3 se usa una implementación simple (caracteres/4 o tiktoken). En B4 se inyecta el tokenizer de BGE-m3 sin cambiar el servicio.
+`ChunkingService` DEBE recibir el `TokenCounter` como dependencia inyectable en el **constructor** `__init__`. En B3 se usa `CharTokenCounter` (~4 chars/token, stdlib only). En B4 se inyecta el tokenizer de BGE-m3 sin cambiar el servicio. El `TokenCounter` es un `Protocol` (structural typing).
 
-#### Scenario: ChunkingService acepta TokenCounter personalizado
+#### Scenario: ChunkingService acepta TokenCounter personalizado en el constructor
 
-- **GIVEN** un `TokenCounter` fake que siempre retorna `len(text.split())` (conteo por palabras)
+- **GIVEN** un `TokenCounter` fake que retorna `len(text.split())` (conteo por palabras)
 - **WHEN** se instancia `ChunkingService(token_counter=fake_counter)`
-- **THEN** el servicio usa el contador fake (verificable por comportamiento: texto de 100 palabras → 1 chunk con fake counter de chunk_size=512)
-- _Verificación pytest:_ `test_chunking_service_uses_injected_token_counter`
+- **THEN** el servicio usa el contador fake (verificable: call_count > 0 tras chunk())
+- _Verificación pytest:_ `test_token_counter_is_injectable`
 
 #### Scenario: swap del TokenCounter no requiere cambios en ChunkingService
 
-- **GIVEN** dos implementaciones de `TokenCounter`: `CharacterTokenCounter` y `TiktokenCounter`
+- **GIVEN** dos implementaciones de `TokenCounter`: `WordTokenCounter` y `FixedTokenCounter`
 - **WHEN** se inyecta cada una por separado
-- **THEN** `ChunkingService` funciona correctamente con ambas (produce chunks con tamaños diferentes, pero no hay errores)
-- _Verificación pytest:_ `test_token_counter_swap_no_service_change`
+- **THEN** `ChunkingService` funciona correctamente con ambas (produce chunks con tamaños diferentes, pero sin errores)
+- _Verificación pytest:_ `test_token_counter_changes_chunking_behaviour`
+
+#### Scenario: sin token_counter inyectado se usa CharTokenCounter por defecto
+
+- **GIVEN** `ChunkingService()` sin `token_counter` explícito
+- **THEN** usa `CharTokenCounter()` internamente — funciona correctamente
+- _Verificación pytest:_ `test_char_token_counter_default_is_used_when_none_injected`

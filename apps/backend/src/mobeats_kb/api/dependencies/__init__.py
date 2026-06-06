@@ -82,10 +82,12 @@ from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
     ValkeyBlacklistAdapter,
 )
+from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.queue_port import QueuePort
+from mobeats_kb.ports.storage_port import StoragePort
 
 
 # ---------------------------------------------------------------------------
@@ -213,3 +215,31 @@ async def get_db_session(
                 await set_tenant_guc(conn, claims)
             yield session
             # COMMIT on normal exit; ROLLBACK if an exception propagates out
+
+
+# ---------------------------------------------------------------------------
+# Storage port (B3.5)
+# ---------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def get_storage_port() -> StoragePort:
+    """Return the SINGLETON ``S3StorageAdapter`` (one session, reused per call).
+
+    Memoized: the same instance is returned on every call. The adapter holds an
+    ``aioboto3.Session`` that is cheap to create and reuse — one per process.
+
+    Swap MinIO ↔ AWS S3 by changing Settings only (zero code change):
+        MinIO:   STORAGE_ENDPOINT_URL=http://mobeats-kb-minio:9000
+        AWS S3:  STORAGE_ENDPOINT_URL=  (unset → None → aioboto3 default S3 endpoint)
+
+    Tests override this via ``app.dependency_overrides[get_storage_port]``.
+    """
+    settings = get_settings()
+    return S3StorageAdapter(
+        endpoint_url=settings.storage_endpoint_url,
+        access_key=settings.storage_access_key,
+        secret_key=settings.storage_secret_key,
+        region=settings.storage_region,
+        bucket_raw=settings.storage_bucket_raw,
+    )

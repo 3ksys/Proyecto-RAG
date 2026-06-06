@@ -1,0 +1,256 @@
+"""Real ingest_source worker implementation (Fase 10 / B3.7).
+
+Replaces the _ingest_source_impl STUB from worker_settings.py.
+
+Design §7.1: ingest_source reconstructs Claims, opens an async session,
+sets the tenant GUC inside the transaction, builds the infra adapters/repos,
+and calls IngestDocumentUseCase.execute().
+
+The _make_job_wrapper dead-letter logic from worker_settings.py (Fase 6)
+continues to wrap this function — it is NOT re-implemented here.
+
+RECONCILIATION decisions documented:
+  1. config.text vs storage_key: raw comes from MinIO via storage_key (design §4.3).
+     Tests pre-populate MinIO before executing the pipeline.
+  2. Worker filename: design ingest.py (chosen) vs spec ingestion_worker.py.
+     Using ingest.py per design §7.1. Spec reference updated in reconciliation notes.
+  3. transcript/video status: using 'pending_transcription' (table CHECK constraint)
+     NOT 'pending_parser' (old spec wording). Source: design §7.1 + migration CHECK.
+
+SCOPE: B3 only — no real google_drive/openproject download, no re-ingesta (Fase 11),
+       no embedding (B4). manual/pdf/docx via storage + transcript/video pending.
+
+FINDING-2 FIX (Fase 10 adversarial review):
+  StorageError and DB errors previously left source in 'queued' forever because
+  exceptions propagated out of the 'async with session.begin()' block causing a
+  ROLLBACK — including any update_source_status('failed') that may have been attempted
+  inside the same transaction.
+  Fix: catch all non-ParseError exceptions in run_ingest_source and open a SEPARATE
+  transaction (new session.begin()) to mark the source 'failed'.  That second txn
+  is independent — it succeeds even though the first txn was rolled back.
+
+FINDING-3 FIX (Fase 10 adversarial review):
+  Using org_id as project_id fallback when project_ids is empty fabricates tenancy
+  and produces an FK violation (chunks_project_id_org_id_fkey). Fix: fail explicitly
+  with a descriptive error message when project_ids is empty for parseable types.
+"""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+logger = logging.getLogger("mobeats_kb.worker.ingest")
+
+
+async def run_ingest_source(
+    ctx: dict[str, Any],
+    *,
+    org_id: str,
+    project_ids: list[str],
+    source_id: str,
+    source_type: str,
+    config: dict[str, Any],
+    storage_key: str | None = None,
+) -> dict[str, Any]:
+    """Execute the real ingestion pipeline for a source.
+
+    Called by the ingest_source job function in worker_settings.py.
+    This function IS the real implementation that replaces the STUB.
+
+    Args:
+        ctx:         arq worker context — must have 'sessionmaker' and 'storage'.
+        org_id:      Tenant org UUID. Required — never inferred (design §4.3).
+        project_ids: Tenant project UUIDs. At least one expected.
+        source_id:   Source entity UUID to ingest.
+        source_type: SourceType string ('manual', 'transcript', 'video', ...).
+        config:      Validated source config dict (filename, content_type keys).
+        storage_key: Object key in the raw bucket where the file was uploaded.
+                     Required for parseable source types (manual, pdf, docx).
+                     For transcript/video the pipeline short-circuits to
+                     pending_transcription without fetching the object.
+
+    Returns:
+        dict with status, source_id, org_id, chunks_count.
+
+    Raises:
+        ValueError: If org_id is missing (design §4.3 hard requirement).
+        Any storage/DB exception propagates to the dead-letter wrapper.
+    """
+    if not org_id:
+        raise ValueError("run_ingest_source: org_id is required (design §4.3)")
+
+    # Build required objects from context
+    sessionmaker = ctx.get("sessionmaker")
+    storage = ctx.get("storage")
+
+    if sessionmaker is None:
+        raise RuntimeError(
+            "run_ingest_source: ctx['sessionmaker'] is None — "
+            "worker startup must set it. Check _worker_startup."
+        )
+    if storage is None:
+        raise RuntimeError(
+            "run_ingest_source: ctx['storage'] is None — "
+            "worker startup must set it. Check _worker_startup."
+        )
+
+    # Import infra pieces HERE (inside the worker function, not at module level)
+    # to keep the import graph clean for lint-imports at the use case level.
+    from mobeats_kb.application.services.chunking import ChunkingService
+    from mobeats_kb.application.use_cases.ingest_document import IngestDocumentUseCase
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+    from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
+        SQLAChunkRepository,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+    from mobeats_kb.ports.auth_port import Claims
+
+    # Extract content_type and filename from config
+    content_type: str = str(config.get("content_type", "application/octet-stream"))
+    filename: str = str(config.get("filename", "document"))
+    language: str = str(config.get("language", "en"))
+    source_url: str = str(config.get("source_url", ""))
+
+    # FINDING-3 FIX: do NOT fabricate project_id from org_id when project_ids is empty.
+    # A missing project_ids is an invalid payload — fail explicitly rather than inventing
+    # tenancy that would produce a FK violation or silently associate chunks with the wrong
+    # project. For transcript/video the use case short-circuits before inserting chunks so
+    # project_id is still needed for the source lookup.
+    _NON_PARSEABLE_TYPES = frozenset({"transcript", "video"})
+    if not project_ids:
+        error_msg = (
+            f"run_ingest_source: project_ids is empty for source_id={source_id} "
+            f"org_id={org_id} source_type={source_type}. "
+            "Cannot ingest without a valid project_id (design §4.3). "
+            "Marking source failed — do NOT use org_id as project_id fallback."
+        )
+        logger.error(error_msg)
+        # Mark source failed in a standalone transaction (no chunks txn to roll back yet).
+        claims_for_fail = Claims(
+            sub="worker",
+            org_id=org_id,
+            project_ids=(),
+            roles={},
+            jti="",
+            exp=0,
+        )
+        async with sessionmaker() as session:
+            async with session.begin():
+                conn = await session.connection()
+                await set_tenant_guc(conn, claims_for_fail)
+                repo = SQLAChunkRepository(conn)
+                await repo.update_source_status(source_id, "failed", error_message=error_msg)
+        return {
+            "status": "failed",
+            "source_id": source_id,
+            "org_id": org_id,
+            "chunks_count": 0,
+            "error": error_msg,
+        }
+
+    project_id = project_ids[0]
+
+    # Determine the storage_key to use
+    # When storage_key is not provided in the job payload (legacy), derive it.
+    effective_storage_key = storage_key
+    if not effective_storage_key:
+        # Fallback: derive from org_id/source_id/filename (matches canonical key pattern)
+        effective_storage_key = f"{org_id}/{source_id}/{filename}"
+
+    # Reconstruct minimal Claims for the tenant GUC
+    claims = Claims(
+        sub="worker",
+        org_id=org_id,
+        project_ids=tuple(project_ids),
+        roles={},
+        jti="",
+        exp=0,
+    )
+
+    # Track chunk count for the return value
+    chunks_count = 0
+
+    # FINDING-2 FIX: wrap the data transaction so that StorageError and DB errors
+    # also result in source status='failed' rather than leaving the source 'queued'.
+    #
+    # The pattern: run the pipeline inside one transaction (session.begin).
+    # If ANY exception escapes the use case (StorageError, IntegrityError, etc.),
+    # the data txn is rolled back by asyncpg, and we open a SEPARATE transaction
+    # to mark the source 'failed'.  The second txn succeeds independently.
+    # ParseError/UnsupportedFormatError are already caught INSIDE the use case
+    # (it marks failed and returns normally) — they never reach here.
+    pipeline_error: Exception | None = None
+    try:
+        async with sessionmaker() as session:
+            async with session.begin():
+                # Get the underlying connection for set_tenant_guc
+                conn = await session.connection()
+                await set_tenant_guc(conn, claims)
+
+                repo = SQLAChunkRepository(conn)
+                parser_factory = ParserFactory()
+                chunking_service = ChunkingService()
+
+                use_case = IngestDocumentUseCase(
+                    storage=storage,
+                    parser_factory=parser_factory,
+                    chunking_service=chunking_service,
+                    chunk_repo=repo,
+                )
+
+                await use_case.execute(
+                    org_id=org_id,
+                    project_id=project_id,
+                    source_id=source_id,
+                    source_type=source_type,
+                    storage_key=effective_storage_key,
+                    content_type=content_type,
+                    language=language,
+                    filename=filename,
+                    source_url=source_url,
+                )
+    except Exception as exc:  # noqa: BLE001
+        pipeline_error = exc
+        logger.error(
+            "ingest_source FAILED: org_id=%s source_id=%s error=%r",
+            org_id,
+            source_id,
+            exc,
+        )
+        # Open a new, independent transaction to mark the source 'failed'.
+        # The previous transaction was already rolled back by asyncpg — we cannot
+        # reuse that session.  A fresh sessionmaker() call gives us a clean connection.
+        try:
+            async with sessionmaker() as fail_session:
+                async with fail_session.begin():
+                    fail_conn = await fail_session.connection()
+                    await set_tenant_guc(fail_conn, claims)
+                    fail_repo = SQLAChunkRepository(fail_conn)
+                    await fail_repo.update_source_status(
+                        source_id, "failed", error_message=str(exc)
+                    )
+        except Exception as mark_exc:  # noqa: BLE001
+            # Marking failed itself failed (e.g., DB is completely down).
+            # Log but do not suppress — let the outer exception propagate so the
+            # dead-letter wrapper in worker_settings.py sees the original failure.
+            logger.error(
+                "ingest_source: could not mark source failed after pipeline error: %r",
+                mark_exc,
+            )
+        raise  # re-raise the original exception to the dead-letter wrapper
+
+    if pipeline_error is None:
+        logger.info(
+            "ingest_source OK: org_id=%s source_id=%s source_type=%s",
+            org_id,
+            source_id,
+            source_type,
+        )
+
+    return {
+        "status": "ok",
+        "source_id": source_id,
+        "org_id": org_id,
+        "chunks_count": chunks_count,
+    }

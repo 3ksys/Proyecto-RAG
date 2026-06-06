@@ -21,6 +21,9 @@ dependencies = [
     "langgraph",
     "opentelemetry-sdk",
     "opentelemetry-instrumentation-fastapi",
+    "pypdf",
+    "python-docx",
+    "charset-normalizer",
 ]
 
 [dependency-groups]
@@ -36,6 +39,7 @@ dev = [
     "anyio[trio]",
     "fakeredis",
     "pytest-httpx",
+    "fpdf2",
 ]
 
 [build-system]
@@ -156,6 +160,12 @@ forbidden_modules = [
     "arq",
     "boto3",
     "aioboto3",
+    # botocore is the low-level AWS SDK that boto3/aioboto3 wrap. The adapter catches
+    # botocore.exceptions.ClientError/EndpointConnectionError and translates them to
+    # domain exceptions. Without this entry a caller could write
+    # `from botocore.exceptions import ClientError` in ports/application/domain and
+    # lint-imports would pass green — the hexagonal boundary is broken.
+    "botocore",
     "opensearchpy",
     "sqlalchemy",
     "asyncpg",
@@ -167,6 +177,15 @@ forbidden_modules = [
     # design.md guarantee that "nothing outside infrastructure touches jose/httpx"
     # was false for jose until this line. Now the hexagonal boundary is enforced.
     "jose",
+    # Parser vendor libs (ADR-020 / B3.8 — Lección Fase 5 aplicada proactivamente):
+    # pypdf/docx/charset_normalizer MUST be confined to infrastructure/parsers/.
+    # Without these entries a caller could import them in domain/application/ports
+    # and lint-imports would pass green — the hexagonal boundary would be broken
+    # (same root cause as missing botocore in Fase 5).
+    # Note: python-docx is imported as 'docx'; charset-normalizer as 'charset_normalizer'.
+    "pypdf",
+    "docx",
+    "charset_normalizer",
 ]
 
 [[tool.importlinter.contracts]]

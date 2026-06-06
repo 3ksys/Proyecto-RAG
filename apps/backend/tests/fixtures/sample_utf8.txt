@@ -1,0 +1,3 @@
+Mobeats Knowledge Platform — UTF-8 fixture.
+This file contains standard ASCII text and a few multi-byte characters: euro sign €, em dash —, and curly quotes.
+The TXTParser should decode this without any replacement characters.

@@ -35,7 +35,9 @@ Runner: `uv run pytest apps/backend/tests/unit/test_text_parsers.py -v --tb=shor
 
 ### Requirement: interfaz-parser-por-tipo
 
-MUST existir una interfaz/ABC `Parser` con un método `parse(data: bytes) -> str`. MUST existir una `ParserFactory` (o función factory) que, dado un `content_type` o extensión de archivo, retorna el parser correcto. Los parsers concretos MUST NO exportar las librerías (`pypdf`, `python-docx`, `charset-normalizer`) fuera de su propio módulo.
+MUST existir una interfaz/ABC `Parser` con un método `parse(raw: bytes) -> str`. MUST existir una `ParserFactory` (o función factory) que, dado un `content_type` o extensión de archivo, retorna el parser correcto. Los parsers concretos MUST NO exportar las librerías (`pypdf`, `python-docx`, `charset-normalizer`) fuera de su propio módulo.
+
+> **Reconciliado con el código (Fase 7):** el parámetro del método es `raw` (no `data`, como decían los scenarios de abajo — coincide con design §7.2). Nombres reales implementados: `PDFParser`/`DOCXParser`/`TXTParser`, `ParserFactory.get_parser(content_type)`, `ParseError` (en `base.py`), `UnsupportedFormatError` (en `parser_factory.py`). Las libs vendor (`pypdf`/`docx`/`charset_normalizer`) están en `forbidden_modules` de import-linter (barrier hexagonal). DEUDA documentada para revisión: el `DOCXParser` extrae solo párrafos (no celdas de tabla — el fixture incluye una tabla que no se ingiere); decidir si las tablas entran en scope o se quita la tabla del fixture.
 
 #### Scenario: ParserFactory retorna PDFParser para content_type application/pdf
 

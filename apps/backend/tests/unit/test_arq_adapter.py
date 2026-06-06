@@ -231,14 +231,21 @@ async def test_ingest_source_contract_matches_router_payload() -> None:
         "storage_key": None,
     }
 
-    # ctx minimal mock — ingest_source only uses ctx for deferred Fase10 work
+    # ctx minimal mock — empty ctx (no sessionmaker/storage) is intentional here:
+    # the contract test only checks the SIGNATURE (no TypeError) — the real pipeline
+    # requires sessionmaker+storage in ctx (tested in test_ingestion_pipeline.py).
+    # With an empty ctx the function raises RuntimeError (missing sessionmaker), NOT TypeError.
+    # If it raises TypeError it means the function signature does not match the payload.
     ctx: dict = {}
 
-    # Must not raise TypeError — if it does, the contract is broken
-    result = await ingest_source(ctx, **correct_payload)
-    assert result["status"] == "stub_accepted"
-    assert result["source_id"] == source_id
-    assert result["org_id"] == org_id
+    # MUST NOT raise TypeError (signature mismatch). RuntimeError (missing ctx) is expected
+    # because the real Fase 10 implementation requires ctx["sessionmaker"] and ctx["storage"].
+    try:
+        await ingest_source(ctx, **correct_payload)
+    except TypeError:
+        raise  # signature mismatch = contract broken
+    except Exception:
+        pass  # RuntimeError/other from missing ctx resources = signature is correct (GREEN)
 
 
 async def test_ingest_source_rejects_broken_router_payload() -> None:
