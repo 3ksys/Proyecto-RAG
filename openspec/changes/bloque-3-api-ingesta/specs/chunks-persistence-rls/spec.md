@@ -32,7 +32,9 @@ Runner: `uv run pytest apps/backend/tests/integration/test_chunks_persistence_rl
 
 ### Requirement: migracion-tablas-sources-chunks
 
-MUST existir una migración Alembic que crea las tablas `sources` y `chunks` con el schema que mapea las entidades del dominio `Source` y `Chunk`. Las columnas `org_id` y `project_id` MUST ser `uuid NOT NULL` con FK a las tablas de B2. La tabla `chunks` MUST tener la columna `embedding` como `vector` nullable (o tabla aparte — a definir en design) para que B4 pueda poblarla sin una nueva migración de schema.
+MUST existir una migración Alembic que crea las tablas `sources` y `chunks` con el schema que mapea las entidades del dominio `Source` y `Chunk`. Las columnas `org_id` y `project_id` MUST ser `uuid NOT NULL` con FK **compuesta** `(project_id, org_id) REFERENCES projects(id, org_id)` (cierre de integridad cross-tenant R3, patrón B2). La tabla `chunks` NO tiene columna `embedding` en B3 (decisión design §8): B4 la agrega como `vector(1024)` + índice (ivfflat/hnsw) sin re-crear la tabla. Las columnas `version`/`deleted_at` ya existen desde esta migración (re-ingesta, ADR-021).
+
+> **Reconciliado con design §8 (Fase 9):** el código sigue el design (sin columna `embedding`, dimensión `vector(1024)` cuando B4 la agregue — NO `1536`; FKs compuestas; columnas `source_url`/`status`/`version`/`deleted_at`). El planning original de esta spec pedía `embedding vector(1536) NULL` y un subset de columnas — alineado al design, que es la fuente de verdad.
 
 #### Scenario: tablas sources y chunks existen tras la migración
 
@@ -45,14 +47,14 @@ MUST existir una migración Alembic que crea las tablas `sources` y `chunks` con
 
 - **GIVEN** la tabla `sources` creada
 - **WHEN** se inspecciona su DDL
-- **THEN** tiene columnas: `id UUID PRIMARY KEY`, `org_id UUID NOT NULL REFERENCES orgs(id)`, `project_id UUID NOT NULL REFERENCES projects(id)`, `name TEXT NOT NULL`, `source_type TEXT NOT NULL`, `config JSONB NOT NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+- **THEN** tiene columnas: `id UUID PRIMARY KEY`, `org_id UUID NOT NULL REFERENCES orgs(id)`, `project_id UUID NOT NULL`, `name TEXT NOT NULL`, `source_type TEXT NOT NULL CHECK (5 tipos)`, `config JSONB NOT NULL DEFAULT '{}'`, `source_url TEXT`, `status TEXT NOT NULL DEFAULT 'queued' CHECK (5 estados)`, `version INTEGER NOT NULL DEFAULT 1`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `deleted_at TIMESTAMPTZ`, `UNIQUE (id, org_id)`, `FOREIGN KEY (project_id, org_id) REFERENCES projects(id, org_id)`
 - _Verificación pytest:_ `test_sources_table_schema_matches_domain_entity`
 
 #### Scenario: schema de chunks mapea la entidad Chunk del dominio
 
 - **GIVEN** la tabla `chunks` creada
 - **WHEN** se inspecciona su DDL
-- **THEN** tiene columnas: `id UUID PRIMARY KEY`, `source_id UUID NOT NULL REFERENCES sources(id)`, `project_id UUID NOT NULL`, `org_id UUID NOT NULL`, `text TEXT NOT NULL`, `embedding vector(1536) NULL` (o columna nullable), `source_type TEXT NOT NULL`, `source_url TEXT NOT NULL`, `chunk_index INTEGER NOT NULL`, `language TEXT NOT NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+- **THEN** tiene columnas: `id UUID PRIMARY KEY`, `org_id UUID NOT NULL REFERENCES orgs(id)`, `project_id UUID NOT NULL`, `source_id UUID NOT NULL`, `text TEXT NOT NULL`, `source_type TEXT NOT NULL`, `source_url TEXT NOT NULL DEFAULT ''`, `chunk_index INTEGER NOT NULL`, `language TEXT NOT NULL DEFAULT 'en'`, `version INTEGER NOT NULL DEFAULT 1`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `deleted_at TIMESTAMPTZ` — **SIN columna `embedding` en B3** (B4 la agrega como `vector(1024)`); FKs compuestas `(project_id, org_id)` y `(source_id, org_id)`; índice parcial `ix_chunks_source_active ON chunks(source_id) WHERE deleted_at IS NULL`
 - _Verificación pytest:_ `test_chunks_table_schema_matches_domain_entity`
 
 ---
@@ -131,7 +133,7 @@ El test de integración E2E que cierra B3.12: `POST /projects/{id}/sources` con 
 - **GIVEN** JWT válido de `org-A` con rol `analyst` en `proj-1`
 - **AND** body `POST /projects/proj-1/sources` con `source_type="manual"` y `config={"text": "<texto de 1500 tokens>"}` (o archivo PDF via multipart)
 - **WHEN** el endpoint acepta, el job corre sincrónicamente en el test (o vía await del worker)
-- **THEN** la tabla `chunks` contiene chunks con `org_id = <uuid-org-A>`, `project_id = <uuid-proj-1>`, `chunk_index` consecutivo desde 0, `embedding IS NULL`
+- **THEN** la tabla `chunks` contiene chunks con `org_id = <uuid-org-A>`, `project_id = <uuid-proj-1>`, `chunk_index` consecutivo desde 0 (sin columna `embedding` en B3 — B4 la agrega)
 - _Verificación pytest:_ `test_e2e_post_sources_pdf_produces_chunks_in_db`
 
 #### Scenario: chunks de org-A no son visibles para org-B tras la ingesta
