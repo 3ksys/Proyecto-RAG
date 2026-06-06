@@ -257,3 +257,94 @@ def minio_container() -> Iterator[dict[str, Any]]:
         }
     finally:
         container.stop()
+
+
+# =============================================================================
+# B4.5 OpenSearch testcontainer fixture (Fase 0.4 — ANDAMIAJE, NOT RED→GREEN)
+# =============================================================================
+
+_OPENSEARCH_IMAGE = "opensearchproject/opensearch:2.13.0"
+_OPENSEARCH_PORT = 9200
+
+
+@pytest.fixture(scope="session")
+def opensearch_container() -> Iterator[dict[str, Any]]:
+    """Start a real OpenSearch single-node container (security disabled) for BM25 tests.
+
+    Yields {"url": "http://host:port"}.
+
+    GOTCHA Windows (testcontainers): TESTCONTAINERS_RYUK_DISABLED=true + manual cleanup.
+    Security plugin disabled (DISABLE_SECURITY_PLUGIN=true) to match the local chart
+    (plugins.security.disabled) — no auth in tests. Heap capped at 512m. The JVM is
+    slow to start, so we poll GET /_cluster/health until status is yellow|green
+    (NOT wait_for_logs — the log pattern is brittle; the health endpoint is the truth).
+    """
+    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
+    try:
+        from testcontainers.core.container import DockerContainer
+    except ImportError as exc:  # pragma: no cover - environment guard
+        pytest.skip(f"testcontainers not available: {exc}")
+
+    try:
+        import urllib.request
+
+        container = (
+            DockerContainer(_OPENSEARCH_IMAGE)
+            .with_exposed_ports(_OPENSEARCH_PORT)
+            .with_env("discovery.type", "single-node")
+            .with_env("DISABLE_SECURITY_PLUGIN", "true")
+            .with_env("DISABLE_INSTALL_DEMO_CONFIG", "true")
+            .with_env("OPENSEARCH_JAVA_OPTS", "-Xms512m -Xmx512m")
+        )
+        container.start()
+    except Exception as exc:  # pragma: no cover - environment guard
+        pytest.skip(f"Docker/OpenSearch unavailable: {exc}")
+
+    try:
+        time.sleep(2.0)  # let Docker Desktop map the port (Windows gotcha)
+        host = container.get_container_host_ip()
+        port = int(container.get_exposed_port(_OPENSEARCH_PORT))
+        url = f"http://{host}:{port}"
+
+        health_url = f"{url}/_cluster/health"
+        deadline = time.monotonic() + 90.0  # OpenSearch JVM cold start is slow
+        ready = False
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(health_url, timeout=3) as resp:  # noqa: S310
+                    if resp.status == 200:
+                        status = json.loads(resp.read().decode()).get("status")
+                        if status in ("yellow", "green"):
+                            ready = True
+                            break
+            except Exception:  # noqa: BLE001 - polling until ready
+                time.sleep(1.0)
+        if not ready:
+            pytest.fail(f"OpenSearch health check timed out after 90s at {health_url}")
+
+        yield {"url": url}
+    finally:
+        container.stop()
+
+
+# =============================================================================
+# B4.2/B4.6 Ollama fake helper (Fase 0.4 — ANDAMIAJE)
+# =============================================================================
+
+
+@pytest.fixture
+def ollama_embed_response() -> Callable[..., dict[str, Any]]:
+    """Factory for a canonical Ollama POST /api/embed response (D3 contract).
+
+    Returns ``_make(n_inputs=1, dim=1024) -> {"embeddings": [[float]*dim]*n_inputs}``.
+    Use with pytest-httpx (``httpx_mock.add_response(json=...)``) to fake Ollama in
+    the adapter unit tests, or as the body of a minimal HTTP stub for the E2E.
+
+    The ``embeddings`` key is PLURAL (array-of-arrays) per D3 — NOT ``embedding``
+    singular (that is the legacy /api/embeddings shape and MUST NOT be used).
+    """
+
+    def _make(n_inputs: int = 1, dim: int = 1024) -> dict[str, Any]:
+        return {"embeddings": [[0.1] * dim for _ in range(n_inputs)]}
+
+    return _make
