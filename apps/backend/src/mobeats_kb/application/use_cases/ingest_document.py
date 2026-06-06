@@ -4,6 +4,7 @@ Orchestrates: storage retrieval -> raw save -> parse -> chunk -> persist.
 Depends ONLY on ports and domain — never on infrastructure directly.
 
 Design §7.1 / Fase 10 (B3.7).
+Re-ingestion logic added in Fase 11 / B3.10 (ADR-021/G2, design §8.1).
 
 RECONCILIATION (config.text vs storage_key):
   The original spec ingestion-pipeline described config={type:manual, text:"..."} where
@@ -12,6 +13,14 @@ RECONCILIATION (config.text vs storage_key):
   (or the test pre-populates it), and the worker downloads it via storage_key (design §4.3).
   This use case implements the storage_key flow — the raw is obtained from StoragePort
   using storage_key, NOT from config.text.
+
+RE-INGESTION FLOW (design §8.1, atomic single txn):
+  Detected when source already has active chunks (has_active_chunks=True).
+  1. soft_delete_active_chunks(source_id)  — UPDATE deleted_at=now() (NEVER DELETE)
+  2. bump_source_version(source_id)        — version=N+1, status='processing'
+  3. get_source_version(source_id)         — read N+1
+  4. persist_chunks(chunks, version=N+1)   — INSERT new tanda
+  5. update_source_status('completed')
 """
 
 from __future__ import annotations
@@ -167,7 +176,22 @@ class IngestDocumentUseCase:
             for idx, chunk_text in enumerate(chunk_texts)
         ]
 
-        await self._chunk_repo.persist_chunks(chunks)
+        # Step 6b — re-ingestion detection (design §8.1 / Fase 11 ADR-021):
+        #   If the source already has active chunks, this is a RE-INGESTION.
+        #   Soft-delete old chunks + bump version BEFORE inserting the new tanda.
+        #   All inside the SAME transaction (caller owns it via session.begin()).
+        #   NEVER DELETE — only soft-delete (UPDATE deleted_at = now()).
+        is_reingestion = await self._chunk_repo.has_active_chunks(source_id)
+        if is_reingestion:
+            await self._chunk_repo.soft_delete_active_chunks(source_id)
+            await self._chunk_repo.bump_source_version(source_id)
+
+        # Get the version to assign to the new chunks.
+        # For initial ingestion the default version=1 is used (column DEFAULT).
+        # For re-ingestion we read the bumped version from the sources table.
+        chunk_version = await self._chunk_repo.get_source_version(source_id)
+
+        await self._chunk_repo.persist_chunks(chunks, version=chunk_version)
 
         # Step 7 — mark source completed
         await self._chunk_repo.update_source_status(source_id, "completed")

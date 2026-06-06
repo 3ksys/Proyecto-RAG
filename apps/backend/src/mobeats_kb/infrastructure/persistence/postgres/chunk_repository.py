@@ -9,6 +9,14 @@ transaction. The caller (ingest_source worker) wraps everything in
 
 Hexagonal rule: sqlalchemy ONLY in infrastructure. The use case depends on
 the port (ChunkRepositoryPort), never on this class directly.
+
+Re-ingestion methods added in Fase 11 / B3.10 (ADR-021/G2):
+  - soft_delete_active_chunks: UPDATE deleted_at=now() WHERE deleted_at IS NULL
+  - bump_source_version: UPDATE sources SET version=version+1, status='processing'
+  - get_source_version: SELECT version FROM sources WHERE id=:source_id
+  - has_active_chunks: SELECT EXISTS(... WHERE deleted_at IS NULL)
+
+NEVER DELETE FROM chunks — only soft-delete via deleted_at.
 """
 
 from __future__ import annotations
@@ -35,10 +43,15 @@ class SQLAChunkRepository(ChunkRepositoryPort):
     def __init__(self, conn: AsyncConnection) -> None:
         self._conn = conn
 
-    async def persist_chunks(self, chunks: list[Chunk]) -> None:
+    async def persist_chunks(self, chunks: list[Chunk], version: int = 1) -> None:
         """Bulk-insert Chunk entities into the chunks table.
 
         Empty list is a no-op (no query issued).
+
+        Args:
+            chunks: Chunk entities to insert.
+            version: Version number for the inserted chunks. Defaults to 1
+                     (initial ingestion). Re-ingestion passes the bumped version.
         """
         if not chunks:
             return
@@ -54,6 +67,7 @@ class SQLAChunkRepository(ChunkRepositoryPort):
                 "source_url": chunk.source_url,
                 "chunk_index": chunk.chunk_index,
                 "language": chunk.language,
+                "version": version,
             }
             for chunk in chunks
         ]
@@ -62,9 +76,9 @@ class SQLAChunkRepository(ChunkRepositoryPort):
             sa.text(
                 "INSERT INTO chunks "
                 "(id, org_id, project_id, source_id, text, source_type, "
-                "source_url, chunk_index, language) "
+                "source_url, chunk_index, language, version) "
                 "VALUES (:id, :org_id, :project_id, :source_id, :text, "
-                ":source_type, :source_url, :chunk_index, :language)"
+                ":source_type, :source_url, :chunk_index, :language, :version)"
             ),
             rows,
         )
@@ -94,3 +108,71 @@ class SQLAChunkRepository(ChunkRepositoryPort):
                 sa.text("UPDATE sources SET status = :status WHERE id = :source_id"),
                 {"status": status, "source_id": source_id},
             )
+
+    async def soft_delete_active_chunks(self, source_id: str) -> int:
+        """Soft-delete all active chunks for a source.
+
+        Sets deleted_at = now() WHERE source_id = :sid AND deleted_at IS NULL.
+        NEVER issues a DELETE statement — only an UPDATE (design §8.1 / ADR-021).
+
+        Returns:
+            Number of rows updated.
+        """
+        result = await self._conn.execute(
+            sa.text(
+                "UPDATE chunks SET deleted_at = now() "
+                "WHERE source_id = :source_id AND deleted_at IS NULL"
+            ),
+            {"source_id": source_id},
+        )
+        return result.rowcount
+
+    async def bump_source_version(self, source_id: str) -> None:
+        """Increment sources.version by 1 and set status='processing'.
+
+        Design §8.1 re-ingestion step 3: atomic version bump inside the
+        same transaction that soft-deletes old chunks and inserts new ones.
+        """
+        await self._conn.execute(
+            sa.text(
+                "UPDATE sources SET version = version + 1, status = 'processing' "
+                "WHERE id = :source_id"
+            ),
+            {"source_id": source_id},
+        )
+
+    async def get_source_version(self, source_id: str) -> int:
+        """Return the current version of a source row.
+
+        Used after bump_source_version to know which version to assign to
+        the newly inserted chunks.
+
+        Returns:
+            Current version integer (>= 1).
+        """
+        row = (
+            await self._conn.execute(
+                sa.text("SELECT version FROM sources WHERE id = :source_id"),
+                {"source_id": source_id},
+            )
+        ).fetchone()
+        return int(row[0]) if row else 1
+
+    async def has_active_chunks(self, source_id: str) -> bool:
+        """Return True if the source has at least one active (deleted_at IS NULL) chunk.
+
+        Queries the partial index ix_chunks_source_active for efficiency.
+        Used by IngestDocumentUseCase to detect re-ingestion vs initial ingestion.
+        """
+        row = (
+            await self._conn.execute(
+                sa.text(
+                    "SELECT EXISTS("
+                    "SELECT 1 FROM chunks "
+                    "WHERE source_id = :source_id AND deleted_at IS NULL"
+                    ")"
+                ),
+                {"source_id": source_id},
+            )
+        ).fetchone()
+        return bool(row[0]) if row else False

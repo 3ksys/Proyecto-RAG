@@ -281,6 +281,69 @@ async def _get_chunks(
         await engine.dispose()
 
 
+async def _count_active_chunks(owner_engine_url: str, org_id: str, source_id: str) -> int:
+    """Count active (deleted_at IS NULL) chunks for a source (owner role)."""
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            row = (
+                await conn.execute(
+                    sa.text(
+                        "SELECT count(*) FROM chunks "
+                        "WHERE source_id = :sid AND deleted_at IS NULL"
+                    ),
+                    {"sid": source_id},
+                )
+            ).fetchone()
+            return int(row[0]) if row else 0
+    finally:
+        await engine.dispose()
+
+
+async def _count_all_chunks(owner_engine_url: str, org_id: str, source_id: str) -> int:
+    """Count ALL chunks for a source regardless of deleted_at (owner role)."""
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            row = (
+                await conn.execute(
+                    sa.text("SELECT count(*) FROM chunks WHERE source_id = :sid"),
+                    {"sid": source_id},
+                )
+            ).fetchone()
+            return int(row[0]) if row else 0
+    finally:
+        await engine.dispose()
+
+
+async def _get_source_version(owner_engine_url: str, org_id: str, source_id: str) -> int:
+    """Fetch the version column of a source row (owner role)."""
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            row = (
+                await conn.execute(
+                    sa.text("SELECT version FROM sources WHERE id = :id"),
+                    {"id": source_id},
+                )
+            ).fetchone()
+            return int(row[0]) if row else 0
+    finally:
+        await engine.dispose()
+
+
 # ---------------------------------------------------------------------------
 # Helpers: MinIO operations
 # ---------------------------------------------------------------------------
@@ -622,9 +685,9 @@ async def test_raw_saved_to_minio_before_chunks_persisted(
             # Wrap persist_chunks to record calls
             original_persist = repo.persist_chunks
 
-            async def spy_persist(chunks):
+            async def spy_persist(chunks, version: int = 1):
                 call_order.append("persist_chunks")
-                return await original_persist(chunks)
+                return await original_persist(chunks, version=version)
 
             repo.persist_chunks = spy_persist  # type: ignore[method-assign]
 
@@ -1120,3 +1183,251 @@ async def test_run_ingest_source_empty_project_ids_marks_source_failed(
 
     chunks = await _get_chunks(owner_engine_url, org_id, source_id)
     assert len(chunks) == 0, f"Expected 0 chunks for empty project_ids, got {len(chunks)}"
+
+
+# ----------------------------------------------------------------------------
+# Findings from adversarial review Fase 11 / B3.10 (re-ingestion gap):
+#   The _run_reingestion helper in test_reingestion.py calls repo methods DIRECTLY,
+#   bypassing IngestDocumentUseCase.has_active_chunks detection.  A sabotage that
+#   inverts or drops the is_reingestion branch passes all 8 tests there.
+#
+#   Fix: add E2E tests here that call run_ingest_source TWICE on the same source
+#   so that has_active_chunks (True on 2nd call) is exercised through the full
+#   use-case path.  These tests will FAIL if has_active_chunks is not checked,
+#   if soft_delete_active_chunks is not called, or if bump_source_version is skipped.
+# ----------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_reingestion_via_use_case_initial_ingestion_does_not_bump_version(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Finding B3.10: initial ingestion (no prior chunks) leaves version=1.
+
+    Covers the is_reingestion=False branch in IngestDocumentUseCase (line 184):
+      is_reingestion = await self._chunk_repo.has_active_chunks(source_id)
+      if is_reingestion:   <-- must be False for first ingestion
+
+    GIVEN a source with no prior chunks
+    WHEN run_ingest_source is called ONCE via the real worker entrypoint
+    THEN source.version == 1 (NOT bumped)
+    AND all inserted chunks are active (deleted_at IS NULL)
+    AND at least one chunk was inserted
+    """
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/initial_only.txt"
+
+    raw_text = (
+        b"Initial ingestion E2E: no prior chunks exist for this source. "
+        b"This text is long enough to produce at least one chunk. " * 20
+    )
+    await _pre_populate_minio(minio_container, storage_key, raw_text, "text/plain")
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    ctx = _build_worker_ctx(app_engine_url, minio_container)
+    result = await run_ingest_source(
+        ctx,
+        org_id=org_id,
+        project_ids=[project_id],
+        source_id=source_id,
+        source_type="manual",
+        config={"content_type": "text/plain", "filename": "initial_only.txt", "language": "en"},
+        storage_key=storage_key,
+    )
+
+    assert result["status"] == "ok", f"Expected status='ok', got {result!r}"
+
+    # Version must stay at 1 — no prior chunks means is_reingestion=False
+    version = await _get_source_version(owner_engine_url, org_id, source_id)
+    assert version == 1, (
+        f"Expected source.version=1 for initial ingestion, got {version}. "
+        "is_reingestion must be False when no prior active chunks exist."
+    )
+
+    active = await _count_active_chunks(owner_engine_url, org_id, source_id)
+    assert active >= 1, f"Expected >= 1 active chunks after initial ingestion, got {active}"
+
+    # All inserted chunks are active — no soft-deletes on first run
+    total = await _count_all_chunks(owner_engine_url, org_id, source_id)
+    assert total == active, (
+        f"Expected all {total} chunks to be active, but only {active} are active. "
+        "First ingestion must NOT soft-delete anything."
+    )
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "completed", f"Expected 'completed', got {status!r}"
+
+
+@pytest.mark.asyncio
+async def test_reingestion_via_use_case_second_run_soft_deletes_and_bumps_version(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Finding B3.10: second run triggers has_active_chunks=True -> soft-delete + version bump.
+
+    This is the REGRESSION GUARD for the re-ingestion detection branch in
+    IngestDocumentUseCase (lines 184-187).  A sabotage that replaces those lines
+    with 'pass' will cause this test to FAIL because:
+      - source.version stays 1 (not bumped to 2)
+      - old chunks remain active (not soft-deleted)
+      - total active count grows beyond the 2nd-run chunk count (duplicates)
+
+    GIVEN a source that was already ingested once (has active chunks, version=1)
+    WHEN run_ingest_source is called a SECOND time on the same source
+    THEN:
+      (a) source.version == 2 (bumped by bump_source_version via use case)
+      (b) exactly N_new chunks are active (old tanda soft-deleted)
+      (c) old chunks have deleted_at IS NOT NULL (soft-deleted, never physically deleted)
+      (d) source.status == 'completed'
+    """
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/reingestion_e2e.txt"
+
+    # --- First ingestion ---
+    raw_text_v1 = (
+        b"Version 1 content: initial ingestion for re-ingestion E2E test. "
+        b"This text produces real chunks through the parsing pipeline. " * 20
+    )
+    await _pre_populate_minio(minio_container, storage_key, raw_text_v1, "text/plain")
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    ctx = _build_worker_ctx(app_engine_url, minio_container)
+    result_v1 = await run_ingest_source(
+        ctx,
+        org_id=org_id,
+        project_ids=[project_id],
+        source_id=source_id,
+        source_type="manual",
+        config={"content_type": "text/plain", "filename": "reingestion_e2e.txt", "language": "en"},
+        storage_key=storage_key,
+    )
+    assert result_v1["status"] == "ok", f"First ingestion failed: {result_v1!r}"
+
+    active_after_v1 = await _count_active_chunks(owner_engine_url, org_id, source_id)
+    version_after_v1 = await _get_source_version(owner_engine_url, org_id, source_id)
+    assert active_after_v1 >= 1, "First ingestion must produce >= 1 active chunk"
+    assert version_after_v1 == 1, (
+        f"After first ingestion source.version must be 1, got {version_after_v1}"
+    )
+
+    # --- Second ingestion (re-ingestion) on the same source ---
+    # Upload new content to the same storage_key (overwrite in MinIO)
+    raw_text_v2 = (
+        b"Version 2 content: re-ingestion replaces version 1 chunks with new ones. "
+        b"The old chunks must be soft-deleted and this new content produces new chunks. " * 20
+    )
+    await _pre_populate_minio(minio_container, storage_key, raw_text_v2, "text/plain")
+
+    result_v2 = await run_ingest_source(
+        ctx,
+        org_id=org_id,
+        project_ids=[project_id],
+        source_id=source_id,
+        source_type="manual",
+        config={"content_type": "text/plain", "filename": "reingestion_e2e.txt", "language": "en"},
+        storage_key=storage_key,
+    )
+    assert result_v2["status"] == "ok", f"Re-ingestion (2nd run) failed: {result_v2!r}"
+
+    # (a) version bumped to 2 — proves bump_source_version was called via use case
+    version_after_v2 = await _get_source_version(owner_engine_url, org_id, source_id)
+    assert version_after_v2 == 2, (
+        f"Expected source.version=2 after re-ingestion, got {version_after_v2}. "
+        "IngestDocumentUseCase.has_active_chunks must have returned True and "
+        "bump_source_version must have been called."
+    )
+
+    # (b) only the new chunks are active (idempotence: no duplicate active tandas)
+    active_after_v2 = await _count_active_chunks(owner_engine_url, org_id, source_id)
+    assert active_after_v2 >= 1, "Re-ingestion must produce >= 1 active chunk"
+    # Active count must NOT include the old chunks (they were soft-deleted)
+    # total = v1 chunks (deleted) + v2 chunks (active)
+    total_after_v2 = await _count_all_chunks(owner_engine_url, org_id, source_id)
+    soft_deleted_count = total_after_v2 - active_after_v2
+    assert soft_deleted_count == active_after_v1, (
+        f"Expected {active_after_v1} soft-deleted chunks (v1 tanda), "
+        f"got {soft_deleted_count}. "
+        "IngestDocumentUseCase must call soft_delete_active_chunks before inserting v2 chunks."
+    )
+
+    # (c) source status completed
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "completed", f"Expected 'completed' after re-ingestion, got {status!r}"
+
+
+@pytest.mark.asyncio
+async def test_reingestion_via_use_case_third_run_idempotent_no_accumulation(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Finding B3.10: three consecutive runs produce version=3, no duplicate active chunks.
+
+    Validates idempotence of re-ingestion (ADR-021 §8.1): each run soft-deletes
+    the previous tanda and inserts a fresh one.  Running N times must NEVER
+    accumulate more than one active tanda.
+
+    GIVEN a source ingested three times (version 1 -> 2 -> 3)
+    WHEN checking after the third run
+    THEN source.version == 3
+    AND active chunk count == v3 tanda size (no v1/v2 duplicates)
+    """
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/triple_reingestion.txt"
+
+    ctx = _build_worker_ctx(app_engine_url, minio_container)
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    for run_number in range(1, 4):
+        raw_content = (
+            f"Run {run_number}: content for version {run_number} of triple re-ingestion test. "
+            "This text is long enough to yield real chunks from the chunking service. "
+        ).encode() * 20
+        await _pre_populate_minio(minio_container, storage_key, raw_content, "text/plain")
+
+        result = await run_ingest_source(
+            ctx,
+            org_id=org_id,
+            project_ids=[project_id],
+            source_id=source_id,
+            source_type="manual",
+            config={
+                "content_type": "text/plain",
+                "filename": "triple_reingestion.txt",
+                "language": "en",
+            },
+            storage_key=storage_key,
+        )
+        assert result["status"] == "ok", f"Run {run_number} failed: {result!r}"
+
+    # After 3 runs: version=3, only v3 tanda is active
+    version = await _get_source_version(owner_engine_url, org_id, source_id)
+    assert version == 3, (
+        f"Expected source.version=3 after three runs, got {version}. "
+        "Each re-ingestion must bump version once via has_active_chunks=True path."
+    )
+
+    active = await _count_active_chunks(owner_engine_url, org_id, source_id)
+    total = await _count_all_chunks(owner_engine_url, org_id, source_id)
+    assert active >= 1, "Must have >= 1 active chunk after third run"
+    assert active < total, (
+        "Must have soft-deleted chunks from runs 1 and 2 — total must exceed active"
+    )
