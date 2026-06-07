@@ -578,6 +578,81 @@ def _build_real_auth_adapter() -> Any:
     )
 
 
+# ---------------------------------------------------------------------------
+# F6 Fake RAG adapters (LLM / Embedding / Search) for B3 E2E contract tests
+# Tests 5+7 now use these so the real pipeline executes without real infra.
+# ---------------------------------------------------------------------------
+
+
+class _FakeLLMAdapterB3:
+    """Duck-typed LLMPort for B3 E2E contract tests (F6 update).
+
+    generate_tool() returns the provided tool_return dict (defaults to query intent).
+    generate() returns a fixed string.
+    """
+
+    def __init__(self, *, tool_return: dict[str, Any] | None = None) -> None:
+        self._tool_return = tool_return if tool_return is not None else {"intent": "query", "filters": {}}
+
+    async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
+        return "B3 E2E fake answer."
+
+    async def generate_tool(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_choice: Any = None,
+    ) -> dict[str, Any]:
+        # Tool-aware (NOT a call counter — order-independent): the validator node calls
+        # the "validate" tool and needs is_valid/issues; the query_analyzer calls
+        # "analyze_query" and needs the intent payload. A single self._tool_return for
+        # BOTH made the validator receive the analyzer's dict -> KeyError on is_valid.
+        tool_name = tools[0]["name"] if tools else ""
+        if tool_name == "validate":
+            return {"is_valid": True, "issues": [], "suggestions": []}
+        return self._tool_return
+
+    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any):
+        yield "B3 E2E fake answer."
+
+
+class _FakeEmbeddingAdapterB3:
+    """Duck-typed EmbeddingPort — returns a fixed 1024-dim zero vector."""
+
+    async def embed(self, text: str, model: str = "bge-m3") -> Any:
+        from mobeats_kb.domain.value_objects.embedding import Embedding
+
+        return Embedding(values=tuple([0.0] * 1024), model=model)
+
+    async def embed_batch(self, texts: list[str], model: str = "bge-m3") -> list[Any]:
+        from mobeats_kb.domain.value_objects.embedding import Embedding
+
+        return [Embedding(values=tuple([0.0] * 1024), model=model) for _ in texts]
+
+
+class _FakeSearchAdapterB3:
+    """Duck-typed SearchPort — returns empty list for lexical_search."""
+
+    async def index(self, index_name: str, doc_id: str, document: dict[str, Any]) -> None:
+        pass
+
+    async def delete(self, index_name: str, doc_id: str) -> None:
+        pass
+
+    async def delete_by_term(self, index_name: str, field: str, value: Any) -> int:
+        return 0
+
+    async def lexical_search(
+        self,
+        index_name: str,
+        query: str,
+        size: int = 10,
+        filters: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        return []
+
+
 class SimpleQueuePort:
     """Minimal QueuePort for tests that only need 201/403/422 responses.
 
@@ -617,17 +692,23 @@ def _make_noop_sessionmaker() -> Any:
     for subsequent tests (e.g. ``test_guc_runtime_wiring``) that expect the cache
     to be empty so they can point it at their own testcontainer URL.
 
+    F6 update: execute result's fetchall() returns [] so PgVectorRetrievalAdapter
+    returns an empty chunk list (confidence=0.0) without error.
+
     The mock mimics the async context-manager protocol used in sources.py::create_source:
         async with sm() as session:
             async with session.begin():
                 conn = await session.connection()
                 await conn.execute(...)
-    All awaitable calls are no-ops (the 403/422 handler raises before the INSERT runs).
     """
     from unittest.mock import AsyncMock, MagicMock
 
+    # execute result: fetchall() returns [] (empty chunk set)
+    mock_execute_result = MagicMock()
+    mock_execute_result.fetchall = MagicMock(return_value=[])
+
     mock_conn = AsyncMock()
-    mock_conn.execute = AsyncMock()
+    mock_conn.execute = AsyncMock(return_value=mock_execute_result)
 
     mock_session = AsyncMock()
     mock_session.connection = AsyncMock(return_value=mock_conn)
@@ -990,16 +1071,35 @@ def test_e2e_query_returns_contract(
     fake_jwks: dict[str, Any],
     make_jwt_token: Callable[..., str],
 ) -> None:
-    """E2E: analyst + POST /query -> 200 with {answer:null, sources:[], status:not_impl}."""
-    from mobeats_kb.api.dependencies import get_auth_port, get_queue_port
+    """E2E: analyst + POST /query -> 200 with real pipeline contract (F6).
+
+    F6: /query now runs the real RAG pipeline. We inject:
+      - real OIDCAuthAdapter (RS256 JWT verification via fake_jwks)
+      - fake LLM/embedding/search adapters (no Anthropic/Ollama/OpenSearch)
+      - noop sessionmaker (no real Postgres — empty chunk results)
+    The endpoint returns status="ok" (no longer "not_implemented_until_b5").
+    """
+    from mobeats_kb.api.dependencies import (
+        get_auth_port,
+        get_embedding_adapter,
+        get_llm_adapter,
+        get_queue_port,
+        get_search_adapter,
+    )
     from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 
     simple_queue = SimpleQueuePort()
     auth_adapter = _build_real_auth_adapter()
+    noop_sm = _make_noop_sessionmaker()
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
     app.dependency_overrides[get_queue_port] = lambda: simple_queue
+    app.dependency_overrides[get_sessionmaker] = lambda: noop_sm
+    app.dependency_overrides[get_llm_adapter] = lambda: _FakeLLMAdapterB3()
+    app.dependency_overrides[get_embedding_adapter] = lambda: _FakeEmbeddingAdapterB3()
+    app.dependency_overrides[get_search_adapter] = lambda: _FakeSearchAdapterB3()
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
@@ -1016,11 +1116,11 @@ def test_e2e_query_returns_contract(
 
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     body = resp.json()
-    assert body["answer"] is None, f"Expected answer=None, got {body['answer']}"
-    assert body["sources"] == [], f"Expected sources=[], got {body['sources']}"
-    assert body["status"] == "not_implemented_until_b5", (
-        f"Expected status='not_implemented_until_b5', got {body['status']}"
+    assert body["status"] == "ok", (
+        f"Expected status='ok' (F6 real pipeline, not stub), got {body['status']}"
     )
+    assert "answer" in body, f"Expected 'answer' field in response, got: {body}"
+    assert isinstance(body["sources"], list), f"Expected sources to be a list, got: {body}"
 
 
 # ---------------------------------------------------------------------------
@@ -1075,16 +1175,37 @@ def test_e2e_validate_returns_contract(
     fake_jwks: dict[str, Any],
     make_jwt_token: Callable[..., str],
 ) -> None:
-    """E2E: analyst + POST /validate/test-case -> 200 {is_valid:null, issues:[], status:not_impl}."""
-    from mobeats_kb.api.dependencies import get_auth_port, get_queue_port
+    """E2E: analyst + POST /validate/test-case -> 200 with real pipeline contract (F6).
+
+    F6: /validate now runs the real RAG pipeline. We inject:
+      - real OIDCAuthAdapter (RS256 JWT verification via fake_jwks)
+      - fake LLM/embedding/search adapters (no Anthropic/Ollama/OpenSearch)
+      - noop sessionmaker (no real Postgres — empty chunk results)
+    The endpoint returns status="ok" (no longer "not_implemented_until_b5").
+    """
+    from mobeats_kb.api.dependencies import (
+        get_auth_port,
+        get_embedding_adapter,
+        get_llm_adapter,
+        get_queue_port,
+        get_search_adapter,
+    )
     from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 
     simple_queue = SimpleQueuePort()
     auth_adapter = _build_real_auth_adapter()
+    noop_sm = _make_noop_sessionmaker()
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
     app.dependency_overrides[get_queue_port] = lambda: simple_queue
+    app.dependency_overrides[get_sessionmaker] = lambda: noop_sm
+    app.dependency_overrides[get_llm_adapter] = lambda: _FakeLLMAdapterB3(
+        tool_return={"intent": "validate", "filters": {}}
+    )
+    app.dependency_overrides[get_embedding_adapter] = lambda: _FakeEmbeddingAdapterB3()
+    app.dependency_overrides[get_search_adapter] = lambda: _FakeSearchAdapterB3()
 
     try:
         client = TestClient(app, raise_server_exceptions=False)
@@ -1101,10 +1222,8 @@ def test_e2e_validate_returns_contract(
 
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     body = resp.json()
-    assert body["is_valid"] is None, (
-        f"Expected is_valid=None in B3, got {body['is_valid']}"
+    assert body["status"] == "ok", (
+        f"Expected status='ok' (F6 real pipeline, not stub), got {body['status']}"
     )
-    assert body["issues"] == [], f"Expected issues=[], got {body['issues']}"
-    assert body["status"] == "not_implemented_until_b5", (
-        f"Expected status='not_implemented_until_b5', got {body['status']}"
-    )
+    assert "is_valid" in body, f"Expected 'is_valid' field in response, got: {body}"
+    assert isinstance(body["issues"], list), f"Expected issues to be a list, got: {body}"

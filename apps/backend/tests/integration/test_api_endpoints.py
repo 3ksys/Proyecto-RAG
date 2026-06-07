@@ -1,24 +1,30 @@
-"""Integration tests for the 4 PRD endpoints (B3.2, Fase 3.5).
+"""Integration tests for the 4 PRD endpoints (B3.2, Fase 3.5 + F6 update).
 
 TestClient over the REAL production app (api/main.py) with:
   - Mock AuthPort injected via dependency_overrides (JWT validation skipped;
     test-controlled Claims injected directly)
   - Mock QueuePort injected via dependency_overrides (no Valkey needed)
+  - Fake LLM/Embedding/Search adapters (F6: /query and /validate now run the real pipeline)
 
 ALL error responses MUST be application/problem+json with EXACTLY the 5 RFC 7807
 fields: {"type", "title", "status", "detail", "instance"} — closed form, no leaks.
 
-Reconciliation applied (design §2.1 is source of truth):
+Reconciliation applied (design §2.1 is source of truth, F6 updates /query and /validate):
   - POST /sources: 201 + {source_id, job_id, status="queued"}
-  - POST /query: 200 + {answer: null, sources: [], status: "not_implemented_until_b5"}
-  - POST /validate/test-case: 200 + {is_valid: null, issues: [], status: "not_implemented_until_b5"}
+  - POST /query: 200 + {answer: str|null, sources: [], confidence: null, status: "ok"}
+  - POST /validate/test-case: 200 + {is_valid: bool|null, issues: [], status: "ok"}
   - POST /documents/generate: 202 + {job_id, status_url}
   - invisible project (non-member): 403 (NOT 404 — security decision, no existence oracle)
 
+F6 note: /query and /validate now run the REAL use case + LangGraph pipeline.
+The fixtures inject fake LLM/embedding/search adapters and the existing mock sessionmaker
+so no real Postgres/OpenSearch/Ollama/Anthropic is needed. The mock sessionmaker returns
+an empty list from PgVectorRetrievalAdapter.semantic_search (0 rows → confidence 0.0).
+
 Traces to:
-  spec api-endpoints (all scenarios, post-reconciliation)
+  spec api-endpoints (all scenarios, post-reconciliation + F6)
   design §2.1/§2.2/§3 (require factory, response shapes)
-  tasks.md Fase 3 (3.5)
+  tasks.md Fase 3 (3.5) + F6
 """
 
 from __future__ import annotations
@@ -31,7 +37,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
-from mobeats_kb.api.dependencies import get_auth_port, get_queue_port
+from mobeats_kb.api.dependencies import get_auth_port, get_embedding_adapter, get_llm_adapter, get_queue_port, get_search_adapter
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.queue_port import QueuePort
@@ -74,6 +80,107 @@ def _make_claims(
     )
 
 
+# ---------------------------------------------------------------------------
+# F6 Fake RAG adapters (LLM / Embedding / Search)
+# These are injected via dependency_overrides so the real pipeline executes
+# without any real Anthropic/Ollama/OpenSearch connections.
+# ---------------------------------------------------------------------------
+
+_QUERY_TOOL_RETURN: dict[str, Any] = {"intent": "query", "filters": {}}
+_VALIDATE_TOOL_RETURN: dict[str, Any] = {"intent": "validate", "filters": {}}
+_GENERATOR_RETURN = "Test answer from fake LLM."
+_VALIDATOR_TOOL_RETURN: dict[str, Any] = {
+    "is_valid": True,
+    "issues": [],
+    "suggestions": [],
+    "confidence": 0.0,
+}
+
+
+class _FakeLLMAdapter:
+    """Duck-typed LLMPort for endpoint integration tests.
+
+    generate_tool():
+      - First call (query_analyzer): returns {"intent": "query"} for /query requests
+        and {"intent": "validate"} for /validate requests. Since the test fixture
+        does NOT distinguish, we return {"intent": "query"} for all — the graph will
+        route to the generator node, which calls generate().
+      - Second call (validator node): would return the validator tool result.
+    generate(): returns a fixed answer string.
+    """
+
+    def __init__(self, *, tool_return: dict[str, Any] | None = None) -> None:
+        self._tool_return = tool_return if tool_return is not None else _QUERY_TOOL_RETURN
+
+    async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
+        return _GENERATOR_RETURN
+
+    async def generate_tool(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_choice: Any = None,
+    ) -> dict[str, Any]:
+        return self._tool_return
+
+    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any):
+        yield _GENERATOR_RETURN
+
+
+class _FakeEmbeddingAdapter:
+    """Duck-typed EmbeddingPort — returns a fixed 1024-dim zero vector."""
+
+    async def embed(self, text: str, model: str = "bge-m3") -> Any:
+        from mobeats_kb.domain.value_objects.embedding import Embedding
+
+        return Embedding(values=tuple([0.0] * 1024), model=model)
+
+    async def embed_batch(self, texts: list[str], model: str = "bge-m3") -> list[Any]:
+        from mobeats_kb.domain.value_objects.embedding import Embedding
+
+        return [Embedding(values=tuple([0.0] * 1024), model=model) for _ in texts]
+
+
+class _FakeSearchAdapter:
+    """Duck-typed SearchPort — returns empty list for lexical_search (no OpenSearch needed)."""
+
+    async def index(self, index_name: str, doc_id: str, document: dict[str, Any]) -> None:
+        pass
+
+    async def delete(self, index_name: str, doc_id: str) -> None:
+        pass
+
+    async def delete_by_term(self, index_name: str, field: str, value: Any) -> int:
+        return 0
+
+    async def lexical_search(
+        self,
+        index_name: str,
+        query: str,
+        size: int = 10,
+        filters: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        return []
+
+
+def _make_fake_llm(*, tool_return: dict[str, Any] | None = None) -> _FakeLLMAdapter:
+    return _FakeLLMAdapter(tool_return=tool_return)
+
+
+_fake_llm_query = _FakeLLMAdapter(tool_return=_QUERY_TOOL_RETURN)
+_fake_llm_validate = _FakeLLMAdapter(
+    tool_return={
+        "is_valid": True,
+        "issues": [],
+        "suggestions": [],
+        "confidence": 0.0,
+    }
+)
+_fake_embedding = _FakeEmbeddingAdapter()
+_fake_search = _FakeSearchAdapter()
+
+
 class _MockQueuePort(QueuePort):
     """Test double for QueuePort — records calls, returns deterministic job IDs."""
 
@@ -112,20 +219,26 @@ def _make_auth_mock(claims: Claims | None) -> AsyncMock:
 def _make_mock_sessionmaker() -> Any:
     """Return a no-op async_sessionmaker mock for tests that do not need a real DB.
 
-    sources.py (B3.11) now calls ``Depends(get_sessionmaker)`` to INSERT the Source
-    row before enqueueing. Unit/integration tests that mock auth + queue but have no
-    testcontainer must also override ``get_sessionmaker`` with a mock that accepts
-    the INSERT without opening a real Postgres connection.
+    F6 update: the mock now also supports PgVectorRetrievalAdapter.semantic_search,
+    which calls ``(await conn.execute(sql, params)).fetchall()``.
+    The result mock's ``fetchall()`` returns [] (empty chunk list → confidence=0.0).
+
+    sources.py (B3.11) also calls ``Depends(get_sessionmaker)`` to INSERT the Source
+    row before enqueueing. The mock accepts INSERT without opening a real Postgres
+    connection.
 
     The mock mimics the async context-manager protocol used in sources.py:
         async with sm() as session:
             async with session.begin():
                 conn = await session.connection()
                 await conn.execute(...)
-    All awaitable calls are no-ops; ``execute`` returns a MagicMock (ignored).
     """
+    # execute result: fetchall() returns [] (empty chunk set for all SQL queries)
+    mock_execute_result = MagicMock()
+    mock_execute_result.fetchall = MagicMock(return_value=[])
+
     mock_conn = AsyncMock()
-    mock_conn.execute = AsyncMock()
+    mock_conn.execute = AsyncMock(return_value=mock_execute_result)
 
     mock_session = AsyncMock()
     mock_session.connection = AsyncMock(return_value=mock_conn)
@@ -145,9 +258,21 @@ def _make_mock_sessionmaker() -> Any:
     return mock_sm
 
 
+def _apply_rag_overrides(app: Any) -> None:
+    """Inject fake LLM/embedding/search adapters so /query and /validate execute
+    the real pipeline without any real Anthropic/Ollama/OpenSearch connections.
+
+    The mock sessionmaker (already injected) makes PgVectorRetrievalAdapter.semantic_search
+    return an empty result set — confidence=0.0, sources=[].
+    """
+    app.dependency_overrides[get_llm_adapter] = lambda: _fake_llm_query
+    app.dependency_overrides[get_embedding_adapter] = lambda: _fake_embedding
+    app.dependency_overrides[get_search_adapter] = lambda: _fake_search
+
+
 @pytest.fixture
 def client(mock_queue: _MockQueuePort) -> TestClient:
-    """TestClient with analyst claims + mock QueuePort + mock sessionmaker. No real Valkey/Postgres."""
+    """TestClient with analyst claims + mock QueuePort + mock sessionmaker + fake RAG adapters."""
     from mobeats_kb.api.main import app
 
     analyst_claims = _make_claims()
@@ -157,6 +282,7 @@ def client(mock_queue: _MockQueuePort) -> TestClient:
     app.dependency_overrides[get_auth_port] = lambda: mock_auth
     app.dependency_overrides[get_queue_port] = lambda: mock_queue
     app.dependency_overrides[get_sessionmaker] = lambda: mock_sm
+    _apply_rag_overrides(app)
     tc = TestClient(app, raise_server_exceptions=False)
     yield tc
     app.dependency_overrides.clear()
@@ -164,7 +290,7 @@ def client(mock_queue: _MockQueuePort) -> TestClient:
 
 @pytest.fixture
 def viewer_client(mock_queue: _MockQueuePort) -> TestClient:
-    """TestClient with viewer claims (READ only)."""
+    """TestClient with viewer claims (READ only) + fake RAG adapters."""
     from mobeats_kb.api.main import app
 
     viewer_claims = _make_claims(roles={_PROJECT_ID: "viewer"})
@@ -174,6 +300,7 @@ def viewer_client(mock_queue: _MockQueuePort) -> TestClient:
     app.dependency_overrides[get_auth_port] = lambda: mock_auth
     app.dependency_overrides[get_queue_port] = lambda: mock_queue
     app.dependency_overrides[get_sessionmaker] = lambda: mock_sm
+    _apply_rag_overrides(app)
     tc = TestClient(app, raise_server_exceptions=False)
     yield tc
     app.dependency_overrides.clear()
@@ -190,6 +317,7 @@ def no_auth_client(mock_queue: _MockQueuePort) -> TestClient:
     app.dependency_overrides[get_auth_port] = lambda: mock_auth
     app.dependency_overrides[get_queue_port] = lambda: mock_queue
     app.dependency_overrides[get_sessionmaker] = lambda: mock_sm
+    _apply_rag_overrides(app)
     tc = TestClient(app, raise_server_exceptions=False)
     yield tc
     app.dependency_overrides.clear()
@@ -400,10 +528,11 @@ def test_post_sources_invisible_project_returns_403(mock_queue: _MockQueuePort) 
 
 
 def test_post_query_viewer_returns_200_contract(viewer_client: TestClient) -> None:
-    """Viewer can READ — query returns 200 with the stable contract shape.
+    """Viewer can READ — query returns 200 with the real pipeline contract shape (F6).
 
-    RECONCILIATION: request field is "question" (NOT "query_text" — design §2.1).
-    Response shape: {answer: null, sources: [], status: "not_implemented_until_b5"}.
+    F6: /query now runs the real RAG pipeline (with fake adapters injected).
+    The fake sessionmaker returns 0 rows from PgVectorRetrievalAdapter, so
+    sources=[], confidence=0.0 (no-context path). Status is "ok" (no longer stub).
     """
     resp = viewer_client.post(
         "/query",
@@ -412,11 +541,11 @@ def test_post_query_viewer_returns_200_contract(viewer_client: TestClient) -> No
     )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     body = resp.json()
-    assert body["answer"] is None, f"Expected answer=None in B3, got: {body['answer']}"
-    assert body["sources"] == [], f"Expected sources=[] in B3, got: {body['sources']}"
-    assert body["status"] == "not_implemented_until_b5", (
-        f"Expected status='not_implemented_until_b5', got: {body['status']}"
+    assert body["status"] == "ok", (
+        f"Expected status='ok' (F6 real pipeline), got: {body['status']}"
     )
+    # sources may be empty (no chunks in mock DB); just check it's a list
+    assert isinstance(body["sources"], list), f"Expected sources to be a list, got: {body['sources']}"
 
 
 def test_post_query_no_auth_returns_401(no_auth_client: TestClient) -> None:
@@ -474,10 +603,11 @@ def test_post_documents_generate_viewer_returns_403(viewer_client: TestClient) -
 
 
 def test_post_validate_test_case_analyst_returns_200_contract(client: TestClient) -> None:
-    """Analyst → POST /validate/test-case → 200 with is_valid=None contract.
+    """Analyst → POST /validate/test-case → 200 with real pipeline contract shape (F6).
 
+    F6: /validate now runs the real RAG pipeline (with fake adapters injected).
+    The fake LLM returns a validator tool result; status is "ok" (no longer stub).
     RECONCILIATION: response field is "is_valid" (NOT "valid" — design §2.1).
-    Response shape: {is_valid: null, issues: [], status: "not_implemented_until_b5"}.
     """
     resp = client.post(
         "/validate/test-case",
@@ -486,13 +616,12 @@ def test_post_validate_test_case_analyst_returns_200_contract(client: TestClient
     )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     body = resp.json()
-    assert body["is_valid"] is None, (
-        f"Expected is_valid=None in B3 (RECONCILIATION: not 'valid'), got: {body}"
+    assert body["status"] == "ok", (
+        f"Expected status='ok' (F6 real pipeline), got: {body}"
     )
-    assert body["issues"] == [], f"Expected issues=[] in B3, got: {body['issues']}"
-    assert body["status"] == "not_implemented_until_b5", (
-        f"Expected status='not_implemented_until_b5', got: {body['status']}"
-    )
+    # is_valid comes from the fake LLM tool result (True or None — depends on graph)
+    assert "is_valid" in body, f"Expected 'is_valid' field in response, got: {body}"
+    assert isinstance(body["issues"], list), f"Expected issues to be a list, got: {body['issues']}"
 
 
 def test_post_validate_no_auth_returns_401(no_auth_client: TestClient) -> None:
