@@ -25,8 +25,10 @@ RE-INGESTION FLOW (design §8.1, atomic single txn):
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from datetime import datetime, timezone
+from typing import TYPE_CHECKING
 
 from mobeats_kb.application.services.chunking import ChunkingService
 from mobeats_kb.domain.entities.chunk import Chunk
@@ -35,12 +37,19 @@ from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, Sourc
 from mobeats_kb.ports.chunk_repository_port import ChunkRepositoryPort
 from mobeats_kb.ports.storage_port import StoragePort
 
+if TYPE_CHECKING:
+    from mobeats_kb.ports.embedding_port import EmbeddingPort
+    from mobeats_kb.ports.search_port import SearchPort
+
 # TRANSCRIPT/VIDEO source types — these are enqueued but NOT parsed in B3 (G7 decision).
 # The worker sets status='pending_transcription' and returns without invoking any parser.
 _PENDING_TRANSCRIPTION_TYPES: frozenset[str] = frozenset({"transcript", "video"})
 
 # Raw bucket name — matches the MinIO / S3 bucket created in the migration fixtures.
 _RAW_BUCKET = "mobeats-kb-raw"
+
+# Shared index name for OpenSearch (design §3 / D8).
+_OPENSEARCH_INDEX = "mobeats-kb-chunks"
 
 
 class IngestDocumentUseCase:
@@ -72,12 +81,19 @@ class IngestDocumentUseCase:
         chunking_service: ChunkingService,
         chunk_repo: ChunkRepositoryPort,
         raw_bucket: str = _RAW_BUCKET,
+        embedding_port: EmbeddingPort | None = None,
+        search_port: SearchPort | None = None,
     ) -> None:
         self._storage = storage
         self._parser_factory = parser_factory
         self._chunking = chunking_service
         self._chunk_repo = chunk_repo
         self._raw_bucket = raw_bucket
+        # B4.7: optional ports — None preserves the B3 pipeline unchanged (regression gate).
+        # When embedding_port is provided: embed_batch runs BEFORE persist_chunks (D4/D7).
+        # When search_port is provided: index() runs AFTER persist_chunks (D8).
+        self._embedding_port = embedding_port
+        self._search_port = search_port
 
     async def execute(
         self,
@@ -176,7 +192,22 @@ class IngestDocumentUseCase:
             for idx, chunk_text in enumerate(chunk_texts)
         ]
 
-        # Step 6b — re-ingestion detection (design §8.1 / Fase 11 ADR-021):
+        # Step 6b — B4.7 (D7): generate embeddings BEFORE persist_chunks.
+        # embed_batch runs inside the worker txn (aggressive timeout via the adapter).
+        # If it fails (timeout/dim error/connection), the exception propagates →
+        # rollback + Source 'failed' in independent txn (handled by the worker / dead-letter).
+        # This covers BOTH initial ingestion AND re-ingestion (R2) — the IF block below
+        # operates on the same chunks[] regardless of re-ingestion detection.
+        if self._embedding_port is not None:
+            embeddings = await self._embedding_port.embed_batch(
+                [c.text for c in chunks]
+            )
+            chunks = [
+                dataclasses.replace(c, embedding=emb)
+                for c, emb in zip(chunks, embeddings)
+            ]
+
+        # Step 6c — re-ingestion detection (design §8.1 / Fase 11 ADR-021):
         #   If the source already has active chunks, this is a RE-INGESTION.
         #   Soft-delete old chunks + bump version BEFORE inserting the new tanda.
         #   All inside the SAME transaction (caller owns it via session.begin()).
@@ -192,6 +223,34 @@ class IngestDocumentUseCase:
         chunk_version = await self._chunk_repo.get_source_version(source_id)
 
         await self._chunk_repo.persist_chunks(chunks, version=chunk_version)
+
+        # Step 6d — B4.7 (D8): index each chunk in OpenSearch AFTER persist_chunks.
+        # doc_id = chunk.id (idempotent — reproceso no duplica, D8).
+        # Metadata multi-tenant: org_id, project_id, source_id, chunk_index, language.
+        # Fails → propagates → rollback PG + Source 'failed' (same dead-letter as embed).
+        if self._search_port is not None:
+            # Keep OpenSearch consistent with PG (the source of truth): remove ANY prior
+            # docs for this source BEFORE indexing the new tanda. chunk ids are fresh
+            # UUIDs per (re-)ingestion, so per-doc_id idempotency is NOT enough — without
+            # this, re-ingestion (and a partial/failed prior run) leaves orphaned docs of
+            # old versions accumulating in the index (BM25 noise for B5). Idempotent:
+            # initial ingestion clears 0 docs; re-ingestion clears the previous version's.
+            await self._search_port.delete_by_term(
+                _OPENSEARCH_INDEX, "source_id", source_id
+            )
+            for chunk in chunks:
+                await self._search_port.index(
+                    _OPENSEARCH_INDEX,
+                    str(chunk.id.value),
+                    {
+                        "text": chunk.text,
+                        "org_id": str(chunk.org_id.value),
+                        "project_id": str(chunk.project_id.value),
+                        "source_id": str(chunk.source_id.value),
+                        "chunk_index": chunk.chunk_index,
+                        "language": chunk.language,
+                    },
+                )
 
         # Step 7 — mark source completed
         await self._chunk_repo.update_source_status(source_id, "completed")

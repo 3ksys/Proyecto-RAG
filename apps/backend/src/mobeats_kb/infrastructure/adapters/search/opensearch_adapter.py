@@ -123,6 +123,36 @@ class OpenSearchSearchAdapter(SearchPort):
             # Document does not exist — that is fine; the operation is idempotent.
             pass
 
+    async def delete_by_term(
+        self,
+        index_name: str,
+        field: str,
+        value: Any,
+    ) -> int:
+        """Delete every document where ``field == value`` (exact keyword match).
+
+        Uses OpenSearch ``delete_by_query`` with ``refresh=True`` so the deletion is
+        immediately visible to subsequent searches/indexing, and ``conflicts="proceed"``
+        to tolerate concurrent version conflicts. Returns the number of docs deleted.
+
+        This is what keeps OpenSearch consistent with PG across re-ingestion: chunk ids
+        are fresh per version, so the pipeline clears a source's docs (by source_id)
+        before re-indexing the new tanda — otherwise old-version docs would orphan.
+        """
+        await self.ensure_index(index_name)
+        # Refresh FIRST so docs indexed moments ago (e.g. the previous version in a
+        # back-to-back re-ingestion) are visible to delete_by_query. Without this, very
+        # recent docs sit in the in-memory buffer and SURVIVE the delete (orphans) —
+        # delete_by_query(refresh=True) only refreshes AFTER deleting, not before.
+        await self._client.indices.refresh(index=index_name)
+        resp = await self._client.delete_by_query(
+            index=index_name,
+            body={"query": {"term": {field: value}}},
+            refresh=True,
+            conflicts="proceed",
+        )
+        return int(resp.get("deleted", 0))
+
     async def lexical_search(
         self,
         index_name: str,

@@ -318,11 +318,16 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     a redundant connection and aligns with how arq manages its own pool.
 
     Fase 10: sessionmaker + S3StorageAdapter are now initialised here.
+    B4.6/B4.7: BgeTokenCounter + OllamaEmbeddingAdapter + OpenSearchSearchAdapter
+        are loaded ONCE here (not per job) per design §7.
     """
     from arq import create_pool as arq_create_pool
 
+    from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import OllamaEmbeddingAdapter
+    from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import OpenSearchSearchAdapter
     from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from mobeats_kb.infrastructure.tokenizers.bge_token_counter import BgeTokenCounter
 
     settings = get_settings()
 
@@ -340,6 +345,17 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
         region=settings.storage_region,
         bucket_raw=settings.storage_bucket_raw,
     )
+
+    # B4.6: Load BgeTokenCounter ONCE (design §7 — not per job).
+    ctx["token_counter"] = BgeTokenCounter()
+
+    # B4.7: Build embedding + search adapters ONCE at startup (not per job).
+    ctx["embedding_port"] = OllamaEmbeddingAdapter(
+        base_url=settings.ollama_base_url,
+        model=settings.embedding_model,
+        timeout_s=float(settings.ollama_timeout_seconds),
+    )
+    ctx["search_port"] = OpenSearchSearchAdapter(base_url=settings.opensearch_url)
 
     logger.info("arq worker startup — redis_url=%s", settings.redis_url)
 

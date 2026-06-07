@@ -190,13 +190,32 @@ async def run_ingest_source(
 
                 repo = SQLAChunkRepository(conn)
                 parser_factory = ParserFactory()
-                chunking_service = ChunkingService()
+
+                # B4.6: Use BgeTokenCounter from ctx (loaded at startup) or fall back to
+                # the CharTokenCounter default.  Design §7 requires the tokenizer to be
+                # loaded once in _worker_startup (ctx["token_counter"]).  Per-job loading
+                # is NOT done here — if the key is absent the default is used.
+                token_counter = ctx.get("token_counter")
+                if token_counter is not None:
+                    chunking_service = ChunkingService(token_counter=token_counter)
+                else:
+                    chunking_service = ChunkingService()
+
+                # B4.7: Retrieve embedding + search adapters from ctx.
+                # _worker_startup (production) sets these from settings.
+                # Tests inject specific adapters (or leave them absent for B3 mode).
+                # ctx.get(...) returns None when the key is absent → B3 behavior
+                # (IngestDocumentUseCase with None ports is identical to B3).
+                embedding_port = ctx.get("embedding_port")
+                search_port = ctx.get("search_port")
 
                 use_case = IngestDocumentUseCase(
                     storage=storage,
                     parser_factory=parser_factory,
                     chunking_service=chunking_service,
                     chunk_repo=repo,
+                    embedding_port=embedding_port,
+                    search_port=search_port,
                 )
 
                 await use_case.execute(
