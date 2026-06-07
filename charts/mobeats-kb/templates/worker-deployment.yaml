@@ -32,5 +32,10 @@ spec:
             - name: REDIS_PORT
               value: {{ .Values.externalRedis.port | default 6379 | quote }}
             {{- end }}
+          # ConfigMap references (B4.1): worker needs OLLAMA_BASE_URL + EMBEDDING_MODEL to
+          # instantiate OllamaEmbeddingAdapter in the composition root.
+          envFrom:
+            - configMapRef:
+                name: mobeats-kb-ollama-config
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}

@@ -42,7 +42,7 @@ from mobeats_kb.ports.auth_port import Claims
 
 pytestmark = pytest.mark.integration
 
-_PG_IMAGE = "postgres:16"
+_PG_IMAGE = "pgvector/pgvector:pg16"  # pgvector binaries required (B4 migration uses vector type)
 _OWNER_USER = "postgres"
 _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DB_NAME = "mobeats_kb"

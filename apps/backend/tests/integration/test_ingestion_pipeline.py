@@ -44,7 +44,7 @@ pytestmark = pytest.mark.integration
 # Constants
 # ---------------------------------------------------------------------------
 
-_PG_IMAGE = "postgres:16"
+_PG_IMAGE = "pgvector/pgvector:pg16"  # pgvector binaries required (B4 migration uses vector type)
 _OWNER_USER = "postgres"
 _OWNER_PASSWORD = "postgres"  # noqa: S105
 _DB_NAME = "mobeats_kb"

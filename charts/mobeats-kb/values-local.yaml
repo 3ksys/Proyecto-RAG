@@ -229,6 +229,31 @@ valkey:
       memory: "256Mi"
 
 # ---------------------------------------------------------------------------
+# Ollama (B4.1) — in-cluster embeddings server.
+# In-cluster Ollama serves bge-m3 (1024 dims). The init container pulls the model
+# before the Pod becomes Ready so /api/embed always responds (D3, design §8).
+# In AWS (values-aws.yaml): ollama.enabled=false — backend uses external/managed Ollama.
+# ---------------------------------------------------------------------------
+ollama:
+  enabled: true
+  model: "bge-m3"
+  image:
+    repository: ollama/ollama
+    tag: "0.6.5"          # pinned — :latest PROHIBITED (ADR-011/016/018)
+    pullPolicy: IfNotPresent
+  replicaCount: 1
+  persistence:
+    storageClass: "hostpath"   # Docker Desktop hostpath (data in Docker VM)
+    size: "2Gi"                # bge-m3 GGUF ~1.2 GB; 2Gi = comfortable headroom
+  resources:
+    requests:
+      memory: "1Gi"
+      cpu: "250m"
+    limits:
+      memory: "4Gi"
+      cpu: "2"
+
+# ---------------------------------------------------------------------------
 # Smoke test (Fase 7 — helm test hook)
 # smoke.enabled: false → the smoke-test Pod is NOT deployed with helm upgrade.
 # Enable with --set smoke.enabled=true to run: helm test mobeats-kb -n mobeats-kb-local --logs

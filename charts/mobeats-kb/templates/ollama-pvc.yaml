@@ -1,0 +1,32 @@
+{{/*
+ollama-pvc.yaml — PersistentVolumeClaim for Ollama model storage (B4.1).
+
+Mounts at /root/.ollama/models so that bge-m3 (and future models) survive Pod restarts
+without re-downloading. Size MUST be >= 2Gi (BGE-m3 GGUF weighs ~1.2 GB).
+
+StorageClass: hostpath in local (Docker Desktop); override per values-aws or
+values-local.yaml via ollama.persistence.storageClass.
+
+Gated by ollama.enabled — same pattern as keycloak.enabled (ADR-018, keycloak-deployment.yaml).
+PVC name: mobeats-kb-ollama-models (follows mobeats-kb-<component>-<purpose> convention).
+
+See spec ollama-helm-deploy §pvc-modelos-ollama, design §8.
+*/}}
+{{- if .Values.ollama.enabled }}
+{{- $ol := .Values.ollama }}
+{{- $persistence := $ol.persistence | default dict }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mobeats-kb-ollama-models
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "ollama" "root" .) | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: {{ $persistence.storageClass | default "hostpath" }}
+  resources:
+    requests:
+      storage: {{ $persistence.size | default "2Gi" }}
+{{- end }}

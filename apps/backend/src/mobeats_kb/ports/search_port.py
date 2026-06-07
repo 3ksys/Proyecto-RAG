@@ -37,3 +37,19 @@ class SearchPort(abc.ABC):
     async def delete(self, index_name: str, doc_id: str) -> None:
         """Delete a document from the index."""
         ...
+
+    @abc.abstractmethod
+    async def delete_by_term(
+        self,
+        index_name: str,
+        field: str,
+        value: Any,
+    ) -> int:
+        """Delete all documents where ``field == value``; return the count deleted.
+
+        Keeps the index consistent with the source of truth (Postgres): before
+        (re-)indexing a source's chunks, all prior docs for that source are removed.
+        Chunk ids change across re-ingestion versions, so per-doc_id idempotency is
+        NOT enough. Idempotent: 0 matches -> 0 deleted, no error.
+        """
+        ...

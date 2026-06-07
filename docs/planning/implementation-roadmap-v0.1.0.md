@@ -193,13 +193,13 @@ Ese es el camino más largo hasta tener el **flujo RAG funcionando end-to-end**.
 
 **Objetivo:** vectorizar chunks y dejarlos buscables semántica y léxicamente.
 
-- **B4.1** — Helm: Ollama con modelo **BGE-m3** (768 dims, multilingüe ES+EN).
+- **B4.1** — Helm: Ollama con modelo **BGE-m3** (1024 dims, multilingüe ES+EN). _(Corregido en B4: BGE-m3 produce 1024 dims densas — verificado contra el model card oficial de BAAI/bge-m3; el 768 previo era de BGE-base/large.)_
 - **B4.2** — `EmbeddingPort` + adaptador HTTP a Ollama.
 - **B4.3** — Embedding service: consume chunks → genera vectores.
 - **B4.4** — Escritura de vectores en pgvector (índice ivfflat/hnsw).
 - **B4.5** — Indexado de los mismos chunks en OpenSearch (BM25).
 - **B4.6** — Integrar embeddings en el ingestion worker (B3.7) post-chunking.
-- **B4.7** — Tests: chunk → vector 768d en pgvector + documento en OpenSearch.
+- **B4.7** — Tests: chunk → vector 1024d en pgvector + documento en OpenSearch.
 
 **Entregable:** ingestar un doc deja chunks vectorizados en pgvector e indexados en OpenSearch.
 

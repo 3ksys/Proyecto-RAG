@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.integration
 
-_PG_IMAGE = "postgres:16"
+_PG_IMAGE = "pgvector/pgvector:pg16"  # pgvector binaries required (B4 migration uses vector type)
 _OWNER_USER = "postgres"
 _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DB_NAME = "mobeats_kb"
@@ -396,9 +396,12 @@ async def test_chunks_table_schema_matches_domain_entity(
     assert cols["chunk_index"] == "integer"
     assert "timestamp" in cols["created_at"]
 
-    # NO embedding column in B3 (design §8 explicitly defers to B4)
-    assert "embedding" not in cols, (
-        "chunks MUST NOT have an embedding column in B3 — B4 adds vector(1024)+index"
+    # B4 (migration c4d5e6f7a8b9) adds the embedding column. The suite runs
+    # `alembic upgrade head` (now including B4), so the column IS present here.
+    # In B3-only state it was absent; B4 added vector(1024) — see test_vector_persistence.
+    assert "embedding" in cols, "chunks must have an embedding column after the B4 migration"
+    assert cols["embedding"] == "USER-DEFINED", (
+        f"embedding must be a pgvector (USER-DEFINED) type, got {cols['embedding']!r}"
     )
 
 

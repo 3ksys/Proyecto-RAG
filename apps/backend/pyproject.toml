@@ -24,6 +24,7 @@ dependencies = [
     "pypdf",
     "python-docx",
     "charset-normalizer",
+    "tokenizers",
 ]
 
 [dependency-groups]
@@ -186,6 +187,11 @@ forbidden_modules = [
     "pypdf",
     "docx",
     "charset_normalizer",
+    # B4.6 (ADR-025): el `BgeTokenCounter` (infrastructure/tokenizers/) usa la lib
+    # `tokenizers` de HuggingFace para contar tokens reales de BGE-m3. Confinada a
+    # infra — domain/application/ports NUNCA la importan (el Protocol TokenCounter en
+    # application/services/chunking.py queda puro). Misma lógica que httpx/opensearchpy.
+    "tokenizers",
 ]
 
 [[tool.importlinter.contracts]]

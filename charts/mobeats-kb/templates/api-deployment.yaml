@@ -47,6 +47,11 @@ spec:
             - name: OPENSEARCH_PORT
               value: {{ .Values.externalOpenSearch.port | default 443 | quote }}
             {{- end }}
+          # ConfigMap references (B4.1): api and worker both need OLLAMA_BASE_URL + EMBEDDING_MODEL.
+          # envFrom injects all keys from the ConfigMap as env vars — same pattern as REDIS_URL/DATABASE_URL.
+          envFrom:
+            - configMapRef:
+                name: mobeats-kb-ollama-config
           livenessProbe:
             httpGet:
               path: /health

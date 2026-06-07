@@ -94,6 +94,32 @@ minio:
 redis:
   enabled: false
 
+# Ollama slot (B4.1 — in-cluster embeddings). Default OFF; enabled in values-local.yaml.
+# In AWS (values-aws.yaml): disabled — backend points to external/managed Ollama via
+# OLLAMA_BASE_URL in the ConfigMap (zero code changes, design §8 swap rule).
+ollama:
+  enabled: false
+  # Model to pull during init container warm-up (D1: bge-m3 is 1024 dims).
+  model: "bge-m3"
+  replicaCount: 1
+  image:
+    repository: ollama/ollama
+    # Tag MUST be pinned. :latest is PROHIBITED (ADR-011/016/018).
+    # 0.6.5 is the latest stable as of 2026-06-06 — update here when upgrading.
+    tag: "0.6.5"
+    pullPolicy: IfNotPresent
+  persistence:
+    storageClass: "hostpath"
+    # BGE-m3 GGUF weighs ~1.2 GB; 2Gi gives comfortable headroom.
+    size: "2Gi"
+  resources:
+    requests:
+      memory: "1Gi"
+      cpu: "250m"
+    limits:
+      memory: "4Gi"
+      cpu: "2"
+
 # Keycloak slot (B2 — IdP). Default OFF (heavy JVM); enabled only in values-local.yaml
 # (full profile). First-party Deployment with the official image quay.io/keycloak/keycloak
 # (ADR-018, NOT Bitnami). This base default keeps `helm lint` (which runs against values.yaml,
