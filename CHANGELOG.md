@@ -12,6 +12,57 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+Embeddings (**Bloque 4**). Vectorización de los chunks de B3 (pgvector) + indexado léxico
+(OpenSearch BM25) — el sustrato del retrieval híbrido de B5. Write-only: B4 escribe, B5 lee.
+Verificado con Strict TDD (537 tests; cobertura de los módulos B4 ≥ 90% — 92.67%; `import-linter`
+3/3 KEPT). Propuesto como **v0.5.0**.
+
+### Added
+
+- **Embeddings BGE-m3 vía Ollama (ADR-022/ADR-023)** — `OllamaEmbeddingAdapter` (`EmbeddingPort`) por
+  HTTP a `POST /api/embed` (key `embeddings` plural), valida dim **1024**, jerarquía de excepciones
+  tipada (`EmbeddingAdapterError`→timeout/connection/response/dimension), timeout configurable. Chart
+  Helm de Ollama (`mobeats-kb-ollama:11434`, imagen pinada, warm-up de bge-m3) + settings
+  `ollama_base_url`/`embedding_model`/`ollama_timeout_seconds`.
+- **Columna `chunks.embedding vector(1024)` + índice HNSW (ADR-022)** — migración aditiva
+  (`CREATE EXTENSION IF NOT EXISTS vector` + columna nullable + índice HNSW parcial
+  `m=16/ef_construction=64/vector_cosine_ops WHERE deleted_at IS NULL`). `persist_chunks` escribe el
+  vector en el INSERT (literal pgvector + `CAST`).
+- **Indexado BM25 en OpenSearch (ADR-024)** — `OpenSearchSearchAdapter` (`SearchPort`) write-only:
+  índice compartido `mobeats-kb-chunks` con metadata multi-tenant (`org_id`/`project_id`/`source_id`/
+  `language` keyword + `text` BM25), `index`/`delete`/`delete_by_term`. **Consistencia dual-write**: en
+  re-ingestión se borran los docs de la source (`delete_by_term` por `source_id`, con refresh previo)
+  antes de re-indexar — los chunk ids cambian por versión, así que la idempotencia por doc_id no basta;
+  sin esto OpenSearch acumularía docs huérfanos (ruido BM25 para B5).
+- **`BgeTokenCounter` (ADR-025)** — tokenizer real de BGE-m3 (lib `tokenizers` standalone, en
+  `infrastructure/tokenizers/`) inyectable en el `ChunkingService`; default sigue `CharTokenCounter`
+  (regresión B3 intacta).
+- **Pipeline integrado** — `IngestDocumentUseCase` gana `embedding_port`/`search_port` opcionales
+  (default `None` = pipeline B3 **idéntico**); el worker los crea en `_worker_startup` y los inyecta.
+  Orden `embed → persist → index` dentro de la txn; un fallo (embed/index) → `Source` `failed` +
+  dead-letter (manejo de B3 reusado).
+- **E2E (testcontainers)** — Postgres+pgvector + OpenSearch + Ollama fake (servidor HTTP real):
+  ingesta → chunk con `embedding vector(1024)` en pgvector + doc en OpenSearch BM25; re-ingestión sin
+  huérfanos (`indexed_ids == active_ids`); aislamiento RLS del write; regresión B3 (`ports=None`).
+- **ADRs**: ADR-022 (BGE-m3/1024/HNSW), ADR-023 (Ollama adapter), ADR-024 (OpenSearch BM25 +
+  dual-write consistency), ADR-025 (BgeTokenCounter en infra).
+
+### Changed
+
+- `pyproject.toml` — dep de runtime `tokenizers`; `tokenizers` agregado a `forbidden_modules` del
+  contrato hexagonal (httpx/opensearch-py ya estaban). Roadmap corregido: BGE-m3 768 → **1024**.
+- Fixtures de testcontainers Postgres migrados a `pgvector/pgvector:pg16` (la migración B4 usa el tipo
+  `vector`); `test_chunks_persistence_rls` actualizado (la columna `embedding` existe tras B4).
+
+### Known limitations / deuda (no bloqueante)
+
+- `ollama_adapter` 87% de cobertura (ramas defensivas: cliente propio vs inyectado, fallbacks de error).
+- Telemetría del worker reporta `chunks_count=0` aunque persista N (arrastre de B3).
+- Consistencia OpenSearch **eventual** vía reproceso: la ventana de fallo post-index se cierra al
+  reprocesar (el `delete_by_term` limpia huérfanos antes de re-indexar); no se usa 2PC (índice
+  derivado — PG es la fuente de verdad, OpenSearch es reconstruible).
+- Scenarios del chart de Ollama verificados con `helm template`/`helm lint` (sin tests pytest dedicados).
+
 ## [0.4.0] - 2026-06-06
 
 API skeleton + Ingesta (**Bloque 3**). Endpoints protegidos por RBAC sobre el sustrato de
