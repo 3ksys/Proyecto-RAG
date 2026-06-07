@@ -36,6 +36,8 @@ _FULL_DOC: dict[str, Any] = {
     "source_id": "uuid-src-1",
     "chunk_index": 0,
     "language": "es",
+    # B5 F3: source_url is indexed so lexical-only hits carry a citation.
+    "source_url": "https://example.com/docs/ia.pdf",
 }
 
 
@@ -299,3 +301,75 @@ async def test_adapter_uses_injected_base_url(
 
     doc = await _get_doc(adapter, index_name, doc_id)
     assert doc is not None
+
+
+# ---------------------------------------------------------------------------
+# Requirement: lexical-search-returns-id-in-hits (B5 F3 — hybrid retriever)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_lexical_search_includes_chunk_id_in_hits(
+    opensearch_container: dict[str, Any],
+) -> None:
+    """lexical_search() results include an 'id' key equal to the document _id.
+
+    B5 F3: the reranker maps lexical hits back to chunk_id via hit['id']. This
+    test verifies that the additive change to lexical_search() (returning
+    {**_source, 'id': _id}) works correctly for real OpenSearch responses.
+    """
+    adapter = _make_adapter(opensearch_container)
+    index_name = f"{_INDEX}-lex-id-check"
+
+    doc1_id = "chunk-id-aaa"
+    doc2_id = "chunk-id-bbb"
+    doc1 = {**_FULL_DOC, "text": "neural networks and deep learning", "chunk_index": 0}
+    doc2 = {**_FULL_DOC, "text": "neural networks for classification tasks", "chunk_index": 1}
+
+    await adapter.index(index_name, doc1_id, doc1)
+    await adapter.index(index_name, doc2_id, doc2)
+    await adapter._client.indices.refresh(index=index_name)
+
+    hits = await adapter.lexical_search(index_name, "neural networks", size=2)
+
+    assert len(hits) >= 1, "Expected at least 1 hit for 'neural networks'"
+    for hit in hits:
+        # Each hit must have the 'id' key (the document _id from OpenSearch)
+        assert "id" in hit, f"Hit missing 'id' key: {hit}"
+        assert hit["id"] in (doc1_id, doc2_id), (
+            f"Unexpected id {hit['id']!r} — expected one of {doc1_id!r} or {doc2_id!r}"
+        )
+        # _source fields must still be present (additive change, not destructive)
+        assert "text" in hit
+        assert "org_id" in hit
+        assert "project_id" in hit
+        # B5 F3: source_url must round-trip so the reranker can cite lexical-only hits.
+        assert hit["source_url"] == "https://example.com/docs/ia.pdf"
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_lexical_search_returns_empty_list_on_no_results(
+    opensearch_container: dict[str, Any],
+) -> None:
+    """lexical_search() returns [] (not an exception) when no documents match the query."""
+    adapter = _make_adapter(opensearch_container)
+    index_name = f"{_INDEX}-lex-empty"
+
+    await adapter.ensure_index(index_name)
+    # Index a document that will NOT match the query below
+    await adapter.index(
+        index_name,
+        "doc-unrelated",
+        {**_FULL_DOC, "text": "completamente diferente"},
+    )
+    await adapter._client.indices.refresh(index=index_name)
+
+    # Query that matches nothing in this index
+    results = await adapter.lexical_search(
+        index_name,
+        "zxqwerty1234nonexistentterm",
+        size=10,
+    )
+    assert results == []

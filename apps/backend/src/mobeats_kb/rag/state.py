@@ -1,0 +1,59 @@
+"""RAGState — shared TypedDict for all LangGraph RAG nodes.
+
+Brought forward from F4 to F3 because F3 nodes (retriever, reranker) already
+annotate ``state: RAGState``. The full set of keys covers the complete pipeline
+through F4 (generator, validator); unused keys are ``total=False`` so nodes can
+return partial updates safely.
+
+Hexagonal rule: MUST NOT import mobeats_kb.infrastructure or any vendor SDK.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from typing_extensions import TypedDict
+
+
+class RAGState(TypedDict, total=False):
+    """Shared state bag passed through every LangGraph RAG node.
+
+    All keys are optional (``total=False``) — nodes perform PARTIAL updates
+    by returning only the keys they produce.  LangGraph merges the returned
+    dict into the existing state.
+
+    F3 keys (retriever + reranker):
+        question:       Raw user question string.
+        project_id:     UUID string of the project to search within.
+        org_id:         UUID string of the tenant (RLS / lexical filter).
+        top_k:          Maximum number of results to retrieve/rerank.
+        intent:         Query intent classification result (F4 query-analyzer).
+        filters:        Extra structured filters for retrieval (F4 query-analyzer).
+        semantic_hits:  list[RetrievedChunk] from vector search (set by retriever).
+        lexical_hits:   list[dict] from BM25 search (set by retriever).
+        reranked_chunks: list[RetrievedChunk] ordered by RRF score (set by reranker).
+        answer:         Generated answer string (set by generator, F4).
+        sources:        list[dict] citation records for the answer (set by generator).
+        confidence:     Float in [0,1] — RRF-based confidence (set by reranker).
+        test_case:      Dict of the test-case fixture for the validator node (F4).
+        is_valid:       Bool result from the validator node (F4).
+        issues:         list[str] of validation issue descriptions (F4).
+        suggestions:    list[str] of improvement suggestions from the validator (F4).
+    """
+
+    question: str
+    project_id: str
+    org_id: str
+    top_k: int
+    intent: str
+    filters: dict[str, Any]
+    semantic_hits: list[Any]
+    lexical_hits: list[Any]
+    reranked_chunks: list[Any]
+    answer: str | None
+    sources: list[dict[str, Any]]
+    confidence: float | None
+    test_case: dict[str, Any]
+    is_valid: bool | None
+    issues: list[str]
+    suggestions: list[str] | None
