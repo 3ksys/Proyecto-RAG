@@ -12,10 +12,12 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-06-07
+
 Embeddings (**Bloque 4**). Vectorización de los chunks de B3 (pgvector) + indexado léxico
 (OpenSearch BM25) — el sustrato del retrieval híbrido de B5. Write-only: B4 escribe, B5 lee.
 Verificado con Strict TDD (537 tests; cobertura de los módulos B4 ≥ 90% — 92.67%; `import-linter`
-3/3 KEPT). Propuesto como **v0.5.0**.
+3/3 KEPT).
 
 ### Added
 
@@ -306,7 +308,8 @@ que se construyen los bloques B1–B8. Entrega el esqueleto ejecutable y las con
 - `docs/architecture/overview.md` — reemplazado por
   `docs/architecture/mobeats-knowledgebase-architecture.md`.
 
-[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.4.0...dev
+[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.5.0...dev
+[0.5.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.4.0...v0.5.0
 [0.4.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.3.0...v0.4.0
 [0.3.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.2.0...v0.3.0
 [0.2.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.1.0...v0.2.0
