@@ -348,3 +348,77 @@ def ollama_embed_response() -> Callable[..., dict[str, Any]]:
         return {"embeddings": [[0.1] * dim for _ in range(n_inputs)]}
 
     return _make
+
+
+# =============================================================================
+# B5.0 Fake LLM — ANDAMIAJE (duck-types LLMPort: generate/stream/generate_tool)
+# =============================================================================
+
+
+class _FakeLLM:
+    """Configurable LLMPort test double — duck-typed, no anthropic SDK, no network.
+
+    Implements the LLMPort surface that B5 nodes use: generate(), stream() and
+    generate_tool() (the latter is added to the LLMPort ABC in B5.1). Records each
+    call in .calls so graph/node tests can assert call order and arguments.
+    The ClaudeAdapter UNIT tests mock the anthropic SDK directly; this fake is for the
+    rag/ graph layer (nodes depend on the port surface, not on the concrete adapter).
+    """
+
+    def __init__(
+        self,
+        *,
+        generate_return: str = "respuesta de prueba",
+        tool_return: dict[str, Any] | None = None,
+    ) -> None:
+        self._generate_return = generate_return
+        self._tool_return = tool_return if tool_return is not None else {}
+        self.calls: list[tuple[str, Any, Any]] = []
+
+    async def generate(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> str:
+        self.calls.append(("generate", system, messages))
+        return self._generate_return
+
+    async def stream(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+    ):
+        self.calls.append(("stream", system, messages))
+        for token in self._generate_return.split():
+            yield token
+
+    async def generate_tool(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_choice: Any = None,
+    ) -> dict[str, Any]:
+        self.calls.append(("generate_tool", system, messages))
+        return self._tool_return
+
+
+@pytest.fixture
+def fake_llm() -> Callable[..., _FakeLLM]:
+    """Factory of a configurable LLMPort fake for B5 node/graph/endpoint tests.
+
+    Usage: ``llm = fake_llm(generate_return="...", tool_return={"intent": "query"})``.
+    Duck-types the LLMPort surface (generate/stream/generate_tool) — no SDK, no network.
+    """
+
+    def _make(
+        *,
+        generate_return: str = "respuesta de prueba",
+        tool_return: dict[str, Any] | None = None,
+    ) -> _FakeLLM:
+        return _FakeLLM(generate_return=generate_return, tool_return=tool_return)
+
+    return _make
