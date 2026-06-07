@@ -1,0 +1,311 @@
+# Spec: llm-generation (delta — bloque-5-rag-engine)
+
+| Campo | Valor |
+|-------|-------|
+| Capability | `llm-generation` |
+| Change | `bloque-5-rag-engine` |
+| Tarea roadmap | B5.1 |
+| Trazabilidad proposal | §What Changes §1 "LLMPort → ClaudeAdapter + settings"; §Riesgos R1 (import-linter anthropic confinado), R3 (SLA P95 2000ms — prompt caching), R7 (pin anthropic sin version) |
+| Decisiones resueltas | D-llm (ClaudeAdapter en `infrastructure/adapters/llm/`, default `claude-sonnet-4-6`, swappable a Bedrock, pin `anthropic`); AD-005 (confidence de retrieval en runtime, faithfulness RAGAS offline — `ClaudeAdapter` NO computa faithfulness) |
+| ADR relacionados | ADR-026 (LLMPort/Claude — se escribe en el apply) |
+| Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/adapters/llm/claude_adapter.py` (nuevo); `apps/backend/src/mobeats_kb/infrastructure/adapters/llm/errors.py` (nuevo); `apps/backend/src/mobeats_kb/infrastructure/adapters/llm/__init__.py` (nuevo); `apps/backend/src/mobeats_kb/api/settings.py` (agregar `anthropic_api_key`, `llm_model`, `llm_max_tokens`); `apps/backend/tests/unit/adapters/test_claude_adapter.py` (nuevo) |
+| Depende de | `LLMPort` ABC existente (`ports/llm_port.py`, stubs `generate`/`stream`); `api/settings.py` (ya existe — se extiende); `pyproject.toml` (pin `anthropic`) |
+| Habilita | B5.2 (nodo `query_analyzer` usa `llm.generate_tool`); B5.5 (nodo `generator` usa `llm.generate`); B5.6 (nodo `validator` usa `llm.generate_tool`); B5.8 (composition root inyecta `ClaudeAdapter` como `LLMPort`) |
+| Modo testing | **Strict TDD — pytest** — `uv run pytest apps/backend/tests/unit/adapters/test_claude_adapter.py -v --tb=short` con mock del SDK `anthropic` (AsyncMock de `AsyncAnthropic.messages.create`) — sin llamadas reales a la API de Anthropic |
+
+---
+
+## Nota de testing (Strict TDD)
+
+Esta capability es un adaptador de infra puro. Los tests DEBEN:
+- Usar `AsyncMock` (o `unittest.mock.patch`) para mockear `anthropic.AsyncAnthropic.messages.create`
+  — NO realizar llamadas reales a la API de Claude ni requerir `ANTHROPIC_API_KEY` valida.
+- Construir respuestas fake con la estructura real del SDK: objetos con `.content` como lista
+  de bloques (`type="text"` con `.text: str`; `type="tool_use"` con `.input: dict`).
+- Existir y fallar (RED) antes de que `ClaudeAdapter` exista; la implementacion los hace pasar (GREEN).
+- NO importar `anthropic` fuera de `infrastructure/adapters/llm/` —
+  `import-linter` (`forbidden_modules`) lo verifica. Este es el contrato de confinamiento central de B5.
+- Cubrir los tres contratos del port: `generate` (texto), `generate_tool` (structured output),
+  y el mapeo de errores del SDK a la jerarquia `LLMError`.
+
+El test de RED canonico es `test_generate_returns_concatenated_text_blocks`: falla
+porque el archivo del adaptador no existe todavia.
+
+Runner: `uv run pytest apps/backend/tests/unit/adapters/test_claude_adapter.py -v --tb=short`
+
+---
+
+## ADDED Requirements
+
+### Requirement: claude-adapter-implementa-llm-port
+
+`ClaudeAdapter` MUST implementar el ABC `LLMPort` (metodos `generate` y `stream`
+al menos; `generate_tool` es un metodo adicional requerido por esta capability).
+El adaptador MUST vivir exclusivamente en `infrastructure/adapters/llm/` y
+MUST NOT ser importado por ningun modulo fuera de esa capa (dominio, aplicacion,
+puertos, `rag/`). El package `anthropic` MUST importarse solo dentro de
+`infrastructure/adapters/llm/`; su presencia en cualquier otra capa MUST ser
+detectada y rechazada por `uv run lint-imports` (gate de CI de B5).
+
+El constructor MUST aceptar `api_key: str`, `model: str` (default `"claude-sonnet-4-6"`)
+y `max_tokens: int` (default `2048`) como parametros, tomados de `settings.anthropic_api_key`,
+`settings.llm_model` y `settings.llm_max_tokens` en el composition root. El adaptador
+MUST instanciar `anthropic.AsyncAnthropic(api_key=api_key)` internamente — el client
+NO se inyecta desde fuera (barrera de infra).
+
+#### Scenario: ClaudeAdapter satisface el contrato del puerto
+
+- **GIVEN** una clase `ClaudeAdapter` definida en `infrastructure/adapters/llm/claude_adapter.py`
+- **WHEN** se evalua `issubclass(ClaudeAdapter, LLMPort)`
+- **THEN** retorna `True` sin lanzar excepcion
+- _Verificacion pytest:_ `test_claude_adapter_is_subclass_of_llm_port`
+
+#### Scenario: anthropic no se importa fuera del package de infra
+
+- **GIVEN** el codebase con `import-linter` configurado y `anthropic` en `forbidden_modules`
+- **WHEN** se ejecuta `uv run lint-imports`
+- **THEN** exit code 0 (ningun modulo fuera de `infrastructure/adapters/llm/` importa `anthropic`)
+- _Verificacion pytest:_ `test_lint_imports_forbids_anthropic_outside_llm_adapter`
+
+---
+
+### Requirement: generate-retorna-texto-concatenado-de-bloques
+
+`generate(system: str, messages: list[dict], max_tokens: int | None = None, temperature: float = 0.0) -> str`
+MUST llamar `await self._client.messages.create(model=self._model, system=system,
+messages=messages, max_tokens=max_tokens or self._max_tokens, temperature=temperature)`.
+La respuesta del SDK contiene `.content: list` de bloques; `generate` MUST retornar
+la concatenacion de `.text` de todos los bloques con `type == "text"` en el orden
+en que aparecen. Si ningun bloque es de tipo `"text"`, MUST retornar `""` (string vacio)
+sin lanzar excepcion. MUST NOT retornar bloques `tool_use` como texto.
+
+El `system` MUST pasarse con `cache_control: {"type": "ephemeral"}` (prompt caching
+ephemeral de Anthropic) para reducir latencia y costo en requests repetidos con el mismo
+system prompt (PRD §6.3, R3).
+
+#### Scenario: generate retorna el texto concatenado de multiples bloques text
+
+- **GIVEN** un mock de `AsyncAnthropic.messages.create` que retorna un objeto con
+  `.content = [Block(type="text", text="Hola "), Block(type="text", text="mundo")]`
+- **AND** `ClaudeAdapter(api_key="sk-test", model="claude-sonnet-4-6", max_tokens=512)`
+- **WHEN** `await adapter.generate(system="system prompt", messages=[{"role": "user", "content": "pregunta"}])`
+- **THEN** retorna `"Hola mundo"` (concatenacion de los dos bloques)
+- **AND** el mock fue llamado con `model="claude-sonnet-4-6"`, `temperature=0.0`, `max_tokens=512`
+- _Verificacion pytest:_ `test_generate_returns_concatenated_text_blocks`
+
+#### Scenario: generate con un solo bloque text retorna el texto directamente
+
+- **GIVEN** un mock que retorna `.content = [Block(type="text", text="Respuesta completa")]`
+- **WHEN** `await adapter.generate(system="sys", messages=[{"role": "user", "content": "q"}])`
+- **THEN** retorna `"Respuesta completa"`
+- _Verificacion pytest:_ `test_generate_single_text_block`
+
+#### Scenario: generate ignora bloques que no son text
+
+- **GIVEN** un mock que retorna `.content = [Block(type="tool_use", id="x", name="t", input={}), Block(type="text", text="texto util")]`
+- **WHEN** `await adapter.generate(system="sys", messages=[{"role": "user", "content": "q"}])`
+- **THEN** retorna `"texto util"` (solo el bloque text, ignorando el tool_use)
+- _Verificacion pytest:_ `test_generate_ignores_non_text_blocks`
+
+#### Scenario: generate sin bloques text retorna string vacio
+
+- **GIVEN** un mock que retorna `.content = [Block(type="tool_use", id="x", name="t", input={"key": "val"})]`
+- **WHEN** `await adapter.generate(system="sys", messages=[{"role": "user", "content": "q"}])`
+- **THEN** retorna `""` sin lanzar excepcion
+- _Verificacion pytest:_ `test_generate_returns_empty_string_when_no_text_blocks`
+
+#### Scenario: generate respeta el max_tokens del argumento sobre el default del adapter
+
+- **GIVEN** `ClaudeAdapter(api_key="sk-test", model="claude-sonnet-4-6", max_tokens=1024)`
+- **AND** un mock de `messages.create`
+- **WHEN** `await adapter.generate(system="sys", messages=[], max_tokens=256)`
+- **THEN** el mock fue llamado con `max_tokens=256` (el argumento sobreescribe el default `1024`)
+- _Verificacion pytest:_ `test_generate_overrides_max_tokens_from_argument`
+
+#### Scenario: generate pasa el system con cache_control ephemeral
+
+- **GIVEN** `ClaudeAdapter(api_key="sk-test", model="claude-sonnet-4-6")`
+- **AND** un mock de `messages.create` que captura los kwargs
+- **WHEN** `await adapter.generate(system="instrucciones largas de grounding", messages=[])`
+- **THEN** el mock fue llamado con `system` como lista de bloques que incluye
+  `{"type": "text", "text": "instrucciones largas de grounding", "cache_control": {"type": "ephemeral"}}`
+- _Verificacion pytest:_ `test_generate_passes_system_with_ephemeral_cache_control`
+
+---
+
+### Requirement: generate-tool-retorna-dict-del-tool-use-input
+
+`generate_tool(system: str, messages: list[dict], tools: list[dict], tool_choice: dict) -> dict`
+MUST llamar `await self._client.messages.create(...)` con los parametros `tools=tools`
+y `tool_choice=tool_choice` adicionales. La respuesta del SDK contendra un bloque
+con `type == "tool_use"`; el metodo MUST retornar `bloque.input` (el dict del
+resultado estructurado) del PRIMER bloque `tool_use` encontrado en `.content`.
+Si no hay ningun bloque `tool_use` en la respuesta, MUST lanzar `LLMResponseError`
+(no retornar `None` ni un dict vacio — el caller espera structured output garantizado).
+
+Este metodo es el contrato para `query_analyzer` (clasifica intencion + filtros) y
+`validator` (retorna `{"is_valid": bool, "issues": list[str]}`). Ambos nodos dependen
+de este comportamiento.
+
+#### Scenario: generate_tool retorna el input del bloque tool_use
+
+- **GIVEN** un mock de `messages.create` que retorna
+  `.content = [Block(type="tool_use", id="call_1", name="analyze_query", input={"intent": "query", "filters": {}})]`
+- **AND** `ClaudeAdapter(api_key="sk-test", model="claude-sonnet-4-6")`
+- **WHEN** `await adapter.generate_tool(system="sys", messages=[...], tools=[...], tool_choice={"type": "tool", "name": "analyze_query"})`
+- **THEN** retorna `{"intent": "query", "filters": {}}`
+- **AND** el mock fue llamado con los parametros `tools` y `tool_choice` recibidos
+- _Verificacion pytest:_ `test_generate_tool_returns_tool_use_input_dict`
+
+#### Scenario: generate_tool toma el primer bloque tool_use si hay multiples
+
+- **GIVEN** un mock que retorna `.content = [Block(type="tool_use", id="c1", name="t1", input={"resultado": "primero"}), Block(type="tool_use", id="c2", name="t2", input={"resultado": "segundo"})]`
+- **WHEN** `await adapter.generate_tool(system="sys", messages=[], tools=[], tool_choice={})`
+- **THEN** retorna `{"resultado": "primero"}` (el primer bloque tool_use)
+- _Verificacion pytest:_ `test_generate_tool_returns_first_tool_use_block`
+
+#### Scenario: generate_tool sin bloque tool_use lanza LLMResponseError
+
+- **GIVEN** un mock que retorna `.content = [Block(type="text", text="respuesta inesperada en texto")]`
+- **WHEN** `await adapter.generate_tool(system="sys", messages=[], tools=[], tool_choice={})`
+- **THEN** lanza `LLMResponseError`
+- **AND** NOT retorna `None` ni `{}`
+- _Verificacion pytest:_ `test_generate_tool_raises_on_missing_tool_use_block`
+
+#### Scenario: generate_tool pasa tools y tool_choice al SDK
+
+- **GIVEN** un mock de `messages.create` con un bloque `tool_use` valido en la respuesta
+- **AND** `tools = [{"name": "analyze_query", "description": "...", "input_schema": {...}}]`
+- **AND** `tool_choice = {"type": "tool", "name": "analyze_query"}`
+- **WHEN** `await adapter.generate_tool(system="sys", messages=[], tools=tools, tool_choice=tool_choice)`
+- **THEN** el mock fue llamado con `tools=tools` y `tool_choice=tool_choice` exactamente
+- _Verificacion pytest:_ `test_generate_tool_passes_tools_and_tool_choice_to_sdk`
+
+---
+
+### Requirement: errores-del-sdk-mapeados-a-jerarquia-llm-error
+
+Cuando el SDK de Anthropic lanza `anthropic.RateLimitError`, `anthropic.APITimeoutError`
+o `anthropic.APIError` (o cualquier subclase de `anthropic.APIError`), el adaptador
+MUST capturarlos y relanzarlos como instancias de la jerarquia `LLMError`:
+- `anthropic.RateLimitError` → `LLMUnavailableError`
+- `anthropic.APITimeoutError` → `LLMUnavailableError`
+- Cualquier otro `anthropic.APIError` → `LLMResponseError`
+
+El adaptador MUST NOT dejar que las excepciones del SDK propaguen al caller (los
+nodos del grafo capturan `LLMError`, no `anthropic.*`). MUST NOT implementar
+fail-open: si la llamada al LLM falla, la excepcion MUST propagarse (falla explicita).
+Esta jerarquia aplica tanto a `generate` como a `generate_tool`.
+
+#### Scenario: RateLimitError del SDK se mapea a LLMUnavailableError
+
+- **GIVEN** un mock de `messages.create` configurado para lanzar `anthropic.RateLimitError`
+- **WHEN** `await adapter.generate(system="sys", messages=[])`
+- **THEN** lanza `LLMUnavailableError`
+- **AND** NOT lanza `anthropic.RateLimitError` crudo al caller
+- _Verificacion pytest:_ `test_generate_maps_rate_limit_error_to_llm_unavailable`
+
+#### Scenario: APITimeoutError del SDK se mapea a LLMUnavailableError
+
+- **GIVEN** un mock de `messages.create` configurado para lanzar `anthropic.APITimeoutError`
+- **WHEN** `await adapter.generate(system="sys", messages=[])`
+- **THEN** lanza `LLMUnavailableError`
+- **AND** NOT lanza `anthropic.APITimeoutError` crudo
+- _Verificacion pytest:_ `test_generate_maps_timeout_error_to_llm_unavailable`
+
+#### Scenario: APIError generico del SDK se mapea a LLMResponseError
+
+- **GIVEN** un mock de `messages.create` configurado para lanzar `anthropic.APIError("fallo inesperado")`
+- **WHEN** `await adapter.generate(system="sys", messages=[])`
+- **THEN** lanza `LLMResponseError`
+- **AND** NOT lanza `anthropic.APIError` crudo
+- _Verificacion pytest:_ `test_generate_maps_api_error_to_llm_response_error`
+
+#### Scenario: errores del SDK tambien se mapean en generate_tool
+
+- **GIVEN** un mock de `messages.create` configurado para lanzar `anthropic.RateLimitError`
+- **WHEN** `await adapter.generate_tool(system="sys", messages=[], tools=[], tool_choice={})`
+- **THEN** lanza `LLMUnavailableError` (mismo comportamiento que en `generate`)
+- _Verificacion pytest:_ `test_generate_tool_maps_rate_limit_error_to_llm_unavailable`
+
+---
+
+### Requirement: jerarquia-de-errores-del-adaptador-llm
+
+El adaptador MUST exponer una jerarquia de excepciones publica en su package
+(`infrastructure/adapters/llm/errors.py` o equivalente):
+
+```
+LLMError(Exception)                    # base — importable desde ports o application
+  LLMUnavailableError(LLMError)        # servicio no disponible (rate limit, timeout, red)
+  LLMResponseError(LLMError)           # respuesta invalida o inesperada del LLM
+```
+
+`LLMError` MUST ser la base que los nodos del grafo y use cases capturan.
+`LLMUnavailableError` y `LLMResponseError` MUST ser subclases de `LLMError`.
+Las tres clases MUST ser importables desde el package `infrastructure/adapters/llm/`.
+La jerarquia MUST ser independiente de `anthropic.*` — `issubclass(LLMError, Exception)`
+MUST ser `True` y `issubclass(LLMError, anthropic.APIError)` MUST ser `False`.
+
+#### Scenario: LLMUnavailableError y LLMResponseError son subclases de LLMError
+
+- **GIVEN** las clases `LLMError`, `LLMUnavailableError`, `LLMResponseError`
+- **WHEN** se evalua `issubclass(LLMUnavailableError, LLMError)` e `issubclass(LLMResponseError, LLMError)`
+- **THEN** ambas retornan `True`
+- _Verificacion pytest:_ `test_llm_error_hierarchy`
+
+#### Scenario: LLMError no hereda de excepciones del SDK de Anthropic
+
+- **GIVEN** la jerarquia de errores del adaptador
+- **WHEN** se evalua `issubclass(LLMError, anthropic.APIError)` (importando anthropic solo en el test)
+- **THEN** retorna `False` (la jerarquia es independiente del vendor)
+- _Verificacion pytest:_ `test_llm_error_is_independent_of_anthropic_sdk`
+
+---
+
+### Requirement: settings-de-llm-en-api-settings
+
+`api/settings.py` MUST extenderse con tres campos nuevos:
+- `anthropic_api_key: SecretStr` — clave de API de Anthropic (Secret K8s en produccion).
+  MUST NOT tener valor por defecto (forzar configuracion explicita).
+- `llm_model: str` — nombre del modelo a usar; default `"claude-sonnet-4-6"`.
+- `llm_max_tokens: int` — maximo de tokens en la respuesta; default `2048`.
+
+Estos valores MUST ser leidos por el composition root (`api/routers/query.py`) al
+construir `ClaudeAdapter`. `anthropic_api_key` MUST usarse como `str` al construir
+el client (`settings.anthropic_api_key.get_secret_value()`).
+
+#### Scenario: settings expone anthropic_api_key como SecretStr
+
+- **GIVEN** `Settings(anthropic_api_key="sk-real", llm_model="claude-sonnet-4-6", llm_max_tokens=2048, ...)`
+- **WHEN** se accede a `settings.anthropic_api_key`
+- **THEN** el tipo es `SecretStr` y `settings.anthropic_api_key.get_secret_value() == "sk-real"`
+- **AND** `str(settings.anthropic_api_key)` NO expone el valor en texto plano (p.ej. retorna `"**********"`)
+- _Verificacion pytest:_ `test_settings_anthropic_api_key_is_secret_str`
+
+#### Scenario: settings usa defaults correctos para llm_model y llm_max_tokens
+
+- **GIVEN** `Settings(anthropic_api_key="sk-test", ...)` (sin especificar `llm_model` ni `llm_max_tokens`)
+- **WHEN** se accede a `settings.llm_model` y `settings.llm_max_tokens`
+- **THEN** `settings.llm_model == "claude-sonnet-4-6"` y `settings.llm_max_tokens == 2048`
+- _Verificacion pytest:_ `test_settings_llm_defaults`
+
+#### Scenario: settings falla si anthropic_api_key no esta configurada
+
+- **GIVEN** un entorno sin la variable `ANTHROPIC_API_KEY` (o sin pasarla al constructor)
+- **WHEN** se intenta construir `Settings(...)` sin `anthropic_api_key`
+- **THEN** lanza `ValidationError` (pydantic) antes de que el adaptador se construya
+- _Verificacion pytest:_ `test_settings_raises_if_anthropic_api_key_missing`
+
+---
+
+> **Nota de reconciliacion design-vs-proposal:** no hay conflictos entre design.md y
+> proposal.md en el alcance de esta capability. El design.md (AUTORITATIVO) confirma y
+> detalla lo propuesto: mismo modelo default (`claude-sonnet-4-6`), mismos settings
+> (`anthropic_api_key`/`llm_model`/`llm_max_tokens`), misma firma de `generate` y
+> `generate_tool`, misma jerarquia de errores (`LLMUnavailableError`/`LLMResponseError`),
+> mismo confinamiento `anthropic` en `infrastructure/adapters/llm/`, y prompt caching
+> ephemeral del system. El design especifica adicionalmente que el system se pasa como
+> lista de bloques con `cache_control` (no como string plano) — eso esta reflejado en el
+> Scenario `test_generate_passes_system_with_ephemeral_cache_control`, que es mas
+> especifico que lo que menciona el proposal. Gana el design.
