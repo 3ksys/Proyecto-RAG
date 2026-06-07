@@ -19,7 +19,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
-from pydantic import field_validator
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -78,6 +78,17 @@ class Settings(BaseSettings):
     embedding_model: str = "bge-m3"
     # HTTP timeout for embed_batch calls (D7: aggressive, rollback-on-timeout).
     ollama_timeout_seconds: int = 30
+
+    # --- Anthropic / LLM (B5.1) ---------------------------------------------- #
+    # ``anthropic_api_key`` has NO default — must be set explicitly (K8s Secret
+    # ``mobeats-kb-anthropic-secret`` in production, ``ANTHROPIC_API_KEY`` in local
+    # dev). Using ``SecretStr`` ensures the value is never exposed in logs or repr.
+    anthropic_api_key: SecretStr
+    # Model to use for generation. Swap to a newer model by changing this env var
+    # only — zero code changes (design §2 D-llm, swappable to Bedrock).
+    llm_model: str = "claude-sonnet-4-6"
+    # Maximum tokens in the LLM response. Overridable per request in generate().
+    llm_max_tokens: int = 2048
 
     # --- OpenSearch (B4.5) --------------------------------------------------- #
     # opensearch-master is the default Service name from the OpenSearch chart

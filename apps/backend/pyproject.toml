@@ -1,6 +1,6 @@
 [project]
 name = "mobeats-kb"
-version = "0.4.0"
+version = "0.5.0"
 description = "Mobeats Knowledge Base — hexagonal Python/FastAPI backend"
 requires-python = ">=3.12"
 dependencies = [
@@ -9,7 +9,7 @@ dependencies = [
     "pydantic",
     "pydantic-settings",
     "arq",
-    "anthropic",
+    "anthropic>=0.40,<1.0",
     "opensearch-py",
     "aioboto3",
     "sqlalchemy[asyncio]",
@@ -18,7 +18,7 @@ dependencies = [
     "redis",
     "python-jose[cryptography]",
     "httpx",
-    "langgraph",
+    "langgraph>=1.0,<2.0",
     "opentelemetry-sdk",
     "opentelemetry-instrumentation-fastapi",
     "pypdf",
@@ -41,6 +41,7 @@ dev = [
     "fakeredis",
     "pytest-httpx",
     "fpdf2",
+    "ragas",
 ]
 
 [build-system]
@@ -142,19 +143,25 @@ name = "Hexagonal layers are respected"
 type = "layers"
 layers = [
     "mobeats_kb.api",
-    "mobeats_kb.rag",
     "mobeats_kb.application",
+    "mobeats_kb.rag",
     "mobeats_kb.ports",
     "mobeats_kb.domain",
 ]
 
 [[tool.importlinter.contracts]]
-name = "Domain is pure (no external SDKs)"
+name = "Domain/application/ports/rag are pure (no external SDKs)"
 type = "forbidden"
 source_modules = [
     "mobeats_kb.domain",
     "mobeats_kb.application",
     "mobeats_kb.ports",
+    # B5: rag/ (LangGraph nodes) must stay pure of vendor SDKs — anthropic/sqlalchemy/etc.
+    # live behind ports (LLMPort/RetrievalPort/SearchPort/EmbeddingPort); nodes depend on
+    # ports, never on adapters. Without rag here a node could `import anthropic` and lint
+    # stayed GREEN (caught by the B5 F1 adversarial review). langgraph is NOT forbidden —
+    # it is rag's own orchestration framework.
+    "mobeats_kb.rag",
 ]
 forbidden_modules = [
     "anthropic",
@@ -201,6 +208,9 @@ source_modules = [
     "mobeats_kb.domain",
     "mobeats_kb.application",
     "mobeats_kb.ports",
+    # B5: rag/ also must NOT import infrastructure (design §0 — nodes depend on ports; the
+    # composition of concrete adapters happens in api/routers/, not in rag/).
+    "mobeats_kb.rag",
 ]
 forbidden_modules = [
     "mobeats_kb.infrastructure",

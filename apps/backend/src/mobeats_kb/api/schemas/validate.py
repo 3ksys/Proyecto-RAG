@@ -1,9 +1,12 @@
-"""Pydantic schemas for POST /validate/test-case (B3.2).
+"""Pydantic schemas for POST /validate/test-case (B3.2 + F6).
 
 Reconciliation note (design §2.1 is the source of truth):
   - ValidateResponse field is "is_valid" (NOT "valid" — old spec)
-  - ValidateResponse has status="not_implemented_until_b5"
-  - The response shape is the STABLE contract; B5 fills the real validator.
+  - ValidateResponse has status="not_implemented_until_b5" (B3); F6 uses "ok"
+  - The response shape is the STABLE contract; F6 wires the real validator.
+  - F6 adds suggestions (list[str] | None, default None) and
+    confidence (float | None, default None) — both additive; B3 tests that build
+    ValidateResponse without them continue to pass.
 """
 
 from __future__ import annotations
@@ -18,7 +21,8 @@ class ValidateRequest(BaseModel):
 
     Args:
         project_id: The project context for RBAC authorization.
-        test_case: The test case payload to validate (schema is open in B3).
+        test_case: The test case payload to validate — MUST be a dict.
+            Pydantic enforces this at parse time; a string body yields 422.
     """
 
     project_id: str
@@ -29,12 +33,16 @@ class ValidateResponse(BaseModel):
     """Response body for 200 OK on POST /validate/test-case.
 
     B3 returns the stable contract shape with placeholder values.
-    B5 wires the real validator without changing this schema.
+    F6 wires the real validator and adds suggestions + confidence.
 
     Fields:
-        is_valid: Validation result (None until B5 — the real validator runs there).
-        issues: List of validation issues found (empty until B5).
-        status: Lifecycle status — "not_implemented_until_b5" in B3.
+        is_valid: Validation result (None when no pipeline ran).
+        issues: List of validation issues found.
+        status: Lifecycle status — "ok" in F6.
+        suggestions: Optional improvement suggestions from the LLM validator.
+            Additive field — defaults to None for backward compatibility with B3.
+        confidence: Reranker confidence score (float | None); 0.0 = no context.
+            Additive field — defaults to None for backward compatibility with B3.
 
     RECONCILIATION: field name is "is_valid" per design §2.1 (the old spec used
     "valid": True — that was incorrect and has been aligned to the design).
@@ -43,3 +51,5 @@ class ValidateResponse(BaseModel):
     is_valid: bool | None = None
     issues: list[Any] = []
     status: str = "not_implemented_until_b5"
+    suggestions: list[str] | None = None
+    confidence: float | None = None

@@ -1,12 +1,41 @@
 """LLMPort - abstract interface for language model completions.
 
 Local/AWS: Claude API or Bedrock. Protocol: Claude Messages API.
+
+Exception hierarchy (part of the port CONTRACT — what the port can raise):
+    LLMError(Exception)                  # base
+      LLMUnavailableError(LLMError)      # rate limit, timeout, network
+      LLMResponseError(LLMError)         # invalid / unexpected response
+
+These are defined here so RAG nodes and tests can reference them without
+importing anything from infrastructure.
 """
 
 from __future__ import annotations
 
 import abc
 from collections.abc import AsyncIterator
+from typing import Any
+
+
+class LLMError(Exception):
+    """Base exception for all LLM adapter failures."""
+
+
+class LLMUnavailableError(LLMError):
+    """The LLM service is temporarily unavailable.
+
+    Raised on: ``anthropic.RateLimitError``, ``anthropic.APITimeoutError``,
+    and other transient connection/availability failures.
+    """
+
+
+class LLMResponseError(LLMError):
+    """The LLM returned an unexpected or invalid response.
+
+    Raised on: ``anthropic.APIError`` (generic), or when a ``generate_tool``
+    call returns a response with no ``tool_use`` block.
+    """
 
 
 class LLMPort(abc.ABC):
@@ -31,4 +60,25 @@ class LLMPort(abc.ABC):
         max_tokens: int = 2048,
     ) -> AsyncIterator[str]:
         """Stream a text completion token by token."""
+        ...
+
+    @abc.abstractmethod
+    async def generate_tool(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_choice: Any,
+    ) -> dict[str, Any]:
+        """Generate a structured output via tool use.
+
+        Returns the ``input`` dict of the first ``tool_use`` block in the
+        response. Raises ``LLMResponseError`` (from
+        ``mobeats_kb.ports.llm_port``) if the response contains
+        no ``tool_use`` block.
+
+        Used by: ``rag/nodes/query_analyzer`` and ``rag/nodes/validator``.
+        The nodes depend on this PORT method (not on the concrete adapter),
+        so it MUST be declared here in the ABC.
+        """
         ...

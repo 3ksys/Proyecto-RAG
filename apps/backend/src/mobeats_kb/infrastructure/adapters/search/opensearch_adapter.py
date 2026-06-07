@@ -38,6 +38,11 @@ _MAPPING: dict[str, Any] = {
             "org_id": {"type": "keyword"},
             "project_id": {"type": "keyword"},
             "source_id": {"type": "keyword"},
+            # source_url is stored (not analyzed) so retrieval can cite lexical-only
+            # hits (D-citas: source_url + chunk_index). B5 F3: the reranker reconstructs
+            # a RetrievedChunk for chunks that hit ONLY in BM25 — without source_url in
+            # the index those citations would be blank. keyword = exact, not tokenized.
+            "source_url": {"type": "keyword"},
             "language": {"type": "keyword"},
             "chunk_index": {"type": "integer"},
         }
@@ -187,4 +192,6 @@ class OpenSearchSearchAdapter(SearchPort):
         }
 
         resp = await self._client.search(index=index_name, body=body)
-        return [hit["_source"] for hit in resp["hits"]["hits"]]
+        # B5 F3: include "_id" as "id" key so the reranker can map lexical hits back to
+        # chunk_id. This is additive — existing callers that ignore extra keys are unaffected.
+        return [{**hit["_source"], "id": hit["_id"]} for hit in resp["hits"]["hits"]]

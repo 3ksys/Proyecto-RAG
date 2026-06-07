@@ -1,54 +1,79 @@
 """Use case: Query the knowledge base with a natural language question.
 
-Orchestrates: embedding generation, vector/lexical search, LLM synthesis.
-Depends only on ports and domain.
+Orchestrates the full RAG pipeline by building a LangGraph compiled graph
+and invoking it with the question + context.
+
+Depends only on ports and rag/ (via build_graph). MUST NOT import infrastructure
+or any vendor SDK (anthropic, etc.).
 """
 
 from __future__ import annotations
 
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId
-from mobeats_kb.ports.embedding_port import EmbeddingPort
-from mobeats_kb.ports.llm_port import LLMPort
-from mobeats_kb.ports.search_port import SearchPort
+from typing import Any
+
+from mobeats_kb.rag.graph import build_graph
 
 
 class QueryKnowledgeUseCase:
-    """Retrieve relevant chunks and synthesize an answer via the LLM.
+    """Retrieve relevant chunks and synthesize an answer via the RAG graph.
 
-    Flow:
-    1. Embed the query (EmbeddingPort).
-    2. Vector + lexical search (SearchPort).
-    3. Rerank results.
-    4. Generate answer (LLMPort) with citations.
+    Flow (delegated to build_graph):
+    1. query_analyzer — classify intent, extract filters (LLM tool call).
+    2. retriever — hybrid semantic + lexical search in parallel.
+    3. reranker — Reciprocal Rank Fusion + confidence.
+    4. generator — grounded answer synthesis with citations.
+
+    Confidence is propagated as-is from the reranker (None if graph doesn't set it;
+    0.0 if the reranker finds no chunks). We do NOT convert None -> 0.0 here.
     """
 
     def __init__(
         self,
-        embedding: EmbeddingPort,
-        search: SearchPort,
-        llm: LLMPort,
+        embedding: Any,
+        search: Any,
+        llm: Any,
+        retrieval: Any,
     ) -> None:
         self._embedding = embedding
         self._search = search
         self._llm = llm
+        self._retrieval = retrieval
 
     async def execute(
         self,
-        org_id: OrgId,
-        project_id: ProjectId,
+        *,
         question: str,
+        project_id: str,
+        org_id: str,
         top_k: int = 10,
-    ) -> dict[str, object]:
+    ) -> dict[str, Any]:
         """Execute a RAG query.
 
         Args:
-            org_id: Organization identifier.
+            question:   Natural language question.
             project_id: Project to search within.
-            question: Natural language question.
-            top_k: Number of chunks to retrieve.
+            org_id:     Organization identifier (multi-tenant isolation).
+            top_k:      Number of chunks to retrieve and rerank.
 
         Returns:
-            Dict with keys: answer, sources, confidence.
+            Dict with keys: answer (str|None), sources (list[dict]), confidence (float|None).
         """
-        pass  # Implementation in B4
-        return {}
+        graph = build_graph(
+            llm=self._llm,
+            embedding=self._embedding,
+            search=self._search,
+            retrieval=self._retrieval,
+        )
+        result = await graph.ainvoke(
+            {
+                "question": question,
+                "project_id": project_id,
+                "org_id": org_id,
+                "top_k": top_k,
+            }
+        )
+        return {
+            "answer": result.get("answer"),
+            "sources": result.get("sources", []),
+            "confidence": result.get("confidence"),
+        }

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import re
+import tomllib
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -312,25 +313,33 @@ _PYPROJECT = _SRC_ROOT.parents[1] / "pyproject.toml"  # apps/backend/pyproject.t
 
 
 def test_botocore_in_lint_imports_forbidden_modules() -> None:
-    """botocore MUST appear in the 'Domain is pure' forbidden_modules in pyproject.toml.
+    """botocore MUST be forbidden for the pure layers (domain/application/ports) in pyproject.
 
     Without this, `from botocore.exceptions import X` in ports/domain/application
     passes lint-imports green — the hexagonal gate is broken.
+
+    Verified STRUCTURALLY (tomllib) against the invariant — "a forbidden contract whose
+    source_modules include the domain layer also forbids botocore" — NOT against the
+    contract's NAME. The contract may be renamed when new pure layers are added (e.g. B5
+    added `rag`, turning "Domain is pure" into "Domain/application/ports/rag are pure")
+    without weakening this guard. A name-coupled assertion would break spuriously on such
+    renames; this one only breaks if botocore actually stops being forbidden.
     """
     assert _PYPROJECT.exists(), f"pyproject.toml not found at {_PYPROJECT}"
-    content = _PYPROJECT.read_text(encoding="utf-8")
-    # Find the 'Domain is pure (no external SDKs)' contract section and confirm botocore
-    # appears in its forbidden_modules block.
-    # Strategy: find the contract section, then check for botocore before the next [[
-    contract_start = content.find("Domain is pure (no external SDKs)")
-    assert contract_start != -1, "Could not find 'Domain is pure' contract in pyproject.toml"
-    # Extract text from contract start to next [[tool. section
-    next_section = content.find("[[tool.", contract_start + 1)
-    contract_block = content[contract_start:next_section] if next_section != -1 else content[contract_start:]
-    assert '"botocore"' in contract_block or "'botocore'" in contract_block, (
-        "botocore MUST appear in forbidden_modules of the 'Domain is pure (no external SDKs)' "
-        "contract. Without it, `from botocore.exceptions import X` in ports/domain/application "
-        "passes lint-imports green and the hexagonal boundary is broken."
+    config = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))
+    contracts = config["tool"]["importlinter"]["contracts"]
+
+    domain_forbids_botocore = any(
+        contract.get("type") == "forbidden"
+        and "mobeats_kb.domain" in contract.get("source_modules", [])
+        and "botocore" in contract.get("forbidden_modules", [])
+        for contract in contracts
+    )
+    assert domain_forbids_botocore, (
+        "botocore MUST appear in forbidden_modules of a 'forbidden' contract whose "
+        "source_modules include mobeats_kb.domain. Without it, "
+        "`from botocore.exceptions import X` in ports/domain/application passes "
+        "lint-imports green and the hexagonal boundary is broken."
     )
 
 

@@ -1,0 +1,336 @@
+# Spec: query-answering (delta — bloque-5-rag-engine)
+
+| Campo | Valor |
+|-------|-------|
+| Capability | `query-answering` |
+| Change | `bloque-5-rag-engine` |
+| Tarea roadmap | B5.7, B5.8 |
+| Trazabilidad proposal | §What Changes §4 "query_analyzer + generator + confidence"; §What Changes §5 "Grafo LangGraph + use cases"; §What Changes §6 "Cableado de endpoints + composition root"; §Riesgos R2 (RLS sin GUC = 0 filas o fuga), R3 (SLA P95 2000ms), R4 (grounding debil), R6 (confidence ausente en QueryResponse) |
+| Decisiones resueltas | AD-004 (RRF puro k=60 — ranking ordinal, cross-encoder diferido); AD-005 (confidence = min(1.0, top1_rrf / NORM) con NORM=2/(k+1), faithfulness RAGAS offline); D-retrieval (RetrievalPort nuevo, ChunkRepositoryPort puro escritura); D-grafo (LangGraph en rag/, nodos solo ports, composicion en api/routers/query.py); D-scope (/query + /validate, Doc Gen Worker diferido); D-citas (source_url + chunk_index, sin JOIN a sources); D-llm (ClaudeAdapter default claude-sonnet-4-6); D-tipado (RAGState TypedDict) |
+| ADR relacionados | ADR-028 (RRF/AD-004); ADR-029 (confidence/AD-005); ADR-030 (grafo LangGraph); ADR-026 (LLMPort/Claude); ADR-027 (RetrievalPort/pgvector cosine) |
+| Archivos afectados | `apps/backend/src/mobeats_kb/application/use_cases/query_knowledge.py` (reemplaza stub); `apps/backend/src/mobeats_kb/api/routers/query.py` (composition root real); `apps/backend/src/mobeats_kb/api/schemas/query.py` (agrega confidence); `apps/backend/tests/unit/use_cases/test_query_knowledge_use_case.py` (nuevo); `apps/backend/tests/integration/test_query_endpoint.py` (nuevo/amplia) |
+| Depende de | B5.1 (ClaudeAdapter / LLMPort); B5.3 (RetrievalPort + PgVectorRetrievalAdapter, semantic_search cosine bajo RLS); B5.3+B5.4 (hybrid-search-fusion: nodo retriever + reranker RRF, confidence AD-005); B5.5 (rag-graph: build_graph, RAGState, nodos query_analyzer/generator); B2 (set_tenant_guc, JWT claims con org_id); B3 (endpoint POST /query contrato base, require(Action.READ)) |
+| Habilita | B6 (frontend chat consume POST /query con confidence); B7 (observabilidad — spans del use case y el grafo); B5.10 (RAGAS eval usa las respuestas producidas por esta capability) |
+| Modo testing | **Strict TDD — pytest** — unit con ports mockeados (AsyncMock); integration con testcontainers (Postgres+pgvector + RLS org A/B, OpenSearch, Claude fake/mock, JWT RS256 real) |
+
+---
+
+## Nota de testing (Strict TDD)
+
+Esta capability es el punto de composicion del sistema RAG. Los tests DEBEN:
+
+- Existir y fallar (RED) antes de que `QueryKnowledgeUseCase.execute` real y el router
+  definitivo existan; la implementacion los hace pasar (GREEN).
+- **Unit**: mockear todos los ports con `AsyncMock` (`LLMPort`, `EmbeddingPort`,
+  `SearchPort`, `RetrievalPort`); construir `QueryKnowledgeUseCase` con esos mocks;
+  verificar que el use case invoca el grafo y mapea el resultado correctamente.
+  El nodo `generator` y la formula de `confidence` SON deterministas dado un estado fijo.
+- **Integration (testcontainers)**: Postgres+pgvector con datos reales de dos orgs (A y B);
+  OpenSearch con indices de ambas orgs; JWT RS256 emitido por fixture; `ClaudeAdapter`
+  reemplazado por un fake/stub que retorna respuesta fija; el test hace `POST /query`
+  sobre la app FastAPI real (TestClient o `httpx.AsyncClient`) y verifica el contrato
+  completo: 200, `answer`, `sources[]`, `confidence`, `status:"ok"`, aislamiento RLS.
+- El test de aislamiento RLS DEBE usar el path HTTP real (no llamar directamente al
+  adapter) para probar que `set_tenant_guc` se ejecuta antes del retrieval cosine.
+- NO llamar a la API de Anthropic real en ninguna suite (unit ni integration).
+- `import-linter`: `rag/` MUST NOT importar `infrastructure`; `anthropic` MUST
+  estar solo en `infrastructure/adapters/llm/`; verificado con `uv run lint-imports`.
+
+El test de RED canonico es `test_query_knowledge_use_case_returns_answer_sources_and_confidence`:
+falla porque `QueryKnowledgeUseCase.execute` aun delega al stub `not_implemented_until_b5`.
+
+Runner:
+```
+uv run pytest apps/backend/tests/unit/use_cases/test_query_knowledge_use_case.py -v --tb=short
+uv run pytest apps/backend/tests/integration/test_query_endpoint.py -v --tb=short
+```
+
+---
+
+## ADDED Requirements
+
+### Requirement: query-knowledge-use-case-inyecta-retrieval-port
+
+`QueryKnowledgeUseCase` MUST aceptar `RetrievalPort` como dependencia en su constructor,
+ademas de `EmbeddingPort`, `SearchPort` y `LLMPort`. El use case MUST construir el grafo
+invocando `build_graph(llm=..., embedding=..., search=..., retrieval=...)` con los ports
+inyectados. MUST NOT instanciar ningun adaptador concreto (`PgVectorRetrievalAdapter`,
+`ClaudeAdapter`, etc.) dentro del use case — los adaptadores MUST provenir del exterior
+(composition root). El use case MUST quedar en la capa `application/` y MUST NOT importar
+`mobeats_kb.infrastructure` ni `mobeats_kb.rag` directamente salvo por el factory
+`build_graph` (que vive en `mobeats_kb.rag` — capa permitida segun el grafo de capas).
+
+#### Scenario: QueryKnowledgeUseCase acepta RetrievalPort en el constructor
+
+- **GIVEN** instancias mock de `LLMPort`, `EmbeddingPort`, `SearchPort` y `RetrievalPort`
+- **WHEN** `uc = QueryKnowledgeUseCase(embedding=mock_emb, search=mock_search, llm=mock_llm, retrieval=mock_retrieval)`
+- **THEN** no lanza excepcion y el atributo `uc.retrieval` (o equivalente) referencia el mock
+- _Verificacion pytest:_ `test_query_knowledge_use_case_accepts_retrieval_port`
+
+#### Scenario: QueryKnowledgeUseCase no instancia adaptadores concretos
+
+- **GIVEN** el codigo fuente de `query_knowledge.py`
+- **WHEN** se ejecuta `uv run lint-imports`
+- **THEN** exit code 0 (el modulo NO importa `mobeats_kb.infrastructure`)
+- _Verificacion pytest:_ `test_lint_imports_query_knowledge_no_infrastructure_import`
+
+---
+
+### Requirement: execute-retorna-answer-sources-confidence
+
+`QueryKnowledgeUseCase.execute(question: str, project_id: str, org_id: str, top_k: int)`
+MUST invocar el grafo compilado con `await graph.ainvoke(state)` donde el `RAGState`
+inicial MUST contener al menos `question`, `project_id`, `org_id` y `top_k`. El metodo
+MUST retornar un `dict` con las claves `answer: str`, `sources: list[dict]` y
+`confidence: float | None`. Cada elemento de `sources` MUST contener al menos
+`source_url: str` y `chunk_index: int` (D-citas). Si el grafo retorna `confidence=None`
+(no hubo hits), el use case MUST propagarlo como `None` sin convertirlo a `0.0`.
+
+#### Scenario: execute con contexto suficiente retorna answer, sources y confidence
+
+- **GIVEN** un grafo mock que resuelve `ainvoke` con
+  `{"answer": "resp", "sources": [{"source_url": "s3://b/doc.pdf", "chunk_index": 2}], "confidence": 0.82}`
+- **AND** `QueryKnowledgeUseCase` construido con ports mock
+- **WHEN** `await uc.execute(question="q", project_id="p1", org_id="org1", top_k=5)`
+- **THEN** retorna `{"answer": "resp", "sources": [...], "confidence": 0.82}`
+- _Verificacion pytest:_ `test_query_knowledge_use_case_returns_answer_sources_and_confidence`
+
+#### Scenario: execute propaga confidence None cuando el grafo no tiene hits
+
+- **GIVEN** un grafo mock que resuelve con `{"answer": "No hay informacion...", "sources": [], "confidence": None}`
+- **WHEN** `await uc.execute(question="q", project_id="p1", org_id="org1", top_k=5)`
+- **THEN** el resultado contiene `confidence=None` (no `0.0`)
+- _Verificacion pytest:_ `test_query_knowledge_use_case_propagates_none_confidence`
+
+#### Scenario: execute construye el RAGState inicial con los parametros correctos
+
+- **GIVEN** un grafo mock que captura el estado recibido en `ainvoke`
+- **WHEN** `await uc.execute(question="que es un acorde?", project_id="proj-42", org_id="org-7", top_k=8)`
+- **THEN** el estado pasado al grafo contiene
+  `{"question": "que es un acorde?", "project_id": "proj-42", "org_id": "org-7", "top_k": 8}`
+- _Verificacion pytest:_ `test_execute_builds_rag_state_with_correct_fields`
+
+---
+
+### Requirement: query-response-expone-confidence
+
+`QueryResponse` en `api/schemas/query.py` MUST agregar el campo `confidence: float | None`
+(valor por defecto `None` para no romper clientes existentes que omiten el campo).
+El campo MUST ser aditivo: los tests de B3 que construyen `QueryResponse` sin `confidence`
+MUST seguir pasando sin modificacion. SHOULD documentarse en el schema (docstring o
+`Field(description=...)`) que el valor deriva de los scores RRF de retrieval y NO mide
+faithfulness del LLM.
+
+#### Scenario: QueryResponse acepta confidence como campo opcional con default None
+
+- **GIVEN** la clase `QueryResponse`
+- **WHEN** `r = QueryResponse(answer="a", sources=[], status="ok")`  (sin pasar confidence)
+- **THEN** `r.confidence is None` sin lanzar excepcion
+- _Verificacion pytest:_ `test_query_response_confidence_defaults_to_none`
+
+#### Scenario: QueryResponse serializa confidence correctamente cuando se provee
+
+- **GIVEN** `r = QueryResponse(answer="a", sources=[], status="ok", confidence=0.75)`
+- **WHEN** `r.model_dump()` (Pydantic v2) o `r.dict()`
+- **THEN** el dict contiene `{"confidence": 0.75, ...}`
+- _Verificacion pytest:_ `test_query_response_serializes_confidence`
+
+#### Scenario: QueryResponse serializa confidence como null cuando es None
+
+- **GIVEN** `r = QueryResponse(answer="a", sources=[], status="ok", confidence=None)`
+- **WHEN** `r.model_dump()`
+- **THEN** el dict contiene `{"confidence": null, ...}` (o `None` en Python)
+- _Verificacion pytest:_ `test_query_response_serializes_none_confidence_as_null`
+
+---
+
+### Requirement: router-composition-root-set-tenant-guc-antes-de-retrieval
+
+El handler `POST /query` en `api/routers/query.py` MUST instanciar `PgVectorRetrievalAdapter`
+dentro de la sesion activa y MUST invocar `set_tenant_guc(conn, claims)` ANTES de
+construir el use case o invocar el grafo. El orden MUST ser:
+1. Abrir sesion y transaccion (`async with sm() as session: async with session.begin():`).
+2. Obtener la conexion (`conn = await session.connection()`).
+3. Llamar `await set_tenant_guc(conn, claims)`.
+4. Instanciar `PgVectorRetrievalAdapter(conn)`.
+5. Construir `QueryKnowledgeUseCase(embedding, search, llm, retrieval)`.
+6. `await uc.execute(...)`.
+7. Retornar `QueryResponse(...)`.
+
+El router MUST obtener `LLMPort`, `EmbeddingPort` y `SearchPort` via `Depends`
+(singletons `lru_cache` analogos a `get_auth_port`). `PgVectorRetrievalAdapter` MUST
+instanciarse por-request (no singleton) porque lleva la conexion de la txn activa.
+El campo `org_id` MUST tomarse de los `claims` JWT (nunca del body). El campo
+`project_id` MUST tomarse del body (`QueryRequest`).
+
+MUST reemplazar el stub `not_implemented_until_b5` completamente; ese stub MUST NOT
+existir en el handler definitivo.
+
+#### Scenario: POST /query con JWT analyst retorna 200 con answer, sources, confidence y status ok
+
+- **GIVEN** la app FastAPI con `POST /query` cableado al use case real
+- **AND** un JWT RS256 valido con rol `analyst` y `org_id="org-test"`
+- **AND** `QueryRequest(project_id="proj-1", question="que es un acorde?", top_k=5)`
+- **AND** `ClaudeAdapter` reemplazado por un fake que retorna `{"answer": "Un acorde es...", "sources": [...], "confidence": 0.78}`
+- **WHEN** `POST /query` con el JWT y el body anterior
+- **THEN** HTTP 200
+- **AND** body JSON contiene `{"answer": "Un acorde es...", "sources": [...], "confidence": 0.78, "status": "ok"}`
+- _Verificacion pytest:_ `test_post_query_with_analyst_jwt_returns_200_with_answer_sources_confidence`
+
+#### Scenario: POST /query sin token retorna 401 RFC 7807
+
+- **GIVEN** la app FastAPI con `POST /query`
+- **AND** ningun header `Authorization`
+- **WHEN** `POST /query` con body valido
+- **THEN** HTTP 401
+- **AND** body JSON contiene `{"type": ..., "status": 401, ...}` (formato RFC 7807 o equivalente del proyecto)
+- _Verificacion pytest:_ `test_post_query_without_token_returns_401`
+
+#### Scenario: POST /query con rol viewer retorna 200 (READ permitido)
+
+- **GIVEN** un JWT RS256 con rol `viewer` y `org_id="org-test"`
+- **WHEN** `POST /query` con body valido
+- **THEN** HTTP 200 (viewer tiene permiso READ segun RBAC de B2)
+- _Verificacion pytest:_ `test_post_query_with_viewer_role_returns_200`
+
+#### Scenario: set_tenant_guc se invoca antes del retrieval cosine
+
+- **GIVEN** un spy/mock de `set_tenant_guc` que registra el orden de llamadas
+- **AND** un spy de `PgVectorRetrievalAdapter.semantic_search`
+- **WHEN** `POST /query` exitoso
+- **THEN** `set_tenant_guc` se llama ANTES que `semantic_search`
+- _Verificacion pytest:_ `test_set_tenant_guc_called_before_semantic_search`
+
+---
+
+### Requirement: aislamiento-rls-org-a-no-ve-chunks-de-org-b
+
+El retrieval cosine de `PgVectorRetrievalAdapter` bajo RLS MUST garantizar que una query
+autenticada como `org-A` NO retorne chunks cuyo `org_id` sea `org-B`. La garantia MUST
+verificarse por el path HTTP real (`POST /query` con JWT de `org-A`) y no solo llamando
+directamente al adapter. El test MUST usar testcontainers (Postgres+pgvector real con la
+misma policy RLS del schema de produccion).
+
+#### Scenario: org-A no puede ver chunks de org-B a traves del path HTTP real
+
+- **GIVEN** un Postgres testcontainer con la policy RLS `tenant_isolation_chunks` activa
+- **AND** chunks de `org-B` insertados en la tabla `chunks` con `project_id="proj-B"`
+- **AND** chunks de `org-A` insertados con `project_id="proj-A"`
+- **AND** JWT RS256 con `org_id="org-A"` y `project_id="proj-A"` en el body
+- **AND** `ClaudeAdapter` fake configurado para responder con los chunks recibidos
+- **WHEN** `POST /query` con el JWT de `org-A` preguntando por contenido que SOLO existe en chunks de `org-B`
+- **THEN** HTTP 200
+- **AND** `sources` en la respuesta NO contiene ningun `source_url` ni `chunk_index` de los chunks de `org-B`
+- **AND** `answer` declara falta de informacion (el generador recibio 0 chunks de contexto relevante)
+- _Verificacion pytest:_ `test_rls_org_a_cannot_see_org_b_chunks_via_http_path`
+
+#### Scenario: org-A ve sus propios chunks correctamente bajo RLS
+
+- **GIVEN** el mismo Postgres testcontainer con RLS activo
+- **AND** JWT RS256 con `org_id="org-A"` y chunks de `org-A` con `project_id="proj-A"`
+- **WHEN** `POST /query` preguntando por contenido presente en los chunks de `org-A`
+- **THEN** HTTP 200
+- **AND** `sources` contiene al menos un entry con `source_url` de un chunk de `org-A`
+- **AND** `confidence > 0`
+- _Verificacion pytest:_ `test_rls_org_a_sees_own_chunks_correctly`
+
+---
+
+### Requirement: respuesta-sin-contexto-suficiente-declara-falta-de-info
+
+Cuando el retrieval no encuentra chunks relevantes para la pregunta (0 hits o todos con
+score RRF muy bajo), el nodo `generator` MUST recibir una lista de chunks vacia o
+insuficiente y MUST retornar una respuesta que declare explicitamente la falta de
+informacion (PRD §5.3 grounding estricto). El use case MUST retornar `confidence=0.0`
+(no `None`) cuando hay 0 hits en el reranker (AD-005: `confidence=0.0` si no hay hits).
+El campo `sources` MUST ser lista vacia `[]`.
+
+MUST NOT inventar informacion ni responder con contenido no fundamentado en los chunks.
+
+#### Scenario: pregunta sin contexto suficiente retorna answer declarando falta de info y confidence 0
+
+- **GIVEN** un proyecto sin chunks indexados (o con chunks irrelevantes para la pregunta)
+- **AND** JWT valido de `org-test`
+- **WHEN** `POST /query` con `{"project_id": "proj-empty", "question": "explica la teoria de cuerdas", "top_k": 5}`
+- **THEN** HTTP 200
+- **AND** `confidence == 0.0`
+- **AND** `sources == []`
+- **AND** `answer` contiene texto que indica que no hay informacion suficiente en la base de conocimiento (no inventa respuesta)
+- _Verificacion pytest:_ `test_query_without_context_returns_no_info_declaration_and_zero_confidence`
+
+#### Scenario: confidence es 0.0 (no None) cuando no hay hits en el reranker
+
+- **GIVEN** un grafo donde el reranker produce lista vacia
+- **AND** la formula AD-005: `confidence = 0.0` cuando no hay hits
+- **WHEN** `await uc.execute(question="q", project_id="p", org_id="o", top_k=5)`
+- **THEN** `result["confidence"] == 0.0` (float, no None)
+- **AND** `result["sources"] == []`
+- _Verificacion pytest:_ `test_confidence_is_zero_float_when_no_hits`
+
+---
+
+### Requirement: stub-not-implemented-reemplazado
+
+El stub `not_implemented_until_b5` que B3 dejo en `api/routers/query.py` MUST ser
+eliminado completamente del handler `POST /query`. Una vez aplicada esta capability,
+`POST /query` MUST invocar el use case real. MUST NOT existir ninguna rama de codigo en
+el handler que retorne `{"status": "not_implemented_until_b5"}`.
+
+#### Scenario: POST /query no retorna not_implemented_until_b5
+
+- **GIVEN** la app con el router definitivo de B5.8
+- **AND** un JWT valido
+- **WHEN** `POST /query` con body valido
+- **THEN** HTTP 200 con answer real (o 4xx por validacion)
+- **AND** el body NO contiene `"not_implemented_until_b5"` en ninguna clave
+- _Verificacion pytest:_ `test_post_query_does_not_return_not_implemented_stub`
+
+---
+
+### Requirement: contrato-completo-post-query-json-schema
+
+El endpoint `POST /query` MUST aceptar `QueryRequest` con los campos
+`project_id: str`, `question: str` y `top_k: int` (con default razonable, MAY ser 10).
+MUST retornar `QueryResponse` con al menos `answer: str`, `sources: list[dict]`,
+`confidence: float | None` y `status: str`. Los campos de `sources` MUST incluir
+`source_url: str` y `chunk_index: int` en cada elemento (D-citas). MUST NOT incluir
+campos privados como `org_id` en la respuesta (el org_id viene del claim JWT, no del body
+ni de la respuesta).
+
+#### Scenario: QueryRequest valida los campos requeridos
+
+- **GIVEN** la clase `QueryRequest`
+- **WHEN** se construye con `QueryRequest(project_id="p", question="q", top_k=5)`
+- **THEN** no lanza excepcion y los campos son accesibles
+- _Verificacion pytest:_ `test_query_request_validates_required_fields`
+
+#### Scenario: sources en QueryResponse contiene source_url y chunk_index
+
+- **GIVEN** `QueryResponse` con `sources=[{"source_url": "s3://b/f.pdf", "chunk_index": 3, ...}]`
+- **WHEN** `r.model_dump()`
+- **THEN** cada elemento de `sources` contiene `source_url` y `chunk_index`
+- _Verificacion pytest:_ `test_query_response_sources_contain_source_url_and_chunk_index`
+
+---
+
+> **Nota de reconciliacion design-vs-proposal:**
+>
+> 1. **confidence=0.0 vs confidence=None cuando no hay hits**: el design (AD-005) especifica
+>    `confidence = 0.0` cuando no hay hits. El proposal menciona `confidence: float | None`
+>    en el schema sin aclarar el caso de 0 hits. Esta spec toma AD-005 del design como
+>    autoritativo: el use case retorna `confidence=0.0` (no `None`) ante 0 hits; `None`
+>    se reserva para cuando el calculo no se puede completar por otro motivo (error en
+>    el reranker). El campo del schema sigue siendo `float | None` para cubrirlos ambos.
+>
+> 2. **Rol de QueryKnowledgeUseCase**: el design (§7) es explicito en que el use case
+>    recibe `RetrievalPort` en el constructor (hoy no lo hace). El proposal (§5) lo
+>    menciona tambien. Ambos coinciden — no hay conflicto; es una adicion pura.
+>
+> 3. **`get_llm_adapter` y demas Depends**: el design (§7) los nombra como singletons
+>    `lru_cache` analogos a `get_auth_port`. El proposal no entra en ese detalle. Esta
+>    spec adopta el patron del design sin restringir el nombre exacto de la funcion
+>    (el apply elige el nombre concreto siguiendo la convencion del proyecto).
+>
+> 4. **`top_k` default**: el design no fija un valor default para `top_k` en el schema.
+>    El proposal tampoco. Esta spec indica MAY ser 10, consistent con la mayoria de
+>    implementaciones RAG. El apply puede elegir otro valor siempre que sea documentado.

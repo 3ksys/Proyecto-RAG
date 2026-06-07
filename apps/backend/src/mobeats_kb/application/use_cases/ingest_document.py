@@ -247,6 +247,11 @@ class IngestDocumentUseCase:
                         "org_id": str(chunk.org_id.value),
                         "project_id": str(chunk.project_id.value),
                         "source_id": str(chunk.source_id.value),
+                        # B5 F3: index source_url so BM25-only (lexical) hits can be
+                        # cited at retrieval time. pgvector chunks carry source_url in
+                        # the row; OpenSearch did NOT — a lexical-only chunk had no URL
+                        # to cite. Additive field; chunk.source_url is a plain str.
+                        "source_url": chunk.source_url,
                         "chunk_index": chunk.chunk_index,
                         "language": chunk.language,
                     },

@@ -82,11 +82,21 @@ from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
     ValkeyBlacklistAdapter,
 )
+from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
+    OllamaEmbeddingAdapter,
+)
+from mobeats_kb.infrastructure.adapters.llm.claude_adapter import ClaudeAdapter
+from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
+    OpenSearchSearchAdapter,
+)
 from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import AuthPort, Claims
+from mobeats_kb.ports.embedding_port import EmbeddingPort
+from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.queue_port import QueuePort
+from mobeats_kb.ports.search_port import SearchPort
 from mobeats_kb.ports.storage_port import StoragePort
 
 
@@ -243,3 +253,69 @@ def get_storage_port() -> StoragePort:
         region=settings.storage_region,
         bucket_raw=settings.storage_bucket_raw,
     )
+
+
+# ---------------------------------------------------------------------------
+# LLM, Embedding, Search singletons (F6 — RAG pipeline composition root)
+# ---------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def get_llm_adapter() -> LLMPort:
+    """Return the SINGLETON ``ClaudeAdapter`` (one client, reused per request).
+
+    Memoized: the same Anthropic AsyncAnthropic client is reused across requests,
+    preserving the in-memory prompt cache and avoiding redundant client construction.
+
+    Settings (zero code change for model swap):
+        LLM_MODEL=claude-sonnet-4-6  (default)
+        LLM_MAX_TOKENS=2048          (default)
+        ANTHROPIC_API_KEY=<secret>   (required, K8s Secret)
+
+    Tests override this via ``app.dependency_overrides[get_llm_adapter]``.
+    """
+    settings = get_settings()
+    return ClaudeAdapter(
+        api_key=settings.anthropic_api_key.get_secret_value(),
+        model=settings.llm_model,
+        max_tokens=settings.llm_max_tokens,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_embedding_adapter() -> EmbeddingPort:
+    """Return the SINGLETON ``OllamaEmbeddingAdapter`` (one base_url, reused).
+
+    Memoized: one adapter per process. In production the adapter creates a fresh
+    httpx.AsyncClient per call (no lifecycle management complexity — see ollama_adapter.py).
+
+    Settings (zero code change for provider swap):
+        OLLAMA_BASE_URL=http://mobeats-kb-ollama:11434  (default)
+        EMBEDDING_MODEL=bge-m3                          (default, 1024 dims D1)
+        OLLAMA_TIMEOUT_SECONDS=30                       (default, D7)
+
+    Tests override this via ``app.dependency_overrides[get_embedding_adapter]``.
+    """
+    settings = get_settings()
+    return OllamaEmbeddingAdapter(
+        base_url=settings.ollama_base_url,
+        model=settings.embedding_model,
+        timeout_s=float(settings.ollama_timeout_seconds),
+    )
+
+
+@lru_cache(maxsize=1)
+def get_search_adapter() -> SearchPort:
+    """Return the SINGLETON ``OpenSearchSearchAdapter`` (one AsyncOpenSearch client).
+
+    Memoized: the opensearch-py AsyncOpenSearch client holds a connection pool
+    (aiohttp session). One adapter per process is correct — per-request construction
+    would leak connections (same pattern as the auth/storage adapters).
+
+    Settings (zero code change for provider swap):
+        OPENSEARCH_URL=http://opensearch-master:9200  (default)
+
+    Tests override this via ``app.dependency_overrides[get_search_adapter]``.
+    """
+    settings = get_settings()
+    return OpenSearchSearchAdapter(base_url=settings.opensearch_url)

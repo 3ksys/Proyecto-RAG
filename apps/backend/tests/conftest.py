@@ -348,3 +348,118 @@ def ollama_embed_response() -> Callable[..., dict[str, Any]]:
         return {"embeddings": [[0.1] * dim for _ in range(n_inputs)]}
 
     return _make
+
+
+# =============================================================================
+# B5.1 — Ensure ANTHROPIC_API_KEY is always set in the test environment.
+# This prevents ValidationError from the required Settings.anthropic_api_key
+# field in tests that instantiate Settings() without the env var (e.g. B4 settings
+# tests). The test_settings_llm tests that verify "raises on missing" use
+# monkeypatch.delenv("ANTHROPIC_API_KEY") to temporarily unset it.
+# =============================================================================
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Set ANTHROPIC_API_KEY in os.environ BEFORE any fixture runs (the earliest hook).
+
+    Settings.anthropic_api_key (B5.1) is REQUIRED (no default). Integration fixtures
+    (e.g. pg_container, scope="module") run `alembic upgrade head` in a SUBPROCESS that
+    inherits os.environ — and alembic's env.py builds Settings() at import time. A
+    function-scoped autouse fixture runs AFTER the module-scoped container fixture, so
+    its monkeypatch is NOT yet in os.environ when the subprocess starts → ValidationError
+    breaks ALL integration suites (B2-B5). Setting it here guarantees the subprocess
+    inherits the key. (Regression caught by the B5 F1/F2 adversarial review.)
+    """
+    os.environ.setdefault("ANTHROPIC_API_KEY", "sk-test-dummy")
+
+
+@pytest.fixture(autouse=True)
+def _set_anthropic_api_key_for_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set a dummy ANTHROPIC_API_KEY env var for all tests.
+
+    This is a test-environment concern only — production provides the real key
+    via the K8s Secret mobeats-kb-anthropic-secret. The dummy value here prevents
+    ValidationError in tests that construct Settings() without the field.
+    """
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-dummy")
+    # Also clear the lru_cache so subsequent Settings() calls see the new env var.
+    from mobeats_kb.api.settings import get_settings
+
+    get_settings.cache_clear()
+    yield  # type: ignore[misc]
+    # Cleanup: clear cache again so the next test gets a fresh Settings().
+    get_settings.cache_clear()
+
+
+# =============================================================================
+# B5.0 Fake LLM — ANDAMIAJE (duck-types LLMPort: generate/stream/generate_tool)
+# =============================================================================
+
+
+class _FakeLLM:
+    """Configurable LLMPort test double — duck-typed, no anthropic SDK, no network.
+
+    Implements the LLMPort surface that B5 nodes use: generate(), stream() and
+    generate_tool() (the latter is added to the LLMPort ABC in B5.1). Records each
+    call in .calls so graph/node tests can assert call order and arguments.
+    The ClaudeAdapter UNIT tests mock the anthropic SDK directly; this fake is for the
+    rag/ graph layer (nodes depend on the port surface, not on the concrete adapter).
+    """
+
+    def __init__(
+        self,
+        *,
+        generate_return: str = "respuesta de prueba",
+        tool_return: dict[str, Any] | None = None,
+    ) -> None:
+        self._generate_return = generate_return
+        self._tool_return = tool_return if tool_return is not None else {}
+        self.calls: list[tuple[str, Any, Any]] = []
+
+    async def generate(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> str:
+        self.calls.append(("generate", system, messages))
+        return self._generate_return
+
+    async def stream(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+    ):
+        self.calls.append(("stream", system, messages))
+        for token in self._generate_return.split():
+            yield token
+
+    async def generate_tool(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_choice: Any = None,
+    ) -> dict[str, Any]:
+        self.calls.append(("generate_tool", system, messages))
+        return self._tool_return
+
+
+@pytest.fixture
+def fake_llm() -> Callable[..., _FakeLLM]:
+    """Factory of a configurable LLMPort fake for B5 node/graph/endpoint tests.
+
+    Usage: ``llm = fake_llm(generate_return="...", tool_return={"intent": "query"})``.
+    Duck-types the LLMPort surface (generate/stream/generate_tool) — no SDK, no network.
+    """
+
+    def _make(
+        *,
+        generate_return: str = "respuesta de prueba",
+        tool_return: dict[str, Any] | None = None,
+    ) -> _FakeLLM:
+        return _FakeLLM(generate_return=generate_return, tool_return=tool_return)
+
+    return _make
