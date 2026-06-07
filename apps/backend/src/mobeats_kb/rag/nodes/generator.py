@@ -1,0 +1,72 @@
+"""generator — RAG node that produces a grounded answer from retrieved chunks.
+
+Factory: make_generator(llm: LLMPort) -> async node callable.
+
+Hexagonal rule: depends ONLY on injected LLMPort and the RetrievedChunk dataclass
+from ports.retrieval_port. MUST NOT import mobeats_kb.infrastructure or any vendor SDK.
+
+Fail-closed: LLMUnavailableError and LLMResponseError are NOT caught here —
+they propagate to the caller (LangGraph error handler or the router).
+
+Grounding contract (PRD §5.3): the system prompt forces the LLM to answer
+ONLY from the provided chunks and cite sources. If no context is available,
+the LLM must explicitly declare so — it MUST NOT invent information.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from mobeats_kb.ports.llm_port import LLMPort
+from mobeats_kb.ports.retrieval_port import RetrievedChunk
+from mobeats_kb.rag.state import RAGState
+
+_GROUNDING_SYSTEM_PROMPT = (
+    "Responde SOLO con informacion de los fragmentos provistos. "
+    "Cita la fuente (source_url) de cada afirmacion. "
+    "Si los fragmentos no contienen la respuesta, di explicitamente que no hay "
+    "informacion suficiente en la base de conocimiento. "
+    "NUNCA inventes."
+)
+
+
+def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any]]]:
+    """Return an async RAG node that generates a grounded answer.
+
+    Args:
+        llm: An injected LLMPort implementation.
+
+    Returns:
+        An async callable suitable for use as a LangGraph node.
+        The node returns a partial state dict with keys: answer, sources.
+        Confidence is NOT set here — it is already set by the reranker node.
+    """
+
+    async def generator(state: RAGState) -> dict[str, Any]:
+        chunks: list[RetrievedChunk] = state.get("reranked_chunks", [])  # type: ignore[assignment]
+
+        # Build a numbered, attributed context block for the LLM.
+        context_parts = [
+            f"[{i}] (fuente: {c.source_url})\n{c.text}"
+            for i, c in enumerate(chunks, start=1)
+        ]
+        question = state["question"]
+        if context_parts:
+            user_msg = question + "\n\n" + "\n\n".join(context_parts)
+        else:
+            user_msg = question
+
+        answer = await llm.generate(
+            system=_GROUNDING_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": user_msg}],
+        )
+
+        sources = [
+            {"source_url": c.source_url, "chunk_index": c.chunk_index}
+            for c in chunks
+        ]
+
+        return {"answer": answer, "sources": sources}
+
+    return generator

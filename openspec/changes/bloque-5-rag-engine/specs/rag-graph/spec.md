@@ -58,7 +58,7 @@ con los tipos indicados:
 - `filters: dict` — filtros extras extraidos por el `query_analyzer` (ej. `source_type`)
 - `semantic_hits: list` — resultado de `RetrievalPort.semantic_search` (lista de `RetrievedChunk`)
 - `lexical_hits: list` — resultado de `SearchPort.lexical_search` (lista de dicts)
-- `reranked_chunks: list` — resultado del nodo `reranker` (lista de dicts con `chunk_id`, `rrf_score`, `text`, `source_url`, `chunk_index`)
+- `reranked_chunks: list` — resultado del nodo `reranker`: **lista de `RetrievedChunk`** (frozen dataclass: `chunk_id`, `text`, `source_url`, `chunk_index`, `score`), ordenada por RRF. Acceso por ATRIBUTO (`c.source_url`), NO por dict. El `rrf_score` se usa solo para ordenar y para `confidence`; NO se almacena en el chunk (reconciliacion con `hybrid-search-fusion` — gana la implementacion de F3)
 - `answer: str | None` — respuesta generada por el `generator` (solo path query)
 - `sources: list[dict]` — citas: lista de `{"source_url": str, "chunk_index": int}` (D-citas)
 - `confidence: float | None` — heuristica de retrieval AD-005: `min(1.0, top1_rrf / NORM)` donde `NORM = 2/(k+1)` con k=60; `0.0` si no hay hits; `None` antes del reranker

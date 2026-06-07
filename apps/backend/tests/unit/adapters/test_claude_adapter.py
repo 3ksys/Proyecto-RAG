@@ -23,12 +23,7 @@ import pytest
 
 # These imports will fail RED until the adapter is created.
 from mobeats_kb.infrastructure.adapters.llm.claude_adapter import ClaudeAdapter
-from mobeats_kb.infrastructure.adapters.llm.exceptions import (
-    LLMError,
-    LLMResponseError,
-    LLMUnavailableError,
-)
-from mobeats_kb.ports.llm_port import LLMPort
+from mobeats_kb.ports.llm_port import LLMError, LLMPort, LLMResponseError, LLMUnavailableError
 
 
 # ---------------------------------------------------------------------------
