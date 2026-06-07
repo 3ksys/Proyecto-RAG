@@ -1,0 +1,165 @@
+"""Tests for rag/nodes/validator.py — make_validator factory.
+
+TDD cycle (F5):
+  RED  — these tests fail because validator.py does not exist yet.
+  GREEN — create src/mobeats_kb/rag/nodes/validator.py.
+
+No Docker. LLM port is faked via AsyncMock.
+"""
+
+from __future__ import annotations
+
+import inspect
+from collections.abc import Awaitable, Callable
+from unittest.mock import AsyncMock
+
+import pytest
+
+from mobeats_kb.ports.llm_port import LLMUnavailableError
+from mobeats_kb.ports.retrieval_port import RetrievedChunk
+
+
+# ---------------------------------------------------------------------------
+# make_validator — basic shape
+# ---------------------------------------------------------------------------
+
+
+def test_make_validator_returns_async_callable():
+    from mobeats_kb.rag.nodes.validator import make_validator
+
+    llm = AsyncMock()
+    embedding = AsyncMock()
+    retrieval = AsyncMock()
+    search = AsyncMock()
+
+    node = make_validator(llm, embedding, retrieval, search)
+    assert callable(node)
+    assert inspect.iscoroutinefunction(node)
+
+
+# ---------------------------------------------------------------------------
+# Validator node behaviour
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_validator_node_extracts_is_valid_and_issues():
+    """generate_tool -> {"is_valid": True, "issues": [], "suggestions": ["x"]}
+    -> partial update has those keys mapped correctly.
+    """
+    from mobeats_kb.rag.nodes.validator import make_validator
+
+    llm = AsyncMock()
+    llm.generate_tool = AsyncMock(
+        return_value={"is_valid": True, "issues": [], "suggestions": ["x"]}
+    )
+    embedding = AsyncMock()
+    retrieval = AsyncMock()
+    search = AsyncMock()
+
+    node = make_validator(llm, embedding, retrieval, search)
+
+    chunk = RetrievedChunk(
+        chunk_id="c1",
+        text="reference text",
+        source_url="s3://b/d.pdf",
+        chunk_index=0,
+        score=0.8,
+    )
+    state = {
+        "test_case": {"title": "TC-1", "steps": ["step A"]},
+        "reranked_chunks": [chunk],
+    }
+
+    result = await node(state)
+
+    assert result["is_valid"] is True
+    assert result["issues"] == []
+    assert result["suggestions"] == ["x"]
+
+
+@pytest.mark.asyncio
+async def test_validator_node_calls_generate_tool_with_validate_schema():
+    """The tool spec passed to generate_tool MUST have:
+    - name == "validate"
+    - properties.is_valid + properties.issues
+    - tool_choice forces {"type": "tool", "name": "validate"}
+    """
+    from mobeats_kb.rag.nodes.validator import make_validator
+
+    llm = AsyncMock()
+    llm.generate_tool = AsyncMock(
+        return_value={"is_valid": False, "issues": ["missing step"], "suggestions": []}
+    )
+    embedding = AsyncMock()
+    retrieval = AsyncMock()
+    search = AsyncMock()
+
+    node = make_validator(llm, embedding, retrieval, search)
+
+    state = {
+        "test_case": {"title": "TC-2"},
+        "reranked_chunks": [],
+    }
+    await node(state)
+
+    call_kwargs = llm.generate_tool.call_args.kwargs
+    tools = call_kwargs["tools"]
+    tool_choice = call_kwargs["tool_choice"]
+
+    assert len(tools) >= 1
+    validate_tool = next((t for t in tools if t["name"] == "validate"), None)
+    assert validate_tool is not None, "Expected a tool named 'validate'"
+
+    props = validate_tool["input_schema"]["properties"]
+    assert "is_valid" in props
+    assert "issues" in props
+
+    assert tool_choice == {"type": "tool", "name": "validate"}
+
+
+@pytest.mark.asyncio
+async def test_validator_propagates_llm_unavailable_error():
+    """LLMUnavailableError from generate_tool MUST propagate (fail-closed)."""
+    from mobeats_kb.rag.nodes.validator import make_validator
+
+    llm = AsyncMock()
+    llm.generate_tool = AsyncMock(side_effect=LLMUnavailableError("llm down"))
+    embedding = AsyncMock()
+    retrieval = AsyncMock()
+    search = AsyncMock()
+
+    node = make_validator(llm, embedding, retrieval, search)
+
+    state = {
+        "test_case": {"title": "TC-3"},
+        "reranked_chunks": [],
+    }
+
+    with pytest.raises(LLMUnavailableError):
+        await node(state)
+
+
+@pytest.mark.asyncio
+async def test_validator_node_suggestions_missing_maps_to_none():
+    """When generate_tool omits "suggestions" (it is optional, NOT in `required`),
+    the node MUST map it to None via .get — not raise KeyError. Pins the optional-field
+    contract so a regression to result["suggestions"] (bracket access) fails RED.
+    """
+    from mobeats_kb.rag.nodes.validator import make_validator
+
+    llm = AsyncMock()
+    # No "suggestions" key — only the required is_valid + issues.
+    llm.generate_tool = AsyncMock(return_value={"is_valid": True, "issues": []})
+    embedding = AsyncMock()
+    retrieval = AsyncMock()
+    search = AsyncMock()
+
+    node = make_validator(llm, embedding, retrieval, search)
+
+    state = {"test_case": {"title": "TC-4"}, "reranked_chunks": []}
+    result = await node(state)
+
+    assert result["is_valid"] is True
+    assert result["issues"] == []
+    assert result["suggestions"] is None  # graceful default, no KeyError

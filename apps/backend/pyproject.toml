@@ -142,8 +142,8 @@ name = "Hexagonal layers are respected"
 type = "layers"
 layers = [
     "mobeats_kb.api",
-    "mobeats_kb.rag",
     "mobeats_kb.application",
+    "mobeats_kb.rag",
     "mobeats_kb.ports",
     "mobeats_kb.domain",
 ]

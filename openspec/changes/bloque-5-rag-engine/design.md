@@ -16,7 +16,9 @@
 
 ## 0. Frontera arquitectónica (la restricción que ordena todo)
 
-`import-linter` (verificado): capas `mobeats_kb.api > mobeats_kb.rag > mobeats_kb.application > mobeats_kb.ports > mobeats_kb.domain`. **`mobeats_kb.infrastructure` NO está en la cadena**, y `rag` está por encima de `application`/`ports` pero **no puede importar `infrastructure`**. `anthropic` está en `forbidden_modules` (domain/application/ports).
+`import-linter` (verificado): capas `mobeats_kb.api > mobeats_kb.application > mobeats_kb.rag > mobeats_kb.ports > mobeats_kb.domain`. **`mobeats_kb.infrastructure` NO está en la cadena**; `rag` no puede importar `infrastructure`. `anthropic`/SDKs están en `forbidden_modules` (domain/application/ports/**rag**).
+
+> **Corrección B5 F5 (orden de capas):** una versión previa de este §0 listaba `api > rag > application`, pero el diagrama de abajo (UC `QueryKnowledgeUseCase` → `rag.build_graph`) implica lo contrario: el **use case (application) consume el grafo (rag) como herramienta**, por lo tanto `application` va POR ENCIMA de `rag`. `rag` depende solo de puertos y **NO importa `application`** (verificado: un `import` de `application` en `rag/` rompe el contrato de capas). El orden correcto y vigente es `api > application > rag > ports > domain`.
 
 Consecuencia (D-grafo): los **nodos del grafo y `build_graph` viven en `rag/` y dependen SOLO de puertos** (`LLMPort`, `EmbeddingPort`, `SearchPort`, `RetrievalPort`). Los **adaptadores concretos** (`ClaudeAdapter`, `OllamaEmbeddingAdapter`, `OpenSearchSearchAdapter`, `PgVectorRetrievalAdapter`) se instancian en el **composition root** = `api/routers/query.py` (que SÍ puede importar `infrastructure`, patrón verificado en `sources.py`), que además abre la sesión y llama `set_tenant_guc` (RLS) antes de invocar el grafo.
 

@@ -1,42 +1,94 @@
 """Use case: Validate a test case against project knowledge.
 
-Orchestrates: knowledge retrieval, LLM evaluation.
-Depends only on ports and domain.
+Orchestrates the full RAG pipeline (via build_graph) with intent="validate",
+routing the graph through the validator node instead of the generator.
+
+Depends only on ports and rag/ (via build_graph). MUST NOT import infrastructure
+or any vendor SDK (anthropic, etc.).
 """
 
 from __future__ import annotations
 
-from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId
-from mobeats_kb.ports.llm_port import LLMPort
-from mobeats_kb.ports.search_port import SearchPort
+import json
+from typing import Any
+
+from mobeats_kb.rag.graph import build_graph
 
 
 class ValidateTestCaseUseCase:
-    """Validate a test case against the knowledge base for completeness and accuracy."""
+    """Validate a test case against the knowledge base for completeness and accuracy.
+
+    Flow (delegated to build_graph):
+    1. query_analyzer — classifies intent (will return "validate" because the question
+       describes a test-case validation request).
+    2. retriever — hybrid semantic + lexical search for relevant reference chunks.
+    3. reranker — Reciprocal Rank Fusion + confidence.
+    4. validator — LLM tool call that returns is_valid/issues/suggestions.
+    """
 
     def __init__(
         self,
-        llm: LLMPort,
-        search: SearchPort,
+        embedding: Any,
+        search: Any,
+        llm: Any,
+        retrieval: Any,
     ) -> None:
-        self._llm = llm
+        self._embedding = embedding
         self._search = search
+        self._llm = llm
+        self._retrieval = retrieval
 
     async def execute(
         self,
-        org_id: OrgId,
-        project_id: ProjectId,
-        test_case: str,
-    ) -> dict[str, object]:
+        *,
+        test_case: dict[str, Any],
+        project_id: str,
+        org_id: str,
+        top_k: int = 10,
+    ) -> dict[str, Any]:
         """Validate a test case.
 
         Args:
-            org_id: Organization identifier.
+            test_case:  Dict describing the test case (title, steps, assertions, etc.).
             project_id: Project knowledge base to validate against.
-            test_case: The test case text to validate.
+            org_id:     Organization identifier (multi-tenant isolation).
+            top_k:      Number of chunks to retrieve for reference context.
 
         Returns:
-            Dict with keys: is_valid, issues, suggestions, confidence.
+            Dict with keys: is_valid (bool|None), issues (list[str]),
+                            suggestions (list[str]|None), confidence (float|None).
+
+        Raises:
+            TypeError: If test_case is not a dict.
         """
-        pass  # Implementation in B5
-        return {}
+        if not isinstance(test_case, dict):
+            raise TypeError(
+                f"test_case must be a dict, got {type(test_case).__name__!r}"
+            )
+
+        # Serialize the test case as the retrieval question so the retriever can
+        # embed it and find relevant reference chunks.
+        question = json.dumps(test_case, ensure_ascii=False)
+
+        state: dict[str, Any] = {
+            "question": question,
+            "test_case": test_case,
+            "project_id": project_id,
+            "org_id": org_id,
+            "top_k": top_k,
+        }
+
+        graph = build_graph(
+            llm=self._llm,
+            embedding=self._embedding,
+            search=self._search,
+            retrieval=self._retrieval,
+        )
+        result = await graph.ainvoke(state)
+
+        return {
+            "is_valid": result.get("is_valid"),
+            "issues": result.get("issues", []),
+            "suggestions": result.get("suggestions"),
+            "confidence": result.get("confidence"),
+        }
