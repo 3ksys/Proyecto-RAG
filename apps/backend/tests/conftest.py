@@ -351,6 +351,47 @@ def ollama_embed_response() -> Callable[..., dict[str, Any]]:
 
 
 # =============================================================================
+# B5.1 — Ensure ANTHROPIC_API_KEY is always set in the test environment.
+# This prevents ValidationError from the required Settings.anthropic_api_key
+# field in tests that instantiate Settings() without the env var (e.g. B4 settings
+# tests). The test_settings_llm tests that verify "raises on missing" use
+# monkeypatch.delenv("ANTHROPIC_API_KEY") to temporarily unset it.
+# =============================================================================
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    """Set ANTHROPIC_API_KEY in os.environ BEFORE any fixture runs (the earliest hook).
+
+    Settings.anthropic_api_key (B5.1) is REQUIRED (no default). Integration fixtures
+    (e.g. pg_container, scope="module") run `alembic upgrade head` in a SUBPROCESS that
+    inherits os.environ — and alembic's env.py builds Settings() at import time. A
+    function-scoped autouse fixture runs AFTER the module-scoped container fixture, so
+    its monkeypatch is NOT yet in os.environ when the subprocess starts → ValidationError
+    breaks ALL integration suites (B2-B5). Setting it here guarantees the subprocess
+    inherits the key. (Regression caught by the B5 F1/F2 adversarial review.)
+    """
+    os.environ.setdefault("ANTHROPIC_API_KEY", "sk-test-dummy")
+
+
+@pytest.fixture(autouse=True)
+def _set_anthropic_api_key_for_tests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Set a dummy ANTHROPIC_API_KEY env var for all tests.
+
+    This is a test-environment concern only — production provides the real key
+    via the K8s Secret mobeats-kb-anthropic-secret. The dummy value here prevents
+    ValidationError in tests that construct Settings() without the field.
+    """
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-dummy")
+    # Also clear the lru_cache so subsequent Settings() calls see the new env var.
+    from mobeats_kb.api.settings import get_settings
+
+    get_settings.cache_clear()
+    yield  # type: ignore[misc]
+    # Cleanup: clear cache again so the next test gets a fresh Settings().
+    get_settings.cache_clear()
+
+
+# =============================================================================
 # B5.0 Fake LLM — ANDAMIAJE (duck-types LLMPort: generate/stream/generate_tool)
 # =============================================================================
 
