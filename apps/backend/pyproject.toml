@@ -41,6 +41,7 @@ dev = [
     "fakeredis",
     "pytest-httpx",
     "fpdf2",
+    "ragas",
 ]
 
 [build-system]

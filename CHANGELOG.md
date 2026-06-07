@@ -12,6 +12,65 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+RAG Engine (**Bloque 5**). Pipeline completo de consulta sobre la base de conocimiento: retrieval
+híbrido (pgvector cosine + OpenSearch BM25) fusionado con RRF, generación con grounding estricto
+vía Claude, y endpoints `/query` + `/validate/test-case` cableados bajo RLS multi-tenant.
+Verificado con Strict TDD; cobertura de los módulos B5 ≥ 90%; `import-linter` 3/3 KEPT.
+
+### Added
+
+- **`LLMPort` extendido + `ClaudeAdapter` (ADR-026)** — `generate_tool(system, messages, tools,
+  tool_choice) -> dict` agregado al ABC `LLMPort` para structured output (usado por
+  `query_analyzer` y `validator`). `ClaudeAdapter` en `infrastructure/adapters/llm/`; modelo
+  default `claude-sonnet-4-6` (swappable a Bedrock por config); prompt caching efímero SOLO
+  en `system` (prefijo estable; el contexto de chunks varía por query → no se cachea); mapeo
+  de errores (`RateLimitError`/`APITimeoutError` →
+  `LLMUnavailableError`, `APIError` → `LLMResponseError`). `anthropic` confinado a
+  `infrastructure/adapters/llm/` (import-linter).
+- **`RetrievalPort` + `PgVectorRetrievalAdapter` cosine (ADR-027)** — puerto nuevo (ISP: no
+  extiende `ChunkRepositoryPort` ni `SearchPort`); `RetrievedChunk` frozen dataclass
+  (`chunk_id/text/source_url/chunk_index/score`); query cosine SQL con operador `<=>` de
+  pgvector, `score = 1 - distance`; filtra `embedding IS NULL` y `deleted_at IS NOT NULL`; RLS
+  via GUC seteado por el caller (router) — sin GUC → 0 filas (fail-closed).
+- **Retrieval híbrido + RRF reranker + confidence (ADR-028, ADR-029)** — `retriever` node lanza
+  búsqueda semántica (pgvector) y léxica (BM25 OpenSearch) en paralelo (`asyncio.gather`);
+  reranker RRF puro `k=60`, rank base 1, `score = Σ 1/(k+rank)`, sin normalización de scores
+  heterogéneos, función estable para swap futuro a cross-encoder; `confidence =
+  min(1.0, top1_rrf / (2/(k+1)))` derivado de scores RRF (sin 2ª llamada LLM, respeta SLA P95
+  2000ms); `confidence: float | None` en `QueryResponse` (aditivo). `confidence = 0.0` si no
+  hay hits.
+- **Grafo LangGraph 5 nodos (ADR-030)** — `build_graph(*, llm, embedding, search, retrieval)`
+  en `rag/graph.py`; `RAGState` TypedDict; nodos: `query_analyzer` (intent + filtros via
+  `generate_tool`), `retriever`, `reranker`, `generator` (grounding estricto PRD §5.3, citas
+  `source_url`/`chunk_index`, declara falta de contexto si no hay chunks), `validator`
+  (valida `test_case: dict` via `generate_tool`); `route_by_intent` + `route_after_rerank`;
+  ports inyectados (nodos nunca importan `infrastructure`); composition root en
+  `api/routers/query.py`. Orden de capas corregido: `api > application > rag > ports > domain`.
+- **`/query` + `/validate/test-case` cableados** — reemplazan los stubs
+  `not_implemented_until_b5`; `POST /query` responde `{answer, sources:[{source_url,
+  chunk_index}], confidence: float, status:"ok"}`; `POST /validate/test-case` con
+  `test_case: dict` responde `{is_valid, issues, suggestions}`; RLS multi-tenant (org-A no ve
+  chunks de org-B por el path HTTP real); `set_tenant_guc` seteado antes del retrieval
+  (patrón `sources.py`); grounding declara falta de contexto cuando no hay chunks;
+  `viewer` → 403 en escritura, sin token → 401 RFC 7807.
+- **RAGAS offline eval** — `eval/ragas_eval.py` (script standalone, NO pytest); dataset
+  `eval/dataset/ragas_dataset.json` (3 entradas: question/ground_truth/contexts/answer);
+  métricas: `faithfulness`/`answer_relevancy`/`context_precision`/`context_recall`; `--llm-mock`
+  corre sin red ni API key; script existente fuera del gate principal (`uv run pytest tests/`
+  no lo colecta). `ragas` en `[dependency-groups] dev`.
+- **ADRs**: ADR-026 (LLMPort/ClaudeAdapter), ADR-027 (RetrievalPort/pgvector cosine),
+  ADR-028 (RRF reranking), ADR-029 (confidence heurística RRF), ADR-030 (LangGraph RAG graph).
+
+### Changed
+
+- `pyproject.toml` — dev dep `ragas` agregado; `jiter` ajustado a 0.13.0 por compatibilidad
+  transitiva con `ragas`.
+- `ports/llm_port.py` — método abstracto `generate_tool` agregado al ABC `LLMPort`; jerarquía
+  `LLMError`/`LLMUnavailableError`/`LLMResponseError` movida al módulo del puerto (es el
+  contrato del puerto, no del adapter).
+- `api/schemas/query.py` — `confidence: float | None` agregado a `QueryResponse` (aditivo);
+  `suggestions: list[str] | None` agregado a `ValidateResponse`.
+
 ## [0.5.0] - 2026-06-07
 
 Embeddings (**Bloque 4**). Vectorización de los chunks de B3 (pgvector) + indexado léxico
