@@ -7,8 +7,8 @@
  * Spec requirement: auth-guard-redirige-no-autenticados
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, act } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import AuthGuard from "@/components/organisms/AuthGuard";
 
@@ -55,10 +55,15 @@ function ProtectedPage() {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   sessionStorage.clear();
   authStore.setState({ accessToken: null, claims: null, status: "anon" });
   mockReplace.mockClear();
   vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 // ---------------------------------------------------------------------------
@@ -66,7 +71,7 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe("AuthGuard", () => {
-  it("test_auth_guard_redirects_to_login_when_anon", () => {
+  it("test_auth_guard_redirects_to_login_when_anon", async () => {
     // status: 'anon' — user not authenticated
     authStore.setState({ accessToken: null, claims: null, status: "anon" });
 
@@ -75,6 +80,12 @@ describe("AuthGuard", () => {
         <ProtectedPage />
       </AuthGuard>
     );
+
+    // The redirect is deferred via setTimeout(0) to allow eager rehydration
+    // to propagate. Run all pending timers to trigger the redirect.
+    await act(async () => {
+      vi.runAllTimers();
+    });
 
     expect(mockReplace).toHaveBeenCalledWith("/login");
     expect(screen.queryByTestId("protected-content")).toBeNull();

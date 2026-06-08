@@ -27,7 +27,16 @@ export default function AuthGuard({ children }: AuthGuardProps) {
 
   useEffect(() => {
     if (status === "anon") {
-      router.replace("/login");
+      // Defer the redirect by one tick to allow the authStore to eagerly rehydrate
+      // from sessionStorage (module-level sync code) before deciding to redirect.
+      // This handles the production build case where SSR renders 'anon' and the
+      // client-side rehydration needs one microtask to propagate to subscribers.
+      const timer = setTimeout(() => {
+        if (authStore.getState().status === "anon") {
+          router.replace("/login");
+        }
+      }, 0);
+      return () => clearTimeout(timer);
     }
   }, [status, router]);
 

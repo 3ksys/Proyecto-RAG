@@ -11,6 +11,7 @@ interface ProvidersProps {
   children: React.ReactNode;
   locale: string;
   messages: Record<string, unknown>;
+  timeZone?: string;
 }
 
 /**
@@ -24,13 +25,27 @@ interface ProvidersProps {
  *   mid-task (spec silent-renew-antes-del-vencimiento). Cleared on unmount and whenever
  *   claims clear (covers "timer MUST be cleared on authStore.clear()").
  */
-export default function Providers({ children, locale, messages }: ProvidersProps) {
+export default function Providers({ children, locale, messages, timeZone }: ProvidersProps) {
   const [queryClient] = useState(
     () =>
       new QueryClient({
         defaultOptions: { queries: { staleTime: 60 * 1000 } },
       })
   );
+
+  // E2E test hook: expose authStore on window in test builds or dev mode.
+  // This allows Playwright tests to call getState() programmatically without
+  // the real OIDC flow (spec: login-programatico-por-rol).
+  // Enabled when NEXT_PUBLIC_E2E_TEST=true (set by Playwright webServer env) or dev.
+  useEffect(() => {
+    if (
+      process.env.NODE_ENV !== "production" ||
+      process.env.NEXT_PUBLIC_E2E_TEST === "true"
+    ) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (window as any).__authStore = authStore;
+    }
+  }, []);
 
   // Rehydration on mount — sessionStorage only, never localStorage.
   useEffect(() => {
@@ -79,7 +94,11 @@ export default function Providers({ children, locale, messages }: ProvidersProps
   }, []);
 
   return (
-    <NextIntlClientProvider locale={locale} messages={messages}>
+    <NextIntlClientProvider
+      locale={locale}
+      messages={messages}
+      timeZone={timeZone ?? "America/Argentina/Buenos_Aires"}
+    >
       <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
     </NextIntlClientProvider>
   );

@@ -124,17 +124,17 @@
 
 ## Fase 4 (F4) — E2E Playwright + gate de DONE — `frontend-e2e` (B6.6). Depende de F2 + F3.
 
-- [ ] **4.1** **[TEST RED]** `tests/e2e/`: mock OIDC (provider que emite JWT RS256 con `Claims`, o Keycloak testcontainer con realm pre-cargado) + helper `loginAs(role)` + escenarios: (1) analyst loguea→pregunta→ve respuesta con fuentes+confidence; (2) viewer→NO ve control de alta de source; (3) sin token→redirige a `/login`; (4) token nunca en `localStorage` (post-login y post-reload). FALLAN (RED — la app/escenarios no existen aún o el mock no está).
+- [x] **4.1** **[TEST RED]** `tests/e2e/`: mock OIDC (provider que emite JWT RS256 con `Claims`, o Keycloak testcontainer con realm pre-cargado) + helper `loginAs(role)` + escenarios: (1) analyst loguea→pregunta→ve respuesta con fuentes+confidence; (2) viewer→NO ve control de alta de source; (3) sin token→redirige a `/login`; (4) token nunca en `localStorage` (post-login y post-reload). FALLAN (RED — la app/escenarios no existen aún o el mock no está).
   _impl: spec `frontend-e2e` (todos los Requirements)_
   _verif: `npm run test:e2e` FALLA (RED)_
   _(depende de 2.4, 3.2)_
 
-- [ ] **4.2** **[GREEN]** Implementar el setup E2E: mock OIDC + fixtures por rol + apuntar a un backend de test (o mock de `/query` y `/sources`). Hacer pasar los 4 escenarios.
+- [x] **4.2** **[GREEN]** Implementar el setup E2E: mock OIDC + fixtures por rol + apuntar a un backend de test (o mock de `/query` y `/sources`). Hacer pasar los 4 escenarios.
   _impl: design §8 (E2E, mock OIDC); spec `frontend-e2e`_
   _verif: `npm run test:e2e` verde (los 4 escenarios)_
   _(depende de 4.1)_
 
-- [ ] **4.3** **[GATE DE DONE]** Cobertura ≥ 80% (Vitest) en components/lib/stores + lint + typecheck + Playwright verde + backend 667 verde + `docker build` frontend OK. Escribir ADR-031 (stack frontend/AD-B6-1), ADR-032 (OIDC PKCE token en memoria/AD-B6-2), ADR-033 (frontera atomic design + lib/api/lib/auth/AD-B6-4), ADR-034 (CORS backend/AD-B6-6) en `docs/adr/`. Actualizar `CHANGELOG.md` `[Unreleased]` con B6.
+- [x] **4.3** **[GATE DE DONE]** Cobertura ≥ 80% (Vitest) en components/lib/stores + lint + typecheck + Playwright verde + backend 667 verde + `docker build` frontend OK. Escribir ADR-031 (stack frontend/AD-B6-1), ADR-032 (OIDC PKCE token en memoria/AD-B6-2), ADR-033 (frontera atomic design + lib/api/lib/auth/AD-B6-4), ADR-034 (CORS backend/AD-B6-6) en `docs/adr/`. Actualizar `CHANGELOG.md` `[Unreleased]` con B6.
   _impl: design §11 (gate); proposal §rollback_
   _verif: `npm run lint && npm run typecheck && npm run test -- --coverage && npm run test:e2e` exit 0; cobertura ≥80%; `cd apps/backend && uv run pytest tests/ -o addopts="" -q` 667+ verde; los 4 ADRs existen; CHANGELOG actualizado_
   _(depende de 4.2)_

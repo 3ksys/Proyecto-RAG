@@ -106,6 +106,21 @@ export function createAuthStore() {
 
 // ---------------------------------------------------------------------------
 // Singleton store instance (used by client.ts, useAuth hook, etc.)
+//
+// Eagerly rehydrates from sessionStorage at module load time (browser only).
+// This eliminates the AuthGuard redirect race that would occur if the first
+// render sees status==="anon" before the Providers useEffect fires.
+// E2E tests use page.addInitScript to populate sessionStorage before the
+// page's JS runs, so this eager load picks up the injected test token.
+// Never touches localStorage (AD-B6-2).
 // ---------------------------------------------------------------------------
 
 export const authStore = createAuthStore();
+
+// Eager rehydration — browser only, runs synchronously at module import time
+if (typeof window !== "undefined") {
+  const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+  if (stored) {
+    authStore.getState().setSession(stored);
+  }
+}

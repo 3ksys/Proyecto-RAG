@@ -83,6 +83,7 @@ export function ConfidenceBadge({ confidence, className }: ConfidenceBadgeProps)
 
   return (
     <span
+      data-testid="confidence-badge"
       data-variant={config.variant}
       className={cn(
         "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium",

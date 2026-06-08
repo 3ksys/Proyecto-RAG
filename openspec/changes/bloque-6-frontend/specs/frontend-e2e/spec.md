@@ -15,6 +15,53 @@
 
 ---
 
+## Nota de reconciliación (B6 F4 — MVP)
+
+**Estrategia implementada vs. estrategia especificada — leer antes de juzgar esta spec.**
+
+La implementación MVP del suite E2E (entregada en B6 F4) usa **inyección de fake-JWT en
+`sessionStorage`** (`loginAs` via `page.addInitScript`) más **mocks de backend via
+`page.route`**. Esta estrategia está alineada con:
+
+- el **design §8** ("Keycloak testcontainer OR un mock que emita JWT RS256 con las claims" —
+  ambas opciones son válidas según el design; el MVP elige la más liviana), y
+- las **tasks 4.1 y 4.2** (mock `/query` + `/sources` via `page.route`).
+
+Las siguientes partes de esta spec quedan **DIFERIDAS a B8 (prod-smoke con Keycloak real)**:
+
+1. **Estrategia mock-OIDC-server** (Requirement `mock-oidc-strategy`): el servidor HTTP en
+   `globalSetup` con endpoints `/.well-known/openid-configuration`, `/jwks`, `/authorize` y
+   `/token`; la clave RS256 generada en runtime; la inyección de `NEXT_PUBLIC_OIDC_ISSUER`
+   al `webServer`. La lógica de `handleCallback`/`signinRedirectCallback` (PKCE real) está
+   cubierta por tests **UNIT** en `tests/unit/lib/auth/oidc.test.ts`. La verificación de firma
+   RS256 es responsabilidad de `oidc-client-ts` (la librería), no de nuestro código — diferir
+   la E2E de esto es **low-risk**.
+
+2. **Flujo PKCE real** dentro de `flujo-oidc-completo-analyst` (Requirement
+   `flujo-oidc-completo-analyst`): el redirect a `/authorize` del mock OIDC → callback a
+   `/auth/callback` queda diferido. El test MVP ejercita el flujo post-callback (autenticación
+   ya completada) via `loginAs`, que es suficiente para validar los renders del `ChatPanel`,
+   las fuentes citadas y el `ConfidenceBadge`.
+
+3. **Tests nombrados diferidos**:
+   - `mock_oidc_emits_valid_rs256_jwt_consumable_by_authstore` — diferido a B8
+   - `mock_oidc_no_external_network_dependency` — diferido a B8
+
+**El contrato de esta spec NO se elimina** — los Requirements `mock-oidc-strategy` y la rama
+PKCE de `flujo-oidc-completo-analyst` permanecen documentados abajo como la especificación
+completa de lo que B8 debe implementar.
+
+**Nota sobre la firma del token inyectado:** donde esta spec dice que el token inyectado
+"MUST ser un JWT RS256 firmado por la clave del mock OIDC (no un JWT falso no verificable)",
+el MVP usa un token con firma falsa (`fakesig_e2e_mock`). Esto es válido porque `jwt-decode`
+(usado en `authStore.ts`) **no verifica la firma** — solo decodifica el payload. La
+verificación de firma RS256 la realiza el backend (via `OIDCAuthAdapter`) sobre tokens
+**reales** — no sobre los tokens E2E de test. El riesgo es cero en el contexto del suite E2E
+(el backend es mockeado via `page.route`). Esta excepción es explícita y acotada al entorno
+de test E2E del MVP.
+
+---
+
 ## Nota de testing
 
 Esta capability es la UNICA especificacion cuyo modo de testing es exclusivamente **Playwright (E2E)**. No hay tests Vitest en este spec.

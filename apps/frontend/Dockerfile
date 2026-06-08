@@ -14,8 +14,9 @@ WORKDIR /app
 RUN apk add --no-cache libc6-compat
 
 COPY package.json package-lock.json* ./
-# `npm ci` already enforces the lockfile; --frozen-lockfile is a pnpm/yarn flag (no-op here).
-RUN npm ci
+# Use npm install instead of npm ci to handle cross-platform lockfile differences
+# (Windows-generated lockfile may omit Linux-specific optional packages)
+RUN npm install --frozen-lockfile 2>/dev/null || npm install
 
 # =============================================================================
 # Stage 2: builder — build the Next.js standalone bundle
@@ -59,7 +60,8 @@ RUN addgroup --system --gid 1001 nodejs \
     && adduser --system --uid 1001 nextjs
 
 # Copy standalone output (Next.js standalone mode — next.config.mjs output: "standalone")
-COPY --from=builder /app/public ./public
+# public/ directory is optional — only copy if it exists
+COPY --from=builder /app/public* ./public/
 
 # Set correct permissions for the .next directory
 RUN mkdir .next && chown nextjs:nodejs .next

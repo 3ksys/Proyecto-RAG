@@ -166,7 +166,7 @@ export function CreateSourceForm() {
         </div>
       )}
 
-      <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
+      <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4" data-testid="create-source-form">
         {/* Name field */}
         <div className="flex flex-col gap-1">
           <label htmlFor="source-name" className="text-sm font-medium text-gray-700">
@@ -213,6 +213,7 @@ export function CreateSourceForm() {
           type="submit"
           disabled={isPending}
           aria-busy={isPending}
+          data-testid="add-source-btn"
           className="w-full rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
         >
           {isPending ? "Cargando..." : "Crear fuente"}
