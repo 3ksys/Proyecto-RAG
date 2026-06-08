@@ -228,13 +228,15 @@ const _detail5 = getConfigDetail(manualConfig);
 // positive fixtures alone only prove correct shapes compile, not that wrong ones break.
 // ---------------------------------------------------------------------------
 
-// openproject uses project_identifier + api_url, NOT the legacy project_url + api_key
-// @ts-expect-error legacy openproject fields must be rejected
-const _badOpenProject: OpenProjectConfig = { type: "openproject", project_url: "x", api_key: "y" };
+// openproject uses project_identifier + api_url, NOT the legacy api_key
+// All required fields are present; the ONLY error is the excess `api_key` field.
+// @ts-expect-error excess legacy api_key field must be rejected
+const _badOpenProject: OpenProjectConfig = { type: "openproject", project_identifier: "p", api_url: "u", api_key: "y" };
 
 // manual uses filename + content_type, NOT a `text` field
-// @ts-expect-error legacy manual `text` field must be rejected
-const _badManual: ManualConfig = { type: "manual", text: "raw content" };
+// All required fields are present; the ONLY error is the excess `text` field.
+// @ts-expect-error excess legacy text field must be rejected
+const _badManual: ManualConfig = { type: "manual", filename: "f", content_type: "c", text: "x" };
 
 // CreateSourceRequest is {name, config} only — project_id goes in the URL, NOT the body
 // @ts-expect-error project_id must not be a CreateSourceRequest body field

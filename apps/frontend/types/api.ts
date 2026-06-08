@@ -68,6 +68,17 @@ export interface ValidateResponse {
 // POST /projects/{project_id}/sources
 // ---------------------------------------------------------------------------
 
+/**
+ * SourceType — union literal mirroring the 5 discriminator values from source_config.py.
+ * Used by SourceTypeSelector, SourceConfigFields, and SourceConfig discriminated union.
+ */
+export type SourceType =
+  | "google_drive"
+  | "openproject"
+  | "transcript"
+  | "video"
+  | "manual";
+
 // SourceConfig discriminated union — mirrors source_config.py
 
 export interface GoogleDriveConfig {

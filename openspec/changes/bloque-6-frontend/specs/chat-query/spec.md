@@ -8,7 +8,7 @@
 | Trazabilidad proposal | §What Changes F2 "Chat UI (B6.3) — el núcleo"; §Decisiones AD-B6-1 (stack), AD-B6-4 (RBAC doble defensa), AD-B6-5 (type-safety), AD-B6-7 (sin streaming MVP); §Riesgos R1 (refresh/401), R6 (token storage XSS) |
 | Decisiones resueltas | AD-B6-1 (Next.js 14 App Router + Zustand + TanStack Query + Vitest/RTL + Playwright); AD-B6-4 (viewer ve la UI pero tiene READ — useCan oculta WRITE controls, no OCULTA el chat en sí); AD-B6-5 (tipos TS en types/api.ts espejan QueryRequest/QueryResponse frozen); AD-B6-7 (sin streaming — /query responde completo, loading con Spinner); D-frontera (solo lib/api/ hace POST, componentes son puros); D-confidence-cero (confidence===0.0 y sources===[] renderiza el answer del backend + badge gris, NO oculta la respuesta); D-project-selector (project_ids vienen de claims, se persisten en projectStore) |
 | ADR relacionados | ADR-031 (stack frontend — por emitir al gate B6); AD-B6-1; AD-B6-4; AD-B6-5; AD-B6-7 |
-| Archivos afectados | `apps/frontend/app/(app)/chat/page.tsx`; `apps/frontend/components/atoms/ConfidenceBadge.tsx`; `apps/frontend/components/atoms/Spinner.tsx`; `apps/frontend/components/molecules/MessageBubble.tsx`; `apps/frontend/components/molecules/SourceCitation.tsx`; `apps/frontend/components/molecules/ProjectSelector.tsx`; `apps/frontend/components/organisms/ChatPanel.tsx`; `apps/frontend/components/organisms/ChatComposer.tsx`; `apps/frontend/lib/api/hooks.ts` (`useQueryKnowledge`); `apps/frontend/types/api.ts` (`QueryRequest`, `QueryResponse`); `apps/frontend/stores/projectStore.ts` |
+| Archivos afectados | `apps/frontend/app/(app)/chat/page.tsx`; `apps/frontend/components/atoms/ConfidenceBadge.tsx`; `apps/frontend/components/atoms/Spinner.tsx`; `apps/frontend/components/molecules/MessageBubble.tsx`; `apps/frontend/components/molecules/SourceCitation.tsx`; `apps/frontend/components/molecules/ProjectSelector.tsx`; `apps/frontend/components/organisms/ChatPanel.tsx`; `apps/frontend/components/organisms/ChatComposer.tsx`; `apps/frontend/lib/api/useQueryKnowledge.ts` (`useQueryKnowledge`); `apps/frontend/types/api.ts` (`QueryRequest`, `QueryResponse`); `apps/frontend/stores/projectStore.ts` |
 | Depende de | B6.1 (scaffold: Next.js 14, Vitest+RTL, Playwright, TailwindCSS, shadcn/ui, TypeScript strict configurados); B6.2 (AuthProvider + authStore: claims.project_ids disponibles, Bearer adjuntado por client.ts); B5 (POST /query con answer/sources/confidence/status reales); B3 (contrato HTTP frozen: QueryRequest/QueryResponse, RFC 7807 errors) |
 | Habilita | B6.4 (sources-management — comparte project selector y useCan); B6.6 (E2E Playwright — flujo chat es el escenario central); B7 (OTel del frontend — traza desde el submit) |
 | Modo testing | **Strict TDD — Vitest + React Testing Library (unit); Playwright (E2E)**. Tests unit: componentes puros con props mockeados; hooks con `useQueryKnowledge` mockeado via `vi.mock`. Tests E2E: contra backend de test + mock OIDC. |
@@ -41,7 +41,7 @@ Esta capability es el núcleo del producto visible. Los tests DEBEN:
   necesita interceptar red, ese componente ya violó la frontera. El componente es puro;
   el hook está en `lib/api/`.
 
-Coverage objetivo: ≥ 80% en `components/` y `lib/api/hooks.ts` (gate de DONE B6.11).
+Coverage objetivo: ≥ 80% en `components/` y `lib/api/useQueryKnowledge.ts` (gate de DONE B6.11).
 
 Runners:
 ```
@@ -128,7 +128,7 @@ exclusivamente de `claims.project_ids` decodificados del JWT (design §2).
 
 ### Requirement: use-query-knowledge-mutation-solo-en-lib-api
 
-El hook `useQueryKnowledge` MUST vivir exclusivamente en `lib/api/hooks.ts`. MUST usar
+El hook `useQueryKnowledge` MUST vivir exclusivamente en `lib/api/useQueryKnowledge.ts`. MUST usar
 `useMutation` de TanStack Query. MUST llamar `client.post<QueryResponse>('/query', body)`
 donde `body` es `{ project_id, question, top_k: 10 }`. MUST NO hardcodear la URL base —
 el `client.ts` prepende `NEXT_PUBLIC_API_URL`. El `top_k` por defecto MUST ser 10
@@ -158,7 +158,7 @@ para que el componente funcione, ese componente violó la frontera — el apply 
 
 - **GIVEN** el grafo de imports del proyecto (verificado con `tsc --noEmit` + análisis estático)
 - **WHEN** se busca importaciones de `lib/api/client` en `components/` y `app/`
-- **THEN** no se encuentra ninguna (solo `lib/api/hooks.ts` importa `client.ts`)
+- **THEN** no se encuentra ninguna (solo `lib/api/useQueryKnowledge.ts` y `lib/api/useCreateSource.ts` importan `client.ts`)
 - _Verificación vitest:_ `test_no_component_imports_api_client_directly`
 
 ---

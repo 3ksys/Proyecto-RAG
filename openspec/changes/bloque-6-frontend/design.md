@@ -79,7 +79,12 @@ Manejo de errores HTTP (en el cliente API): 401 → `authStore.clear()` + intent
 
 `lib/api/client.ts`: `fetch` wrapper que (1) prepende `NEXT_PUBLIC_API_URL`, (2) adjunta `Authorization: Bearer ${authStore.accessToken}`, (3) parsea RFC 7807 en errores (lanza `ApiError` con status+detail), (4) dispara el manejo 401/403.
 
-`lib/api/hooks.ts` (TanStack Query): `useQueryKnowledge()` (mutation → POST /query), `useCreateSource()` (mutation → POST /sources), `useValidateTestCase()` (opcional). Tipos de `types/api.ts`. Las mutations invalidan/actualizan cache según corresponda.
+`lib/api/` hooks (TanStack Query — one hook per file, accepted layout from parallel F2/F3 phase):
+- `lib/api/useQueryKnowledge.ts`: `useQueryKnowledge()` (mutation → POST /query)
+- `lib/api/useCreateSource.ts`: `useCreateSource()` (mutation → POST /sources)
+- `useValidateTestCase()` (opcional — por emitir)
+
+Tipos de `types/api.ts`. Las mutations invalidan/actualizan cache según corresponda.
 
 **Ningún componente** importa `client.ts` directo — usan los hooks. **Ningún hook** lee el token crudo — el `client.ts` lo toma del `authStore`.
 

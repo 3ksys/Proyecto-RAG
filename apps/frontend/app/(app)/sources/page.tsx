@@ -1,17 +1,63 @@
 "use client";
 
-import { useTranslations } from "next-intl";
+import { useRef } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useAuth } from "@/lib/auth/useAuth";
+import { projectStore, useActiveProjectId } from "@/stores/projectStore";
+import { ProjectSelector } from "@/components/molecules/ProjectSelector";
+import { CreateSourceForm } from "@/components/organisms/CreateSourceForm";
 
 /**
- * Sources management page — scaffold for F3.
- * In F3, this will render CreateSourceForm + source list.
+ * Sources management page — F3.
+ * Mirrors chat/page.tsx: renders ProjectSelector populated from claims.project_ids,
+ * then renders CreateSourceForm scoped to the active project.
+ * The form distinguishes "no project selected" (prompt) from "no WRITE permission" (RBAC).
+ *
+ * Design §5 (AD-B6-4, AD-B6-5)
+ * Spec requirement: sources-management (B6.4), project-selector-populado-desde-claims
  */
 export default function SourcesPage() {
-  const t = useTranslations("sources");
+  const queryClientRef = useRef<QueryClient | null>(null);
+  if (!queryClientRef.current) {
+    queryClientRef.current = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+  }
+
+  return (
+    <QueryClientProvider client={queryClientRef.current}>
+      <SourcesPageContent />
+    </QueryClientProvider>
+  );
+}
+
+function SourcesPageContent() {
+  const { claims } = useAuth();
+  const activeProjectId = useActiveProjectId();
+
+  const projectIds = claims?.project_ids ?? [];
+
+  function handleProjectSelect(id: string) {
+    projectStore.getState().setActiveProjectId(id);
+  }
 
   return (
     <main className="flex min-h-screen flex-col p-8">
-      <h1 className="text-2xl font-bold mb-4">{t("title")}</h1>
+      <h1 className="mb-6 text-2xl font-bold text-gray-900">Gestión de fuentes</h1>
+
+      {/* Project selector — populated from JWT claims, mirrors chat/page.tsx */}
+      <section aria-label="Selección de proyecto" className="mb-6">
+        <label className="block text-sm font-medium text-gray-700 mb-1">
+          Proyecto activo
+        </label>
+        <ProjectSelector
+          projectIds={projectIds}
+          activeProjectId={activeProjectId}
+          onSelect={handleProjectSelect}
+        />
+      </section>
+
+      <CreateSourceForm />
     </main>
   );
 }

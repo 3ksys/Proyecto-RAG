@@ -8,7 +8,7 @@
 | Trazabilidad proposal | §F3 "Gestión de sources": selector de tipo + campos condicionales por config discriminada → POST /projects/{id}/sources → 201 queued; §Decisiones AD-B6-4 (RBAC doble defensa: viewer no ve el form); §Decisiones AD-B6-5 (tipos TS espejando schemas Pydantic frozen) |
 | Decisiones resueltas | AD-B6-1 (stack: Next.js 14 App Router + TailwindCSS + shadcn/ui + Zustand + TanStack Query + Vitest+RTL + Playwright + next-intl; TypeScript strict); AD-B6-4 (RBAC doble defensa: useCan('WRITE') oculta el form para viewer; el backend sigue siendo la autoridad con 403); AD-B6-5 (tipos TS en types/api.ts espejando los schemas Pydantic frozen: CreateSourceRequest, CreateSourceResponse, SourceConfig union discriminada); frontera arquitectónica §0 del design: componentes puros de presentación — solo lib/api/ hace HTTP, solo lib/auth/ maneja el token |
 | ADR relacionados | AD-B6-1 (stack); AD-B6-4 (RBAC UI doble defensa); AD-B6-5 (type-safety contrato frozen) |
-| Archivos afectados | `apps/frontend/app/(app)/sources/page.tsx` (page client component); `apps/frontend/components/atoms/SourceTypeSelector.tsx`; `apps/frontend/components/molecules/SourceConfigFields.tsx`; `apps/frontend/components/organisms/CreateSourceForm.tsx`; `apps/frontend/lib/api/hooks.ts` (agrega `useCreateSource`); `apps/frontend/types/api.ts` (agrega CreateSourceRequest, CreateSourceResponse, SourceConfig union); `apps/frontend/tests/unit/components/CreateSourceForm.test.tsx`; `apps/frontend/tests/unit/lib/api/useCreateSource.test.ts` |
+| Archivos afectados | `apps/frontend/app/(app)/sources/page.tsx` (page client component); `apps/frontend/components/atoms/SourceTypeSelector.tsx`; `apps/frontend/components/molecules/SourceConfigFields.tsx`; `apps/frontend/components/organisms/CreateSourceForm.tsx`; `apps/frontend/lib/api/useCreateSource.ts` (hook `useCreateSource`); `apps/frontend/types/api.ts` (agrega CreateSourceRequest, CreateSourceResponse, SourceConfig union); `apps/frontend/tests/unit/components/CreateSourceForm.test.tsx`; `apps/frontend/tests/unit/lib/api/useCreateSource.test.ts` |
 | Depende de | B6.1 (scaffold: Next.js + Vitest + shadcn/ui + TypeScript strict configurados); B6.2 (auth: useCan disponible, token adjuntado por lib/api/client.ts); B3 (contrato POST /projects/{project_id}/sources congelado: CreateSourceRequest/Response, SourceConfig discriminada, 422 RFC 7807) |
 | Habilita | B6.6 (E2E Playwright: el test de viewer sin botón de alta depende de esta capability) |
 | Modo testing | **Strict TDD — Vitest + React Testing Library** — unit con mocks de TanStack Query y del authStore; componentes testeados en aislamiento (render + interacción); hooks testeados con QueryClientProvider mock; E2E con Playwright para el flujo completo por rol |
@@ -193,7 +193,7 @@ El tipo `CreateSourceRequest` en `types/api.ts` MUST espejar el schema Pydantic 
 
 ### Requirement: use-create-source-mutation-http
 
-`useCreateSource` MUST ser un hook de TanStack Query (useMutation) definido en `lib/api/hooks.ts`.
+`useCreateSource` MUST ser un hook de TanStack Query (useMutation) definido en `lib/api/useCreateSource.ts`.
 MUST disparar `POST /projects/{project_id}/sources` con body `{ name, config }` donde `config`
 incluye el campo `type` discriminador. MUST adjuntar el header `Authorization: Bearer {token}`
 vía `lib/api/client.ts` — MUST NOT leer el token directamente desde el store o sessionStorage
@@ -226,7 +226,7 @@ MUST NOT importar `lib/auth/` directamente — el token llega a través de `lib/
 
 #### Scenario: useCreateSource no importa lib/auth directamente
 
-- **GIVEN** el código fuente de `lib/api/hooks.ts`
+- **GIVEN** el código fuente de `lib/api/useCreateSource.ts`
 - **WHEN** se analiza con un linter de imports (o grep en CI)
 - **THEN** el archivo NO contiene ningún import de `lib/auth/` ni acceso a `sessionStorage`
 - _Verificación vitest:_ `test_use_create_source_does_not_import_lib_auth` (análisis estático en CI)
@@ -359,7 +359,7 @@ Todos los componentes de esta capability (`SourceTypeSelector`, `SourceConfigFie
 los componentes son presentación pura — MUST NOT hacer `fetch` directo, MUST NOT importar
 `lib/api/client.ts` directamente, MUST NOT leer `authStore` ni `sessionStorage`.
 
-La única comunicación HTTP MUST fluir a través de `lib/api/hooks.ts` (`useCreateSource`).
+La única comunicación HTTP MUST fluir a través de `lib/api/useCreateSource.ts` (`useCreateSource`).
 El único acceso al token MUST fluir a través de `lib/api/client.ts`, que lo toma del
 `authStore` internamente.
 

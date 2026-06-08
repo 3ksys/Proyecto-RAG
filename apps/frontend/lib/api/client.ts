@@ -9,7 +9,7 @@
  * 5. On HTTP 403: throws ApiError (does NOT redirect — UI shows toast)
  *
  * Architectural boundary: components/ MUST NOT import this file directly.
- * They use hooks from lib/api/hooks.ts (coming in F2).
+ * They use per-file hooks: lib/api/useQueryKnowledge.ts (F2) and lib/api/useCreateSource.ts (F3).
  */
 
 import { authStore } from "@/stores/authStore";
