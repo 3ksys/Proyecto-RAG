@@ -15,13 +15,11 @@ import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from mobeats_kb.application.services.rbac import Action, RbacService
 from mobeats_kb.domain.exceptions import ForbiddenError
-from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
 from mobeats_kb.ports.auth_port import Claims
 
 # ---------------------------------------------------------------------------
@@ -65,9 +63,8 @@ def _make_app(
                   /test for body-resolution)
     - use_body_project_id: if True the endpoint reads project_id from the body JSON
     """
-    from mobeats_kb.api.dependencies.rbac import require
     from mobeats_kb.api.dependencies import get_auth_port
-    from mobeats_kb.api.middleware.auth import get_current_claims
+    from mobeats_kb.api.dependencies.rbac import require
     from mobeats_kb.api.error_handlers import register_exception_handlers
 
     test_app = FastAPI()
@@ -78,6 +75,7 @@ def _make_app(
         mock_auth.verify_token.return_value = claims_to_return
     else:
         from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError as AE
+
         mock_auth.verify_token.side_effect = AE("no token")
 
     mock_rbac = MagicMock(spec=RbacService)
@@ -87,6 +85,7 @@ def _make_app(
     from mobeats_kb.api.dependencies.rbac import get_rbac_service
 
     if use_body_project_id:
+
         @test_app.post(route_path)
         async def endpoint(
             body: dict[str, Any],
@@ -94,6 +93,7 @@ def _make_app(
         ) -> dict[str, Any]:
             return {"ok": True, "sub": claims.sub}
     else:
+
         @test_app.post(route_path)
         async def endpoint(  # type: ignore[no-redef]
             project_id: str,
@@ -194,8 +194,8 @@ def test_require_non_member_raises_403() -> None:
 
 def test_require_resolves_project_id_from_path() -> None:
     """require extracts project_id from the path parameter /test/{project_id}."""
-    from mobeats_kb.api.dependencies.rbac import require, get_rbac_service
     from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
     from mobeats_kb.domain.value_objects.ids import ProjectId
 
@@ -249,11 +249,12 @@ def test_require_resolves_project_id_from_body() -> None:
     require() reads the raw request body (before Pydantic processes it) to
     extract the project_id for RBAC. The Pydantic model handles the rest.
     """
-    from mobeats_kb.api.dependencies.rbac import require, get_rbac_service
+    from pydantic import BaseModel
+
     from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
     from mobeats_kb.domain.value_objects.ids import ProjectId
-    from pydantic import BaseModel
 
     pid = str(uuid.uuid4())
     captured_pid: list[Any] = []
@@ -290,7 +291,9 @@ def test_require_resolves_project_id_from_body() -> None:
     test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
 
     client = TestClient(test_app, raise_server_exceptions=False)
-    resp = client.post("/query-body-test", json={"project_id": pid, "question": "test"}, headers=_BEARER)
+    resp = client.post(
+        "/query-body-test", json={"project_id": pid, "question": "test"}, headers=_BEARER
+    )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     assert captured_pid == [pid], (
         f"require must pass project_id={pid!r} from body to rbac.authorize, got {captured_pid!r}"
@@ -306,7 +309,6 @@ def test_require_resolves_project_id_from_body() -> None:
 
 def test_require_no_auth_header_returns_401() -> None:
     """Missing Authorization header → require must propagate 401, never 200."""
-    c = _claims()
     app = _make_app(action=Action.WRITE, claims_to_return=None)  # None → 401
     client = TestClient(app, raise_server_exceptions=False)
     # No Authorization header at all
@@ -323,10 +325,11 @@ def test_require_no_auth_header_returns_401() -> None:
 
 def test_require_missing_project_id_in_body_returns_422() -> None:
     """Body without project_id field → 422 Pydantic error BEFORE RBAC check."""
-    from mobeats_kb.api.dependencies.rbac import require, get_rbac_service
-    from mobeats_kb.api.dependencies import get_auth_port
-    from mobeats_kb.api.error_handlers import register_exception_handlers
     from pydantic import BaseModel
+
+    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
+    from mobeats_kb.api.error_handlers import register_exception_handlers
 
     c = _claims()
 
@@ -384,10 +387,11 @@ def test_require_empty_string_project_id_in_body_returns_403_not_500() -> None:
     (fail-closed, design §3). The response body MUST be RFC 7807 problem+json
     with EXACTLY the 5 keys {type, title, status, detail, instance}.
     """
-    from mobeats_kb.api.dependencies.rbac import require, get_rbac_service
-    from mobeats_kb.api.dependencies import get_auth_port
-    from mobeats_kb.api.error_handlers import register_exception_handlers
     from pydantic import BaseModel
+
+    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
+    from mobeats_kb.api.error_handlers import register_exception_handlers
 
     c = _claims()
 
@@ -444,10 +448,11 @@ def test_require_empty_string_project_id_in_body_for_generate_returns_403() -> N
 
     Verifies the fix applies to all body-based endpoints (generate uses WRITE action).
     """
-    from mobeats_kb.api.dependencies.rbac import require, get_rbac_service
-    from mobeats_kb.api.dependencies import get_auth_port
-    from mobeats_kb.api.error_handlers import register_exception_handlers
     from pydantic import BaseModel
+
+    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
+    from mobeats_kb.api.error_handlers import register_exception_handlers
 
     c = _claims()
 

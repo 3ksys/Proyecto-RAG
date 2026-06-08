@@ -58,9 +58,7 @@ class BgeTokenCounter:
         The tokenizer is loaded exactly once per instance.  Subsequent calls
         to ``count()`` reuse ``self._tok`` without reloading from disk or network.
         """
-        self._tok: _tok_lib.Tokenizer = _tok_lib.Tokenizer.from_pretrained(
-            tokenizer_path_or_id
-        )
+        self._tok: _tok_lib.Tokenizer = _tok_lib.Tokenizer.from_pretrained(tokenizer_path_or_id)
 
     def count(self, text: str) -> int:
         """Return the number of BGE-m3 BPE tokens in *text*.

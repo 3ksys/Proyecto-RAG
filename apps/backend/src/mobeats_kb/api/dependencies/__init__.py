@@ -71,7 +71,6 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from functools import lru_cache
-from typing import Any
 
 from fastapi import Depends, Request
 from redis.asyncio import Redis
@@ -86,6 +85,11 @@ from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
     OllamaEmbeddingAdapter,
 )
 from mobeats_kb.infrastructure.adapters.llm.claude_adapter import ClaudeAdapter
+
+# ---------------------------------------------------------------------------
+# Queue port (B3.4 / Fase 6 — ArqQueueAdapter backed by ArqRedis from lifespan)
+# ---------------------------------------------------------------------------
+from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
 from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
     OpenSearchSearchAdapter,
 )
@@ -98,13 +102,6 @@ from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.queue_port import QueuePort
 from mobeats_kb.ports.search_port import SearchPort
 from mobeats_kb.ports.storage_port import StoragePort
-
-
-# ---------------------------------------------------------------------------
-# Queue port (B3.4 / Fase 6 — ArqQueueAdapter backed by ArqRedis from lifespan)
-# ---------------------------------------------------------------------------
-
-from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
 
 
 def get_queue_port(request: Request) -> QueuePort:

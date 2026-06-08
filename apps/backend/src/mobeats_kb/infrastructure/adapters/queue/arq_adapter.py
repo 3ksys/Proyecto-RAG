@@ -19,7 +19,8 @@ Traces to: design §4.3, spec queue-arq, tasks.md 6.2
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Awaitable
+from typing import Any, cast
 
 from arq import create_pool
 from arq.connections import ArqRedis, RedisSettings
@@ -149,7 +150,9 @@ class ArqQueueAdapter(QueuePort):
 
     async def _is_in_dead_letter(self, job_id: str) -> bool:
         """Check if job_id appears in the arq:dead-letter Valkey list."""
-        entries = await self._pool.lrange(_DEAD_LETTER_KEY, 0, -1)
+        # redis-py tipa lrange como ``Awaitable[list] | list`` (firma compartida
+        # sync/async); ArqRedis SIEMPRE es async, así que el cast es seguro.
+        entries = await cast("Awaitable[list[Any]]", self._pool.lrange(_DEAD_LETTER_KEY, 0, -1))
         import json
 
         for raw in entries:

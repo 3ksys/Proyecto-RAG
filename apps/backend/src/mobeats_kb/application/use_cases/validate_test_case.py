@@ -62,9 +62,7 @@ class ValidateTestCaseUseCase:
             TypeError: If test_case is not a dict.
         """
         if not isinstance(test_case, dict):
-            raise TypeError(
-                f"test_case must be a dict, got {type(test_case).__name__!r}"
-            )
+            raise TypeError(f"test_case must be a dict, got {type(test_case).__name__!r}")
 
         # Serialize the test case as the retrieval question so the retriever can
         # embed it and find relevant reference chunks.

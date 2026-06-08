@@ -28,8 +28,9 @@ import sqlalchemy as sa
 from mobeats_kb.ports.chunk_repository_port import ChunkRepositoryPort
 
 if TYPE_CHECKING:
-    from mobeats_kb.domain.entities.chunk import Chunk
     from sqlalchemy.ext.asyncio import AsyncConnection
+
+    from mobeats_kb.domain.entities.chunk import Chunk
 
 
 class SQLAChunkRepository(ChunkRepositoryPort):

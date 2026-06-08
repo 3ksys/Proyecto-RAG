@@ -135,8 +135,7 @@ def pg_container() -> Iterator[tuple[str, int]]:
         )
         if result.returncode != 0:
             pytest.fail(
-                "alembic upgrade head failed:\n"
-                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
             )
         yield host, port
     finally:
@@ -534,9 +533,9 @@ async def test_foreign_key_composite_prevents_cross_tenant_chunk(
                 ),
                 {
                     "id": str(uuid.uuid4()),
-                    "org": ORG_B,           # org B
+                    "org": ORG_B,  # org B
                     "proj": seeded["proj_b"],
-                    "src": source_a1,       # source belongs to org A → FK violation
+                    "src": source_a1,  # source belongs to org A → FK violation
                     "text": "cross-tenant attempt",
                     "stype": "manual",
                     "cidx": 99,

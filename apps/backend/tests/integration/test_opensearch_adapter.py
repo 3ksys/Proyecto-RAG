@@ -13,7 +13,6 @@ All scenarios from spec opensearch-bm25-indexing are covered.
 
 from __future__ import annotations
 
-import asyncio
 from typing import Any
 
 import pytest

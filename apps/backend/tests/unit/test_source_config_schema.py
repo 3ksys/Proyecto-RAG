@@ -30,7 +30,6 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-
 # ---------------------------------------------------------------------------
 # GoogleDriveConfig
 # ---------------------------------------------------------------------------
@@ -60,8 +59,9 @@ def test_google_drive_missing_folder_id_raises() -> None:
 
 def test_google_drive_config_valid_via_source_config_union() -> None:
     """SourceConfig union resolves google_drive type to GoogleDriveConfig."""
-    from mobeats_kb.api.schemas.source_config import GoogleDriveConfig, SourceConfig
     from pydantic import TypeAdapter
+
+    from mobeats_kb.api.schemas.source_config import GoogleDriveConfig, SourceConfig
 
     ta = TypeAdapter(SourceConfig)
     cfg = ta.validate_python({"type": "google_drive", "folder_id": "folder-abc"})
@@ -117,22 +117,23 @@ def test_openproject_missing_api_url_raises() -> None:
         OpenProjectConfig(type="openproject", project_identifier="proj")
     errors = exc_info.value.errors()
     field_names = [e["loc"][-1] for e in errors]
-    assert "api_url" in field_names, (
-        f"Expected 'api_url' in error locations, got: {field_names}"
-    )
+    assert "api_url" in field_names, f"Expected 'api_url' in error locations, got: {field_names}"
 
 
 def test_openproject_config_valid_via_source_config_union() -> None:
     """SourceConfig union resolves openproject type to OpenProjectConfig."""
-    from mobeats_kb.api.schemas.source_config import OpenProjectConfig, SourceConfig
     from pydantic import TypeAdapter
 
+    from mobeats_kb.api.schemas.source_config import OpenProjectConfig, SourceConfig
+
     ta = TypeAdapter(SourceConfig)
-    cfg = ta.validate_python({
-        "type": "openproject",
-        "project_identifier": "kb-project",
-        "api_url": "https://openproject.example.com",
-    })
+    cfg = ta.validate_python(
+        {
+            "type": "openproject",
+            "project_identifier": "kb-project",
+            "api_url": "https://openproject.example.com",
+        }
+    )
     assert isinstance(cfg, OpenProjectConfig)
     assert cfg.project_identifier == "kb-project"
 
@@ -166,8 +167,9 @@ def test_transcript_missing_meeting_id_raises() -> None:
 
 def test_transcript_config_valid_via_source_config_union() -> None:
     """SourceConfig union resolves transcript type to TranscriptConfig."""
-    from mobeats_kb.api.schemas.source_config import SourceConfig, TranscriptConfig
     from pydantic import TypeAdapter
+
+    from mobeats_kb.api.schemas.source_config import SourceConfig, TranscriptConfig
 
     ta = TypeAdapter(SourceConfig)
     cfg = ta.validate_python({"type": "transcript", "meeting_id": "meet-123"})
@@ -203,8 +205,9 @@ def test_video_missing_video_url_raises() -> None:
 
 def test_video_config_valid_via_source_config_union() -> None:
     """SourceConfig union resolves video type to VideoConfig."""
-    from mobeats_kb.api.schemas.source_config import SourceConfig, VideoConfig
     from pydantic import TypeAdapter
+
+    from mobeats_kb.api.schemas.source_config import SourceConfig, VideoConfig
 
     ta = TypeAdapter(SourceConfig)
     cfg = ta.validate_python({"type": "video", "video_url": "https://example.com/v.mp4"})
@@ -270,9 +273,7 @@ def test_manual_missing_filename_raises() -> None:
         ManualConfig(type="manual", content_type="application/pdf")
     errors = exc_info.value.errors()
     field_names = [e["loc"][-1] for e in errors]
-    assert "filename" in field_names, (
-        f"Expected 'filename' in error locations, got: {field_names}"
-    )
+    assert "filename" in field_names, f"Expected 'filename' in error locations, got: {field_names}"
 
 
 def test_manual_missing_content_type_raises() -> None:
@@ -290,15 +291,18 @@ def test_manual_missing_content_type_raises() -> None:
 
 def test_manual_config_valid_via_source_config_union() -> None:
     """SourceConfig union resolves manual type to ManualConfig."""
-    from mobeats_kb.api.schemas.source_config import ManualConfig, SourceConfig
     from pydantic import TypeAdapter
 
+    from mobeats_kb.api.schemas.source_config import ManualConfig, SourceConfig
+
     ta = TypeAdapter(SourceConfig)
-    cfg = ta.validate_python({
-        "type": "manual",
-        "filename": "doc.pdf",
-        "content_type": "application/pdf",
-    })
+    cfg = ta.validate_python(
+        {
+            "type": "manual",
+            "filename": "doc.pdf",
+            "content_type": "application/pdf",
+        }
+    )
     assert isinstance(cfg, ManualConfig)
     assert cfg.filename == "doc.pdf"
 
@@ -313,8 +317,9 @@ def test_unknown_type_raises_validation_error() -> None:
 
     The discriminator 'type' must match one of the 5 known values.
     """
-    from mobeats_kb.api.schemas.source_config import SourceConfig
     from pydantic import TypeAdapter
+
+    from mobeats_kb.api.schemas.source_config import SourceConfig
 
     ta = TypeAdapter(SourceConfig)
     with pytest.raises(ValidationError):
@@ -323,8 +328,9 @@ def test_unknown_type_raises_validation_error() -> None:
 
 def test_unknown_type_as_string_raises_validation_error() -> None:
     """SourceConfig with completely alien type string → ValidationError."""
-    from mobeats_kb.api.schemas.source_config import SourceConfig
     from pydantic import TypeAdapter
+
+    from mobeats_kb.api.schemas.source_config import SourceConfig
 
     ta = TypeAdapter(SourceConfig)
     with pytest.raises(ValidationError):
@@ -333,6 +339,8 @@ def test_unknown_type_as_string_raises_validation_error() -> None:
 
 def test_discriminator_routes_to_correct_model() -> None:
     """SourceConfig discriminator routes each type to its specific Pydantic model."""
+    from pydantic import TypeAdapter
+
     from mobeats_kb.api.schemas.source_config import (
         GoogleDriveConfig,
         ManualConfig,
@@ -341,14 +349,17 @@ def test_discriminator_routes_to_correct_model() -> None:
         TranscriptConfig,
         VideoConfig,
     )
-    from pydantic import TypeAdapter
 
     ta = TypeAdapter(SourceConfig)
 
     cases = [
         ({"type": "google_drive", "folder_id": "f1"}, GoogleDriveConfig),
         (
-            {"type": "openproject", "project_identifier": "p1", "api_url": "https://op.example.com"},
+            {
+                "type": "openproject",
+                "project_identifier": "p1",
+                "api_url": "https://op.example.com",
+            },
             OpenProjectConfig,
         ),
         ({"type": "transcript", "meeting_id": "m1"}, TranscriptConfig),
@@ -365,8 +376,9 @@ def test_discriminator_routes_to_correct_model() -> None:
 
 def test_missing_type_field_raises_validation_error() -> None:
     """SourceConfig with missing 'type' discriminator field raises ValidationError."""
-    from mobeats_kb.api.schemas.source_config import SourceConfig
     from pydantic import TypeAdapter
+
+    from mobeats_kb.api.schemas.source_config import SourceConfig
 
     ta = TypeAdapter(SourceConfig)
     with pytest.raises(ValidationError):
@@ -389,13 +401,14 @@ def test_create_source_request_accepts_google_drive_config() -> None:
     assert req.name == "Drive Source"
     # After Fase 4, config is typed; it should be a GoogleDriveConfig instance
     from mobeats_kb.api.schemas.source_config import GoogleDriveConfig
+
     assert isinstance(req.config, GoogleDriveConfig)
 
 
 def test_create_source_request_accepts_manual_config() -> None:
     """CreateSourceRequest with a valid ManualConfig config passes validation."""
-    from mobeats_kb.api.schemas.sources import CreateSourceRequest
     from mobeats_kb.api.schemas.source_config import ManualConfig
+    from mobeats_kb.api.schemas.sources import CreateSourceRequest
 
     req = CreateSourceRequest(
         name="PDF Upload",

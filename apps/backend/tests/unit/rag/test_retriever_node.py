@@ -23,7 +23,6 @@ from mobeats_kb.domain.value_objects.embedding import Embedding
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.nodes.retriever import make_retriever
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -189,9 +188,9 @@ async def test_retriever_returns_partial_state_update() -> None:
         "project_id": "p",
         "org_id": "o",
         "top_k": 3,
-        "intent": "query",       # pre-existing key — must NOT appear in returned dict
+        "intent": "query",  # pre-existing key — must NOT appear in returned dict
         "answer": "old answer",  # pre-existing key — must NOT appear in returned dict
-        "confidence": 0.99,      # pre-existing key — must NOT appear in returned dict
+        "confidence": 0.99,  # pre-existing key — must NOT appear in returned dict
     }
 
     retriever = make_retriever(embedding, retrieval, search)
@@ -225,8 +224,7 @@ def test_lint_imports_retriever_does_not_import_infrastructure() -> None:
 
     source = retriever_path.read_text(encoding="utf-8")
     import_lines = [
-        line for line in source.splitlines()
-        if line.lstrip().startswith(("import ", "from "))
+        line for line in source.splitlines() if line.lstrip().startswith(("import ", "from "))
     ]
     for line in import_lines:
         assert "mobeats_kb.infrastructure" not in line, (

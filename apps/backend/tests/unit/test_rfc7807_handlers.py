@@ -19,7 +19,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from mobeats_kb.api.dependencies import get_auth_port
@@ -31,7 +31,6 @@ from mobeats_kb.infrastructure.adapters.auth.exceptions import (
     BlacklistUnavailableError,
 )
 from mobeats_kb.ports.auth_port import AuthPort, Claims
-
 
 # ---------------------------------------------------------------------------
 # App fixture shared across all tests
@@ -128,8 +127,7 @@ _VALID_BEARER = {"Authorization": "Bearer eyJhbGciOiJSUzI1NiJ9.payload.sig"}
 def _assert_problem_json(response: Any, expected_status: int) -> dict[str, Any]:
     """Assert Content-Type contains application/problem+json and return parsed body."""
     assert expected_status == response.status_code, (
-        f"Expected status {expected_status}, got {response.status_code}. "
-        f"Body: {response.text}"
+        f"Expected status {expected_status}, got {response.status_code}. Body: {response.text}"
     )
     content_type = response.headers.get("content-type", "")
     assert PROBLEM_CONTENT_TYPE in content_type, (
@@ -348,9 +346,7 @@ def test_problem_json_has_required_fields(client: TestClient, mock_auth: AsyncMo
     assert response.status_code == 401
     body = response.json()
     for field in ("type", "title", "status", "detail", "instance"):
-        assert field in body, (
-            f"Required RFC 7807 field '{field}' missing from 401 body: {body}"
-        )
+        assert field in body, f"Required RFC 7807 field '{field}' missing from 401 body: {body}"
     assert isinstance(body["status"], int)
     assert isinstance(body["instance"], str)
 
@@ -398,16 +394,12 @@ def test_http_exception_403_detail_is_generic(client: TestClient) -> None:
         "HTTPException(403) exc.detail MUST NOT appear in response detail field — "
         f"got detail={detail!r}"
     )
-    assert "bob" not in detail, (
-        f"Username leaked in 403 response detail field — got: {detail!r}"
-    )
+    assert "bob" not in detail, f"Username leaked in 403 response detail field — got: {detail!r}"
     assert "DELETE" not in detail, (
         f"Action name leaked in 403 response detail field — got: {detail!r}"
     )
     # detail must be the generic whitelist value
-    assert detail == "Forbidden", (
-        f"Expected generic 'Forbidden' detail, got: {detail!r}"
-    )
+    assert detail == "Forbidden", f"Expected generic 'Forbidden' detail, got: {detail!r}"
 
 
 def test_http_exception_404_detail_is_generic(client: TestClient) -> None:
@@ -435,9 +427,7 @@ def test_http_exception_404_detail_is_generic(client: TestClient) -> None:
     assert "/var/internal" not in body_text, (
         "Internal path leaked in 404 response body — got: {body_text!r}"
     )
-    assert "acme-corp" not in body_text, (
-        "Org name leaked in 404 response body — got: {body_text!r}"
-    )
+    assert "acme-corp" not in body_text, "Org name leaked in 404 response body — got: {body_text!r}"
 
 
 def test_http_exception_409_detail_is_generic(client: TestClient) -> None:
@@ -494,9 +484,7 @@ def test_http_exception_dict_detail_not_str_coerced(client: TestClient) -> None:
         _http_exception_handler(_FakeRequest(), exc)  # type: ignore[arg-type]
     )
     body_text = response.body.decode()
-    assert "leak" not in body_text, (
-        "dict detail was str()-ified and leaked — got: {body_text!r}"
-    )
+    assert "leak" not in body_text, "dict detail was str()-ified and leaked — got: {body_text!r}"
     assert "secret" not in body_text.replace('"status"', ""), (
         "dict key 'secret' leaked in response body — got: {body_text!r}"
     )

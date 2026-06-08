@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from typing import Protocol, runtime_checkable
 
-
 # ---------------------------------------------------------------------------
 # TokenCounter Protocol (G4 — injectable strategy)
 # ---------------------------------------------------------------------------
@@ -103,7 +102,9 @@ class ChunkingService:
         """
         self._chunk_size = chunk_size
         self._overlap = int(chunk_size * overlap_ratio)
-        self._counter: TokenCounter = token_counter if token_counter is not None else CharTokenCounter()
+        self._counter: TokenCounter = (
+            token_counter if token_counter is not None else CharTokenCounter()
+        )
 
     # ------------------------------------------------------------------
     # Public API
@@ -275,9 +276,7 @@ class ChunkingService:
 
         return max(0, lo)
 
-    def _find_sentence_boundary(
-        self, words: list[str], start: int, proposed_end: int
-    ) -> int:
+    def _find_sentence_boundary(self, words: list[str], start: int, proposed_end: int) -> int:
         """Try to snap ``proposed_end`` to a nearby sentence boundary.
 
         Searches backward from ``proposed_end`` for a word ending with a

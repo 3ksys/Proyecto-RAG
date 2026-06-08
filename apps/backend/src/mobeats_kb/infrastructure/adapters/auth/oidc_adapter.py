@@ -279,9 +279,7 @@ class OIDCAuthAdapter(AuthPort):
         try:
             canonical = uuid.UUID(value)
         except (ValueError, AttributeError, TypeError) as exc:
-            raise AuthenticationError(
-                f"claim {field} is not a valid uuid: {value!r}"
-            ) from exc
+            raise AuthenticationError(f"claim {field} is not a valid uuid: {value!r}") from exc
         return str(canonical)
 
     def _build_claims(self, payload: dict[str, Any]) -> Claims:
@@ -310,9 +308,7 @@ class OIDCAuthAdapter(AuthPort):
         # This prevents a non-UUID from reaching the ::uuid cast in RLS (→ 500).
         # Claims.org_id stays str — the type of the value object is unchanged.
         org_id = self._require_uuid(str(payload["org_id"]), "org_id")
-        validated_project_ids = tuple(
-            self._require_uuid(p, "project_ids[]") for p in project_ids
-        )
+        validated_project_ids = tuple(self._require_uuid(p, "project_ids[]") for p in project_ids)
 
         return Claims(
             sub=str(payload["sub"]),

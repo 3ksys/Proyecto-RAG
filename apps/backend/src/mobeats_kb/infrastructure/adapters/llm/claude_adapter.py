@@ -77,8 +77,9 @@ class ClaudeAdapter(LLMPort):
             try:
                 resp = await self._client.messages.create(
                     model=self._model,
-                    system=self._system_with_cache(system),
-                    messages=messages,
+                    # dicts con forma de TextBlockParam / MessageParam del SDK anthropic
+                    system=self._system_with_cache(system),  # type: ignore[arg-type]
+                    messages=messages,  # type: ignore[arg-type]
                     max_tokens=max_tokens if max_tokens is not None else self._max_tokens,
                     temperature=temperature,
                 )
@@ -121,8 +122,9 @@ class ClaudeAdapter(LLMPort):
             try:
                 async with self._client.messages.stream(
                     model=self._model,
-                    system=self._system_with_cache(system),
-                    messages=messages,
+                    # dicts con forma de TextBlockParam / MessageParam del SDK anthropic
+                    system=self._system_with_cache(system),  # type: ignore[arg-type]
+                    messages=messages,  # type: ignore[arg-type]
                     max_tokens=max_tokens,
                 ) as _stream:
                     async for text in _stream.text_stream:
@@ -157,10 +159,11 @@ class ClaudeAdapter(LLMPort):
             try:
                 resp = await self._client.messages.create(
                     model=self._model,
-                    system=self._system_with_cache(system),
-                    messages=messages,
+                    # dicts con forma de TextBlockParam / MessageParam / ToolParam del SDK anthropic
+                    system=self._system_with_cache(system),  # type: ignore[arg-type]
+                    messages=messages,  # type: ignore[arg-type]
                     max_tokens=self._max_tokens,
-                    tools=tools,
+                    tools=tools,  # type: ignore[arg-type]
                     tool_choice=tool_choice,
                 )
                 usage = getattr(resp, "usage", None)

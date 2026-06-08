@@ -34,6 +34,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -111,9 +112,7 @@ async def _insert_org(conn: AsyncConnection, org_id: str, name: str) -> None:
     )
 
 
-async def _insert_project(
-    conn: AsyncConnection, project_id: str, org_id: str, name: str
-) -> None:
+async def _insert_project(conn: AsyncConnection, project_id: str, org_id: str, name: str) -> None:
     """Insert a project under the given org (GUC must already be set)."""
     await conn.execute(
         sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
@@ -196,8 +195,7 @@ def pg_container() -> Iterator[tuple[str, int]]:
         )
         if result.returncode != 0:
             pytest.fail(
-                "alembic upgrade head failed:\n"
-                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
             )
         yield host, port
     finally:
@@ -281,7 +279,7 @@ def _make_chunk(
     chunk_index: int = 0,
 ) -> Any:
     """Build a Chunk domain entity for testing persist_chunks."""
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.embedding import Embedding
@@ -289,9 +287,7 @@ def _make_chunk(
     from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
 
     embedding = (
-        Embedding(values=embedding_values, model="bge-m3")
-        if embedding_values is not None
-        else None
+        Embedding(values=embedding_values, model="bge-m3") if embedding_values is not None else None
     )
     return Chunk(
         id=ChunkId(value=uuid.uuid4()),
@@ -304,7 +300,7 @@ def _make_chunk(
         source_url="",
         chunk_index=chunk_index,
         language="en",
-        created_at=datetime.now(tz=timezone.utc),
+        created_at=datetime.now(tz=UTC),
     )
 
 
@@ -379,9 +375,7 @@ async def test_hnsw_index_uses_cosine_ops_and_correct_params(
     ).fetchall()
     assert rows, "ix_chunks_embedding_hnsw not found"
     indexdef = rows[0][0]
-    assert "vector_cosine_ops" in indexdef, (
-        f"indexdef missing vector_cosine_ops: {indexdef!r}"
-    )
+    assert "vector_cosine_ops" in indexdef, f"indexdef missing vector_cosine_ops: {indexdef!r}"
     # Postgres normalizes storage params with quotes: WITH (m='16', ef_construction='64')
     assert "m='16'" in indexdef, f"indexdef missing m='16': {indexdef!r}"
     assert "ef_construction='64'" in indexdef, (
@@ -438,11 +432,15 @@ async def test_migration_downgrade_removes_column_and_index(
     import sys as _sys
     from pathlib import Path as _Path
 
-    backend_dir = _Path(__file__).resolve().parents[2]
+    # noqa: ASYNC240 — resolve() es un stat síncrono trivial para calcular backend_dir;
+    # envolverlo en anyio.Path sería sobre-ingeniería en un test, no es hot path.
+    backend_dir = _Path(__file__).resolve().parents[2]  # noqa: ASYNC240
     env = {**_os.environ, "DATABASE_URL": owner_engine_url}
 
     # Downgrade -1 (removes B4 migration)
-    result = _sub.run(  # noqa: S603
+    # noqa: ASYNC221 — alembic NO tiene CLI async; este round-trip de migración es
+    # one-shot dentro de un test de integración (sin concurrencia que bloquear).
+    result = _sub.run(  # noqa: S603, ASYNC221
         [_sys.executable, "-m", "alembic", "downgrade", "-1"],
         cwd=str(backend_dir),
         env=env,
@@ -482,7 +480,8 @@ async def test_migration_downgrade_removes_column_and_index(
         await engine.dispose()
 
     # Re-upgrade so the remaining tests work on the full schema
-    result_up = _sub.run(  # noqa: S603
+    # noqa: ASYNC221 — mismo caso: alembic upgrade one-shot, sin CLI async disponible.
+    result_up = _sub.run(  # noqa: S603, ASYNC221
         [_sys.executable, "-m", "alembic", "upgrade", "head"],
         cwd=str(backend_dir),
         env=env,
@@ -785,9 +784,9 @@ async def test_persist_embedding_without_guc_fails_closed(
                     # No GUC set — the WITH CHECK policy must REJECT the INSERT.
                     await SQLAChunkRepository(fresh_conn).persist_chunks([chunk])
         msg = str(excinfo.value).lower()
-        assert (
-            "row-level security" in msg or "row level security" in msg or "policy" in msg
-        ), f"Expected an RLS WITH CHECK violation without GUC, got: {msg}"
+        assert "row-level security" in msg or "row level security" in msg or "policy" in msg, (
+            f"Expected an RLS WITH CHECK violation without GUC, got: {msg}"
+        )
     finally:
         await engine.dispose()
 
@@ -876,10 +875,9 @@ async def test_persist_embedding_768_dims_rejected_by_postgres(
             await repo.persist_chunks([chunk])
 
     error_msg = str(excinfo.value).lower()
-    assert any(
-        token in error_msg
-        for token in ("expected 1024", "dimension", "1024", "768")
-    ), f"Expected dimension error from Postgres, got: {excinfo.value!r}"
+    assert any(token in error_msg for token in ("expected 1024", "dimension", "1024", "768")), (
+        f"Expected dimension error from Postgres, got: {excinfo.value!r}"
+    )
 
 
 async def test_persist_embedding_1025_dims_rejected_by_postgres(
@@ -909,10 +907,9 @@ async def test_persist_embedding_1025_dims_rejected_by_postgres(
             await repo.persist_chunks([chunk])
 
     error_msg = str(excinfo.value).lower()
-    assert any(
-        token in error_msg
-        for token in ("expected 1024", "dimension", "1024", "1025")
-    ), f"Expected dimension error from Postgres for 1025-dim vector, got: {excinfo.value!r}"
+    assert any(token in error_msg for token in ("expected 1024", "dimension", "1024", "1025")), (
+        f"Expected dimension error from Postgres for 1025-dim vector, got: {excinfo.value!r}"
+    )
 
 
 async def test_embedding_column_rejects_wrong_dimension(
@@ -950,7 +947,6 @@ async def test_embedding_column_rejects_wrong_dimension(
             )
 
     error_msg = str(excinfo.value).lower()
-    assert any(
-        token in error_msg
-        for token in ("expected 1024", "dimension", "1024")
-    ), f"Expected dimension error from Postgres for dim=2 vector, got: {excinfo.value!r}"
+    assert any(token in error_msg for token in ("expected 1024", "dimension", "1024")), (
+        f"Expected dimension error from Postgres for dim=2 vector, got: {excinfo.value!r}"
+    )

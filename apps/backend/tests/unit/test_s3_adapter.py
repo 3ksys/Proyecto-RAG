@@ -26,7 +26,7 @@ import ast
 import re
 import tomllib
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -59,9 +59,9 @@ def test_no_hardcoded_credentials_in_adapter() -> None:
     # Patterns that would indicate ACTUAL hardcoded credentials (not doc examples)
     # AWS key patterns and known default credentials
     suspicious_patterns = [
-        r"AKIA[A-Z0-9]{16}",          # AWS access key ID pattern
-        r"minioadmin",                  # default MinIO credential
-        r"minio123",                    # another common MinIO credential
+        r"AKIA[A-Z0-9]{16}",  # AWS access key ID pattern
+        r"minioadmin",  # default MinIO credential
+        r"minio123",  # another common MinIO credential
     ]
 
     # Collect only non-docstring string literals
@@ -135,7 +135,9 @@ def test_boto_not_imported_outside_adapter() -> None:
             elif isinstance(node, ast.ImportFrom):
                 module = (node.module or "").split(".")[0]
                 if module in boto_modules:
-                    violations.append(f"{py_file.relative_to(_SRC_ROOT)}: from {node.module} import ...")
+                    violations.append(
+                        f"{py_file.relative_to(_SRC_ROOT)}: from {node.module} import ..."
+                    )
 
     assert not violations, (
         "boto3/aioboto3/botocore MUST only be imported in infrastructure/adapters/storage/.\n"
@@ -160,6 +162,7 @@ def test_storage_domain_exceptions_exist() -> None:
             StorageKeyNotFoundError,
             StorageUnavailableError,
         )
+
         return  # found in ports — OK
     except ImportError:
         pass
@@ -170,6 +173,7 @@ def test_storage_domain_exceptions_exist() -> None:
             StorageKeyNotFoundError,
             StorageUnavailableError,
         )
+
         return  # found in domain exceptions — OK
     except ImportError:
         pass
@@ -279,7 +283,9 @@ def test_adapter_no_if_on_endpoint_in_business_logic() -> None:
         if isinstance(node, ast.ClassDef) and "S3StorageAdapter" in node.name:
             for item in ast.walk(node):
                 if isinstance(item, ast.FunctionDef) and item.name in (
-                    "put_object", "get_object", "delete_object"
+                    "put_object",
+                    "get_object",
+                    "delete_object",
                 ):
                     # Check for if-conditions that mention endpoint
                     for subnode in ast.walk(item):
@@ -293,8 +299,7 @@ def test_adapter_no_if_on_endpoint_in_business_logic() -> None:
 
     assert not violations, (
         "Business methods MUST NOT branch on endpoint_url — "
-        "pass it directly to aioboto3 (None = AWS S3, str = MinIO).\n"
-        + "\n".join(violations)
+        "pass it directly to aioboto3 (None = AWS S3, str = MinIO).\n" + "\n".join(violations)
     )
 
 
@@ -439,9 +444,7 @@ def test_settings_no_minioadmin_defaults() -> None:
         "storage_access_key default MUST be None (not 'minioadmin'). "
         "MinIO local injects keys via Secret/env. Hardcoded default breaks IAM/IRSA."
     )
-    assert sk_field.default is None, (
-        "storage_secret_key default MUST be None (not 'minioadmin')."
-    )
+    assert sk_field.default is None, "storage_secret_key default MUST be None (not 'minioadmin')."
 
 
 # ---------------------------------------------------------------------------
@@ -500,7 +503,7 @@ def test_no_hardcoded_credentials_in_settings() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _make_client_error(code: str, message: str = "test error") -> "botocore.exceptions.ClientError":  # type: ignore[name-defined]  # noqa: F821
+def _make_client_error(code: str, message: str = "test error") -> botocore.exceptions.ClientError:  # type: ignore[name-defined]  # noqa: F821
     """Build a botocore ClientError with a given error Code."""
     from botocore.exceptions import ClientError
 
@@ -510,7 +513,7 @@ def _make_client_error(code: str, message: str = "test error") -> "botocore.exce
     )
 
 
-def _make_adapter_with_fake_client(fake_client_cm: MagicMock) -> "S3StorageAdapter":  # type: ignore[name-defined]  # noqa: F821
+def _make_adapter_with_fake_client(fake_client_cm: MagicMock) -> S3StorageAdapter:  # type: ignore[name-defined]  # noqa: F821
     """Return an S3StorageAdapter whose aioboto3 session is patched to return fake_client_cm."""
     from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
 
@@ -648,7 +651,6 @@ async def test_put_object_programming_bug_not_masked_as_unavailable() -> None:
     The broad `except Exception` + string heuristic swallows adapter bugs and makes
     the worker retry a defect forever. Real exceptions must propagate.
     """
-    from mobeats_kb.ports.storage_port import StorageUnavailableError
 
     s3_mock = AsyncMock()
     # Simulate a programming bug: put_object returns a dict missing expected key
@@ -663,7 +665,6 @@ async def test_put_object_programming_bug_not_masked_as_unavailable() -> None:
 @pytest.mark.asyncio
 async def test_get_object_programming_bug_not_masked_as_unavailable() -> None:
     """A TypeError in get_object body MUST NOT become StorageUnavailableError."""
-    from mobeats_kb.ports.storage_port import StorageUnavailableError
 
     s3_mock = AsyncMock()
     s3_mock.get_object.side_effect = TypeError("bad type")

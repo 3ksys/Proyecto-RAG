@@ -28,8 +28,8 @@ import subprocess
 import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC
 from pathlib import Path
-from typing import Any
 
 import pytest
 import sqlalchemy as sa
@@ -118,8 +118,7 @@ def pg_container() -> Iterator[tuple[str, int]]:
         )
         if result.returncode != 0:
             pytest.fail(
-                "alembic upgrade head failed:\n"
-                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
             )
         yield host, port
     finally:
@@ -178,9 +177,7 @@ async def _seed_tenant(
                 {"o": org_id},
             )
             await conn.execute(
-                sa.text(
-                    "INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"
-                ),
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
                 {"id": org_id, "n": f"Test Org {org_id[:8]}"},
             )
             await conn.execute(
@@ -308,8 +305,7 @@ async def _count_chunks_active(owner_engine_url: str, org_id: str, source_id: st
             row = (
                 await conn.execute(
                     sa.text(
-                        "SELECT count(*) FROM chunks "
-                        "WHERE source_id = :sid AND deleted_at IS NULL"
+                        "SELECT count(*) FROM chunks WHERE source_id = :sid AND deleted_at IS NULL"
                     ),
                     {"sid": source_id},
                 )
@@ -400,6 +396,9 @@ async def _run_reingestion(
     Mirrors what the worker does at runtime (design §8.1).
     Uses the SQLAChunkRepository with soft_delete_active_chunks + persist_chunks.
     """
+    import uuid as _uuid
+    from datetime import datetime
+
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.enums import SourceType
     from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
@@ -408,8 +407,6 @@ async def _run_reingestion(
     )
     from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
     from mobeats_kb.ports.auth_port import Claims
-    from datetime import datetime, timezone
-    import uuid as _uuid
 
     engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
     from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -443,7 +440,7 @@ async def _run_reingestion(
                 new_version = await repo.get_source_version(source_id)
 
                 # Step: insert new chunks with new version
-                now = datetime.now(tz=timezone.utc)
+                now = datetime.now(tz=UTC)
                 org_id_vo = OrgId(value=org_id)
                 project_id_vo = ProjectId(value=project_id)
                 source_id_vo = SourceId(value=source_id)
@@ -505,9 +502,7 @@ async def test_chunks_table_has_deleted_at_column(
     assert "timestamp" in cols["deleted_at"].lower(), (
         f"chunks.deleted_at must be TIMESTAMPTZ, got: {cols['deleted_at']}"
     )
-    assert cols["version"] == "integer", (
-        f"chunks.version must be INTEGER, got: {cols['version']}"
-    )
+    assert cols["version"] == "integer", f"chunks.version must be INTEGER, got: {cols['version']}"
 
 
 # ===========================================================================
@@ -582,9 +577,7 @@ async def test_reingestion_soft_deletes_old_chunks(
     )
 
     deleted = await _count_chunks_deleted(owner_engine_url, org_id, source_id)
-    assert deleted == 5, (
-        f"Expected 5 soft-deleted chunks (old version), got {deleted}"
-    )
+    assert deleted == 5, f"Expected 5 soft-deleted chunks (old version), got {deleted}"
 
 
 # ===========================================================================
@@ -622,9 +615,7 @@ async def test_after_reingestion_only_new_chunks_active(
     )
 
     active = await _count_chunks_active(owner_engine_url, org_id, source_id)
-    assert active == 7, (
-        f"Expected exactly 7 active chunks after re-ingestion, got {active}"
-    )
+    assert active == 7, f"Expected exactly 7 active chunks after re-ingestion, got {active}"
 
     # Verify the source version was bumped
     version = await _get_source_version(owner_engine_url, org_id, source_id)
@@ -698,8 +689,7 @@ async def test_chunk_queries_filter_deleted_at_is_null(
     await _insert_chunks(owner_engine_url, org_id, project_id, source_id, count=3, version=1)
     # Insert 2 soft-deleted chunks directly (simulate prior ingestion)
     await _insert_chunks(
-        owner_engine_url, org_id, project_id, source_id,
-        count=2, version=1, archived=True
+        owner_engine_url, org_id, project_id, source_id, count=2, version=1, archived=True
     )
 
     # Query via app role (RLS + partial index)
@@ -724,9 +714,7 @@ async def test_chunk_queries_filter_deleted_at_is_null(
     finally:
         await engine.dispose()
 
-    assert active_count == 3, (
-        f"Expected 3 active chunks (deleted_at IS NULL), got {active_count}"
-    )
+    assert active_count == 3, f"Expected 3 active chunks (deleted_at IS NULL), got {active_count}"
 
 
 # ===========================================================================
@@ -759,8 +747,7 @@ async def test_rls_and_soft_delete_both_apply(
     await _seed_tenant(owner_engine_url, org_a, proj_a, source_a, version=1)
     await _insert_chunks(owner_engine_url, org_a, proj_a, source_a, count=3, version=1)
     await _insert_chunks(
-        owner_engine_url, org_a, proj_a, source_a,
-        count=2, version=1, archived=True
+        owner_engine_url, org_a, proj_a, source_a, count=2, version=1, archived=True
     )
 
     # Seed org B: 4 active
@@ -778,9 +765,7 @@ async def test_rls_and_soft_delete_both_apply(
                 )
                 row = (
                     await conn.execute(
-                        sa.text(
-                            "SELECT count(*) FROM chunks WHERE deleted_at IS NULL"
-                        )
+                        sa.text("SELECT count(*) FROM chunks WHERE deleted_at IS NULL")
                     )
                 ).fetchone()
                 count = int(row[0]) if row else 0
@@ -826,17 +811,19 @@ async def test_reingestion_does_not_execute_delete(
     executed_statements: list[str] = []
 
     # We need to intercept at the engine level
+    import uuid as _uuid
+    from datetime import datetime
+
     from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from mobeats_kb.domain.entities.chunk import Chunk
+    from mobeats_kb.domain.value_objects.enums import SourceType
+    from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
         SQLAChunkRepository,
     )
     from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
     from mobeats_kb.ports.auth_port import Claims
-    from mobeats_kb.domain.entities.chunk import Chunk
-    from mobeats_kb.domain.value_objects.enums import SourceType
-    from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
-    from datetime import datetime, timezone
-    import uuid as _uuid
 
     engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
 
@@ -869,7 +856,7 @@ async def test_reingestion_does_not_execute_delete(
                 await repo.bump_source_version(source_id)
                 new_version = await repo.get_source_version(source_id)
 
-                now = datetime.now(tz=timezone.utc)
+                now = datetime.now(tz=UTC)
                 org_id_vo = OrgId(value=org_id)
                 project_id_vo = ProjectId(value=project_id)
                 source_id_vo = SourceId(value=source_id)
@@ -899,7 +886,8 @@ async def test_reingestion_does_not_execute_delete(
 
     # Check: no DELETE statement against chunks
     delete_on_chunks = [
-        stmt for stmt in executed_statements
+        stmt
+        for stmt in executed_statements
         if _re.search(r"DELETE\s+FROM\s+chunks", stmt, _re.IGNORECASE)
     ]
     assert delete_on_chunks == [], (

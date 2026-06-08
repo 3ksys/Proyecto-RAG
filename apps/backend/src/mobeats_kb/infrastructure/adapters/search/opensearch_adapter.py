@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from opensearchpy import AsyncOpenSearch, NotFoundError  # type: ignore[import-untyped]
+from opensearchpy import AsyncOpenSearch, NotFoundError
 
 from mobeats_kb.ports.search_port import SearchPort
 

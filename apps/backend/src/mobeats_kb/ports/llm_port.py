@@ -53,13 +53,22 @@ class LLMPort(abc.ABC):
         ...
 
     @abc.abstractmethod
-    async def stream(
+    def stream(
         self,
         system: str,
         messages: list[dict[str, str]],
         max_tokens: int = 2048,
     ) -> AsyncIterator[str]:
-        """Stream a text completion token by token."""
+        """Stream a text completion token by token.
+
+        Declarado SIN ``async`` a propósito: las implementaciones son
+        async generators (``async def`` con ``yield``), y un async generator
+        DEVUELVE un ``AsyncIterator`` en lugar de un ``Coroutine`` que lo
+        resuelve. Marcar el método del ABC como ``async`` haría que mypy
+        infiriera ``Coroutine[..., AsyncIterator[str]]`` y rompería el
+        override. Los consumidores usan ``async for x in port.stream(...)``,
+        nunca ``await`` — por lo que el contrato runtime es idéntico.
+        """
         ...
 
     @abc.abstractmethod

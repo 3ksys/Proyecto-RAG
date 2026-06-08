@@ -37,7 +37,7 @@ Queue adapter (ArqQueueAdapter) connects to Valkey (Fase 6 / B3.4).
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -68,7 +68,10 @@ router = APIRouter()
     summary="Ingest a new source into a project",
     responses={
         401: {"model": ProblemDetail, "description": "Not authenticated"},
-        403: {"model": ProblemDetail, "description": "Forbidden — insufficient role or not a member"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Forbidden — insufficient role or not a member",
+        },
         422: {"model": ProblemDetail, "description": "Invalid request body"},
     },
 )
@@ -122,7 +125,7 @@ async def create_source(
         name=body.name,
         source_type=SourceType(body.config.type),
         config=config_dict,
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(UTC),
     )
 
     # Persist the Source via the repository port, inside an immediately-committed

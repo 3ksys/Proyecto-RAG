@@ -11,8 +11,6 @@ Coverage:
 
 from __future__ import annotations
 
-import asyncio
-import inspect
 from typing import Any
 
 import pytest
@@ -20,10 +18,10 @@ import pytest
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.nodes.reranker import make_reranker, rerank
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
+
 
 def _chunk(chunk_id: str, score: float = 0.9) -> RetrievedChunk:
     """Build a minimal RetrievedChunk for testing."""
@@ -146,8 +144,8 @@ def test_rerank_has_stable_public_signature() -> None:
     # Parameters
     assert hints.get("semantic_ids") == list[str]
     assert hints.get("lexical_ids") == list[str]
-    assert hints.get("k") == int
-    assert hints.get("top_n") == int
+    assert hints.get("k") is int
+    assert hints.get("top_n") is int
     # Return type
     assert hints.get("return") == list[tuple[str, float]]
 

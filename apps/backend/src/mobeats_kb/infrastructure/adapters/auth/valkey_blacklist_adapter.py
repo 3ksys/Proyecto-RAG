@@ -87,6 +87,4 @@ class ValkeyBlacklistAdapter(BlacklistPort):
             # catch broadly (not only _VALKEY_ERRORS) so an unexpected failure
             # mode (cluster error, non-standard pool error) still fails CLOSED
             # as a 401-mapped BlacklistUnavailableError, never a raw 500.
-            raise BlacklistUnavailableError(
-                "blacklist unreachable — failing closed"
-            ) from exc
+            raise BlacklistUnavailableError("blacklist unreachable — failing closed") from exc

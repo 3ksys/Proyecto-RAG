@@ -29,7 +29,8 @@ pytestmark = [pytest.mark.asyncio]
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _make_pool() -> "ArqRedis":  # noqa: F821
+
+def _make_pool() -> ArqRedis:  # noqa: F821
     """Create an ArqRedis-compatible pool backed by FakeRedis.
 
     ArqRedis accepts a connection_pool parameter. By passing a FakeRedis
@@ -110,10 +111,12 @@ async def test_ingestion_job_payload_has_tenant_context() -> None:
 
     # Inspect the raw job data stored in arq's Valkey key (using the pool itself)
     from arq.constants import job_key_prefix
+
     raw = await pool.get(job_key_prefix + job_id)
     assert raw is not None, "Job key not found in redis — enqueue did not persist"
 
     from arq.jobs import deserialize_job_raw
+
     fn_name, args, kwargs, _try, _enqueue_ms = deserialize_job_raw(raw)
 
     assert "org_id" in kwargs, f"org_id missing from job kwargs: {kwargs}"
@@ -130,13 +133,13 @@ def test_arq_not_imported_outside_adapter() -> None:
     """
     src_root = os.path.join(
         os.path.dirname(__file__),
-        "..", "..",
-        "src", "mobeats_kb",
+        "..",
+        "..",
+        "src",
+        "mobeats_kb",
     )
     src_root = os.path.normpath(src_root)
-    allowed_prefix = os.path.normpath(
-        os.path.join(src_root, "infrastructure", "adapters", "queue")
-    )
+    allowed_prefix = os.path.normpath(os.path.join(src_root, "infrastructure", "adapters", "queue"))
     violations: list[str] = []
 
     for dirpath, _dirnames, filenames in os.walk(src_root):
@@ -162,13 +165,10 @@ def test_arq_not_imported_outside_adapter() -> None:
                         names = [node.module or ""]
                     for name in names:
                         if name == "arq" or name.startswith("arq."):
-                            violations.append(
-                                f"{fpath}: imports '{name}'"
-                            )
+                            violations.append(f"{fpath}: imports '{name}'")
 
-    assert not violations, (
-        "arq is imported OUTSIDE infrastructure/adapters/queue/:\n"
-        + "\n".join(violations)
+    assert not violations, "arq is imported OUTSIDE infrastructure/adapters/queue/:\n" + "\n".join(
+        violations
     )
 
 
@@ -192,6 +192,7 @@ def test_workers_main_re_exports_worker_settings() -> None:
     from mobeats_kb.infrastructure.adapters.queue.worker_settings import (
         WorkerSettings as _Original,
     )
+
     assert mod.WorkerSettings is _Original, (
         "workers.main.WorkerSettings must be the same object as adapters.queue.WorkerSettings"
     )
@@ -259,6 +260,7 @@ async def test_ingest_source_rejects_broken_router_payload() -> None:
     This test asserts the BROKEN payload raises TypeError (or is missing required fields).
     """
     import pytest
+
     from mobeats_kb.infrastructure.adapters.queue.worker_settings import ingest_source
 
     org_id = str(uuid.uuid4())
@@ -324,6 +326,7 @@ async def test_generate_document_stub_rejects_broken_router_payload() -> None:
     RED test: generate.py currently sends no 'project_ids', which is a required kwarg.
     """
     import pytest
+
     from mobeats_kb.infrastructure.adapters.queue.worker_settings import (
         generate_document_stub,
     )
@@ -359,6 +362,7 @@ async def test_enqueue_rejects_reserved_arq_kwargs() -> None:
     GREEN: after fix, ValueError is raised with a clear message.
     """
     import pytest
+
     from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
 
     pool = _make_pool()

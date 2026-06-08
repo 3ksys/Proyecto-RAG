@@ -30,14 +30,19 @@ Traces to:
 from __future__ import annotations
 
 import uuid
-from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from fastapi.testclient import TestClient
 
-from mobeats_kb.api.dependencies import get_auth_port, get_embedding_adapter, get_llm_adapter, get_queue_port, get_search_adapter
+from mobeats_kb.api.dependencies import (
+    get_auth_port,
+    get_embedding_adapter,
+    get_llm_adapter,
+    get_queue_port,
+    get_search_adapter,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.queue_port import QueuePort
@@ -212,6 +217,7 @@ def _make_auth_mock(claims: Claims | None) -> AsyncMock:
         mock.verify_token.return_value = claims
     else:
         from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
+
         mock.verify_token.side_effect = AuthError("no token")
     return mock
 
@@ -361,7 +367,10 @@ def test_post_sources_analyst_returns_201(client: TestClient) -> None:
     """
     resp = client.post(
         f"/projects/{_PROJECT_ID}/sources",
-        json={"name": "Test Source", "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},
+        json={
+            "name": "Test Source",
+            "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
+        },
         headers=_BEARER,
     )
     assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
@@ -383,7 +392,10 @@ def test_post_sources_no_auth_returns_401(no_auth_client: TestClient) -> None:
     """
     resp = no_auth_client.post(
         f"/projects/{_PROJECT_ID}/sources",
-        json={"name": "Test Source", "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},
+        json={
+            "name": "Test Source",
+            "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
+        },
         headers=_BEARER,  # header present but token rejected by mock
     )
     _assert_problem_json(resp, 401)
@@ -396,7 +408,10 @@ def test_post_sources_without_header_returns_401(client: TestClient) -> None:
     """
     resp = client.post(
         f"/projects/{_PROJECT_ID}/sources",
-        json={"name": "Test Source", "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},
+        json={
+            "name": "Test Source",
+            "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
+        },
         # No headers → no Bearer token
     )
     assert resp.status_code == 401
@@ -415,7 +430,10 @@ def test_post_sources_viewer_returns_403(viewer_client: TestClient) -> None:
     """
     resp = viewer_client.post(
         f"/projects/{_PROJECT_ID}/sources",
-        json={"name": "Test Source", "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},
+        json={
+            "name": "Test Source",
+            "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
+        },
         headers=_BEARER,
     )
     body = _assert_problem_json(resp, 403)
@@ -433,7 +451,9 @@ def test_post_sources_invalid_body_returns_422(client: TestClient) -> None:
     """Missing required 'name' field → 422 problem+json."""
     resp = client.post(
         f"/projects/{_PROJECT_ID}/sources",
-        json={"config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},  # name is missing
+        json={
+            "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}
+        },  # name is missing
         headers=_BEARER,
     )
     _assert_problem_json(resp, 422)
@@ -501,7 +521,14 @@ def test_post_sources_invisible_project_returns_403(mock_queue: _MockQueuePort) 
             f"/projects/{_OTHER_PROJECT_ID}/sources",
             # B3.6 update: config must be valid SourceConfig so body validation
             # passes and the request reaches the RBAC layer (non-member → 403).
-            json={"name": "Invisible", "config": {"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"}},
+            json={
+                "name": "Invisible",
+                "config": {
+                    "type": "manual",
+                    "filename": "a.pdf",
+                    "content_type": "application/pdf",
+                },
+            },
             headers=_BEARER,
         )
     finally:
@@ -513,12 +540,8 @@ def test_post_sources_invisible_project_returns_403(mock_queue: _MockQueuePort) 
     # NOTE: instance legitimately contains the request URL (RFC 7807 §3.1).
     detail = str(body.get("detail", "")).lower()
     title = str(body.get("title", "")).lower()
-    assert "not found" not in detail, (
-        "403 detail MUST NOT say 'not found' — no existence oracle"
-    )
-    assert "does not exist" not in detail, (
-        "403 detail MUST NOT reveal project non-existence"
-    )
+    assert "not found" not in detail, "403 detail MUST NOT say 'not found' — no existence oracle"
+    assert "does not exist" not in detail, "403 detail MUST NOT reveal project non-existence"
     assert "not found" not in title
 
 
@@ -541,11 +564,11 @@ def test_post_query_viewer_returns_200_contract(viewer_client: TestClient) -> No
     )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     body = resp.json()
-    assert body["status"] == "ok", (
-        f"Expected status='ok' (F6 real pipeline), got: {body['status']}"
-    )
+    assert body["status"] == "ok", f"Expected status='ok' (F6 real pipeline), got: {body['status']}"
     # sources may be empty (no chunks in mock DB); just check it's a list
-    assert isinstance(body["sources"], list), f"Expected sources to be a list, got: {body['sources']}"
+    assert isinstance(body["sources"], list), (
+        f"Expected sources to be a list, got: {body['sources']}"
+    )
 
 
 def test_post_query_no_auth_returns_401(no_auth_client: TestClient) -> None:
@@ -616,9 +639,7 @@ def test_post_validate_test_case_analyst_returns_200_contract(client: TestClient
     )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
     body = resp.json()
-    assert body["status"] == "ok", (
-        f"Expected status='ok' (F6 real pipeline), got: {body}"
-    )
+    assert body["status"] == "ok", f"Expected status='ok' (F6 real pipeline), got: {body}"
     # is_valid comes from the fake LLM tool result (True or None — depends on graph)
     assert "is_valid" in body, f"Expected 'is_valid' field in response, got: {body}"
     assert isinstance(body["issues"], list), f"Expected issues to be a list, got: {body['issues']}"

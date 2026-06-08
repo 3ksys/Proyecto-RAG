@@ -22,13 +22,10 @@ the cache is warm (normal CI with pre-pulled HF cache).
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
-
-import pytest
+from unittest.mock import patch
 
 from mobeats_kb.application.services.chunking import CharTokenCounter, TokenCounter
 from mobeats_kb.infrastructure.tokenizers.bge_token_counter import BgeTokenCounter
-
 
 # ===========================================================================
 # 1. Protocol conformance

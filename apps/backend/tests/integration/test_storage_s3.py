@@ -12,7 +12,6 @@ TESTCONTAINERS_RYUK_DISABLED=true is set in the fixture (gotcha Windows).
 
 from __future__ import annotations
 
-import os
 import pytest
 
 pytestmark = pytest.mark.integration
@@ -185,6 +184,7 @@ async def test_get_nonexistent_key_raises_domain_error(minio_container: dict) ->
     # Verify we are NOT leaking ClientError (botocore)
     try:
         import botocore.exceptions
+
         client_error = botocore.exceptions.ClientError
     except ImportError:
         client_error = Exception  # type: ignore[assignment]

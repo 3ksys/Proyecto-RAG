@@ -35,22 +35,24 @@ Run command (verify phase — do NOT run manually with other containers):
 from __future__ import annotations
 
 import asyncio
-import math
 import os
 import subprocess
 import sys
-import time
 import uuid
-from collections.abc import AsyncIterator, Callable, Iterator
-from datetime import datetime, timezone
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncSession, AsyncConnection, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -192,9 +194,7 @@ class _FakeLLM:
     generate()      -> returns a fixed answer string.
     """
 
-    async def generate(
-        self, system: str, messages: list[dict[str, str]], **kwargs: Any
-    ) -> str:
+    async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
         return "This is the answer from the fake LLM."
 
     async def generate_tool(
@@ -455,8 +455,6 @@ def _make_test_client(
     llm = fake_llm or _FakeLLM()
     emb = fake_embedding or _FakeEmbedding()
     search = fake_search or _FakeSearch()
-
-    from mobeats_kb.api.dependencies import get_auth_port
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
@@ -720,7 +718,6 @@ def test_query_without_context_returns_no_info_declaration_and_zero_confidence(
 
     auth_adapter = _build_real_auth_adapter()
     # Use org_a but a DIFFERENT project ID that has no chunks
-    proj_a = seeded_query["proj_a"]
     # Create a standalone project with no chunks by using the seeded org but different proj_id
     # The token has access to proj_a but we query a totally empty project (proj_a has chunks,
     # so we use a separate org seeded with proj_b from seeded_query but token org_a)
@@ -778,17 +775,18 @@ def test_set_tenant_guc_called_before_semantic_search(
 
     call_order: list[str] = []
 
-    original_set_tenant_guc = None
-
     async def spy_set_tenant_guc(conn: Any, claims: Any) -> None:
         call_order.append("set_tenant_guc")
         # Still call the real one to set the GUC
-        from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc as real_guc
+        from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import (
+            set_tenant_guc as real_guc,
+        )
+
         await real_guc(conn, claims)
 
-    original_semantic_search = None
-
-    async def spy_semantic_search(self: Any, query_vector: Any, project_id: str, top_k: int = 10) -> list:  # type: ignore[return]
+    async def spy_semantic_search(
+        self: Any, query_vector: Any, project_id: str, top_k: int = 10
+    ) -> list:  # type: ignore[return]
         call_order.append("semantic_search")
         return []
 

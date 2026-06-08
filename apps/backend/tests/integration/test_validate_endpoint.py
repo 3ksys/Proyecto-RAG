@@ -40,7 +40,12 @@ from unittest.mock import patch
 import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
-from sqlalchemy.ext.asyncio import AsyncSession, AsyncConnection, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 pytestmark = [
     pytest.mark.integration,
@@ -181,9 +186,7 @@ class _FakeLLMValidate:
     def __init__(self) -> None:
         self._call_count = 0
 
-    async def generate(
-        self, system: str, messages: list[dict[str, str]], **kwargs: Any
-    ) -> str:
+    async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
         return "Validation answer."
 
     async def generate_tool(
@@ -567,7 +570,10 @@ def test_validate_endpoint_returns_200_with_valid_result(
     try:
         resp = client.post(
             "/validate/test-case",
-            json={"project_id": proj_a, "test_case": {"title": "Login test", "steps": ["Open browser"]}},
+            json={
+                "project_id": proj_a,
+                "test_case": {"title": "Login test", "steps": ["Open browser"]},
+            },
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -608,10 +614,15 @@ def test_validate_endpoint_calls_set_tenant_guc_before_use_case(
 
     async def spy_set_tenant_guc(conn: Any, claims: Any) -> None:
         call_order.append("set_tenant_guc")
-        from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc as real_guc
+        from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import (
+            set_tenant_guc as real_guc,
+        )
+
         await real_guc(conn, claims)
 
-    async def spy_semantic_search(self: Any, query_vector: Any, project_id: str, top_k: int = 10) -> list:  # type: ignore[return]
+    async def spy_semantic_search(
+        self: Any, query_vector: Any, project_id: str, top_k: int = 10
+    ) -> list:  # type: ignore[return]
         call_order.append("semantic_search")
         return []
 

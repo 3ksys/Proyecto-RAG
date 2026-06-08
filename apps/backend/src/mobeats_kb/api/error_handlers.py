@@ -133,9 +133,7 @@ async def _forbidden_error_handler(request: Request, exc: ForbiddenError) -> JSO
 # ---------------------------------------------------------------------------
 
 
-async def _validation_error_handler(
-    request: Request, exc: RequestValidationError
-) -> JSONResponse:
+async def _validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
     """422 for Pydantic / FastAPI request validation errors.
 
     Unlike auth/RBAC errors, validation details MAY be specific — they tell the
@@ -144,8 +142,7 @@ async def _validation_error_handler(
     # Flatten Pydantic error details into a readable string
     errors = exc.errors()
     detail_parts = [
-        f"{' -> '.join(str(loc) for loc in err['loc'])}: {err['msg']}"
-        for err in errors
+        f"{' -> '.join(str(loc) for loc in err['loc'])}: {err['msg']}" for err in errors
     ]
     detail = "; ".join(detail_parts) if detail_parts else "Validation failed"
 
@@ -164,9 +161,7 @@ async def _validation_error_handler(
 # ---------------------------------------------------------------------------
 
 
-async def _http_exception_handler(
-    request: Request, exc: StarletteHTTPException
-) -> JSONResponse:
+async def _http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     """Convert Starlette HTTP exceptions (404, 405, …) to RFC 7807.
 
     Covers the case of a request to a non-existent path (404 Not Found) and also
@@ -254,4 +249,4 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ForbiddenError, _forbidden_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)  # type: ignore[arg-type]
-    app.add_exception_handler(Exception, _internal_error_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(Exception, _internal_error_handler)

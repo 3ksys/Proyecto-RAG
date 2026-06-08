@@ -20,7 +20,6 @@ import pytest
 from mobeats_kb.ports.llm_port import LLMPort, LLMUnavailableError
 from mobeats_kb.rag.state import RAGState
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

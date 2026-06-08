@@ -19,7 +19,6 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-
 # ---------------------------------------------------------------------------
 # CreateSourceRequest / CreateSourceResponse
 # ---------------------------------------------------------------------------
@@ -41,10 +40,13 @@ def test_create_source_request_valid_minimal() -> None:
     The handler calls config.model_dump() before enqueueing so Source.config
     stays dict[str, object] opaque in the domain.
     """
-    from mobeats_kb.api.schemas.sources import CreateSourceRequest
     from mobeats_kb.api.schemas.source_config import ManualConfig
+    from mobeats_kb.api.schemas.sources import CreateSourceRequest
 
-    req = CreateSourceRequest(name="My Source", config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"})
+    req = CreateSourceRequest(
+        name="My Source",
+        config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
+    )
     assert req.name == "My Source"
     # B3.6: config is a typed SourceConfig model, not a plain dict
     assert isinstance(req.config, ManualConfig)

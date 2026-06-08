@@ -45,9 +45,7 @@ class TestCorsMiddleware:
             },
         )
 
-        assert response.status_code == 200, (
-            f"Expected 200 on preflight, got {response.status_code}"
-        )
+        assert response.status_code == 200, f"Expected 200 on preflight, got {response.status_code}"
         assert response.headers.get("access-control-allow-origin") == frontend_origin, (
             f"Expected access-control-allow-origin={frontend_origin!r}, "
             f"got {response.headers.get('access-control-allow-origin')!r}"
@@ -110,7 +108,8 @@ class TestCorsMiddleware:
     def test_frontend_origin_default_is_localhost_3000(self) -> None:
         """The default frontend_origin must be http://localhost:3000 (design §7)."""
         import os
-        from mobeats_kb.api.settings import get_settings, Settings
+
+        from mobeats_kb.api.settings import get_settings
 
         # Create a fresh Settings WITHOUT overriding FRONTEND_ORIGIN
         # Save and temporarily unset any custom value

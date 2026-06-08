@@ -138,9 +138,7 @@ def test_bearer_token_extracted_and_passed_to_auth_port(
     mock_auth.verify_token.assert_awaited_once_with("the-token-123")
 
 
-def test_missing_authorization_header_returns_401(
-    client: TestClient, mock_auth: AsyncMock
-) -> None:
+def test_missing_authorization_header_returns_401(client: TestClient, mock_auth: AsyncMock) -> None:
     response = client.get("/protected")
     assert response.status_code == 401
     mock_auth.verify_token.assert_not_called()
@@ -191,9 +189,7 @@ def test_valkey_unavailable_fail_closed_returns_401(
 
 
 def test_claims_injected_into_request_state(client: TestClient, mock_auth: AsyncMock) -> None:
-    mock_auth.verify_token.return_value = _make_claims(
-        org_id="org-1", roles={"proj-A": "analyst"}
-    )
+    mock_auth.verify_token.return_value = _make_claims(org_id="org-1", roles={"proj-A": "analyst"})
     response = client.get("/protected", headers=_VALID_BEARER)
     assert response.status_code == 200
     body = response.json()
@@ -219,8 +215,8 @@ def test_401_response_format(client: TestClient, mock_auth: AsyncMock) -> None:
     assert "application/problem+json" in response.headers.get("content-type", "")
     body = response.json()
     assert "detail" in body
-    assert "type" in body      # RFC 7807 required field
-    assert "status" in body    # RFC 7807 required field
+    assert "type" in body  # RFC 7807 required field
+    assert "status" in body  # RFC 7807 required field
     assert "instance" in body  # RFC 7807 required field
     # CLOSED-FORM (Finding 1): exactly 5 RFC 7807 fields — no extras that could carry
     # oracle data (e.g. a future ``reason`` field that leaked the signature error).

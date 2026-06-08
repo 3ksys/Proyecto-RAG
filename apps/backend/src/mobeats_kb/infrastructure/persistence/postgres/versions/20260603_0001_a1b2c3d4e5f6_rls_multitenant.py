@@ -47,9 +47,7 @@ _APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - dev/test credential, not a p
 _TENANT_TABLES = ("orgs", "users", "projects", "project_roles")
 
 # The 6 values of the domain Role value object (enums.py): the 5 PRD roles + none.
-_ROLE_CHECK = (
-    "role IN ('org_admin','project_manager','analyst','qa','viewer','none')"
-)
+_ROLE_CHECK = "role IN ('org_admin','project_manager','analyst','qa','viewer','none')"
 
 
 def upgrade() -> None:

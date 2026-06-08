@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Generate test fixtures for apps/backend/tests/fixtures/.
 
 Run from apps/backend/:
@@ -33,6 +32,7 @@ FIXTURES_DIR = pathlib.Path(__file__).parent
 # NOTE: fpdf2 Helvetica core font is Latin-1 (ISO 8859-1). All text passed
 # to pdf.cell / pdf.multi_cell MUST be ASCII-safe to avoid FPDFUnicodeEncodingException.
 # ---------------------------------------------------------------------------
+
 
 def _make_sample_pdf() -> None:
     """PDF with 3 paragraphs of extractable text (>= 100 chars total)."""
@@ -90,6 +90,7 @@ def _make_sample_no_text_pdf() -> None:
 # DOCX fixtures -- generated with python-docx
 # ---------------------------------------------------------------------------
 
+
 def _make_sample_docx() -> None:
     """DOCX with 3 paragraphs and 1 single-row table."""
     import docx  # type: ignore[import]  # python-docx
@@ -129,6 +130,7 @@ def _make_sample_empty_docx() -> None:
 # ---------------------------------------------------------------------------
 # TXT fixtures -- written directly (no external lib needed)
 # ---------------------------------------------------------------------------
+
 
 def _make_sample_utf8_txt() -> None:
     """UTF-8 plain text with a mix of ASCII and non-ASCII characters.
@@ -185,6 +187,7 @@ def _make_sample_latin1_txt() -> None:
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+
 
 def main() -> None:
     print(f"Generating fixtures in: {FIXTURES_DIR}")

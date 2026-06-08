@@ -43,7 +43,8 @@ import sys
 import threading
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
+from datetime import UTC
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import sqlalchemy as sa
-from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+from sqlalchemy.ext.asyncio import create_async_engine
 
 pytestmark = pytest.mark.integration
 
@@ -145,8 +146,7 @@ def pg_container_b4() -> Iterator[tuple[str, int]]:
         )
         if result.returncode != 0:
             pytest.fail(
-                "alembic upgrade head failed:\n"
-                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
             )
 
         asyncio.run(_seed_base_tenants(owner_url))
@@ -183,9 +183,7 @@ async def _seed_base_tenants(owner_url: str) -> None:
                 {"o": _ORG_A},
             )
             await conn.execute(
-                sa.text(
-                    "INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"
-                ),
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
                 {"id": _ORG_A, "n": "B4 Org A"},
             )
             await conn.execute(
@@ -201,9 +199,7 @@ async def _seed_base_tenants(owner_url: str) -> None:
                 {"o": _ORG_B},
             )
             await conn.execute(
-                sa.text(
-                    "INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"
-                ),
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
                 {"id": _ORG_B, "n": "B4 Org B"},
             )
     finally:
@@ -244,7 +240,9 @@ async def _seed_source(
         await engine.dispose()
 
 
-async def _get_chunks_with_embeddings(owner_url: str, org_id: str, source_id: str) -> list[dict[str, Any]]:
+async def _get_chunks_with_embeddings(
+    owner_url: str, org_id: str, source_id: str
+) -> list[dict[str, Any]]:
     """Fetch active chunks (deleted_at IS NULL) for a source, including embedding info."""
     engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
     try:
@@ -316,8 +314,9 @@ async def _get_source_status(owner_url: str, org_id: str, source_id: str) -> str
 
 def _build_worker_ctx_no_storage(app_url: str) -> dict[str, Any]:
     """Build ctx with a real sessionmaker but a mock storage (avoids MinIO)."""
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
     from unittest.mock import AsyncMock
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     engine = create_async_engine(app_url, pool_pre_ping=True)
     sm = async_sessionmaker(engine, expire_on_commit=False)
@@ -364,9 +363,7 @@ class _OllamaFakeHandler(BaseHTTPRequestHandler):
             inputs = [inputs]
         n = max(len(inputs), 1)
 
-        response_body = json.dumps(
-            {"embeddings": [[0.1] * self._dim for _ in range(n)]}
-        ).encode()
+        response_body = json.dumps({"embeddings": [[0.1] * self._dim for _ in range(n)]}).encode()
 
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -401,7 +398,6 @@ async def test_ingestion_produces_chunks_with_1024_dim_embedding_in_pgvector(
     opensearch_container: dict[str, Any],
 ) -> None:
     """GIVEN Ollama fake + both ports inyectados WHEN ingest THEN chunks have embedding 1024."""
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from mobeats_kb.application.services.chunking import ChunkingService
     from mobeats_kb.application.use_cases.ingest_document import IngestDocumentUseCase
@@ -419,9 +415,13 @@ async def test_ingestion_produces_chunks_with_1024_dim_embedding_in_pgvector(
     try:
         ctx = _build_worker_ctx_no_storage(app_url)
         try:
-            embedding_port = OllamaEmbeddingAdapter(base_url=ollama_url, model="bge-m3", timeout_s=10.0)
+            embedding_port = OllamaEmbeddingAdapter(
+                base_url=ollama_url, model="bge-m3", timeout_s=10.0
+            )
             search_port = OpenSearchSearchAdapter(base_url=opensearch_container["url"])
-            claims = Claims(sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0)
+            claims = Claims(
+                sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0
+            )
 
             async with ctx["sessionmaker"]() as session:
                 async with session.begin():
@@ -467,7 +467,6 @@ async def test_ingestion_indexes_chunks_in_opensearch_with_tenant_metadata(
     opensearch_container: dict[str, Any],
 ) -> None:
     """GIVEN both ports inyectados WHEN ingest THEN OpenSearch has docs with tenant metadata."""
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from mobeats_kb.application.services.chunking import ChunkingService
     from mobeats_kb.application.use_cases.ingest_document import IngestDocumentUseCase
@@ -485,9 +484,13 @@ async def test_ingestion_indexes_chunks_in_opensearch_with_tenant_metadata(
     try:
         ctx = _build_worker_ctx_no_storage(app_url)
         try:
-            embedding_port = OllamaEmbeddingAdapter(base_url=ollama_url, model="bge-m3", timeout_s=10.0)
+            embedding_port = OllamaEmbeddingAdapter(
+                base_url=ollama_url, model="bge-m3", timeout_s=10.0
+            )
             search_port = OpenSearchSearchAdapter(base_url=opensearch_container["url"])
-            claims = Claims(sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0)
+            claims = Claims(
+                sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0
+            )
 
             async with ctx["sessionmaker"]() as session:
                 async with session.begin():
@@ -536,7 +539,9 @@ async def test_ingestion_indexes_chunks_in_opensearch_with_tenant_metadata(
     finally:
         await client.close()
 
-    assert len(hits) >= 1, f"Expected >= 1 doc in OpenSearch for source {source_id}, got {len(hits)}"
+    assert len(hits) >= 1, (
+        f"Expected >= 1 doc in OpenSearch for source {source_id}, got {len(hits)}"
+    )
     for hit in hits:
         src = hit["_source"]
         assert src.get("org_id") == _ORG_A, f"org_id mismatch: {src.get('org_id')}"
@@ -576,7 +581,9 @@ async def test_operation_order_embed_persist_index(
 
     ctx = _build_worker_ctx_no_storage(app_url)
     try:
-        claims = Claims(sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0)
+        claims = Claims(
+            sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0
+        )
 
         with pytest.raises(EmbeddingConnectionError):
             async with ctx["sessionmaker"]() as session:
@@ -607,9 +614,7 @@ async def test_operation_order_embed_persist_index(
 
     # No chunks should be in DB (txn was rolled back on embed failure)
     count = await _count_chunks_app_user(app_url, _ORG_A, source_id)
-    assert count == 0, (
-        f"embed_batch failed — persist_chunks must NOT run. Got {count} chunks."
-    )
+    assert count == 0, f"embed_batch failed — persist_chunks must NOT run. Got {count} chunks."
 
 
 @pytest.mark.asyncio
@@ -621,7 +626,7 @@ async def test_embed_runs_inside_worker_transaction_d7() -> None:
     AFTER persist_chunks (D8). Pure unit test with spies on the ports — no testcontainers,
     so it asserts the orchestration order directly rather than inferring it.
     """
-    from unittest.mock import AsyncMock, MagicMock
+    from unittest.mock import AsyncMock
 
     from mobeats_kb.application.use_cases.ingest_document import IngestDocumentUseCase
     from mobeats_kb.domain.value_objects.embedding import Embedding
@@ -707,7 +712,9 @@ async def test_b3_pipeline_unchanged_when_ports_are_none(
 
     ctx = _build_worker_ctx_no_storage(app_url)
     try:
-        claims = Claims(sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0)
+        claims = Claims(
+            sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0
+        )
 
         async with ctx["sessionmaker"]() as session:
             async with session.begin():
@@ -765,7 +772,9 @@ async def test_search_port_alone_indexes_without_embedding(
 
     ctx = _build_worker_ctx_no_storage(app_url)
     try:
-        claims = Claims(sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0)
+        claims = Claims(
+            sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0
+        )
 
         async with ctx["sessionmaker"]() as session:
             async with session.begin():
@@ -801,6 +810,7 @@ async def test_search_port_alone_indexes_without_embedding(
 
     # But docs ARE indexed in OpenSearch
     from opensearchpy import AsyncOpenSearch
+
     client = AsyncOpenSearch(hosts=[opensearch_container["url"]], use_ssl=False, verify_certs=False)
     try:
         await client.indices.refresh(index="mobeats-kb-chunks")
@@ -836,8 +846,12 @@ async def test_embedding_port_alone_vectorizes_without_indexing(
     try:
         ctx = _build_worker_ctx_no_storage(app_url)
         try:
-            embedding_port = OllamaEmbeddingAdapter(base_url=ollama_url, model="bge-m3", timeout_s=10.0)
-            claims = Claims(sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0)
+            embedding_port = OllamaEmbeddingAdapter(
+                base_url=ollama_url, model="bge-m3", timeout_s=10.0
+            )
+            claims = Claims(
+                sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0
+            )
 
             async with ctx["sessionmaker"]() as session:
                 async with session.begin():
@@ -875,6 +889,7 @@ async def test_embedding_port_alone_vectorizes_without_indexing(
 
     # But NO docs in OpenSearch for this source_id
     from opensearchpy import AsyncOpenSearch
+
     client = AsyncOpenSearch(hosts=[opensearch_container["url"]], use_ssl=False, verify_certs=False)
     try:
         try:
@@ -888,9 +903,7 @@ async def test_embedding_port_alone_vectorizes_without_indexing(
         hits = result["hits"]["hits"]
     finally:
         await client.close()
-    assert len(hits) == 0, (
-        f"search_port=None must NOT index in OpenSearch. Got {len(hits)} docs."
-    )
+    assert len(hits) == 0, f"search_port=None must NOT index in OpenSearch. Got {len(hits)} docs."
 
 
 # ---------------------------------------------------------------------------
@@ -923,7 +936,9 @@ async def test_reingestion_new_chunks_get_embedding_not_null(
     async def _run_ingest() -> None:
         ctx = _build_worker_ctx_no_storage(app_url)
         try:
-            embedding_port = OllamaEmbeddingAdapter(base_url=ollama_url, model="bge-m3", timeout_s=10.0)
+            embedding_port = OllamaEmbeddingAdapter(
+                base_url=ollama_url, model="bge-m3", timeout_s=10.0
+            )
             search_port = OpenSearchSearchAdapter(base_url=opensearch_container["url"])
 
             async with ctx["sessionmaker"]() as session:
@@ -996,7 +1011,9 @@ async def test_reingestion_only_new_chunks_indexed_in_opensearch(
     async def _run_ingest() -> None:
         ctx = _build_worker_ctx_no_storage(app_url)
         try:
-            embedding_port = OllamaEmbeddingAdapter(base_url=ollama_url, model="bge-m3", timeout_s=10.0)
+            embedding_port = OllamaEmbeddingAdapter(
+                base_url=ollama_url, model="bge-m3", timeout_s=10.0
+            )
             search_port = OpenSearchSearchAdapter(base_url=opensearch_container["url"])
 
             async with ctx["sessionmaker"]() as session:
@@ -1040,6 +1057,7 @@ async def test_reingestion_only_new_chunks_indexed_in_opensearch(
 
     # OpenSearch should have docs for the active chunks (by doc_id = chunk.id)
     from opensearchpy import AsyncOpenSearch
+
     client = AsyncOpenSearch(hosts=[opensearch_container["url"]], use_ssl=False, verify_certs=False)
     try:
         await client.indices.refresh(index="mobeats-kb-chunks")
@@ -1080,12 +1098,13 @@ async def test_embed_insert_without_guc_returns_zero_rows(
     The spec said "no exception" but actual Postgres RLS WITH CHECK always raises.
     The important invariant is: NO ROWS ARE INSERTED when GUC is absent.
     """
+    from datetime import datetime
+
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.embedding import Embedding
     from mobeats_kb.domain.value_objects.enums import SourceType
     from mobeats_kb.domain.value_objects.ids import ChunkId, OrgId, ProjectId, SourceId
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import SQLAChunkRepository
-    from datetime import datetime, timezone
 
     embedding = Embedding(values=tuple([0.1] * 1024), model="bge-m3")
     chunk_id = str(uuid.uuid4())
@@ -1100,7 +1119,7 @@ async def test_embed_insert_without_guc_returns_zero_rows(
         source_url="",
         chunk_index=0,
         language="en",
-        created_at=datetime.now(tz=timezone.utc),
+        created_at=datetime.now(tz=UTC),
     )
 
     engine = create_async_engine(app_url, poolclass=sa.pool.NullPool)
@@ -1113,8 +1132,11 @@ async def test_embed_insert_without_guc_returns_zero_rows(
 
         msg = str(excinfo.value).lower()
         assert (
-            "row-level security" in msg or "row level security" in msg
-            or "policy" in msg or "security" in msg or "privilege" in msg
+            "row-level security" in msg
+            or "row level security" in msg
+            or "policy" in msg
+            or "security" in msg
+            or "privilege" in msg
         ), f"Expected RLS policy violation without GUC, got: {msg}"
     finally:
         await engine.dispose()
@@ -1126,6 +1148,8 @@ async def test_embed_insert_with_guc_inserts_rows_correctly(
     app_url: str,
 ) -> None:
     """GIVEN correct GUC AND embedding WHEN persist_chunks THEN N rows inserted."""
+    from datetime import datetime
+
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.embedding import Embedding
     from mobeats_kb.domain.value_objects.enums import SourceType
@@ -1133,7 +1157,6 @@ async def test_embed_insert_with_guc_inserts_rows_correctly(
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import SQLAChunkRepository
     from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
     from mobeats_kb.ports.auth_port import Claims
-    from datetime import datetime, timezone
 
     source_id = str(uuid.uuid4())
     await _seed_source(owner_url, _ORG_A, _PROJECT_1, source_id)
@@ -1150,7 +1173,7 @@ async def test_embed_insert_with_guc_inserts_rows_correctly(
         source_url="",
         chunk_index=0,
         language="en",
-        created_at=datetime.now(tz=timezone.utc),
+        created_at=datetime.now(tz=UTC),
     )
 
     claims = Claims(sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0)
@@ -1192,6 +1215,8 @@ async def test_embedded_chunks_isolated_cross_tenant(
     app_url: str,
 ) -> None:
     """GIVEN org-A chunks with embedding WHEN GUC=org-B THEN SELECT returns 0 rows."""
+    from datetime import datetime
+
     from mobeats_kb.domain.entities.chunk import Chunk
     from mobeats_kb.domain.value_objects.embedding import Embedding
     from mobeats_kb.domain.value_objects.enums import SourceType
@@ -1199,7 +1224,6 @@ async def test_embedded_chunks_isolated_cross_tenant(
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import SQLAChunkRepository
     from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
     from mobeats_kb.ports.auth_port import Claims
-    from datetime import datetime, timezone
 
     source_id = str(uuid.uuid4())
     await _seed_source(owner_url, _ORG_A, _PROJECT_1, source_id)
@@ -1217,10 +1241,12 @@ async def test_embedded_chunks_isolated_cross_tenant(
         source_url="",
         chunk_index=0,
         language="en",
-        created_at=datetime.now(tz=timezone.utc),
+        created_at=datetime.now(tz=UTC),
     )
 
-    claims_a = Claims(sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0)
+    claims_a = Claims(
+        sub="worker", org_id=_ORG_A, project_ids=(_PROJECT_1,), roles={}, jti="", exp=0
+    )
 
     engine = create_async_engine(app_url, poolclass=sa.pool.NullPool)
     try:
@@ -1271,16 +1297,24 @@ async def test_e2e_full_pipeline_embed_and_opensearch_with_testcontainers(
     server, ollama_url = _make_fake_ollama_server(dim=1024)
     try:
         ctx = _build_worker_ctx_no_storage(app_url)
-        ctx["storage"].get_object.return_value = (
+        ctx[
+            "storage"
+        ].get_object.return_value = (
             b"E2E full pipeline test document. This text will be embedded and indexed."
         )
         try:
             # Inject adapters directly via ctx — NO settings patching needed.
             # The worker reads embedding_port/search_port from ctx if present.
-            from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import OllamaEmbeddingAdapter
-            from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import OpenSearchSearchAdapter
+            from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
+                OllamaEmbeddingAdapter,
+            )
+            from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
+                OpenSearchSearchAdapter,
+            )
 
-            ctx["embedding_port"] = OllamaEmbeddingAdapter(base_url=ollama_url, model="bge-m3", timeout_s=10.0)
+            ctx["embedding_port"] = OllamaEmbeddingAdapter(
+                base_url=ollama_url, model="bge-m3", timeout_s=10.0
+            )
             ctx["search_port"] = OpenSearchSearchAdapter(base_url=opensearch_container["url"])
 
             result = await run_ingest_source(
@@ -1322,10 +1356,13 @@ async def test_e2e_full_pipeline_embed_and_opensearch_with_testcontainers(
         await engine.dispose()
 
     assert row is not None, "E2E: HNSW index ix_chunks_embedding_hnsw must exist"
-    assert "deleted_at IS NULL" in row[0], "E2E: HNSW index must be partial (WHERE deleted_at IS NULL)"
+    assert "deleted_at IS NULL" in row[0], (
+        "E2E: HNSW index must be partial (WHERE deleted_at IS NULL)"
+    )
 
     # OpenSearch: at least one doc
     from opensearchpy import AsyncOpenSearch
+
     client = AsyncOpenSearch(hosts=[opensearch_container["url"]], use_ssl=False, verify_certs=False)
     try:
         await client.indices.refresh(index="mobeats-kb-chunks")
@@ -1359,10 +1396,16 @@ async def test_wrong_embedding_dimension_from_ollama_marks_source_failed(
         ctx = _build_worker_ctx_no_storage(app_url)
         ctx["storage"].get_object.return_value = b"Doc for wrong dimension test."
         try:
-            from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import OllamaEmbeddingAdapter
-            from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import OpenSearchSearchAdapter
+            from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
+                OllamaEmbeddingAdapter,
+            )
+            from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
+                OpenSearchSearchAdapter,
+            )
 
-            ctx["embedding_port"] = OllamaEmbeddingAdapter(base_url=ollama_url, model="bge-m3", timeout_s=10.0)
+            ctx["embedding_port"] = OllamaEmbeddingAdapter(
+                base_url=ollama_url, model="bge-m3", timeout_s=10.0
+            )
             ctx["search_port"] = OpenSearchSearchAdapter(base_url=opensearch_container["url"])
 
             with pytest.raises(Exception):
@@ -1373,7 +1416,11 @@ async def test_wrong_embedding_dimension_from_ollama_marks_source_failed(
                     project_ids=[_PROJECT_1],
                     source_id=source_id,
                     source_type="manual",
-                    config={"content_type": "text/plain", "filename": "dim_test.txt", "language": "en"},
+                    config={
+                        "content_type": "text/plain",
+                        "filename": "dim_test.txt",
+                        "language": "en",
+                    },
                     storage_key=f"{_ORG_A}/{source_id}/dim_test.txt",
                 )
         finally:
@@ -1408,11 +1455,17 @@ async def test_ollama_timeout_marks_source_failed_and_rollbacks_txn(
         ctx = _build_worker_ctx_no_storage(app_url)
         ctx["storage"].get_object.return_value = b"Doc for timeout test."
         try:
-            from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import OllamaEmbeddingAdapter
-            from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import OpenSearchSearchAdapter
+            from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
+                OllamaEmbeddingAdapter,
+            )
+            from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
+                OpenSearchSearchAdapter,
+            )
 
             # Very short timeout so it fires before the fake server responds
-            ctx["embedding_port"] = OllamaEmbeddingAdapter(base_url=ollama_url, model="bge-m3", timeout_s=0.5)
+            ctx["embedding_port"] = OllamaEmbeddingAdapter(
+                base_url=ollama_url, model="bge-m3", timeout_s=0.5
+            )
             ctx["search_port"] = OpenSearchSearchAdapter(base_url=opensearch_container["url"])
 
             with pytest.raises(Exception):
@@ -1422,7 +1475,11 @@ async def test_ollama_timeout_marks_source_failed_and_rollbacks_txn(
                     project_ids=[_PROJECT_1],
                     source_id=source_id,
                     source_type="manual",
-                    config={"content_type": "text/plain", "filename": "timeout_test.txt", "language": "en"},
+                    config={
+                        "content_type": "text/plain",
+                        "filename": "timeout_test.txt",
+                        "language": "en",
+                    },
                     storage_key=f"{_ORG_A}/{source_id}/timeout_test.txt",
                 )
         finally:
