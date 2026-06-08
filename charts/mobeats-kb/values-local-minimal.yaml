@@ -204,9 +204,33 @@ smoke:
 #   Operator CNPG + kubelet + system overhead leaves ~5-6 GB free.
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Observabilidad (B7) — minimal profile.
+# AD-B7-6: collector liviano (~256Mi ADITIVO sobre ~2Gi data-services = ~2.3Gi total,
+# dentro del budget de 8GB Docker Desktop — W8). ClickHouse/SigNoz completo NO (R1).
+# ---------------------------------------------------------------------------
+observability:
+  enabled: false   # OTEL_ENABLED=false → backend short-circuit; set true for B7 dev
+  otlpEndpoint: "http://mobeats-kb-otel-collector:4317"
+
+# OTel Collector standalone — liviano (~256Mi), enters minimal profile (AD-B7-6).
+otelCollector:
+  enabled: true    # collector liviano SI: ~256Mi ADITIVO sobre 2Gi data-services
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: "0.115.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+
 # Heavy/optional services: DISABLED in minimal profile
 signoz:
-  enabled: false   # Enable only when working on B7 (observability)
+  enabled: false   # Enable only when working on B7 (observability) — full profile only
 
 keycloak:
   enabled: false   # Enable only when working on B2 (auth); use JWT stub for other features

@@ -26,16 +26,20 @@ spec:
           env:
             - name: APP_ENV
               value: {{ .Values.global.env | default "local" | quote }}
+            # OTel service name — inline per workload (AD-B7-7: differs per deployment)
+            - name: OTEL_SERVICE_NAME
+              value: "mobeats-kb-worker"
             {{- if .Values.externalRedis.enabled }}
             - name: REDIS_HOST
               value: {{ .Values.externalRedis.host | quote }}
             - name: REDIS_PORT
               value: {{ .Values.externalRedis.port | default 6379 | quote }}
             {{- end }}
-          # ConfigMap references (B4.1): worker needs OLLAMA_BASE_URL + EMBEDDING_MODEL to
-          # instantiate OllamaEmbeddingAdapter in the composition root.
+          # ConfigMap references (B4.1 + B7): worker needs OLLAMA_BASE_URL + EMBEDDING_MODEL + OTel config.
           envFrom:
             - configMapRef:
                 name: mobeats-kb-ollama-config
+            - configMapRef:
+                name: mobeats-kb-otel-config
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}

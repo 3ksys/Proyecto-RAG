@@ -24,11 +24,25 @@ spec:
           env:
             - name: APP_ENV
               value: {{ .Values.global.env | default "local" | quote }}
+            # OTel service name — inline per workload (AD-B7-7: differs per deployment).
+            # NOTE W5: rag entrypoint ["uv","run","python","-m","mobeats_kb.rag"] has no
+            # __main__.py → CrashLoopBackOff (stub, non-functional today). RAG code runs
+            # INSIDE the api process. This OTEL_SERVICE_NAME is cosmetic until a real
+            # entrypoint exists (AD-B7-8); wiring added for consistency and readiness.
+            - name: OTEL_SERVICE_NAME
+              value: "mobeats-kb-rag"
             {{- if .Values.externalOpenSearch.enabled }}
             - name: OPENSEARCH_HOST
               value: {{ .Values.externalOpenSearch.host | quote }}
             - name: OPENSEARCH_PORT
               value: {{ .Values.externalOpenSearch.port | default 443 | quote }}
             {{- end }}
+          # ConfigMap references (B4.1 + B7): rag needs OLLAMA_BASE_URL + EMBEDDING_MODEL + OTel config.
+          # NOTE: rag-deployment had no envFrom before B7 — this pass adds it (spec 0.6, W5).
+          envFrom:
+            - configMapRef:
+                name: mobeats-kb-ollama-config
+            - configMapRef:
+                name: mobeats-kb-otel-config
           resources:
             {{- toYaml .Values.rag.resources | nindent 12 }}

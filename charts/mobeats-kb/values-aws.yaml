@@ -114,6 +114,34 @@ externalS3:
   region: "us-east-1"
   secretRef: "mobeats-kb-minio-secret"      # matches local Secret name pattern (rootUser/rootPassword → AWS IAM keys)
 
+# ---------------------------------------------------------------------------
+# Observabilidad (B7) — AWS profile.
+# AD-B7-6: OTel ON + collector ON, SigNoz OFF (SigNoz Cloud / CloudWatch en B8).
+# The collector exports to the external OTLP endpoint configured in B8 (SigNoz Cloud
+# or ADOT/CloudWatch). Replace otlpEndpoint with the real B8 endpoint.
+# ---------------------------------------------------------------------------
+observability:
+  enabled: true
+  otlpEndpoint: "http://mobeats-kb-otel-collector:4317"   # collector in-cluster → exports to B8 external
+
+otelCollector:
+  enabled: true
+  image:
+    repository: otel/opentelemetry-collector-contrib
+    tag: "0.115.0"
+    pullPolicy: IfNotPresent
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+
+# SigNoz disabled in AWS — SigNoz Cloud or CloudWatch used instead (B8).
+signoz:
+  enabled: false   # explicitly false: subchart NOT deployed (B8 uses external APM)
+
 # Production resource requests (tune as needed)
 api:
   replicaCount: 2
