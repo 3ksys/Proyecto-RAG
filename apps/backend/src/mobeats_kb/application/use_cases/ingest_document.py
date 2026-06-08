@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import dataclasses
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from mobeats_kb.application.services.chunking import ChunkingService
@@ -123,16 +123,12 @@ class IngestDocumentUseCase:
         """
         # Step 1 — transcript/video: mark pending_transcription, do NOT parse.
         if source_type in _PENDING_TRANSCRIPTION_TYPES:
-            await self._chunk_repo.update_source_status(
-                source_id, "pending_transcription"
-            )
+            await self._chunk_repo.update_source_status(source_id, "pending_transcription")
             return
 
         # Step 2 — download raw from storage
         # Import-linter: calling ONLY the port interface, never boto directly.
-        raw: bytes = await self._storage.get_object(
-            bucket=self._raw_bucket, key=storage_key
-        )
+        raw: bytes = await self._storage.get_object(bucket=self._raw_bucket, key=storage_key)
 
         # Step 3 — save canonical raw copy under {org_id}/{source_id}/{filename}
         canonical_key = f"{org_id}/{source_id}/{filename}"
@@ -152,9 +148,7 @@ class IngestDocumentUseCase:
             text: str = parser.parse(raw)
         except Exception as exc:
             # ParseError or UnsupportedFormatError — mark failed, no crash.
-            await self._chunk_repo.update_source_status(
-                source_id, "failed", error_message=str(exc)
-            )
+            await self._chunk_repo.update_source_status(source_id, "failed", error_message=str(exc))
             return
 
         if not text or not text.strip():
@@ -169,7 +163,7 @@ class IngestDocumentUseCase:
         chunk_texts: list[str] = self._chunking.chunk(text, language)
 
         # Step 6 — materialise Chunk entities (embedding=None in B3)
-        now = datetime.now(tz=timezone.utc)
+        now = datetime.now(tz=UTC)
         org_id_vo = OrgId(value=org_id)
         project_id_vo = ProjectId(value=project_id)
         source_id_vo = SourceId(value=source_id)
@@ -199,12 +193,13 @@ class IngestDocumentUseCase:
         # This covers BOTH initial ingestion AND re-ingestion (R2) — the IF block below
         # operates on the same chunks[] regardless of re-ingestion detection.
         if self._embedding_port is not None:
-            embeddings = await self._embedding_port.embed_batch(
-                [c.text for c in chunks]
-            )
+            embeddings = await self._embedding_port.embed_batch([c.text for c in chunks])
+            # strict=True: el contrato de embed_batch garantiza un embedding por texto
+            # en el mismo orden (ports/embedding_port). Si un adapter rompe ese 1:1,
+            # fallamos explícito (fail-explicit) en vez de truncar en silencio.
             chunks = [
                 dataclasses.replace(c, embedding=emb)
-                for c, emb in zip(chunks, embeddings)
+                for c, emb in zip(chunks, embeddings, strict=True)
             ]
 
         # Step 6c — re-ingestion detection (design §8.1 / Fase 11 ADR-021):
@@ -235,9 +230,7 @@ class IngestDocumentUseCase:
             # this, re-ingestion (and a partial/failed prior run) leaves orphaned docs of
             # old versions accumulating in the index (BM25 noise for B5). Idempotent:
             # initial ingestion clears 0 docs; re-ingestion clears the previous version's.
-            await self._search_port.delete_by_term(
-                _OPENSEARCH_INDEX, "source_id", source_id
-            )
+            await self._search_port.delete_by_term(_OPENSEARCH_INDEX, "source_id", source_id)
             for chunk in chunks:
                 await self._search_port.index(
                     _OPENSEARCH_INDEX,

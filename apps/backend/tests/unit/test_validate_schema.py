@@ -38,8 +38,8 @@ class TestValidateResponseAdditiveFields:
         assert resp.is_valid is None
         assert resp.issues == []
         assert resp.status == "not_implemented_until_b5"
-        assert resp.suggestions is None   # default
-        assert resp.confidence is None    # default
+        assert resp.suggestions is None  # default
+        assert resp.confidence is None  # default
 
     def test_validate_response_suggestions_defaults_to_none(self) -> None:
         """suggestions field defaults to None when omitted."""

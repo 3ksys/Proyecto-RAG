@@ -32,7 +32,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import pytest
 import sqlalchemy as sa
@@ -123,8 +123,7 @@ def pg_container() -> Iterator[tuple[str, int]]:
         )
         if result.returncode != 0:
             pytest.fail(
-                "alembic upgrade head failed:\n"
-                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
             )
         yield host, port
     finally:
@@ -175,10 +174,7 @@ async def _seed_tenant(
                 {"o": org_id},
             )
             await conn.execute(
-                sa.text(
-                    "INSERT INTO orgs (id, name) VALUES (:id, :n) "
-                    "ON CONFLICT (id) DO NOTHING"
-                ),
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
                 {"id": org_id, "n": f"Test Org {org_id[:8]}"},
             )
             await conn.execute(
@@ -254,9 +250,7 @@ async def _get_source_config(owner_engine_url: str, org_id: str, source_id: str)
         await engine.dispose()
 
 
-async def _get_chunks(
-    owner_engine_url: str, org_id: str, source_id: str
-) -> list[dict[str, Any]]:
+async def _get_chunks(owner_engine_url: str, org_id: str, source_id: str) -> list[dict[str, Any]]:
     """Fetch all chunks for a source (owner role)."""
     engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
     try:
@@ -293,8 +287,7 @@ async def _count_active_chunks(owner_engine_url: str, org_id: str, source_id: st
             row = (
                 await conn.execute(
                     sa.text(
-                        "SELECT count(*) FROM chunks "
-                        "WHERE source_id = :sid AND deleted_at IS NULL"
+                        "SELECT count(*) FROM chunks WHERE source_id = :sid AND deleted_at IS NULL"
                     ),
                     {"sid": source_id},
                 )
@@ -640,7 +633,9 @@ async def test_raw_saved_to_minio_before_chunks_persisted(
     source_id = str(uuid.uuid4())
     storage_key = f"{org_id}/{source_id}/order_test.txt"
 
-    raw_text = b"Order test: this text verifies that put_object is called before persist_chunks. " * 10
+    raw_text = (
+        b"Order test: this text verifies that put_object is called before persist_chunks. " * 10
+    )
     await _pre_populate_minio(minio_container, storage_key, raw_text, "text/plain")
     await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
 
@@ -669,7 +664,9 @@ async def test_raw_saved_to_minio_before_chunks_persisted(
     # Wrap put_object to record calls
     original_put = storage.put_object
 
-    async def spy_put(bucket: str, key: str, data: bytes, content_type: str = "application/octet-stream") -> None:
+    async def spy_put(
+        bucket: str, key: str, data: bytes, content_type: str = "application/octet-stream"
+    ) -> None:
         call_order.append("put_object")
         return await original_put(bucket=bucket, key=key, data=data, content_type=content_type)
 

@@ -25,7 +25,6 @@ from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.state import RAGState
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

@@ -26,7 +26,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Iterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -123,8 +123,7 @@ def pg_container() -> Iterator[tuple[str, int]]:
         )
         if result.returncode != 0:
             pytest.fail(
-                "alembic upgrade head failed:\n"
-                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
             )
 
         asyncio.run(_seed_tenants(owner_url))
@@ -195,9 +194,7 @@ async def app_conn(app_engine_url: str) -> AsyncIterator[AsyncConnection]:
 
 
 async def _set_org(conn: AsyncConnection, org_id: str) -> None:
-    await conn.execute(
-        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
-    )
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id})
 
 
 def _make_source(org_id: str, project_id: str, *, source_id: str | None = None) -> Source:
@@ -209,7 +206,7 @@ def _make_source(org_id: str, project_id: str, *, source_id: str | None = None) 
         name="Repo Test Source",
         source_type=SourceType.MANUAL,
         config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(UTC),
     )
 
 
@@ -302,6 +299,6 @@ async def test_insert_without_guc_is_rejected_by_policy(
             # NOTE: deliberately NOT calling _set_org — no GUC.
             await SQLASourceRepository(app_conn).insert(source)
     msg = str(excinfo.value).lower()
-    assert any(
-        token in msg for token in ("row-level security", "policy", "row level security")
-    ), f"Expected RLS WITH CHECK violation without GUC, got: {msg}"
+    assert any(token in msg for token in ("row-level security", "policy", "row level security")), (
+        f"Expected RLS WITH CHECK violation without GUC, got: {msg}"
+    )

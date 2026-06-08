@@ -9,13 +9,7 @@ All tests MUST FAIL (RED) when chunk() returns [] — confirmed before running G
 
 from __future__ import annotations
 
-import importlib
-import sys
-
-import pytest
-
 from mobeats_kb.application.services.chunking import ChunkingService
-
 
 # ---------------------------------------------------------------------------
 # Fake TokenCounter (deterministic: counts words)
@@ -134,9 +128,7 @@ def test_long_text_is_split_into_multiple_chunks() -> None:
     text = _make_text(2000)
     result = svc.chunk(text)
 
-    assert len(result) >= 3, (
-        f"Expected >=3 chunks for a 2000-token text, got {len(result)}"
-    )
+    assert len(result) >= 3, f"Expected >=3 chunks for a 2000-token text, got {len(result)}"
 
 
 def test_all_chunks_are_non_empty() -> None:
@@ -195,7 +187,7 @@ def test_overlap_is_applied_between_middle_chunks() -> None:
     for i in range(len(result) - 1):
         ov = _overlap_tokens(result[i], result[i + 1], counter)
         assert low <= ov <= high, (
-            f"Overlap between chunk[{i}] and chunk[{i+1}] = {ov}, expected [{low},{high}]"
+            f"Overlap between chunk[{i}] and chunk[{i + 1}] = {ov}, expected [{low},{high}]"
         )
 
 
@@ -263,7 +255,7 @@ def test_token_counter_is_injectable() -> None:
     svc = ChunkingService(chunk_size=100, overlap_ratio=0.10, token_counter=fake)
 
     text = _make_text(200)  # 200 words × 2 = 400 tokens with FixedTokenCounter
-    result = svc.chunk(text)
+    svc.chunk(text)  # invocación necesaria para que el counter inyectado se ejerza
 
     # The counter MUST have been called (proves it was used internally)
     assert fake.call_count > 0, "Injected TokenCounter was never called — service ignored it"
@@ -274,9 +266,7 @@ def test_token_counter_changes_chunking_behaviour() -> None:
     text = _make_text(300)
 
     # word counter: 1 token per word
-    svc_word = ChunkingService(
-        chunk_size=100, overlap_ratio=0.10, token_counter=WordTokenCounter()
-    )
+    svc_word = ChunkingService(chunk_size=100, overlap_ratio=0.10, token_counter=WordTokenCounter())
     # fixed counter: 3 tokens per word → text costs 900 tokens → more splits
     svc_triple = ChunkingService(
         chunk_size=100, overlap_ratio=0.10, token_counter=FixedTokenCounter(tokens_per_word=3)
@@ -337,9 +327,7 @@ def test_chunking_service_has_no_infra_imports() -> None:
                 if root in forbidden_roots:
                     violations.append(f"from {node.module} import ...")
 
-    assert not violations, (
-        f"chunking.py contains forbidden infra imports: {violations}"
-    )
+    assert not violations, f"chunking.py contains forbidden infra imports: {violations}"
 
 
 # ===========================================================================
@@ -380,7 +368,6 @@ def test_language_parameter_is_accepted() -> None:
 
 def test_char_token_counter_default_is_used_when_none_injected() -> None:
     """When no token_counter is passed, CharTokenCounter is used as default."""
-    from mobeats_kb.application.services.chunking import CharTokenCounter
 
     svc = ChunkingService(chunk_size=512, overlap_ratio=0.10)  # no token_counter
     text = _make_text(50)
@@ -532,7 +519,7 @@ def test_n190_cs100_no_redundant_tail_chunk() -> None:
     if len(result) >= 2:
         last, prev = result[-1].split(), result[-2].split()
         # The last chunk must NOT be entirely contained in the tail of the previous chunk
-        tail_prev = prev[-len(last):]
+        tail_prev = prev[-len(last) :]
         assert tail_prev != last, (
             f"chunk[-1] ({len(last)} words) is a pure suffix of chunk[-2] "
             f"({len(prev)} words) — redundant residual chunk detected"
@@ -573,7 +560,7 @@ def test_overlap_with_sentence_boundaries_stays_in_range() -> None:
 
     assert len(result) >= 3, f"Need >=3 chunks for interior-pair test, got {len(result)}"
 
-    low = int(chunk_size * 0.08)   # 8 tokens
+    low = int(chunk_size * 0.08)  # 8 tokens
     high = int(chunk_size * 0.12) + 1  # 13 (inclusive upper bound)
 
     violations: list[str] = []
@@ -581,13 +568,10 @@ def test_overlap_with_sentence_boundaries_stays_in_range() -> None:
     for i in range(len(result) - 1):
         ov = _overlap_tokens(result[i], result[i + 1], counter)
         if not (low <= ov <= high):
-            violations.append(
-                f"pair ({i},{i+1}): overlap={ov} not in [{low},{high}]"
-            )
+            violations.append(f"pair ({i},{i + 1}): overlap={ov} not in [{low},{high}]")
 
-    assert not violations, (
-        f"Overlap out of [8%,12%] range with sentence boundaries:\n"
-        + "\n".join(violations)
+    assert not violations, "Overlap out of [8%,12%] range with sentence boundaries:\n" + "\n".join(
+        violations
     )
 
 
@@ -611,9 +595,7 @@ def test_overlap_with_boundaries_400_words() -> None:
     low, high = int(chunk_size * 0.08), int(chunk_size * 0.12) + 1
     for i in range(len(result) - 1):
         ov = _overlap_tokens(result[i], result[i + 1], counter)
-        assert low <= ov <= high, (
-            f"pair ({i},{i+1}): overlap={ov} not in [{low},{high}]"
-        )
+        assert low <= ov <= high, f"pair ({i},{i + 1}): overlap={ov} not in [{low},{high}]"
 
 
 # ===========================================================================
@@ -711,14 +693,14 @@ def test_consecutive_chunks_have_10_percent_overlap() -> None:
     result = svc.chunk(text)
 
     assert len(result) >= 2, "Need >=2 chunks"
-    low = int(chunk_size * 0.08)   # 8%
+    low = int(chunk_size * 0.08)  # 8%
     high = int(chunk_size * 0.12) + 1  # 12% + 1 (inclusive)
 
     for i in range(len(result) - 1):
         ov = _overlap_tokens(result[i], result[i + 1], counter)
         assert low <= ov <= high, (
             f"spec.md:87 test_consecutive_chunks_have_10_percent_overlap: "
-            f"pair ({i},{i+1}) overlap={ov} not in [{low},{high}]"
+            f"pair ({i},{i + 1}) overlap={ov} not in [{low},{high}]"
         )
 
 
@@ -738,7 +720,7 @@ def test_overlap_ratio_zero_produces_no_overlap() -> None:
     # No overlap means consecutive chunks must NOT share any words
     for i in range(len(result) - 1):
         ov = _overlap_tokens(result[i], result[i + 1], counter)
-        assert ov == 0, f"overlap_ratio=0: pair ({i},{i+1}) should have 0 overlap, got {ov}"
+        assert ov == 0, f"overlap_ratio=0: pair ({i},{i + 1}) should have 0 overlap, got {ov}"
 
 
 def test_large_overlap_triggers_lo_expansion() -> None:

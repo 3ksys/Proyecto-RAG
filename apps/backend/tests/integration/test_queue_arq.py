@@ -17,7 +17,6 @@ Traces to: design §4.1/§4.2/§4.3, spec queue-arq, tasks.md 6.1
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import uuid
@@ -154,6 +153,7 @@ async def _run_worker_burst(
     """
     from arq import Worker
     from arq.connections import RedisSettings
+
     from mobeats_kb.infrastructure.adapters.queue.worker_settings import _after_job_end
 
     worker = Worker(
@@ -181,10 +181,11 @@ async def test_job_retried_once_on_failure(valkey_url: str) -> None:
     Design §4.2: exceptions PROPAGATE (they don't get swallowed). Arq counts the
     attempt and retries. On success, status is 'complete'.
     """
+    import redis.asyncio as aioredis
     from arq import create_pool
     from arq.connections import RedisSettings
     from arq.worker import func as arq_func
-    import redis.asyncio as aioredis
+
     from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
 
     test_key = str(uuid.uuid4())
@@ -193,7 +194,7 @@ async def test_job_retried_once_on_failure(valkey_url: str) -> None:
     pool = await create_pool(RedisSettings.from_dsn(valkey_url))
     adapter = ArqQueueAdapter(pool=pool)
 
-    job_id = await adapter.enqueue(
+    await adapter.enqueue(
         task_name="_flaky_handler_impl",
         payload={
             "org_id": str(uuid.uuid4()),
@@ -215,9 +216,7 @@ async def test_job_retried_once_on_failure(valkey_url: str) -> None:
     await redis_client.aclose()
 
     count = _flaky_call_count.get(test_key, 0)
-    assert count == 2, (
-        f"Expected handler to be called 2 times (fail + success), got {count}"
-    )
+    assert count == 2, f"Expected handler to be called 2 times (fail + success), got {count}"
 
 
 # ---------------------------------------------------------------------------
@@ -235,10 +234,11 @@ async def test_job_exhausted_retries_goes_to_dead_letter(valkey_url: str) -> Non
     MEDIUM rewrite: dead-letter is written by the _make_job_wrapper on the terminal
     attempt — scan_and_write_dead_letter is NOT called.
     """
+    import redis.asyncio as aioredis
     from arq import create_pool
     from arq.connections import RedisSettings
     from arq.worker import func as arq_func
-    import redis.asyncio as aioredis
+
     from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
     from mobeats_kb.infrastructure.adapters.queue.worker_settings import _make_job_wrapper
 
@@ -300,10 +300,11 @@ async def test_dead_letter_job_status_is_failed(valkey_url: str) -> None:
     MEDIUM rewrite: dead-letter is written by the _make_job_wrapper on the terminal
     attempt — scan_and_write_dead_letter is NOT called.
     """
+    import redis.asyncio as aioredis
     from arq import create_pool
     from arq.connections import RedisSettings
     from arq.worker import func as arq_func
-    import redis.asyncio as aioredis
+
     from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
     from mobeats_kb.infrastructure.adapters.queue.worker_settings import _make_job_wrapper
 
@@ -355,10 +356,11 @@ async def test_worker_receives_tenant_context_from_payload(valkey_url: str) -> N
     Design §4.3: the tenant NEVER gets inferred in the worker — it travels as
     explicit kwargs in the job payload.
     """
+    import redis.asyncio as aioredis
     from arq import create_pool
     from arq.connections import RedisSettings
     from arq.worker import func as arq_func
-    import redis.asyncio as aioredis
+
     from mobeats_kb.infrastructure.adapters.queue.arq_adapter import ArqQueueAdapter
 
     test_key = str(uuid.uuid4())
@@ -513,6 +515,4 @@ async def test_prod_dead_letter_written_by_wrapper_without_scan(valkey_url: str)
         f"FIX 1 wrapper is not working correctly."
     )
     entry = json.loads(dl_entries[-1])
-    assert "job_id" in entry or "error" in entry, (
-        f"Dead-letter entry malformed: {entry}"
-    )
+    assert "job_id" in entry or "error" in entry, f"Dead-letter entry malformed: {entry}"

@@ -359,9 +359,7 @@ async def test_fixture_token_verifiable(
 # --------------------------------------------------------------------------- #
 
 
-def test_expired_token_returns_401(
-    client: TestClient, make_jwt_token: Callable[..., str]
-) -> None:
+def test_expired_token_returns_401(client: TestClient, make_jwt_token: Callable[..., str]) -> None:
     """exp 1h in the past → 401, Bearer challenge, generic body (no stack trace).
 
     CLOSED-FORM assertion (Finding 1): the body MUST have EXACTLY the 5 RFC 7807
@@ -398,9 +396,7 @@ def test_expired_token_returns_401(
 # --------------------------------------------------------------------------- #
 
 
-def test_revoked_token_returns_401(
-    client: TestClient, make_jwt_token: Callable[..., str]
-) -> None:
+def test_revoked_token_returns_401(client: TestClient, make_jwt_token: Callable[..., str]) -> None:
     """The logout flow invalidates a token: the SAME token is 200 before logout
     and 401 after it.
 
@@ -451,9 +447,7 @@ def test_logout_fail_closed_when_valkey_down_returns_401(
 # --------------------------------------------------------------------------- #
 
 
-def test_viewer_write_returns_403(
-    client: TestClient, make_jwt_token: Callable[..., str]
-) -> None:
+def test_viewer_write_returns_403(client: TestClient, make_jwt_token: Callable[..., str]) -> None:
     """Authenticated viewer attempting WRITE → REAL RbacService denies → 403.
 
     B3.1: body is RFC 7807 application/problem+json with generic detail "Forbidden".
@@ -543,7 +537,9 @@ def test_valkey_down_fail_closed_returns_401(
     (AuthError) → 401. NEVER fail-open (200) and NEVER 503.
     """
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client_valkey_down.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
+    response = client_valkey_down.get(
+        f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token)
+    )
 
     assert response.status_code == 401
     assert response.status_code not in (200, 503)
@@ -561,7 +557,9 @@ def test_valkey_down_fail_closed_on_write_returns_401(
     HTTP method, so the fail-closed contract must hold for state-changing verbs
     too — a down blacklist must NOT fail-OPEN into an accepted write."""
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client_valkey_down.post(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
+    response = client_valkey_down.post(
+        f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token)
+    )
 
     assert response.status_code == 401
     assert response.status_code not in (200, 503)
@@ -631,9 +629,7 @@ def test_token_with_missing_audience_rejected(
 # --------------------------------------------------------------------------- #
 
 
-def test_analyst_write_returns_200(
-    client: TestClient, make_jwt_token: Callable[..., str]
-) -> None:
+def test_analyst_write_returns_200(client: TestClient, make_jwt_token: Callable[..., str]) -> None:
     """An analyst (WRITE allowed) doing POST → 200. The positive half of the WRITE
     pair (the negative is viewer→403), proving the WRITE route + status_code wire
     a permitted action through RBAC correctly — not only that it denies."""

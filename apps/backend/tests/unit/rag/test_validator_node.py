@@ -10,14 +10,12 @@ No Docker. LLM port is faked via AsyncMock.
 from __future__ import annotations
 
 import inspect
-from collections.abc import Awaitable, Callable
 from unittest.mock import AsyncMock
 
 import pytest
 
 from mobeats_kb.ports.llm_port import LLMUnavailableError
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
-
 
 # ---------------------------------------------------------------------------
 # make_validator — basic shape

@@ -25,6 +25,8 @@ used (EC2 instance profile, EKS IRSA, environment variables). No override is inj
 
 from __future__ import annotations
 
+from typing import cast
+
 import aioboto3
 from botocore.exceptions import ClientError, EndpointConnectionError
 
@@ -36,19 +38,23 @@ from mobeats_kb.ports.storage_port import (
 )
 
 # Error codes that indicate permanent configuration failures (should NOT be retried).
-_PERMANENT_ERROR_CODES = frozenset({
-    "AccessDenied",
-    "NoSuchBucket",
-    "InvalidBucketName",
-    "SignatureDoesNotMatch",
-    "InvalidAccessKeyId",
-    "AuthorizationHeaderMalformed",
-})
+_PERMANENT_ERROR_CODES = frozenset(
+    {
+        "AccessDenied",
+        "NoSuchBucket",
+        "InvalidBucketName",
+        "SignatureDoesNotMatch",
+        "InvalidAccessKeyId",
+        "AuthorizationHeaderMalformed",
+    }
+)
 
 # Error codes that indicate a missing object (key not found in a valid bucket).
-_NOT_FOUND_ERROR_CODES = frozenset({
-    "NoSuchKey",
-})
+_NOT_FOUND_ERROR_CODES = frozenset(
+    {
+        "NoSuchKey",
+    }
+)
 
 
 class S3StorageAdapter(StoragePort):
@@ -114,7 +120,7 @@ class S3StorageAdapter(StoragePort):
             StorageUnavailableError: If the storage backend is transiently unreachable.
         """
         try:
-            async with self._session.client("s3", **self._client_kwargs) as s3:  # type: ignore[arg-type]
+            async with self._session.client("s3", **self._client_kwargs) as s3:
                 await s3.put_object(
                     Bucket=bucket,
                     Key=key,
@@ -152,10 +158,11 @@ class S3StorageAdapter(StoragePort):
             StorageUnavailableError: If the storage backend is transiently unreachable.
         """
         try:
-            async with self._session.client("s3", **self._client_kwargs) as s3:  # type: ignore[arg-type]
+            async with self._session.client("s3", **self._client_kwargs) as s3:
                 response = await s3.get_object(Bucket=bucket, Key=key)
                 body = response["Body"]
-                return await body.read()
+                # body.read() es Any (aioboto3 sin tipos); el contrato S3 garantiza bytes.
+                return cast(bytes, await body.read())
         except ClientError as exc:
             error_code = exc.response.get("Error", {}).get("Code", "")
             if error_code in _NOT_FOUND_ERROR_CODES:
@@ -189,11 +196,12 @@ class S3StorageAdapter(StoragePort):
         Note: S3 delete_object is idempotent — deleting a nonexistent key does NOT raise.
         """
         try:
-            async with self._session.client("s3", **self._client_kwargs) as s3:  # type: ignore[arg-type]
+            async with self._session.client("s3", **self._client_kwargs) as s3:
                 await s3.delete_object(Bucket=bucket, Key=key)
         except EndpointConnectionError as exc:
             raise StorageUnavailableError(
-                f"Storage backend unreachable for delete_object(bucket={bucket!r}, key={key!r}): {exc}"
+                f"Storage backend unreachable for delete_object(bucket={bucket!r}, "
+                f"key={key!r}): {exc}"
             ) from exc
         except ClientError as exc:
             error_code = exc.response.get("Error", {}).get("Code", "")

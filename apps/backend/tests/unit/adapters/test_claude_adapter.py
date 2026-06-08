@@ -25,7 +25,6 @@ import pytest
 from mobeats_kb.infrastructure.adapters.llm.claude_adapter import ClaudeAdapter
 from mobeats_kb.ports.llm_port import LLMError, LLMPort, LLMResponseError, LLMUnavailableError
 
-
 # ---------------------------------------------------------------------------
 # Helpers for building fake SDK response objects
 # ---------------------------------------------------------------------------
@@ -79,18 +78,14 @@ def adapter_and_mock():
     # The mock returns a default single-text response; individual tests override it.
     mock_create.return_value = _fake_response(_text_block("default"))
 
-    with patch(
-        "mobeats_kb.infrastructure.adapters.llm.claude_adapter.AsyncAnthropic"
-    ) as mock_cls:
+    with patch("mobeats_kb.infrastructure.adapters.llm.claude_adapter.AsyncAnthropic") as mock_cls:
         # The constructor call (AsyncAnthropic(api_key=...)) returns an instance
         # whose .messages.create is our AsyncMock.
         instance = MagicMock()
         instance.messages.create = mock_create
         mock_cls.return_value = instance
 
-        adapter = ClaudeAdapter(
-            api_key="sk-test", model="claude-sonnet-4-6", max_tokens=512
-        )
+        adapter = ClaudeAdapter(api_key="sk-test", model="claude-sonnet-4-6", max_tokens=512)
         yield adapter, mock_create
 
 
@@ -131,9 +126,7 @@ def test_llm_error_is_independent_of_anthropic_sdk():
 async def test_generate_returns_concatenated_text_blocks(adapter_and_mock):
     """generate retorna el texto concatenado de multiples bloques text."""
     adapter, mock_create = adapter_and_mock
-    mock_create.return_value = _fake_response(
-        _text_block("Hola "), _text_block("mundo")
-    )
+    mock_create.return_value = _fake_response(_text_block("Hola "), _text_block("mundo"))
 
     result = await adapter.generate(
         system="system prompt",
@@ -154,9 +147,7 @@ async def test_generate_single_text_block(adapter_and_mock):
     adapter, mock_create = adapter_and_mock
     mock_create.return_value = _fake_response(_text_block("Respuesta completa"))
 
-    result = await adapter.generate(
-        system="sys", messages=[{"role": "user", "content": "q"}]
-    )
+    result = await adapter.generate(system="sys", messages=[{"role": "user", "content": "q"}])
 
     assert result == "Respuesta completa"
 
@@ -179,9 +170,7 @@ async def test_generate_ignores_non_text_blocks(adapter_and_mock):
 async def test_generate_returns_empty_string_when_no_text_blocks(adapter_and_mock):
     """generate sin bloques text retorna string vacio sin lanzar excepcion."""
     adapter, mock_create = adapter_and_mock
-    mock_create.return_value = _fake_response(
-        _tool_use_block("some_tool", {"key": "val"}, "x")
-    )
+    mock_create.return_value = _fake_response(_tool_use_block("some_tool", {"key": "val"}, "x"))
 
     result = await adapter.generate(system="sys", messages=[{"role": "user", "content": "q"}])
 
@@ -259,9 +248,7 @@ async def test_generate_tool_returns_first_tool_use_block(adapter_and_mock):
         _tool_use_block("t2", {"resultado": "segundo"}, "c2"),
     )
 
-    result = await adapter.generate_tool(
-        system="sys", messages=[], tools=[], tool_choice={}
-    )
+    result = await adapter.generate_tool(system="sys", messages=[], tools=[], tool_choice={})
 
     assert result == {"resultado": "primero"}
 
@@ -270,14 +257,10 @@ async def test_generate_tool_returns_first_tool_use_block(adapter_and_mock):
 async def test_generate_tool_raises_on_missing_tool_use_block(adapter_and_mock):
     """generate_tool sin bloque tool_use lanza LLMResponseError."""
     adapter, mock_create = adapter_and_mock
-    mock_create.return_value = _fake_response(
-        _text_block("respuesta inesperada en texto")
-    )
+    mock_create.return_value = _fake_response(_text_block("respuesta inesperada en texto"))
 
     with pytest.raises(LLMResponseError):
-        await adapter.generate_tool(
-            system="sys", messages=[], tools=[], tool_choice={}
-        )
+        await adapter.generate_tool(system="sys", messages=[], tools=[], tool_choice={})
 
 
 @pytest.mark.asyncio
@@ -290,9 +273,7 @@ async def test_generate_tool_passes_tools_and_tool_choice_to_sdk(adapter_and_moc
         _tool_use_block("analyze_query", {"intent": "query"}, "call_1")
     )
 
-    await adapter.generate_tool(
-        system="sys", messages=[], tools=tools, tool_choice=tool_choice
-    )
+    await adapter.generate_tool(system="sys", messages=[], tools=tools, tool_choice=tool_choice)
 
     call_kwargs = mock_create.call_args.kwargs
     assert call_kwargs["tools"] == tools
@@ -336,9 +317,7 @@ async def test_generate_maps_api_error_to_llm_response_error(adapter_and_mock):
     import anthropic
 
     adapter, mock_create = adapter_and_mock
-    mock_create.side_effect = anthropic.APIError(
-        "fallo inesperado", _fake_request(), body=None
-    )
+    mock_create.side_effect = anthropic.APIError("fallo inesperado", _fake_request(), body=None)
 
     with pytest.raises(LLMResponseError):
         await adapter.generate(system="sys", messages=[])
@@ -376,9 +355,7 @@ async def test_generate_tool_maps_api_error_to_llm_response_error(adapter_and_mo
     import anthropic
 
     adapter, mock_create = adapter_and_mock
-    mock_create.side_effect = anthropic.APIError(
-        "fallo inesperado", _fake_request(), body=None
-    )
+    mock_create.side_effect = anthropic.APIError("fallo inesperado", _fake_request(), body=None)
 
     with pytest.raises(LLMResponseError):
         await adapter.generate_tool(system="sys", messages=[], tools=[], tool_choice={})
@@ -412,15 +389,11 @@ class _FakeStreamCtx:
 async def test_stream_yields_tokens_from_text_stream(adapter_and_mock):
     """stream() reemite los tokens del text_stream del SDK, en orden."""
     adapter, _ = adapter_and_mock
-    adapter._client.messages.stream = MagicMock(
-        return_value=_FakeStreamCtx(["Hola", " ", "mundo"])
-    )
+    adapter._client.messages.stream = MagicMock(return_value=_FakeStreamCtx(["Hola", " ", "mundo"]))
 
     tokens = [
         tok
-        async for tok in adapter.stream(
-            system="sys", messages=[{"role": "user", "content": "q"}]
-        )
+        async for tok in adapter.stream(system="sys", messages=[{"role": "user", "content": "q"}])
     ]
 
     assert tokens == ["Hola", " ", "mundo"]

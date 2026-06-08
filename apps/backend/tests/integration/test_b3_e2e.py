@@ -152,7 +152,9 @@ def pg_container_e2e() -> Iterator[tuple[str, int]]:
         host = container.get_container_host_ip()
         port = int(container.get_exposed_port(5432))
 
-        owner_url = f"postgresql+asyncpg://{_PG_OWNER_USER}:{_PG_OWNER_PASSWORD}@{host}:{port}/{_PG_DB}"
+        owner_url = (
+            f"postgresql+asyncpg://{_PG_OWNER_USER}:{_PG_OWNER_PASSWORD}@{host}:{port}/{_PG_DB}"
+        )
         asyncio.run(_connect_with_retry(owner_url))
 
         env = {**os.environ, "DATABASE_URL": owner_url}
@@ -166,8 +168,7 @@ def pg_container_e2e() -> Iterator[tuple[str, int]]:
         )
         if result.returncode != 0:
             pytest.fail(
-                "alembic upgrade head failed:\n"
-                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
             )
 
         asyncio.run(_seed_base_tenants(owner_url))
@@ -279,9 +280,7 @@ async def _seed_base_tenants(owner_url: str) -> None:
                 {"o": _ORG_A_ID},
             )
             await conn.execute(
-                sa.text(
-                    "INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"
-                ),
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
                 {"id": _ORG_A_ID, "n": "E2E Org A"},
             )
             await conn.execute(
@@ -297,9 +296,7 @@ async def _seed_base_tenants(owner_url: str) -> None:
                 {"o": _ORG_B_ID},
             )
             await conn.execute(
-                sa.text(
-                    "INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"
-                ),
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
                 {"id": _ORG_B_ID, "n": "E2E Org B"},
             )
     finally:
@@ -341,9 +338,7 @@ async def _seed_source(
         await engine.dispose()
 
 
-async def _get_chunks_metadata(
-    owner_url: str, org_id: str, source_id: str
-) -> list[dict[str, Any]]:
+async def _get_chunks_metadata(owner_url: str, org_id: str, source_id: str) -> list[dict[str, Any]]:
     """Return metadata for all active chunks of a source (owner-level query)."""
     engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
     try:
@@ -592,7 +587,9 @@ class _FakeLLMAdapterB3:
     """
 
     def __init__(self, *, tool_return: dict[str, Any] | None = None) -> None:
-        self._tool_return = tool_return if tool_return is not None else {"intent": "query", "filters": {}}
+        self._tool_return = (
+            tool_return if tool_return is not None else {"intent": "query", "filters": {}}
+        )
 
     async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
         return "B3 E2E fake answer."
@@ -923,9 +920,7 @@ async def test_e2e_ingested_chunks_isolated_by_rls(
 
     # Org-A must see its own chunks (>= 3 due to large raw_text above)
     org_a_count = await _count_chunks_app_user(pg_app_url, _ORG_A_ID, generated_source_id)
-    assert org_a_count >= 1, (
-        f"org-A must see >= 1 chunk for its own source (got {org_a_count})"
-    )
+    assert org_a_count >= 1, f"org-A must see >= 1 chunk for its own source (got {org_a_count})"
 
     # Verify chunk_index is consecutive starting from 0 (non-vacuous with >= 3 chunks).
     # This is the primary test for consecutive chunk_index since this source produces

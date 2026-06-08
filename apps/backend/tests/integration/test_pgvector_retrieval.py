@@ -34,7 +34,7 @@ import subprocess
 import sys
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -254,8 +254,7 @@ def pg_container() -> Iterator[tuple[str, int]]:
         )
         if result.returncode != 0:
             pytest.fail(
-                "alembic upgrade head failed:\n"
-                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
             )
         yield host, port
     finally:
@@ -351,9 +350,9 @@ async def test_semantic_search_returns_chunks_ordered_by_cosine_similarity_desc(
     """
     dim = 1024
     query_vector = _unit_vector(dim, 0)
-    emb_a = _unit_vector(dim, 0)          # similarity = 1.0
+    emb_a = _unit_vector(dim, 0)  # similarity = 1.0
     emb_b = _blend_vector(dim, 0, 1, 0.8)  # similarity ≈ 0.98 (0.8 component on axis 0)
-    emb_c = _unit_vector(dim, 1)           # similarity = 0.0 (orthogonal)
+    emb_c = _unit_vector(dim, 1)  # similarity = 0.0 (orthogonal)
 
     proj_id = seeded["proj_a"]
     source_id = seeded["source_a"]
@@ -366,21 +365,36 @@ async def test_semantic_search_returns_chunks_ordered_by_cosine_similarity_desc(
         await _set_org(owner_conn, ORG_A)
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_a, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-            text="Chunk A — closest to query", source_url="https://example.com/a.pdf",
-            chunk_index=0, embedding=emb_a,
+            chunk_id=cid_a,
+            org_id=ORG_A,
+            project_id=proj_id,
+            source_id=source_id,
+            text="Chunk A — closest to query",
+            source_url="https://example.com/a.pdf",
+            chunk_index=0,
+            embedding=emb_a,
         )
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_b, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-            text="Chunk B — moderately close", source_url="https://example.com/b.pdf",
-            chunk_index=1, embedding=emb_b,
+            chunk_id=cid_b,
+            org_id=ORG_A,
+            project_id=proj_id,
+            source_id=source_id,
+            text="Chunk B — moderately close",
+            source_url="https://example.com/b.pdf",
+            chunk_index=1,
+            embedding=emb_b,
         )
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_c, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-            text="Chunk C — far from query", source_url="https://example.com/c.pdf",
-            chunk_index=2, embedding=emb_c,
+            chunk_id=cid_c,
+            org_id=ORG_A,
+            project_id=proj_id,
+            source_id=source_id,
+            text="Chunk C — far from query",
+            source_url="https://example.com/c.pdf",
+            chunk_index=2,
+            embedding=emb_c,
         )
 
     # Query via app conn with GUC set
@@ -399,21 +413,15 @@ async def test_semantic_search_returns_chunks_ordered_by_cosine_similarity_desc(
 
     # Score ordering: chunk_A first (similarity = 1.0), chunk_B second, chunk_C last
     id_order = [r.chunk_id for r in our_results]
-    assert id_order[0] == cid_a, (
-        f"chunk_A (most similar) must be first, got order: {id_order}"
-    )
-    assert id_order[1] == cid_b, (
-        f"chunk_B must be second, got order: {id_order}"
-    )
-    assert id_order[2] == cid_c, (
-        f"chunk_C (least similar) must be last, got order: {id_order}"
-    )
+    assert id_order[0] == cid_a, f"chunk_A (most similar) must be first, got order: {id_order}"
+    assert id_order[1] == cid_b, f"chunk_B must be second, got order: {id_order}"
+    assert id_order[2] == cid_c, f"chunk_C (least similar) must be last, got order: {id_order}"
 
     # Score monotonicity
     for i in range(len(our_results) - 1):
         assert our_results[i].score >= our_results[i + 1].score, (
             f"score not monotonically descending at index {i}: "
-            f"{our_results[i].score} < {our_results[i+1].score}"
+            f"{our_results[i].score} < {our_results[i + 1].score}"
         )
 
     # All scores in [0, 1]
@@ -444,9 +452,14 @@ async def test_semantic_search_respects_top_k_parameter(
             emb = _blend_vector(dim, 2, 3, max(0.1, 1.0 - i * 0.15))
             await _insert_chunk(
                 owner_conn,
-                chunk_id=cid, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-                text=f"Top-k test chunk {i}", source_url=f"https://example.com/topk{i}.pdf",
-                chunk_index=100 + i, embedding=emb,
+                chunk_id=cid,
+                org_id=ORG_A,
+                project_id=proj_id,
+                source_id=source_id,
+                text=f"Top-k test chunk {i}",
+                source_url=f"https://example.com/topk{i}.pdf",
+                chunk_index=100 + i,
+                embedding=emb,
             )
 
     async with app_conn.begin():
@@ -455,9 +468,7 @@ async def test_semantic_search_respects_top_k_parameter(
         results = await adapter.semantic_search(query_vector, proj_id, top_k=2)
 
     our_results = [r for r in results if r.chunk_id in set(chunk_ids)]
-    assert len(our_results) == 2, (
-        f"top_k=2 must return at most 2 results, got {len(our_results)}"
-    )
+    assert len(our_results) == 2, f"top_k=2 must return at most 2 results, got {len(our_results)}"
 
     # The 2 returned must be the 2 highest similarity (we check they are in our chunk set)
     assert all(r.chunk_id in set(chunk_ids) for r in our_results)
@@ -499,22 +510,22 @@ async def test_semantic_search_returns_all_when_top_k_exceeds_count(
             emb = _unit_vector(dim, i + 10)
             await _insert_chunk(
                 owner_conn,
-                chunk_id=cid, org_id=ORG_A, project_id=proj_id_isolated,
+                chunk_id=cid,
+                org_id=ORG_A,
+                project_id=proj_id_isolated,
                 source_id=source_id_isolated,
-                text=f"All-chunks test {i}", source_url=f"https://example.com/all{i}.pdf",
-                chunk_index=i, embedding=emb,
+                text=f"All-chunks test {i}",
+                source_url=f"https://example.com/all{i}.pdf",
+                chunk_index=i,
+                embedding=emb,
             )
 
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         adapter = _make_adapter(app_conn)
-        results = await adapter.semantic_search(
-            _unit_vector(dim, 10), proj_id_isolated, top_k=10
-        )
+        results = await adapter.semantic_search(_unit_vector(dim, 10), proj_id_isolated, top_k=10)
 
-    assert len(results) == 3, (
-        f"Expected exactly 3 chunks (all available), got {len(results)}"
-    )
+    assert len(results) == 3, f"Expected exactly 3 chunks (all available), got {len(results)}"
 
 
 # ---------------------------------------------------------------------------
@@ -550,18 +561,28 @@ async def test_rls_isolates_org_a_from_org_b(
         await _set_org(owner_conn, ORG_A)
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_org_a, org_id=ORG_A, project_id=proj_a, source_id=source_a,
-            text="Chunk belongs to org-A", source_url="https://example.com/rls-a.pdf",
-            chunk_index=200, embedding=_unit_vector(dim, 5),
+            chunk_id=cid_org_a,
+            org_id=ORG_A,
+            project_id=proj_a,
+            source_id=source_a,
+            text="Chunk belongs to org-A",
+            source_url="https://example.com/rls-a.pdf",
+            chunk_index=200,
+            embedding=_unit_vector(dim, 5),
         )
 
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_B)
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_org_b, org_id=ORG_B, project_id=proj_b, source_id=source_b,
-            text="Chunk belongs to org-B", source_url="https://example.com/rls-b.pdf",
-            chunk_index=200, embedding=_unit_vector(dim, 5),
+            chunk_id=cid_org_b,
+            org_id=ORG_B,
+            project_id=proj_b,
+            source_id=source_b,
+            text="Chunk belongs to org-B",
+            source_url="https://example.com/rls-b.pdf",
+            chunk_index=200,
+            embedding=_unit_vector(dim, 5),
         )
 
     # Query as org-A — must see ONLY org-A's chunk
@@ -598,9 +619,14 @@ async def test_semantic_search_returns_empty_without_guc(
         await _set_org(owner_conn, ORG_A)
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid, org_id=ORG_A, project_id=proj_a, source_id=source_a,
-            text="No-GUC test chunk", source_url="https://example.com/noguc.pdf",
-            chunk_index=300, embedding=_unit_vector(dim, 6),
+            chunk_id=cid,
+            org_id=ORG_A,
+            project_id=proj_a,
+            source_id=source_a,
+            text="No-GUC test chunk",
+            source_url="https://example.com/noguc.pdf",
+            chunk_index=300,
+            embedding=_unit_vector(dim, 6),
         )
 
     # Fresh connection — NO GUC set (simulates a connection that bypassed set_tenant_guc)
@@ -614,9 +640,7 @@ async def test_semantic_search_returns_empty_without_guc(
                 )
 
                 adapter = PgVectorRetrievalAdapter(conn_no_guc)
-                results = await adapter.semantic_search(
-                    _unit_vector(dim, 6), proj_a, top_k=10
-                )
+                results = await adapter.semantic_search(_unit_vector(dim, 6), proj_a, top_k=10)
 
         assert results == [], (
             f"Expected [] without GUC (fail-closed), got {len(results)} results: {results}"
@@ -670,15 +694,25 @@ async def test_semantic_search_filters_by_project_id(
         await _set_org(owner_conn, ORG_A)
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_x, org_id=ORG_A, project_id=proj_x, source_id=source_a,
-            text="Chunk in project-X", source_url="https://example.com/x.pdf",
-            chunk_index=400, embedding=_unit_vector(dim, 7),
+            chunk_id=cid_x,
+            org_id=ORG_A,
+            project_id=proj_x,
+            source_id=source_a,
+            text="Chunk in project-X",
+            source_url="https://example.com/x.pdf",
+            chunk_index=400,
+            embedding=_unit_vector(dim, 7),
         )
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_y, org_id=ORG_A, project_id=proj_y, source_id=source_y,
-            text="Chunk in project-Y", source_url="https://example.com/y.pdf",
-            chunk_index=400, embedding=_unit_vector(dim, 7),
+            chunk_id=cid_y,
+            org_id=ORG_A,
+            project_id=proj_y,
+            source_id=source_y,
+            text="Chunk in project-Y",
+            source_url="https://example.com/y.pdf",
+            chunk_index=400,
+            embedding=_unit_vector(dim, 7),
         )
 
     async with app_conn.begin():
@@ -689,7 +723,7 @@ async def test_semantic_search_filters_by_project_id(
     result_ids = {r.chunk_id for r in results}
     assert cid_x in result_ids, "chunk_x (in project-X) must be in results"
     assert cid_y not in result_ids, (
-        f"chunk_y (in project-Y) must NOT be in project-X results — project_id filter broken!"
+        "chunk_y (in project-Y) must NOT be in project-X results — project_id filter broken!"
     )
 
 
@@ -748,21 +782,36 @@ async def test_semantic_search_excludes_null_embedding_chunks(
         await _set_org(owner_conn, ORG_A)
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_with_emb, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-            text="Has embedding", source_url="https://example.com/emb.pdf",
-            chunk_index=500, embedding=_unit_vector(dim, 8),
+            chunk_id=cid_with_emb,
+            org_id=ORG_A,
+            project_id=proj_id,
+            source_id=source_id,
+            text="Has embedding",
+            source_url="https://example.com/emb.pdf",
+            chunk_index=500,
+            embedding=_unit_vector(dim, 8),
         )
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_null_1, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-            text="No embedding (pre-B4)", source_url="https://example.com/null1.pdf",
-            chunk_index=501, embedding=None,
+            chunk_id=cid_null_1,
+            org_id=ORG_A,
+            project_id=proj_id,
+            source_id=source_id,
+            text="No embedding (pre-B4)",
+            source_url="https://example.com/null1.pdf",
+            chunk_index=501,
+            embedding=None,
         )
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_null_2, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-            text="Also no embedding", source_url="https://example.com/null2.pdf",
-            chunk_index=502, embedding=None,
+            chunk_id=cid_null_2,
+            org_id=ORG_A,
+            project_id=proj_id,
+            source_id=source_id,
+            text="Also no embedding",
+            source_url="https://example.com/null2.pdf",
+            chunk_index=502,
+            embedding=None,
         )
 
     async with app_conn.begin():
@@ -802,16 +851,26 @@ async def test_semantic_search_excludes_soft_deleted_chunks(
         await _set_org(owner_conn, ORG_A)
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_active, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-            text="Active chunk", source_url="https://example.com/active.pdf",
-            chunk_index=600, embedding=_unit_vector(dim, 9),
+            chunk_id=cid_active,
+            org_id=ORG_A,
+            project_id=proj_id,
+            source_id=source_id,
+            text="Active chunk",
+            source_url="https://example.com/active.pdf",
+            chunk_index=600,
+            embedding=_unit_vector(dim, 9),
         )
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_deleted, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-            text="Deleted chunk", source_url="https://example.com/deleted.pdf",
-            chunk_index=601, embedding=_unit_vector(dim, 9),
-            deleted_at=datetime.now(tz=timezone.utc),
+            chunk_id=cid_deleted,
+            org_id=ORG_A,
+            project_id=proj_id,
+            source_id=source_id,
+            text="Deleted chunk",
+            source_url="https://example.com/deleted.pdf",
+            chunk_index=601,
+            embedding=_unit_vector(dim, 9),
+            deleted_at=datetime.now(tz=UTC),
         )
 
     async with app_conn.begin():
@@ -860,11 +919,15 @@ async def test_semantic_search_returns_empty_when_all_chunks_deleted(
         await _set_org(owner_conn, ORG_A)
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid_del, org_id=ORG_A, project_id=proj_all_deleted,
+            chunk_id=cid_del,
+            org_id=ORG_A,
+            project_id=proj_all_deleted,
             source_id=source_all_deleted,
-            text="Deleted chunk only", source_url="https://example.com/d.pdf",
-            chunk_index=0, embedding=_unit_vector(dim, 11),
-            deleted_at=datetime.now(tz=timezone.utc),
+            text="Deleted chunk only",
+            source_url="https://example.com/d.pdf",
+            chunk_index=0,
+            embedding=_unit_vector(dim, 11),
+            deleted_at=datetime.now(tz=UTC),
         )
 
     async with app_conn.begin():
@@ -902,9 +965,14 @@ async def test_semantic_search_casts_query_vector_correctly(
         await _set_org(owner_conn, ORG_A)
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-            text="Cast test chunk", source_url="https://example.com/cast.pdf",
-            chunk_index=700, embedding=_unit_vector(dim, 12),
+            chunk_id=cid,
+            org_id=ORG_A,
+            project_id=proj_id,
+            source_id=source_id,
+            text="Cast test chunk",
+            source_url="https://example.com/cast.pdf",
+            chunk_index=700,
+            embedding=_unit_vector(dim, 12),
         )
 
     # This must not raise "invalid input syntax for type vector"
@@ -939,9 +1007,14 @@ async def test_retrieved_chunk_includes_source_url_and_chunk_index(
         await _set_org(owner_conn, ORG_A)
         await _insert_chunk(
             owner_conn,
-            chunk_id=cid, org_id=ORG_A, project_id=proj_id, source_id=source_id,
-            text="Citations test chunk", source_url=expected_url,
-            chunk_index=expected_index, embedding=_unit_vector(dim, 13),
+            chunk_id=cid,
+            org_id=ORG_A,
+            project_id=proj_id,
+            source_id=source_id,
+            text="Citations test chunk",
+            source_url=expected_url,
+            chunk_index=expected_index,
+            embedding=_unit_vector(dim, 13),
         )
 
     async with app_conn.begin():

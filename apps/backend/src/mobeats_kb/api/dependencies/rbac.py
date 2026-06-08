@@ -28,8 +28,8 @@ from functools import lru_cache
 
 from fastapi import Depends, Request
 
-from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.api.middleware.auth import get_current_claims
+from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.domain.value_objects.ids import ProjectId
 from mobeats_kb.ports.auth_port import Claims
@@ -83,7 +83,8 @@ async def _resolve_project_id(request: Request) -> str | None:
             raise ForbiddenError("Forbidden")
     except ForbiddenError:
         raise  # let the specific error propagate, don't swallow it
-    except Exception:  # noqa: BLE001 — any parse failure → no project_id from body
+    except Exception:  # noqa: BLE001,S110 — body no parsea → sin project_id; RBAC fail-closed abajo
+        # Swallow deliberado: si el body no parsea, caemos a ``return None`` y RBAC decide.
         pass
 
     return None

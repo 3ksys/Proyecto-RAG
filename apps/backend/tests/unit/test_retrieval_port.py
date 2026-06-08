@@ -71,9 +71,7 @@ class TestRetrievalPortIsABC:
 
         # top_k must default to 10
         top_k_param = sig.parameters["top_k"]
-        assert top_k_param.default == 10, (
-            f"top_k default must be 10, got {top_k_param.default!r}"
-        )
+        assert top_k_param.default == 10, f"top_k default must be 10, got {top_k_param.default!r}"
 
 
 class TestRetrievedChunkFrozenDataclass:
@@ -168,7 +166,6 @@ class TestRetrievalPortImportBoundary:
 
     def test_retrieval_port_module_does_not_import_infrastructure(self) -> None:
         """ports.retrieval_port must not have infrastructure in its transitive imports."""
-        import importlib
         import sys
 
         # Make sure the module is loaded
@@ -200,16 +197,23 @@ class TestRetrievalPortImportBoundary:
         # We check the module object itself has no sqlalchemy in its namespace
         module = sys.modules["mobeats_kb.ports.retrieval_port"]
         module_attrs = set(dir(module))
-        assert "sa" not in module_attrs or not hasattr(module, "sa") or (
-            # 'sa' might come from something else; check actual type
-            not str(type(getattr(module, "sa", None))).startswith("<module 'sqlalchemy")
+        assert (
+            "sa" not in module_attrs
+            or not hasattr(module, "sa")
+            or (
+                # 'sa' might come from something else; check actual type
+                not str(type(getattr(module, "sa", None))).startswith("<module 'sqlalchemy")
+            )
         ), "retrieval_port.py has sqlalchemy bound as 'sa' — infra leak"
 
         # Stronger: sqlalchemy must not be in the module's __dict__ as a module
         module_dict = vars(module)
         for name, value in module_dict.items():
-            if hasattr(value, "__name__") and getattr(value, "__name__", "").startswith("sqlalchemy"):
+            if hasattr(value, "__name__") and getattr(value, "__name__", "").startswith(
+                "sqlalchemy"
+            ):
                 import types
+
                 if isinstance(value, types.ModuleType):
                     pytest.fail(
                         f"retrieval_port.py has sqlalchemy module bound as '{name}' — infra leak"

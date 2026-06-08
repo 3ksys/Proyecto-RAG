@@ -21,14 +21,10 @@ Traces to:
 
 from __future__ import annotations
 
-import pytest
 import httpx
+import pytest
 
-from mobeats_kb.ports.embedding_port import EmbeddingPort
 from mobeats_kb.domain.value_objects.embedding import Embedding
-from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
-    OllamaEmbeddingAdapter,
-)
 from mobeats_kb.infrastructure.adapters.embedding.exceptions import (
     EmbeddingAdapterError,
     EmbeddingConnectionError,
@@ -36,6 +32,10 @@ from mobeats_kb.infrastructure.adapters.embedding.exceptions import (
     EmbeddingResponseError,
     EmbeddingTimeoutError,
 )
+from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
+    OllamaEmbeddingAdapter,
+)
+from mobeats_kb.ports.embedding_port import EmbeddingPort
 
 _BASE_URL = "http://fake-ollama:11434"
 _MODEL = "bge-m3"
@@ -141,6 +141,7 @@ class TestEmbedHappyPath:
         assert req.url.path == "/api/embed"
         body = req.read()
         import json
+
         payload = json.loads(body)
         assert "input" in payload
         assert payload["input"] == "hola mundo"
@@ -148,9 +149,7 @@ class TestEmbedHappyPath:
         assert payload["model"] == _MODEL
 
     @pytest.mark.anyio
-    async def test_embed_parses_embeddings_plural_key(
-        self, httpx_mock: object
-    ) -> None:
+    async def test_embed_parses_embeddings_plural_key(self, httpx_mock: object) -> None:
         """The adapter reads 'embeddings' (plural), NOT 'embedding' singular (D3)."""
         from pytest_httpx import HTTPXMock  # type: ignore[import]
 
@@ -174,9 +173,7 @@ class TestEmbedErrors:
     """embed() raises typed errors (spec §embed-parsea-clave-embeddings-plural + §timeout-y-errores-de-red-tipados)."""
 
     @pytest.mark.anyio
-    async def test_embed_raises_on_missing_embeddings_key(
-        self, httpx_mock: object
-    ) -> None:
+    async def test_embed_raises_on_missing_embeddings_key(self, httpx_mock: object) -> None:
         """Response with singular 'embedding' key (legacy) → EmbeddingResponseError."""
         from pytest_httpx import HTTPXMock  # type: ignore[import]
 
@@ -191,9 +188,7 @@ class TestEmbedErrors:
             await adapter.embed("texto")
 
     @pytest.mark.anyio
-    async def test_embed_raises_on_empty_embeddings_list(
-        self, httpx_mock: object
-    ) -> None:
+    async def test_embed_raises_on_empty_embeddings_list(self, httpx_mock: object) -> None:
         """Response with empty 'embeddings' list → EmbeddingResponseError."""
         from pytest_httpx import HTTPXMock  # type: ignore[import]
 
@@ -208,9 +203,7 @@ class TestEmbedErrors:
             await adapter.embed("texto")
 
     @pytest.mark.anyio
-    async def test_embed_raises_on_malformed_response_body(
-        self, httpx_mock: object
-    ) -> None:
+    async def test_embed_raises_on_malformed_response_body(self, httpx_mock: object) -> None:
         """Non-JSON body → EmbeddingResponseError (NOT raw json.JSONDecodeError)."""
         from pytest_httpx import HTTPXMock  # type: ignore[import]
 
@@ -226,9 +219,7 @@ class TestEmbedErrors:
             await adapter.embed("texto")
 
     @pytest.mark.anyio
-    async def test_embed_raises_on_wrong_dimension(
-        self, httpx_mock: object
-    ) -> None:
+    async def test_embed_raises_on_wrong_dimension(self, httpx_mock: object) -> None:
         """dim != 1024 → EmbeddingDimensionError (D1 defensive validation)."""
         from pytest_httpx import HTTPXMock  # type: ignore[import]
 
@@ -275,9 +266,7 @@ class TestEmbedErrors:
             await adapter.embed("texto")
 
     @pytest.mark.anyio
-    async def test_embed_raises_on_http_500_from_ollama(
-        self, httpx_mock: object
-    ) -> None:
+    async def test_embed_raises_on_http_500_from_ollama(self, httpx_mock: object) -> None:
         """HTTP 500 from Ollama → EmbeddingAdapterError (or subclass), includes status code."""
         from pytest_httpx import HTTPXMock  # type: ignore[import]
 
@@ -303,9 +292,7 @@ class TestEmbedBatchHappyPath:
     """embed_batch() returns list in same order as input (spec §embed-batch-retorna-lista-en-orden)."""
 
     @pytest.mark.anyio
-    async def test_embed_batch_preserves_order(
-        self, httpx_mock: object
-    ) -> None:
+    async def test_embed_batch_preserves_order(self, httpx_mock: object) -> None:
         """3 texts → 3 Embedding in the same order; values match the respective vector."""
         from pytest_httpx import HTTPXMock  # type: ignore[import]
 
@@ -374,9 +361,7 @@ class TestEmbedBatchErrors:
     """embed_batch() raises typed errors for bad responses (spec §embed-batch-retorna-lista-en-orden)."""
 
     @pytest.mark.anyio
-    async def test_embed_batch_raises_on_wrong_dimension(
-        self, httpx_mock: object
-    ) -> None:
+    async def test_embed_batch_raises_on_wrong_dimension(self, httpx_mock: object) -> None:
         """Batch response with wrong dim → EmbeddingDimensionError."""
         from pytest_httpx import HTTPXMock  # type: ignore[import]
 
@@ -391,9 +376,7 @@ class TestEmbedBatchErrors:
             await adapter.embed_batch(["texto"])
 
     @pytest.mark.anyio
-    async def test_response_missing_key_raises_response_error(
-        self, httpx_mock: object
-    ) -> None:
+    async def test_response_missing_key_raises_response_error(self, httpx_mock: object) -> None:
         """Batch response without 'embeddings' key → EmbeddingResponseError."""
         from pytest_httpx import HTTPXMock  # type: ignore[import]
 

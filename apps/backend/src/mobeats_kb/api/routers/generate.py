@@ -28,7 +28,10 @@ router = APIRouter()
     summary="Enqueue a document generation job",
     responses={
         401: {"model": ProblemDetail, "description": "Not authenticated"},
-        403: {"model": ProblemDetail, "description": "Forbidden — insufficient role or not a member"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Forbidden — insufficient role or not a member",
+        },
         422: {"model": ProblemDetail, "description": "Invalid request body"},
     },
 )

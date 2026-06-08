@@ -86,9 +86,7 @@ class OllamaEmbeddingAdapter(EmbeddingPort):
         vecs = await self._post_embed([text], effective_model)
         return Embedding(values=tuple(vecs[0]), model=effective_model)
 
-    async def embed_batch(
-        self, texts: list[str], model: str | None = None
-    ) -> list[Embedding]:
+    async def embed_batch(self, texts: list[str], model: str | None = None) -> list[Embedding]:
         """Generate embeddings for a list of texts in one HTTP call (D3).
 
         Short-circuits for an empty list (no HTTP call). Order is preserved:
@@ -115,9 +113,7 @@ class OllamaEmbeddingAdapter(EmbeddingPort):
     # Internal                                                                 #
     # ---------------------------------------------------------------------- #
 
-    async def _post_embed(
-        self, inputs: list[str], model: str
-    ) -> list[list[float]]:
+    async def _post_embed(self, inputs: list[str], model: str) -> list[list[float]]:
         """POST /api/embed and return the validated list-of-vectors.
 
         Validates:
@@ -153,7 +149,12 @@ class OllamaEmbeddingAdapter(EmbeddingPort):
             else:
                 async with httpx.AsyncClient() as client:
                     resp = await client.post(url, json=body, timeout=timeout)
-        except (httpx.TimeoutException, httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout) as exc:
+        except (
+            httpx.TimeoutException,
+            httpx.ReadTimeout,
+            httpx.WriteTimeout,
+            httpx.PoolTimeout,
+        ) as exc:
             raise EmbeddingTimeoutError(
                 f"Ollama did not respond within {self._timeout_s}s: {exc}"
             ) from exc
@@ -179,9 +180,7 @@ class OllamaEmbeddingAdapter(EmbeddingPort):
         try:
             data: dict[str, Any] = resp.json()
         except (json.JSONDecodeError, ValueError) as exc:
-            raise EmbeddingResponseError(
-                f"Ollama response is not valid JSON: {exc}"
-            ) from exc
+            raise EmbeddingResponseError(f"Ollama response is not valid JSON: {exc}") from exc
 
         if not isinstance(data, dict):
             raise EmbeddingResponseError(
@@ -191,9 +190,7 @@ class OllamaEmbeddingAdapter(EmbeddingPort):
         return data
 
     @staticmethod
-    def _parse_and_validate(
-        data: dict[str, Any], expected_count: int
-    ) -> list[list[float]]:
+    def _parse_and_validate(data: dict[str, Any], expected_count: int) -> list[list[float]]:
         """Validate and extract the 'embeddings' list from the parsed response.
 
         Args:

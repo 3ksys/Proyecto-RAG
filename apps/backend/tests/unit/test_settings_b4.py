@@ -16,8 +16,6 @@ design §8 (settings + ConfigMap).
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
 from mobeats_kb.api.settings import Settings, get_settings

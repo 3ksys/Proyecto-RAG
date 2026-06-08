@@ -91,7 +91,11 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**/*.py" = ["S", "B"]
+# Tests: S (bandit) y B (bugbear) ya relajados (asserts, patrones de fixture).
+# E501 (line-too-long) también se relaja SOLO en tests: los mensajes de assert,
+# las fixtures y los strings esperados son naturalmente largos y wrappearlos los
+# vuelve menos legibles. El código fuente SÍ respeta line-length=100.
+"tests/**/*.py" = ["S", "B", "E501"]
 
 # =============================================================================
 # mypy — strict type checking
@@ -111,6 +115,16 @@ exclude = [".venv", "build", "dist"]
 # untyped surface stays contained to the adapter, not leaked into the domain.
 [[tool.mypy.overrides]]
 module = ["jose.*"]
+ignore_missing_imports = true
+
+# aioboto3 / botocore ship NO py.typed marker (verified: missing-library-stubs).
+# Same rationale que `jose.*`: el contrato hexagonal confina estos SDK a
+# infrastructure/adapters/storage (S3Adapter). Los valores que cruzan el límite
+# se re-tipan explícitamente (p. ej. el `cast(bytes, ...)` en get_object), por
+# lo que la superficie sin tipos queda contenida en el adapter y no se filtra al
+# dominio. Evitamos stubs de terceros (types-aioboto3) que van por detrás del SDK.
+[[tool.mypy.overrides]]
+module = ["aioboto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 # =============================================================================

@@ -150,8 +150,7 @@ def pg_container() -> Iterator[tuple[str, int]]:
         )
         if result.returncode != 0:
             pytest.fail(
-                "alembic upgrade head failed:\n"
-                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
             )
         yield host, port
     finally:
@@ -500,10 +499,7 @@ async def test_cross_tenant_join_isolation(
         await _set_org(app_conn, ORG_A)
         rows = (
             await app_conn.execute(
-                sa.text(
-                    "SELECT u.org_id FROM users u "
-                    "JOIN project_roles pr ON u.id = pr.user_id"
-                )
+                sa.text("SELECT u.org_id FROM users u JOIN project_roles pr ON u.id = pr.user_id")
             )
         ).fetchall()
     assert all(str(r[0]) == ORG_A for r in rows)
@@ -654,9 +650,7 @@ async def test_org_id_guc_set_before_query(
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
         guc = (
-            await app_conn.execute(
-                sa.text("SELECT current_setting('app.current_org_id', true)")
-            )
+            await app_conn.execute(sa.text("SELECT current_setting('app.current_org_id', true)"))
         ).scalar_one()
         count = (await app_conn.execute(sa.text("SELECT count(*) FROM users"))).scalar_one()
     assert guc == ORG_A
@@ -683,9 +677,7 @@ async def test_guc_does_not_leak_across_pooled_connections(
     # txn-2 on the SAME connection: no GUC. The local setting must have reset.
     async with app_conn.begin():
         leaked_guc = (
-            await app_conn.execute(
-                sa.text("SELECT current_setting('app.current_org_id', true)")
-            )
+            await app_conn.execute(sa.text("SELECT current_setting('app.current_org_id', true)"))
         ).scalar_one()
         count_after = (await app_conn.execute(sa.text("SELECT count(*) FROM users"))).scalar_one()
     assert leaked_guc in (None, ""), f"GUC leaked across transactions: {leaked_guc!r}"
@@ -712,9 +704,7 @@ async def test_guc_does_not_leak_after_rollback(
     # txn-2 on the SAME physical connection: no GUC. Must see 0 (no leak after rollback).
     async with app_conn.begin():
         leaked_guc = (
-            await app_conn.execute(
-                sa.text("SELECT current_setting('app.current_org_id', true)")
-            )
+            await app_conn.execute(sa.text("SELECT current_setting('app.current_org_id', true)"))
         ).scalar_one()
         count_after = (await app_conn.execute(sa.text("SELECT count(*) FROM users"))).scalar_one()
     assert leaked_guc in (None, ""), f"GUC leaked after rollback: {leaked_guc!r}"
@@ -738,9 +728,7 @@ async def test_guc_directional_no_positive_leak_across_tenants(
     assert count_a == 3
 
     async with app_conn.begin():
-        count_none = (
-            await app_conn.execute(sa.text("SELECT count(*) FROM users"))
-        ).scalar_one()
+        count_none = (await app_conn.execute(sa.text("SELECT count(*) FROM users"))).scalar_one()
     assert count_none == 0, "org A's GUC leaked into a GUC-less transaction"
 
     async with app_conn.begin():
@@ -799,10 +787,7 @@ async def test_preexisting_role_with_bypassrls_is_corrected_by_migration() -> No
         engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
         async with engine.begin() as conn:
             await conn.execute(
-                sa.text(
-                    f"CREATE ROLE {_APP_USER} LOGIN BYPASSRLS "
-                    f"PASSWORD '{_APP_PASSWORD}'"
-                )
+                sa.text(f"CREATE ROLE {_APP_USER} LOGIN BYPASSRLS PASSWORD '{_APP_PASSWORD}'")
             )
         await engine.dispose()
 
@@ -829,9 +814,7 @@ async def test_preexisting_role_with_bypassrls_is_corrected_by_migration() -> No
         async with engine.connect() as conn:
             row = (
                 await conn.execute(
-                    sa.text(
-                        "SELECT rolbypassrls, rolsuper FROM pg_roles WHERE rolname = :n"
-                    ),
+                    sa.text("SELECT rolbypassrls, rolsuper FROM pg_roles WHERE rolname = :n"),
                     {"n": _APP_USER},
                 )
             ).fetchone()
@@ -861,8 +844,7 @@ async def test_persisted_role_none_grants_no_access(
         await _insert_org(conn, org_c, "Org C")
         await conn.execute(
             sa.text(
-                "INSERT INTO users (id, org_id, email, display_name) "
-                "VALUES (:id, :org, :e, :dn)"
+                "INSERT INTO users (id, org_id, email, display_name) VALUES (:id, :org, :e, :dn)"
             ),
             {"id": uid, "org": org_c, "e": f"{uid}@none.test", "dn": "none user"},
         )

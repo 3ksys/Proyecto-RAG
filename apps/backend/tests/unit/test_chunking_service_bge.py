@@ -23,7 +23,6 @@ import pytest
 from mobeats_kb.application.services.chunking import CharTokenCounter, ChunkingService
 from mobeats_kb.infrastructure.tokenizers.bge_token_counter import BgeTokenCounter
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -82,9 +81,7 @@ class TestChunkingServiceBgeTokenLimit:
         verifying_counter = BgeTokenCounter()
         for i, chunk in enumerate(chunks):
             token_count = verifying_counter.count(chunk)
-            assert token_count <= 512, (
-                f"Chunk {i} has {token_count} tokens — exceeds limit of 512"
-            )
+            assert token_count <= 512, f"Chunk {i} has {token_count} tokens — exceeds limit of 512"
 
     def test_chunking_service_bge_exact_512_tokens_is_single_chunk(self) -> None:
         """Text of exactly 512 BGE-m3 tokens must produce exactly one chunk.
@@ -104,9 +101,7 @@ class TestChunkingServiceBgeTokenLimit:
         # Only run the single-chunk assertion if we actually have 512 tokens.
         if actual_tokens == 512:
             chunks = service.chunk(text)
-            assert len(chunks) == 1, (
-                f"Expected 1 chunk for 512-token text, got {len(chunks)}"
-            )
+            assert len(chunks) == 1, f"Expected 1 chunk for 512-token text, got {len(chunks)}"
         else:
             # Find how many "word" repetitions give exactly 512 tokens by binary search.
             # This handles any tokenizer that encodes "word" differently.
@@ -155,9 +150,7 @@ class TestChunkingServiceBgeTokenLimit:
 
         # The first chunk must not exceed 512 tokens.
         first_count = BgeTokenCounter().count(chunks[0])
-        assert first_count <= 512, (
-            f"First chunk has {first_count} tokens — exceeds limit of 512"
-        )
+        assert first_count <= 512, f"First chunk has {first_count} tokens — exceeds limit of 512"
 
 
 # ===========================================================================

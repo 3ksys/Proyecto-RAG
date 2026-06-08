@@ -104,17 +104,26 @@ def build_graph(
     Returns:
         A compiled LangGraph CompiledStateGraph ready for ainvoke.
     """
-    g: StateGraph = StateGraph(RAGState)
+    g: StateGraph[RAGState, None, RAGState, RAGState] = StateGraph(RAGState)
 
     # Call the node factories with KEYWORD args: their parameter orders differ
     # (make_retriever is embedding-first; make_validator is llm-first), so positional
     # wiring here would be an order-sensitive footgun. Keywords make the wiring explicit
     # and rename-/reorder-proof (build_graph itself is keyword-only for the same reason).
-    g.add_node("query_analyzer", make_query_analyzer(llm))
-    g.add_node("retriever", make_retriever(embedding=embedding, retrieval=retrieval, search=search))
-    g.add_node("reranker", make_reranker())
-    g.add_node("generator", make_generator(llm))
-    g.add_node(
+    #
+    # Cada add_node lleva un ignore [call-overload]: los factories devuelven un
+    # ``Callable[[RAGState], Awaitable[dict]]``. mypy NO logra ligar el TypeVar
+    # contravariante ``NodeInputT`` (acotado al Protocol StateLike de langgraph)
+    # cuando el nodo llega como valor ``Callable`` en lugar de un ``async def``
+    # declarado directamente — limitación de los stubs de langgraph 1.0, no del
+    # código. En runtime los nodos son async callables válidos sobre RAGState.
+    g.add_node("query_analyzer", make_query_analyzer(llm))  # type: ignore[call-overload]
+    g.add_node(  # type: ignore[call-overload]
+        "retriever", make_retriever(embedding=embedding, retrieval=retrieval, search=search)
+    )
+    g.add_node("reranker", make_reranker())  # type: ignore[call-overload]
+    g.add_node("generator", make_generator(llm))  # type: ignore[call-overload]
+    g.add_node(  # type: ignore[call-overload]
         "validator",
         make_validator(llm=llm, embedding=embedding, retrieval=retrieval, search=search),
     )

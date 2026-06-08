@@ -37,7 +37,6 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_engine
 
-from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
 
 pytestmark = pytest.mark.integration
@@ -135,8 +134,7 @@ def pg_container() -> Iterator[tuple[str, int]]:
         )
         if result.returncode != 0:
             pytest.fail(
-                "alembic upgrade head failed:\n"
-                f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
             )
         yield host, port
     finally:
@@ -175,7 +173,8 @@ async def sources_table(owner_url: str) -> None:
         # Table: CREATE IF NOT EXISTS. After Fase 9, the migration already created
         # the full-schema table, so this is a no-op.
         # Pre-Fase-9: creates a minimal table for GUC wiring tests only.
-        await conn.execute(sa.text("""
+        await conn.execute(
+            sa.text("""
             CREATE TABLE IF NOT EXISTS sources (
                 id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
                 org_id      uuid NOT NULL,
@@ -183,17 +182,19 @@ async def sources_table(owner_url: str) -> None:
                 name        text NOT NULL,
                 source_type text NOT NULL DEFAULT 'manual'
             )
-        """))
+        """)
+        )
         # Grant is idempotent on Postgres (re-granting an existing privilege is safe).
-        await conn.execute(sa.text(
-            "GRANT SELECT, INSERT, UPDATE, DELETE ON sources TO mobeats_app"
-        ))
+        await conn.execute(
+            sa.text("GRANT SELECT, INSERT, UPDATE, DELETE ON sources TO mobeats_app")
+        )
         # ALTER TABLE ... ENABLE/FORCE ROW LEVEL SECURITY is idempotent.
         await conn.execute(sa.text("ALTER TABLE sources ENABLE ROW LEVEL SECURITY"))
         await conn.execute(sa.text("ALTER TABLE sources FORCE ROW LEVEL SECURITY"))
         # CREATE POLICY is NOT idempotent. Use DO block to skip if already exists
         # (Fase 9 migration already created tenant_isolation_sources).
-        await conn.execute(sa.text("""
+        await conn.execute(
+            sa.text("""
             DO $$
             BEGIN
                 IF NOT EXISTS (
@@ -209,7 +210,8 @@ async def sources_table(owner_url: str) -> None:
                 END IF;
             END
             $$
-        """))
+        """)
+        )
     await engine.dispose()
 
 
@@ -262,12 +264,12 @@ def _build_test_app(app_database_url: str) -> FastAPI:
 
     The app uses get_db_session from api/dependencies.py with the test engine.
     """
+    from mobeats_kb.api.dependencies import get_db_session
+    from mobeats_kb.api.error_handlers import register_exception_handlers
     from mobeats_kb.infrastructure.persistence.postgres.session import (
         get_engine,
         get_sessionmaker,
     )
-    from mobeats_kb.api.dependencies import get_db_session
-    from mobeats_kb.api.error_handlers import register_exception_handlers
 
     # Clear lru_cache so the engine is re-created pointing at the testcontainer
     get_engine.cache_clear()
@@ -292,7 +294,11 @@ def _build_test_app(app_database_url: str) -> FastAPI:
     ) -> dict[str, str]:
         claims = getattr(request.state, "claims", None)
         org_id = claims.org_id if claims is not None else str(uuid.uuid4())
-        project_id = claims.project_ids[0] if (claims is not None and claims.project_ids) else str(uuid.uuid4())
+        project_id = (
+            claims.project_ids[0]
+            if (claims is not None and claims.project_ids)
+            else str(uuid.uuid4())
+        )
         await session.execute(
             sa.text(
                 "INSERT INTO sources (id, org_id, project_id, name, source_type) "
@@ -357,12 +363,13 @@ async def test_guc_set_before_first_query(app_url: str, sources_table: None) -> 
     with a clear message (the listener did not hook correctly) rather than silently
     passing as if the order were verified.
     """
+    from sqlalchemy import event as _event
+
+    from mobeats_kb.api.dependencies import get_db_session
     from mobeats_kb.infrastructure.persistence.postgres.session import (
         get_engine,
         get_sessionmaker,
     )
-    from mobeats_kb.api.dependencies import get_db_session
-    from sqlalchemy import event as _event
 
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()
@@ -398,6 +405,7 @@ async def test_guc_set_before_first_query(app_url: str, sources_table: None) -> 
     try:
         test_app = FastAPI()
         from mobeats_kb.api.error_handlers import register_exception_handlers
+
         register_exception_handlers(test_app)
 
         @test_app.get("/test/spy-sources")
@@ -422,7 +430,8 @@ async def test_guc_set_before_first_query(app_url: str, sources_table: None) -> 
     set_idxs = [i for i, s in enumerate(captured) if "set_config" in s.lower()]
     # Exclude set_config calls (which also start with SELECT) from business SELECTs
     business_select_idxs = [
-        i for i, s in enumerate(captured)
+        i
+        for i, s in enumerate(captured)
         if s.upper().startswith("SELECT") and "set_config" not in s.lower()
     ]
 
@@ -493,9 +502,7 @@ async def test_transaction_rollback_on_exception(
             ).scalar_one()
     await engine.dispose()
 
-    assert count == 0, (
-        f"Row persisted after RuntimeError — rollback did NOT happen! count={count}"
-    )
+    assert count == 0, f"Row persisted after RuntimeError — rollback did NOT happen! count={count}"
 
 
 async def test_engine_lifecycle_no_resource_warnings(app_url: str) -> None:
@@ -564,20 +571,19 @@ async def test_invalid_org_id_returns_401_not_500(
     Spec §validacion-org-id-uuid-en-el-borde: Postgres NEVER receives a statement
     with org-abc-no-uuid as a parameter.
     """
+    import time
+
+    from sqlalchemy import event as _event
+
+    from mobeats_kb.api.dependencies import get_db_session
+    from mobeats_kb.api.error_handlers import register_exception_handlers
+    from mobeats_kb.api.middleware.auth import get_current_claims
+    from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
     from mobeats_kb.infrastructure.persistence.postgres.session import (
         get_engine,
         get_sessionmaker,
     )
-    from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
-    from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
-        ValkeyBlacklistAdapter,
-    )
-    from mobeats_kb.api.dependencies import get_db_session
-    from mobeats_kb.api.middleware.auth import get_current_claims
-    from mobeats_kb.api.error_handlers import register_exception_handlers
     from mobeats_kb.ports.auth_port import Claims as _Claims
-    from sqlalchemy import event as _event
-    import time
 
     # Constants from conftest.py — inlined here to avoid non-pythonpath test import
     _DEFAULT_JWKS_URI = "https://idp.test/realms/mobeats/protocol/openid-connect/certs"
@@ -622,7 +628,9 @@ async def test_invalid_org_id_returns_401_not_500(
     sql_statements: list[str] = []
 
     @_event.listens_for(engine.sync_engine, "before_cursor_execute")
-    def _spy(con: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool) -> None:  # noqa: ANN001
+    def _spy(
+        con: Any, cursor: Any, statement: str, parameters: Any, context: Any, executemany: bool
+    ) -> None:  # noqa: ANN001
         sql_statements.append(statement)
 
     try:
@@ -673,9 +681,7 @@ async def test_invalid_org_id_returns_401_not_500(
         f"got '{content_type}'. Body: {resp.text}"
     )
     body = resp.json()
-    assert body.get("status") == 401, (
-        f"RFC 7807 body 'status' field MUST be 401, got: {body}"
-    )
+    assert body.get("status") == 401, f"RFC 7807 body 'status' field MUST be 401, got: {body}"
     assert "type" in body, f"RFC 7807 'type' field missing from 401 body: {body}"
     assert "title" in body, f"RFC 7807 'title' field missing from 401 body: {body}"
     assert "instance" in body, f"RFC 7807 'instance' field missing from 401 body: {body}"
@@ -716,9 +722,7 @@ async def test_invalid_org_id_returns_401_not_500(
         ("", True),
     ],
 )
-def test_require_uuid_canonicalizes_all_forms(
-    raw_org_id: str, should_raise: bool
-) -> None:
+def test_require_uuid_canonicalizes_all_forms(raw_org_id: str, should_raise: bool) -> None:
     """_require_uuid MUST canonicalize all Python-accepted UUID forms to 8-4-4-4-12.
 
     Finding B3.0-1: Python's uuid.UUID() accepts URN form
@@ -730,8 +734,8 @@ def test_require_uuid_canonicalizes_all_forms(
     Canonical form: ``8-4-4-4-12`` lower-case hex with dashes, as returned by
     ``str(uuid.UUID(value))``.
     """
-    from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
     from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
+    from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 
     if should_raise:
         with pytest.raises(AuthenticationError):

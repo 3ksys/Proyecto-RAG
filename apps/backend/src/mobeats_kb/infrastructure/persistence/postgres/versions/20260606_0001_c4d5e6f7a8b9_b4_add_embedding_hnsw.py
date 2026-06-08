@@ -54,9 +54,7 @@ def upgrade() -> None:
     # Add nullable embedding column to chunks.
     # vector(1024): pgvector enforces exact dimension at INSERT — any other dim
     # raises "expected 1024 dimensions, not N". This is D1's last-resort guard.
-    op.execute(
-        "ALTER TABLE chunks ADD COLUMN embedding vector(1024)"
-    )
+    op.execute("ALTER TABLE chunks ADD COLUMN embedding vector(1024)")
 
     # Create partial HNSW index over active (non-deleted) chunks only.
     # - USING hnsw: Hierarchical Navigable Small World graph (D2)

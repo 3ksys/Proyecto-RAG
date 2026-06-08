@@ -29,12 +29,12 @@ encodings (cp1252, latin-1, iso8859_1) explicitly.
 
 from __future__ import annotations
 
+from mobeats_kb.infrastructure.parsers.base import Parser
+
 # Encodings to prefer over other single-byte candidates when tie-breaking.
 # Listed in preference order: cp1252 is the most common Windows Western European
 # encoding; latin-1 and iso8859_1 are its strict subset (alias of each other).
 _PREFERRED_WESTERN_ENCODINGS: tuple[str, ...] = ("cp1252", "latin-1", "iso8859_1", "iso-8859-1")
-
-from mobeats_kb.infrastructure.parsers.base import Parser
 
 
 class TXTParser(Parser):
@@ -71,7 +71,8 @@ class TXTParser(Parser):
                 except (LookupError, UnicodeDecodeError):
                     pass  # fall through to UTF-8 fallback
 
-        except Exception:  # noqa: BLE001 (best-effort — charset_normalizer should not raise)
+        except Exception:  # noqa: BLE001,S110 — best-effort; parse() nunca lanza, cae al fallback UTF-8
+            # El contrato de parse() es NUNCA lanzar; ante fallo de detección, fallback abajo.
             pass
 
         # UTF-8 fallback with replacement characters — guaranteed to return str
@@ -99,21 +100,18 @@ def _pick_encoding(results: object) -> str | None:
         return None
 
     # Find the best (minimum chaos, maximum coherence) scores.
-    best_chaos = min(r.chaos for r in candidates)  # type: ignore[attr-defined]
-    best_coherence = max(r.coherence for r in candidates)  # type: ignore[attr-defined]
+    best_chaos = min(r.chaos for r in candidates)
+    best_coherence = max(r.coherence for r in candidates)
 
     # All top-scoring candidates (tie group).
-    top = [
-        r for r in candidates
-        if r.chaos == best_chaos and r.coherence == best_coherence  # type: ignore[attr-defined]
-    ]
+    top = [r for r in candidates if r.chaos == best_chaos and r.coherence == best_coherence]
 
     # Among the top group, prefer a Western European encoding if present.
     for preferred in _PREFERRED_WESTERN_ENCODINGS:
         for r in top:
-            if r.encoding == preferred:  # type: ignore[attr-defined]
+            if r.encoding == preferred:
                 return preferred
 
     # No preferred encoding in the tie group — fall back to library's best().
     best = results.best()  # type: ignore[attr-defined]
-    return best.encoding if best is not None else None  # type: ignore[attr-defined]
+    return best.encoding if best is not None else None

@@ -9,11 +9,11 @@ No Docker. All ports are faked via AsyncMock / simple callables.
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, MagicMock
+
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
-
 
 # ---------------------------------------------------------------------------
 # Route function tests

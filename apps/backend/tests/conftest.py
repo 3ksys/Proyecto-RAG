@@ -189,8 +189,9 @@ def minio_container() -> Iterator[dict[str, Any]]:
         pytest.skip(f"testcontainers not available: {exc}")
 
     try:
-        from testcontainers.core.waiting_utils import wait_for_logs
         import urllib.request
+
+        from testcontainers.core.waiting_utils import wait_for_logs
 
         container = (
             DockerContainer(_MINIO_IMAGE)

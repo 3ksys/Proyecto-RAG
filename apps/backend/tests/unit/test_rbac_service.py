@@ -98,9 +98,7 @@ def rbac() -> RbacService:
         for action in ALL_ACTIONS
     ],
 )
-def test_permission_matrix(
-    rbac: RbacService, role: str, action: str, allowed: bool
-) -> None:
+def test_permission_matrix(rbac: RbacService, role: str, action: str, allowed: bool) -> None:
     """Every (role, action) pair matches the expected matrix outcome."""
     claims = _claims(role)
     if allowed:

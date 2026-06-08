@@ -41,17 +41,14 @@ def test_openapi_schema_valid(client: TestClient) -> None:
     """
     response = client.get("/openapi.json")
     assert response.status_code == 200, (
-        f"Expected 200 from /openapi.json, got {response.status_code}. "
-        f"Body: {response.text[:500]}"
+        f"Expected 200 from /openapi.json, got {response.status_code}. Body: {response.text[:500]}"
     )
     content_type = response.headers.get("content-type", "")
     assert "application/json" in content_type, (
         f"Expected Content-Type to contain 'application/json', got '{content_type}'"
     )
     schema = response.json()
-    assert "openapi" in schema, (
-        f"'openapi' key missing from schema. Keys: {list(schema.keys())}"
-    )
+    assert "openapi" in schema, f"'openapi' key missing from schema. Keys: {list(schema.keys())}"
     # Must start with "3." (3.0.x or 3.1.x)
     assert str(schema["openapi"]).startswith("3."), (
         f"Expected OpenAPI version 3.x, got: {schema['openapi']!r}"
@@ -153,9 +150,5 @@ def test_endpoints_have_tags_and_summary(client: TestClient) -> None:
         post_op = paths[path].get("post", {})
         tags = post_op.get("tags", [])
         summary = post_op.get("summary", "")
-        assert expected_tag in tags, (
-            f"Expected tag '{expected_tag}' on '{path}', got tags: {tags}"
-        )
-        assert summary, (
-            f"Expected a non-empty summary on '{path}', got: {summary!r}"
-        )
+        assert expected_tag in tags, f"Expected tag '{expected_tag}' on '{path}', got tags: {tags}"
+        assert summary, f"Expected a non-empty summary on '{path}', got: {summary!r}"

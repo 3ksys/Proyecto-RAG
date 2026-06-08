@@ -25,8 +25,6 @@ from __future__ import annotations
 import ast
 import pathlib
 import sys
-import types
-from unittest import mock
 
 import pytest
 
@@ -144,12 +142,11 @@ def test_pdf_parser_raises_parse_error_not_unbound_local_when_pypdf_missing() ->
     a hard failure (correct — pypdf is a declared production dependency), and inside
     parse() the name is always bound when the except clause is evaluated.
     """
-    from mobeats_kb.infrastructure.parsers.base import ParseError
-
     # Remove pypdf from sys.modules and replace with a sentinel that raises ImportError
     # so that a module-level import would fail too.  We patch the module's own reference
     # to pypdf to simulate "library not present at parse() call time".
     import mobeats_kb.infrastructure.parsers.pdf_parser as pdf_mod
+    from mobeats_kb.infrastructure.parsers.base import ParseError
 
     original_pypdf = getattr(pdf_mod, "pypdf", None)
     try:
@@ -171,6 +168,7 @@ def test_pdf_parser_raises_parse_error_not_unbound_local_when_pypdf_missing() ->
         if saved is not None:
             sys.modules["pypdf"] = saved
         from mobeats_kb.infrastructure.parsers.pdf_parser import PDFParser
+
         parser = PDFParser()
         # The critical assertion: invalid bytes MUST produce ParseError, not
         # UnboundLocalError (which would propagate as an unhandled exception).
@@ -312,11 +310,7 @@ def test_txt_parser_handles_undecodable_bytes_without_exception() -> None:
 def _collect_python_files_outside_parsers(src_root: pathlib.Path) -> list[pathlib.Path]:
     """Return all .py files under src_root that are NOT inside infrastructure/parsers/."""
     parsers_prefix = src_root / "mobeats_kb" / "infrastructure" / "parsers"
-    return [
-        f
-        for f in src_root.rglob("*.py")
-        if not str(f).startswith(str(parsers_prefix))
-    ]
+    return [f for f in src_root.rglob("*.py") if not str(f).startswith(str(parsers_prefix))]
 
 
 def _imports_vendor_lib(source_path: pathlib.Path, lib_name: str) -> bool:
