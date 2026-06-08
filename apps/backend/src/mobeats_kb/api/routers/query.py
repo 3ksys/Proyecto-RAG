@@ -19,7 +19,10 @@ HEXAGONAL BOUNDARY:
 
 from __future__ import annotations
 
+import time
+
 from fastapi import APIRouter, Depends
+from opentelemetry import trace
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies import get_embedding_adapter, get_llm_adapter, get_search_adapter
@@ -40,6 +43,8 @@ from mobeats_kb.ports.search_port import SearchPort
 
 router = APIRouter()
 
+_PIPELINE_TRACER_NAME = "mobeats_kb.rag.pipeline"
+
 
 @router.post(
     "/query",
@@ -48,7 +53,10 @@ router = APIRouter()
     summary="Query the project knowledge base",
     responses={
         401: {"model": ProblemDetail, "description": "Not authenticated"},
-        403: {"model": ProblemDetail, "description": "Forbidden — insufficient role or not a member"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Forbidden — insufficient role or not a member",
+        },
         422: {"model": ProblemDetail, "description": "Invalid request body"},
     },
 )
@@ -77,23 +85,31 @@ async def query_knowledge_base(
 
     Action: READ (viewer can query).
     """
-    async with sm() as session:
-        async with session.begin():
-            conn = await session.connection()
-            await set_tenant_guc(conn, claims)  # RLS — BEFORE retrieval
-            retrieval = PgVectorRetrievalAdapter(conn)  # per-request (holds the txn conn)
-            uc = QueryKnowledgeUseCase(
-                embedding=embedding,
-                search=search,
-                llm=llm,
-                retrieval=retrieval,
-            )
-            result = await uc.execute(
-                question=body.question,
-                project_id=body.project_id,
-                org_id=claims.org_id,
-                top_k=body.top_k,
-            )
+    with trace.get_tracer(_PIPELINE_TRACER_NAME).start_as_current_span("rag.pipeline") as span:
+        span.set_attribute("project.id", body.project_id)
+        span.set_attribute("org.id", claims.org_id)  # NUNCA del body — invariante de seguridad
+
+        t0 = time.perf_counter()
+        async with sm() as session:
+            async with session.begin():
+                conn = await session.connection()
+                await set_tenant_guc(conn, claims)  # RLS — BEFORE retrieval
+                retrieval = PgVectorRetrievalAdapter(conn)  # per-request (holds the txn conn)
+                uc = QueryKnowledgeUseCase(
+                    embedding=embedding,
+                    search=search,
+                    llm=llm,
+                    retrieval=retrieval,
+                )
+                result = await uc.execute(
+                    question=body.question,
+                    project_id=body.project_id,
+                    org_id=claims.org_id,
+                    top_k=body.top_k,
+                )
+        span.set_attribute("rag.retrieval_latency_ms", (time.perf_counter() - t0) * 1000)
+        span.set_attribute("rag.chunks_retrieved", len(result.get("sources", [])))
+        # rag.faithfulness_score: NO se emite — RAGAS offline-only (R6, ADR-036)
 
     return QueryResponse(
         answer=result["answer"],

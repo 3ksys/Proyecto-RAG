@@ -18,12 +18,14 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
+from opentelemetry import trace
+
 from mobeats_kb.rag.state import RAGState
 
+_TRACER_NAME = __name__
+
 if TYPE_CHECKING:
-    from mobeats_kb.ports.embedding_port import EmbeddingPort
-    from mobeats_kb.ports.retrieval_port import RetrievalPort
-    from mobeats_kb.ports.search_port import SearchPort
+    pass
 
 
 def make_retriever(
@@ -52,31 +54,38 @@ def make_retriever(
         LangGraph merges this dict into the existing graph state without overwriting
         other keys (intent, answer, confidence, etc.).
         """
-        # 1. Embed the query — single embed call shared across both search paths.
-        embedding_result = await embedding.embed(state["question"])
-        # embedding_result.values is tuple[float, ...] (Sequence[float]) per Embedding VO.
-        qvec = embedding_result.values
+        with trace.get_tracer(_TRACER_NAME).start_as_current_span("rag.retriever") as span:
+            span.set_attribute("rag.node", "retriever")
 
-        # 2. Fan-out: semantic vector search + lexical BM25 search in parallel.
-        #    Filters for lexical search contain EXACTLY {org_id, project_id} — no extras.
-        #    (Design §4: multi-tenant isolation; no RLS GUC needed for OpenSearch.)
-        semantic_hits, lexical_hits = await asyncio.gather(
-            retrieval.semantic_search(qvec, state["project_id"], state["top_k"]),
-            search.lexical_search(
-                "mobeats-kb-chunks",
-                state["question"],
-                size=state["top_k"],
-                filters={
-                    "org_id": state["org_id"],
-                    "project_id": state["project_id"],
-                },
-            ),
-        )
+            # 1. Embed the query — single embed call shared across both search paths.
+            embedding_result = await embedding.embed(state["question"])
+            # embedding_result.values is tuple[float, ...] (Sequence[float]) per Embedding VO.
+            qvec = embedding_result.values
 
-        # 3. Partial state update — caller (LangGraph) merges into the full state.
-        return {
-            "semantic_hits": semantic_hits,
-            "lexical_hits": lexical_hits,
-        }
+            # 2. Fan-out: semantic vector search + lexical BM25 search in parallel.
+            #    Filters for lexical search contain EXACTLY {org_id, project_id} — no extras.
+            #    (Design §4: multi-tenant isolation; no RLS GUC needed for OpenSearch.)
+            semantic_hits, lexical_hits = await asyncio.gather(
+                retrieval.semantic_search(qvec, state["project_id"], state["top_k"]),
+                search.lexical_search(
+                    "mobeats-kb-chunks",
+                    state["question"],
+                    size=state["top_k"],
+                    filters={
+                        "org_id": state["org_id"],
+                        "project_id": state["project_id"],
+                    },
+                ),
+            )
+
+            span.set_attribute("rag.semantic_hits_count", len(semantic_hits))
+            span.set_attribute("rag.lexical_hits_count", len(lexical_hits))
+            span.set_attribute("rag.embed_model", getattr(embedding, "_model", "bge-m3"))
+
+            # 3. Partial state update — caller (LangGraph) merges into the full state.
+            return {
+                "semantic_hits": semantic_hits,
+                "lexical_hits": lexical_hits,
+            }
 
     return retriever

@@ -18,9 +18,13 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from opentelemetry import trace
+
 from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.state import RAGState
+
+_TRACER_NAME = __name__
 
 _GROUNDING_SYSTEM_PROMPT = (
     "Responde SOLO con informacion de los fragmentos provistos. "
@@ -44,29 +48,30 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
     """
 
     async def generator(state: RAGState) -> dict[str, Any]:
-        chunks: list[RetrievedChunk] = state.get("reranked_chunks", [])  # type: ignore[assignment]
+        with trace.get_tracer(_TRACER_NAME).start_as_current_span("rag.generator") as span:
+            span.set_attribute("rag.node", "generator")
 
-        # Build a numbered, attributed context block for the LLM.
-        context_parts = [
-            f"[{i}] (fuente: {c.source_url})\n{c.text}"
-            for i, c in enumerate(chunks, start=1)
-        ]
-        question = state["question"]
-        if context_parts:
-            user_msg = question + "\n\n" + "\n\n".join(context_parts)
-        else:
-            user_msg = question
+            chunks: list[RetrievedChunk] = state.get("reranked_chunks", [])
 
-        answer = await llm.generate(
-            system=_GROUNDING_SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": user_msg}],
-        )
+            # Build a numbered, attributed context block for the LLM.
+            context_parts = [
+                f"[{i}] (fuente: {c.source_url})\n{c.text}" for i, c in enumerate(chunks, start=1)
+            ]
+            question = state["question"]
+            if context_parts:
+                user_msg = question + "\n\n" + "\n\n".join(context_parts)
+            else:
+                user_msg = question
 
-        sources = [
-            {"source_url": c.source_url, "chunk_index": c.chunk_index}
-            for c in chunks
-        ]
+            # El span llm.generate de ClaudeAdapter anidará bajo este span
+            # por propagación de contexto OTel (AD-B7-2).
+            answer = await llm.generate(
+                system=_GROUNDING_SYSTEM_PROMPT,
+                messages=[{"role": "user", "content": user_msg}],
+            )
 
-        return {"answer": answer, "sources": sources}
+            sources = [{"source_url": c.source_url, "chunk_index": c.chunk_index} for c in chunks]
+
+            return {"answer": answer, "sources": sources}
 
     return generator

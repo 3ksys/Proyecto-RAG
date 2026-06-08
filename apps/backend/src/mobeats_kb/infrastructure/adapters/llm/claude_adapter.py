@@ -20,13 +20,17 @@ Features:
 
 from __future__ import annotations
 
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 
-from anthropic import AsyncAnthropic
 import anthropic as _anthropic_errors
+from anthropic import AsyncAnthropic
+from opentelemetry import trace
 
 from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError, LLMUnavailableError
+
+_TRACER_NAME = "mobeats_kb.llm.claude"
 
 
 class ClaudeAdapter(LLMPort):
@@ -67,24 +71,38 @@ class ClaudeAdapter(LLMPort):
         temperature: float = 0.0,
     ) -> str:
         """Generate a text completion; returns concatenated text blocks."""
-        try:
-            resp = await self._client.messages.create(
-                model=self._model,
-                system=self._system_with_cache(system),
-                messages=messages,
-                max_tokens=max_tokens if max_tokens is not None else self._max_tokens,
-                temperature=temperature,
-            )
-        except _anthropic_errors.RateLimitError as exc:
-            raise LLMUnavailableError(str(exc)) from exc
-        except _anthropic_errors.APITimeoutError as exc:
-            raise LLMUnavailableError(str(exc)) from exc
-        except _anthropic_errors.APIError as exc:
-            raise LLMResponseError(str(exc)) from exc
-
-        return "".join(
-            block.text for block in resp.content if block.type == "text"
-        )
+        with trace.get_tracer(_TRACER_NAME).start_as_current_span("llm.generate") as span:
+            span.set_attribute("llm.model", self._model)
+            t0 = time.perf_counter()
+            try:
+                resp = await self._client.messages.create(
+                    model=self._model,
+                    system=self._system_with_cache(system),
+                    messages=messages,
+                    max_tokens=max_tokens if max_tokens is not None else self._max_tokens,
+                    temperature=temperature,
+                )
+                usage = getattr(resp, "usage", None)
+                if usage is not None:
+                    span.set_attribute("llm.input_tokens", usage.input_tokens)
+                    span.set_attribute("llm.output_tokens", usage.output_tokens)
+                    cache_read = getattr(usage, "cache_read_input_tokens", None)
+                    if cache_read is not None:
+                        span.set_attribute("llm.cache_read_input_tokens", cache_read)
+                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+                return "".join(block.text for block in resp.content if block.type == "text")
+            except _anthropic_errors.RateLimitError as exc:
+                span.record_exception(exc)
+                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+                raise LLMUnavailableError(str(exc)) from exc
+            except _anthropic_errors.APITimeoutError as exc:
+                span.record_exception(exc)
+                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+                raise LLMUnavailableError(str(exc)) from exc
+            except _anthropic_errors.APIError as exc:
+                span.record_exception(exc)
+                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+                raise LLMResponseError(str(exc)) from exc
 
     async def stream(
         self,
@@ -92,22 +110,34 @@ class ClaudeAdapter(LLMPort):
         messages: list[dict[str, str]],
         max_tokens: int = 2048,
     ) -> AsyncIterator[str]:
-        """Stream a text completion token by token via server-sent events."""
-        try:
-            async with self._client.messages.stream(
-                model=self._model,
-                system=self._system_with_cache(system),
-                messages=messages,
-                max_tokens=max_tokens,
-            ) as stream:
-                async for text in stream.text_stream:
-                    yield text
-        except _anthropic_errors.RateLimitError as exc:
-            raise LLMUnavailableError(str(exc)) from exc
-        except _anthropic_errors.APITimeoutError as exc:
-            raise LLMUnavailableError(str(exc)) from exc
-        except _anthropic_errors.APIError as exc:
-            raise LLMResponseError(str(exc)) from exc
+        """Stream a text completion token by token via server-sent events.
+
+        Span llm.generate captura model y latency_ms; tokens NO (el usage de
+        stream llega en message_delta — fuera del hot path MVP, W3).
+        """
+        with trace.get_tracer(_TRACER_NAME).start_as_current_span("llm.generate") as span:
+            span.set_attribute("llm.model", self._model)
+            t0 = time.perf_counter()
+            try:
+                async with self._client.messages.stream(
+                    model=self._model,
+                    system=self._system_with_cache(system),
+                    messages=messages,
+                    max_tokens=max_tokens,
+                ) as _stream:
+                    async for text in _stream.text_stream:
+                        yield text
+            except _anthropic_errors.RateLimitError as exc:
+                span.record_exception(exc)
+                raise LLMUnavailableError(str(exc)) from exc
+            except _anthropic_errors.APITimeoutError as exc:
+                span.record_exception(exc)
+                raise LLMUnavailableError(str(exc)) from exc
+            except _anthropic_errors.APIError as exc:
+                span.record_exception(exc)
+                raise LLMResponseError(str(exc)) from exc
+            finally:
+                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
 
     async def generate_tool(
         self,
@@ -121,27 +151,44 @@ class ClaudeAdapter(LLMPort):
         Returns the ``input`` dict of the first ``tool_use`` block.
         Raises ``LLMResponseError`` if the response contains no ``tool_use`` block.
         """
-        try:
-            resp = await self._client.messages.create(
-                model=self._model,
-                system=self._system_with_cache(system),
-                messages=messages,
-                max_tokens=self._max_tokens,
-                tools=tools,
-                tool_choice=tool_choice,
+        with trace.get_tracer(_TRACER_NAME).start_as_current_span("llm.generate") as span:
+            span.set_attribute("llm.model", self._model)
+            t0 = time.perf_counter()
+            try:
+                resp = await self._client.messages.create(
+                    model=self._model,
+                    system=self._system_with_cache(system),
+                    messages=messages,
+                    max_tokens=self._max_tokens,
+                    tools=tools,
+                    tool_choice=tool_choice,
+                )
+                usage = getattr(resp, "usage", None)
+                if usage is not None:
+                    span.set_attribute("llm.input_tokens", usage.input_tokens)
+                    span.set_attribute("llm.output_tokens", usage.output_tokens)
+                    cache_read = getattr(usage, "cache_read_input_tokens", None)
+                    if cache_read is not None:
+                        span.set_attribute("llm.cache_read_input_tokens", cache_read)
+                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+            except _anthropic_errors.RateLimitError as exc:
+                span.record_exception(exc)
+                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+                raise LLMUnavailableError(str(exc)) from exc
+            except _anthropic_errors.APITimeoutError as exc:
+                span.record_exception(exc)
+                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+                raise LLMUnavailableError(str(exc)) from exc
+            except _anthropic_errors.APIError as exc:
+                span.record_exception(exc)
+                span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+                raise LLMResponseError(str(exc)) from exc
+
+            for block in resp.content:
+                if block.type == "tool_use":
+                    return block.input
+
+            raise LLMResponseError(
+                "generate_tool: no tool_use block found in response. "
+                f"Got content types: {[b.type for b in resp.content]}"
             )
-        except _anthropic_errors.RateLimitError as exc:
-            raise LLMUnavailableError(str(exc)) from exc
-        except _anthropic_errors.APITimeoutError as exc:
-            raise LLMUnavailableError(str(exc)) from exc
-        except _anthropic_errors.APIError as exc:
-            raise LLMResponseError(str(exc)) from exc
-
-        for block in resp.content:
-            if block.type == "tool_use":
-                return block.input  # type: ignore[return-value]
-
-        raise LLMResponseError(
-            "generate_tool: no tool_use block found in response. "
-            f"Got content types: {[b.type for b in resp.content]}"
-        )
