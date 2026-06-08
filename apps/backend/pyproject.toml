@@ -25,8 +25,8 @@ dependencies = [
     "opentelemetry-instrumentation-sqlalchemy",
     "opentelemetry-instrumentation-redis",
     "opentelemetry-instrumentation-httpx",
-    # opentelemetry-instrumentation-opensearch-py no existe en PyPI (desviación B7).
-    # Se usa elasticsearch instrumentation como aproximación — ver deviations en apply report.
+    # opentelemetry-instrumentation-opensearch-py NO existe en PyPI (B7): opensearch-py no tiene
+    # auto-instrumentor OTel. El timing de OpenSearch lo cubre el span inline rag.retriever (ADR-036).
     "pypdf",
     "python-docx",
     "charset-normalizer",

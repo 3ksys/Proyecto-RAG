@@ -293,23 +293,23 @@
 
 ### 3-A. ADR-035 — Deploy SigNoz/OTel Collector local
 
-- [ ] **3.1** Escribir `docs/adr/ADR-035-signoz-otel-collector-local-deploy.md` siguiendo el formato ADR-014/naming §5. Cubrir: contexto (footprint ClickHouse, doble toggle, gRPC vs HTTP AD-B7-4), decisión (AD-B7-6: otelCollector liviano en minimal + SigNoz completo solo full), consecuencias (ClickHouse ~2-4 Gi, collector ~256 Mi aditivo sobre 2 Gi de data-services, R1), versión del subchart pineada (la verificada en F0/0.1), tag del collector pineado, plan de rollback (toggles desactivables, no destructivo).
+- [x] **3.1** Escribir `docs/adr/ADR-035-signoz-otel-collector-local-deploy.md` siguiendo el formato ADR-014/naming §5. Cubrir: contexto (footprint ClickHouse, doble toggle, gRPC vs HTTP AD-B7-4), decisión (AD-B7-6: otelCollector liviano en minimal + SigNoz completo solo full), consecuencias (ClickHouse ~2-4 Gi, collector ~256 Mi aditivo sobre 2 Gi de data-services, R1), versión del subchart pineada (la verificada en F0/0.1), tag del collector pineado, plan de rollback (toggles desactivables, no destructivo).
   _impl: design §1 (AD-B7-4, AD-B7-6), proposal §F0, §Plan de rollback_
   _verif: el archivo existe en `docs/adr/`; formato ADR completo (contexto/decisión/consecuencias); sin placeholders sin resolver_
 
 ### 3-B. ADR-036 — Frontera OTel + pureza hexagonal
 
-- [ ] **3.2** Escribir `docs/adr/ADR-036-otel-instrumentation-rag-purity.md`. Cubrir: frontera OTel-api vs OTel-sdk (AD-B7-1/AD-B7-3), por qué `opentelemetry-api` es cross-cutting (no-op sin provider, diseño explícito OTel), por qué import-linter NO puede forbidear subpaquetes externos (verificación empírica: `"Invalid forbidden module opentelemetry.exporter: subpackages of external packages are not valid"`), la solución: `tests/unit/test_otel_purity.py` (AST-walk), tres puntos de anclaje (AD-B7-2), `astream_events` rechazado (rompe anidación), `rag.faithfulness_score` null en runtime (R6, RAGAS offline-only — diferido a trabajo futuro). Mencionar que import-linter queda SIN CAMBIOS.
+- [x] **3.2** Escribir `docs/adr/ADR-036-otel-instrumentation-rag-purity.md`. Cubrir: frontera OTel-api vs OTel-sdk (AD-B7-1/AD-B7-3), por qué `opentelemetry-api` es cross-cutting (no-op sin provider, diseño explícito OTel), por qué import-linter NO puede forbidear subpaquetes externos (verificación empírica: `"Invalid forbidden module opentelemetry.exporter: subpackages of external packages are not valid"`), la solución: `tests/unit/test_otel_purity.py` (AST-walk), tres puntos de anclaje (AD-B7-2), `astream_events` rechazado (rompe anidación), `rag.faithfulness_score` null en runtime (R6, RAGAS offline-only — diferido a trabajo futuro). Mencionar que import-linter queda SIN CAMBIOS.
   _impl: design §0, §0.2, proposal AD-B7-1..AD-B7-3, R6_
   _verif: el archivo existe en `docs/adr/`; menciona explícitamente el error empírico de import-linter + la solución AST-walk; cubre `rag.faithfulness_score` diferido_
 
 ### 3-C. CHANGELOG y verificación final
 
-- [ ] **3.3** Actualizar `CHANGELOG.md`: agregar entry `[0.8.0]` con sección de cambios B7.1-B7.3 (SigNoz subchart + OTel Collector + bootstrap `configure_otel` + auto-instrumentación HTTP/DB/Redis/httpx/OpenSearch + spans custom LLM+RAG + test de pureza). Agregar sección "Known limitations": `rag.faithfulness_score` null en runtime (RAGAS offline-only, diferido); B7.4 (OTel frontend) y B7.5 (dashboards+alertas) diferidos; CloudWatch/PagerDuty diferidos a B8; tokens de `stream()` diferidos.
+- [x] **3.3** Actualizar `CHANGELOG.md`: agregar entry `[0.8.0]` con sección de cambios B7.1-B7.3 (SigNoz subchart + OTel Collector + bootstrap `configure_otel` + auto-instrumentación HTTP/DB/Redis/httpx/OpenSearch + spans custom LLM+RAG + test de pureza). Agregar sección "Known limitations": `rag.faithfulness_score` null en runtime (RAGAS offline-only, diferido); B7.4 (OTel frontend) y B7.5 (dashboards+alertas) diferidos; CloudWatch/PagerDuty diferidos a B8; tokens de `stream()` diferidos.
   _impl: proposal §F3 (Gate F3), §Diferido_
   _verif: `CHANGELOG.md` tiene entry `[0.8.0]` con sección "Known limitations"; las limitaciones diferidas están documentadas_
 
-- [ ] **3.4** **[GATE F3 — DONE]** Ejecutar la batería completa del gate DONE:
+- [x] **3.4** **[GATE F3 — DONE]** Ejecutar la batería completa del gate DONE:
   ```
   uv run pytest tests/unit/observability/ tests/unit/test_otel_purity.py -o addopts="" --cov=mobeats_kb.api.telemetry --cov=mobeats_kb.rag.nodes --cov=mobeats_kb.infrastructure.adapters.llm --cov=mobeats_kb.api.routers --cov-branch --cov-fail-under=80
   uv run pytest tests/integration/observability/ -o addopts="" -m integration

@@ -12,6 +12,70 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+Observabilidad distribuida (**Bloque 7**). Trazabilidad end-to-end del pipeline RAG sobre OpenTelemetry:
+collector y SigNoz desplegados vía Helm con doble toggle, backend instrumentado con auto-instrumentación
+FastAPI/SQLAlchemy/Redis/httpx, spans custom en `ClaudeAdapter` y en cada nodo del grafo LangGraph
+(con `opentelemetry-api` inline como concern cross-cutting), y un test de pureza AST-walk que confina el
+SDK pesado (`opentelemetry.sdk`/`exporter`) fuera de las capas puras. Verificado con Strict TDD;
+`test_span_nesting` valida la traza distribuida anidada de punta a punta.
+
+### Added
+
+- **OTel Collector + SigNoz vía Helm (B7.1, ADR-035)** — doble toggle en el chart umbrella:
+  `otelCollector.enabled` activa el collector liviano (`otel/opentelemetry-collector-contrib:0.115.0`,
+  ~256Mi) — entra incluso en `values-local-minimal.yaml`; `signoz.enabled` activa el subchart SigNoz
+  completo (`v0.127.1`, ClickHouse + query-service + frontend) solo en `values-local.yaml` (perfil full
+  ≥16GB). Ambos OFF en `values-aws.yaml` (SigNoz Cloud/CloudWatch en B8) y en defaults (fail-safe). El
+  config del collector declara la extensión `health_check` (:13133) — sin ella las probes fallan y el pod
+  entra en CrashLoopBackOff.
+- **`configure_otel` — bootstrap idempotente del backend (B7.2)** — función en
+  `api/telemetry.py`; no-op cuando `OTEL_ENABLED=false` (cero overhead); idempotente (lock + flag);
+  registra `TracerProvider` global + exportador OTLP gRPC (:4317) hacia el collector.
+  Auto-instrumentación: FastAPI (`FastAPIInstrumentor`), SQLAlchemy (vía `sync_engine`, NO asyncpg —
+  evita doble conteo), Redis, httpx. `OTEL_SERVICE_NAME` inline por workload
+  (`mobeats-kb-api`/`-worker`/`-rag`); `service.version` reconciliado a `0.8.0` (única fuente:
+  `mobeats_kb.__version__`).
+- **Spans custom — `ClaudeAdapter` (B7.3a)** — span `llm.generate` con atributos
+  `llm.model`, `llm.input_tokens`, `llm.output_tokens`, `llm.cache_read_input_tokens`,
+  `llm.latency_ms` (latency seteada también en el path de error). `anthropic` sigue confinado a
+  `infrastructure/adapters/llm/` (import-linter KEPT).
+- **Spans custom — nodos RAG (B7.3b, AD-B7-1)** — span inline `rag.<nodo>` en los 5 nodos del grafo
+  LangGraph (`query_analyzer`, `retriever`, `reranker`, `generator`, `validator`); cada nodo importa
+  `from opentelemetry import trace` **directamente** — la API de OTel es un concern cross-cutting (no-op
+  sin provider). Los spans auto (DB/httpx) anidan correctamente bajo el span del nodo vía propagación de
+  contexto OTel a través del `asyncio.gather`.
+- **Span raíz `rag.pipeline` (B7.3c)** — span padre creado en los routers `query.py` y `validate.py`
+  alrededor de la ejecución del grafo; atributos `project.id`/`org.id` (de los Claims, nunca del body),
+  `rag.retrieval_latency_ms`. Traza anidada verificada por
+  `tests/unit/observability/test_span_nesting.py` (`InMemorySpanExporter` + `SimpleSpanProcessor`): un
+  único `trace_id` + jerarquía `rag.pipeline → rag.<nodo> → llm.generate` con `parent_id` correcto.
+- **Frontera de pureza OTel (B7.3d, AD-B7-3)** — `tests/unit/test_otel_purity.py`: AST-walk sobre
+  `rag/`, `application/`, `ports/` y `domain/` que falla el gate si algún módulo importa
+  `opentelemetry.sdk` o `opentelemetry.exporter` (permite `opentelemetry.trace`/`context`). Enforcement
+  vía test custom porque import-linter no puede forbidear subpaquetes externos; import-linter queda SIN
+  CAMBIOS (3 contratos KEPT). Ver ADR-036.
+
+### Known limitations / deuda (Bloque 7)
+
+- **OpenSearch no auto-instrumentado** — no existe instrumentor OTel oficial para
+  `opensearch-py`/`opensearch-py-async`; las llamadas BM25 quedan cubiertas por el span
+  `rag.retriever` (latencia total visible). Opción futura: instrumentor `aiohttp-client`
+  aplicado al cliente interno del adapter.
+- **`rag.faithfulness_score` null en runtime** — RAGAS es offline-only (`eval/ragas_eval.py`,
+  `--llm-mock`); el atributo no se puede poblar en el path caliente sin una segunda llamada LLM
+  (viola SLA P95 2000ms). Diferido a B8 con evaluación asíncrona fuera de banda.
+- **B7.4 (OTel frontend) diferido** — instrumentación del SPA Next.js con `@opentelemetry/sdk-web`
+  y propagación de `traceparent` header no implementada en este bloque.
+- **B7.5 (dashboards + alertas P1/P2/P3) diferido** — los dashboards SigNoz (latencia P95,
+  tasa de error, token usage) y las alertas por umbral quedan para B8 junto con la
+  instrumentación del frontend.
+- **Verificación runtime de SigNoz no cubierta por el gate automático** — confirmar que el
+  receiver OTLP está activo y que los traces aparecen en la UI de SigNoz requiere un cluster
+  vivo con port-forward (`task pf:signoz`); no es reproducible en CI sin un cluster real.
+- **Deuda de lint pre-existente del backend (`CI lint:backend`) independiente de B7** — los
+  errores de `ruff`/`mypy` arrastrados de bloques anteriores no son introducidos por B7 y se
+  atacan por separado.
+
 ## [0.7.0] - 2026-06-08
 
 Frontend SPA (**Bloque 6**). Interfaz de usuario completa sobre la base RAG de B5: autenticación OIDC PKCE sin client_secret, chat sobre `/query` con respuestas citadas y badge de confianza, gestión de fuentes, RBAC doble defensa (backend = autoridad; UI oculta controles por rol), CORS en el backend, i18n es/en, y suite E2E Playwright. Verificado con Strict TDD adaptado; cobertura Vitest ≥ 80% en `components/`, `lib/`, `stores/`; 13 escenarios Playwright verdes (prod build, sin Keycloak real).
