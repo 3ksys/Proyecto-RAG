@@ -98,26 +98,26 @@ task backend:dev       # uv run --env-file .env uvicorn mobeats_kb.api.main:app 
 ```
 API en `http://localhost:8000` · OpenAPI en `/docs`.
 
-## 8. Auth / obtener un token ⚠️ (la parte fiddly)
-Los endpoints (`/query`, `/validate`, `/sources`) exigen un JWT válido. **Estado actual del realm:**
-- `charts/mobeats-kb/realm/mobeats-realm.json` **NO tiene users sembrados**.
-- Los clients `mobeats-frontend` (público) y `mobeats-backend` tienen
-  `directAccessGrantsEnabled: false` → **no se puede sacar token por password-grant (curl)**.
+## 8. Auth / obtener un token
+El realm local ya trae un **user de test sembrado** + `directAccessGrants` habilitado en
+`mobeats-frontend` (SOLO local; AWS usa Cognito) → sacás token con un curl. Credenciales:
+- user **`analyst-local`** / pass **`analyst-local-dev`** · rol `analyst` (READ + WRITE)
+- `org_id` = `00000000-0000-0000-0000-0000000000a1`
+- `project_id` = `00000000-0000-0000-0000-0000000000b1` (usalo en el body de `/query`, `/sources`)
 
-Dos caminos para tener un token local:
+> ⚠️ Requiere que Keycloak importe el realm ACTUALIZADO. Si tu cluster ya estaba arriba con el
+> realm viejo: `task down && task up`, o borrá el realm `mobeats` en la consola y reiniciá el
+> pod (`kubectl rollout restart deploy/mobeats-kb-keycloak -n mobeats-kb-local`).
 
-**(A) Vía el frontend (flujo PKCE real — recomendado para probar end-to-end):**
-1. En la consola de Keycloak (`http://localhost:8080`, admin / `keycloak-admin-dev-password`),
-   realm `mobeats`, creá un user con password y **atributos** `org_id` (string) y
-   `project_ids` (lista) — los mappers del realm los inyectan como claims que el RBAC necesita.
-2. `cd apps/frontend && npm install && npm run dev` (localhost:3000) → login → el front
-   adjunta el `Authorization: Bearer` a las llamadas al backend.
+```
+TOKEN=$(curl -s \
+  -d "client_id=mobeats-frontend" -d "grant_type=password" \
+  -d "username=analyst-local" -d "password=analyst-local-dev" \
+  http://localhost:8080/realms/mobeats/protocol/openid-connect/token | jq -r .access_token)
+echo "$TOKEN"   # pegalo en /docs (Authorize) o usalo en curl con -H "Authorization: Bearer $TOKEN"
+```
 
-**(B) Solo backend (curl) — habilitar grants temporalmente para dev:**
-1. Creá el user de test (paso A.1).
-2. En Keycloak, client `mobeats-frontend` → activá *Direct access grants* (solo local).
-3. Token: `curl -s -d "client_id=mobeats-frontend" -d "username=<u>" -d "password=<p>" -d "grant_type=password" http://localhost:8080/realms/mobeats/protocol/openid-connect/token | jq -r .access_token`
-4. `curl -H "Authorization: Bearer <token>" http://localhost:8000/...`
+(Alternativa PKCE real: `cd apps/frontend && npm run dev` → login con `analyst-local` en localhost:3000.)
 
 > **Gotcha del issuer:** si el token trae `iss` con el hostname in-cluster
 > (`http://mobeats-kb-keycloak:8080/...`), la validación contra `OIDC_ISSUER=localhost:8080`
@@ -125,8 +125,15 @@ Dos caminos para tener un token local:
 > del Keycloak a `localhost:8080`.
 
 ## 9. Ejercitar el flujo
-Con token: `POST /sources` para dar de alta una fuente (o ingestá un doc), luego `POST /query`.
-Con la DB vacía, `/query` responde 200 con `confidence: 0.0` y sin fuentes (no-hits) — útil como primer smoke.
+Primer smoke de `/query` (con `$TOKEN` del §8 y el `project_id` sembrado):
+```
+curl -s -X POST http://localhost:8000/query \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"project_id":"00000000-0000-0000-0000-0000000000b1","question":"hola","top_k":10}' | jq
+```
+Con la DB vacía responde 200 con `confidence: 0.0` y `sources: []` (no-hits) — confirma que auth +
+RBAC + el grafo RAG + Ollama/OpenSearch/Postgres están cableados. Para datos reales: `POST
+/projects/00000000-0000-0000-0000-0000000000b1/sources` (alta de fuente) o ingestá un doc, y volvé a consultar.
 
 ---
 
