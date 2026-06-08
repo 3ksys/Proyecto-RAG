@@ -29,3 +29,13 @@ tasks:
     desc: "Run pytest with coverage (smoke tests + all tests found under tests/)"
     cmds:
       - uv run pytest -v
+
+  migrate:
+    desc: "Alembic upgrade head (rol owner) contra Postgres port-forwardeado — necesita .env + task pf:postgres"
+    cmds:
+      - uv run --env-file .env alembic upgrade head
+
+  dev:
+    desc: "Correr la API local (uvicorn --reload) contra los data-services port-forwardeados — necesita .env"
+    cmds:
+      - uv run --env-file .env uvicorn mobeats_kb.api.main:app --reload --host 0.0.0.0 --port 8000
