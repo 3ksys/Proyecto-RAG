@@ -1,6 +1,6 @@
 [project]
 name = "mobeats-kb"
-version = "0.7.0"
+version = "0.8.0"
 description = "Mobeats Knowledge Base — hexagonal Python/FastAPI backend"
 requires-python = ">=3.12"
 dependencies = [
@@ -21,6 +21,12 @@ dependencies = [
     "langgraph>=1.0,<2.0",
     "opentelemetry-sdk",
     "opentelemetry-instrumentation-fastapi",
+    "opentelemetry-exporter-otlp-proto-grpc",
+    "opentelemetry-instrumentation-sqlalchemy",
+    "opentelemetry-instrumentation-redis",
+    "opentelemetry-instrumentation-httpx",
+    # opentelemetry-instrumentation-opensearch-py no existe en PyPI (desviación B7).
+    # Se usa elasticsearch instrumentation como aproximación — ver deviations en apply report.
     "pypdf",
     "python-docx",
     "charset-normalizer",

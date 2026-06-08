@@ -44,10 +44,13 @@ import logging
 from typing import Any
 
 from arq.connections import RedisSettings
+from opentelemetry import trace
 
 from mobeats_kb.api.settings import get_settings
 
 logger = logging.getLogger("mobeats_kb.worker")
+
+_WORKER_TRACER_NAME = "mobeats_kb.worker"
 
 _DEAD_LETTER_KEY = "arq:dead-letter"
 
@@ -154,27 +157,37 @@ def _make_job_wrapper(fn: Any, max_tries: int) -> Any:
     """
     import functools
 
+    _job_name = getattr(fn, "__name__", "unknown")
+
     @functools.wraps(fn)
     async def _wrapper(ctx: dict[str, Any], **kwargs: Any) -> Any:
-        try:
-            return await fn(ctx, **kwargs)
-        except Exception as exc:
-            job_try: int = ctx.get("job_try", 0)
-            if job_try >= max_tries:
-                # Terminal attempt: write dead-letter BEFORE re-raising.
-                redis = ctx.get("redis")
-                if redis is not None:
-                    # Inject metadata needed by make_dead_letter_on_job_failure
-                    ctx["_function_name"] = getattr(fn, "__name__", "unknown")
-                    ctx["_last_error"] = str(exc)
-                    await make_dead_letter_on_job_failure(ctx, redis)
-                else:
-                    logger.error(
-                        "dead-letter: ctx['redis'] is None for job_id=%s — "
-                        "cannot write dead-letter entry. Ensure on_startup sets ctx['redis'].",
-                        ctx.get("job_id", "unknown"),
-                    )
-            raise  # MANDATORY: re-raise so arq counts the attempt correctly (R4)
+        # B7 F1: span manual del job arq (design §4.1). No-op sin provider (R3).
+        # trace.get_tracer() se resuelve aquí (en tiempo de ejecución) para usar
+        # el provider activo en ese momento — permite testabilidad con InMemorySpanExporter.
+        _job_tracer = trace.get_tracer(_WORKER_TRACER_NAME)
+        with _job_tracer.start_as_current_span(f"arq.job.{_job_name}") as span:
+            span.set_attribute("arq.job_id", ctx.get("job_id", "unknown"))
+            span.set_attribute("arq.job_try", ctx.get("job_try", 0))
+            try:
+                return await fn(ctx, **kwargs)
+            except Exception as exc:
+                span.record_exception(exc)
+                job_try: int = ctx.get("job_try", 0)
+                if job_try >= max_tries:
+                    # Terminal attempt: write dead-letter BEFORE re-raising.
+                    redis = ctx.get("redis")
+                    if redis is not None:
+                        # Inject metadata needed by make_dead_letter_on_job_failure
+                        ctx["_function_name"] = _job_name
+                        ctx["_last_error"] = str(exc)
+                        await make_dead_letter_on_job_failure(ctx, redis)
+                    else:
+                        logger.error(
+                            "dead-letter: ctx['redis'] is None for job_id=%s — "
+                            "cannot write dead-letter entry. Ensure on_startup sets ctx['redis'].",
+                            ctx.get("job_id", "unknown"),
+                        )
+                raise  # MANDATORY: re-raise so arq counts the attempt correctly (R4)
 
     return _wrapper
 
@@ -237,6 +250,7 @@ async def _generate_document_stub_impl(
 # Public-facing wrapped versions (these are what WorkerSettings.functions uses)
 # The wrapper is applied after WorkerSettings is defined so max_tries is available.
 # See the bottom of this module where the wrappers are applied.
+
 
 async def ingest_source(
     ctx: dict[str, Any],
@@ -313,6 +327,10 @@ async def generate_document_stub(
 async def _worker_startup(ctx: dict[str, Any]) -> None:
     """Build and attach shared resources to the arq worker context on startup.
 
+    B7 F1: configure_otel se invoca como PRIMERA acción (antes de construir adapters)
+    para que los auto-instrumentors (SQLAlchemy/Redis/httpx) estén activos durante
+    todo el ciclo de vida del worker (design §3.2, AD-B7-7).
+
     FIX 4: uses arq's ArqRedis pool via create_pool (same URL as the worker
     itself) instead of creating a separate redis.asyncio client. This avoids
     a redundant connection and aligns with how arq manages its own pool.
@@ -321,6 +339,12 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     B4.6/B4.7: BgeTokenCounter + OllamaEmbeddingAdapter + OpenSearchSearchAdapter
         are loaded ONCE here (not per job) per design §7.
     """
+    # B7 F1 — bootstrap OTel PRIMERO, antes de cualquier adapter (design §3.2).
+    # Import local para evitar ciclos de import a nivel de módulo (infrastructure → api).
+    from mobeats_kb.api.telemetry import configure_otel
+
+    configure_otel(app=None, service_name="mobeats-kb-worker")
+
     from arq import create_pool as arq_create_pool
 
     from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import OllamaEmbeddingAdapter
