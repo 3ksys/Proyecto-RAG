@@ -12,7 +12,9 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
-Frontend SPA (**Bloque 6**). Interfaz de usuario completa sobre la base RAG de B5: autenticación OIDC PKCE sin client_secret, chat sobre `/query` con respuestas citadas y badge de confianza, gestión de fuentes, RBAC doble defensa (backend = autoridad; UI oculta controles por rol), CORS en el backend, i18n es/en, y suite E2E Playwright. Verificado con Strict TDD adaptado; cobertura Vitest ≥ 80% en `components/`, `lib/`, `stores/`; 14 escenarios Playwright verdes (prod build, sin Keycloak real).
+## [0.7.0] - 2026-06-08
+
+Frontend SPA (**Bloque 6**). Interfaz de usuario completa sobre la base RAG de B5: autenticación OIDC PKCE sin client_secret, chat sobre `/query` con respuestas citadas y badge de confianza, gestión de fuentes, RBAC doble defensa (backend = autoridad; UI oculta controles por rol), CORS en el backend, i18n es/en, y suite E2E Playwright. Verificado con Strict TDD adaptado; cobertura Vitest ≥ 80% en `components/`, `lib/`, `stores/`; 13 escenarios Playwright verdes (prod build, sin Keycloak real).
 
 ### Added
 
@@ -23,7 +25,7 @@ Frontend SPA (**Bloque 6**). Interfaz de usuario completa sobre la base RAG de B
 - **RBAC doble defensa (ADR-033)** — `useCan(action, projectId)` espeja `rbac.py` exactamente. `data-testid="add-source-btn"` + `data-testid="create-source-form"` invisibles para viewer; `data-testid="confidence-badge"` visible para todos (READ permitido).
 - **CORS en el backend (ADR-034)** — `CORSMiddleware` en `api/main.py` con `allow_origins=[settings.frontend_origin]` (default `http://localhost:3000`), `allow_credentials=True`. Aditivo; los 667 tests de B0-B5 + 5 tests de CORS nuevos = 672 tests verdes. `NEXT_PUBLIC_*` como build-args Docker (baked en el bundle estático en build time).
 - **i18n es/en (next-intl v4)** — `lib/i18n/request.ts` con locale por cookie `NEXT_LOCALE`, default `es`. `messages/{es,en}.json`. Timezone configurado en `getRequestConfig` + `NextIntlClientProvider` para evitar markup mismatches en SSR.
-- **Playwright E2E — 14 escenarios (B6.6)** — Suite completa sin Keycloak real ni backend real: mock OIDC via sessionStorage injection (`loginAs` helper, JWT RS256-shaped, no verificación de firma), mock backend via `page.route`. Escenarios: analyst loguea → pregunta → ve respuesta con fuentes + confidence badge verde (0.82); viewer no ve control de alta de source; unauthenticated → redirige a /login; token NEVER en localStorage (post-login + post-reload); Authorization Bearer en POST /query; `window.__authStore` para introspección en tests (expuesto vía `NEXT_PUBLIC_E2E_TEST=true`). Ejecuta contra production build (no dev — evita HMR instability).
+- **Playwright E2E — 13 escenarios (B6.6)** — Suite completa sin Keycloak real ni backend real: mock OIDC via sessionStorage injection (`loginAs` helper, JWT RS256-shaped, no verificación de firma), mock backend via `page.route`. Escenarios: analyst loguea → pregunta → ve respuesta con fuentes + confidence badge verde (0.82); viewer no ve control de alta de source; unauthenticated → redirige a /login; token NEVER en localStorage (post-login + post-reload); Authorization Bearer en POST /query; `window.__authStore` para introspección en tests (expuesto vía `NEXT_PUBLIC_E2E_TEST=true`). Ejecuta contra production build (no dev — evita HMR instability).
 - **ADRs**: ADR-031 (stack frontend Next.js 14), ADR-032 (OIDC PKCE token en memoria), ADR-033 (frontera arquitectónica atomic design + ESLint + useCan), ADR-034 (CORS backend + NEXT_PUBLIC_* build-time).
 
 ### Known limitations / follow-ups (Bloque 6)
@@ -389,7 +391,8 @@ que se construyen los bloques B1–B8. Entrega el esqueleto ejecutable y las con
 - `docs/architecture/overview.md` — reemplazado por
   `docs/architecture/mobeats-knowledgebase-architecture.md`.
 
-[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.6.0...dev
+[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.7.0...dev
+[0.7.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.6.0...v0.7.0
 [0.6.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.5.0...v0.6.0
 [0.5.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.4.0...v0.5.0
 [0.4.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.3.0...v0.4.0
