@@ -1,0 +1,20 @@
+{{- /*
+frontend-service.yaml — ClusterIP Service for the Next.js frontend (B6, task 0.6).
+Naming: mobeats-kb-frontend (ADR-014). Port 3000.
+*/ -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: mobeats-kb-frontend
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" | quote }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "frontend" "root" .) | nindent 4 }}
+spec:
+  type: {{ .Values.frontend.service.type | default "ClusterIP" }}
+  selector:
+    {{- include "mobeats-kb.componentSelectorLabels" (dict "component" "frontend" "root" .) | nindent 4 }}
+  ports:
+    - name: http
+      protocol: TCP
+      port: {{ .Values.frontend.service.port | default 3000 }}
+      targetPort: http

@@ -1,0 +1,288 @@
+/**
+ * Typecheck fixtures for types/api.ts (task 0.4 [TEST]).
+ *
+ * Strategy: construct each type with the exact shape mirroring the backend contract.
+ * tsc --noEmit validates these. Wrong shapes MUST fail tsc (verified by comments).
+ *
+ * These are NOT runtime tests — they are compiled by tsc as part of `npm run typecheck`.
+ * Vitest also runs a minimal test here to confirm the file loads and the fixtures are valid.
+ *
+ * Run: npm run typecheck   (tsc --noEmit exits 0 iff all shapes are correct)
+ */
+
+import type {
+  QueryRequest,
+  QueryResponse,
+  QuerySource,
+  ValidateRequest,
+  ValidateResponse,
+  CreateSourceRequest,
+  CreateSourceResponse,
+  SourceConfig,
+  GoogleDriveConfig,
+  OpenProjectConfig,
+  TranscriptConfig,
+  VideoConfig,
+  ManualConfig,
+  Claims,
+  ProblemDetail,
+} from "./api";
+
+// ---------------------------------------------------------------------------
+// QueryRequest — correct shape
+// ---------------------------------------------------------------------------
+const queryReq: QueryRequest = {
+  project_id: "proj-123",
+  question: "What is the project status?",
+  top_k: 10,
+};
+
+// QueryRequest minimal (top_k is optional)
+const queryReqMinimal: QueryRequest = {
+  project_id: "proj-abc",
+  question: "Hello",
+};
+
+// ---------------------------------------------------------------------------
+// QuerySource — correct shape
+// ---------------------------------------------------------------------------
+const querySource: QuerySource = {
+  source_url: "https://drive.google.com/doc/123",
+  chunk_index: 0,
+};
+
+// ---------------------------------------------------------------------------
+// QueryResponse — correct shape
+// ---------------------------------------------------------------------------
+const queryResp: QueryResponse = {
+  answer: "The project is on track.",
+  sources: [querySource],
+  status: "ok",
+  confidence: 0.85,
+};
+
+const queryRespNull: QueryResponse = {
+  answer: null,
+  sources: [],
+  status: "ok",
+  confidence: null,
+};
+
+const queryRespLowConf: QueryResponse = {
+  answer: "No context found.",
+  sources: [],
+  status: "ok",
+  confidence: 0.0,
+};
+
+// ---------------------------------------------------------------------------
+// ValidateRequest — correct shape
+// ---------------------------------------------------------------------------
+const validateReq: ValidateRequest = {
+  project_id: "proj-123",
+  test_case: { title: "Test case 1", steps: [] },
+};
+
+// ---------------------------------------------------------------------------
+// ValidateResponse — correct shape
+// ---------------------------------------------------------------------------
+const validateResp: ValidateResponse = {
+  is_valid: true,
+  issues: [],
+  status: "ok",
+  suggestions: ["Consider adding more steps"],
+  confidence: 0.9,
+};
+
+const validateRespNull: ValidateResponse = {
+  is_valid: null,
+  issues: [],
+  status: "not_implemented_until_b5",
+  suggestions: null,
+  confidence: null,
+};
+
+// ---------------------------------------------------------------------------
+// SourceConfig — discriminated union, all 5 types
+// ---------------------------------------------------------------------------
+const googleDriveConfig: GoogleDriveConfig = {
+  type: "google_drive",
+  folder_id: "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgVE2upms",
+};
+
+const openProjectConfig: OpenProjectConfig = {
+  type: "openproject",
+  project_identifier: "my-project",
+  api_url: "https://openproject.example.com",
+};
+
+const transcriptConfig: TranscriptConfig = {
+  type: "transcript",
+  meeting_id: "meet-456",
+};
+
+const videoConfig: VideoConfig = {
+  type: "video",
+  video_url: "https://example.com/video.mp4",
+};
+
+const manualConfig: ManualConfig = {
+  type: "manual",
+  filename: "spec.pdf",
+  content_type: "application/pdf",
+};
+
+// All assignable to the union
+const configs: SourceConfig[] = [
+  googleDriveConfig,
+  openProjectConfig,
+  transcriptConfig,
+  videoConfig,
+  manualConfig,
+];
+
+// ---------------------------------------------------------------------------
+// CreateSourceRequest — correct shape
+// ---------------------------------------------------------------------------
+const createSourceReq: CreateSourceRequest = {
+  name: "Google Drive — Product Specs",
+  config: googleDriveConfig,
+};
+
+const createSourceReqManual: CreateSourceRequest = {
+  name: "Manual Upload",
+  config: manualConfig,
+};
+
+// ---------------------------------------------------------------------------
+// CreateSourceResponse — correct shape
+// ---------------------------------------------------------------------------
+const createSourceResp: CreateSourceResponse = {
+  source_id: "550e8400-e29b-41d4-a716-446655440000",
+  job_id: "660e8400-e29b-41d4-a716-446655440001",
+  status: "queued",
+};
+
+// ---------------------------------------------------------------------------
+// Claims — correct shape (mirrors auth_port.py Claims dataclass)
+// ---------------------------------------------------------------------------
+const claims: Claims = {
+  sub: "user-uuid-123",
+  org_id: "org-456",
+  project_ids: ["proj-1", "proj-2"],
+  roles: {
+    "proj-1": "analyst",
+    "proj-2": "viewer",
+  },
+  jti: "jti-abc-123",
+  exp: 1717000000,
+};
+
+// ---------------------------------------------------------------------------
+// ProblemDetail — RFC 7807
+// ---------------------------------------------------------------------------
+const problemDetail: ProblemDetail = {
+  type: "https://mobeats.io/errors/unauthorized",
+  title: "Unauthorized",
+  status: 401,
+  detail: "Bearer token missing or invalid",
+  instance: "/query",
+};
+
+const problemDetail403: ProblemDetail = {
+  type: "https://mobeats.io/errors/forbidden",
+  title: "Forbidden",
+  status: 403,
+  detail: "Insufficient permissions for project proj-1",
+};
+
+// ---------------------------------------------------------------------------
+// Exhaustive narrowing — verify discriminated union narrows correctly
+// ---------------------------------------------------------------------------
+function getConfigDetail(config: SourceConfig): string {
+  switch (config.type) {
+    case "google_drive":
+      return config.folder_id; // only available on GoogleDriveConfig
+    case "openproject":
+      return `${config.project_identifier}@${config.api_url}`; // openproject fields
+    case "transcript":
+      return config.meeting_id;
+    case "video":
+      return config.video_url;
+    case "manual":
+      return `${config.filename} (${config.content_type})`;
+  }
+}
+
+// Verify the function works at compile time
+const _detail1 = getConfigDetail(googleDriveConfig);
+const _detail2 = getConfigDetail(openProjectConfig);
+const _detail3 = getConfigDetail(transcriptConfig);
+const _detail4 = getConfigDetail(videoConfig);
+const _detail5 = getConfigDetail(manualConfig);
+
+// ---------------------------------------------------------------------------
+// NEGATIVE fixtures — these WRONG shapes MUST fail tsc. `@ts-expect-error` asserts
+// the type error EXISTS; if a type drifts to ACCEPT the wrong shape, the directive
+// becomes "unused" and tsc fails. THIS is the drift guardrail (AD-B6-5) — the
+// positive fixtures alone only prove correct shapes compile, not that wrong ones break.
+// ---------------------------------------------------------------------------
+
+// openproject uses project_identifier + api_url, NOT the legacy project_url + api_key
+// @ts-expect-error legacy openproject fields must be rejected
+const _badOpenProject: OpenProjectConfig = { type: "openproject", project_url: "x", api_key: "y" };
+
+// manual uses filename + content_type, NOT a `text` field
+// @ts-expect-error legacy manual `text` field must be rejected
+const _badManual: ManualConfig = { type: "manual", text: "raw content" };
+
+// CreateSourceRequest is {name, config} only — project_id goes in the URL, NOT the body
+// @ts-expect-error project_id must not be a CreateSourceRequest body field
+const _badCreateSource: CreateSourceRequest = { name: "x", config: googleDriveConfig, project_id: "p" };
+
+// QuerySource requires source_url
+// @ts-expect-error missing source_url must be rejected
+const _badQuerySource: QuerySource = { chunk_index: 0 };
+
+// confidence is number | null, never string
+// @ts-expect-error confidence must not be a string
+const _badQueryResp: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: "high" };
+
+// ---------------------------------------------------------------------------
+// Export all fixtures to prevent "unused variable" errors
+// (tsc strict mode flags unused locals)
+// ---------------------------------------------------------------------------
+export {
+  queryReq,
+  queryReqMinimal,
+  querySource,
+  queryResp,
+  queryRespNull,
+  queryRespLowConf,
+  validateReq,
+  validateResp,
+  validateRespNull,
+  googleDriveConfig,
+  openProjectConfig,
+  transcriptConfig,
+  videoConfig,
+  manualConfig,
+  configs,
+  createSourceReq,
+  createSourceReqManual,
+  createSourceResp,
+  claims,
+  problemDetail,
+  problemDetail403,
+  getConfigDetail,
+  _detail1,
+  _detail2,
+  _detail3,
+  _detail4,
+  _detail5,
+  _badOpenProject,
+  _badManual,
+  _badCreateSource,
+  _badQuerySource,
+  _badQueryResp,
+};

@@ -1,0 +1,127 @@
+import { describe, it, expect } from "vitest";
+import {
+  queryReq,
+  queryResp,
+  queryRespNull,
+  validateReq,
+  validateResp,
+  createSourceReq,
+  createSourceResp,
+  claims,
+  problemDetail,
+  configs,
+  getConfigDetail,
+  googleDriveConfig,
+  openProjectConfig,
+  transcriptConfig,
+  videoConfig,
+  manualConfig,
+} from "./api.test-types";
+
+/**
+ * Runtime verification that the type fixtures are valid objects.
+ * The REAL type safety is enforced by tsc (npm run typecheck).
+ * These tests confirm the fixture file imports cleanly and values are correct.
+ */
+describe("types/api.ts — fixture runtime checks (task 0.4)", () => {
+  it("QueryRequest has required fields", () => {
+    expect(queryReq.project_id).toBe("proj-123");
+    expect(queryReq.question).toBeTruthy();
+    expect(queryReq.top_k).toBe(10);
+  });
+
+  it("QueryResponse with answer and sources", () => {
+    expect(queryResp.answer).toBe("The project is on track.");
+    expect(queryResp.sources).toHaveLength(1);
+    expect(queryResp.sources[0].source_url).toContain("drive.google.com");
+    expect(queryResp.sources[0].chunk_index).toBe(0);
+    expect(queryResp.confidence).toBeGreaterThan(0);
+  });
+
+  it("QueryResponse allows null answer and null confidence", () => {
+    expect(queryRespNull.answer).toBeNull();
+    expect(queryRespNull.confidence).toBeNull();
+    expect(queryRespNull.sources).toHaveLength(0);
+  });
+
+  it("ValidateRequest has project_id and test_case", () => {
+    expect(validateReq.project_id).toBeTruthy();
+    expect(validateReq.test_case).toBeTypeOf("object");
+  });
+
+  it("ValidateResponse has is_valid and issues", () => {
+    expect(validateResp.is_valid).toBe(true);
+    expect(validateResp.issues).toHaveLength(0);
+  });
+
+  it("SourceConfig discriminated union covers all 5 types", () => {
+    expect(configs).toHaveLength(5);
+    const types = configs.map((c) => c.type);
+    expect(types).toContain("google_drive");
+    expect(types).toContain("openproject");
+    expect(types).toContain("transcript");
+    expect(types).toContain("video");
+    expect(types).toContain("manual");
+  });
+
+  it("GoogleDriveConfig has folder_id", () => {
+    expect(googleDriveConfig.type).toBe("google_drive");
+    expect(googleDriveConfig.folder_id).toBeTruthy();
+  });
+
+  it("OpenProjectConfig has project_identifier and api_url", () => {
+    expect(openProjectConfig.type).toBe("openproject");
+    expect(openProjectConfig.project_identifier).toBeTruthy();
+    expect(openProjectConfig.api_url).toContain("http");
+  });
+
+  it("TranscriptConfig has meeting_id", () => {
+    expect(transcriptConfig.type).toBe("transcript");
+    expect(transcriptConfig.meeting_id).toBeTruthy();
+  });
+
+  it("VideoConfig has video_url", () => {
+    expect(videoConfig.type).toBe("video");
+    expect(videoConfig.video_url).toContain("http");
+  });
+
+  it("ManualConfig has filename and content_type", () => {
+    expect(manualConfig.type).toBe("manual");
+    expect(manualConfig.filename).toBeTruthy();
+    expect(manualConfig.content_type).toContain("/");
+  });
+
+  it("CreateSourceRequest contains name and config", () => {
+    expect(createSourceReq.name).toBeTruthy();
+    expect(createSourceReq.config.type).toBe("google_drive");
+  });
+
+  it("CreateSourceResponse has source_id, job_id, status=queued", () => {
+    expect(createSourceResp.source_id).toBeTruthy();
+    expect(createSourceResp.job_id).toBeTruthy();
+    expect(createSourceResp.status).toBe("queued");
+  });
+
+  it("Claims has sub, org_id, project_ids array, roles record, jti, exp", () => {
+    expect(claims.sub).toBeTruthy();
+    expect(claims.org_id).toBeTruthy();
+    expect(Array.isArray(claims.project_ids)).toBe(true);
+    expect(typeof claims.roles).toBe("object");
+    expect(claims.jti).toBeTruthy();
+    expect(claims.exp).toBeGreaterThan(0);
+  });
+
+  it("ProblemDetail has RFC 7807 shape", () => {
+    expect(problemDetail.type).toContain("http");
+    expect(problemDetail.title).toBeTruthy();
+    expect(problemDetail.status).toBe(401);
+    expect(problemDetail.detail).toBeTruthy();
+  });
+
+  it("getConfigDetail narrows the discriminated union correctly", () => {
+    expect(getConfigDetail(googleDriveConfig)).toBe(googleDriveConfig.folder_id);
+    expect(getConfigDetail(transcriptConfig)).toBe(transcriptConfig.meeting_id);
+    expect(getConfigDetail(videoConfig)).toBe(videoConfig.video_url);
+    expect(getConfigDetail(manualConfig)).toContain(manualConfig.filename);
+  });
+});

@@ -55,6 +55,35 @@ rag:
       memory: "512Mi"
       cpu: "500m"
 
+# Frontend (Next.js 14) deployment config — B6, task 0.6, design §9
+# Naming: mobeats-kb-frontend (ADR-014). Port 3000. Health: GET /api/health.
+frontend:
+  replicaCount: 1
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      memory: "256Mi"
+      cpu: "200m"
+  service:
+    type: ClusterIP
+    port: 3000
+  ingress:
+    enabled: false
+    host: "app.kb.local"
+  env:
+    # ⚠️ NEXT_PUBLIC_* are INLINED into the client bundle at `next build` — they are NOT
+    # read from runtime container env. Setting them here on a pre-built standalone image
+    # has NO effect on client code. The CORRECT path (CI/B8): pass them as `--build-arg`
+    # to `docker build` so each environment gets its own image. These values document the
+    # in-cluster targets and are consumed by the Dockerfile ARG defaults; they are kept
+    # here as the source of truth for the build args, NOT as effective runtime env.
+    NEXT_PUBLIC_API_URL: "http://mobeats-kb-api:8000"
+    NEXT_PUBLIC_OIDC_ISSUER: "http://mobeats-kb-keycloak:8080/realms/mobeats"
+    NEXT_PUBLIC_OIDC_CLIENT_ID: "mobeats-frontend"
+    NEXT_PUBLIC_OIDC_REDIRECT_URI: "http://app.kb.local/auth/callback"
+
 # --- In-cluster dependency toggles (all disabled by default; override in values-local.yaml) ---
 
 cloudnative-pg:

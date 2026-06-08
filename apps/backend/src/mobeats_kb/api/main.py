@@ -17,8 +17,10 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from mobeats_kb.api.error_handlers import register_exception_handlers
+from mobeats_kb.api.settings import get_settings
 from mobeats_kb.infrastructure.persistence.postgres.session import get_engine, get_sessionmaker
 
 
@@ -68,6 +70,21 @@ app = FastAPI(
         "All error responses use RFC 7807 application/problem+json."
     ),
     lifespan=lifespan,
+)
+
+# --- CORS (B6, AD-B6-6) -------------------------------------------------------
+# Additive middleware — allows the Next.js frontend origin to make cross-origin
+# requests including credentialed requests (Authorization header). Origin comes
+# from settings so it is overridable per environment without code changes.
+# Middleware must be added BEFORE error handlers (Starlette processes outermost
+# middleware first — CORS headers must be set even on error responses).
+_settings = get_settings()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[_settings.frontend_origin],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 # Map ALL exceptions to RFC 7807 application/problem+json responses (B3.1):
