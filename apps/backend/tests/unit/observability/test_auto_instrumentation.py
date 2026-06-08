@@ -33,10 +33,14 @@ def _enable_otel(monkeypatch: pytest.MonkeyPatch) -> None:
     get_settings.cache_clear()
 
 
-def test_install_auto_instrumentation_calls_all_three_instrumentors(
+def test_install_auto_instrumentation_calls_all_four_instrumentors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """configure_otel llama a los 3 instrumentors exactamente una vez."""
+    """configure_otel llama a los 4 instrumentors exactamente una vez.
+
+    Los 4 son: SQLAlchemy, Redis, httpx y aiohttp-client (captura OpenSearch,
+    ya que AsyncOpenSearch usa aiohttp como transporte por defecto — AD-B7-5).
+    """
     _enable_otel(monkeypatch)
     from mobeats_kb.api.telemetry import configure_otel
 
@@ -54,6 +58,9 @@ def test_install_auto_instrumentation_calls_all_three_instrumentors(
         patch("opentelemetry.instrumentation.sqlalchemy.SQLAlchemyInstrumentor") as mock_sql,
         patch("opentelemetry.instrumentation.redis.RedisInstrumentor") as mock_redis,
         patch("opentelemetry.instrumentation.httpx.HTTPXClientInstrumentor") as mock_httpx,
+        patch(
+            "opentelemetry.instrumentation.aiohttp_client.AioHttpClientInstrumentor"
+        ) as mock_aiohttp,
     ):
         configure_otel(app=None)
 
@@ -64,6 +71,8 @@ def test_install_auto_instrumentation_calls_all_three_instrumentors(
 
     mock_redis.return_value.instrument.assert_called_once()
     mock_httpx.return_value.instrument.assert_called_once()
+    # aiohttp-client: captura tráfico HTTP de AsyncOpenSearch (usa aiohttp internamente)
+    mock_aiohttp.return_value.instrument.assert_called_once()
 
 
 def test_asyncpg_instrumentor_is_never_installed(
@@ -87,6 +96,7 @@ def test_asyncpg_instrumentor_is_never_installed(
         patch("opentelemetry.instrumentation.sqlalchemy.SQLAlchemyInstrumentor"),
         patch("opentelemetry.instrumentation.redis.RedisInstrumentor"),
         patch("opentelemetry.instrumentation.httpx.HTTPXClientInstrumentor"),
+        patch("opentelemetry.instrumentation.aiohttp_client.AioHttpClientInstrumentor"),
         patch.dict(
             "sys.modules",
             {"opentelemetry.instrumentation.asyncpg": MagicMock()},
@@ -113,6 +123,9 @@ def test_instrumentors_not_installed_when_otel_disabled(
         patch("opentelemetry.instrumentation.sqlalchemy.SQLAlchemyInstrumentor") as mock_sql,
         patch("opentelemetry.instrumentation.redis.RedisInstrumentor") as mock_redis,
         patch("opentelemetry.instrumentation.httpx.HTTPXClientInstrumentor") as mock_httpx,
+        patch(
+            "opentelemetry.instrumentation.aiohttp_client.AioHttpClientInstrumentor"
+        ) as mock_aiohttp,
     ):
         configure_otel(app=None)
 
@@ -120,6 +133,7 @@ def test_instrumentors_not_installed_when_otel_disabled(
     mock_sql.return_value.instrument.assert_not_called()
     mock_redis.return_value.instrument.assert_not_called()
     mock_httpx.return_value.instrument.assert_not_called()
+    mock_aiohttp.return_value.instrument.assert_not_called()
 
 
 def test_instrumentors_not_reinstalled_when_already_configured(
@@ -137,6 +151,9 @@ def test_instrumentors_not_reinstalled_when_already_configured(
         patch("opentelemetry.instrumentation.sqlalchemy.SQLAlchemyInstrumentor") as mock_sql,
         patch("opentelemetry.instrumentation.redis.RedisInstrumentor") as mock_redis,
         patch("opentelemetry.instrumentation.httpx.HTTPXClientInstrumentor") as mock_httpx,
+        patch(
+            "opentelemetry.instrumentation.aiohttp_client.AioHttpClientInstrumentor"
+        ) as mock_aiohttp,
         patch("mobeats_kb.api.telemetry.FastAPIInstrumentor"),
     ):
         configure_otel(app=None)
@@ -146,3 +163,4 @@ def test_instrumentors_not_reinstalled_when_already_configured(
     mock_sql.return_value.instrument.assert_not_called()
     mock_redis.return_value.instrument.assert_not_called()
     mock_httpx.return_value.instrument.assert_not_called()
+    mock_aiohttp.return_value.instrument.assert_not_called()

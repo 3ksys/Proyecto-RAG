@@ -360,21 +360,20 @@ import-linter queda SIN CAMBIOS (sigue cubriendo los vendor SDKs top-level: anth
 
 ---
 
-## Nota de reconciliación (F1 — implementación)
+## Nota de reconciliación (F1/F2 — implementación)
 
-Durante la implementación de F1 se descubrió que el requisito `opensearch-instrumentor-cubre-async-open-search` no puede cumplirse con ningún paquete disponible en PyPI:
+Durante la implementación de F1 se descubrió que el requisito `opensearch-instrumentor-cubre-async-open-search` no puede cumplirse con ningún paquete dedicado en PyPI. Resuelto en F2 mediante el instrumentor aiohttp-client.
 
-**(a) OpenSearch: sin instrumentor OTel en PyPI.**
+**(a) OpenSearch: cubierto por `opentelemetry-instrumentation-aiohttp-client` (resuelto en F2).**
 `opentelemetry-instrumentation-opensearch-py` NO existe en PyPI. El paquete
 `opentelemetry-instrumentation-elasticsearch` apunta al cliente `elasticsearch` (no a
-`opensearch-py`) y es incompatible. Intentar importarlo dentro de un `try/except` genera
-errores de tipo en mypy (`import-not-found`, `unused type: ignore`) y errores de ruff
-(`S110 try-except-pass`, `I001 import sort`), rompiendo el gate de CI. Por lo tanto,
-`_install_auto_instrumentation()` instala **3 instrumentors** (SQLAlchemy, Redis, httpx),
-no 4. El requirement `opensearch-instrumentor-cubre-async-open-search` queda
-**RECONCILIADO**: el timing de queries OpenSearch está cubierto por el span inline
-`rag.retriever` añadido en F2. Una mejora futura podría usar
-`opentelemetry-instrumentation-aiohttp-client` (AsyncOpenSearch usa aiohttp internamente).
+`opensearch-py`) y es incompatible. Sin embargo, `AsyncOpenSearch(hosts=[...])` sin
+`connection_class` usa `AIOHttpConnection` (aiohttp) por defecto — confirmado en el código
+del adapter (`infrastructure/adapters/search/opensearch_adapter.py`). El instrumentor
+`opentelemetry-instrumentation-aiohttp-client` parchea `aiohttp.ClientSession` globalmente
+y captura todas las llamadas HTTP de OpenSearch. Por lo tanto, `_install_auto_instrumentation()`
+instala **4 instrumentors** (SQLAlchemy, Redis, httpx, aiohttp-client). El requirement
+`opensearch-instrumentor-cubre-async-open-search` queda **RECONCILIADO** con esta solución.
 
 **(b) Tests de integración en `tests/integration/observability/`.**
 Los tests en ese directorio son **exporter-smoke tests**: crean spans sintéticos manualmente

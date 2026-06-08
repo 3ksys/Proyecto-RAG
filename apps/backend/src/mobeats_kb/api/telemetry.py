@@ -1,17 +1,16 @@
-"""Bootstrap OTel para el proceso (B7 F1).
+"""Bootstrap OTel para el proceso (B7 F1/F2).
 
 Módulo responsable de construir y registrar el pipeline de tracing:
 - ``configure_otel(app, *, service_name)`` — función pública, idempotente,
   no-op si ``OTEL_ENABLED=false`` (rollback nivel 1).
-- ``_install_auto_instrumentation()`` — instala los 3 instrumentors automáticos
-  (SQLAlchemy, Redis, httpx) DENTRO del guard ``_CONFIGURED``.
+- ``_install_auto_instrumentation()`` — instala los 4 instrumentors automáticos
+  (SQLAlchemy, Redis, httpx, aiohttp-client) DENTRO del guard ``_CONFIGURED``.
 
-Nota OpenSearch: NO existe ``opentelemetry-instrumentation-opensearch-py`` en PyPI
-(opensearch-py no tiene soporte oficial). ``opentelemetry-instrumentation-elasticsearch``
-apunta al paquete ``elasticsearch``, no a ``opensearch-py``, y no aplica aquí.
-El timing de queries OpenSearch queda cubierto por el span inline ``rag.retriever``
-añadido en F2. Una mejora futura podría usar ``opentelemetry-instrumentation-aiohttp-client``
-(AsyncOpenSearch usa aiohttp internamente).
+OpenSearch auto-instrumentado: ``AsyncOpenSearch(hosts=[...])`` sin ``connection_class``
+usa ``AIOHttpConnection`` (aiohttp) por defecto.  El instrumentor
+``opentelemetry-instrumentation-aiohttp-client`` parchea ``aiohttp.ClientSession``
+globalmente y captura todas las llamadas HTTP de OpenSearch.
+No existe ``opentelemetry-instrumentation-opensearch-py`` en PyPI (ADR-036).
 
 Frontera arquitectónica (design §0.1):
   ``api/`` puede importar ``opentelemetry-sdk`` y ``opentelemetry-exporter.*`` — esta
@@ -63,7 +62,7 @@ def configure_otel(app: Any = None, *, service_name: str | None = None) -> None:
       2. Guard con ``_LOCK`` + ``_CONFIGURED`` para idempotencia.
       3. Construir Resource, TracerProvider, OTLPSpanExporter, BatchSpanProcessor.
       4. Registrar el provider globalmente con ``trace.set_tracer_provider``.
-      5. Instalar los 3 auto-instrumentors (AD-B7-5: SQLAlchemy vía sync_engine).
+      5. Instalar los 4 auto-instrumentors (AD-B7-5: SQLAlchemy vía sync_engine).
       6. (Fuera del lock) Instalar FastAPIInstrumentor si ``app`` no es ``None``.
     """
     global _CONFIGURED
@@ -102,7 +101,7 @@ def configure_otel(app: Any = None, *, service_name: str | None = None) -> None:
 
 
 def _install_auto_instrumentation() -> None:
-    """Instala los 3 instrumentors automáticos tras registrar el provider.
+    """Instala los 4 instrumentors automáticos tras registrar el provider.
 
     Llamada ÚNICAMENTE desde el guard ``_CONFIGURED`` en ``configure_otel`` —
     nunca directamente. Las importaciones son locales para evitar overhead cuando
@@ -112,14 +111,12 @@ def _install_auto_instrumentation() -> None:
       - SQLAlchemy via get_engine().sync_engine (todas las queries del sessionmaker).
       - Redis global (ValkeyBlacklistAdapter + pool arq).
       - httpx global (embeddings Ollama en ollama_adapter).
+      - aiohttp-client global: captura OpenSearch — AsyncOpenSearch usa AIOHttpConnection
+        (aiohttp) por defecto cuando no se especifica ``connection_class`` (ADR-036).
 
-    OpenSearch NO tiene instrumentor automático en PyPI: ``opensearch-py`` no está
-    soportado por ningún contrib OTel oficial. ``opentelemetry-instrumentation-elasticsearch``
-    apunta al paquete ``elasticsearch``, no a ``opensearch-py``. El timing de queries
-    OpenSearch queda cubierto por el span inline ``rag.retriever`` (F2). Una mejora
-    futura podría usar ``opentelemetry-instrumentation-aiohttp-client`` dado que
-    AsyncOpenSearch usa aiohttp internamente.
+    asyncpg NUNCA instrumentado (AD-B7-5): evita doble conteo con SQLAlchemy.
     """
+    from opentelemetry.instrumentation.aiohttp_client import AioHttpClientInstrumentor
     from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
     from opentelemetry.instrumentation.redis import RedisInstrumentor
     from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
@@ -134,3 +131,6 @@ def _install_auto_instrumentation() -> None:
 
     # httpx — global; cubre embeddings Ollama
     HTTPXClientInstrumentor().instrument()
+
+    # aiohttp-client — global; captura las llamadas HTTP de AsyncOpenSearch (ADR-036)
+    AioHttpClientInstrumentor().instrument()

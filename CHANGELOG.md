@@ -32,7 +32,8 @@ SDK pesado (`opentelemetry.sdk`/`exporter`) fuera de las capas puras. Verificado
   `api/telemetry.py`; no-op cuando `OTEL_ENABLED=false` (cero overhead); idempotente (lock + flag);
   registra `TracerProvider` global + exportador OTLP gRPC (:4317) hacia el collector.
   Auto-instrumentación: FastAPI (`FastAPIInstrumentor`), SQLAlchemy (vía `sync_engine`, NO asyncpg —
-  evita doble conteo), Redis, httpx. `OTEL_SERVICE_NAME` inline por workload
+  evita doble conteo), Redis, httpx, y aiohttp-client (captura OpenSearch — `AsyncOpenSearch` usa
+  aiohttp por defecto). `OTEL_SERVICE_NAME` inline por workload
   (`mobeats-kb-api`/`-worker`/`-rag`); `service.version` reconciliado a `0.8.0` (única fuente:
   `mobeats_kb.__version__`).
 - **Spans custom — `ClaudeAdapter` (B7.3a)** — span `llm.generate` con atributos
@@ -57,10 +58,6 @@ SDK pesado (`opentelemetry.sdk`/`exporter`) fuera de las capas puras. Verificado
 
 ### Known limitations / deuda (Bloque 7)
 
-- **OpenSearch no auto-instrumentado** — no existe instrumentor OTel oficial para
-  `opensearch-py`/`opensearch-py-async`; las llamadas BM25 quedan cubiertas por el span
-  `rag.retriever` (latencia total visible). Opción futura: instrumentor `aiohttp-client`
-  aplicado al cliente interno del adapter.
 - **`rag.faithfulness_score` null en runtime** — RAGAS es offline-only (`eval/ragas_eval.py`,
   `--llm-mock`); el atributo no se puede poblar en el path caliente sin una segunda llamada LLM
   (viola SLA P95 2000ms). Diferido a B8 con evaluación asíncrona fuera de banda.

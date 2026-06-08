@@ -25,8 +25,12 @@ dependencies = [
     "opentelemetry-instrumentation-sqlalchemy",
     "opentelemetry-instrumentation-redis",
     "opentelemetry-instrumentation-httpx",
-    # opentelemetry-instrumentation-opensearch-py NO existe en PyPI (B7): opensearch-py no tiene
-    # auto-instrumentor OTel. El timing de OpenSearch lo cubre el span inline rag.retriever (ADR-036).
+    # opentelemetry-instrumentation-aiohttp-client (B7 F2): cierra el gap de OpenSearch.
+    # AsyncOpenSearch crea AsyncOpenSearch(hosts=[...]) sin connection_class → usa AIOHttpConnection
+    # (aiohttp por defecto). Este instrumentor parchea aiohttp.ClientSession globalmente y captura
+    # todas las llamadas HTTP de OpenSearch automáticamente. No existe paquete dedicado
+    # opentelemetry-instrumentation-opensearch-py en PyPI (ADR-036).
+    "opentelemetry-instrumentation-aiohttp-client",
     "pypdf",
     "python-docx",
     "charset-normalizer",
