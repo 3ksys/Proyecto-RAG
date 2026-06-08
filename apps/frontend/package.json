@@ -15,8 +15,10 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.101.0",
+    "jwt-decode": "^4.0.0",
     "next": "14.2.35",
     "next-intl": "^4.13.0",
+    "oidc-client-ts": "^3.5.0",
     "react": "^18",
     "react-dom": "^18",
     "zustand": "^5.0.14"

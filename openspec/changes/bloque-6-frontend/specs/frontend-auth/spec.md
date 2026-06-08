@@ -61,7 +61,7 @@ en `sessionStorage`.
 #### Scenario: login() invoca signinRedirect del UserManager
 
 - **GIVEN** `oidc-client-ts` mockeado con `vi.mock`
-- **AND** variables de entorno `NEXT_PUBLIC_OIDC_AUTHORITY`, `NEXT_PUBLIC_OIDC_CLIENT_ID`,
+- **AND** variables de entorno `NEXT_PUBLIC_OIDC_ISSUER` (mapea al setting `authority` de oidc-client-ts), `NEXT_PUBLIC_OIDC_CLIENT_ID`,
   `NEXT_PUBLIC_OIDC_REDIRECT_URI` configuradas con valores de test
 - **WHEN** `await login()` es invocado
 - **THEN** `UserManager.prototype.signinRedirect` es llamado exactamente una vez

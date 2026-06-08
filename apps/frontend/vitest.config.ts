@@ -13,6 +13,8 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["components/**", "lib/**", "stores/**"],
+      // Exclude server-only files (next/headers) and i18n config that can't run in jsdom
+      exclude: ["lib/i18n/**", "**/*.d.ts"],
       thresholds: {
         lines: 80,
         branches: 80,

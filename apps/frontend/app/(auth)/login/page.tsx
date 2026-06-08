@@ -1,10 +1,11 @@
 "use client";
 
 import { useTranslations } from "next-intl";
+import { login } from "@/lib/auth/oidc";
 
 /**
- * Login page — scaffold for F1.
- * In F1, this will trigger the OIDC PKCE redirect to Keycloak.
+ * Login page — delegates OIDC PKCE login to lib/auth/oidc.
+ * Design §2: token logic lives in lib/auth/, NOT in components.
  */
 export default function LoginPage() {
   const t = useTranslations("auth");
@@ -13,7 +14,12 @@ export default function LoginPage() {
     <main className="flex min-h-screen items-center justify-center">
       <div className="text-center">
         <h1 className="text-2xl font-bold mb-4">Mobeats Knowledge Base</h1>
-        <button className="px-4 py-2 bg-blue-600 text-white rounded">{t("loginWith")}</button>
+        <button
+          onClick={() => login()}
+          className="px-4 py-2 bg-blue-600 text-white rounded"
+        >
+          {t("loginWith")}
+        </button>
       </div>
     </main>
   );
