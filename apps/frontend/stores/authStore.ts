@@ -1,0 +1,126 @@
+/**
+ * authStore.ts — Zustand store for auth state.
+ *
+ * Token lives in:
+ *   1. Zustand memory (accessToken field)
+ *   2. sessionStorage under key 'mobeats_kb.access_token' (reload survival)
+ *   NEVER localStorage (XSS risk — AD-B6-2, spec token-en-memoria-nunca-localStorage)
+ *
+ * setSession(token): decodes JWT via jwt-decode -> Claims; validates required fields.
+ * clear(): wipes both memory and sessionStorage.
+ */
+
+import { createStore } from "zustand/vanilla";
+import { jwtDecode } from "jwt-decode";
+import type { Claims } from "@/types/api";
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+export const SESSION_STORAGE_KEY = "mobeats_kb.access_token";
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+export type AuthStatus = "anon" | "authenticating" | "authed";
+
+export interface AuthStore {
+  accessToken: string | null;
+  claims: Claims | null;
+  status: AuthStatus;
+
+  /** Decodes JWT, stores token in memory + sessionStorage, sets claims. */
+  setSession: (token: string) => void;
+  /** Clears token from memory and sessionStorage. Status -> 'anon'. */
+  clear: () => void;
+}
+
+// ---------------------------------------------------------------------------
+// Store factory (vanilla — framework-agnostic; can be used in tests + hooks)
+// ---------------------------------------------------------------------------
+
+export function createAuthStore() {
+  return createStore<AuthStore>((set, get) => ({
+    accessToken: null,
+    claims: null,
+    status: "anon",
+
+    setSession(token: string) {
+      let decoded: Record<string, unknown>;
+
+      try {
+        decoded = jwtDecode<Record<string, unknown>>(token);
+      } catch {
+        get().clear();
+        return;
+      }
+
+      // Validate required claims fields
+      const requiredFields: Array<keyof Claims> = [
+        "sub",
+        "org_id",
+        "project_ids",
+        "jti",
+        "exp",
+      ];
+
+      for (const field of requiredFields) {
+        if (decoded[field] === undefined || decoded[field] === null) {
+          get().clear();
+          return;
+        }
+      }
+
+      // Reject an already-expired token — do NOT mark 'authed'. The spec
+      // (token-en-memoria-nunca-localStorage) mandates validating exp HERE, not only on
+      // rehydration: handleCallback() and silentRenew() both call setSession, so a
+      // clock-skewed / replayed / just-expired token must not leave the UI authed.
+      if ((decoded.exp as number) * 1000 <= Date.now()) {
+        get().clear();
+        return;
+      }
+
+      const claims: Claims = {
+        sub: decoded.sub as string,
+        org_id: decoded.org_id as string,
+        project_ids: decoded.project_ids as string[],
+        roles: (decoded.roles ?? {}) as Record<string, string>,
+        jti: decoded.jti as string,
+        exp: decoded.exp as number,
+      };
+
+      // Store in sessionStorage (NOT localStorage) for reload survival
+      sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+
+      set({ accessToken: token, claims, status: "authed" });
+    },
+
+    clear() {
+      sessionStorage.removeItem(SESSION_STORAGE_KEY);
+      set({ accessToken: null, claims: null, status: "anon" });
+    },
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Singleton store instance (used by client.ts, useAuth hook, etc.)
+//
+// Eagerly rehydrates from sessionStorage at module load time (browser only).
+// This eliminates the AuthGuard redirect race that would occur if the first
+// render sees status==="anon" before the Providers useEffect fires.
+// E2E tests use page.addInitScript to populate sessionStorage before the
+// page's JS runs, so this eager load picks up the injected test token.
+// Never touches localStorage (AD-B6-2).
+// ---------------------------------------------------------------------------
+
+export const authStore = createAuthStore();
+
+// Eager rehydration — browser only, runs synchronously at module import time
+if (typeof window !== "undefined") {
+  const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+  if (stored) {
+    authStore.getState().setSession(stored);
+  }
+}

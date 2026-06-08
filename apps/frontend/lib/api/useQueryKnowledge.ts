@@ -1,0 +1,51 @@
+/**
+ * useQueryKnowledge.ts — TanStack Query mutation hook for POST /query.
+ *
+ * Architectural boundary: this is the ONLY place that calls apiClient for /query.
+ * Components MUST NOT import apiClient directly — they use this hook.
+ *
+ * Design §3 (AD-B6-7): no streaming; /query responds complete; loading via isPending.
+ * Spec: use-query-knowledge-mutation-solo-en-lib-api
+ */
+
+import { useMutation } from "@tanstack/react-query";
+import { apiClient } from "@/lib/api/client";
+import type { QueryResponse } from "@/types/api";
+
+// ---------------------------------------------------------------------------
+// Input type for the mutation (project_id + question; top_k is hardcoded)
+// ---------------------------------------------------------------------------
+
+export interface QueryInput {
+  project_id: string;
+  question: string;
+}
+
+// ---------------------------------------------------------------------------
+// Hook
+// ---------------------------------------------------------------------------
+
+/**
+ * useQueryKnowledge — TanStack Query useMutation wrapper for POST /query.
+ *
+ * Usage:
+ *   const { mutate, isPending, data, error } = useQueryKnowledge();
+ *   mutate({ project_id: 'proj-1', question: 'what is a chord?' });
+ *
+ * top_k is hardcoded to 10 per design §4 and spec (backend default = 10).
+ * MUST NOT hardcode the URL base — apiClient prepends NEXT_PUBLIC_API_URL.
+ */
+export function useQueryKnowledge() {
+  return useMutation<QueryResponse, Error, QueryInput>({
+    mutationFn: async ({ project_id, question }) => {
+      return apiClient<QueryResponse>("/query", {
+        method: "POST",
+        body: JSON.stringify({
+          project_id,
+          question,
+          top_k: 10,
+        }),
+      });
+    },
+  });
+}

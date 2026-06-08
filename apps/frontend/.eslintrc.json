@@ -1,0 +1,28 @@
+{
+  "extends": ["next/core-web-vitals", "next/typescript", "prettier"],
+  "rules": {
+    "no-restricted-imports": [
+      "error",
+      {
+        "patterns": [
+          {
+            "group": ["*/lib/api/client", "@/lib/api/client"],
+            "message": "ARCHITECTURAL BOUNDARY: components/ must not import lib/api/client directly. Use hooks from lib/api/ instead."
+          },
+          {
+            "group": ["*/lib/auth/oidc", "@/lib/auth/oidc"],
+            "message": "ARCHITECTURAL BOUNDARY: components/ must not import lib/auth/oidc directly. Use hooks from lib/auth/ instead."
+          }
+        ]
+      }
+    ]
+  },
+  "overrides": [
+    {
+      "files": ["lib/**/*", "stores/**/*", "app/**/*", "types/**/*"],
+      "rules": {
+        "no-restricted-imports": "off"
+      }
+    }
+  ]
+}

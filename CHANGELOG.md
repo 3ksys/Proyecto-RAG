@@ -12,6 +12,26 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+Frontend SPA (**Bloque 6**). Interfaz de usuario completa sobre la base RAG de B5: autenticación OIDC PKCE sin client_secret, chat sobre `/query` con respuestas citadas y badge de confianza, gestión de fuentes, RBAC doble defensa (backend = autoridad; UI oculta controles por rol), CORS en el backend, i18n es/en, y suite E2E Playwright. Verificado con Strict TDD adaptado; cobertura Vitest ≥ 80% en `components/`, `lib/`, `stores/`; 14 escenarios Playwright verdes (prod build, sin Keycloak real).
+
+### Added
+
+- **Next.js 14 App Router (ADR-031)** — scaffold completo en `apps/frontend/`: TailwindCSS + utilidades estilo shadcn (`class-variance-authority`/`clsx`/`tailwind-merge`), atoms hand-rolled sin primitivos `@radix-ui/*` en el bundle (shadcn CLI inicializado via `components.json`), Zustand (`authStore`, `projectStore`), TanStack Query v5, Vitest + RTL (unit), Playwright (E2E), next-intl v4 (es/en). TypeScript `strict`. Producción via imagen Docker multi-stage standalone. Frontera arquitectónica: `lib/api/` único HTTP, `lib/auth/` único token, componentes puros verificados por ESLint `no-restricted-imports`.
+- **OIDC PKCE + token en memoria (ADR-032)** — `lib/auth/oidc.ts` con `oidc-client-ts`: Authorization Code + PKCE, `userStore` + `stateStore` en `sessionStorage` (NUNCA `localStorage` — vector XSS). `authStore` guarda el token en Zustand memory; rehidratación síncrona al cargar el bundle + fallback `useEffect`. Silent renew proactivo ~60s antes del `exp`. `setSession` valida `exp` y rechaza tokens expirados. Tests E2E verifican `localStorage` vacío post-login y post-reload.
+- **Chat sobre `/query` (B6.3)** — `ChatPanel` + `ChatComposer` + `MessageBubble` + `SourceCitation` + `ConfidenceBadge`. `useQueryKnowledge` (TanStack Query mutation, POST `/query`, `top_k: 10`). `ConfidenceBadge` mapea `confidence` float|null → verde ≥ 0.7, amarillo ≥ 0.4, rojo < 0.4, gris null. `ProjectSelector` poblado desde `claims.project_ids`.
+- **Gestión de fuentes (B6.4)** — `CreateSourceForm` + `SourceTypeSelector` + `SourceConfigFields`. 5 tipos de source con config discriminada (google_drive, openproject, transcript, video, manual). `useCreateSource` (POST `/projects/{id}/sources`). Oculto para viewer vía `useCan('WRITE')`. Sin polling de `/jobs` (queued status renderizado estáticamente).
+- **RBAC doble defensa (ADR-033)** — `useCan(action, projectId)` espeja `rbac.py` exactamente. `data-testid="add-source-btn"` + `data-testid="create-source-form"` invisibles para viewer; `data-testid="confidence-badge"` visible para todos (READ permitido).
+- **CORS en el backend (ADR-034)** — `CORSMiddleware` en `api/main.py` con `allow_origins=[settings.frontend_origin]` (default `http://localhost:3000`), `allow_credentials=True`. Aditivo; los 667 tests de B0-B5 + 5 tests de CORS nuevos = 672 tests verdes. `NEXT_PUBLIC_*` como build-args Docker (baked en el bundle estático en build time).
+- **i18n es/en (next-intl v4)** — `lib/i18n/request.ts` con locale por cookie `NEXT_LOCALE`, default `es`. `messages/{es,en}.json`. Timezone configurado en `getRequestConfig` + `NextIntlClientProvider` para evitar markup mismatches en SSR.
+- **Playwright E2E — 14 escenarios (B6.6)** — Suite completa sin Keycloak real ni backend real: mock OIDC via sessionStorage injection (`loginAs` helper, JWT RS256-shaped, no verificación de firma), mock backend via `page.route`. Escenarios: analyst loguea → pregunta → ve respuesta con fuentes + confidence badge verde (0.82); viewer no ve control de alta de source; unauthenticated → redirige a /login; token NEVER en localStorage (post-login + post-reload); Authorization Bearer en POST /query; `window.__authStore` para introspección en tests (expuesto vía `NEXT_PUBLIC_E2E_TEST=true`). Ejecuta contra production build (no dev — evita HMR instability).
+- **ADRs**: ADR-031 (stack frontend Next.js 14), ADR-032 (OIDC PKCE token en memoria), ADR-033 (frontera arquitectónica atomic design + ESLint + useCan), ADR-034 (CORS backend + NEXT_PUBLIC_* build-time).
+
+### Known limitations / follow-ups (Bloque 6)
+
+- **E2E OIDC mock**: el suite E2E usa inyección de fake-JWT en `sessionStorage` + `page.route` mocks (no Keycloak real ni mock-OIDC-server con `/.well-known`/JWKS). El flujo PKCE completo y la verificación de firma RS256 tienen cobertura **UNIT** (`tests/unit/lib/auth/oidc.test.ts`); la E2E de esos paths queda diferida a B8 (prod-smoke con Keycloak real). Ver spec `frontend-e2e` §"Nota de reconciliación (B6 F4 — MVP)".
+- **webServer E2E**: corre `next start` (producción standalone en proceso Node). El runtime del container real (`node server.js` en imagen Docker) se valida vía `docker build`/smoke — no via Playwright.
+- **B6.5 (generación de documentos)**: diferido. El endpoint `POST /documents/generate` retorna 202 con `job_id`; la UI de generación no fue implementada en B6.
+
 ## [0.6.0] - 2026-06-07
 
 RAG Engine (**Bloque 5**). Pipeline completo de consulta sobre la base de conocimiento: retrieval

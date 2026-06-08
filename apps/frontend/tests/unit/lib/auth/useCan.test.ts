@@ -1,0 +1,193 @@
+/**
+ * useCan.test.ts — RED first, then GREEN.
+ *
+ * Tests RBAC mapping: roles[projectId] -> READ/WRITE/DELETE/ADMIN exactly per rbac.py
+ * Pure logic — no component render needed.
+ *
+ * Spec requirement: use-can-mapea-rol-a-permisos-espejando-el-backend
+ */
+
+import { describe, it, expect, beforeEach } from "vitest";
+import { createAuthStore, type AuthStore } from "@/stores/authStore";
+import { canDo } from "@/lib/auth/useCan";
+import type { StoreApi } from "zustand";
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function makeJwt(payload: Record<string, unknown>): string {
+  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" }))
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  const body = btoa(JSON.stringify(payload))
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  return `${header}.${body}.fake-signature`;
+}
+
+function makeJwtWithRole(projectId: string, role: string): string {
+  return makeJwt({
+    sub: "u-1",
+    org_id: "org-1",
+    project_ids: [projectId],
+    roles: { [projectId]: role },
+    jti: "jti-xyz",
+    exp: 9999999999,
+  });
+}
+
+let store: StoreApi<AuthStore>;
+
+beforeEach(() => {
+  sessionStorage.clear();
+  store = createAuthStore();
+});
+
+// ---------------------------------------------------------------------------
+// Scenario: viewer solo puede READ, no puede WRITE ni ADMIN
+// ---------------------------------------------------------------------------
+
+describe("useCan — viewer", () => {
+  it("test_use_can_viewer_can_only_read", () => {
+    store.getState().setSession(makeJwtWithRole("p-1", "viewer"));
+    const claims = store.getState().claims;
+
+    expect(canDo("READ", "p-1", claims)).toBe(true);
+    expect(canDo("WRITE", "p-1", claims)).toBe(false);
+    expect(canDo("ADMIN", "p-1", claims)).toBe(false);
+    expect(canDo("DELETE", "p-1", claims)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario: analyst puede READ y WRITE pero no ADMIN ni DELETE
+// ---------------------------------------------------------------------------
+
+describe("useCan — analyst", () => {
+  it("test_use_can_analyst_can_read_and_write_not_admin", () => {
+    store.getState().setSession(makeJwtWithRole("p-1", "analyst"));
+    const claims = store.getState().claims;
+
+    expect(canDo("READ", "p-1", claims)).toBe(true);
+    expect(canDo("WRITE", "p-1", claims)).toBe(true);
+    expect(canDo("ADMIN", "p-1", claims)).toBe(false);
+    expect(canDo("DELETE", "p-1", claims)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// qa has same permissions as analyst (READ + WRITE, no ADMIN, no DELETE)
+// ---------------------------------------------------------------------------
+
+describe("useCan — qa", () => {
+  it("test_use_can_qa_can_read_and_write_not_admin", () => {
+    store.getState().setSession(makeJwtWithRole("p-1", "qa"));
+    const claims = store.getState().claims;
+
+    expect(canDo("READ", "p-1", claims)).toBe(true);
+    expect(canDo("WRITE", "p-1", claims)).toBe(true);
+    expect(canDo("ADMIN", "p-1", claims)).toBe(false);
+    expect(canDo("DELETE", "p-1", claims)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// project_manager: READ + WRITE + DELETE (no ADMIN)
+// ---------------------------------------------------------------------------
+
+describe("useCan — project_manager", () => {
+  it("test_use_can_project_manager_can_read_write_delete_not_admin", () => {
+    store.getState().setSession(makeJwtWithRole("p-1", "project_manager"));
+    const claims = store.getState().claims;
+
+    expect(canDo("READ", "p-1", claims)).toBe(true);
+    expect(canDo("WRITE", "p-1", claims)).toBe(true);
+    expect(canDo("DELETE", "p-1", claims)).toBe(true);
+    expect(canDo("ADMIN", "p-1", claims)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario: org_admin puede todas las acciones
+// ---------------------------------------------------------------------------
+
+describe("useCan — org_admin", () => {
+  it("test_use_can_org_admin_can_all_actions", () => {
+    store.getState().setSession(makeJwtWithRole("p-1", "org_admin"));
+    const claims = store.getState().claims;
+
+    expect(canDo("READ", "p-1", claims)).toBe(true);
+    expect(canDo("WRITE", "p-1", claims)).toBe(true);
+    expect(canDo("DELETE", "p-1", claims)).toBe(true);
+    expect(canDo("ADMIN", "p-1", claims)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario: useCan retorna false para claims null
+// ---------------------------------------------------------------------------
+
+describe("useCan — no claims", () => {
+  it("test_use_can_returns_false_when_no_claims", () => {
+    // claims is null — user not authenticated
+    expect(canDo("READ", "p-1", null)).toBe(false);
+    expect(canDo("WRITE", "p-1", null)).toBe(false);
+    expect(canDo("ADMIN", "p-1", null)).toBe(false);
+    expect(canDo("DELETE", "p-1", null)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario: useCan retorna false para rol desconocido o ausente
+// ---------------------------------------------------------------------------
+
+describe("useCan — missing role", () => {
+  it("test_use_can_returns_false_for_missing_role", () => {
+    store.getState().setSession(
+      makeJwt({
+        sub: "u-1",
+        org_id: "org-1",
+        project_ids: ["p-1"],
+        roles: {}, // no role for p-1
+        jti: "jti-xyz",
+        exp: 9999999999,
+      })
+    );
+    const claims = store.getState().claims;
+
+    expect(canDo("READ", "p-1", claims)).toBe(false);
+    expect(canDo("WRITE", "p-1", claims)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario: rol presente pero el proyecto NO está en project_ids (no es miembro)
+// → false, espejando rbac.py (membership ANTES que el rol). Defense-in-depth (AD-B6-4):
+// el backend deniega con 403; la UI no debe mostrar controles para ese proyecto.
+// ---------------------------------------------------------------------------
+
+describe("useCan — role present but not a project member", () => {
+  it("test_use_can_returns_false_when_role_present_but_not_member", () => {
+    store.getState().setSession(
+      makeJwt({
+        sub: "u-1",
+        org_id: "org-1",
+        project_ids: ["p-1"], // miembro SOLO de p-1
+        roles: { "p-9": "org_admin" }, // pero el JWT trae org_admin para p-9
+        jti: "jti-xyz",
+        exp: 9999999999,
+      })
+    );
+    const claims = store.getState().claims;
+
+    // Aunque roles diga org_admin en p-9, NO es miembro de p-9 -> todo false.
+    expect(canDo("READ", "p-9", claims)).toBe(false);
+    expect(canDo("WRITE", "p-9", claims)).toBe(false);
+    expect(canDo("ADMIN", "p-9", claims)).toBe(false);
+    // Sanity: sí es miembro de p-1 (pero sin rol ahí) -> también false, por el rol.
+    expect(canDo("READ", "p-1", claims)).toBe(false);
+  });
+});

@@ -1,0 +1,65 @@
+{
+  "common": {
+    "loading": "Cargando...",
+    "error": "Error",
+    "submit": "Enviar",
+    "cancel": "Cancelar",
+    "save": "Guardar",
+    "delete": "Eliminar",
+    "noData": "Sin datos",
+    "back": "Volver"
+  },
+  "auth": {
+    "login": "Iniciar sesión",
+    "logout": "Cerrar sesión",
+    "loginWith": "Iniciar sesión con Keycloak",
+    "unauthorized": "No autorizado",
+    "forbidden": "Sin permisos para esta acción",
+    "sessionExpired": "Tu sesión expiró. Iniciá sesión nuevamente."
+  },
+  "chat": {
+    "placeholder": "Escribí tu pregunta...",
+    "send": "Enviar",
+    "noAnswer": "Sin respuesta disponible",
+    "confidence": {
+      "high": "Alta confianza",
+      "medium": "Confianza media",
+      "low": "Baja confianza",
+      "noData": "Sin dato de confianza"
+    },
+    "sources": "Fuentes",
+    "chunk": "Fragmento"
+  },
+  "sources": {
+    "title": "Fuentes de conocimiento",
+    "addSource": "Agregar fuente",
+    "type": {
+      "google_drive": "Google Drive",
+      "openproject": "OpenProject",
+      "transcript": "Transcripción",
+      "video": "Video",
+      "manual": "Documento manual"
+    },
+    "fields": {
+      "name": "Nombre",
+      "folderId": "ID de carpeta",
+      "projectIdentifier": "Identificador de proyecto",
+      "apiUrl": "URL de API",
+      "meetingId": "ID de reunión",
+      "videoUrl": "URL del video",
+      "filename": "Nombre de archivo",
+      "contentType": "Tipo de contenido"
+    },
+    "status": {
+      "queued": "En cola",
+      "processing": "Procesando",
+      "done": "Listo",
+      "error": "Error"
+    }
+  },
+  "errors": {
+    "generic": "Ocurrió un error inesperado",
+    "network": "Error de red. Verificá tu conexión.",
+    "validation": "Error de validación"
+  }
+}

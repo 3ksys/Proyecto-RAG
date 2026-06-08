@@ -79,6 +79,12 @@ class Settings(BaseSettings):
     # HTTP timeout for embed_batch calls (D7: aggressive, rollback-on-timeout).
     ollama_timeout_seconds: int = 30
 
+    # --- Frontend CORS origin (B6 — additive) -------------------------------- #
+    # Allow the frontend dev server (http://localhost:3000) by default.
+    # In production, override with FRONTEND_ORIGIN pointing to the real domain.
+    # See design §7 and AD-B6-6.
+    frontend_origin: str = "http://localhost:3000"
+
     # --- Anthropic / LLM (B5.1) ---------------------------------------------- #
     # ``anthropic_api_key`` has NO default — must be set explicitly (K8s Secret
     # ``mobeats-kb-anthropic-secret`` in production, ``ANTHROPIC_API_KEY`` in local

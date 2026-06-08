@@ -1,0 +1,176 @@
+/**
+ * TypeScript types mirroring the FROZEN backend contract.
+ *
+ * These types are derived from the Pydantic schemas in:
+ *   apps/backend/src/mobeats_kb/api/schemas/{query,validate,sources,source_config}.py
+ *   apps/backend/src/mobeats_kb/ports/auth_port.py
+ *   apps/backend/src/mobeats_kb/domain/value_objects/enums.py
+ *
+ * IMPORTANT: Do NOT modify these types without a corresponding backend schema change.
+ * The backend contract is frozen (B2-B5). Type drift = a bug.
+ *
+ * Design AD-B6-5: types are maintained manually (not generated from OpenAPI)
+ * and verified by a typecheck test (types/api.test-types.ts).
+ */
+
+// ---------------------------------------------------------------------------
+// POST /query
+// ---------------------------------------------------------------------------
+
+/** Request body for POST /query (mirrors QueryRequest Pydantic schema). */
+export interface QueryRequest {
+  project_id: string;
+  question: string;
+  /** Number of source chunks to retrieve. Default 10, bounded 1..100. */
+  top_k?: number;
+}
+
+/**
+ * A single source chunk returned in a QueryResponse.
+ * Mirrors the source shape in the backend RAG pipeline output.
+ * Name: QuerySource (unified per spec review — replaces any previous SourceChunk name).
+ */
+export interface QuerySource {
+  source_url: string;
+  chunk_index: number;
+}
+
+/** Response body for 200 OK on POST /query (mirrors QueryResponse Pydantic schema). */
+export interface QueryResponse {
+  answer: string | null;
+  sources: QuerySource[];
+  status: string;
+  /** Reranker confidence score. 0.0 = no context found; null = not computed. */
+  confidence: number | null;
+}
+
+// ---------------------------------------------------------------------------
+// POST /validate/test-case
+// ---------------------------------------------------------------------------
+
+/** Request body for POST /validate/test-case (mirrors ValidateRequest). */
+export interface ValidateRequest {
+  project_id: string;
+  /** The test case payload to validate — must be a JSON object. */
+  test_case: Record<string, unknown>;
+}
+
+/** Response body for 200 OK on POST /validate/test-case (mirrors ValidateResponse). */
+export interface ValidateResponse {
+  is_valid: boolean | null;
+  issues: unknown[];
+  status: string;
+  suggestions: string[] | null;
+  confidence: number | null;
+}
+
+// ---------------------------------------------------------------------------
+// POST /projects/{project_id}/sources
+// ---------------------------------------------------------------------------
+
+/**
+ * SourceType — union literal mirroring the 5 discriminator values from source_config.py.
+ * Used by SourceTypeSelector, SourceConfigFields, and SourceConfig discriminated union.
+ */
+export type SourceType =
+  | "google_drive"
+  | "openproject"
+  | "transcript"
+  | "video"
+  | "manual";
+
+// SourceConfig discriminated union — mirrors source_config.py
+
+export interface GoogleDriveConfig {
+  type: "google_drive";
+  folder_id: string;
+}
+
+export interface OpenProjectConfig {
+  type: "openproject";
+  project_identifier: string;
+  api_url: string;
+}
+
+export interface TranscriptConfig {
+  type: "transcript";
+  meeting_id: string;
+}
+
+export interface VideoConfig {
+  type: "video";
+  video_url: string;
+}
+
+export interface ManualConfig {
+  type: "manual";
+  filename: string;
+  content_type: string;
+}
+
+/**
+ * Discriminated union of source configuration types.
+ * The `type` field is the discriminator (mirrors SourceConfig in source_config.py).
+ */
+export type SourceConfig =
+  | GoogleDriveConfig
+  | OpenProjectConfig
+  | TranscriptConfig
+  | VideoConfig
+  | ManualConfig;
+
+/** Request body for POST /projects/{project_id}/sources (mirrors CreateSourceRequest). */
+export interface CreateSourceRequest {
+  name: string;
+  config: SourceConfig;
+}
+
+/**
+ * Response body for 201 Created on POST /projects/{project_id}/sources.
+ * Mirrors CreateSourceResponse.
+ */
+export interface CreateSourceResponse {
+  source_id: string;
+  job_id: string;
+  status: string;
+}
+
+// ---------------------------------------------------------------------------
+// Auth — JWT Claims (mirrors Claims dataclass in ports/auth_port.py)
+// ---------------------------------------------------------------------------
+
+/**
+ * Decoded JWT claims stored in the authStore.
+ * Mirrors the Claims dataclass from ports/auth_port.py.
+ *
+ * Note: project_ids is string[] here (not tuple) — JSON does not have tuples.
+ * roles: Record<string, string> — project_id → role name.
+ */
+export interface Claims {
+  sub: string;
+  org_id: string;
+  project_ids: string[];
+  /** Map of project_id → role (e.g. "analyst", "viewer", "org_admin"). */
+  roles: Record<string, string>;
+  jti: string;
+  exp: number;
+}
+
+// ---------------------------------------------------------------------------
+// RFC 7807 ProblemDetail — error responses from the backend
+// ---------------------------------------------------------------------------
+
+/**
+ * RFC 7807 application/problem+json error response.
+ * All error responses from the backend use this shape (B3.1).
+ */
+export interface ProblemDetail {
+  type: string;
+  title: string;
+  status: number;
+  /** May be null: generic auth/RBAC responses omit detail (backend: str | None). */
+  detail: string | null;
+  instance?: string | null;
+  /** Additional fields specific to the error type. */
+  [key: string]: unknown;
+}

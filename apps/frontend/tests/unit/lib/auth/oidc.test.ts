@@ -1,0 +1,256 @@
+/**
+ * oidc.test.ts — tests for lib/auth/oidc.ts
+ *
+ * Spec requirements:
+ * - oidc-login-redirecta-a-keycloak
+ * - auth-callback-intercambia-code-por-token
+ * - silent-renew-antes-del-vencimiento
+ * - logout-limpia-token-y-revoca-sesion
+ *
+ * All tests mock oidc-client-ts UserManager. No real Keycloak calls.
+ */
+
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { authStore } from "@/stores/authStore";
+
+// ---------------------------------------------------------------------------
+// Mock oidc-client-ts
+// ---------------------------------------------------------------------------
+
+const mockSigninRedirect = vi.fn().mockResolvedValue(undefined);
+const mockSigninRedirectCallback = vi.fn();
+const mockSigninSilent = vi.fn();
+const mockSignoutRedirect = vi.fn().mockResolvedValue(undefined);
+const mockGetUser = vi.fn().mockResolvedValue(null);
+
+vi.mock("oidc-client-ts", () => {
+  class MockUserManager {
+    signinRedirect = mockSigninRedirect;
+    signinRedirectCallback = mockSigninRedirectCallback;
+    signinSilent = mockSigninSilent;
+    signoutRedirect = mockSignoutRedirect;
+    getUser = mockGetUser;
+  }
+
+  class MockWebStorageStateStore {
+    constructor(_opts?: unknown) {}
+  }
+
+  return {
+    UserManager: MockUserManager,
+    WebStorageStateStore: MockWebStorageStateStore,
+  };
+});
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function makeJwt(payload: Record<string, unknown>): string {
+  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" }))
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  const body = btoa(JSON.stringify(payload))
+    .replace(/=/g, "")
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_");
+  return `${header}.${body}.fake-signature`;
+}
+
+const VALID_JWT = makeJwt({
+  sub: "u-1",
+  org_id: "org-1",
+  project_ids: ["p-1"],
+  roles: { "p-1": "analyst" },
+  jti: "jti-xyz",
+  exp: 9999999999,
+});
+
+const NEW_JWT = makeJwt({
+  sub: "u-1",
+  org_id: "org-1",
+  project_ids: ["p-1"],
+  roles: { "p-1": "analyst" },
+  jti: "jti-new",
+  exp: 9999999998,
+});
+
+beforeEach(async () => {
+  sessionStorage.clear();
+  authStore.setState({ accessToken: null, claims: null, status: "anon" });
+  vi.clearAllMocks();
+  // Reset the singleton so each test gets a fresh UserManager
+  const oidcModule = await import("@/lib/auth/oidc");
+  // Force re-creation of UserManager by resetting module state
+  // (achieved via vi.resetModules in some setups; here we rely on mock reset)
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+// ---------------------------------------------------------------------------
+// Requirement: oidc-login-redirecta-a-keycloak
+// Scenario: login() invoca signinRedirect del UserManager
+// ---------------------------------------------------------------------------
+
+describe("login", () => {
+  it("test_login_redirects_to_keycloak_authorization_endpoint", async () => {
+    const { login } = await import("@/lib/auth/oidc");
+
+    await login();
+
+    expect(mockSigninRedirect).toHaveBeenCalledOnce();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Requirement: auth-callback-intercambia-code-por-token
+// Scenario: handleCallback extrae el token y llama setSession
+// ---------------------------------------------------------------------------
+
+describe("handleCallback", () => {
+  it("test_handle_callback_calls_set_session_with_access_token", async () => {
+    mockSigninRedirectCallback.mockResolvedValueOnce({
+      access_token: VALID_JWT,
+      profile: { sub: "u-1" },
+    });
+
+    const setSessionSpy = vi.spyOn(authStore.getState(), "setSession");
+    const pushMock = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(pushMock);
+
+    expect(setSessionSpy).toHaveBeenCalledWith(VALID_JWT);
+  });
+
+  // Scenario: handleCallback redirige a /chat tras exito
+  it("test_handle_callback_redirects_to_chat_on_success", async () => {
+    mockSigninRedirectCallback.mockResolvedValueOnce({
+      access_token: VALID_JWT,
+      profile: { sub: "u-1" },
+    });
+
+    const pushMock = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(pushMock);
+
+    expect(pushMock).toHaveBeenCalledWith("/chat");
+  });
+
+  // Scenario: handleCallback limpia el store y redirige a /login en error
+  it("test_handle_callback_clears_store_and_redirects_on_error", async () => {
+    mockSigninRedirectCallback.mockRejectedValueOnce(new Error("invalid_grant"));
+
+    const clearSpy = vi.spyOn(authStore.getState(), "clear");
+    const pushMock = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(pushMock);
+
+    expect(clearSpy).toHaveBeenCalled();
+    expect(pushMock).toHaveBeenCalledWith("/login?error=callback_failed");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Requirement: silent-renew-antes-del-vencimiento
+// Scenario: silentRenew actualiza el token en el store
+// ---------------------------------------------------------------------------
+
+describe("silentRenew", () => {
+  it("test_silent_renew_calls_set_session_with_new_token", async () => {
+    mockSigninSilent.mockResolvedValueOnce({ access_token: NEW_JWT });
+
+    const setSessionSpy = vi.spyOn(authStore.getState(), "setSession");
+
+    const { silentRenew } = await import("@/lib/auth/oidc");
+    await silentRenew(vi.fn());
+
+    expect(setSessionSpy).toHaveBeenCalledWith(NEW_JWT);
+  });
+
+  // Scenario: silentRenew limpia el store y redirige a login si signinSilent falla
+  it("test_silent_renew_clears_and_redirects_on_failure", async () => {
+    mockSigninSilent.mockRejectedValueOnce(new Error("login_required"));
+
+    const clearSpy = vi.spyOn(authStore.getState(), "clear");
+    const redirectMock = vi.fn();
+
+    const { silentRenew } = await import("@/lib/auth/oidc");
+    await silentRenew(redirectMock);
+
+    expect(clearSpy).toHaveBeenCalled();
+    expect(redirectMock).toHaveBeenCalledWith("/login");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Requirement: logout-limpia-token-y-revoca-sesion
+// Scenario: logout llama clear y signoutRedirect
+// ---------------------------------------------------------------------------
+
+describe("logout", () => {
+  it("test_logout_calls_clear_then_signout_redirect", async () => {
+    // Set up active session first
+    authStore.getState().setSession(VALID_JWT);
+    mockGetUser.mockResolvedValueOnce(null);
+
+    const clearSpy = vi.spyOn(authStore.getState(), "clear");
+
+    const { logout } = await import("@/lib/auth/oidc");
+    await logout();
+
+    expect(clearSpy).toHaveBeenCalled();
+    expect(mockSignoutRedirect).toHaveBeenCalledOnce();
+
+    // Verify clear was called before signoutRedirect (order matters)
+    const clearOrder = clearSpy.mock.invocationCallOrder[0];
+    const signoutOrder = mockSignoutRedirect.mock.invocationCallOrder[0];
+    expect(clearOrder).toBeLessThan(signoutOrder);
+  });
+
+  // Scenario: logout no deja token en sessionStorage
+  it("test_logout_removes_token_from_session_storage", async () => {
+    authStore.getState().setSession(VALID_JWT);
+    expect(sessionStorage.getItem("mobeats_kb.access_token")).toBe(VALID_JWT);
+
+    mockGetUser.mockResolvedValueOnce(null);
+
+    const { logout } = await import("@/lib/auth/oidc");
+    await logout();
+
+    expect(sessionStorage.getItem("mobeats_kb.access_token")).toBeNull();
+  });
+
+  it("passes id_token_hint when user has id_token", async () => {
+    authStore.getState().setSession(VALID_JWT);
+    mockGetUser.mockResolvedValueOnce({ id_token: "id-tok-xyz" });
+
+    const { logout } = await import("@/lib/auth/oidc");
+    await logout();
+
+    expect(mockSignoutRedirect).toHaveBeenCalledWith({ id_token_hint: "id-tok-xyz" });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// silentRenew — null user response
+// ---------------------------------------------------------------------------
+
+describe("silentRenew — null response", () => {
+  it("handles null returned by signinSilent gracefully", async () => {
+    mockSigninSilent.mockResolvedValueOnce(null);
+
+    const setSessionSpy = vi.spyOn(authStore.getState(), "setSession");
+
+    const { silentRenew } = await import("@/lib/auth/oidc");
+    await silentRenew(vi.fn());
+
+    // No error, setSession not called when user is null
+    expect(setSessionSpy).not.toHaveBeenCalled();
+  });
+});

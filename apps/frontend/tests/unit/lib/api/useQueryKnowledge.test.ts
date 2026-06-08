@@ -1,0 +1,171 @@
+/**
+ * useQueryKnowledge.test.ts — Strict TDD (RED first)
+ *
+ * Spec: use-query-knowledge-mutation-solo-en-lib-api
+ * Tests:
+ *   test_use_query_knowledge_posts_to_query_with_correct_body
+ *   test_use_query_knowledge_is_pending_during_request
+ *   test_no_component_imports_api_client_directly
+ */
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { renderHook, act, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import React from "react";
+
+// Mock client.ts — the fetch wrapper
+vi.mock("@/lib/api/client", () => ({
+  apiClient: vi.fn(),
+  ApiError: class ApiError extends Error {
+    constructor(
+      public status: number,
+      public detail: string,
+      public type = "about:blank",
+      public title?: string
+    ) {
+      super(`HTTP ${status}: ${detail}`);
+      this.name = "ApiError";
+    }
+  },
+}));
+
+import { apiClient } from "@/lib/api/client";
+import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
+import type { QueryResponse } from "@/types/api";
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function makeWrapper() {
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false } },
+  });
+  return ({ children }: { children: React.ReactNode }) =>
+    React.createElement(QueryClientProvider, { client: queryClient }, children);
+}
+
+const MOCK_RESPONSE: QueryResponse = {
+  answer: "Un acorde es un conjunto de notas.",
+  sources: [{ source_url: "s3://bucket/doc.pdf", chunk_index: 1 }],
+  status: "ok",
+  confidence: 0.82,
+};
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+describe("useQueryKnowledge", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("test_use_query_knowledge_posts_to_query_with_correct_body", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "¿qué es un acorde?",
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(apiClient).toHaveBeenCalledWith("/query", {
+      method: "POST",
+      body: JSON.stringify({
+        project_id: "p1",
+        question: "¿qué es un acorde?",
+        top_k: 10,
+      }),
+    });
+  });
+
+  it("test_use_query_knowledge_is_pending_during_request", async () => {
+    // Return a promise that never resolves — keeps mutation in pending state
+    let resolveRequest!: (v: QueryResponse) => void;
+    const pendingPromise = new Promise<QueryResponse>((res) => {
+      resolveRequest = res;
+    });
+    vi.mocked(apiClient).mockReturnValueOnce(pendingPromise);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    act(() => {
+      result.current.mutate({ project_id: "p1", question: "q" });
+    });
+
+    // isPending should be true while request is in-flight
+    await waitFor(() => expect(result.current.isPending).toBe(true));
+
+    // Cleanup — resolve to avoid memory leak in test runner
+    resolveRequest(MOCK_RESPONSE);
+  });
+
+  it("test_no_component_imports_api_client_directly", async () => {
+    // Static analysis: no file under components/ or app/ should import lib/api/client
+    const { readFileSync, readdirSync, statSync } = await import("fs");
+    const { join } = await import("path");
+
+    const frontendRoot = join(
+      process.cwd().includes("frontend") ? process.cwd() : process.cwd(),
+      ""
+    );
+
+    // Walk directory tree and check imports
+    function getAllFiles(dir: string): string[] {
+      const files: string[] = [];
+      try {
+        const entries = readdirSync(dir);
+        for (const entry of entries) {
+          if (entry === "node_modules" || entry.startsWith(".")) continue;
+          const fullPath = join(dir, entry);
+          try {
+            if (statSync(fullPath).isDirectory()) {
+              files.push(...getAllFiles(fullPath));
+            } else if (/\.(ts|tsx)$/.test(entry)) {
+              files.push(fullPath);
+            }
+          } catch {
+            // ignore permission errors
+          }
+        }
+      } catch {
+        // ignore unreadable dirs
+      }
+      return files;
+    }
+
+    const componentsDir = join(frontendRoot, "components");
+    const appDir = join(frontendRoot, "app");
+
+    const violations: string[] = [];
+
+    // Only match actual import statements (not comments or doc strings)
+    const importPattern = /^import\s+.*from\s+['"][@./]*lib\/api\/client['"]/m;
+
+    for (const dir of [componentsDir, appDir]) {
+      const files = getAllFiles(dir);
+      for (const file of files) {
+        try {
+          const content = readFileSync(file, "utf-8");
+          if (importPattern.test(content)) {
+            violations.push(file);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    expect(violations).toEqual([]);
+  });
+});

@@ -1,0 +1,65 @@
+{
+  "common": {
+    "loading": "Loading...",
+    "error": "Error",
+    "submit": "Submit",
+    "cancel": "Cancel",
+    "save": "Save",
+    "delete": "Delete",
+    "noData": "No data",
+    "back": "Back"
+  },
+  "auth": {
+    "login": "Sign in",
+    "logout": "Sign out",
+    "loginWith": "Sign in with Keycloak",
+    "unauthorized": "Unauthorized",
+    "forbidden": "No permission for this action",
+    "sessionExpired": "Your session expired. Please sign in again."
+  },
+  "chat": {
+    "placeholder": "Type your question...",
+    "send": "Send",
+    "noAnswer": "No answer available",
+    "confidence": {
+      "high": "High confidence",
+      "medium": "Medium confidence",
+      "low": "Low confidence",
+      "noData": "No confidence data"
+    },
+    "sources": "Sources",
+    "chunk": "Chunk"
+  },
+  "sources": {
+    "title": "Knowledge sources",
+    "addSource": "Add source",
+    "type": {
+      "google_drive": "Google Drive",
+      "openproject": "OpenProject",
+      "transcript": "Transcript",
+      "video": "Video",
+      "manual": "Manual document"
+    },
+    "fields": {
+      "name": "Name",
+      "folderId": "Folder ID",
+      "projectIdentifier": "Project identifier",
+      "apiUrl": "API URL",
+      "meetingId": "Meeting ID",
+      "videoUrl": "Video URL",
+      "filename": "Filename",
+      "contentType": "Content type"
+    },
+    "status": {
+      "queued": "Queued",
+      "processing": "Processing",
+      "done": "Done",
+      "error": "Error"
+    }
+  },
+  "errors": {
+    "generic": "An unexpected error occurred",
+    "network": "Network error. Check your connection.",
+    "validation": "Validation error"
+  }
+}
