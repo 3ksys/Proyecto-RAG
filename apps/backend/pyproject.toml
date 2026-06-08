@@ -1,6 +1,6 @@
 [project]
 name = "mobeats-kb"
-version = "0.7.0"
+version = "0.8.0"
 description = "Mobeats Knowledge Base — hexagonal Python/FastAPI backend"
 requires-python = ">=3.12"
 dependencies = [
@@ -21,6 +21,16 @@ dependencies = [
     "langgraph>=1.0,<2.0",
     "opentelemetry-sdk",
     "opentelemetry-instrumentation-fastapi",
+    "opentelemetry-exporter-otlp-proto-grpc",
+    "opentelemetry-instrumentation-sqlalchemy",
+    "opentelemetry-instrumentation-redis",
+    "opentelemetry-instrumentation-httpx",
+    # opentelemetry-instrumentation-aiohttp-client (B7 F2): cierra el gap de OpenSearch.
+    # AsyncOpenSearch crea AsyncOpenSearch(hosts=[...]) sin connection_class → usa AIOHttpConnection
+    # (aiohttp por defecto). Este instrumentor parchea aiohttp.ClientSession globalmente y captura
+    # todas las llamadas HTTP de OpenSearch automáticamente. No existe paquete dedicado
+    # opentelemetry-instrumentation-opensearch-py en PyPI (ADR-036).
+    "opentelemetry-instrumentation-aiohttp-client",
     "pypdf",
     "python-docx",
     "charset-normalizer",

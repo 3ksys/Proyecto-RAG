@@ -19,7 +19,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
-from pydantic import SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -56,9 +56,7 @@ class Settings(BaseSettings):
     # override this via the ``DATABASE_URL`` env var to point at a testcontainer.
     # NOTE: migrations run as the OWNER role (``mobeats_kb``); the app runtime
     # connects as ``mobeats_app`` (no BYPASSRLS) — different roles, same DB.
-    database_url: str = (
-        "postgresql+asyncpg://mobeats_kb@mobeats-kb-postgres-rw:5432/mobeats_kb"
-    )
+    database_url: str = "postgresql+asyncpg://mobeats_kb@mobeats-kb-postgres-rw:5432/mobeats_kb"
 
     # --- Runtime app database URL (B3.0) ------------------------------------- #
     # DISTINCT from ``database_url`` (owner/Alembic). This URL connects as
@@ -66,8 +64,7 @@ class Settings(BaseSettings):
     # Tests override this via the ``APP_DATABASE_URL`` env var to point at a
     # testcontainer. Production sets it from the Secret mobeats-kb-postgres-secret.
     app_database_url: str = (
-        "postgresql+asyncpg://mobeats_app:mobeats_app_local"
-        "@mobeats-kb-postgres-rw:5432/mobeats_kb"
+        "postgresql+asyncpg://mobeats_app:mobeats_app_local@mobeats-kb-postgres-rw:5432/mobeats_kb"
     )
 
     # --- Ollama embeddings (B4.1) -------------------------------------------- #
@@ -100,6 +97,28 @@ class Settings(BaseSettings):
     # opensearch-master is the default Service name from the OpenSearch chart
     # (confirmed in values-local.yaml: opensearch.enabled=true).
     opensearch_url: str = "http://opensearch-master:9200"
+
+    # --- OpenTelemetry / observabilidad (B7) --------------------------------- #
+    # OTEL_ENABLED=false desactiva TODO el bootstrap (rollback nivel 1 + tests sin
+    # colector). configure_otel() hace short-circuit en la primera línea.
+    otel_enabled: bool = False
+    # Endpoint OTLP gRPC del collector (puerto 4317, AD-B7-4). El ConfigMap K8s usa
+    # el nombre estándar OTEL_EXPORTER_OTLP_ENDPOINT → alias aquí.
+    otel_otlp_endpoint: str = Field(
+        default="http://mobeats-kb-otel-collector:4317",
+        validation_alias="OTEL_EXPORTER_OTLP_ENDPOINT",
+    )
+    # service.name del Resource. Difiere por deployment (api/worker/rag) → en K8s
+    # llega como env inline OTEL_SERVICE_NAME por workload (AD-B7-7).
+    otel_service_name: str = Field(
+        default="mobeats-kb-api",
+        validation_alias="OTEL_SERVICE_NAME",
+    )
+    # deployment.environment del Resource (local / aws / test). Reutiliza APP_ENV.
+    environment: str = Field(
+        default="local",
+        validation_alias="APP_ENV",
+    )
 
     # --- Object storage / S3 (B3.5) ----------------------------------------- #
     # Swap MinIO (local/dev) <-> AWS S3 (production) by changing these values only.

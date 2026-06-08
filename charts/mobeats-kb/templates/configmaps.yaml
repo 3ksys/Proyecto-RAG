@@ -105,3 +105,21 @@ metadata:
 data:
   endpoint: "mobeats-kb-minio:9000"
   bucket: "mobeats-kb-raw"
+---
+# ConfigMap: mobeats-kb-otel-config (B7, AD-B7-7)
+# Config OTel COMÚN a api/worker/rag. OTEL_SERVICE_NAME NO va acá (difiere por deployment
+# → env inline por workload, AD-B7-7). Montado vía envFrom (patrón ollama-config).
+# NOT gated by toggle — siempre presente. OTEL_ENABLED controla el short-circuit del backend.
+# Tres claves: OTEL_ENABLED, OTEL_EXPORTER_OTLP_ENDPOINT, OTEL_RESOURCE_ATTRIBUTES.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mobeats-kb-otel-config
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  labels:
+    {{- include "mobeats-kb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: "otel"
+data:
+  OTEL_ENABLED: {{ .Values.observability.enabled | default false | quote }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.observability.otlpEndpoint | default "http://mobeats-kb-otel-collector:4317" | quote }}
+  OTEL_RESOURCE_ATTRIBUTES: {{ printf "deployment.environment=%s" (.Values.global.env | default "local") | quote }}

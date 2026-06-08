@@ -19,8 +19,10 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from mobeats_kb import __version__
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.api.telemetry import configure_otel
 from mobeats_kb.infrastructure.persistence.postgres.session import get_engine, get_sessionmaker
 
 
@@ -63,7 +65,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 app = FastAPI(
     title="Mobeats Knowledge Base API",
-    version="0.3.1",
+    version=__version__,
     description=(
         "Multi-tenant knowledge management platform with RAG capabilities. "
         "Hexagonal architecture, cloud-agnostic (MinIO↔S3 / Valkey↔ElastiCache). "
@@ -86,6 +88,11 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Bootstrap OTel (B7 F1 — no-op si OTEL_ENABLED=false).
+# Debe ir DESPUÉS de add_middleware(CORS) y ANTES de register_exception_handlers/include_router
+# para que FastAPIInstrumentor envuelva el app antes de los middlewares/routers.
+configure_otel(app)
 
 # Map ALL exceptions to RFC 7807 application/problem+json responses (B3.1):
 #   AuthError        → 401 (WWW-Authenticate: Bearer, generic body — no auth oracle)

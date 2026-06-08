@@ -38,6 +38,15 @@ dependencies:
     version: "~5.4.0"
     condition: minio.enabled
 
+  # SigNoz — APM/observability backend (ClickHouse + query-service + frontend).
+  # Subchart oficial (https://charts.signoz.io). Gated por signoz.enabled — solo
+  # perfil FULL (≥16 GB): ClickHouse pesa ~2-4 Gi, no entra en el budget 2 Gi del
+  # minimal (AD-B7-6, R1). Versión pineada verificada 2026-06-08 (R7).
+  - name: signoz
+    repository: https://charts.signoz.io
+    version: "0.127.1"
+    condition: signoz.enabled
+
 # ---------------------------------------------------------------------------
 # Keycloak (B2.1) — NOT declared as a Helm dependency here. See ADR-018.
 #

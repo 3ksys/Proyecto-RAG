@@ -22,8 +22,12 @@ import json
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from opentelemetry import trace
+
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.state import RAGState
+
+_TRACER_NAME = __name__
 
 _VALIDATION_SYSTEM_PROMPT = (
     "You are a test-case quality reviewer. Given a test case and reference knowledge chunks, "
@@ -86,46 +90,57 @@ def make_validator(
 
         Partial update — returns {"is_valid": bool, "issues": list[str], "suggestions": list|None}.
         """
-        test_case: dict[str, Any] = state["test_case"]
-        chunks: list[RetrievedChunk] = state.get("reranked_chunks", [])  # type: ignore[assignment]
+        with trace.get_tracer(_TRACER_NAME).start_as_current_span("rag.validator") as span:
+            span.set_attribute("rag.node", "validator")
 
-        # Build numbered reference context from chunks.
-        context_parts = [
-            f"[{i}] (source: {c.source_url})\n{c.text}"
-            for i, c in enumerate(chunks, start=1)
-        ]
+            test_case: dict[str, Any] = state["test_case"]
+            chunks: list[RetrievedChunk] = state.get("reranked_chunks", [])
 
-        test_case_text = json.dumps(test_case, ensure_ascii=False, indent=2)
+            # Build numbered reference context from chunks.
+            context_parts = [
+                f"[{i}] (source: {c.source_url})\n{c.text}" for i, c in enumerate(chunks, start=1)
+            ]
 
-        if context_parts:
-            user_content = (
-                f"Test case to validate:\n{test_case_text}\n\n"
-                f"Reference knowledge:\n" + "\n\n".join(context_parts)
+            test_case_text = json.dumps(test_case, ensure_ascii=False, indent=2)
+
+            if context_parts:
+                user_content = (
+                    f"Test case to validate:\n{test_case_text}\n\n"
+                    f"Reference knowledge:\n" + "\n\n".join(context_parts)
+                )
+            else:
+                user_content = (
+                    f"Test case to validate:\n{test_case_text}\n\n"
+                    "(No reference knowledge chunks available.)"
+                )
+
+            result = await llm.generate_tool(
+                system=_VALIDATION_SYSTEM_PROMPT,
+                messages=[{"role": "user", "content": user_content}],
+                tools=[_VALIDATE_TOOL],
+                tool_choice={"type": "tool", "name": "validate"},
             )
-        else:
-            user_content = (
-                f"Test case to validate:\n{test_case_text}\n\n"
-                "(No reference knowledge chunks available.)"
-            )
 
-        result = await llm.generate_tool(
-            system=_VALIDATION_SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": user_content}],
-            tools=[_VALIDATE_TOOL],
-            tool_choice={"type": "tool", "name": "validate"},
-        )
+            # Defensive .get() on every field: the LLM tool result is untrusted. Although
+            # is_valid/issues are `required` in _VALIDATE_TOOL's schema, a model drift, a
+            # tool-routing fallback, or a future model swap could omit them — a hard subscript
+            # would surface as a raw KeyError -> 500 (leaking a stack trace). The spec
+            # (test-case-validation §validate-use-case-mapea-resultado-del-grafo) mandates
+            # "MUST NOT lanzar KeyError crudo". Degrade gracefully: is_valid=None means
+            # "could not determine", which the schema (bool | None) already allows.
+            is_valid = result.get("is_valid")
+            issues: list[str] = result.get("issues", [])
 
-        # Defensive .get() on every field: the LLM tool result is untrusted. Although
-        # is_valid/issues are `required` in _VALIDATE_TOOL's schema, a model drift, a
-        # tool-routing fallback, or a future model swap could omit them — a hard subscript
-        # would surface as a raw KeyError -> 500 (leaking a stack trace). The spec
-        # (test-case-validation §validate-use-case-mapea-resultado-del-grafo) mandates
-        # "MUST NOT lanzar KeyError crudo". Degrade gracefully: is_valid=None means
-        # "could not determine", which the schema (bool | None) already allows.
-        return {
-            "is_valid": result.get("is_valid"),
-            "issues": result.get("issues", []),
-            "suggestions": result.get("suggestions"),
-        }
+            # W9: setear atributos DENTRO del with ANTES de retornar.
+            # is_valid solo se setea si no es None (OTel no acepta None).
+            if is_valid is not None:
+                span.set_attribute("rag.is_valid", is_valid)
+            span.set_attribute("rag.issues_count", len(issues))
+
+            return {
+                "is_valid": is_valid,
+                "issues": issues,
+                "suggestions": result.get("suggestions"),
+            }
 
     return validator
