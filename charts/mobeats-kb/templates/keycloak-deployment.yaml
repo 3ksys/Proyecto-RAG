@@ -135,6 +135,19 @@ spec:
             initialDelaySeconds: 30
             periodSeconds: 10
             failureThreshold: 30
+          startupProbe:
+            # First boot runs the Quarkus augmentation build + full DB schema creation +
+            # realm import, which on a constrained CPU can exceed the liveness budget
+            # (initialDelay 60s + 10×20s = 260s). WITHOUT a startup probe the liveness
+            # probe kills Keycloak mid-init in a CrashLoop (exit 143/SIGTERM at ~260s —
+            # verified in the local-run session). The startup probe gates liveness until
+            # boot completes, giving first boot up to ~15 min.
+            httpGet:
+              path: /health/live
+              port: management
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            failureThreshold: 90
           livenessProbe:
             httpGet:
               path: /health/live

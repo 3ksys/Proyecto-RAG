@@ -39,3 +39,18 @@ tasks:
     desc: "Correr la API local (uvicorn --reload) contra los data-services port-forwardeados — necesita .env"
     cmds:
       - uv run --env-file .env uvicorn mobeats_kb.api.main:app --reload --host 0.0.0.0 --port 8000
+
+  worker:
+    desc: "Correr el worker Arq local (procesa la cola de ingesta) — necesita .env + pf:postgres/valkey/minio/opensearch/ollama"
+    cmds:
+      - uv run --env-file .env arq mobeats_kb.infrastructure.workers.main.WorkerSettings
+
+  seed:tenant:
+    desc: "Sembrar org + project (tenant) en Postgres — idempotente. Necesita .env + task pf:postgres. Ej: task backend:seed:tenant"
+    cmds:
+      - uv run --env-file .env python scripts/seed_tenant.py {{.CLI_ARGS}}
+
+  seed:source:
+    desc: "Ingestar archivos al RAG (alta + upload a MinIO). WORKER APAGADO. Necesita .env + pf:keycloak/minio + la API corriendo. Ej: task backend:seed:source -- ./guia.txt"
+    cmds:
+      - uv run --env-file .env python scripts/seed_source.py {{.CLI_ARGS}}

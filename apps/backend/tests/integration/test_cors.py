@@ -13,12 +13,82 @@ Design ref: design §7 (CORS in the backend), tasks.md 0.5.
 
 from __future__ import annotations
 
+import pytest
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
 
+from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.main import app
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.infrastructure.adapters.embedding.exceptions import (
+    EmbeddingConnectionError,
+    EmbeddingTimeoutError,
+)
+from mobeats_kb.ports.llm_port import LLMResponseError, LLMUnavailableError
 
 pytestmark = __import__("pytest").mark.integration
+
+_ORIGIN = "http://localhost:3000"
+
+
+def _app_raising(exc: Exception) -> FastAPI:
+    """A minimal app mirroring main.py's middleware order: CORS then handlers."""
+    test_app = FastAPI()
+    test_app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[_ORIGIN],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    register_exception_handlers(test_app)
+
+    @test_app.get("/boom")
+    async def _boom() -> dict[str, str]:
+        raise exc
+
+    return test_app
+
+
+class TestAiServiceErrorsCarryCors:
+    """LLM/embedding failures must return 503 WITH CORS headers (not an opaque 500).
+
+    Regression guard: handlers for ``Exception`` run in Starlette's ServerErrorMiddleware
+    (ABOVE CORS) → the 500 has no CORS header → the browser reports an opaque "CORS error".
+    Dedicated handlers for ``LLMError`` / ``EmbeddingAdapterError`` run in the
+    ExceptionMiddleware (BELOW CORS) → the 503 carries CORS → the frontend shows the message.
+    """
+
+    @pytest.mark.parametrize(
+        "exc",
+        [
+            EmbeddingTimeoutError("Ollama did not respond within 30.0s"),
+            EmbeddingConnectionError("connection refused"),
+            LLMUnavailableError("rate limited"),
+            LLMResponseError("malformed tool response"),
+        ],
+    )
+    def test_ai_failure_returns_503_with_cors_header(self, exc: Exception) -> None:
+        client = TestClient(_app_raising(exc), raise_server_exceptions=False)
+        response = client.get("/boom", headers={"Origin": _ORIGIN})
+
+        assert response.status_code == 503, (
+            f"Expected 503 for {type(exc).__name__}, got {response.status_code}"
+        )
+        assert response.headers.get("access-control-allow-origin") == _ORIGIN, (
+            f"503 for {type(exc).__name__} MUST carry the CORS allow-origin header "
+            "(else the browser sees an opaque 'CORS error')"
+        )
+        # Body is RFC 7807 with a client-safe, actionable message (no internal leak).
+        assert response.headers.get("content-type", "").startswith("application/problem+json")
+        assert "disponible" in (response.json().get("detail") or "")
+
+    def test_generic_exception_is_still_500(self) -> None:
+        """A non-AI unhandled exception still maps to the generic 500 catch-all."""
+        client = TestClient(_app_raising(ValueError("boom")), raise_server_exceptions=False)
+        response = client.get("/boom", headers={"Origin": _ORIGIN})
+        assert response.status_code == 500
 
 
 class TestCorsMiddleware:

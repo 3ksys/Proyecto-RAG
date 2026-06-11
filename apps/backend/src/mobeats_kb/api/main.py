@@ -105,8 +105,12 @@ register_exception_handlers(app)
 # ---------------------------------------------------------------------------
 # Business routers (B3.2 — Fase 3)
 # ---------------------------------------------------------------------------
-from mobeats_kb.api.routers import generate, query, sources, validate  # noqa: E402
+from mobeats_kb.api.routers import generate, projects, query, sources, validate  # noqa: E402
 
+app.include_router(
+    projects.router,
+    tags=["projects"],
+)
 app.include_router(
     sources.router,
     tags=["sources"],

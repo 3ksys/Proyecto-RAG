@@ -374,10 +374,20 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     ctx["token_counter"] = BgeTokenCounter()
 
     # B4.7: Build embedding + search adapters ONCE at startup (not per job).
+    # INGESTION embedding timeout is DECOUPLED from settings.ollama_timeout_seconds.
+    # That setting (default 30s) is tuned for the QUERY path (embed one short question,
+    # fail fast). Ingestion embeds BATCHES on CPU (~8s/chunk for bge-m3): a batch of 8
+    # takes ~60s, which blows the 30s query timeout. The worker uses a generous fixed
+    # timeout so batched CPU embedding has ample headroom regardless of the .env value.
+    _INGEST_EMBED_TIMEOUT_S = 180.0
     ctx["embedding_port"] = OllamaEmbeddingAdapter(
         base_url=settings.ollama_base_url,
         model=settings.embedding_model,
-        timeout_s=float(settings.ollama_timeout_seconds),
+        timeout_s=_INGEST_EMBED_TIMEOUT_S,
+        # 8 texts/request ≈ 60s, well under the 180s ingestion timeout. Large docs
+        # (50+ chunks) are split across many small requests instead of one giant
+        # request that always times out.
+        batch_size=8,
     )
     ctx["search_port"] = OpenSearchSearchAdapter(base_url=settings.opensearch_url)
 
@@ -445,7 +455,14 @@ class WorkerSettings:
     redis_settings = RedisSettings.from_dsn(get_settings().redis_url)
     max_tries: int = _MAX_TRIES
     retry_jobs: bool = True
-    job_timeout: int = 300
+    # job_timeout caps the WHOLE job. On CPU, embedding a 50+ chunk doc with bge-m3
+    # takes ~7s/chunk → ~400s for the biggest local docs. 300s was too short. 1800s
+    # (30 min) gives ample headroom for CPU ingestion of large BRDs. AWS/GPU is far faster.
+    job_timeout: int = 1800
+    # max_jobs=1: process documents ONE AT A TIME so each ingestion gets the full CPU.
+    # With concurrent jobs competing for the same CPU, per-request embedding time
+    # balloons and blows the per-request timeout. Sequential is predictable on CPU.
+    max_jobs: int = 1
     keep_result: int = 3600
     on_startup = _worker_startup
     on_shutdown = _worker_shutdown

@@ -11,7 +11,7 @@ Covers:
 from __future__ import annotations
 
 import pytest
-from pydantic import SecretStr, ValidationError
+from pydantic import SecretStr
 
 
 def test_settings_anthropic_api_key_is_secret_str():
@@ -39,20 +39,59 @@ def test_settings_llm_defaults():
     assert s.llm_max_tokens == 2048
 
 
-def test_settings_raises_if_anthropic_api_key_missing(monkeypatch):
-    """settings falla si anthropic_api_key no esta configurada."""
-    # Ensure the env var is NOT set
+def test_settings_anthropic_api_key_optional_defaults_none(monkeypatch):
+    """anthropic_api_key es OPCIONAL (default None) — requerida solo con provider=claude.
+
+    Contrato nuevo (provider switch): la app debe poder construir Settings sin una
+    cuenta Anthropic cuando se usa LLM_PROVIDER=ollama.
+    """
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
 
-    # Clear the lru_cache so we get a fresh Settings() call
     from mobeats_kb.api import settings as settings_module
 
     settings_module.get_settings.cache_clear()
 
     from mobeats_kb.api.settings import Settings
 
-    with pytest.raises(ValidationError):
-        Settings()
+    s = Settings()
+    assert s.anthropic_api_key is None
+    assert s.llm_provider == "claude"  # default provider
 
-    # Cleanup: reset cache so other tests are not affected
     settings_module.get_settings.cache_clear()
+
+
+def test_get_llm_adapter_claude_requires_key(monkeypatch):
+    """provider=claude sin ANTHROPIC_API_KEY → ValueError claro (no AttributeError)."""
+    monkeypatch.setenv("LLM_PROVIDER", "claude")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    from mobeats_kb.api import dependencies as deps
+    from mobeats_kb.api import settings as sm
+
+    sm.get_settings.cache_clear()
+    deps.get_llm_adapter.cache_clear()
+    try:
+        with pytest.raises(ValueError):
+            deps.get_llm_adapter()
+    finally:
+        sm.get_settings.cache_clear()
+        deps.get_llm_adapter.cache_clear()
+
+
+def test_get_llm_adapter_ollama_needs_no_key(monkeypatch):
+    """provider=ollama → OllamaLLMAdapter sin requerir ANTHROPIC_API_KEY."""
+    monkeypatch.setenv("LLM_PROVIDER", "ollama")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+
+    from mobeats_kb.api import dependencies as deps
+    from mobeats_kb.api import settings as sm
+    from mobeats_kb.infrastructure.adapters.llm.ollama_llm_adapter import OllamaLLMAdapter
+
+    sm.get_settings.cache_clear()
+    deps.get_llm_adapter.cache_clear()
+    try:
+        adapter = deps.get_llm_adapter()
+        assert isinstance(adapter, OllamaLLMAdapter)
+    finally:
+        sm.get_settings.cache_clear()
+        deps.get_llm_adapter.cache_clear()

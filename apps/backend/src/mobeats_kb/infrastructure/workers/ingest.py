@@ -110,7 +110,7 @@ async def run_ingest_source(
     content_type: str = str(config.get("content_type", "application/octet-stream"))
     filename: str = str(config.get("filename", "document"))
     language: str = str(config.get("language", "en"))
-    source_url: str = str(config.get("source_url", ""))
+    source_url: str = str(config.get("source_url", "") or config.get("filename", ""))
 
     # FINDING-3 FIX: do NOT fabricate project_id from org_id when project_ids is empty.
     # A missing project_ids is an invalid payload — fail explicitly rather than inventing

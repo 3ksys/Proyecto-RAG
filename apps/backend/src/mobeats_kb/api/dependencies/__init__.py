@@ -85,6 +85,8 @@ from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
     OllamaEmbeddingAdapter,
 )
 from mobeats_kb.infrastructure.adapters.llm.claude_adapter import ClaudeAdapter
+from mobeats_kb.infrastructure.adapters.llm.ollama_llm_adapter import OllamaLLMAdapter
+from mobeats_kb.infrastructure.adapters.llm.vertex_gemini_adapter import VertexGeminiAdapter
 
 # ---------------------------------------------------------------------------
 # Queue port (B3.4 / Fase 6 — ArqQueueAdapter backed by ArqRedis from lifespan)
@@ -264,14 +266,51 @@ def get_llm_adapter() -> LLMPort:
     Memoized: the same Anthropic AsyncAnthropic client is reused across requests,
     preserving the in-memory prompt cache and avoiding redundant client construction.
 
-    Settings (zero code change for model swap):
+    Provider switch (zero code change):
+        LLM_PROVIDER=claude  (default) → ClaudeAdapter (Anthropic, needs ANTHROPIC_API_KEY)
+        LLM_PROVIDER=ollama           → OllamaLLMAdapter (free, local, no key/billing)
+
+    Claude settings:
         LLM_MODEL=claude-sonnet-4-6  (default)
         LLM_MAX_TOKENS=2048          (default)
         ANTHROPIC_API_KEY=<secret>   (required, K8s Secret)
 
+    Ollama settings (LLM_PROVIDER=ollama):
+        OLLAMA_BASE_URL=http://mobeats-kb-ollama:11434  (default)
+        OLLAMA_CHAT_MODEL=qwen2.5                       (default; must be pulled in Ollama)
+        OLLAMA_CHAT_TIMEOUT_SECONDS=300                 (default; CPU inference is slow)
+
     Tests override this via ``app.dependency_overrides[get_llm_adapter]``.
     """
     settings = get_settings()
+    if settings.llm_provider == "ollama":
+        return OllamaLLMAdapter(
+            base_url=settings.ollama_base_url,
+            model=settings.ollama_chat_model,
+            max_tokens=settings.llm_max_tokens,
+            timeout_s=float(settings.ollama_chat_timeout_seconds),
+        )
+    if settings.llm_provider == "vertex_gemini":
+        import base64
+        import json
+
+        creds_info = None
+        if settings.gcp_key_base64 is not None:
+            creds_info = json.loads(
+                base64.b64decode(settings.gcp_key_base64.get_secret_value())
+            )
+        return VertexGeminiAdapter(
+            project_id=settings.gcp_project_id,
+            location=settings.gcp_region,
+            model=settings.gcp_model_id,
+            max_tokens=settings.llm_max_tokens,
+            credentials_info=creds_info,
+        )
+    if settings.anthropic_api_key is None:
+        raise ValueError(
+            "LLM_PROVIDER=claude requires ANTHROPIC_API_KEY to be set. "
+            "Set it in the environment, or use LLM_PROVIDER=ollama for a free local model."
+        )
     return ClaudeAdapter(
         api_key=settings.anthropic_api_key.get_secret_value(),
         model=settings.llm_model,

@@ -58,28 +58,32 @@ spec:
       # Idempotent: IF NOT EXISTS is safe on re-runs. Smoke test verifies it (R4).
       postInitApplicationSQL:
         - "CREATE EXTENSION IF NOT EXISTS vector;"
-      {{- if .Values.keycloak.enabled }}
-      # --- Keycloak dedicated DB (B2.1, design §1.2) ---
-      # postInitSQL runs in the `postgres` bootstrap DB — the ONLY place CREATE DATABASE /
-      # CREATE ROLE are valid (postInitApplicationSQL runs inside mobeats_kb and cannot create
-      # databases — gotcha inherited from ADR-017). Gated by keycloak.enabled.
+      # postInitSQL runs ONCE at PGDATA bootstrap in the `postgres` bootstrap DB as the
+      # superuser (the ONLY place CREATE DATABASE / CREATE ROLE / ALTER ROLE are valid;
+      # postInitApplicationSQL runs inside mobeats_kb and cannot). LOCAL CNPG only — AWS uses
+      # external RDS and disables this whole Cluster CR. ALWAYS present so the SUPERUSER grant
+      # below runs regardless of keycloak.enabled.
       #
-      # ⚠️ These hooks run ONCE at PGDATA bootstrap (R-new2): on a CLEAN cluster this is enough.
-      # If the B1 Cluster is already bootstrapped, the `keycloak` DB will NOT be created by a
-      # helm upgrade — create it out-of-band (idempotent psql/job) or re-bootstrap the local
-      # PGDATA (dev data is disposable). The CREATE ROLE is guarded by a DO/IF-NOT-EXISTS block so
-      # a manual re-run is safe; CREATE DATABASE cannot run inside a function block (not
-      # transaction-safe) and is only valid on the clean-bootstrap run anyway.
-      #
-      # Password is the dev throwaway from .Values.secrets.keycloak.dbPassword and MUST match the
-      # db-password key in Secret mobeats-kb-keycloak-secret (consumed by keycloak-deployment.yaml).
+      # ⚠️ These hooks run ONLY on a CLEAN PGDATA bootstrap. On an already-bootstrapped cluster
+      # they do NOT re-run on a helm upgrade — re-bootstrap the local PGDATA (dev data is
+      # disposable) or apply the equivalent SQL out-of-band.
       postInitSQL:
+        # Grant the owner role (mobeats_kb) SUPERUSER so Alembic migrations succeed on a clean
+        # bootstrap: the B2 migration creates the mobeats_app role with NOSUPERUSER / NOBYPASSRLS /
+        # NOREPLICATION, and setting those attributes REQUIRES superuser. The CNPG owner is NOT a
+        # superuser by default → "must be superuser to ..." (verified in the local-run session).
+        # The app RUNTIME connects as mobeats_app (non-superuser, RLS-enforced), so this does NOT
+        # weaken tenant isolation — it only privileges the migration/owner role. LOCAL-ONLY.
+        - "ALTER ROLE mobeats_kb SUPERUSER;"
+      {{- if .Values.keycloak.enabled }}
+        # --- Keycloak dedicated DB (B2.1, design §1.2) — appended only when keycloak is enabled ---
+        # Password = .Values.secrets.keycloak.dbPassword (MUST match the db-password key in Secret
+        # mobeats-kb-keycloak-secret, consumed by keycloak-deployment.yaml).
+        # NOTE: CNPG collapses doubled "$$" → "$" when executing postInitSQL, which breaks
+        # `DO $$ ... $$` dollar-quoting (SQLSTATE 42601). On a clean bootstrap the role cannot
+        # pre-exist, so a plain CREATE ROLE is correct and avoids any dollar-quoting.
         - >-
-          DO $$ BEGIN
-          IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'keycloak') THEN
           CREATE ROLE keycloak LOGIN PASSWORD {{ (.Values.secrets.keycloak).dbPassword | default "keycloak-db-dev-password" | squote }};
-          END IF;
-          END $$;
         - "CREATE DATABASE keycloak OWNER keycloak;"
       {{- end }}
 
