@@ -12,12 +12,20 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-06-11
+
 Observabilidad distribuida (**Bloque 7**). Trazabilidad end-to-end del pipeline RAG sobre OpenTelemetry:
 collector y SigNoz desplegados vía Helm con doble toggle, backend instrumentado con auto-instrumentación
 FastAPI/SQLAlchemy/Redis/httpx, spans custom en `ClaudeAdapter` y en cada nodo del grafo LangGraph
 (con `opentelemetry-api` inline como concern cross-cutting), y un test de pureza AST-walk que confina el
 SDK pesado (`opentelemetry.sdk`/`exporter`) fuera de las capas puras. Verificado con Strict TDD;
 `test_span_nesting` valida la traza distribuida anidada de punta a punta.
+
+Entorno local end-to-end (**local-run / Path A**). Habilita correr el RAG completo en local (data-services en
+Docker Desktop K8s + backend/worker como procesos locales) con un LLM real sin cuenta de Anthropic: nuevo
+proveedor **Gemini en Vertex AI** y un adaptador **Ollama** local, ambos detrás de `LLMPort` (cero cambios en
+dominio/RAG — demostración del patrón hexagonal). Incluye endurecimiento de los charts locales, robustez de la
+ingesta en CPU y del manejo de errores upstream, y mejoras de UX del chat (historial, markdown, selector con nombre).
 
 ### Added
 
@@ -55,6 +63,37 @@ SDK pesado (`opentelemetry.sdk`/`exporter`) fuera de las capas puras. Verificado
   `opentelemetry.sdk` o `opentelemetry.exporter` (permite `opentelemetry.trace`/`context`). Enforcement
   vía test custom porque import-linter no puede forbidear subpaquetes externos; import-linter queda SIN
   CAMBIOS (3 contratos KEPT). Ver ADR-036.
+- **LLM multi-proveedor (local-run)** — `VertexGeminiAdapter` (SDK `google-genai`, Gemini vía Vertex AI con
+  service account) y `OllamaLLMAdapter` (chat local) implementan `LLMPort`. Switch por `LLM_PROVIDER`
+  (`claude` | `ollama` | `vertex_gemini`) en `get_llm_adapter`; el `input_schema` de las tools (JSON Schema)
+  va verbatim a `FunctionDeclaration.parameters_json_schema`. SDK de Google confinado a infra (import-linter KEPT).
+- **`GET /projects` (local-run)** — devuelve `id`+`name` de los proyectos del token (RLS por GUC) para poblar
+  el selector del frontend con el nombre legible en vez del UUID.
+- **UX del chat (frontend, local-run)** — historial de preguntas/respuestas en `ChatPanel`, render de
+  **markdown** en las respuestas (viñetas/negritas/párrafos), botón "nuevo chat", selector de proyecto con
+  nombre (`useProjects`) y auto-selección del primero. Auto-login de demo gateado por
+  `NEXT_PUBLIC_DEV_AUTOLOGIN` (OFF por default — temporal, ver deuda).
+- **Tooling local** — targets de Taskfile (`worker`, `seed:tenant`, `seed:source`, `pf:keycloak`, `pf:ollama`),
+  scripts `seed_tenant.py`/`seed_source.py` y `docs/architecture/estado-actual.md`.
+
+### Fixed
+
+- **Ingesta en CPU sin timeouts (local-run)** — `embed_batch` divide en sub-lotes y el worker usa un timeout
+  de embedding desacoplado (180s) + `max_jobs=1`, evitando que documentos grandes (50+ chunks) revienten el
+  timeout por contención de CPU. `source_url` cae al `filename` cuando el config no lo trae.
+- **Errores de IA visibles en el browser (local-run)** — handlers dedicados mapean `LLMError` /
+  `EmbeddingAdapterError` a **503 con headers CORS** (corren en el `ExceptionMiddleware`, debajo del CORS
+  middleware), en vez del catch-all `Exception` → 500 que sale SIN CORS y el browser reporta como un "CORS
+  error" opaco.
+- **Charts locales (local-run)** — `startupProbe` en Keycloak (evita CrashLoop en el primer boot), readiness
+  del init de Ollama, `postInitSQL` de Postgres (rol/DB de Keycloak + SUPERUSER del owner para migraciones) y
+  recursos en `values-local`.
+
+### Known limitations / deuda
+
+- **Auto-login de demo (local-run)** — el bypass de la pantalla de Keycloak (`NEXT_PUBLIC_DEV_AUTOLOGIN`)
+  bakea credenciales throwaway en el bundle del cliente cuando está ON. Es solo para demo/local (OFF por
+  default); revisar si se mantiene gateado o se remueve antes de cualquier despliegue no-local.
 
 ### Known limitations / deuda (Bloque 7)
 
@@ -452,7 +491,8 @@ que se construyen los bloques B1–B8. Entrega el esqueleto ejecutable y las con
 - `docs/architecture/overview.md` — reemplazado por
   `docs/architecture/mobeats-knowledgebase-architecture.md`.
 
-[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.7.0...dev
+[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.8.0...dev
+[0.8.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.7.0...v0.8.0
 [0.7.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.6.0...v0.7.0
 [0.6.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.5.0...v0.6.0
 [0.5.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.4.0...v0.5.0
