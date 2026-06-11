@@ -59,11 +59,17 @@ class OllamaEmbeddingAdapter(EmbeddingPort):
         model: str = "bge-m3",
         timeout_s: float = 30.0,
         http_client: httpx.AsyncClient | None = None,
+        batch_size: int = 64,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._model = model
         self._timeout_s = timeout_s
         self._http_client = http_client
+        # Max texts per HTTP request. On CPU, bge-m3 is ~8s/chunk; a large doc sent
+        # in ONE request blows past timeout_s. Splitting into sub-batches keeps each
+        # request under the timeout. Default 64 (test inputs are tiny → one request);
+        # the worker passes a smaller value tuned to timeout_s for CPU ingestion.
+        self._batch_size = max(1, batch_size)
 
     async def embed(self, text: str, model: str | None = None) -> Embedding:
         """Generate an embedding for a single text fragment (D3 — /api/embed).
@@ -106,7 +112,12 @@ class OllamaEmbeddingAdapter(EmbeddingPort):
         if not texts:
             return []
         effective_model = model if model is not None else self._model
-        vecs = await self._post_embed(texts, effective_model)
+        # Split into sub-batches so each HTTP request stays under timeout_s.
+        # Order is preserved: sub-batches are processed sequentially and concatenated.
+        vecs: list[list[float]] = []
+        for start in range(0, len(texts), self._batch_size):
+            sub = texts[start : start + self._batch_size]
+            vecs.extend(await self._post_embed(sub, effective_model))
         return [Embedding(values=tuple(v), model=effective_model) for v in vecs]
 
     # ---------------------------------------------------------------------- #

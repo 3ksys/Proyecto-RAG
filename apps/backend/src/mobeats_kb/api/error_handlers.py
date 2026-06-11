@@ -11,6 +11,7 @@ as the SINGLE error format end-to-end (design §1.2, G5).
 | ``ForbiddenError`` (RBAC: no role/membership)| 403 | plain {"detail"}| RFC 7807 problem |
 | ``RequestValidationError`` (Pydantic/422)   | 422  | (FastAPI default)| RFC 7807 problem |
 | ``HTTPException`` (Starlette 404/etc.)      | 4xx  | (FastAPI default)| RFC 7807 problem |
+| ``LLMError`` / ``EmbeddingAdapterError``     | 503  | (raw 500)       | RFC 7807 +CORS   |
 | ``Exception`` (catch-all)                   | 500  | (raw 500)       | RFC 7807 problem |
 
 SECURITY (design §3.2 / spec §compatibilidad-handlers-b2):
@@ -37,6 +38,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
+from mobeats_kb.infrastructure.adapters.embedding.exceptions import EmbeddingAdapterError
+from mobeats_kb.ports.llm_port import LLMError
 
 logger = logging.getLogger("mobeats_kb.auth")
 
@@ -46,6 +49,11 @@ logger = logging.getLogger("mobeats_kb.auth")
 _GENERIC_401_DETAIL = "Invalid or missing credentials"
 _GENERIC_403_DETAIL = "Forbidden"
 _GENERIC_500_DETAIL = "An unexpected error occurred. Please try again later."
+# 503 for upstream AI-service failures (LLM generation / embedding). Client-safe and
+# actionable (retry); the real cause (timeout, model name, endpoint) is logged only.
+_GENERIC_503_DETAIL = (
+    "El servicio de IA no está disponible temporalmente. Reintentá en unos momentos."
+)
 _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
 
 # SECURITY: whitelist of safe, generic client-facing detail strings for each HTTP
@@ -209,6 +217,36 @@ async def _http_exception_handler(request: Request, exc: StarletteHTTPException)
 
 
 # ---------------------------------------------------------------------------
+# 503 — upstream AI service failures (LLM generation / embedding)
+# ---------------------------------------------------------------------------
+
+
+async def _service_unavailable_handler(request: Request, exc: Exception) -> JSONResponse:
+    """503 for LLM / embedding upstream failures (timeout, connection, bad response).
+
+    WHY a dedicated handler (not the Exception catch-all): Starlette routes the
+    ``Exception`` catch-all through the OUTERMOST ``ServerErrorMiddleware`` — which
+    sits ABOVE the CORS middleware, so its 500 response carries NO CORS headers and
+    the browser reports an opaque "CORS error" instead of the real failure. Handlers
+    for specific classes (``LLMError``, ``EmbeddingAdapterError``) run in the
+    ``ExceptionMiddleware``, which sits BELOW CORS — so this 503 DOES carry CORS
+    headers and the frontend can show the actionable ``detail`` message.
+
+    SECURITY: ``str(exc)`` (may carry endpoint URLs / model names / timeouts) is
+    logged, NEVER returned. The client gets the generic, retry-friendly detail.
+    """
+    logger.warning("AI service unavailable on %s: %s", request.url.path, exc)
+    problem = ProblemDetail(
+        type="about:blank",
+        title="Service Unavailable",
+        status=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=_GENERIC_503_DETAIL,
+        instance=request.url.path,
+    )
+    return _problem_response(problem)
+
+
+# ---------------------------------------------------------------------------
 # 500 — catch-all (new in B3.1)
 # ---------------------------------------------------------------------------
 
@@ -249,4 +287,8 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ForbiddenError, _forbidden_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)  # type: ignore[arg-type]
+    # AI-service failures → 503 WITH CORS headers (run in ExceptionMiddleware, below CORS).
+    # Registered BEFORE the Exception catch-all so the specific bases win by MRO.
+    app.add_exception_handler(LLMError, _service_unavailable_handler)
+    app.add_exception_handler(EmbeddingAdapterError, _service_unavailable_handler)
     app.add_exception_handler(Exception, _internal_error_handler)

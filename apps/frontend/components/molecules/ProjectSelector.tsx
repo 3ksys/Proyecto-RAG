@@ -16,6 +16,8 @@ interface ProjectSelectorProps {
   projectIds: string[];
   activeProjectId: string | null;
   onSelect: (id: string) => void;
+  /** Optional map of project_id → display name */
+  projectNames?: Record<string, string>;
 }
 
 /**
@@ -26,6 +28,7 @@ export function ProjectSelector({
   projectIds,
   activeProjectId,
   onSelect,
+  projectNames = {},
 }: ProjectSelectorProps) {
   if (projectIds.length === 0) {
     return (
@@ -44,7 +47,7 @@ export function ProjectSelector({
     >
       {projectIds.map((id) => (
         <option key={id} value={id}>
-          {id}
+          {projectNames[id] ?? id}
         </option>
       ))}
     </select>

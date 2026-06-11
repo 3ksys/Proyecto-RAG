@@ -35,7 +35,11 @@ export interface QueryInput {
  * top_k is hardcoded to 10 per design §4 and spec (backend default = 10).
  * MUST NOT hardcode the URL base — apiClient prepends NEXT_PUBLIC_API_URL.
  */
-export function useQueryKnowledge() {
+interface UseQueryKnowledgeOptions {
+  onSuccess?: (data: QueryResponse) => void;
+}
+
+export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
   return useMutation<QueryResponse, Error, QueryInput>({
     mutationFn: async ({ project_id, question }) => {
       return apiClient<QueryResponse>("/query", {
@@ -47,5 +51,6 @@ export function useQueryKnowledge() {
         }),
       });
     },
+    onSuccess: options.onSuccess,
   });
 }

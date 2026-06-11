@@ -35,6 +35,7 @@ dependencies = [
     "python-docx",
     "charset-normalizer",
     "tokenizers",
+    "google-genai>=2.8.0",
 ]
 
 [dependency-groups]
@@ -223,6 +224,10 @@ forbidden_modules = [
     # infra — domain/application/ports NUNCA la importan (el Protocol TokenCounter en
     # application/services/chunking.py queda puro). Misma lógica que httpx/opensearchpy.
     "tokenizers",
+    # VertexGeminiAdapter (infrastructure/adapters/llm/) usa el SDK google-genai
+    # (google.genai) + auth de service account (google.oauth2). El prefijo `google`
+    # los confina a infra — el RAG/dominio hablan LLMPort, nunca el SDK de Google.
+    "google",
 ]
 
 [[tool.importlinter.contracts]]

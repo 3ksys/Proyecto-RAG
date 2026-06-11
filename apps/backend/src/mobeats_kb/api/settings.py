@@ -75,6 +75,12 @@ class Settings(BaseSettings):
     embedding_model: str = "bge-m3"
     # HTTP timeout for embed_batch calls (D7: aggressive, rollback-on-timeout).
     ollama_timeout_seconds: int = 30
+    # Chat/instruct model for the OllamaLLMAdapter (LLM_PROVIDER=ollama). Must be pulled
+    # in Ollama (e.g. `ollama pull qwen2.5`). Distinct from embedding_model (bge-m3).
+    ollama_chat_model: str = "qwen2.5"
+    # HTTP timeout for Ollama chat generation. Generous — CPU inference is slow and the
+    # cold first token can take tens of seconds (distinct from the 30s embedding timeout).
+    ollama_chat_timeout_seconds: int = 300
 
     # --- Frontend CORS origin (B6 — additive) -------------------------------- #
     # Allow the frontend dev server (http://localhost:3000) by default.
@@ -83,15 +89,34 @@ class Settings(BaseSettings):
     frontend_origin: str = "http://localhost:3000"
 
     # --- Anthropic / LLM (B5.1) ---------------------------------------------- #
-    # ``anthropic_api_key`` has NO default — must be set explicitly (K8s Secret
-    # ``mobeats-kb-anthropic-secret`` in production, ``ANTHROPIC_API_KEY`` in local
-    # dev). Using ``SecretStr`` ensures the value is never exposed in logs or repr.
-    anthropic_api_key: SecretStr
+    # ``anthropic_api_key`` is OPTIONAL: required ONLY when ``llm_provider`` is
+    # "claude" — the composition root ``get_llm_adapter`` enforces that. With
+    # ``llm_provider="ollama"`` the app runs with no Anthropic account at all.
+    # In production set it via the K8s Secret ``mobeats-kb-anthropic-secret`` /
+    # ``ANTHROPIC_API_KEY``. ``SecretStr`` ensures the value is never logged.
+    anthropic_api_key: SecretStr | None = None
     # Model to use for generation. Swap to a newer model by changing this env var
     # only — zero code changes (design §2 D-llm, swappable to Bedrock).
     llm_model: str = "claude-sonnet-4-6"
     # Maximum tokens in the LLM response. Overridable per request in generate().
     llm_max_tokens: int = 2048
+    # LLM provider switch: "claude" (default, Anthropic) | "ollama" (free, local) |
+    # "vertex_gemini" (Google Vertex AI Gemini, billed via GCP — no Anthropic account).
+    # The composition root (get_llm_adapter) branches on this.
+    llm_provider: str = "claude"
+
+    # --- Google Vertex AI / Gemini (LLM_PROVIDER=vertex_gemini) --------------- #
+    # Gemini served through Vertex AI, authenticated with a GCP service account.
+    # Billing goes through GCP — no Anthropic credits needed.
+    #   GCP_PROJECT_ID : GCP project hosting Vertex (e.g. "atlantic-dev-465423").
+    #   GCP_REGION     : Vertex region (e.g. "us-central1").
+    #   GCP_MODEL_ID   : Gemini model id (e.g. "gemini-2.5-flash").
+    #   GCP_KEY_BASE64 : base64 of the service-account JSON key. SecretStr → never logged.
+    #                    When unset, the client falls back to ADC (gcloud auth ...).
+    gcp_project_id: str = ""
+    gcp_region: str = "us-central1"
+    gcp_model_id: str = "gemini-2.5-flash"
+    gcp_key_base64: SecretStr | None = None
 
     # --- OpenSearch (B4.5) --------------------------------------------------- #
     # opensearch-master is the default Service name from the OpenSearch chart

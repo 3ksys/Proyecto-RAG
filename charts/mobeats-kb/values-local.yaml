@@ -220,12 +220,20 @@ valkey:
     className: "hostpath"   # Docker Desktop hostpath — data in Docker VM
     requestedSize: "1Gi"
 
+  # NOTE: the valkey-io chart HARDCODES its liveness/startup probe as
+  # `exec: valkey-cli ping` with NO timeoutSeconds (k8s defaults to 1s) and does not
+  # expose it via values. At cpu limit 200m the throttled probe command took >1s →
+  # 3 failures → SIGTERM → CrashLoop (verified in the local-run session). Raising the
+  # CPU limit lets `valkey-cli ping` answer within the 1s probe timeout. If it ever
+  # still flakes, patch in vivo:
+  #   kubectl patch deploy mobeats-kb-valkey -n mobeats-kb-local --type=json \
+  #     -p='[{"op":"replace","path":"/spec/template/spec/containers/0/livenessProbe/timeoutSeconds","value":5}]'
   resources:
     requests:
-      cpu: "50m"
+      cpu: "100m"
       memory: "64Mi"
     limits:
-      cpu: "200m"
+      cpu: "1"
       memory: "256Mi"
 
 # ---------------------------------------------------------------------------
@@ -244,13 +252,16 @@ ollama:
   replicaCount: 1
   persistence:
     storageClass: "hostpath"   # Docker Desktop hostpath (data in Docker VM)
-    size: "2Gi"                # bge-m3 GGUF ~1.2 GB; 2Gi = comfortable headroom
+    size: "8Gi"                # bge-m3 (~1.2GB) + chat model(s) (qwen2.5 0.5b/3b) persisted together
   resources:
     requests:
-      memory: "1Gi"
+      memory: "2Gi"
       cpu: "250m"
     limits:
-      memory: "4Gi"
+      # 8Gi (was 4Gi): a chat model (e.g. qwen2.5:3b ~1.8GB) + bge-m3 (~2GB) loaded
+      # at the same time exceed 4Gi → the llama runner is OOMKilled ("signal: killed").
+      # Verified in the local-run session. The node has 32GB, so 8Gi is comfortable.
+      memory: "8Gi"
       cpu: "2"
 
 # ---------------------------------------------------------------------------

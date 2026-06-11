@@ -71,3 +71,10 @@ node_modules/
 .cache/
 dist/
 .npm/
+
+# =============================================================================
+# Local sample documents — test/demo ingestion inputs (NOT source code).
+# Real client BRDs (Moova, MercadoPago, etc.) and throwaway test docs live here;
+# they are ingested locally but MUST NOT be committed (client data + repo bloat).
+# =============================================================================
+apps/backend/sample-docs/

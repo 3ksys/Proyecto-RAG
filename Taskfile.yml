@@ -113,9 +113,22 @@ tasks:
       - kubectl port-forward svc/opensearch-cluster-master 9200:9200 -n {{.NAMESPACE}}
 
   pf:minio:
-    desc: "Port-forward MinIO API (S3) → localhost:9000 and Console → localhost:9001"
+    # NOTE: the MinIO Service exposes only the S3 API port (9000), NOT the console (9001).
+    # Forwarding 9001 too makes the whole `kubectl port-forward` fail ("Service does not have
+    # a service port 9001") — verified in the local-run session. Forward 9000 only.
+    desc: "Port-forward MinIO S3 API → localhost:9000"
     cmds:
-      - kubectl port-forward svc/mobeats-kb-minio 9000:9000 9001:9001 -n {{.NAMESPACE}}
+      - kubectl port-forward svc/mobeats-kb-minio 9000:9000 -n {{.NAMESPACE}}
+
+  pf:keycloak:
+    desc: "Port-forward Keycloak → localhost:8080 (perfil full; auth OIDC para correr el backend local)"
+    cmds:
+      - kubectl port-forward svc/mobeats-kb-keycloak 8080:8080 -n {{.NAMESPACE}}
+
+  pf:ollama:
+    desc: "Port-forward Ollama → localhost:11434 (perfil full; embeddings bge-m3)"
+    cmds:
+      - kubectl port-forward svc/mobeats-kb-ollama 11434:11434 -n {{.NAMESPACE}}
 
   lint:
     desc: "Lint everything — delegates to backend:lint (ruff + mypy + import-linter)"

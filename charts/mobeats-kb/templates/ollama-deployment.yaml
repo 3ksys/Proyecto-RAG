@@ -56,9 +56,12 @@ spec:
               echo "[init] Starting ollama server for model pull..."
               ollama serve &
               SERVER_PID=$!
-              # Wait until the Ollama HTTP API is ready (up to 60 s)
+              # Wait until the Ollama server is ready (up to 60 s).
+              # Use `ollama list` (the CLI hits the local server) — the ollama/ollama
+              # image does NOT ship curl, so a curl-based check never succeeds and the
+              # init container loops until it aborts (verified in the local-run session).
               RETRIES=0
-              until curl -sf http://localhost:11434/api/tags > /dev/null 2>&1; do
+              until ollama list > /dev/null 2>&1; do
                 RETRIES=$((RETRIES + 1))
                 if [ "$RETRIES" -ge 30 ]; then
                   echo "[init] Ollama server did not start in time — aborting"

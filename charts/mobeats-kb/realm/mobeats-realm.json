@@ -115,16 +115,18 @@
       "publicClient": true,
       "bearerOnly": false,
       "standardFlowEnabled": true,
-      "directAccessGrantsEnabled": false,
+      "directAccessGrantsEnabled": true,
       "serviceAccountsEnabled": false,
       "fullScopeAllowed": false,
       "redirectUris": [
         "http://kb.local/*",
-        "http://localhost:5173/*"
+        "http://localhost:5173/*",
+        "http://localhost:3000/*"
       ],
       "webOrigins": [
         "http://kb.local",
-        "http://localhost:5173"
+        "http://localhost:5173",
+        "http://localhost:3000"
       ],
       "attributes": {
         "post.logout.redirect.uris": "http://kb.local/*##http://localhost:5173/*"
@@ -185,6 +187,28 @@
             "id.token.claim": "false",
             "access.token.claim": "true"
           }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "analyst-local",
+      "enabled": true,
+      "emailVerified": true,
+      "email": "analyst-local@mobeats.test",
+      "firstName": "Analyst",
+      "lastName": "Local",
+      "attributes": {
+        "org_id": ["00000000-0000-0000-0000-0000000000a1"],
+        "project_ids": ["00000000-0000-0000-0000-0000000000b1"],
+        "roles_json": ["{\"00000000-0000-0000-0000-0000000000b1\":\"analyst\"}"]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "analyst-local-dev",
+          "temporary": false
         }
       ]
     }

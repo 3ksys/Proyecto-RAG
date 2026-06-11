@@ -63,6 +63,50 @@ export async function login(): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// devAutoLogin — TEMPORARY demo bypass (gated by NEXT_PUBLIC_DEV_AUTOLOGIN)
+// ---------------------------------------------------------------------------
+
+/**
+ * DEV/DEMO ONLY — skips the interactive Keycloak login by obtaining a REAL token
+ * via the OAuth2 Resource Owner Password grant (Direct Access Grants) for the seeded
+ * local user, then seeding authStore directly. Returns true if a session was set.
+ *
+ * Gated by NEXT_PUBLIC_DEV_AUTOLOGIN === "true" — when off, the normal PKCE login is
+ * untouched. NEVER enable outside local/demo: it bakes throwaway dev credentials into
+ * the client bundle and bypasses the interactive flow. The token IS real (Keycloak
+ * still validates it on the backend), so this is purely a UX shortcut, not an auth hole.
+ */
+export async function devAutoLogin(): Promise<boolean> {
+  if (process.env.NEXT_PUBLIC_DEV_AUTOLOGIN !== "true") return false;
+
+  const issuer = process.env.NEXT_PUBLIC_OIDC_ISSUER ?? "";
+  const clientId = process.env.NEXT_PUBLIC_OIDC_CLIENT_ID ?? "";
+  const username = process.env.NEXT_PUBLIC_DEV_USERNAME ?? "analyst-local";
+  const password = process.env.NEXT_PUBLIC_DEV_PASSWORD ?? "analyst-local-dev";
+
+  try {
+    const resp = await fetch(`${issuer}/protocol/openid-connect/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        grant_type: "password",
+        username,
+        password,
+        scope: "openid profile email",
+      }),
+    });
+    if (!resp.ok) return false;
+    const data: { access_token?: string } = await resp.json();
+    if (!data.access_token) return false;
+    authStore.getState().setSession(data.access_token);
+    return authStore.getState().status === "authed";
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // handleCallback — exchanges authorization code for tokens
 // ---------------------------------------------------------------------------
 
