@@ -101,9 +101,25 @@ class Settings(BaseSettings):
     # Maximum tokens in the LLM response. Overridable per request in generate().
     llm_max_tokens: int = 2048
     # LLM provider switch: "claude" (default, Anthropic) | "ollama" (free, local) |
-    # "vertex_gemini" (Google Vertex AI Gemini, billed via GCP — no Anthropic account).
+    # "vertex_gemini" (Google Vertex AI Gemini, billed via GCP — no Anthropic account) |
+    # "bedrock" (Claude on Amazon Bedrock, AWS-native, auth via IAM/IRSA — no API key).
     # The composition root (get_llm_adapter) branches on this.
     llm_provider: str = "claude"
+
+    # --- Amazon Bedrock / Claude (LLM_PROVIDER=bedrock, B8 / AWS) ------------- #
+    # Claude served through Amazon Bedrock. Speaks the SAME Anthropic Messages API
+    # as the direct Anthropic path, so it reuses the Claude adapter shape via
+    # AsyncAnthropicBedrock. Authentication is the AWS credential chain (IRSA on
+    # EKS / instance profile / AWS_PROFILE locally) — NO API key. The pod's IAM
+    # role needs bedrock:InvokeModel (+ ...WithResponseStream for stream()).
+    #   BEDROCK_REGION   : AWS region serving the model (e.g. "us-east-1").
+    #   BEDROCK_MODEL_ID : Bedrock model id / inference profile. Override per the
+    #                      models enabled in your account ("request model access").
+    #                      For Claude 4.x use a regional inference profile such as
+    #                      "us.anthropic.claude-sonnet-4-...". The default targets
+    #                      Claude 3.5 Sonnet v2 (stable, widely available).
+    bedrock_region: str = "us-east-1"
+    bedrock_model_id: str = "anthropic.claude-3-5-sonnet-20241022-v2:0"
 
     # --- Google Vertex AI / Gemini (LLM_PROVIDER=vertex_gemini) --------------- #
     # Gemini served through Vertex AI, authenticated with a GCP service account.

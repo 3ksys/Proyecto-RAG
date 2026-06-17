@@ -84,6 +84,7 @@ from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
 from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
     OllamaEmbeddingAdapter,
 )
+from mobeats_kb.infrastructure.adapters.llm.bedrock_adapter import BedrockAdapter
 from mobeats_kb.infrastructure.adapters.llm.claude_adapter import ClaudeAdapter
 from mobeats_kb.infrastructure.adapters.llm.ollama_llm_adapter import OllamaLLMAdapter
 from mobeats_kb.infrastructure.adapters.llm.vertex_gemini_adapter import VertexGeminiAdapter
@@ -267,8 +268,10 @@ def get_llm_adapter() -> LLMPort:
     preserving the in-memory prompt cache and avoiding redundant client construction.
 
     Provider switch (zero code change):
-        LLM_PROVIDER=claude  (default) → ClaudeAdapter (Anthropic, needs ANTHROPIC_API_KEY)
-        LLM_PROVIDER=ollama           → OllamaLLMAdapter (free, local, no key/billing)
+        LLM_PROVIDER=claude   (default) → ClaudeAdapter (Anthropic, needs ANTHROPIC_API_KEY)
+        LLM_PROVIDER=ollama            → OllamaLLMAdapter (free, local, no key/billing)
+        LLM_PROVIDER=vertex_gemini     → VertexGeminiAdapter (Gemini via Vertex, GCP billing)
+        LLM_PROVIDER=bedrock           → BedrockAdapter (Claude on Bedrock, AWS IAM/IRSA, no key)
 
     Claude settings:
         LLM_MODEL=claude-sonnet-4-6  (default)
@@ -280,6 +283,11 @@ def get_llm_adapter() -> LLMPort:
         OLLAMA_CHAT_MODEL=qwen2.5                       (default; must be pulled in Ollama)
         OLLAMA_CHAT_TIMEOUT_SECONDS=300                 (default; CPU inference is slow)
 
+    Bedrock settings (LLM_PROVIDER=bedrock):
+        BEDROCK_REGION=us-east-1                              (default)
+        BEDROCK_MODEL_ID=anthropic.claude-3-5-sonnet-...      (default; override per account)
+        (no key — auth via the AWS credential chain: IRSA on EKS / instance profile / env)
+
     Tests override this via ``app.dependency_overrides[get_llm_adapter]``.
     """
     settings = get_settings()
@@ -289,6 +297,12 @@ def get_llm_adapter() -> LLMPort:
             model=settings.ollama_chat_model,
             max_tokens=settings.llm_max_tokens,
             timeout_s=float(settings.ollama_chat_timeout_seconds),
+        )
+    if settings.llm_provider == "bedrock":
+        return BedrockAdapter(
+            region=settings.bedrock_region,
+            model=settings.bedrock_model_id,
+            max_tokens=settings.llm_max_tokens,
         )
     if settings.llm_provider == "vertex_gemini":
         import base64
