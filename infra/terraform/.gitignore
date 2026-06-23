@@ -17,4 +17,6 @@ override.tf.json
 *.auto.tfvars
 secrets.tfvars
 
-# SÍ se versiona: .terraform.lock.hcl (lock de providers, reproducibilidad)
+# SÍ se versiona el lock de providers (reproducibilidad). El .gitignore raíz lo
+# ignora globalmente; acá lo re-incluimos solo para este stack.
+!.terraform.lock.hcl
