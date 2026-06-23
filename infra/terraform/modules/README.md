@@ -1,22 +1,31 @@
-# infra/terraform/modules — Scaffold (B0)
+# infra/terraform/modules — Módulos del stack mobeats-kb (RAG)
 
-> Este directorio es un scaffold vacío. El contenido se completa en **B8** (EKS + AWS infra).
+> Stack del RAG (B8). **La red es EXTERNA**: la VPC/subnets/NAT las provee el stack
+> `vpcs` de Tekiio y se consumen **read-only** vía `terraform_remote_state`
+> (ver `../remote-state.tf`). **NO hay módulo `network`** — este stack no crea red.
+> Estrategia y rationale en [ADR-037](../../../docs/adr/ADR-037-iac-terraform-stack-strategy.md).
 
 ## Módulos planificados
 
 | Módulo | Descripción |
 |--------|-------------|
-| `network/` | VPC, subnets, security groups |
-| `eks/` | Cluster EKS + node groups |
-| `data/` | RDS+pgvector, ElastiCache, OpenSearch Service |
-| `registry/` | ECR (espejo del Container Registry de GitLab si aplica) |
+| `registry/` | ECR (repos `api`/`frontend`). Autónomo — no depende de la red. |
+| `security/` | Security Groups propios del RAG (EKS↔RDS/cache/OpenSearch). **Reemplaza al `network` del scaffold B0** — la red no se crea acá. |
+| `eks/` | Cluster EKS + node groups CPU (app-pods + Ollama embeddings) + OIDC/IRSA. |
+| `data/` | RDS PostgreSQL+pgvector · ElastiCache (Valkey) · OpenSearch Service · S3. |
+| `cognito/` | User pool + app client (`clientId = mobeats-backend`). |
+| `iam/` | Roles IRSA: `api`→S3 + `bedrock:InvokeModel` · External Secrets→Secrets Manager · ALB Controller. |
 
 ## Convención
 
-Cada módulo es reutilizable por entorno (`environments/staging/`, `environments/prod/`).
-El patrón "módulos reutilizables + composición por entorno" evita copy-paste entre staging y prod.
+- **Stack único** en `infra/terraform/` (raíz). Los módulos se componen desde el `main.tf` raíz.
+- **Entornos por WORKSPACE** de Terraform (`staging`/`prod`) con `../envs/<env>.tfvars`.
+  **NO** por carpetas `environments/` (derogado por ADR-037 — alinea con la convención de Tekiio).
+- State en el bucket compartido `tekiio-terraform-state`, key propia `terraform-mobeats-kb/`,
+  lock nativo S3 (`use_lockfile`). El deploy de la app (Helm) es **separado** del Terraform.
 
 ## Referencias
 
-- `docs/adr/ADR-014-monorepo-structure.md`
-- `openspec/changes/` — roadmap de implementación
+- [`docs/adr/ADR-037-iac-terraform-stack-strategy.md`](../../../docs/adr/ADR-037-iac-terraform-stack-strategy.md) — estrategia IaC
+- [`docs/adr/ADR-014-monorepo-structure.md`](../../../docs/adr/ADR-014-monorepo-structure.md) — monorepo
+- [`docs/architecture/b8-network-design.md`](../../../docs/architecture/b8-network-design.md) — diseño de red / requisitos a Infra
