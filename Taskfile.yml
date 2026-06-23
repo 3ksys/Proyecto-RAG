@@ -130,6 +130,36 @@ tasks:
     cmds:
       - kubectl port-forward svc/mobeats-kb-ollama 11434:11434 -n {{.NAMESPACE}}
 
+  # ---------------------------------------------------------------------------
+  # Path B local (app-pods api/worker/frontend DENTRO del cluster) — ciclo up/down.
+  # Delegan en scripts/pathb.ps1 (maneja los 3 port-forwards en background, que Task
+  # no puede sostener en foreground). NO borran datos. Windows / Docker Desktop.
+  # ---------------------------------------------------------------------------
+  pathb:deploy:
+    desc: "Path B: helm upgrade (instala/actualiza app-pods con imagen local). 1ra vez o tras cambios del chart."
+    cmds:
+      - powershell -ExecutionPolicy Bypass -File scripts/pathb.ps1 deploy
+
+  pathb:up:
+    desc: "Path B: escala app-pods a 1 + levanta port-forwards (frontend:3000 api:8000 keycloak:8080)"
+    cmds:
+      - powershell -ExecutionPolicy Bypass -File scripts/pathb.ps1 up
+
+  pathb:down:
+    desc: "Path B: baja port-forwards + escala app-pods a 0 (libera RAM; datos y data-services INTACTOS)"
+    cmds:
+      - powershell -ExecutionPolicy Bypass -File scripts/pathb.ps1 down
+
+  pathb:pf:
+    desc: "Path B: (re)levanta solo los port-forwards del browser"
+    cmds:
+      - powershell -ExecutionPolicy Bypass -File scripts/pathb.ps1 pf
+
+  pathb:status:
+    desc: "Path B: estado de los app-pods + port-forwards activos"
+    cmds:
+      - powershell -ExecutionPolicy Bypass -File scripts/pathb.ps1 status
+
   lint:
     desc: "Lint everything — delegates to backend:lint (ruff + mypy + import-linter)"
     cmds:
@@ -139,3 +169,46 @@ tasks:
     desc: "Run all tests — delegates to backend:test (pytest with coverage)"
     cmds:
       - task: backend:test
+
+  # ---------------------------------------------------------------------------
+  # Terraform (B8 — infra AWS). Requiere `terraform` en el PATH. Para plan/apply
+  # hacen falta credenciales AWS + acceso al backend S3 (bucket de Tekiio).
+  # Entornos por WORKSPACE (staging/prod) — ver ADR-037. Patrón igual al de vpcs.
+  # ---------------------------------------------------------------------------
+  infra:fmt:
+    desc: "Terraform: formatea los .tf (recursivo)"
+    dir: infra/terraform
+    cmds:
+      - terraform fmt -recursive
+
+  infra:validate:
+    desc: "Terraform: valida sintaxis/tipos/refs SIN tocar AWS (fmt -check + init -backend=false + validate)"
+    dir: infra/terraform
+    cmds:
+      - terraform fmt -recursive -check
+      - terraform init -backend=false -input=false
+      - terraform validate
+
+  infra:plan:
+    desc: "Terraform: plan de un entorno (requiere AWS + backend). Uso: task infra:plan ENV=staging"
+    dir: infra/terraform
+    vars:
+      ENV: '{{.ENV | default "staging"}}'
+    cmds:
+      - terraform init -input=false
+      - terraform workspace select {{.ENV}} || terraform workspace new {{.ENV}}
+      - terraform plan -input=false -var-file="envs/{{.ENV}}.tfvars" -out="plan-{{.ENV}}.tfplan"
+
+  infra:apply:
+    desc: "Terraform: apply del plan generado. Uso: task infra:apply ENV=staging"
+    dir: infra/terraform
+    vars:
+      ENV: '{{.ENV | default "staging"}}'
+    cmds:
+      - terraform apply -input=false "plan-{{.ENV}}.tfplan"
+
+  infra:scan:
+    desc: "Terraform: security scan con tflint + trivy (requiere instalar herramientas)"
+    dir: infra/terraform
+    cmds:
+      - echo "Placeholder - tflint y trivy scans (implementar cuando estén instaladas)"
