@@ -5,8 +5,13 @@ terraform {
 
   required_providers {
     aws = {
-      source  = "hashicorp/aws"
-      version = ">= 6.0"
+      source = "hashicorp/aws"
+      # >= 6.42 lo EXIGE el módulo terraform-aws-modules/eks v21 (ADR-037 / verificado context7).
+      version = ">= 6.42"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = ">= 3.0"
     }
   }
 }

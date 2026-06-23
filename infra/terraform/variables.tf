@@ -19,6 +19,16 @@ variable "region" {
   default     = "us-east-1"
 }
 
+variable "kubernetes_version" {
+  description = <<-EOT
+    Versión de Kubernetes del cluster EKS. Default 1.34 (1.33 sale de standard support
+    de EKS el 29-jul-2026 → caería a extended support, 6x el costo del control plane).
+    Confirmar minors en standard support de EKS el día del apply. Ver ADR-037.
+  EOT
+  type        = string
+  default     = "1.34"
+}
+
 #############################################################
 # Consumo de la red compartida (stack vpcs de Tekiio)       #
 # Ver ADR-037 + b8-network-design.md.                       #
@@ -34,6 +44,23 @@ variable "vpcs_state_key" {
   description = "Key (base, sin prefijo de workspace) del state del stack vpcs."
   type        = string
   default     = "terraform-vpcs/terraform.tfstate"
+}
+
+variable "s3_bucket_name" {
+  description = "Nombre (global) del bucket S3 de documentos raw. Por entorno (ej. mobeats-kb-staging-raw)."
+  type        = string
+}
+
+variable "cognito_callback_urls" {
+  description = "Callback URLs OAuth del frontend (SPA). Ajustar al dominio real de staging."
+  type        = list(string)
+  default     = ["http://localhost:3000/auth/callback"]
+}
+
+variable "cognito_logout_urls" {
+  description = "Logout URLs OAuth del frontend."
+  type        = list(string)
+  default     = ["http://localhost:3000"]
 }
 
 variable "vpcs_workspace" {

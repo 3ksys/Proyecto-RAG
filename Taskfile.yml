@@ -207,8 +207,14 @@ tasks:
     cmds:
       - terraform apply -input=false "plan-{{.ENV}}.tfplan"
 
-  infra:scan:
-    desc: "Terraform: security scan con tflint + trivy (requiere instalar herramientas)"
+  infra:lint:
+    desc: "Terraform: buenas prácticas con tflint (requiere tflint en el PATH)"
     dir: infra/terraform
     cmds:
-      - echo "Placeholder - tflint y trivy scans (implementar cuando estén instaladas)"
+      - tflint --recursive --config "{{.TASKFILE_DIR}}/infra/terraform/.tflint.hcl"
+
+  infra:scan:
+    desc: "Terraform: security scan de IaC con trivy (HIGH/CRITICAL; requiere trivy en el PATH)"
+    dir: infra/terraform
+    cmds:
+      - trivy config . --tf-exclude-downloaded-modules --skip-dirs "**/.terraform/**" --severity HIGH,CRITICAL --exit-code 1

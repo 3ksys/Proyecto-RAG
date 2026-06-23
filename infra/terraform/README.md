@@ -106,7 +106,8 @@ FASE 0 · Coordinar con DevOps (BLOQUEANTE, en paralelo)
   - VPC endpoints (ECR/S3/Bedrock/Secrets/STS) y/o NAT por AZ
 
 FASE 1 · Escribir módulos (orden por dependencia)
-  registry -> security -> iam -> data -> eks -> cognito  +  main.tf + outputs.tf
+  registry -> security -> eks -> data -> cognito -> iam  +  main.tf + outputs.tf
+  (iam AL FINAL: IRSA depende del OIDC del cluster (eks) y del bucket S3 (data))
 
 FASE 2 · Validar local
   terraform fmt + init -backend=false + validate

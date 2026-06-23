@@ -27,11 +27,11 @@ data "terraform_remote_state" "vpcs" {
 # contrato de outputs de vpcs (coordinar con DevOps; ver b8-network-design.md §3 / §5).
 locals {
   vpc_id          = data.terraform_remote_state.vpcs.outputs.vpc_id
-  vpc_cidr_block  = data.terraform_remote_state.vpcs.outputs.vpc_cidr_block
   private_subnets = data.terraform_remote_state.vpcs.outputs.private_subnets
-  public_subnets  = data.terraform_remote_state.vpcs.outputs.public_subnets
-  web_sg_id       = data.terraform_remote_state.vpcs.outputs.web_security_group_id
 
-  # Naming derivado (mismo patrón que vpcs-main: "${project}-${environment}-*").
+  # Naming derivado (mismo patrón que vpcs-main: <project>-<environment>-*).
   cluster_name = "${var.project}-${var.environment}"
+
+  # Disponibles en el remote_state cuando se necesiten (hoy sin uso → se omiten
+  # para no dejar locals muertos): vpc_cidr_block, public_subnets, web_security_group_id.
 }

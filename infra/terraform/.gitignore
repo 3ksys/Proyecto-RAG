@@ -1,0 +1,20 @@
+# Terraform — directorios y estado locales (NO versionar)
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfplan.*
+crash.log
+crash.*.log
+
+# Overrides locales
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Variables sensibles (los envs/*.tfvars del repo NO traen secretos; esto es por las dudas)
+*.auto.tfvars
+secrets.tfvars
+
+# SÍ se versiona: .terraform.lock.hcl (lock de providers, reproducibilidad)
