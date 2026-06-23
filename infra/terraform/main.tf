@@ -53,7 +53,7 @@ module "eks" {
 ################################################################################
 # Data — RDS+pgvector · ElastiCache Valkey · OpenSearch · S3.
 # Consume la red (subnets) y los SGs de security/. Expone endpoints para Helm
-# (values-staging.yaml) y ARNs para iam/. OpenSearch con IAM/SigV4 (sin FGAC).
+# (values-dev.yaml) y ARNs para iam/. OpenSearch con IAM/SigV4 (sin FGAC).
 ################################################################################
 module "data" {
   source = "./modules/data"
@@ -69,13 +69,13 @@ module "data" {
   opensearch_security_group_id = module.security.opensearch_security_group_id
 
   s3_bucket_name = var.s3_bucket_name
-  # staging efímero permite destroy limpio; prod nunca lo hereda.
+  # dev efímero permite destroy limpio; prod nunca lo hereda.
   s3_force_destroy = var.environment != "prod"
 }
 
 ################################################################################
 # Cognito — IdP del RAG en AWS (reemplaza Keycloak). Expone issuer/jwks/client_id
-# para el bloque auth de values-staging.yaml. audience efectivo = frontend_client_id.
+# para el bloque auth de values-dev.yaml. audience efectivo = frontend_client_id.
 ################################################################################
 module "cognito" {
   source = "./modules/cognito"

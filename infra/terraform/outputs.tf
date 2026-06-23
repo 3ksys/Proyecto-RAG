@@ -31,7 +31,7 @@ output "eks_oidc_provider_arn" {
 }
 
 ################################################################################
-# Data — endpoints para values-staging.yaml de Helm (hoy REPLACE_ME).
+# Data — endpoints para values-dev.yaml de Helm (hoy REPLACE_ME).
 ################################################################################
 output "data_rds_host" {
   description = "→ externalPostgres.host"
@@ -54,7 +54,7 @@ output "data_s3_bucket" {
 }
 
 ################################################################################
-# Cognito — bloque auth de values-staging.yaml.
+# Cognito — bloque auth de values-dev.yaml.
 ################################################################################
 output "cognito_issuer" {
   description = "→ auth.issuer"

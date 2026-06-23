@@ -1,6 +1,6 @@
 #############################################################
 # Módulo cognito — outputs                                  #
-# Rellenan el bloque auth de values-staging.yaml.            #
+# Rellenan el bloque auth de values-dev.yaml.            #
 #############################################################
 
 output "user_pool_id" {

@@ -19,7 +19,7 @@
 ## Convención
 
 - **Stack único** en `infra/terraform/` (raíz). Los módulos se componen desde el `main.tf` raíz.
-- **Entornos por WORKSPACE** de Terraform (`staging`/`prod`) con `../envs/<env>.tfvars`.
+- **Entornos por WORKSPACE** de Terraform (`dev`/`prod`) con `../envs/<env>.tfvars`.
   **NO** por carpetas `environments/` (derogado por ADR-037 — alinea con la convención de Tekiio).
 - State en el bucket compartido `tekiio-terraform-state`, key propia `terraform-mobeats-kb/`,
   lock nativo S3 (`use_lockfile`). El deploy de la app (Helm) es **separado** del Terraform.

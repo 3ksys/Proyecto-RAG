@@ -1,9 +1,9 @@
-# B8 — Diseño de red (staging) · Requisitos para el equipo de Infraestructura
+# B8 — Diseño de red (dev) · Requisitos para el equipo de Infraestructura
 
 | Campo | Valor |
 |-------|-------|
 | Proyecto | Mobeats Knowledge Base |
-| Bloque | **B8 — AWS / producción** (entorno: **staging**) |
+| Bloque | **B8 — AWS / producción** (entorno: **dev**) |
 | Fecha | 2026-06-22 |
 | Estado | **Propuesta / Draft** — para revisión del equipo de Infra |
 | Premisa | La **VPC + subnets** y el **state backend de Terraform** (bucket S3 compartido con **lock nativo `use_lockfile`**, sin DynamoDB — según la convención de Tekiio) son **recursos compartidos**: los aprovisiona el equipo de Infra, **no** el Terraform de la aplicación. Este documento describe **qué necesita** la solución de esa red compartida. Ver [ADR-037](../adr/ADR-037-iac-terraform-stack-strategy.md) para la estrategia de organización del Terraform. |
@@ -13,7 +13,7 @@
 ## 1. Propósito
 
 Definir el diseño de red mínimo que requiere el stack de Mobeats Knowledge Base
-para desplegarse en AWS (staging), y enumerar los **requisitos concretos** que la
+para desplegarse en AWS (dev), y enumerar los **requisitos concretos** que la
 VPC compartida debe cumplir para que el Terraform de la aplicación pueda montar
 EKS + servicios gestionados (RDS, ElastiCache, OpenSearch, S3) y exponerse vía ALB.
 
@@ -22,7 +22,7 @@ no crea ni VPC, ni subnets, ni NAT, ni el state backend.
 
 ---
 
-## 2. Diseño propuesto (staging)
+## 2. Diseño propuesto (dev)
 
 **1 VPC · 2 Availability Zones · 6 subnets** (3 capas × 2 AZ).
 
@@ -64,11 +64,11 @@ graph TB
   - RDS exige un **DB Subnet Group con subnets en ≥2 AZ** (aun para instancia single-AZ).
   - ElastiCache y OpenSearch requieren subnet groups multi-AZ para alta disponibilidad.
   - El **control plane de EKS** necesita subnets en ≥2 AZ para sus ENIs.
-  - Para staging, 2 AZ es el balance costo/resiliencia. **Producción → 3 AZ.**
+  - Para dev, 2 AZ es el balance costo/resiliencia. **Producción → 3 AZ.**
 - **3 capas de subnets** — separan los tres tipos de tráfico (internet entrante / cómputo / datos).
   Los datos (RDS/cache/search) quedan **sin ruta a internet**: solo accesibles desde la
   capa de cómputo por Security Group. Es la separación que exige cualquier revisión de seguridad.
-- **Alternativa mínima** (si Infra prefiere simplificar staging): **4 subnets** (2 públicas +
+- **Alternativa mínima** (si Infra prefiere simplificar dev): **4 subnets** (2 públicas +
   2 privadas), juntando app+data en una sola capa privada y separando por Security Groups.
   Funciona, pero se pierde el aislamiento físico de la capa de datos.
 
@@ -90,7 +90,7 @@ autodiscovery de subnets de EKS falla:
 | Privadas | `kubernetes.io/role/internal-elb` | `1` |
 | Todas (las que use el cluster) | `kubernetes.io/cluster/<cluster-name>` | `shared` |
 
-> `<cluster-name>` propuesto: `mobeats-kb-staging`.
+> `<cluster-name>` propuesto: `mobeats-kb-dev`.
 
 ### 3.2 Espacio de direcciones (CIDR / IPs)
 

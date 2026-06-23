@@ -3,7 +3,7 @@
 #############################################################
 
 variable "name_prefix" {
-  description = "Prefijo de naming (= project-environment, ej. mobeats-kb-staging)."
+  description = "Prefijo de naming (= project-environment, ej. mobeats-kb-dev)."
   type        = string
 }
 

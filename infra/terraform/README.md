@@ -2,10 +2,10 @@
 
 | Campo | Valor |
 |-------|-------|
-| Bloque | **B8 — AWS / producción** (entorno inicial: **staging**) |
+| Bloque | **B8 — AWS / producción** (entorno inicial: **dev**) |
 | Estrategia | Stack aislado dentro del monorepo, alineado a la convención de Tekiio. Ver [ADR-037](../../docs/adr/ADR-037-iac-terraform-stack-strategy.md) |
-| Estado | 🟡 Esqueleto + convención listos. Módulos (`registry`/`security`/`eks`/`data`/`cognito`/`iam`) ⏳ por escribir |
-| Fecha | 2026-06-22 |
+| Estado | ✅ Stack completo (6 módulos) y validado (`terraform validate` + `tflint` + `trivy`, 0 hallazgos HIGH/CRITICAL) |
+| Fecha | 2026-06-23 |
 
 > Este stack provisiona la **infraestructura AWS** del RAG. **NO** despliega la aplicación
 > (eso es Helm, ver `charts/mobeats-kb/`) **ni** crea la red (la provee el stack `vpcs` de Tekiio,
@@ -26,14 +26,14 @@
 ```
 infra/terraform/                  # raíz del stack (un solo stack, entornos por workspace)
 ├── backend.tf                    # state: bucket tekiio-terraform-state, key terraform-mobeats-kb/, use_lockfile
-├── versions.tf                   # Terraform >= 1.14 · AWS provider >= 6.0
+├── versions.tf                   # Terraform >= 1.14 · AWS provider >= 6.42 · random
 ├── providers.tf                  # provider aws (region + default_tags)
-├── variables.tf                  # project · environment · vpcs_workspace · …
+├── variables.tf                  # project · environment · kubernetes_version · …
 ├── remote-state.tf               # consume la VPC de Tekiio (terraform_remote_state, read-only) + locals
 ├── main.tf                       # (⏳) composición de los módulos
 ├── outputs.tf                    # (⏳) endpoints → values-<env>.yaml de Helm
 ├── envs/
-│   ├── staging.tfvars            # valores de staging
+│   ├── dev.tfvars            # valores de dev
 │   └── prod.tfvars               # (⏳)
 └── modules/
     ├── registry/                 # (⏳) ECR — autónomo, no depende de la red
@@ -47,7 +47,7 @@ infra/terraform/                  # raíz del stack (un solo stack, entornos por
 ## 3. Convención (alineada a Tekiio — ver ADR-037)
 
 - **Stack único** en esta raíz; los módulos se componen desde `main.tf`.
-- **Entornos por WORKSPACE** de Terraform (`staging`, `prod`) con `envs/<env>.tfvars`. **No** por carpetas.
+- **Entornos por WORKSPACE** de Terraform (`dev`, `prod`) con `envs/<env>.tfvars`. **No** por carpetas.
 - **State**: bucket compartido `tekiio-terraform-state`, key propia `terraform-mobeats-kb/terraform.tfstate`,
   **lock nativo de S3** (`use_lockfile`, sin DynamoDB), `encrypt`.
 - **Red externa**: se consume con `terraform_remote_state` read-only del stack `vpcs`.
@@ -55,7 +55,7 @@ infra/terraform/                  # raíz del stack (un solo stack, entornos por
 
 ## 4. Prerrequisitos
 
-- Terraform `>= 1.14.0`, AWS provider `>= 6.0`.
+- Terraform `>= 1.14.0`, AWS provider `>= 6.42` (lo exige el módulo eks v21).
 - Credenciales AWS con permisos para los servicios del stack + lectura del backend S3.
 - Bucket de state `tekiio-terraform-state` existente (lo gestiona DevOps).
 - Outputs de la red publicados por el stack `vpcs` (ver §8 / gaps con Infra).
@@ -74,10 +74,10 @@ terraform validate                     # sintaxis + tipos + referencias entre m�
 ```bash
 cd infra/terraform
 terraform init                                                   # conecta backend S3 (creds + bucket)
-terraform workspace select staging || terraform workspace new staging
-terraform plan  -input=false -var-file="envs/staging.tfvars" -out="plan-staging.tfplan"
-terraform apply -input=false "plan-staging.tfplan"
-terraform output                                                 # endpoints → values-staging.yaml (Helm)
+terraform workspace select dev || terraform workspace new dev
+terraform plan  -input=false -var-file="envs/dev.tfvars" -out="plan-dev.tfplan"
+terraform apply -input=false "plan-dev.tfplan"
+terraform output                                                 # endpoints → values-dev.yaml (Helm)
 ```
 
 > Coherencia obligatoria: el `environment` del `.tfvars` debe coincidir con el `workspace` seleccionado.
@@ -88,7 +88,7 @@ terraform output                                                 # endpoints →
 | Stage / Job | Cuándo | Qué hace |
 |-------------|--------|----------|
 | `tf:validate` | push/MR que toca `infra/terraform/**` | fmt + `init -backend=false` + validate |
-| `apply:staging` | **manual**, rama `develop` | init → workspace `staging` → plan → apply |
+| `apply:dev` | **manual**, rama `develop` | init → workspace `dev` → plan → apply |
 | `apply:prod` | **manual**, rama `main` | init → workspace `prod` → plan → apply |
 
 - Auth **OIDC** (sin claves estáticas), `rules:changes: ['infra/terraform/**']` (no se dispara con cambios de app).
@@ -113,8 +113,8 @@ FASE 2 · Validar local
   terraform fmt + init -backend=false + validate
 
 FASE 3 · PRIMER APPLY (LOCAL/manual — por el huevo-gallina)
-  aws sso login -> terraform init -> workspace staging
-  terraform plan -var-file=envs/staging.tfvars -out=plan
+  aws sso login -> terraform init -> workspace dev
+  terraform plan -var-file=envs/dev.tfvars -out=plan
   terraform apply plan            # crea ECR, IAM, EKS, RDS, ElastiCache, OpenSearch, Cognito
   terraform output                # guardar endpoints
 
@@ -122,7 +122,7 @@ FASE 4 · Imágenes
   docker build + push api/frontend -> ECR
 
 FASE 5 · Cluster + add-ons
-  aws eks update-kubeconfig --name mobeats-kb-staging
+  aws eks update-kubeconfig --name mobeats-kb-dev
   helm install: AWS Load Balancer Controller + External Secrets Operator
   (a partir de aca los runners K8s del CI ya pueden correr -> CI toma la posta)
 
@@ -131,7 +131,7 @@ FASE 6 · Secrets + migraciones
   job: alembic upgrade head       # incluye CREATE EXTENSION vector
 
 FASE 7 · Deploy de la app (HELM — separado del Terraform)
-  helm upgrade --install -f values-staging.yaml
+  helm upgrade --install -f values-dev.yaml
     - LLM_PROVIDER=bedrock + BEDROCK_MODEL_ID
     - endpoints de `terraform output` (RDS/ElastiCache/OpenSearch/Cognito)
     - image tags de ECR
@@ -149,9 +149,9 @@ FASE 8 · DNS + verificación
 
 ## 10. Supuestos a confirmar con Infra (DevOps)
 
-Marcados como `SUPUESTO a confirmar` en `remote-state.tf` y `envs/staging.tfvars`:
+Marcados como `SUPUESTO a confirmar` en `remote-state.tf` y `envs/dev.tfvars`:
 
-- Key y **workspace** reales del state de `vpcs` (hoy `vpcs_workspace = "dev"` mientras la red no tenga `staging`).
+- Key real del state de `vpcs` + que exista el workspace `dev` (el RAG deriva el workspace de `terraform.workspace`, así consume `vpcs` en el mismo workspace).
 - Nombres y **tipos exactos** de los outputs de `vpcs`.
 - Ampliación del contrato de outputs (`app_subnets`, `data_subnets`, `vpc_endpoint_ids`).
 - Tags de Kubernetes en subnets, VPC endpoints, NAT por AZ, rol OIDC dedicado.

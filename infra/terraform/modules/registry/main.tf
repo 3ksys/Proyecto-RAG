@@ -1,7 +1,7 @@
 #############################################################
 # Módulo registry (ECR)                                     #
 # Crea un repo ECR por imagen. Naming: <name_prefix>/<img>  #
-# (p. ej. mobeats-kb-staging/api) — coincide con            #
+# (p. ej. mobeats-kb-dev/api) — coincide con            #
 # image.repository/<img> del chart Helm.                    #
 #############################################################
 

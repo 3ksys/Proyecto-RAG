@@ -1,9 +1,9 @@
 #############################################################
 # Módulo data — outputs                                     #
-# Para Helm (values-staging.yaml) y para iam/ (acotar perms) #
+# Para Helm (values-dev.yaml) y para iam/ (acotar perms) #
 #############################################################
 
-# --- Endpoints para values-staging.yaml (hoy REPLACE_ME) ---------------------
+# --- Endpoints para values-dev.yaml (hoy REPLACE_ME) ---------------------
 output "rds_host" {
   description = "→ externalPostgres.host"
   value       = module.rds.db_instance_address

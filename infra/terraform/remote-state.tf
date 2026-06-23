@@ -1,11 +1,11 @@
 # Consumo READ-ONLY de la red base de Tekiio (stack vpcs) vía terraform_remote_state.
 # El RAG NO crea VPC/subnets/NAT: las lee del state del stack vpcs. Ver ADR-037.
 #
-# OJO (verificación adversarial): con backend S3 + workspaces, el state real de vpcs
-# vive bajo env:/<workspace>/<key>. Por eso 'workspace' va EXPLÍCITO (var.vpcs_workspace,
-# p. ej. "dev"), NO terraform.workspace — el RAG arranca en 'staging' y vpcs no tiene
-# ese workspace. 'encrypt' NO se incluye acá: en un data source de remote_state se ignora
-# (solo aplica al backend de escritura, en backend.tf).
+# El entorno del RAG coincide 1:1 con el workspace de vpcs (dev/prod), así que
+# 'workspace' se deriva de terraform.workspace: al hacer `terraform workspace select dev`
+# el RAG consume la red del workspace 'dev' de vpcs. Con backend S3 + workspaces, el
+# state real vive bajo env:/<workspace>/<key>. 'encrypt' NO se incluye acá: en un data
+# source de remote_state se ignora (solo aplica al backend de escritura, en backend.tf).
 data "terraform_remote_state" "vpcs" {
   backend = "s3"
 
@@ -15,7 +15,7 @@ data "terraform_remote_state" "vpcs" {
     region = var.region
   }
 
-  workspace = var.vpcs_workspace
+  workspace = terraform.workspace
 }
 
 # SUPUESTO a verificar con Fede antes del primer plan/apply: nombres y TIPOS exactos

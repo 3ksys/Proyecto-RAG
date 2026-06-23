@@ -27,7 +27,7 @@ resource "aws_elasticache_replication_group" "valkey" {
   node_type      = var.elasticache_node_type
   port           = 6379
 
-  # Single-node en staging: cluster mode disabled, sin réplicas ni failover.
+  # Single-node en dev: cluster mode disabled, sin réplicas ni failover.
   num_cache_clusters         = 1
   automatic_failover_enabled = false
   multi_az_enabled           = false

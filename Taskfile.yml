@@ -173,7 +173,7 @@ tasks:
   # ---------------------------------------------------------------------------
   # Terraform (B8 — infra AWS). Requiere `terraform` en el PATH. Para plan/apply
   # hacen falta credenciales AWS + acceso al backend S3 (bucket de Tekiio).
-  # Entornos por WORKSPACE (staging/prod) — ver ADR-037. Patrón igual al de vpcs.
+  # Entornos por WORKSPACE (dev/prod) — ver ADR-037. Patrón igual al de vpcs.
   # ---------------------------------------------------------------------------
   infra:fmt:
     desc: "Terraform: formatea los .tf (recursivo)"
@@ -190,20 +190,20 @@ tasks:
       - terraform validate
 
   infra:plan:
-    desc: "Terraform: plan de un entorno (requiere AWS + backend). Uso: task infra:plan ENV=staging"
+    desc: "Terraform: plan de un entorno (requiere AWS + backend). Uso: task infra:plan ENV=dev"
     dir: infra/terraform
     vars:
-      ENV: '{{.ENV | default "staging"}}'
+      ENV: '{{.ENV | default "dev"}}'
     cmds:
       - terraform init -input=false
       - terraform workspace select {{.ENV}} || terraform workspace new {{.ENV}}
       - terraform plan -input=false -var-file="envs/{{.ENV}}.tfvars" -out="plan-{{.ENV}}.tfplan"
 
   infra:apply:
-    desc: "Terraform: apply del plan generado. Uso: task infra:apply ENV=staging"
+    desc: "Terraform: apply del plan generado. Uso: task infra:apply ENV=dev"
     dir: infra/terraform
     vars:
-      ENV: '{{.ENV | default "staging"}}'
+      ENV: '{{.ENV | default "dev"}}'
     cmds:
       - terraform apply -input=false "plan-{{.ENV}}.tfplan"
 

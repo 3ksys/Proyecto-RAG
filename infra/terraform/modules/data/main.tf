@@ -6,12 +6,12 @@
 data "aws_caller_identity" "current" {}
 
 locals {
-  name_prefix   = "${var.project}-${var.environment}" # recursos (guiones): mobeats-kb-staging
-  secret_prefix = "${var.project}/${var.environment}" # secrets (barras): mobeats-kb/staging (patrón External Secrets)
+  name_prefix   = "${var.project}-${var.environment}" # recursos (guiones): mobeats-kb-dev
+  secret_prefix = "${var.project}/${var.environment}" # secrets (barras): mobeats-kb/dev (patrón External Secrets)
 
   is_prod = var.environment == "prod"
 
-  # Derivados por entorno: prod = HA + protección; staging = efímero.
+  # Derivados por entorno: prod = HA + protección; dev = efímero.
   multi_az            = local.is_prod
   deletion_protection = local.is_prod
   skip_final_snapshot = !local.is_prod

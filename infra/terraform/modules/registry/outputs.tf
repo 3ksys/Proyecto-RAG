@@ -6,7 +6,7 @@ output "image_repository_prefix" {
   description = <<-EOT
     Prefijo del registry SIN el sufijo de imagen. Va directo a image.repository
     del chart Helm (el chart concatena /api y /frontend).
-    Ej: 123456789012.dkr.ecr.us-east-1.amazonaws.com/mobeats-kb-staging
+    Ej: 123456789012.dkr.ecr.us-east-1.amazonaws.com/mobeats-kb-dev
   EOT
   value       = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.region}.amazonaws.com/${var.name_prefix}"
 }

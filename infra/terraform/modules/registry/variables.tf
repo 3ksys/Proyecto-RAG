@@ -3,7 +3,7 @@
 #############################################################
 
 variable "name_prefix" {
-  description = "Prefijo de los repos ECR (= project-environment, p. ej. mobeats-kb-staging)."
+  description = "Prefijo de los repos ECR (= project-environment, p. ej. mobeats-kb-dev)."
   type        = string
 }
 

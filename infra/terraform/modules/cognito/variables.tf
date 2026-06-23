@@ -3,7 +3,7 @@
 #############################################################
 
 variable "name_prefix" {
-  description = "Prefijo de naming (= project-environment, ej. mobeats-kb-staging)."
+  description = "Prefijo de naming (= project-environment, ej. mobeats-kb-dev)."
   type        = string
 }
 
@@ -25,7 +25,7 @@ variable "logout_urls" {
 }
 
 variable "mfa_configuration" {
-  description = "MFA del user pool. OFF en staging; ON/OPTIONAL en prod."
+  description = "MFA del user pool. OFF en dev; ON/OPTIONAL en prod."
   type        = string
   default     = "OFF"
 }

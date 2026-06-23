@@ -8,7 +8,7 @@ variable "project" {
 }
 
 variable "environment" {
-  description = "Entorno (staging | prod). Deriva multi_az, deletion_protection, skip_final_snapshot."
+  description = "Entorno (dev | prod). Deriva multi_az, deletion_protection, skip_final_snapshot."
   type        = string
 }
 
@@ -96,12 +96,12 @@ variable "create_opensearch_service_linked_role" {
 
 # --- S3 ----------------------------------------------------------------------
 variable "s3_bucket_name" {
-  description = "Nombre del bucket de documentos raw (global). Ej: mobeats-kb-staging-raw."
+  description = "Nombre del bucket de documentos raw (global). Ej: mobeats-kb-dev-raw."
   type        = string
 }
 
 variable "s3_force_destroy" {
-  description = "Permite destruir el bucket con objetos. true en staging (efímero), false en prod."
+  description = "Permite destruir el bucket con objetos. true en dev (efímero), false en prod."
   type        = bool
   default     = false
 }

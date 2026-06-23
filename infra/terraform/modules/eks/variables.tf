@@ -3,7 +3,7 @@
 #############################################################
 
 variable "name" {
-  description = "Nombre del cluster (= local.cluster_name, ej. mobeats-kb-staging)."
+  description = "Nombre del cluster (= local.cluster_name, ej. mobeats-kb-dev)."
   type        = string
 }
 
