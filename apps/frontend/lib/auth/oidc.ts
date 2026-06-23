@@ -76,34 +76,87 @@ export async function login(): Promise<void> {
  * the client bundle and bypasses the interactive flow. The token IS real (Keycloak
  * still validates it on the backend), so this is purely a UX shortcut, not an auth hole.
  */
-export async function devAutoLogin(): Promise<boolean> {
-  if (process.env.NEXT_PUBLIC_DEV_AUTOLOGIN !== "true") return false;
+// Module-level dev session state. Kept in memory (NOT localStorage): the refresh
+// token + renewal timer survive SPA navigation but are re-bootstrapped on reload
+// (devAutoLogin runs again, or the sessionStorage access token rehydrates).
+let _devRefreshToken: string | null = null;
+let _devRenewTimer: ReturnType<typeof setTimeout> | null = null;
 
+function _isDevAutoLogin(): boolean {
+  return process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true";
+}
+
+/**
+ * Schedule a proactive refresh ~60s BEFORE the access token expires, so it never
+ * actually lapses (no 401 → no clear() → no redirect to /login → no flicker).
+ */
+function _scheduleDevRenew(expiresInSec: number): void {
+  if (_devRenewTimer) clearTimeout(_devRenewTimer);
+  const delayMs = Math.max(expiresInSec - 60, 5) * 1000;
+  _devRenewTimer = setTimeout(() => {
+    void devRenew();
+  }, delayMs);
+}
+
+/**
+ * Perform an OAuth2 token request (password or refresh_token grant), seed the
+ * authStore, stash the refresh token, and schedule the next proactive renewal.
+ * Returns true if a valid session was established.
+ */
+async function _devTokenRequest(body: Record<string, string>): Promise<boolean> {
   const issuer = process.env.NEXT_PUBLIC_OIDC_ISSUER ?? "";
-  const clientId = process.env.NEXT_PUBLIC_OIDC_CLIENT_ID ?? "";
-  const username = process.env.NEXT_PUBLIC_DEV_USERNAME ?? "analyst-local";
-  const password = process.env.NEXT_PUBLIC_DEV_PASSWORD ?? "analyst-local-dev";
-
   try {
     const resp = await fetch(`${issuer}/protocol/openid-connect/token`, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        client_id: clientId,
-        grant_type: "password",
-        username,
-        password,
-        scope: "openid profile email",
-      }),
+      body: new URLSearchParams(body),
     });
     if (!resp.ok) return false;
-    const data: { access_token?: string } = await resp.json();
+    const data: { access_token?: string; refresh_token?: string; expires_in?: number } =
+      await resp.json();
     if (!data.access_token) return false;
     authStore.getState().setSession(data.access_token);
-    return authStore.getState().status === "authed";
+    if (authStore.getState().status !== "authed") return false;
+    _devRefreshToken = data.refresh_token ?? _devRefreshToken;
+    _scheduleDevRenew(data.expires_in ?? 300);
+    return true;
   } catch {
     return false;
   }
+}
+
+export async function devAutoLogin(): Promise<boolean> {
+  if (!_isDevAutoLogin()) return false;
+  const clientId = process.env.NEXT_PUBLIC_OIDC_CLIENT_ID ?? "";
+  const username = process.env.NEXT_PUBLIC_DEV_USERNAME ?? "analyst-local";
+  const password = process.env.NEXT_PUBLIC_DEV_PASSWORD ?? "analyst-local-dev";
+  return _devTokenRequest({
+    client_id: clientId,
+    grant_type: "password",
+    username,
+    password,
+    scope: "openid profile email",
+  });
+}
+
+/**
+ * Renew the dev session. Tries the refresh_token grant first (silent, keeps the
+ * session alive); falls back to a fresh password-grant login if the refresh token
+ * is missing/expired. Used by the proactive timer and by the 401 interceptor.
+ */
+export async function devRenew(): Promise<boolean> {
+  if (!_isDevAutoLogin()) return false;
+  const clientId = process.env.NEXT_PUBLIC_OIDC_CLIENT_ID ?? "";
+  if (_devRefreshToken) {
+    const refreshed = await _devTokenRequest({
+      client_id: clientId,
+      grant_type: "refresh_token",
+      refresh_token: _devRefreshToken,
+    });
+    if (refreshed) return true;
+  }
+  // Refresh token expired / absent → re-login transparently with the password grant.
+  return devAutoLogin();
 }
 
 // ---------------------------------------------------------------------------

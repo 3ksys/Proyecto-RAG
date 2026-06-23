@@ -1,3 +1,4 @@
+{{- if .Values.rag.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -19,8 +20,9 @@ spec:
         - name: rag
           image: "{{ .Values.image.repository }}/api:{{ include "mobeats-kb.imageTag" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
-          # RAG engine entrypoint: separate process for LangGraph orchestration
-          command: ["uv", "run", "python", "-m", "mobeats_kb.rag"]
+          # RAG engine entrypoint. NOTE: mobeats_kb.rag has no __main__.py yet → this pod is a
+          # stub. Gated by rag.enabled (false in local). No `uv` in the runtime image.
+          command: ["python", "-m", "mobeats_kb.rag"]
           env:
             - name: APP_ENV
               value: {{ .Values.global.env | default "local" | quote }}
@@ -46,3 +48,4 @@ spec:
                 name: mobeats-kb-otel-config
           resources:
             {{- toYaml .Values.rag.resources | nindent 12 }}
+{{- end }}

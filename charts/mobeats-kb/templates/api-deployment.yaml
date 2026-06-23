@@ -57,6 +57,16 @@ spec:
                 name: mobeats-kb-ollama-config
             - configMapRef:
                 name: mobeats-kb-otel-config
+            # Path B: runtime config + credenciales para correr en pod (DB/Redis/OpenSearch/Storage/LLM)
+            - configMapRef:
+                name: mobeats-kb-app-config
+            - secretRef:
+                name: mobeats-kb-app-secret
+            # Credencial de Vertex (GCP_KEY_BASE64) — Secret creado a mano, fuera del chart.
+            # optional: el pod arranca aunque no exista (p.ej. con LLM_PROVIDER=ollama).
+            - secretRef:
+                name: mobeats-kb-gcp-secret
+                optional: true
           livenessProbe:
             httpGet:
               path: /health

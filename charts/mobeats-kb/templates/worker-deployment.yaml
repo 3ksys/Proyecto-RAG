@@ -21,8 +21,10 @@ spec:
           # See ADR-001 §Consequences: one image, two commands (uvicorn vs arq)
           image: "{{ .Values.image.repository }}/api:{{ include "mobeats-kb.imageTag" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
-          # Worker entrypoint: arq runtime instead of uvicorn
-          command: ["uv", "run", "arq", "mobeats_kb.infrastructure.workers.main.WorkerSettings"]
+          # Worker entrypoint: arq runtime instead of uvicorn.
+          # The runtime image (python:3.12-slim + venv on PATH) has NO `uv` — call the
+          # venv's `arq` directly. `uv run` only exists in the builder stage.
+          command: ["arq", "mobeats_kb.infrastructure.workers.main.WorkerSettings"]
           env:
             - name: APP_ENV
               value: {{ .Values.global.env | default "local" | quote }}
@@ -41,5 +43,11 @@ spec:
                 name: mobeats-kb-ollama-config
             - configMapRef:
                 name: mobeats-kb-otel-config
+            # Path B: runtime config + credenciales (DB/Redis/OpenSearch/Storage). El worker
+            # NO usa LLM → no necesita el gcp-secret (la ingesta solo embebe vía Ollama).
+            - configMapRef:
+                name: mobeats-kb-app-config
+            - secretRef:
+                name: mobeats-kb-app-secret
           resources:
             {{- toYaml .Values.worker.resources | nindent 12 }}

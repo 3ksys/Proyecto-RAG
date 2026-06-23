@@ -123,3 +123,31 @@ data:
   OTEL_ENABLED: {{ .Values.observability.enabled | default false | quote }}
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.observability.otlpEndpoint | default "http://mobeats-kb-otel-collector:4317" | quote }}
   OTEL_RESOURCE_ATTRIBUTES: {{ printf "deployment.environment=%s" (.Values.global.env | default "local") | quote }}
+---
+# ConfigMap: mobeats-kb-app-config (Path B — app-pods in-cluster)
+# Env de runtime NO-secreta que los pods api/worker NO recibían (en Path A venían del .env).
+# Resuelve los gaps de default de settings.py al correr DENTRO del cluster:
+#   - OPENSEARCH_URL: el Service real es opensearch-cluster-master (el default settings.py
+#     "opensearch-master" NO matchea).
+#   - STORAGE_ENDPOINT_URL/BUCKET/REGION: MinIO in-cluster (settings.py no trae endpoint local).
+#   - LLM_PROVIDER + GCP_*: selección de proveedor (la KEY va en un Secret aparte, no acá).
+#   - FRONTEND_ORIGIN: CORS — el browser accede al frontend por localhost:3000 (port-forward).
+# Consumido por api/worker vía envFrom. Las credenciales (DB/Redis/Storage) → app-secret.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mobeats-kb-app-config
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  labels:
+    {{- include "mobeats-kb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: "backend"
+data:
+  OPENSEARCH_URL: "http://opensearch-cluster-master:9200"
+  STORAGE_ENDPOINT_URL: "http://mobeats-kb-minio:9000"
+  STORAGE_BUCKET_RAW: "mobeats-kb-raw"
+  STORAGE_REGION: "us-east-1"
+  FRONTEND_ORIGIN: "http://localhost:3000"
+  LLM_PROVIDER: {{ (.Values.appConfig).llmProvider | default "vertex_gemini" | quote }}
+  GCP_PROJECT_ID: {{ ((.Values.appConfig).gcp).projectId | default "" | quote }}
+  GCP_REGION: {{ ((.Values.appConfig).gcp).region | default "us-central1" | quote }}
+  GCP_MODEL_ID: {{ ((.Values.appConfig).gcp).modelId | default "gemini-2.5-flash" | quote }}

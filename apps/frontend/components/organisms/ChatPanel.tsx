@@ -95,21 +95,6 @@ export function ChatPanel({ projectId }: ChatPanelProps) {
 
   return (
     <div className="flex flex-col gap-4">
-      {/* New-chat / clear: only when there is something to clear */}
-      {(history.length > 0 || isPending) && (
-        <div className="flex justify-end">
-          <button
-            type="button"
-            onClick={handleNewChat}
-            disabled={isPending}
-            className="inline-flex items-center gap-1 rounded-md border border-gray-300 px-3 py-1 text-xs font-medium text-gray-600 hover:bg-gray-50 disabled:opacity-50 disabled:cursor-not-allowed"
-            aria-label="Nuevo chat"
-          >
-            ＋ Nuevo chat
-          </button>
-        </div>
-      )}
-
       {/* Message history */}
       {history.map((msg) => (
         <div key={msg.id} className="flex flex-col gap-2">
@@ -155,8 +140,13 @@ export function ChatPanel({ projectId }: ChatPanelProps) {
 
       <div ref={bottomRef} />
 
-      {/* Input */}
-      <ChatComposer isPending={isPending} onSubmit={handleSubmit} />
+      {/* Input + send + new-chat, all on the same row */}
+      <ChatComposer
+        isPending={isPending}
+        onSubmit={handleSubmit}
+        onNewChat={handleNewChat}
+        canClear={history.length > 0}
+      />
     </div>
   );
 }
