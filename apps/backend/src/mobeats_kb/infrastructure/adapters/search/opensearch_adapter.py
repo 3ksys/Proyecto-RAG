@@ -23,7 +23,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from opensearchpy import AsyncOpenSearch, NotFoundError
+from opensearchpy import (
+    AsyncHttpConnection,
+    AsyncOpenSearch,
+    AWSV4SignerAsyncAuth,
+    NotFoundError,
+)
 
 from mobeats_kb.ports.search_port import SearchPort
 
@@ -59,19 +64,37 @@ class OpenSearchSearchAdapter(SearchPort):
             root from ``settings.opensearch_url`` — NEVER hardcoded.
     """
 
-    def __init__(self, *, base_url: str) -> None:
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        use_ssl: bool = False,
+        auth_mode: str = "none",
+        aws_region: str = "us-east-1",
+    ) -> None:
         self._base_url = base_url
-        self._client = AsyncOpenSearch(
-            hosts=[base_url],
-            # Security is disabled in local/test environments (chart:
-            # plugins.security.disabled=true); in production the URL itself
-            # carries auth (HTTPS + credentials via env) — no hardcoded creds here.
-            http_auth=None,
-            use_ssl=False,
-            verify_certs=False,
-            ssl_assert_hostname=False,
-            ssl_show_warn=False,
-        )
+        client_kwargs: dict[str, Any] = {
+            "hosts": [base_url],
+            "use_ssl": use_ssl,
+            "verify_certs": use_ssl,
+            "ssl_show_warn": False,
+        }
+        if auth_mode == "sigv4":
+            # AWS managed OpenSearch domain (HTTPS-only + IAM). Sign each request with
+            # SigV4 using the pod's IRSA credentials (boto3 default chain — NO static
+            # keys). service "es" = managed domain (NOT "aoss"/Serverless). The signer
+            # REQUIRES connection_class=AsyncHttpConnection (opensearch-py guides/auth).
+            import boto3
+
+            credentials = boto3.Session().get_credentials()
+            client_kwargs["http_auth"] = AWSV4SignerAsyncAuth(credentials, aws_region, "es")
+            client_kwargs["connection_class"] = AsyncHttpConnection
+        else:
+            # local/test: OpenSearch with security.disabled=true (plaintext, no auth).
+            client_kwargs["http_auth"] = None
+            client_kwargs["ssl_assert_hostname"] = False
+
+        self._client = AsyncOpenSearch(**client_kwargs)
         # Cache of already-ensured index names for this adapter instance.
         # Avoids a round-trip on every index() call for known-good indices.
         self._ensured_indices: set[str] = set()

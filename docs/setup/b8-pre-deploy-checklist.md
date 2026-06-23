@@ -34,7 +34,7 @@
 
 ## 🚦 Gate 3 — Para que la app DESPLIEGUE y funcione (post-Terraform)
 
-- [ ] **10. 🔴 Adapter OpenSearch del backend**: refactor SigV4 + TLS (hoy `opensearch_adapter.py` está hardcodeado a `use_ssl=False, http_auth=None`) — *Código backend*
+- [x] **10. ✅ Adapter OpenSearch del backend**: SigV4 + TLS implementado (modo dual `none`/`sigv4` por config, sin romper local). Falta solo activarlo en `values-dev` (ver #12) — *Código backend*
 - [ ] **11. Chart**: crear ServiceAccounts (`backend`, `external-secrets`) anotados con `eks.amazonaws.com/role-arn` = `terraform output iam_backend_role_arn` / `iam_external_secrets_role_arn` — *Helm*
 - [ ] **12. `values-dev.yaml`**: rellenar endpoints (`terraform output`) + **omitir** `STORAGE_ACCESS_KEY/SECRET` (para que boto use IRSA) + `audience` = `terraform output cognito_audience` — *Helm*
 - [ ] **13. Add-ons después de `iam/`**: instalar `aws-ebs-csi-driver` y AWS Load Balancer Controller (con su IRSA) en orden eks→iam→addons — *Add-ons*

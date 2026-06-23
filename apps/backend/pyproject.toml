@@ -118,14 +118,14 @@ exclude = [".venv", "build", "dist"]
 module = ["jose.*"]
 ignore_missing_imports = true
 
-# aioboto3 / botocore ship NO py.typed marker (verified: missing-library-stubs).
+# aioboto3 / boto3 / botocore ship NO py.typed marker (verified: missing-library-stubs).
 # Same rationale que `jose.*`: el contrato hexagonal confina estos SDK a
-# infrastructure/adapters/storage (S3Adapter). Los valores que cruzan el límite
-# se re-tipan explícitamente (p. ej. el `cast(bytes, ...)` en get_object), por
-# lo que la superficie sin tipos queda contenida en el adapter y no se filtra al
-# dominio. Evitamos stubs de terceros (types-aioboto3) que van por detrás del SDK.
+# infrastructure/adapters (S3Adapter vía aioboto3; OpenSearch SigV4 vía boto3 en el
+# search adapter). Los valores que cruzan el límite se re-tipan explícitamente, por lo
+# que la superficie sin tipos queda contenida en el adapter y no se filtra al dominio.
+# Evitamos stubs de terceros (types-aioboto3) que van por detrás del SDK.
 [[tool.mypy.overrides]]
-module = ["aioboto3.*", "botocore.*"]
+module = ["aioboto3.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 # =============================================================================

@@ -138,6 +138,14 @@ class Settings(BaseSettings):
     # opensearch-master is the default Service name from the OpenSearch chart
     # (confirmed in values-local.yaml: opensearch.enabled=true).
     opensearch_url: str = "http://opensearch-master:9200"
+    # B8 / AWS: managed OpenSearch is HTTPS-only + IAM. Defaults = local plaintext
+    # (security.disabled). In AWS (values-dev) set OPENSEARCH_USE_SSL=true,
+    # OPENSEARCH_AUTH_MODE=sigv4, OPENSEARCH_AWS_REGION=us-east-1 — auth via the
+    # pod's IRSA role (SigV4, boto default chain, NO static keys). Same swap-by-config
+    # pattern as the S3 adapter. See b8-pre-deploy-checklist #10.
+    opensearch_use_ssl: bool = False
+    opensearch_auth_mode: str = "none"  # none (local) | sigv4 (AWS managed domain)
+    opensearch_aws_region: str = "us-east-1"
 
     # --- OpenTelemetry / observabilidad (B7) --------------------------------- #
     # OTEL_ENABLED=false desactiva TODO el bootstrap (rollback nivel 1 + tests sin

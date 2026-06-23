@@ -363,9 +363,15 @@ def get_search_adapter() -> SearchPort:
     would leak connections (same pattern as the auth/storage adapters).
 
     Settings (zero code change for provider swap):
-        OPENSEARCH_URL=http://opensearch-master:9200  (default)
+        OPENSEARCH_URL       (default http://opensearch-master:9200)
+        OPENSEARCH_USE_SSL / OPENSEARCH_AUTH_MODE / OPENSEARCH_AWS_REGION (AWS: TLS + SigV4)
 
     Tests override this via ``app.dependency_overrides[get_search_adapter]``.
     """
     settings = get_settings()
-    return OpenSearchSearchAdapter(base_url=settings.opensearch_url)
+    return OpenSearchSearchAdapter(
+        base_url=settings.opensearch_url,
+        use_ssl=settings.opensearch_use_ssl,
+        auth_mode=settings.opensearch_auth_mode,
+        aws_region=settings.opensearch_aws_region,
+    )

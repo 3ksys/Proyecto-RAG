@@ -389,7 +389,12 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
         # request that always times out.
         batch_size=8,
     )
-    ctx["search_port"] = OpenSearchSearchAdapter(base_url=settings.opensearch_url)
+    ctx["search_port"] = OpenSearchSearchAdapter(
+        base_url=settings.opensearch_url,
+        use_ssl=settings.opensearch_use_ssl,
+        auth_mode=settings.opensearch_auth_mode,
+        aws_region=settings.opensearch_aws_region,
+    )
 
     logger.info("arq worker startup — redis_url=%s", settings.redis_url)
 
