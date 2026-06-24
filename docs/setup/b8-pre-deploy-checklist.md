@@ -33,7 +33,7 @@
 
 ## 🚦 Gate 2 — Para que el `apply` no falle
 
-- [ ] **6. Tags k8s en subnets** (`internal-elb`=1 privadas, `elb`=1 públicas) — los aplica `vpcs`, NO este stack (read-only) — *Fede*
+- [ ] **6. Tags k8s en subnets** — VERIFICADO que NO están (las subnets solo tienen `Environment`/`Project`/`Name`). Fede debe agregar en `vpcs`: privadas → `kubernetes.io/role/internal-elb`=`1`, públicas → `kubernetes.io/role/elb`=`1`. En el módulo vpc: `private_subnet_tags` / `public_subnet_tags`. (No bloquea el `apply`; sí el ALB en la Fase E.) — *Fede (cambio en vpcs)*
 - [x] **7. ✅ 2 subnets privadas en 2 AZ distintas** — confirmado en consola: `tekiio-dev-vpc-private-us-east-1a` + `...-1b` (AZ `us-east-1a` y `us-east-1b`). VPC `vpc-01898f8e122dfe906`, cuenta `828876761290`, CIDR `10.0.0.0/16` — *verificado*
 - [ ] **8. Verificar versiones en us-east-1** (cuando haya acceso): PG **16.8**, Valkey **7.2**, OpenSearch_**2.17**, K8s **1.34** — *Vos*
 - [ ] **9. Service-linked role de OpenSearch** — si la cuenta no lo tiene, `create_opensearch_service_linked_role = true` — *Vos*
