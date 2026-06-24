@@ -18,13 +18,12 @@ data "terraform_remote_state" "vpcs" {
   workspace = terraform.workspace
 }
 
-# SUPUESTO a verificar con Fede antes del primer plan/apply: nombres y TIPOS exactos
-# de los outputs publicados por vpcs. Hoy (según vpcs-main/outputs.tf) son:
-#   vpc_id (string), vpc_cidr_block (string),
-#   private_subnets (list(string)), public_subnets (list(string)),
+# Contrato de outputs de vpcs VERIFICADO contra su outputs.tf real:
+#   vpc_id (string), vpc_cidr_block (string), private_subnets (list), public_subnets (list),
 #   web_security_group_id (string).
-# El RAG necesitará ADEMÁS app_subnets / data_subnets / vpc_endpoint_ids → ampliar el
-# contrato de outputs de vpcs (coordinar con DevOps; ver b8-network-design.md §3 / §5).
+# El RAG consume vpc_id + private_subnets (abajo). private_subnets se usa tanto para EKS
+# como para los subnet groups de RDS/cache/OpenSearch → el contrato actual ALCANZA (no
+# hacen falta app_subnets/data_subnets separados). El resto queda disponible si se necesita.
 locals {
   vpc_id          = data.terraform_remote_state.vpcs.outputs.vpc_id
   private_subnets = data.terraform_remote_state.vpcs.outputs.private_subnets
