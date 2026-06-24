@@ -1,15 +1,36 @@
-# Terraform validation job (B8 infra)
-# Dispara cuando hay cambios en infra/terraform/**
-# Path filtering para no hacer spam en cada commit de la app.
+# =============================================================================
+# Terraform — infra del RAG (B8). Stack en infra/terraform/ (monorepo, ADR-014).
+#
+# Patrón OIDC calcado del repo central de Tekiio (tekiio/terraform): GitLab emite
+# un id_token y el AWS SDK asume el rol vía AssumeRoleWithWebIdentity — SIN claves
+# estáticas. Entornos por workspace (dev/prod), igual que vpcs.
+#
+# REQUIERE (coordinar con DevOps / Fede):
+#   - Variable CI/CD  AWS_OIDC_ROLE_ARN = ARN del rol Terraform (admin) cuyo trust
+#     incluya project_path:mobeatsproducts/ai-knowledgebase/* (ramas main/develop).
+#   - El OIDC provider git.mobeats.com.ar ya existe en la cuenta de infra (✓ verificado).
+#
+# Todo path-filtered a infra/terraform/** → NO se dispara con cambios de la app.
+# =============================================================================
 
+variables:
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  AWS_DEFAULT_REGION: "us-east-1"
+  TF_ROOT: "${CI_PROJECT_DIR}/infra/terraform"
+
+# --- Validación (sin AWS, sin credenciales): fmt + init -backend=false + validate
 infra:validate:
   stage: lint
-  image: hashicorp/terraform:1.15
+  image:
+    name: hashicorp/terraform:1.15
+    entrypoint: [""]
+  tags:
+    - arm64
   script:
-    - cd infra/terraform
-    - terraform fmt -recursive -check
-    - terraform init -backend=false -input=false
-    - terraform validate
+    - terraform -chdir="$TF_ROOT" fmt -recursive -check
+    - terraform -chdir="$TF_ROOT" init -backend=false -input=false
+    - terraform -chdir="$TF_ROOT" validate
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes:
@@ -18,5 +39,53 @@ infra:validate:
       changes:
         - infra/terraform/**/*
   allow_failure: false
+
+# --- Apply (con AWS, OIDC) — plantilla común ---------------------------------
+.terraform_apply:
+  stage: infra-apply
+  image:
+    name: hashicorp/terraform:1.15
+    entrypoint: [""]
   tags:
-    - docker
+    - arm64
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  before_script:
+    # Setup OIDC: nada de claves estáticas; el SDK asume el rol con el id_token.
+    - unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+    - test -n "$AWS_OIDC_ROLE_ARN"
+    - export AWS_ROLE_ARN="$AWS_OIDC_ROLE_ARN"
+    - export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
+    - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+  script:
+    - terraform -chdir="$TF_ROOT" init -input=false
+    - terraform -chdir="$TF_ROOT" workspace show
+    - terraform -chdir="$TF_ROOT" plan -input=false -var-file="envs/${TF_ENV}.tfvars" -out="plan-${TF_ENV}.tfplan"
+    - terraform -chdir="$TF_ROOT" apply -input=false -auto-approve "plan-${TF_ENV}.tfplan"
+  when: manual
+  allow_failure: false
+
+apply:dev:
+  extends: .terraform_apply
+  environment:
+    name: dev
+  variables:
+    TF_ENV: dev
+    TF_WORKSPACE: dev
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
+      changes:
+        - infra/terraform/**/*
+
+apply:prod:
+  extends: .terraform_apply
+  environment:
+    name: prod
+  variables:
+    TF_ENV: prod
+    TF_WORKSPACE: prod
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
+      changes:
+        - infra/terraform/**/*
