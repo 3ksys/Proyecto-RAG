@@ -1,6 +1,8 @@
 test:backend:
   stage: test
   image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  tags:
+    - arm64
   script:
     - cd apps/backend
     - uv sync
