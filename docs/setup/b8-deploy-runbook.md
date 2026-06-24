@@ -89,7 +89,10 @@ Crear **`values-dev.yaml`** con los outputs de la Fase A:
 helm upgrade --install mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-dev.yaml -n mobeats-kb-dev
 kubectl get pods -n mobeats-kb-dev   # api/worker/rag/frontend/ollama → Running
 ```
-> El Ingress + el LB Controller crean el **ALB** — requiere los tags k8s en subnets (checklist #6).
+> El Ingress + el LB Controller crean el **ALB** y **su propio SG** (default, aislado). Requiere
+> los tags k8s en subnets (checklist #6). DECISIÓN: NO se reutiliza el `web_security_group_id`
+> de `vpcs` (no hay política de SG compartido en Tekiio) → no agregar la annotation
+> `alb.ingress.kubernetes.io/security-groups`; el controller lo gestiona solo.
 
 ## 🅕 Fase F — DNS + verificación
 
