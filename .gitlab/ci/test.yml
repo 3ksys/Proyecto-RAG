@@ -8,4 +8,8 @@ test:backend:
     - uv sync
     - uv run pytest -v
   needs:
-    - lint:backend
+    - job: lint:backend
+      optional: true
+  rules:
+    - changes:
+        - apps/backend/**
