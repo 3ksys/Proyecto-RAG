@@ -6,6 +6,8 @@
 # el RAG consume la red del workspace 'dev' de vpcs. Con backend S3 + workspaces, el
 # state real vive bajo env:/<workspace>/<key>. 'encrypt' NO se incluye acá: en un data
 # source de remote_state se ignora (solo aplica al backend de escritura, en backend.tf).
+# VERIFICADO en S3: el state vive en env:/dev/terraform-vpcs/terraform.tfstate — confirma
+# vpcs_state_bucket + vpcs_state_key + el workspace 'dev' (= terraform.workspace).
 data "terraform_remote_state" "vpcs" {
   backend = "s3"
 

@@ -26,8 +26,8 @@
 
 - [ ] **1. Ampliar el trust del `TerraformGitMobeatsRole`** → agregar `project_path:mobeatsproducts/ai-knowledgebase/*` (ramas main/develop) al `StringLike sub`. (O crear un rol equivalente para el RAG.) — *Fede*
 - [ ] **2. Variable CI/CD `AWS_OIDC_ROLE_ARN`** = `arn:aws:iam::828876761290:role/TerraformGitMobeatsRole`, en *Settings → CI/CD → Variables* del repo — *Vos / Fede*
-- [ ] **3. Confirmar la KEY del state de `vpcs`** en `tekiio-terraform-state` (el rol ya es admin → cubre el `s3:GetObject`) — *Fede*
-- [ ] **4. Workspace `dev` de `vpcs`** — confirmar que existe (el RAG deriva el workspace de `terraform.workspace`) — *Fede*
+- [x] **3. ✅ KEY del state de `vpcs`** = `terraform-vpcs/terraform.tfstate` en `tekiio-terraform-state` (verificado en S3) — coincide con `vpcs_state_key` — *verificado*
+- [x] **4. ✅ Workspace `dev`** — confirmado: el state vive en `env:/dev/terraform-vpcs/terraform.tfstate` (patrón de workspace). El RAG deriva el workspace de `terraform.workspace` — *verificado*
 - [x] **5. ✅ Contrato de outputs de `vpcs`** — VERIFICADO contra su `outputs.tf`: expone `vpc_id` + `private_subnets` (+ `vpc_cidr_block`/`public_subnets`/`web_security_group_id`). El RAG consume los 2 que necesita, con nombres/tipos exactos — *verificado*
 - [ ] *(opcional)* **Rol admin propio** para el dev en `828876761290`, si se quiere `terraform plan` LOCAL (el SSO actual no sirve; el rol de CI es OIDC-only) — *Fede*
 
