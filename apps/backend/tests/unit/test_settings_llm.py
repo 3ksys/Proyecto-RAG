@@ -123,9 +123,7 @@ def test_get_llm_adapter_bedrock_needs_no_key(monkeypatch):
     deps.get_llm_adapter.cache_clear()
     try:
         # Patch el cliente del SDK para no tocar la cadena de credenciales AWS en el test.
-        with patch(
-            "mobeats_kb.infrastructure.adapters.llm.bedrock_adapter.AsyncAnthropicBedrock"
-        ):
+        with patch("mobeats_kb.infrastructure.adapters.llm.bedrock_adapter.AsyncAnthropicBedrock"):
             adapter = deps.get_llm_adapter()
         assert isinstance(adapter, BedrockAdapter)
     finally:

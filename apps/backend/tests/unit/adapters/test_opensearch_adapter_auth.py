@@ -52,9 +52,7 @@ class TestOpenSearchAdapterAuth:
         import mobeats_kb.infrastructure.adapters.search.opensearch_adapter as mod
 
         captured: dict = {}
-        monkeypatch.setattr(
-            mod, "AsyncOpenSearch", lambda **kw: captured.update(kw) or MagicMock()
-        )
+        monkeypatch.setattr(mod, "AsyncOpenSearch", lambda **kw: captured.update(kw) or MagicMock())
 
         mod.OpenSearchSearchAdapter(base_url="http://opensearch-master:9200")
 
@@ -63,9 +61,7 @@ class TestOpenSearchAdapterAuth:
         # En modo none NO se usa connection_class custom (default AIOHttpConnection).
         assert "connection_class" not in captured
 
-    def test_sigv4_mode_builds_signed_tls_client(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_sigv4_mode_builds_signed_tls_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """auth_mode='sigv4' → AWSV4SignerAsyncAuth + use_ssl=True + AsyncHttpConnection."""
         from opensearchpy import AsyncHttpConnection, AWSV4SignerAsyncAuth
 
@@ -79,9 +75,7 @@ class TestOpenSearchAdapterAuth:
         )
 
         captured: dict = {}
-        monkeypatch.setattr(
-            mod, "AsyncOpenSearch", lambda **kw: captured.update(kw) or MagicMock()
-        )
+        monkeypatch.setattr(mod, "AsyncOpenSearch", lambda **kw: captured.update(kw) or MagicMock())
 
         mod.OpenSearchSearchAdapter(
             base_url="https://search-mobeats-kb-dev.us-east-1.es.amazonaws.com",

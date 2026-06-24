@@ -310,9 +310,7 @@ def get_llm_adapter() -> LLMPort:
 
         creds_info = None
         if settings.gcp_key_base64 is not None:
-            creds_info = json.loads(
-                base64.b64decode(settings.gcp_key_base64.get_secret_value())
-            )
+            creds_info = json.loads(base64.b64decode(settings.gcp_key_base64.get_secret_value()))
         return VertexGeminiAdapter(
             project_id=settings.gcp_project_id,
             location=settings.gcp_region,
