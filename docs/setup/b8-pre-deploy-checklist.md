@@ -3,49 +3,56 @@
 | Campo | Valor |
 |-------|-------|
 | Bloque | **B8 — AWS / dev** |
+| Cuenta AWS de infra | **`828876761290`** (ahí viven `vpcs`, el state y el rol de Terraform) |
 | Estado del stack Terraform | ✅ Escrito y validado (`terraform validate` + `tflint` + `trivy`, 0 hallazgos HIGH/CRITICAL) |
-| Qué falta | Lo de este checklist — **nada de esto se resuelve con `terraform apply` solo** |
-| Fecha | 2026-06-23 |
+| Modelo de deploy | **CI-driven** vía OIDC (el pipeline asume el rol; NO apply local) |
+| Fecha | 2026-06-24 |
 
 > El stack Terraform está listo. El deploy depende de **3 frentes que NO son Terraform**:
-> **DevOps/Fede** (red), **código del backend** (adapter OpenSearch) y **el chart/Helm** (SAs + values).
+> **DevOps/Fede** (red + habilitar el rol), **código del backend** (adapter OpenSearch ✅) y **chart/Helm** (SAs + values).
 > Ver [ADR-037](../adr/ADR-037-iac-terraform-stack-strategy.md), [b8-network-design.md](../architecture/b8-network-design.md), [infra/terraform/README.md](../../infra/terraform/README.md).
+
+## Contexto del entorno AWS (verificado)
+
+- **Cuenta de infra `828876761290`** — ahí están `vpcs`, el bucket `tekiio-terraform-state`, el OIDC provider y el rol de Terraform. *(El SSO del dev entra a `802307542024`, otra cuenta.)*
+- **`TerraformGitMobeatsRole`** (en `828876761290`): rol con `AdministratorAccess`, asumible vía OIDC `git.mobeats.com.ar` desde el CI. Su trust HOY solo permite `project_path:tekiio/terraform/*` (main/develop).
+- **OIDC provider `git.mobeats.com.ar`**: ✅ ya existe.
+- ⚠️ El permission set SSO `TekiioAdministratorAccess` está **capado** (deniega hasta `s3:ListAllMyBuckets`) → no sirve para operar el stack.
+- **Deploy = por pipeline** (igual que `vpcs`): el job `apply:dev`/`apply:prod` (manual) asume el rol y corre `plan`+`apply`.
 
 ---
 
-## 🚦 Gate 1 — Para que corra `terraform plan`
+## 🚦 Gate 1 — Habilitar el acceso (para que el pipeline/plan funcione)
 
-- [ ] **1. Credenciales AWS** (SSO/perfil) con permisos sobre ECR/EKS/RDS/ElastiCache/OpenSearch/S3/IAM/Cognito + lectura del backend S3 — *Vos / DevOps*
-- [ ] **2. Acceso de lectura al state de `vpcs`** (`s3:GetObject` sobre el state en `tekiio-terraform-state`) — *Fede*
-- [ ] **3. Workspace real de `vpcs`** que consume dev (hoy `vpcs_workspace = "dev"` en `envs/dev.tfvars`) — *Fede*
-- [ ] **4. Contrato de outputs de `vpcs`** — confirmar nombres/tipos (`vpc_id`, `private_subnets`…) coinciden con lo asumido en `remote-state.tf` — *Fede*
+- [ ] **1. Ampliar el trust del `TerraformGitMobeatsRole`** → agregar `project_path:mobeatsproducts/ai-knowledgebase/*` (ramas main/develop) al `StringLike sub`. (O crear un rol equivalente para el RAG.) — *Fede*
+- [ ] **2. Variable CI/CD `AWS_OIDC_ROLE_ARN`** = `arn:aws:iam::828876761290:role/TerraformGitMobeatsRole`, en *Settings → CI/CD → Variables* del repo — *Vos / Fede*
+- [ ] **3. Confirmar la KEY del state de `vpcs`** en `tekiio-terraform-state` (el rol ya es admin → cubre el `s3:GetObject`) — *Fede*
+- [ ] **4. Workspace `dev` de `vpcs`** — confirmar que existe (el RAG deriva el workspace de `terraform.workspace`) — *Fede*
+- [ ] **5. Contrato de outputs de `vpcs`** — confirmar nombres/tipos (`vpc_id`, `private_subnets`) — *Fede*
+- [ ] *(opcional)* **Rol admin propio** para el dev en `828876761290`, si se quiere `terraform plan` LOCAL (el SSO actual no sirve; el rol de CI es OIDC-only) — *Fede*
 
-## 🚦 Gate 2 — Para que `terraform apply` no falle
+## 🚦 Gate 2 — Para que el `apply` no falle
 
-- [ ] **5. Tags k8s en subnets** (`kubernetes.io/role/internal-elb`=1 privadas, `kubernetes.io/role/elb`=1 públicas) — los aplica `vpcs`, NO este stack (read-only) — *Fede*
-- [ ] **6. 2 subnets privadas en 2 AZ distintas** (el `check` block aborta el plan si no se cumple) — *Fede*
-- [ ] **7. Verificar versiones disponibles en us-east-1** — *Vos*:
-  - `aws eks describe-addon-versions` / consola → K8s **1.34** en standard support
-  - `aws rds describe-db-engine-versions --engine postgres` → PG **16.8**
-  - `aws elasticache describe-cache-engine-versions --engine valkey` → Valkey **7.2**
-  - `aws opensearch list-versions` → **OpenSearch_2.17**
-- [ ] **8. Service-linked role de OpenSearch** — si la cuenta no lo tiene, setear `create_opensearch_service_linked_role = true` — *Vos*
-- [ ] **9. Primer apply LOCAL/manual** (huevo-gallina: los runners CI viven en el EKS que se crea) — *Vos*
+- [ ] **6. Tags k8s en subnets** (`internal-elb`=1 privadas, `elb`=1 públicas) — los aplica `vpcs`, NO este stack (read-only) — *Fede*
+- [ ] **7. 2 subnets privadas en 2 AZ distintas** (el `check` aborta el plan si no) — *Fede*
+- [ ] **8. Verificar versiones en us-east-1** (cuando haya acceso): PG **16.8**, Valkey **7.2**, OpenSearch_**2.17**, K8s **1.34** — *Vos*
+- [ ] **9. Service-linked role de OpenSearch** — si la cuenta no lo tiene, `create_opensearch_service_linked_role = true` — *Vos*
+- [ ] **10. Primer `apply` por CI** (`apply:dev`, manual). Modelo CI-driven, **NO apply local** — sin huevo-gallina (el runner de GitLab no depende del EKS del RAG) — *Vos (botón ▶️)*
 
-## 🚦 Gate 3 — Para que la app DESPLIEGUE y funcione (post-Terraform)
+## 🚦 Gate 3 — Para que la app DESPLIEGUE (post-Terraform)
 
-- [x] **10. ✅ Adapter OpenSearch del backend**: SigV4 + TLS implementado (modo dual `none`/`sigv4` por config, sin romper local). Falta solo activarlo en `values-dev` (ver #12) — *Código backend*
-- [ ] **11. Chart**: crear ServiceAccounts (`backend`, `external-secrets`) anotados con `eks.amazonaws.com/role-arn` = `terraform output iam_backend_role_arn` / `iam_external_secrets_role_arn` — *Helm*
-- [ ] **12. `values-dev.yaml`**: rellenar endpoints (`terraform output`) + **omitir** `STORAGE_ACCESS_KEY/SECRET` (para que boto use IRSA) + `audience` = `terraform output cognito_audience` — *Helm*
-- [ ] **13. Add-ons después de `iam/`**: instalar `aws-ebs-csi-driver` y AWS Load Balancer Controller (con su IRSA) en orden eks→iam→addons — *Add-ons*
-- [ ] **14. Rotación RDS** (cada 7 días por `manage_master_user_password`): instalar stakater/Reloader o reconexión en el backend — *Deploy*
-- [ ] **15. pgvector**: `CREATE EXTENSION vector` en la migración Alembic post-apply — *Migración*
-- [ ] **16. `callback_urls` de Cognito**: setear el dominio real del frontend de dev (hoy `http://localhost:3000/...`) — *Decisión*
+- [x] **11. ✅ Adapter OpenSearch** — SigV4 + TLS (modo dual `none`/`sigv4`). Falta activarlo en `values-dev` (#13) — *Código backend*
+- [ ] **12. Chart**: ServiceAccount `mobeats-kb-backend` anotado con `eks.amazonaws.com/role-arn` = `terraform output iam_backend_role_arn` (el SA de External Secrets se anota en su add-on, no en este chart) — *Helm*
+- [ ] **13. `values-dev.yaml`**: endpoints (`terraform output`) + **omitir** `STORAGE_ACCESS_KEY/SECRET` (IRSA) + `audience`=`cognito_audience` + `OPENSEARCH_USE_SSL=true`/`AUTH_MODE=sigv4`/`AWS_REGION=us-east-1` — *Helm*
+- [ ] **14. Add-ons después de `iam/`**: `aws-ebs-csi-driver` + AWS Load Balancer Controller (con IRSA) + External Secrets — *Add-ons*
+- [ ] **15. Rotación RDS** (7 días por `manage_master_user_password`): Reloader o reconexión — *Deploy*
+- [ ] **16. pgvector**: `CREATE EXTENSION vector` en la migración Alembic post-apply — *Migración*
+- [ ] **17. `callback_urls` de Cognito**: dominio real del frontend de dev — *Decisión*
 
-## 🟡 Transversal / recomendado (no bloquea dev, sí antes de prod)
+## 🟡 Transversal / recomendado (no bloquea dev)
 
-- [ ] **NAT por AZ** y/o **VPC endpoints** (ECR/S3/Bedrock/Secrets/STS) — el single NAT de `vpcs` es SPOF y cobra data processing — *Fede*
-- [ ] **OIDC provider del GitLab self-hosted** (`git.mobeats.com.ar`) en IAM — para que el CI haga `apply` (2do provider, distinto al de Tekiio SaaS) — *Fede*
+- [x] **OIDC provider `git.mobeats.com.ar`** — ✅ ya existe en `828876761290`
+- [ ] **NAT por AZ** y/o **VPC endpoints** (ECR/S3/Bedrock/Secrets/STS) — el single NAT de `vpcs` es SPOF + cobra data processing — *Fede*
 
 ---
 
@@ -53,18 +60,17 @@
 
 | Frente | Ítems | Quién |
 |--------|-------|-------|
-| **Red / IAM federation** | 2, 3, 4, 5, 6, NAT, OIDC | DevOps (Fede) |
-| **Código backend** | 10 (adapter OpenSearch) | Equipo backend |
-| **Chart / Helm** | 11, 12, 13, 14 | Quien despliega |
-| **Operación / decisiones** | 1, 7, 8, 9, 15, 16 | Vos |
+| Habilitar el rol (trust + var) + red de `vpcs` | 1-7, NAT | DevOps (Fede) |
+| Código backend | 11 ✅ | Equipo backend |
+| Chart / Helm / add-ons | 12, 13, 14, 15 | Quien despliega |
+| Operación / decisiones | 8, 9, 10, 16, 17 | Vos |
 
 ## Secuencia recomendada
 
 ```
-1. Cerrar Gate 1 con Fede (acceso + outputs)  →  terraform plan (revisar)
-2. Cerrar Gate 2 (tags, AZ, versiones)        →  terraform apply LOCAL (1ra vez)
-3. terraform output → poblar values-dev   →  add-ons (LB Controller, ESO, ebs-csi)
-4. Resolver Gate 3 código/chart (#10, #11, #12, #14)
-5. Migración Alembic (pgvector)               →  helm upgrade --install
-6. Smoke test (/health, /query)
+1. Fede: ampliar trust del rol (#1) + var CI (#2) + state/workspace/outputs (#3-5) + tags/AZ (#6-7)
+2. push a develop → job apply:dev (manual ▶️) → plan + apply en la cuenta 828876761290
+3. terraform output → poblar values-dev.yaml (#13) → instalar add-ons (#14)
+4. Resolver chart/migración (#12, #15, #16) → helm upgrade --install
+5. Smoke test (GET /health, POST /query)
 ```
