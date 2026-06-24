@@ -1,6 +1,8 @@
 build:api:
   stage: build
   image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  tags:
+    - arm64
   script:
     - echo "placeholder — docker build + push al registry, implementar en B3"
   when: manual
