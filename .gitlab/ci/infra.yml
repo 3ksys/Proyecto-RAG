@@ -1,7 +1,7 @@
 # =============================================================================
 # Terraform — infra del RAG (B8). Stack en infra/terraform/ (monorepo, ADR-014).
 #
-# Flujo: push a develop/main → plan:<env> corre AUTOMÁTICO (ves el diff) +
+# Flujo: push a dev/main → plan:<env> corre AUTOMÁTICO (ves el diff) +
 # apply:<env> queda MANUAL (▶️). Auth OIDC sin claves (GitLab id_token →
 # AssumeRoleWithWebIdentity), igual que tekiio/terraform.
 #
@@ -9,7 +9,7 @@
 # + variable CI/CD AWS_OIDC_ROLE_ARN. El OIDC provider git.mobeats.com.ar ya existe.
 #
 # NOTA rules: el `validate` (MR) usa changes:infra/terraform para no spamear MRs.
-# El plan/apply NO usan changes: un push a develop/main es un evento de deploy
+# El plan/apply NO usan changes: un push a dev/main es un evento de deploy
 # intencional, y `rules:changes` es inconsistente en merge commits (no dispara).
 # =============================================================================
 
@@ -35,7 +35,7 @@ infra:validate:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
       changes:
         - infra/terraform/**/*
-    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_COMMIT_BRANCH == "main" || $CI_COMMIT_BRANCH == "dev"'
       changes:
         - infra/terraform/**/*
   allow_failure: false
@@ -79,14 +79,14 @@ infra:validate:
   when: manual
   allow_failure: false
 
-# --- dev (rama develop) ------------------------------------------------------
+# --- dev (rama dev) ------------------------------------------------------
 plan:dev:
   extends: .terraform_plan
   variables:
     TF_ENV: dev
     TF_WORKSPACE: dev
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
 
 apply:dev:
   extends: .terraform_apply
@@ -96,7 +96,7 @@ apply:dev:
     TF_ENV: dev
     TF_WORKSPACE: dev
   rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
 
 # --- prod (rama main) --------------------------------------------------------
 plan:prod:
