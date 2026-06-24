@@ -2,6 +2,7 @@ stages:
   - lint
   - test
   - build
+  - infra-plan
   - infra-apply
   - deploy-staging
   - qa-gate

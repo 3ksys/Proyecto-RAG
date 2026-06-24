@@ -1,14 +1,12 @@
 # =============================================================================
 # Terraform — infra del RAG (B8). Stack en infra/terraform/ (monorepo, ADR-014).
 #
-# Patrón OIDC calcado del repo central de Tekiio (tekiio/terraform): GitLab emite
-# un id_token y el AWS SDK asume el rol vía AssumeRoleWithWebIdentity — SIN claves
-# estáticas. Entornos por workspace (dev/prod), igual que vpcs.
+# Flujo: push a develop/main → plan:<env> corre AUTOMÁTICO (ves el diff) +
+# apply:<env> queda MANUAL (▶️ cuando estás conforme). Auth OIDC sin claves
+# (GitLab id_token → AssumeRoleWithWebIdentity), igual que tekiio/terraform.
 #
-# REQUIERE (coordinar con DevOps / Fede):
-#   - Variable CI/CD  AWS_OIDC_ROLE_ARN = ARN del rol Terraform (admin) cuyo trust
-#     incluya project_path:mobeatsproducts/ai-knowledgebase/* (ramas main/develop).
-#   - El OIDC provider git.mobeats.com.ar ya existe en la cuenta de infra (✓ verificado).
+# REQUIERE (DevOps): trust del rol con project_path:mobeatsproducts/ai-knowledgebase/*
+# + variable CI/CD AWS_OIDC_ROLE_ARN. El OIDC provider git.mobeats.com.ar ya existe.
 #
 # Todo path-filtered a infra/terraform/** → NO se dispara con cambios de la app.
 # =============================================================================
@@ -19,7 +17,7 @@ variables:
   AWS_DEFAULT_REGION: "us-east-1"
   TF_ROOT: "${CI_PROJECT_DIR}/infra/terraform"
 
-# --- Validación (sin AWS, sin credenciales): fmt + init -backend=false + validate
+# --- Validación (sin AWS, sin credenciales) ----------------------------------
 infra:validate:
   stage: lint
   image:
@@ -40,9 +38,8 @@ infra:validate:
         - infra/terraform/**/*
   allow_failure: false
 
-# --- Apply (con AWS, OIDC) — plantilla común ---------------------------------
-.terraform_apply:
-  stage: infra-apply
+# --- Base OIDC (plan y apply la extienden) -----------------------------------
+.terraform_oidc:
   image:
     name: hashicorp/terraform:1.15
     entrypoint: [""]
@@ -58,6 +55,20 @@ infra:validate:
     - export AWS_ROLE_ARN="$AWS_OIDC_ROLE_ARN"
     - export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
     - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+
+# --- Plan (read-only): revisar el diff ANTES del apply -----------------------
+.terraform_plan:
+  extends: .terraform_oidc
+  stage: infra-plan
+  script:
+    - terraform -chdir="$TF_ROOT" init -input=false
+    - terraform -chdir="$TF_ROOT" workspace show
+    - terraform -chdir="$TF_ROOT" plan -input=false -var-file="envs/${TF_ENV}.tfvars"
+
+# --- Apply (manual): plan + apply -------------------------------------------
+.terraform_apply:
+  extends: .terraform_oidc
+  stage: infra-apply
   script:
     - terraform -chdir="$TF_ROOT" init -input=false
     - terraform -chdir="$TF_ROOT" workspace show
@@ -65,6 +76,17 @@ infra:validate:
     - terraform -chdir="$TF_ROOT" apply -input=false -auto-approve "plan-${TF_ENV}.tfplan"
   when: manual
   allow_failure: false
+
+# --- dev (rama develop) ------------------------------------------------------
+plan:dev:
+  extends: .terraform_plan
+  variables:
+    TF_ENV: dev
+    TF_WORKSPACE: dev
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
+      changes:
+        - infra/terraform/**/*
 
 apply:dev:
   extends: .terraform_apply
@@ -75,6 +97,17 @@ apply:dev:
     TF_WORKSPACE: dev
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
+      changes:
+        - infra/terraform/**/*
+
+# --- prod (rama main) --------------------------------------------------------
+plan:prod:
+  extends: .terraform_plan
+  variables:
+    TF_ENV: prod
+    TF_WORKSPACE: prod
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
       changes:
         - infra/terraform/**/*
 
