@@ -102,22 +102,31 @@ def test_no_hardcoded_credentials_in_adapter() -> None:
 
 
 def test_boto_not_imported_outside_adapter() -> None:
-    """boto3, aioboto3, and botocore MUST only be imported inside
-    infrastructure/adapters/storage/. Domain, application, ports, and other
-    adapters must NEVER import them (hexagonal boundary, import-linter).
+    """boto3, aioboto3, and botocore MUST only be imported inside the AWS-facing
+    adapters: infrastructure/adapters/storage/ (S3 via aioboto3) and
+    infrastructure/adapters/search/ (OpenSearch SigV4 via boto3). Domain,
+    application, ports, and non-AWS adapters must NEVER import them
+    (hexagonal boundary, import-linter).
 
     This test is a fast AST-based check that complements import-linter.
     """
     boto_modules = {"boto3", "aioboto3", "botocore"}
-    allowed_dir = _SRC_ROOT / "infrastructure" / "adapters" / "storage"
+    # AWS SDK is allowed ONLY in the adapters that actually talk to AWS:
+    # storage (S3 via aioboto3) and search (OpenSearch SigV4 needs boto3
+    # credentials for AWSV4SignerAsyncAuth). Every new entry here is a deliberate
+    # decision — boto3 must never leak into the core.
+    allowed_dirs = (
+        _SRC_ROOT / "infrastructure" / "adapters" / "storage",
+        _SRC_ROOT / "infrastructure" / "adapters" / "search",
+    )
 
     violations: list[str] = []
 
     for py_file in _SRC_ROOT.rglob("*.py"):
-        # Skip __pycache__ and the allowed directory
+        # Skip __pycache__ and the allowed directories
         if "__pycache__" in py_file.parts:
             continue
-        if py_file.is_relative_to(allowed_dir):
+        if any(py_file.is_relative_to(d) for d in allowed_dirs):
             continue
 
         try:
@@ -140,7 +149,8 @@ def test_boto_not_imported_outside_adapter() -> None:
                     )
 
     assert not violations, (
-        "boto3/aioboto3/botocore MUST only be imported in infrastructure/adapters/storage/.\n"
+        "boto3/aioboto3/botocore MUST only be imported in the AWS-facing adapters\n"
+        "(infrastructure/adapters/storage/ or infrastructure/adapters/search/).\n"
         "Violations found:\n" + "\n".join(violations)
     )
 

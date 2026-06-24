@@ -109,9 +109,7 @@ class VertexGeminiAdapter(LLMPort):
             if code in _TRANSIENT_CODES:
                 return LLMUnavailableError(str(exc))
             return LLMResponseError(str(exc))
-        if isinstance(
-            exc, (httpx.TimeoutException, httpx.ConnectError, httpx.TransportError)
-        ):
+        if isinstance(exc, (httpx.TimeoutException, httpx.ConnectError, httpx.TransportError)):
             return LLMUnavailableError(str(exc))
         return LLMResponseError(str(exc))
 

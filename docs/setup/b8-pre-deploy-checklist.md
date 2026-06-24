@@ -24,7 +24,7 @@
 
 ## 🚦 Gate 1 — Habilitar el acceso (para que el pipeline/plan funcione)
 
-- [ ] **1. Ampliar el trust del `TerraformGitMobeatsRole`** → agregar `project_path:mobeatsproducts/ai-knowledgebase/*` (ramas main/develop) al `StringLike sub`. (O crear un rol equivalente para el RAG.) — *Fede*
+- [ ] **1. Ampliar el trust del `TerraformGitMobeatsRole`** → agregar al `StringLike sub`: `project_path:mobeatsproducts/ai-knowledgebase/*:ref_type:branch:ref:main` y `...:ref:dev`. ⚠️ La rama es **`dev`** (NO `develop`, a diferencia de tekiio/terraform). — *Fede*
 - [ ] **2. Variable CI/CD `AWS_OIDC_ROLE_ARN`** = `arn:aws:iam::828876761290:role/TerraformGitMobeatsRole`, en *Settings → CI/CD → Variables* del repo — *Vos / Fede*
 - [x] **3. ✅ KEY del state de `vpcs`** = `terraform-vpcs/terraform.tfstate` en `tekiio-terraform-state` (verificado en S3) — coincide con `vpcs_state_key` — *verificado*
 - [x] **4. ✅ Workspace `dev`** — confirmado: el state vive en `env:/dev/terraform-vpcs/terraform.tfstate` (patrón de workspace). El RAG deriva el workspace de `terraform.workspace` — *verificado*

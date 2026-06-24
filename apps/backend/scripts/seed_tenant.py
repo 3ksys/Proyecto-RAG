@@ -112,7 +112,9 @@ def main() -> None:
     p = argparse.ArgumentParser(
         description="Seed org + project (tenant) into Postgres for local dev (idempotent).",
     )
-    p.add_argument("--org-name", default="Tekiio", help="Nombre legible de la org (default: Tekiio)")
+    p.add_argument(
+        "--org-name", default="Tekiio", help="Nombre legible de la org (default: Tekiio)"
+    )
     p.add_argument(
         "--project-name",
         default="Knowledge Base",
