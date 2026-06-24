@@ -95,3 +95,39 @@ def test_get_llm_adapter_ollama_needs_no_key(monkeypatch):
     finally:
         sm.get_settings.cache_clear()
         deps.get_llm_adapter.cache_clear()
+
+
+def test_settings_bedrock_defaults():
+    """settings expone bedrock_region y bedrock_model_id con defaults sensatos (B8)."""
+    from mobeats_kb.api.settings import Settings
+
+    s = Settings()
+    assert s.bedrock_region == "us-east-1"
+    # default no vacío — overridable por BEDROCK_MODEL_ID según los modelos habilitados.
+    assert s.bedrock_model_id
+
+
+def test_get_llm_adapter_bedrock_needs_no_key(monkeypatch):
+    """provider=bedrock → BedrockAdapter sin requerir ANTHROPIC_API_KEY (auth IAM/IRSA)."""
+    from unittest.mock import patch
+
+    monkeypatch.setenv("LLM_PROVIDER", "bedrock")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("BEDROCK_REGION", "us-east-1")
+
+    from mobeats_kb.api import dependencies as deps
+    from mobeats_kb.api import settings as sm
+    from mobeats_kb.infrastructure.adapters.llm.bedrock_adapter import BedrockAdapter
+
+    sm.get_settings.cache_clear()
+    deps.get_llm_adapter.cache_clear()
+    try:
+        # Patch el cliente del SDK para no tocar la cadena de credenciales AWS en el test.
+        with patch(
+            "mobeats_kb.infrastructure.adapters.llm.bedrock_adapter.AsyncAnthropicBedrock"
+        ):
+            adapter = deps.get_llm_adapter()
+        assert isinstance(adapter, BedrockAdapter)
+    finally:
+        sm.get_settings.cache_clear()
+        deps.get_llm_adapter.cache_clear()

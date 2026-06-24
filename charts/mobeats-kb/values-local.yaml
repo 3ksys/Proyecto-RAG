@@ -300,9 +300,11 @@ observability:
   enabled: true
   otlpEndpoint: "http://mobeats-kb-otel-collector:4317"
 
-# OTel Collector standalone — liviano (~256Mi), full profile ON.
+# OTel Collector standalone. Apagado en Path B local para aliviar RAM (el cluster con
+# app-pods + data-services está al límite). La observabilidad no es necesaria para validar
+# el flujo RAG; el backend hace short-circuit si no hay collector (OTEL_ENABLED).
 otelCollector:
-  enabled: true
+  enabled: false
   image:
     repository: otel/opentelemetry-collector-contrib
     tag: "0.115.0"
@@ -346,3 +348,29 @@ signoz:
       limits:
         memory: "256Mi"
         cpu: "200m"
+
+# ---------------------------------------------------------------------------
+# Path B local (app-pods DENTRO del cluster Docker Desktop)
+# Imagen buildeada LOCALMENTE: pullPolicy Never usa la imagen del daemon de Docker
+# Desktop (compartido con K8s) sin intentar pull del registry privado. El tag DEBE
+# coincidir con el `docker build -t .../api:local` y `.../frontend:local`.
+# ---------------------------------------------------------------------------
+image:
+  repository: git.mobeats.com.ar:5050/mobeatsproducts/ai-knowledgebase
+  tag: "local"
+  pullPolicy: Never
+
+# El RAG corre dentro del proceso `api` (no hay rag/__main__.py). Pod rag deshabilitado
+# vía flag (NO replicaCount: 0 — Helm trata 0 como vacío y `| default 1` lo revive a 1).
+rag:
+  enabled: false
+
+# Config de runtime NO-secreta para los app-pods (consumida por el ConfigMap
+# mobeats-kb-app-config → envFrom en api/worker). La credencial GCP (GCP_KEY_BASE64)
+# va en un Secret aparte creado a mano (NUNCA en values, que se commitea).
+appConfig:
+  llmProvider: "vertex_gemini"
+  gcp:
+    projectId: "atlantic-dev-465423"
+    region: "us-central1"
+    modelId: "gemini-2.5-flash"

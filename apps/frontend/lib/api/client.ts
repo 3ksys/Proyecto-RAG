@@ -13,7 +13,7 @@
  */
 
 import { authStore } from "@/stores/authStore";
-import { silentRenew } from "@/lib/auth/oidc";
+import { silentRenew, devRenew } from "@/lib/auth/oidc";
 import type { ProblemDetail } from "@/types/api";
 
 // ---------------------------------------------------------------------------
@@ -78,6 +78,20 @@ export async function apiClient<T = unknown>(
   const contentType = response.headers.get("Content-Type") ?? "";
 
   if (response.status === 401) {
+    // Dev auto-login: try a silent refresh + retry the request ONCE before tearing
+    // down the session. This avoids the clear()→AuthGuard→/login flicker when the
+    // 15-min access token lapses. The proactive timer in oidc.ts usually prevents
+    // this, but a throttled background tab can still land on a 401.
+    if (process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true" && (await devRenew())) {
+      const newToken = authStore.getState().accessToken;
+      const retryHeaders = { ...headers };
+      if (newToken) retryHeaders["Authorization"] = `Bearer ${newToken}`;
+      const retry = await fetch(url, { ...init, headers: retryHeaders });
+      if (retry.ok) {
+        if (retry.status === 204) return undefined as T;
+        return retry.json() as Promise<T>;
+      }
+    }
     // Clear auth state and attempt silent renewal
     authStore.getState().clear();
     await silentRenew();

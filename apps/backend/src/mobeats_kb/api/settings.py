@@ -101,9 +101,25 @@ class Settings(BaseSettings):
     # Maximum tokens in the LLM response. Overridable per request in generate().
     llm_max_tokens: int = 2048
     # LLM provider switch: "claude" (default, Anthropic) | "ollama" (free, local) |
-    # "vertex_gemini" (Google Vertex AI Gemini, billed via GCP — no Anthropic account).
+    # "vertex_gemini" (Google Vertex AI Gemini, billed via GCP — no Anthropic account) |
+    # "bedrock" (Claude on Amazon Bedrock, AWS-native, auth via IAM/IRSA — no API key).
     # The composition root (get_llm_adapter) branches on this.
     llm_provider: str = "claude"
+
+    # --- Amazon Bedrock / Claude (LLM_PROVIDER=bedrock, B8 / AWS) ------------- #
+    # Claude served through Amazon Bedrock. Speaks the SAME Anthropic Messages API
+    # as the direct Anthropic path, so it reuses the Claude adapter shape via
+    # AsyncAnthropicBedrock. Authentication is the AWS credential chain (IRSA on
+    # EKS / instance profile / AWS_PROFILE locally) — NO API key. The pod's IAM
+    # role needs bedrock:InvokeModel (+ ...WithResponseStream for stream()).
+    #   BEDROCK_REGION   : AWS region serving the model (e.g. "us-east-1").
+    #   BEDROCK_MODEL_ID : Bedrock model id / inference profile. Override per the
+    #                      models enabled in your account ("request model access").
+    #                      For Claude 4.x use a regional inference profile such as
+    #                      "us.anthropic.claude-sonnet-4-...". The default targets
+    #                      Claude 3.5 Sonnet v2 (stable, widely available).
+    bedrock_region: str = "us-east-1"
+    bedrock_model_id: str = "anthropic.claude-3-5-sonnet-20241022-v2:0"
 
     # --- Google Vertex AI / Gemini (LLM_PROVIDER=vertex_gemini) --------------- #
     # Gemini served through Vertex AI, authenticated with a GCP service account.
@@ -122,6 +138,14 @@ class Settings(BaseSettings):
     # opensearch-master is the default Service name from the OpenSearch chart
     # (confirmed in values-local.yaml: opensearch.enabled=true).
     opensearch_url: str = "http://opensearch-master:9200"
+    # B8 / AWS: managed OpenSearch is HTTPS-only + IAM. Defaults = local plaintext
+    # (security.disabled). In AWS (values-dev) set OPENSEARCH_USE_SSL=true,
+    # OPENSEARCH_AUTH_MODE=sigv4, OPENSEARCH_AWS_REGION=us-east-1 — auth via the
+    # pod's IRSA role (SigV4, boto default chain, NO static keys). Same swap-by-config
+    # pattern as the S3 adapter. See b8-pre-deploy-checklist #10.
+    opensearch_use_ssl: bool = False
+    opensearch_auth_mode: str = "none"  # none (local) | sigv4 (AWS managed domain)
+    opensearch_aws_region: str = "us-east-1"
 
     # --- OpenTelemetry / observabilidad (B7) --------------------------------- #
     # OTEL_ENABLED=false desactiva TODO el bootstrap (rollback nivel 1 + tests sin

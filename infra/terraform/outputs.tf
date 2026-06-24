@@ -1,0 +1,85 @@
+################################################################################
+# Outputs del stack — alimentan el build/push de imágenes y los values de Helm.
+################################################################################
+
+output "ecr_image_repository_prefix" {
+  description = "Valor para image.repository en values-<env>.yaml (el chart le suma /api y /frontend)."
+  value       = module.registry.image_repository_prefix
+}
+
+output "ecr_repository_urls" {
+  description = "URLs completas de los repos ECR (para docker build/push)."
+  value       = module.registry.repository_urls
+}
+
+################################################################################
+# EKS — para aws eks update-kubeconfig y como insumo del módulo iam/ (IRSA).
+################################################################################
+output "eks_cluster_name" {
+  description = "Nombre del cluster (para aws eks update-kubeconfig)."
+  value       = module.eks.cluster_name
+}
+
+output "eks_cluster_endpoint" {
+  description = "Endpoint del API server."
+  value       = module.eks.cluster_endpoint
+}
+
+output "eks_oidc_provider_arn" {
+  description = "ARN del OIDC provider (IRSA) — insumo del módulo iam/."
+  value       = module.eks.oidc_provider_arn
+}
+
+################################################################################
+# Data — endpoints para values-dev.yaml de Helm (hoy REPLACE_ME).
+################################################################################
+output "data_rds_host" {
+  description = "→ externalPostgres.host"
+  value       = module.data.rds_host
+}
+
+output "data_elasticache_endpoint" {
+  description = "→ externalRedis.host"
+  value       = module.data.elasticache_primary_endpoint
+}
+
+output "data_opensearch_endpoint" {
+  description = "→ externalOpenSearch.host"
+  value       = module.data.opensearch_endpoint
+}
+
+output "data_s3_bucket" {
+  description = "→ externalS3.bucket"
+  value       = module.data.s3_bucket_name
+}
+
+################################################################################
+# Cognito — bloque auth de values-dev.yaml.
+################################################################################
+output "cognito_issuer" {
+  description = "→ auth.issuer"
+  value       = module.cognito.issuer
+}
+
+output "cognito_jwks_uri" {
+  description = "→ auth.jwksUri"
+  value       = module.cognito.jwks_uri
+}
+
+output "cognito_audience" {
+  description = "→ auth.audience (= frontend client_id, autogenerado por Cognito)"
+  value       = module.cognito.frontend_client_id
+}
+
+################################################################################
+# IAM (IRSA) — ARNs para anotar los ServiceAccounts en el chart.
+################################################################################
+output "iam_backend_role_arn" {
+  description = "Anotar el SA del backend: eks.amazonaws.com/role-arn"
+  value       = module.iam.backend_role_arn
+}
+
+output "iam_external_secrets_role_arn" {
+  description = "Anotar el SA de External Secrets: eks.amazonaws.com/role-arn"
+  value       = module.iam.external_secrets_role_arn
+}
