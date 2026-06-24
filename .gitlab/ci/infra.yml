@@ -2,13 +2,15 @@
 # Terraform — infra del RAG (B8). Stack en infra/terraform/ (monorepo, ADR-014).
 #
 # Flujo: push a develop/main → plan:<env> corre AUTOMÁTICO (ves el diff) +
-# apply:<env> queda MANUAL (▶️ cuando estás conforme). Auth OIDC sin claves
-# (GitLab id_token → AssumeRoleWithWebIdentity), igual que tekiio/terraform.
+# apply:<env> queda MANUAL (▶️). Auth OIDC sin claves (GitLab id_token →
+# AssumeRoleWithWebIdentity), igual que tekiio/terraform.
 #
 # REQUIERE (DevOps): trust del rol con project_path:mobeatsproducts/ai-knowledgebase/*
 # + variable CI/CD AWS_OIDC_ROLE_ARN. El OIDC provider git.mobeats.com.ar ya existe.
 #
-# Todo path-filtered a infra/terraform/** → NO se dispara con cambios de la app.
+# NOTA rules: el `validate` (MR) usa changes:infra/terraform para no spamear MRs.
+# El plan/apply NO usan changes: un push a develop/main es un evento de deploy
+# intencional, y `rules:changes` es inconsistente en merge commits (no dispara).
 # =============================================================================
 
 variables:
@@ -85,8 +87,6 @@ plan:dev:
     TF_WORKSPACE: dev
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
-      changes:
-        - infra/terraform/**/*
 
 apply:dev:
   extends: .terraform_apply
@@ -97,8 +97,6 @@ apply:dev:
     TF_WORKSPACE: dev
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "develop"'
-      changes:
-        - infra/terraform/**/*
 
 # --- prod (rama main) --------------------------------------------------------
 plan:prod:
@@ -108,8 +106,6 @@ plan:prod:
     TF_WORKSPACE: prod
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
-      changes:
-        - infra/terraform/**/*
 
 apply:prod:
   extends: .terraform_apply
@@ -120,5 +116,3 @@ apply:prod:
     TF_WORKSPACE: prod
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "main"'
-      changes:
-        - infra/terraform/**/*
