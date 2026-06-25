@@ -6,8 +6,8 @@
 #############################################################
 
 module "s3_raw" {
-  source  = "terraform-aws-modules/s3-bucket/aws"
   # Pin exacto (era ~> 4.0): congela el módulo para evitar drift de constraints. Subir a mano.
+  source  = "terraform-aws-modules/s3-bucket/aws"
   version = "4.11.0"
 
   bucket        = var.s3_bucket_name
