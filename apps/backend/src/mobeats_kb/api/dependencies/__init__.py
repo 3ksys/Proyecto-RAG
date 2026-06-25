@@ -81,6 +81,9 @@ from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
     ValkeyBlacklistAdapter,
 )
+from mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter import (
+    BedrockEmbeddingAdapter,
+)
 from mobeats_kb.infrastructure.adapters.embedding.ollama_adapter import (
     OllamaEmbeddingAdapter,
 )
@@ -332,19 +335,32 @@ def get_llm_adapter() -> LLMPort:
 
 @lru_cache(maxsize=1)
 def get_embedding_adapter() -> EmbeddingPort:
-    """Return the SINGLETON ``OllamaEmbeddingAdapter`` (one base_url, reused).
+    """Return the SINGLETON embedding adapter (one per process, memoized).
 
-    Memoized: one adapter per process. In production the adapter creates a fresh
-    httpx.AsyncClient per call (no lifecycle management complexity — see ollama_adapter.py).
+    Provider switch (zero code change — B8):
+        EMBEDDING_PROVIDER=ollama  (default) → OllamaEmbeddingAdapter (local bge-m3, free)
+        EMBEDDING_PROVIDER=bedrock           → BedrockEmbeddingAdapter (Cohere on Bedrock,
+                                               pay-per-use, AWS IAM/IRSA — no Ollama 24/7)
+    Both produce 1024-dim vectors → the pgvector(1024) index is unchanged either way.
 
-    Settings (zero code change for provider swap):
+    Ollama settings (EMBEDDING_PROVIDER=ollama):
         OLLAMA_BASE_URL=http://mobeats-kb-ollama:11434  (default)
         EMBEDDING_MODEL=bge-m3                          (default, 1024 dims D1)
         OLLAMA_TIMEOUT_SECONDS=30                       (default, D7)
 
+    Bedrock settings (EMBEDDING_PROVIDER=bedrock):
+        BEDROCK_REGION=us-east-1                        (default; shared with the LLM adapter)
+        BEDROCK_EMBEDDING_MODEL=cohere.embed-multilingual-v3  (default)
+        (no key — auth via the AWS credential chain: IRSA on EKS / instance profile / env)
+
     Tests override this via ``app.dependency_overrides[get_embedding_adapter]``.
     """
     settings = get_settings()
+    if settings.embedding_provider == "bedrock":
+        return BedrockEmbeddingAdapter(
+            region=settings.bedrock_region,
+            model=settings.bedrock_embedding_model,
+        )
     return OllamaEmbeddingAdapter(
         base_url=settings.ollama_base_url,
         model=settings.embedding_model,

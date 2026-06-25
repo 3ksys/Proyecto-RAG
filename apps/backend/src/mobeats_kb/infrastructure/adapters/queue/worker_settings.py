@@ -380,15 +380,30 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     # takes ~60s, which blows the 30s query timeout. The worker uses a generous fixed
     # timeout so batched CPU embedding has ample headroom regardless of the .env value.
     _INGEST_EMBED_TIMEOUT_S = 180.0
-    ctx["embedding_port"] = OllamaEmbeddingAdapter(
-        base_url=settings.ollama_base_url,
-        model=settings.embedding_model,
-        timeout_s=_INGEST_EMBED_TIMEOUT_S,
-        # 8 texts/request ≈ 60s, well under the 180s ingestion timeout. Large docs
-        # (50+ chunks) are split across many small requests instead of one giant
-        # request that always times out.
-        batch_size=8,
-    )
+    if settings.embedding_provider == "bedrock":
+        # B8: ingestion embeddings via Cohere on Bedrock (pay-per-use API, NOT CPU-bound).
+        # No fixed timeout knob here — boto3 manages its own; Cohere accepts up to 96 texts
+        # per request, so we keep the adapter's default cap (not the small Ollama batch_size=8
+        # that exists only to dodge CPU timeouts). Import is lazy so the local/Ollama path
+        # never loads boto3. Mirrors get_embedding_adapter() (the query path).
+        from mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter import (
+            BedrockEmbeddingAdapter,
+        )
+
+        ctx["embedding_port"] = BedrockEmbeddingAdapter(
+            region=settings.bedrock_region,
+            model=settings.bedrock_embedding_model,
+        )
+    else:
+        ctx["embedding_port"] = OllamaEmbeddingAdapter(
+            base_url=settings.ollama_base_url,
+            model=settings.embedding_model,
+            timeout_s=_INGEST_EMBED_TIMEOUT_S,
+            # 8 texts/request ≈ 60s, well under the 180s ingestion timeout. Large docs
+            # (50+ chunks) are split across many small requests instead of one giant
+            # request that always times out.
+            batch_size=8,
+        )
     ctx["search_port"] = OpenSearchSearchAdapter(
         base_url=settings.opensearch_url,
         use_ssl=settings.opensearch_use_ssl,
