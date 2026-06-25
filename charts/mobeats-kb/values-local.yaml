@@ -157,6 +157,11 @@ opensearch:
   persistence:
     storageClass: "hostpath"
     size: 5Gi
+    # Sobrevive a 'helm uninstall' (índice mobeats-kb-chunks). OJO: el StatefulSet usa
+    # volumeClaimTemplates (campo INMUTABLE) → esto aplica a PVCs NUEVOS. Para el PVC ya
+    # existente: kubectl annotate pvc <pvc> helm.sh/resource-policy=keep --overwrite
+    annotations:
+      helm.sh/resource-policy: keep
 
   # Probes: se usan las del chart oficial de OpenSearch (tcpSocket :9200 + startupProbe),
   # que ya llevan el pod a Ready de forma estable (verificado: green, 0 restarts).
@@ -178,6 +183,10 @@ minio:
   persistence:
     storageClass: "hostpath"
     size: 5Gi
+    # Sobrevive a 'helm uninstall' (objetos raw de los docs ingestados). Modo standalone →
+    # el template pvc.yaml del subchart renderiza estas annotations en el PVC.
+    annotations:
+      helm.sh/resource-policy: keep
   # Credentials now come from Secret mobeats-kb-minio-secret (migration B0 → B1).
   # rootUser and rootPassword are removed from plaintext — see .Values.secrets.minio above.
   existingSecret: mobeats-kb-minio-secret

@@ -20,6 +20,10 @@ kind: PersistentVolumeClaim
 metadata:
   name: mobeats-kb-ollama-models
   namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  annotations:
+    # Sobrevive a 'helm uninstall': el PVC con los modelos (bge-m3 ~1.2GB) NO se borra,
+    # evita tener que re-descargarlos. helm upgrade reconcilia la annotation sobre el PVC existente.
+    helm.sh/resource-policy: keep
   labels:
     {{- include "mobeats-kb.componentLabels" (dict "component" "ollama" "root" .) | nindent 4 }}
 spec:
