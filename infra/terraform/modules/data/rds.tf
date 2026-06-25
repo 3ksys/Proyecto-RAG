@@ -7,7 +7,8 @@
 
 module "rds" {
   source  = "terraform-aws-modules/rds/aws"
-  version = "~> 6.0"
+  # Pin exacto (era ~> 6.0): congela el módulo para evitar drift de constraints. Subir a mano.
+  version = "6.13.1"
 
   identifier = "${local.name_prefix}-postgres"
 

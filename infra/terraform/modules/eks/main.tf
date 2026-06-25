@@ -13,7 +13,9 @@
 
 module "eks" {
   source  = "terraform-aws-modules/eks/aws"
-  version = "~> 21.0"
+  # Pin exacto (era ~> 21.0): congela el módulo para que sus nuevas patches no suban
+  # el piso del provider aws (p. ej. >= 6.52.0) y desincronicen el lock. Subir a mano.
+  version = "21.24.0"
 
   name               = var.name
   kubernetes_version = var.kubernetes_version
