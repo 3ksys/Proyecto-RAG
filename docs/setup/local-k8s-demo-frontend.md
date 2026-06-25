@@ -259,6 +259,24 @@ y reintentá con el `--set`.
 
 ---
 
+### (e) `500` en `/projects` o `/query` con `password authentication failed for user "mobeats_app"`
+
+**Síntoma:** el login entra bien, pero las llamadas del frontend a la API dan 500 (el browser lo muestra
+como "CORS blocked" — un 500 no lleva los headers CORS, por eso despista).
+
+**Causa:** la migración (`task backend:migrate`, corrida desde el host con `apps/backend/.env`) crea el rol
+`mobeats_app` con la password de ESE `.env`, que difiere de `n_dev` (la que el `api` usa desde el
+`app-secret` del cluster, `APP_DATABASE_URL`).
+
+**Fix:** sincronizar la password del rol con la del `app-secret`:
+```bash
+kubectl exec -n mobeats-kb-local mobeats-kb-postgres-1 -c postgres -- \
+  psql -U postgres -c "ALTER ROLE mobeats_app WITH PASSWORD 'n_dev';"
+```
+> `task demo:bootstrap` ya lo hace automáticamente (paso 4b), así que en el flujo repetible no aparece.
+
+---
+
 ## 7. Quick reference
 
 ```bash

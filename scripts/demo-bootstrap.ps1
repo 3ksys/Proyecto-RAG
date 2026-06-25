@@ -69,6 +69,14 @@ try {
   Stop-PgForward
 }
 
+# 4b) Sincronizar la password del rol mobeats_app con la del app-secret (n_dev).
+# La migración B2 crea mobeats_app con la password del apps/backend/.env (host), que puede
+# diferir de n_dev (APP_DATABASE_URL del chart, lo que el api usa en el cluster). Sin este
+# sync el api da 500: "password authentication failed for user mobeats_app". n_dev es la
+# credencial dev/throwaway del chart (charts/mobeats-kb/templates/secrets.yaml).
+Write-Host "[4b] Sincronizando password de mobeats_app con el app-secret (n_dev)..." -ForegroundColor Cyan
+kubectl exec -n $ns mobeats-kb-postgres-1 -c postgres -- psql -U postgres -c "ALTER ROLE mobeats_app WITH PASSWORD 'n_dev';"
+
 Write-Host "[5/6] App-pods: scale + rollout restart (toman imagen :local + ConfigMap OIDC nuevos)..." -ForegroundColor Cyan
 kubectl scale deployment mobeats-kb-api mobeats-kb-worker mobeats-kb-frontend --replicas=1 -n $ns
 kubectl rollout restart deployment mobeats-kb-api mobeats-kb-worker mobeats-kb-frontend -n $ns
