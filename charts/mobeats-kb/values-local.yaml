@@ -51,7 +51,18 @@ secrets:
 # real tokens are rejected (R1). Local issuer/JWKS point at the in-cluster Keycloak Service.
 # ---------------------------------------------------------------------------
 auth:
-  issuer: "http://mobeats-kb-keycloak:8080/realms/mobeats"
+  # DEMO LOCAL / port-forward: el issuer DEBE ser localhost:8080, NO el DNS interno.
+  # Keycloak corre con KC_HOSTNAME_STRICT=false (keycloak-deployment.yaml), así que emite el
+  # claim `iss` del token según el host por el que se accede. El browser/login llega por
+  # port-forward a localhost:8080, por lo tanto el token traerá iss=http://localhost:8080/realms/mobeats.
+  # Si el api validara contra el DNS interno, RECHAZARÍA el token (issuer mismatch → 401 tras un
+  # login exitoso). El OIDCAuthAdapter valida `issuer` y `jwksUri` por SEPARADO, así que el issuer
+  # puede apuntar a localhost mientras el jwksUri sigue resolviéndose por DNS interno (ver abajo).
+  issuer: "http://localhost:8080/realms/mobeats"
+  # DEMO LOCAL / port-forward: jwksUri SE MANTIENE en el DNS interno. El POD del api alcanza a
+  # Keycloak por la Service mobeats-kb-keycloak:8080 (red del cluster), NO por localhost (localhost
+  # dentro del pod es el propio pod). El adapter trae las claves por esta URL interna y valida el
+  # issuer del token contra el valor `issuer` de arriba — son chequeos independientes.
   jwksUri: "http://mobeats-kb-keycloak:8080/realms/mobeats/protocol/openid-connect/certs"
   audience: "mobeats-backend"
 
@@ -146,6 +157,11 @@ opensearch:
   persistence:
     storageClass: "hostpath"
     size: 5Gi
+    # Sobrevive a 'helm uninstall' (índice mobeats-kb-chunks). OJO: el StatefulSet usa
+    # volumeClaimTemplates (campo INMUTABLE) → esto aplica a PVCs NUEVOS. Para el PVC ya
+    # existente: kubectl annotate pvc <pvc> helm.sh/resource-policy=keep --overwrite
+    annotations:
+      helm.sh/resource-policy: keep
 
   # Probes: se usan las del chart oficial de OpenSearch (tcpSocket :9200 + startupProbe),
   # que ya llevan el pod a Ready de forma estable (verificado: green, 0 restarts).
@@ -167,6 +183,10 @@ minio:
   persistence:
     storageClass: "hostpath"
     size: 5Gi
+    # Sobrevive a 'helm uninstall' (objetos raw de los docs ingestados). Modo standalone →
+    # el template pvc.yaml del subchart renderiza estas annotations en el PVC.
+    annotations:
+      helm.sh/resource-policy: keep
   # Credentials now come from Secret mobeats-kb-minio-secret (migration B0 → B1).
   # rootUser and rootPassword are removed from plaintext — see .Values.secrets.minio above.
   existingSecret: mobeats-kb-minio-secret
@@ -297,7 +317,13 @@ api:
 # AD-B7-6: collector liviano + SigNoz completo solo en full.
 # ---------------------------------------------------------------------------
 observability:
-  enabled: true
+  # DEMO LOCAL: observability OFF. Con observability.enabled=true el api intenta exportar traces
+  # a otlpEndpoint (mobeats-kb-otel-collector:4317), pero otelCollector.enabled=false → ese
+  # Service NO existe. El exporter OTLP reintenta/bloquea y el api se DEGRADA hasta CrashLoop.
+  # Para la demo no necesitamos trazas: lo apagamos para que el api arranque estable.
+  # (otelCollector.enabled ya está en false más abajo; observability.enabled=true era lo que
+  # disparaba el export aunque no hubiera collector.)
+  enabled: false
   otlpEndpoint: "http://mobeats-kb-otel-collector:4317"
 
 # OTel Collector standalone. Apagado en Path B local para aliviar RAM (el cluster con

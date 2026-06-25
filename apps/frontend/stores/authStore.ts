@@ -82,11 +82,30 @@ export function createAuthStore() {
         return;
       }
 
+      // RBAC: el realm + el backend (_parse_roles) emiten el claim `roles_json` — un STRING
+      // JSON (p.ej. '{"proj-1":"analyst"}'), NO un objeto `roles`. Hay que parsearlo; si se
+      // lee decoded.roles queda SIEMPRE {} → useCan() niega todo → los controles de WRITE
+      // quedan invisibles (analyst-local no puede escribir). Parseo defensivo (fail-closed).
+      let roles: Record<string, string> = {};
+      const rolesJson = decoded.roles_json;
+      if (typeof rolesJson === "string") {
+        try {
+          const parsed = JSON.parse(rolesJson);
+          if (parsed && typeof parsed === "object") {
+            roles = Object.fromEntries(
+              Object.entries(parsed).map(([k, v]) => [String(k), String(v)]),
+            );
+          }
+        } catch {
+          // claim malformado → sin roles (fail-closed)
+        }
+      }
+
       const claims: Claims = {
         sub: decoded.sub as string,
         org_id: decoded.org_id as string,
         project_ids: decoded.project_ids as string[],
-        roles: (decoded.roles ?? {}) as Record<string, string>,
+        roles,
         jti: decoded.jti as string,
         exp: decoded.exp as number,
       };

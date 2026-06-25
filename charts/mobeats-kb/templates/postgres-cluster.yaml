@@ -27,6 +27,12 @@ kind: Cluster
 metadata:
   name: mobeats-kb-postgres
   namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  annotations:
+    # Evita que 'helm uninstall' borre el Cluster CR. Sin el delete del CR, el operador
+    # CNPG nunca dispara la GC de Pods/PVCs (el PVC tiene ownerReference al Cluster) → los
+    # datos sobreviven. NO contamina hijos (CNPG no hereda annotations sin INHERITED_ANNOTATIONS).
+    # Para un RESET real de datos: kubectl delete cluster mobeats-kb-postgres -n <ns> (a mano).
+    helm.sh/resource-policy: keep
   labels:
     {{- include "mobeats-kb.labels" . | nindent 4 }}
     app.kubernetes.io/component: "postgres"
