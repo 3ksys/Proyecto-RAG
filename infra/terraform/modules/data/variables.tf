@@ -44,9 +44,9 @@ variable "rds_instance_class" {
 }
 
 variable "rds_engine_version" {
-  description = "Versión PostgreSQL. DEBE ser >= 16.5 para pgvector 0.8/HNSW. Confirmar disponibilidad en RDS."
+  description = "Versión PostgreSQL para RDS. Major-only ('16') → RDS usa la última minor disponible (siempre >= 16.5, requerido por pgvector 0.8/HNSW). Evita el error 'Cannot find version X.Y' al deprecarse minors; con auto_minor_version_upgrade el prefijo no genera drift."
   type        = string
-  default     = "16.8"
+  default     = "16"
 }
 
 variable "rds_allocated_storage" {

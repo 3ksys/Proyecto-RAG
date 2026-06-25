@@ -1,3 +1,15 @@
+# Evita pipelines DUPLICADOS (branch + MR para el mismo commit). Sin este bloque, GitLab
+# crea dos pipelines al pushear una rama que tiene un MR abierto. Patrón recomendado:
+#  - evento de merge request               -> corre el MR pipeline
+#  - push a una rama CON MR abierto         -> NO crea el branch pipeline (evita el duplicado)
+#  - push a rama sin MR (dev / main / etc.) -> branch pipeline normal (p. ej. plan:dev en dev)
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $CI_PIPELINE_SOURCE == "push"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+
 stages:
   - lint
   - test
