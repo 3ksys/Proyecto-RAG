@@ -151,3 +151,12 @@ data:
   GCP_PROJECT_ID: {{ ((.Values.appConfig).gcp).projectId | default "" | quote }}
   GCP_REGION: {{ ((.Values.appConfig).gcp).region | default "us-central1" | quote }}
   GCP_MODEL_ID: {{ ((.Values.appConfig).gcp).modelId | default "gemini-2.5-flash" | quote }}
+  # OIDC — validación de JWT por el api (OIDCAuthAdapter). Wirea .Values.auth.* al pod
+  # (settings.py: OIDC_ISSUER / OIDC_JWKS_URI / OIDC_AUDIENCE, env_prefix="").
+  # issuer: lo que el token trae. En local vía port-forward = localhost:8080
+  #   (Keycloak KC_HOSTNAME_STRICT=false emite el iss según el host de acceso).
+  # jwksUri: el POD del api alcanza Keycloak por DNS interno (mobeats-kb-keycloak), NO por
+  #   localhost. El adapter valida issuer y jwksUri por SEPARADO — por eso pueden diferir.
+  OIDC_ISSUER: {{ (.Values.auth).issuer | default "http://mobeats-kb-keycloak:8080/realms/mobeats" | quote }}
+  OIDC_JWKS_URI: {{ (.Values.auth).jwksUri | default "http://mobeats-kb-keycloak:8080/realms/mobeats/protocol/openid-connect/certs" | quote }}
+  OIDC_AUDIENCE: {{ (.Values.auth).audience | default "mobeats-backend" | quote }}

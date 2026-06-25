@@ -160,6 +160,60 @@ tasks:
     cmds:
       - powershell -ExecutionPolicy Bypass -File scripts/pathb.ps1 status
 
+  # ---------------------------------------------------------------------------
+  # Demo local "localhost puro" — setup repetible para una demo del equipo con
+  # el FRONTEND funcional (login OIDC + consultas RAG) accedido por port-forward.
+  #
+  # Claves del diseño:
+  #  - El frontend se RE-BUILDEA con los NEXT_PUBLIC_* apuntando a localhost. Estas
+  #    vars se HORNEAN en build-time (RUN npm run build): cambiar el env del pod en
+  #    runtime NO afecta el bundle, por eso van como --build-arg del docker build.
+  #    Imagen: ...frontend:local (el chart la usa con pullPolicy Never).
+  #  - Overrides obligatorios en el helm upgrade (ver HALLAZGOS de verificación):
+  #      observability.enabled=false  -> sin OTel collector en local; con esto en true
+  #                                      el api exporta traces a un endpoint inexistente
+  #                                      y se degrada hasta CrashLoop.
+  #      signoz.enabled=false         -> su migrator (ClickHouse) cuelga el helm upgrade
+  #                                      (pre-upgrade hook timeout).
+  #      auth.issuer=http://localhost:8080/realms/mobeats -> Keycloak (KC_HOSTNAME_STRICT
+  #                                      =false) emite el issuer según el host de acceso
+  #                                      (localhost:8080 vía port-forward); el api debe
+  #                                      validar contra ese iss o rechaza el token (401).
+  #                                      jwksUri se mantiene en el DNS interno (el pod del
+  #                                      api lo alcanza, y el adapter valida iss/jwks aparte).
+  #  - Two-phase igual que 'task up' por el webhook race de CloudNativePG.
+  # ---------------------------------------------------------------------------
+  demo:up:
+    desc: "Demo local con frontend funcional (login): build frontend localhost + deploy + port-forwards"
+    cmds:
+      # 1) Build de la imagen del frontend con los NEXT_PUBLIC_* localhost horneados en build-time
+      - docker build -t git.mobeats.com.ar:5050/mobeatsproducts/ai-knowledgebase/frontend:local --build-arg NEXT_PUBLIC_OIDC_ISSUER=http://localhost:8080/realms/mobeats --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000 --build-arg NEXT_PUBLIC_OIDC_REDIRECT_URI=http://localhost:3000/auth/callback --build-arg NEXT_PUBLIC_OIDC_CLIENT_ID=mobeats-frontend apps/frontend
+      - helm dependency update {{.CHART}}
+      # 2) Helm upgrade SINGLE (NO two-phase). IMPORTANTE: si es instalación FRESCA, corré
+      #    'task up' UNA vez primero (ese hace el two-phase del webhook race de CNPG). Acá NO
+      #    usamos --set cloudnative-pg.cluster.enabled=false porque eso RECREA el postgres
+      #    existente (lo tumba + deja a Keycloak con conexión stale). El single upgrade reconcilia
+      #    sin tocar el postgres → demo:up es repetible sin romper la DB.
+      - helm upgrade --install {{.RELEASE}} {{.CHART}} -n {{.NAMESPACE}} -f {{.CHART}}/values-local.yaml --set signoz.enabled=false --set observability.enabled=false --set auth.issuer=http://localhost:8080/realms/mobeats --set ollama.persistence.size=2Gi
+      # 5) Asegura replicas=1 y FUERZA el re-create de los app-pods. Necesario porque la imagen
+      #    frontend:local reusa el mismo tag (pullPolicy Never) y el ConfigMap OIDC pudo cambiar:
+      #    sin rollout restart, K8s NO re-crea los pods y quedarian con la imagen/config vieja.
+      - kubectl scale deployment mobeats-kb-api mobeats-kb-worker mobeats-kb-frontend --replicas=1 -n {{.NAMESPACE}}
+      - kubectl rollout restart deployment mobeats-kb-api mobeats-kb-worker mobeats-kb-frontend -n {{.NAMESPACE}}
+      - kubectl rollout status deployment/mobeats-kb-frontend -n {{.NAMESPACE}} --timeout=150s
+      # 6) Levanta los 3 port-forwards (frontend:3000 api:8000 keycloak:8080) en background
+      - powershell -ExecutionPolicy Bypass -File scripts/pathb.ps1 pf
+
+  demo:down:
+    desc: "Baja la demo: port-forwards + app-pods a 0 (datos intactos)"
+    cmds:
+      - powershell -ExecutionPolicy Bypass -File scripts/pathb.ps1 down
+
+  demo:bootstrap:
+    desc: "Instalación FRESCA de la demo (un comando): build + deploy two-phase + migraciones + seed + port-forwards. Para Docker Desktop limpio/reseteado."
+    cmds:
+      - powershell -ExecutionPolicy Bypass -File scripts/demo-bootstrap.ps1
+
   lint:
     desc: "Lint everything — delegates to backend:lint (ruff + mypy + import-linter)"
     cmds:
