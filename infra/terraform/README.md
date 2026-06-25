@@ -17,7 +17,7 @@
 
 | Crea ✅ | NO crea (externo) ❌ |
 |---------|----------------------|
-| ECR (registry) · IAM/IRSA · EKS (+ node groups CPU) | **VPC / subnets / NAT** → stack `vpcs` de Tekiio (read-only) |
+| ECR (registry) · IAM/IRSA · EKS (node group CPU app activo; node group Ollama definido pero scaled-to-zero) | **VPC / subnets / NAT** → stack `vpcs` de Tekiio (read-only) |
 | RDS PostgreSQL+pgvector · ElastiCache (Valkey) · OpenSearch · S3 | **State backend** (bucket S3 + lock) → lo provee DevOps (Fede) |
 | Cognito (user pool) | **Deploy de la app** → Helm (`charts/mobeats-kb/`) |
 
@@ -38,7 +38,7 @@ infra/terraform/                  # raíz del stack (un solo stack, entornos por
 └── modules/
     ├── registry/                 # (⏳) ECR — autónomo, no depende de la red
     ├── security/                 # (⏳) Security Groups propios (NO crea VPC)
-    ├── eks/                      # (⏳) cluster + node groups CPU (app + Ollama) + OIDC/IRSA
+    ├── eks/                      # (⏳) cluster + node group CPU app (activo) + node group Ollama (scaled-to-zero: desired=0; embeddings por Bedrock vía BedrockEmbeddingAdapter) + OIDC/IRSA
     ├── data/                     # (⏳) RDS pgvector · ElastiCache · OpenSearch · S3
     ├── cognito/                  # (⏳) user pool + app client
     └── iam/                      # (⏳) IRSA: S3 · Bedrock · External Secrets · ALB Controller

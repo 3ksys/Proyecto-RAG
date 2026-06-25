@@ -32,9 +32,12 @@
    prendido 24/7 (`m6i.large` ≈ $70-80/mes en dev, uso esporádico = desperdicio), los embeddings van por
    API (`InvokeModel`, pay-per-use, centavos/mes). Cohere Multilingual = mejor calidad en español sobre los
    BRDs; **1024 dims** (NO toca el índice `pgvector vector(1024)`); el IAM backend ya tiene `bedrock:InvokeModel`.
-   Requiere: `BedrockEmbeddingAdapter` (1 archivo — `EmbeddingPort` ya existe), `values` apuntando a Bedrock,
-   y el node group `ollama` a `desired_size=0` (o eliminarlo). El corpus en AWS se ingesta fresco → sin
-   re-indexar datos previos. Local sigue con Ollama bge-m3 (gratis).
+   Ya implementado y testeado: `BedrockEmbeddingAdapter` (vía `boto3 invoke_model`, modelo
+   `cohere.embed-multilingual-v3`) + el switch `EMBEDDING_PROVIDER` en `get_embedding_adapter()` y en
+   `_worker_startup`; el node group `ollama` del EKS quedó **scaled-to-zero** (`min=desired=0`, reversible).
+   Falta solo setear `EMBEDDING_PROVIDER=bedrock` en `values-dev`/configmap (Fase E) y el model access de
+   Cohere en Bedrock (ya habilitado). El corpus en AWS se ingesta fresco → sin re-indexar datos previos.
+   Local sigue con Ollama bge-m3 (gratis).
 
 ---
 
@@ -43,7 +46,7 @@
 | # | Qué | Quién | Bloquea |
 |---|-----|-------|---------|
 | P1 | **Tags k8s en subnets de `vpcs`** (`kubernetes.io/role/internal-elb=1` priv, `/role/elb=1` púb) | **Fede** | el ALB (Fase E/F) |
-| P2 | ✅ **RESUELTO** → embeddings por Bedrock a demanda (Cohere Multilingual; ver resueltas #4). Queda operativo: habilitar **model access de Cohere Embed** en Bedrock + bajar `ollama_desired_size=0` | Vos/Fede | — |
+| P2 | ✅ **RESUELTO** → embeddings por Bedrock a demanda (Cohere Multilingual; ver resueltas #4). Model access de Cohere Embed ✅ habilitado; `ollama_desired_size=0` ya en código (toma efecto con el próximo `apply:dev`) | Vos/Fede | — |
 | P3 | (recom.) **VPC endpoints** ECR/S3/Bedrock/Secrets/STS, o NAT por AZ | Fede | costo/SPOF, no funcional |
 
 ---
@@ -74,8 +77,8 @@ Instalar (job CI con `helm`), **en orden**:
 - `externalS3.bucket` = `data_s3_bucket` (**omitir** `STORAGE_ACCESS_KEY/SECRET` → IRSA)
 - `auth.issuer/jwksUri/audience` = `cognito_*`
 - `image.repository` = `ecr_image_repository_prefix`
-- `LLM_PROVIDER=bedrock` + `BEDROCK_MODEL_ID` (decisión abierta)
-- `keycloak.enabled=false`, `ollama.enabled=false` + `OLLAMA_BASE_URL` (depende de P2)
+- `LLM_PROVIDER=bedrock` + `BEDROCK_MODEL_ID=anthropic.claude-sonnet-4-6` (model access ✅; 4.x puede requerir el inference profile `us.anthropic.claude-sonnet-4-6`)
+- `keycloak.enabled=false`, `ollama.enabled=false` + `EMBEDDING_PROVIDER=bedrock` (+ opcional `bedrock_embedding_model`; embeddings por Bedrock, **sin** `OLLAMA_BASE_URL`)
 
 `helm upgrade --install mobeats-kb ./charts/mobeats-kb -f values-dev.yaml -n mobeats-kb-dev` → pods Running.
 
@@ -97,10 +100,12 @@ Tags subnets (P1, Fede) · ejecutar los jobs/helm en AWS (CI con OIDC) · `terra
 ## ⚠️ Decisiones ABIERTAS (cerrar antes de codear cada fase)
 
 1. **Embeddings / Ollama — ✅ RESUELTO.** El RAG en AWS NO usa Ollama: los embeddings van por **Bedrock a
-   demanda (Cohere Embed Multilingual)** — ver Decisiones resueltas #4. El node group `ollama` del EKS se baja
-   a `desired_size=0` (o se elimina). Implementación: `BedrockEmbeddingAdapter` + switch `EMBEDDING_PROVIDER`
-   en `get_embedding_adapter()` (hoy devuelve SIEMPRE Ollama, sin switch) + `values-aws` con
-   `EMBEDDING_PROVIDER=bedrock`. Local sigue con el pod Ollama bge-m3 (gratis).
+   demanda (Cohere Embed Multilingual)** — ver Decisiones resueltas #4. El node group `ollama` del EKS ya quedó
+   **scaled-to-zero** (`min=desired=0`, reversible). Implementación **ya hecha y testeada**:
+   `BedrockEmbeddingAdapter` (`boto3 invoke_model`) + switch `EMBEDDING_PROVIDER` en `get_embedding_adapter()`
+   y `_worker_startup` (default `ollama` local | `bedrock` AWS; ambos 1024 dims). Falta solo setear
+   `EMBEDDING_PROVIDER=bedrock` en `values-dev`/configmap (Fase E) y el model access de Cohere en Bedrock (ya
+   habilitado). Local sigue con el pod Ollama bge-m3 (gratis).
 2. **LLM de chat: ✅ RESUELTO** → `anthropic.claude-sonnet-4-6` (ver Decisiones resueltas #3; GLM/Z.ai a evaluar
    en próximas releases). Queda solo el prerequisito operativo: **habilitar el model access de Claude en Bedrock**
    (consola → Bedrock → Model access), sino `InvokeModel` da `AccessDenied`. — *Vos/Fede*

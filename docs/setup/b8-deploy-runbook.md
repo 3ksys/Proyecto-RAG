@@ -50,14 +50,14 @@ docker push  <ecr_image_repository_prefix>/api:<tag>
 
 ```bash
 aws eks update-kubeconfig --name mobeats-kb-dev --region us-east-1
-kubectl get nodes   # deberían verse los node groups app + ollama
+kubectl get nodes   # solo el node group app (el de Ollama está scaled-to-zero, 0 nodos)
 ```
 > ⚠️ **Decisión de acceso**: el admin del cluster es el rol de CI (creator). Para correr `kubectl`/`helm` con tu identidad necesitás un **access entry** en el EKS — o hacer el deploy de Helm **también por CI** (job que asume el rol). Definir antes de la Fase C.
 
 Add-ons (Helm), en este orden:
 - [ ] **AWS Load Balancer Controller** (chart `eks/aws-load-balancer-controller`) + su IRSA → crea el ALB desde el Ingress.
 - [ ] **External Secrets Operator** (chart `external-secrets/external-secrets`) + su IRSA (anotar su SA con `iam_external_secrets_role_arn`).
-- [ ] **aws-ebs-csi-driver** + su IRSA → PVCs (cache de Ollama). *(Difierido de `iam/` a propósito: instalar acá, no antes.)*
+- [ ] **aws-ebs-csi-driver** + su IRSA → PVCs. *(Difierido de `iam/` a propósito: instalar acá, no antes.)*
 
 ## 🅓 Fase D — ServiceAccounts + Secrets + Migración
 
@@ -83,11 +83,12 @@ Crear **`values-dev.yaml`** con los outputs de la Fase A:
 | `auth.issuer` / `.jwksUri` / `.audience` | `<cognito_issuer>` / `<cognito_jwks_uri>` / `<cognito_audience>` |
 | `image.repository` | `<ecr_image_repository_prefix>` |
 | `LLM_PROVIDER` + `BEDROCK_MODEL_ID` | `bedrock` + el model id |
+| `EMBEDDING_PROVIDER` + `bedrock_embedding_model` | `bedrock` + `cohere.embed-multilingual-v3` (embeddings por Bedrock a demanda) |
 | `keycloak.enabled` | `false` (en AWS el IdP es Cognito) |
 
 ```bash
 helm upgrade --install mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-dev.yaml -n mobeats-kb-dev
-kubectl get pods -n mobeats-kb-dev   # api/worker/rag/frontend/ollama → Running
+kubectl get pods -n mobeats-kb-dev   # api/worker/rag/frontend → Running
 ```
 > El Ingress + el LB Controller crean el **ALB** y **su propio SG** (default, aislado). Requiere
 > los tags k8s en subnets (checklist #6). DECISIÓN: NO se reutiliza el `web_security_group_id`
