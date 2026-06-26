@@ -29,10 +29,12 @@ data "terraform_remote_state" "vpcs" {
 locals {
   vpc_id          = data.terraform_remote_state.vpcs.outputs.vpc_id
   private_subnets = data.terraform_remote_state.vpcs.outputs.private_subnets
+  public_subnets  = data.terraform_remote_state.vpcs.outputs.public_subnets
 
   # Naming derivado (mismo patrón que vpcs-main: <project>-<environment>-*).
   cluster_name = "${var.project}-${var.environment}"
 
   # Disponibles en el remote_state cuando se necesiten (hoy sin uso → se omiten
-  # para no dejar locals muertos): vpc_cidr_block, public_subnets, web_security_group_id.
+  # para no dejar locals muertos): vpc_cidr_block, web_security_group_id.
+  # public_subnets se consume en network-tags.tf (tags k8s del ALB, B8).
 }
