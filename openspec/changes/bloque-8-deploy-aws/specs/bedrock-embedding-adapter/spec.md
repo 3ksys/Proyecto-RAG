@@ -213,9 +213,9 @@ colgada propagando la excepción nativa de botocore.
 > El `proposal.md` de B8 es la fuente autoritativa para las decisiones (D1–D8); el `design.md`
 > registra el **supersede a B4** (ADR central, `bloque-4-embeddings/proposal.md:81,111`). Esta
 > capability cubre SOLO el `BedrockEmbeddingAdapter`; el **switch `EMBEDDING_PROVIDER`** (los dos
-> composition roots, settings nuevas, guardrail AST de boto3) y el **node group Ollama
-> scaled-to-zero** viven en sus propias capabilities (`embedding-provider-switch`,
-> `ollama-scaled-to-zero-aws`). El mapeo botocore→`EmbeddingTimeoutError` y →`EmbeddingConnectionError`
+> composition roots, settings nuevas, guardrail AST de boto3) y la **eliminación del node group
+> Ollama** viven en sus propias capabilities (`embedding-provider-switch`,
+> `ollama-node-group-removed`). El mapeo botocore→`EmbeddingTimeoutError` y →`EmbeddingConnectionError`
 > (vía `BotoCoreError`) está implementado y especificado, pero NO tiene un test pytest dedicado en el
 > archivo (solo `ClientError` y `EndpointConnectionError` están cubiertos por test) — los demás ramos
 > del mapeo se verifican por inspección del código (`_invoke`, líneas 113–127).

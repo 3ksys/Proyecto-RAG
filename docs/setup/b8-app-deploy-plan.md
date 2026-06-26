@@ -34,7 +34,7 @@
    BRDs; **1024 dims** (NO toca el índice `pgvector vector(1024)`); el IAM backend ya tiene `bedrock:InvokeModel`.
    Ya implementado y testeado: `BedrockEmbeddingAdapter` (vía `boto3 invoke_model`, modelo
    `cohere.embed-multilingual-v3`) + el switch `EMBEDDING_PROVIDER` en `get_embedding_adapter()` y en
-   `_worker_startup`; el node group `ollama` del EKS quedó **scaled-to-zero** (`min=desired=0`, reversible).
+   `_worker_startup`; el node group `ollama` del EKS se **eliminó** (el módulo eks ignora `desired_size`, así que un scaled-to-zero no apagaba el nodo; reversible vía git).
    Falta solo setear `EMBEDDING_PROVIDER=bedrock` en `values-dev`/configmap (Fase E) y el model access de
    Cohere en Bedrock (ya habilitado). El corpus en AWS se ingesta fresco → sin re-indexar datos previos.
    Local sigue con Ollama bge-m3 (gratis).
@@ -46,7 +46,7 @@
 | # | Qué | Quién | Bloquea |
 |---|-----|-------|---------|
 | P1 | **Tags k8s en subnets de `vpcs`** (`kubernetes.io/role/internal-elb=1` priv, `/role/elb=1` púb) | **Fede** | el ALB (Fase E/F) |
-| P2 | ✅ **RESUELTO** → embeddings por Bedrock a demanda (Cohere Multilingual; ver resueltas #4). Model access de Cohere Embed ✅ habilitado; `ollama_desired_size=0` ya en código (toma efecto con el próximo `apply:dev`) | Vos/Fede | — |
+| P2 | ✅ **RESUELTO** → embeddings por Bedrock a demanda (Cohere Multilingual; ver resueltas #4). Model access de Cohere Embed ✅ habilitado; node group `ollama` eliminado en código (el `apply:dev` lo destruye) | Vos/Fede | — |
 | P3 | (recom.) **VPC endpoints** ECR/S3/Bedrock/Secrets/STS, o NAT por AZ | Fede | costo/SPOF, no funcional |
 
 ---
@@ -100,8 +100,8 @@ Tags subnets (P1, Fede) · ejecutar los jobs/helm en AWS (CI con OIDC) · `terra
 ## ⚠️ Decisiones ABIERTAS (cerrar antes de codear cada fase)
 
 1. **Embeddings / Ollama — ✅ RESUELTO.** El RAG en AWS NO usa Ollama: los embeddings van por **Bedrock a
-   demanda (Cohere Embed Multilingual)** — ver Decisiones resueltas #4. El node group `ollama` del EKS ya quedó
-   **scaled-to-zero** (`min=desired=0`, reversible). Implementación **ya hecha y testeada**:
+   demanda (Cohere Embed Multilingual)** — ver Decisiones resueltas #4. El node group `ollama` del EKS se **eliminó**
+   (el módulo eks ignora `desired_size` → un scaled-to-zero no apagaba el nodo; reversible vía git). Implementación **ya hecha y testeada**:
    `BedrockEmbeddingAdapter` (`boto3 invoke_model`) + switch `EMBEDDING_PROVIDER` en `get_embedding_adapter()`
    y `_worker_startup` (default `ollama` local | `bedrock` AWS; ambos 1024 dims). Falta solo setear
    `EMBEDDING_PROVIDER=bedrock` en `values-dev`/configmap (Fase E) y el model access de Cohere en Bedrock (ya

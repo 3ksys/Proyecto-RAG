@@ -9,7 +9,7 @@
 | Branch | `8_DeployAWS` |
 | Depende de | **B4** (`EmbeddingPort` ABC, VO `Embedding` que NO fuerza dim, `OllamaEmbeddingAdapter`, índice `pgvector(1024)` + HNSW, `get_embedding_adapter`/`_worker_startup` como composition roots, jerarquía `EmbeddingAdapterError`) y **B5** (retrieval híbrido que consume los vectores 1024) |
 | Decisiones (proposal) | D1–D8 (cerradas en el proposal) |
-| ADRs derivados | ADR-1 (boto3 `invoke_model` + `asyncio.to_thread`), ADR-2 (switch `EMBEDDING_PROVIDER` en dos composition roots), ADR-3 (`input_type` por heurística del método), ADR-4 (validación defensiva 1024 = `pgvector(1024)`), **ADR-5 (SUPERSEDE a B4)**, ADR-6 (node group Ollama scaled-to-zero) |
+| ADRs derivados | ADR-1 (boto3 `invoke_model` + `asyncio.to_thread`), ADR-2 (switch `EMBEDDING_PROVIDER` en dos composition roots), ADR-3 (`input_type` por heurística del método), ADR-4 (validación defensiva 1024 = `pgvector(1024)`), **ADR-5 (SUPERSEDE a B4)**, ADR-6 (node group Ollama eliminado) |
 
 > **Este design es AUTORITATIVO para el slice de embeddings de B8.** Documenta una feature **YA IMPLEMENTADA, commiteada y verificada** (commits `159fc8b`, `552505b`, `d2011a1`, `e480e63`; 615 unit tests verdes). Los ADRs cierran las decisiones D1–D8 del `proposal.md` y registran el **cambio de estrategia que SUPERSEDE a B4** (ADR-5). El deploy de la app en sí (fases B–F de B8: ECR, add-ons, secrets, Helm, DNS) está **EN PROGRESO y se trackea aparte** — NO entra acá (ver `proposal.md` §Out of Scope).
 
@@ -91,7 +91,7 @@ La solución de este slice: agregar el camino **`EMBEDDING_PROVIDER=bedrock`** �
   Un `OllamaEmbeddingAdapter` con `ollama_base_url` apuntando a AWS **no puede** hablar con Cohere/Bedrock. Hace falta **otro adaptador**.
 - **Decisión:** **SUPERSEDE explícitamente** la afirmación de B4 (`bloque-4-embeddings/proposal.md:111` y `:81`). La estrategia real de B8 es: **agregar un SEGUNDO adaptador del `EmbeddingPort`** (`BedrockEmbeddingAdapter`, boto3 `invoke_model`) + un **switch por provider EN CÓDIGO** (`EMBEDDING_PROVIDER` en `get_embedding_adapter` + `_worker_startup`, ADR-2). Es **scope de código de aplicación adicional**, no un swap de values.
 - **Justificación (por qué este cambio es correcto, no una regresión de arquitectura):**
-  1. **Económica:** Ollama bge-m3 self-hosted en AWS = node group `m6i.large` **24/7 (~$70–80/mes) desperdiciado** para un workload bursty. Bedrock pay-per-use = centavos/mes a demanda. (Ver ADR-6: el node group queda scaled-to-zero.)
+  1. **Económica:** Ollama bge-m3 self-hosted en AWS = node group `m6i.large` **24/7 (~$70–80/mes) desperdiciado** para un workload bursty. Bedrock pay-per-use = centavos/mes a demanda. (Ver ADR-6: el node group se elimina.)
   2. **Arquitectónica:** **el patrón ports/adapters hace que esto sea BARATO y CORRECTO.** El `EmbeddingPort` **ya existía desde B4** — "agregar un adapter AWS-native" es exactamente lo que la arquitectura hexagonal te regala. El core no cambia; sólo se agrega una implementación del puerto y un branch en los composition roots. La regla de oro de B4 ("swap por values, zero code") era **demasiado optimista para un cambio de transporte**; lo que SÍ se mantiene es el principio de fondo: **el vendor SDK queda confinado al adaptador** (boto3 nunca cruza al core, verificado por el guardrail AST — ADR-2/§5).
 - **Consecuencias:** B8 documenta este cambio de estrategia como decisión arquitectónica trazable. Futuros providers de embeddings (otro vendor, otro transporte) seguirán el **mismo patrón**: nuevo adapter del `EmbeddingPort` + branch en el switch. La "regla de oro" de B4 se reinterpreta: **swap por values cuando el transporte es el mismo; nuevo adapter cuando el transporte cambia.**
 - **Alternativas:**
@@ -99,15 +99,15 @@ La solución de este slice: agregar el camino **`EMBEDDING_PROVIDER=bedrock`** �
   - No soportar Bedrock y dejar Ollama 24/7 en AWS — **descartada**: el desperdicio económico que motivó todo el slice.
 - **Evidencia:** todo el slice (`BedrockEmbeddingAdapter` + switch en los dos composition roots). Las líneas superseded: `bloque-4-embeddings/proposal.md:81` y `:111`.
 
-### ADR-6 — Node group Ollama del EKS scaled-to-zero, reversible (D8)
+### ADR-6 — Node group Ollama del EKS eliminado (D8)
 
 - **Contexto:** con embeddings por Bedrock (ADR-1..ADR-5), **no se necesita Ollama self-hosted en AWS**. El node group Ollama del EKS (`m6i.large`) ya no tiene workload — dejarlo prendido es el desperdicio que ADR-5 vino a resolver.
-- **Decisión:** escalar el node group Ollama **a cero** en `infra/terraform/modules/eks/variables.tf`: `ollama_min_size = 0`, `ollama_desired_size = 0`. **`ollama_max_size = 2` se deja SIN cambios** porque un **EKS Managed Node Group exige `max_size >= 1`** (no se puede poner max=0). El node group **NO se borra** — queda a cero, reversible.
-- **Consecuencias:** cero instancias corriendo → cero costo de cómputo Ollama en AWS, manteniendo la definición del node group por si se quisiera volver a Ollama self-hosted (un `apply` de Terraform restaurando `min`/`desired` lo levanta de nuevo). R9 (scaled-to-zero rompe `max>=1`) mitigado por dejar `max=2`. **Reversible** sin migración de datos.
+- **Decisión inicial (`d2011a1`) y su corrección (`e962b42`):** el primer intento fue **scaled-to-zero** (`ollama_min_size=0`, `ollama_desired_size=0`). El `plan:dev` reveló que **NO apagaba el nodo**: el módulo `terraform-aws-modules/eks` tiene `ignore_changes = [scaling_config[0].desired_size]` (lo gestiona el cluster autoscaler), así que el `desired_size=0` se ignora y el ASG queda `min=0` pero `desired=1` → el `m6i.large` sigue corriendo. **Decisión final: ELIMINAR el node group Ollama** de `eks_managed_node_groups` + sus variables `ollama_*`.
+- **Consecuencias:** cero instancias y cero costo de cómputo Ollama en AWS (el `apply` destruye el node group + su launch template / IAM role). **Reversible vía git**: el bloque queda en el historial; volver a Ollama self-hosted = revertir el commit + `apply`.
 - **Alternativas:**
-  - Borrar el node group entero — **descartada**: pierde la reversibilidad; volver a Ollama exigiría recrear el node group desde cero.
-  - `max_size = 0` — **inválida**: el EKS MNG lo rechaza.
-- **Evidencia:** `infra/terraform/modules/eks/variables.tf` (`ollama_min_size=0`, `ollama_desired_size=0`, `ollama_max_size=2`). Commit `d2011a1`.
+  - Scaled-to-zero (`min=desired=0`) — **descartada tras el plan**: el módulo ignora `desired_size`, así que no apaga el nodo.
+  - `min=0` + cluster autoscaler — **diferida**: el autoscaler SÍ puede mover `desired` a 0, pero requiere estar instalado (Fase C) + tags de autoscaler en el node group; no apaga nada hasta entonces.
+- **Evidencia:** `infra/terraform/modules/eks/main.tf` (node group `ollama` quitado de `eks_managed_node_groups`) + `variables.tf` (vars `ollama_*` eliminadas). Commit `e962b42` (corrige `d2011a1`).
 
 ---
 
@@ -263,7 +263,7 @@ Igual que B2/B3/B4, este slice es **código de aplicación Python** → **Strict
 | ADR-3 | `bedrock-embedding-adapter` | B8.E.1 | D5 |
 | ADR-4 | `bedrock-embedding-adapter` | B8.E.1 | D2 |
 | **ADR-5** | (transversal — supersede a B4) | B8.E.0 | **D1** |
-| ADR-6 | `ollama-scaled-to-zero-aws` | B8.E.3 | D8 |
+| ADR-6 | `ollama-node-group-removed` | B8.E.3 | D8 |
 
 ---
 

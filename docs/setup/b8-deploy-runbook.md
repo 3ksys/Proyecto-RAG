@@ -50,7 +50,7 @@ docker push  <ecr_image_repository_prefix>/api:<tag>
 
 ```bash
 aws eks update-kubeconfig --name mobeats-kb-dev --region us-east-1
-kubectl get nodes   # solo el node group app (el de Ollama está scaled-to-zero, 0 nodos)
+kubectl get nodes   # solo el node group app (el de Ollama se eliminó en B8)
 ```
 > ⚠️ **Decisión de acceso**: el admin del cluster es el rol de CI (creator). Para correr `kubectl`/`helm` con tu identidad necesitás un **access entry** en el EKS — o hacer el deploy de Helm **también por CI** (job que asume el rol). Definir antes de la Fase C.
 
