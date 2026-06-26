@@ -67,8 +67,10 @@ module "eks" {
       vpc_security_group_ids = [var.app_security_group_id]
     }
 
-    # Ollama embeddings (bge-m3, CPU). Aislado por taint; los pods llevan
-    # toleration + nodeSelector (workload=ollama) seteados en Helm.
+    # Ollama embeddings (bge-m3, CPU) — APAGADO (scaled-to-zero) desde B8: los
+    # embeddings van por Cohere en Amazon Bedrock a demanda, no por Ollama. El NG
+    # queda definido (min=desired=0 en variables.tf) para poder revertir. Aislado por
+    # taint; si se reactiva, los pods llevan toleration + nodeSelector (workload=ollama).
     ollama = {
       ami_type       = "AL2023_x86_64_STANDARD"
       instance_types = [var.ollama_instance_type]

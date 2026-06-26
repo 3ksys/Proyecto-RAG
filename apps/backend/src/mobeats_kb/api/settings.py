@@ -75,6 +75,11 @@ class Settings(BaseSettings):
     embedding_model: str = "bge-m3"
     # HTTP timeout for embed_batch calls (D7: aggressive, rollback-on-timeout).
     ollama_timeout_seconds: int = 30
+    # Embedding provider switch (B8): "ollama" (default, local bge-m3, free) | "bedrock"
+    # (Cohere Embed Multilingual v3 on Amazon Bedrock, pay-per-use, AWS-native — NO Ollama
+    # node group running 24/7). Both are 1024-dim → the pgvector(1024) index is unchanged.
+    # The composition root (get_embedding_adapter) and the worker startup branch on this.
+    embedding_provider: str = "ollama"
     # Chat/instruct model for the OllamaLLMAdapter (LLM_PROVIDER=ollama). Must be pulled
     # in Ollama (e.g. `ollama pull qwen2.5`). Distinct from embedding_model (bge-m3).
     ollama_chat_model: str = "qwen2.5"
@@ -120,6 +125,10 @@ class Settings(BaseSettings):
     #                      Claude 3.5 Sonnet v2 (stable, widely available).
     bedrock_region: str = "us-east-1"
     bedrock_model_id: str = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+    # Embedding model on Bedrock (EMBEDDING_PROVIDER=bedrock). Cohere Embed Multilingual v3
+    # is 1024-dim (matches bge-m3 → no pgvector change) and strong in Spanish. The pod's IAM
+    # role needs bedrock:InvokeModel; enable "model access" for Cohere in the Bedrock console.
+    bedrock_embedding_model: str = "cohere.embed-multilingual-v3"
 
     # --- Google Vertex AI / Gemini (LLM_PROVIDER=vertex_gemini) --------------- #
     # Gemini served through Vertex AI, authenticated with a GCP service account.

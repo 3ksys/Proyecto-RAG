@@ -69,23 +69,27 @@ variable "app_max_size" {
   default = 3
 }
 
-# --- Ollama node group (embeddings bge-m3, CPU) ------------------------------
-# m6i.large (8GB): bge-m3 (~567M params) usa <2.5GB residente. El OOM se previene
-# con requests/limits en Helm, no con más RAM.
+# --- Ollama node group (APAGADO — embeddings por Bedrock, B8) -----------------
+# Scaled-to-zero (min=desired=0): la decisión B8 mueve los embeddings a Cohere en
+# Amazon Bedrock a demanda (BedrockEmbeddingAdapter), así que el RAG en AWS NO usa
+# Ollama. El node group se deja DEFINIDO (no eliminado) para poder revertir subiendo
+# desired_size si alguna vez se quiere embeddings self-hosted. Con desired=0 y el taint
+# dedicated=ollama (que nada tolera — ollama.enabled=false en values) no se crea ningún
+# nodo → costo EC2 = 0. instance_type/max_size quedan como referencia para el revert.
 variable "ollama_instance_type" {
-  description = "Instancia del Ollama NG (embeddings bge-m3, CPU)."
+  description = "Instancia del Ollama NG (referencia; el NG está scaled-to-zero, ver B8)."
   type        = string
   default     = "m6i.large"
 }
 
 variable "ollama_min_size" {
   type    = number
-  default = 1
+  default = 0
 }
 
 variable "ollama_desired_size" {
   type    = number
-  default = 1
+  default = 0
 }
 
 variable "ollama_max_size" {

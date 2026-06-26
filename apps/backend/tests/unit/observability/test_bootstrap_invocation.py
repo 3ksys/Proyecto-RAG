@@ -206,3 +206,61 @@ def test_worker_startup_passes_worker_service_name_to_configure_otel(
     first_call = captured_calls[0]
     assert first_call["app"] is None
     assert first_call["service_name"] == "mobeats-kb-worker"
+
+
+# ---------------------------------------------------------------------------
+# Test 5: _worker_startup ramifica el embedding_port por EMBEDDING_PROVIDER (B8)
+# ---------------------------------------------------------------------------
+
+
+def test_worker_startup_uses_bedrock_embedding_when_provider_bedrock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_worker_startup con EMBEDDING_PROVIDER=bedrock cablea un BedrockEmbeddingAdapter (B8).
+
+    Cubre la rama bedrock del switch en el worker (import lazy de boto3 + construccion). Los
+    otros tests de _worker_startup parchean OllamaEmbeddingAdapter, asi que solo ejercitan la
+    rama else (Ollama). Aca NO parcheamos BedrockEmbeddingAdapter: su cliente boto3 es lazy, asi
+    que construirlo no toca AWS, y asertamos el adapter real en ctx['embedding_port'].
+    """
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-dummy")
+    monkeypatch.setenv("OTEL_ENABLED", "false")
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "bedrock")
+    monkeypatch.setenv("BEDROCK_REGION", "us-east-1")
+    from mobeats_kb.api.settings import get_settings
+
+    get_settings.cache_clear()
+
+    async def fake_arq_create_pool(*args, **kwargs):
+        m = AsyncMock()
+        m.aclose = AsyncMock()
+        return m
+
+    from mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter import (
+        BedrockEmbeddingAdapter,
+    )
+
+    ctx: dict = {}
+    with (
+        patch("mobeats_kb.api.telemetry.configure_otel"),
+        patch("arq.create_pool", side_effect=fake_arq_create_pool),
+        patch("mobeats_kb.infrastructure.adapters.storage.s3_adapter.S3StorageAdapter"),
+        patch("mobeats_kb.infrastructure.persistence.postgres.session.get_sessionmaker"),
+        patch("mobeats_kb.infrastructure.tokenizers.bge_token_counter.BgeTokenCounter"),
+        patch(
+            "mobeats_kb.infrastructure.adapters.search.opensearch_adapter.OpenSearchSearchAdapter"
+        ),
+    ):
+        import asyncio
+        import importlib
+
+        from mobeats_kb.infrastructure.adapters.queue import worker_settings as ws_mod
+
+        importlib.reload(ws_mod)
+        asyncio.run(ws_mod._worker_startup(ctx))
+
+    assert isinstance(ctx["embedding_port"], BedrockEmbeddingAdapter), (
+        "EMBEDDING_PROVIDER=bedrock debe cablear BedrockEmbeddingAdapter en el worker, "
+        f"got {type(ctx['embedding_port']).__name__}"
+    )
+    get_settings.cache_clear()
