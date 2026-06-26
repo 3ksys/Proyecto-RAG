@@ -12,6 +12,59 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+Despliegue en AWS (**Bloque 8**) — *en progreso*. Slice de **embeddings por Amazon Bedrock** + la
+**infra de red** del cluster en `dev`, sin tocar el dominio ni el índice `pgvector(1024)`. El RAG en AWS
+deja de depender de Ollama self-hosted: los embeddings van por **Cohere Embed Multilingual v3** en Bedrock
+a demanda (pay-per-use), detrás del mismo `EmbeddingPort` (segundo adaptador + switch por provider —
+demostración del patrón hexagonal). Operativo en AWS: **model access** de Bedrock habilitado en `us-east-1`
+(`cohere.embed-multilingual-v3` + `anthropic.claude-sonnet-4-6`); infra de red aplicada por CI (OIDC).
+Verificado con Strict TDD (615 unit tests verdes). **Pendiente para cerrar B8:** deploy de la app
+(imágenes ECR → add-ons → secrets → Helm → DNS).
+
+### Added
+
+- **`BedrockEmbeddingAdapter` (B8)** — adaptador AWS-native de `EmbeddingPort` (sibling de
+  `OllamaEmbeddingAdapter`): Cohere Embed Multilingual v3 en Amazon Bedrock vía `boto3` `bedrock-runtime`
+  `invoke_model` envuelto en `asyncio.to_thread` (boto3 es síncrono; NO usa `AsyncAnthropicBedrock`, que es
+  Claude-specific). Cliente boto3 lazy + inyectable; `input_type` inferido del método (`embed`→`search_query`,
+  `embed_batch`→`search_document`); guard defensivo de **1024 dims** (= bge-m3 → no toca `pgvector(1024)`);
+  errores botocore mapeados a la jerarquía `EmbeddingAdapterError` (no se filtra al dominio). Auth por la AWS
+  credential chain (IRSA), sin API key. 12 tests con boto3 mockeado (no toca AWS).
+- **Switch `EMBEDDING_PROVIDER` (B8)** — `get_embedding_adapter()` (query) y `_worker_startup` (ingesta,
+  import lazy de boto3) branchean por `embedding_provider` (`ollama` default | `bedrock`); settings nuevas
+  `embedding_provider` / `bedrock_embedding_model`. Default `ollama` → local/dev 100% backward-compatible. El
+  guardrail AST de `boto3` se amplía a `infrastructure/adapters/embedding/`.
+- **Tags de Kubernetes en subnets vía `aws_ec2_tag` (B8)** — `infra/terraform/network-tags.tf`:
+  `kubernetes.io/role/elb=1` (públicas), `internal-elb=1` (privadas) y `cluster/<name>=shared` (todas), para
+  el auto-discovery del AWS Load Balancer Controller. Usa `aws_ec2_tag` (no `aws_subnet`) porque la red es
+  read-only del stack `vpcs` de Tekiio — taggea sin tomar ownership del recurso.
+- **Change openspec `bloque-8-deploy-aws` (B8)** — proposal + design (ADRs, con el **supersede a B4**:
+  de "swap solo por Helm values" a "segundo adaptador + switch por provider") + specs
+  (`bedrock-embedding-adapter`, `embedding-provider-switch`) + tasks.
+
+### Changed
+
+- **CI de Terraform sin `-upgrade` (B8)** — los 3 `init` de `.gitlab/ci/infra.yml` (validate/plan/apply)
+  usan el lock fijo en vez de re-resolver la última versión en cada corrida → builds reproducibles.
+- **Docs alineados (B8)** — runbook, plan de deploy, `estado-actual.md` y los READMEs de `infra/terraform/`
+  reflejan embeddings por Bedrock + node group Ollama eliminado.
+- **Tracking openspec reconciliado** — `bloque-3-api-ingesta` y `bloque-4-embeddings`: tasks marcadas como
+  hechas (releases `v0.4.0`/`v0.5.0`), que estaban sin marcar pese al código en `main`.
+
+### Removed
+
+- **Node group Ollama del EKS (B8)** — con embeddings por Bedrock no se necesita Ollama self-hosted en AWS;
+  se elimina el node group de `eks_managed_node_groups` (el `m6i.large` se termina → ahorro de cómputo en dev).
+  Reversible vía git. El intento inicial de scaled-to-zero NO apagaba el nodo: el módulo `terraform-aws-modules/eks`
+  ignora `scaling_config.desired_size` (`ignore_changes`, lo gestiona el autoscaler).
+
+### Fixed
+
+- **Lock drift de Terraform (B8)** — `.terraform.lock.hcl` fijado a `aws 6.52.0` con hashes
+  **multi-plataforma** (incluido `linux_arm64`, el runner del CI). El lock estaba en `6.51.0` pero la config
+  requiere `>= 6.52.0` (módulo eks v21.24), así que `terraform init` sin `-upgrade` fallaba con
+  `control_plane_egress_mode is not expected` (el CI lo tapaba con `-upgrade`).
+
 ## [0.8.0] - 2026-06-11
 
 Observabilidad distribuida (**Bloque 7**). Trazabilidad end-to-end del pipeline RAG sobre OpenTelemetry:
