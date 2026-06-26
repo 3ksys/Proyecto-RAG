@@ -41,6 +41,13 @@ Verificado con Strict TDD (615 unit tests verdes). **Pendiente para cerrar B8:**
 - **Change openspec `bloque-8-deploy-aws` (B8)** — proposal + design (ADRs, con el **supersede a B4**:
   de "swap solo por Helm values" a "segundo adaptador + switch por provider") + specs
   (`bedrock-embedding-adapter`, `embedding-provider-switch`) + tasks.
+- **Build de imágenes a ECR con BuildKit (Fase B, B8)** — `build:api` (automático en push a `dev`) y
+  `build:frontend` (manual) en GitLab CI con **BuildKit rootless** (`moby/buildkit:rootless`,
+  `--oci-worker-no-process-sandbox`, sin Docker privilegiado; kaniko fue archivado en jun-2025) + push a
+  ECR autenticado por **OIDC** (web identity, sin claves) + el ECR credential helper de AWS. `build:api`
+  **validado en el CI** (imagen `mobeats-kb-dev/api` pusheada a ECR). `build:frontend` pasa los `NEXT_PUBLIC_*`
+  como build-args (OIDC de Cognito ya cableado; `API_URL`/`REDIRECT_URI` esperan el dominio de dev, con un
+  guard que falla claro si faltan — Next.js los embebe en build-time).
 
 ### Changed
 
