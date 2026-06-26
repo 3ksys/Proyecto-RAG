@@ -1,8 +1,97 @@
-build:api:
+# =============================================================================
+# Build de imágenes (Fase B, B8) — BuildKit rootless + push a Amazon ECR.
+#
+# kaniko fue ARCHIVADO por Google (2025-06-03) → se usa BuildKit (`moby/buildkit`),
+# el reemplazo moderno y mantenido (multi-arch nativo, ideal para el runner arm64).
+# Rootless + `--oci-worker-no-process-sandbox` permite construir SIN Docker privilegiado.
+#
+# Auth a ECR: OIDC (web identity, igual que infra.yml — sin claves estáticas) + el
+# ECR credential helper de AWS (`docker-credential-ecr-login`). BuildKit NO trae el
+# helper embebido (a diferencia de kaniko), así que se descarga el binario arm64 y se
+# referencia vía `credHelpers` en el docker config.json; el helper resuelve el token de
+# ECR usando AWS_ROLE_ARN + AWS_WEB_IDENTITY_TOKEN_FILE.
+#
+# Tag versionado (NO :latest): IMAGE_TAG = ${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}
+# (definido en .gitlab-ci.yml). El rol OIDC (TerraformGitMobeatsRole, admin) puede pushear.
+# =============================================================================
+
+.buildkit_ecr:
   stage: build
-  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  image:
+    name: moby/buildkit:rootless
+    entrypoint: [""]
   tags:
     - arm64
+  variables:
+    BUILDKITD_FLAGS: --oci-worker-no-process-sandbox
+    # ECR de dev (cuenta 828876761290). El account id es público (no secreto); para prod
+    # se parametriza por entorno. Coincide con `terraform output ecr_image_repository_prefix`.
+    ECR_REGISTRY: "828876761290.dkr.ecr.us-east-1.amazonaws.com"
+    AWS_REGION: us-east-1
+    AWS_DEFAULT_REGION: us-east-1
+    ECR_HELPER_VERSION: "0.10.0"
+    DOCKER_CONFIG: "$CI_PROJECT_DIR/.docker"
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  before_script:
+    # OIDC → AssumeRoleWithWebIdentity (sin claves estáticas), igual que infra.yml.
+    - unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+    - test -n "$AWS_OIDC_ROLE_ARN"
+    - export AWS_ROLE_ARN="$AWS_OIDC_ROLE_ARN"
+    - export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
+    - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    # ECR credential helper (arm64) + docker config.json apuntándolo para el registry de ECR.
+    - mkdir -p "$DOCKER_CONFIG" "$CI_PROJECT_DIR/.bin"
+    - wget -qO "$CI_PROJECT_DIR/.bin/docker-credential-ecr-login" "https://amazon-ecr-credential-helper-releases.s3.us-east-2.amazonaws.com/${ECR_HELPER_VERSION}/linux-arm64/docker-credential-ecr-login"
+    - chmod +x "$CI_PROJECT_DIR/.bin/docker-credential-ecr-login"
+    - export PATH="$CI_PROJECT_DIR/.bin:$PATH"
+    - printf '{"credHelpers":{"%s":"ecr-login"}}' "$ECR_REGISTRY" > "$DOCKER_CONFIG/config.json"
   script:
-    - echo "placeholder — docker build + push al registry, implementar en B3"
-  when: manual
+    # Build + push a ECR. SIN cache de registry a propósito: los repos ECR son IMMUTABLE
+    # (no se puede sobreescribir un tag `:cache`). Optimización futura compatible con
+    # immutable: `--export-cache type=inline` (cachea capas dentro de la propia imagen).
+    - |
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context="$BUILD_CONTEXT" \
+        --local dockerfile="$BUILD_CONTEXT" \
+        --output type=image,name="${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}",push=true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
+
+build:api:
+  extends: .buildkit_ecr
+  variables:
+    BUILD_CONTEXT: "$CI_PROJECT_DIR/apps/backend"
+    IMAGE_NAME: "mobeats-kb-dev/api"
+
+build:frontend:
+  extends: .buildkit_ecr
+  # MANUAL: el frontend embebe NEXT_PUBLIC_* en BUILD TIME (Next.js). NEXT_PUBLIC_API_URL y
+  # NEXT_PUBLIC_OIDC_REDIRECT_URI dependen del DOMINIO de dev (Fase F, decisión abierta) →
+  # se setean en Settings > CI/CD > Variables. Hasta entonces, manual + el guard del script
+  # evita generar una imagen apuntando a localhost. Los valores OIDC de Cognito ya se conocen
+  # (terraform output cognito_issuer / cognito_audience).
+  variables:
+    BUILD_CONTEXT: "$CI_PROJECT_DIR/apps/frontend"
+    IMAGE_NAME: "mobeats-kb-dev/frontend"
+    NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
+    NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
+  script:
+    - test -n "$NEXT_PUBLIC_API_URL" || { echo "FALTA NEXT_PUBLIC_API_URL (dominio de dev) — setealo en Settings > CI/CD > Variables"; exit 1; }
+    - test -n "$NEXT_PUBLIC_OIDC_REDIRECT_URI" || { echo "FALTA NEXT_PUBLIC_OIDC_REDIRECT_URI (dominio de dev) — setealo en Settings > CI/CD > Variables"; exit 1; }
+    - |
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context="$BUILD_CONTEXT" \
+        --local dockerfile="$BUILD_CONTEXT" \
+        --opt build-arg:NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
+        --opt build-arg:NEXT_PUBLIC_OIDC_ISSUER="$NEXT_PUBLIC_OIDC_ISSUER" \
+        --opt build-arg:NEXT_PUBLIC_OIDC_CLIENT_ID="$NEXT_PUBLIC_OIDC_CLIENT_ID" \
+        --opt build-arg:NEXT_PUBLIC_OIDC_REDIRECT_URI="$NEXT_PUBLIC_OIDC_REDIRECT_URI" \
+        --output type=image,name="${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}",push=true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
+      when: manual
+      allow_failure: true
