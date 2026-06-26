@@ -29,7 +29,7 @@ infra:validate:
     - arm64
   script:
     - terraform -chdir="$TF_ROOT" fmt -recursive -check
-    - terraform -chdir="$TF_ROOT" init -backend=false -input=false -upgrade
+    - terraform -chdir="$TF_ROOT" init -backend=false -input=false
     - terraform -chdir="$TF_ROOT" validate
   rules:
     - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
@@ -63,7 +63,7 @@ infra:validate:
   extends: .terraform_oidc
   stage: infra-plan
   script:
-    - terraform -chdir="$TF_ROOT" init -input=false -upgrade
+    - terraform -chdir="$TF_ROOT" init -input=false
     - terraform -chdir="$TF_ROOT" workspace show
     - terraform -chdir="$TF_ROOT" plan -input=false -var-file="envs/${TF_ENV}.tfvars"
 
@@ -72,7 +72,7 @@ infra:validate:
   extends: .terraform_oidc
   stage: infra-apply
   script:
-    - terraform -chdir="$TF_ROOT" init -input=false -upgrade
+    - terraform -chdir="$TF_ROOT" init -input=false
     - terraform -chdir="$TF_ROOT" workspace show
     - terraform -chdir="$TF_ROOT" plan -input=false -var-file="envs/${TF_ENV}.tfvars" -out="plan-${TF_ENV}.tfplan"
     - terraform -chdir="$TF_ROOT" apply -input=false -auto-approve "plan-${TF_ENV}.tfplan"
