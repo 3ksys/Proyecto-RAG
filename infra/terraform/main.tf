@@ -32,7 +32,7 @@ module "security" {
 }
 
 ################################################################################
-# EKS — cluster + node groups (app + ollama). Módulo oficial v21.
+# EKS — cluster + node group app (sin Ollama). Módulo oficial v21.
 # Endpoint PRIVADO (acceso por SSM). Depende de la red (subnets) y de security/
 # (app-sg). Expone el OIDC provider que consumirá iam/. Ver ADR-037.
 # Bootstrap: el PRIMER apply corre local/manual (los runners CI viven en este EKS).

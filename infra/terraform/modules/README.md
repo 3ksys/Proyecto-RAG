@@ -11,7 +11,7 @@
 |--------|-------------|
 | `registry/` | ECR (repos `api`/`frontend`). Autónomo — no depende de la red. |
 | `security/` | Security Groups propios del RAG (EKS↔RDS/cache/OpenSearch). **Reemplaza al `network` del scaffold B0** — la red no se crea acá. |
-| `eks/` | Cluster EKS + node group CPU (app-pods) + OIDC/IRSA. El node group Ollama queda definido pero scaled-to-zero (B8): los embeddings en AWS van por Bedrock, no por Ollama. |
+| `eks/` | Cluster EKS + node group CPU (app-pods) + OIDC/IRSA. Sin node group Ollama (B8): los embeddings en AWS van por Bedrock, no por Ollama self-hosted. |
 | `data/` | RDS PostgreSQL+pgvector · ElastiCache (Valkey) · OpenSearch Service · S3. |
 | `cognito/` | User pool + app client (`clientId = mobeats-backend`). |
 | `iam/` | Roles IRSA: `api`→S3 + `bedrock:InvokeModel` · External Secrets→Secrets Manager · ALB Controller. |
