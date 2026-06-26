@@ -68,6 +68,30 @@ build:api:
 
 build:frontend:
   extends: .buildkit_ecr
+  # MANUAL: el frontend embebe NEXT_PUBLIC_* en BUILD TIME (Next.js). NEXT_PUBLIC_API_URL y
+  # NEXT_PUBLIC_OIDC_REDIRECT_URI dependen del DOMINIO de dev (Fase F, decisión abierta) →
+  # se setean en Settings > CI/CD > Variables. Hasta entonces, manual + el guard del script
+  # evita generar una imagen apuntando a localhost. Los valores OIDC de Cognito ya se conocen
+  # (terraform output cognito_issuer / cognito_audience).
   variables:
     BUILD_CONTEXT: "$CI_PROJECT_DIR/apps/frontend"
     IMAGE_NAME: "mobeats-kb-dev/frontend"
+    NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
+    NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
+  script:
+    - test -n "$NEXT_PUBLIC_API_URL" || { echo "FALTA NEXT_PUBLIC_API_URL (dominio de dev) — setealo en Settings > CI/CD > Variables"; exit 1; }
+    - test -n "$NEXT_PUBLIC_OIDC_REDIRECT_URI" || { echo "FALTA NEXT_PUBLIC_OIDC_REDIRECT_URI (dominio de dev) — setealo en Settings > CI/CD > Variables"; exit 1; }
+    - |
+      buildctl-daemonless.sh build \
+        --frontend dockerfile.v0 \
+        --local context="$BUILD_CONTEXT" \
+        --local dockerfile="$BUILD_CONTEXT" \
+        --opt build-arg:NEXT_PUBLIC_API_URL="$NEXT_PUBLIC_API_URL" \
+        --opt build-arg:NEXT_PUBLIC_OIDC_ISSUER="$NEXT_PUBLIC_OIDC_ISSUER" \
+        --opt build-arg:NEXT_PUBLIC_OIDC_CLIENT_ID="$NEXT_PUBLIC_OIDC_CLIENT_ID" \
+        --opt build-arg:NEXT_PUBLIC_OIDC_REDIRECT_URI="$NEXT_PUBLIC_OIDC_REDIRECT_URI" \
+        --output type=image,name="${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}",push=true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
+      when: manual
+      allow_failure: true
