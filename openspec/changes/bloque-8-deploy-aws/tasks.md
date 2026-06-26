@@ -8,11 +8,11 @@
 | Fases | 5 (implementación / testing / infra / operativo / docs); ~16 tareas — TODAS HECHAS |
 | Fecha | 2026-06-25 |
 | Branch | `8_DeployAWS` |
-| Commits | `159fc8b` (BedrockEmbeddingAdapter + switch), `552505b` (tests del switch), `d2011a1` (node group Ollama scaled-to-zero), `e480e63` (docs alineados) |
+| Commits | `159fc8b` (adapter + switch), `552505b` (tests del switch), `d2011a1`→`e962b42` (node group Ollama: scaled-to-zero corregido a ELIMINADO), `e480e63` (docs) |
 | Modo SDD | hybrid (openspec + engram) |
 | Depende de | **B4** (`EmbeddingPort` ABC con `embed`/`embed_batch` → `Embedding`; VO `Embedding` que NO fuerza dim; `OllamaEmbeddingAdapter`; jerarquía `EmbeddingAdapterError`/`EmbeddingTimeoutError`/`EmbeddingConnectionError`/`EmbeddingResponseError`/`EmbeddingDimensionError`; índice `pgvector(1024)` + HNSW; `get_embedding_adapter()`/`_worker_startup` como composition roots) y **B5** (retrieval híbrido que consume los vectores 1024) |
 | Habilita | El **flujo RAG en AWS** sin Ollama self-hosted: con `EMBEDDING_PROVIDER=bedrock`, query e ingesta embeben por Cohere en Bedrock a demanda (centavos/mes), produciendo vectores 1024-dim para el MISMO índice `pgvector(1024)` sin re-indexar |
-| "Done" significa | `uv run pytest apps/backend/tests/unit/ -q` verde (615 unit tests); `BedrockEmbeddingAdapter` (12 tests) + switch `EMBEDDING_PROVIDER` (5+1 tests) verdes; guardrail AST de boto3 ampliado a `embedding/` verde; `EMBEDDING_PROVIDER=ollama` (default) → pipeline B4/B5 idéntico (regresión); node group Ollama del EKS scaled-to-zero (reversible); Bedrock model access (`cohere.embed-multilingual-v3`) AVAILABLE en `us-east-1`; ADRs B8-D1…D8 escritos (con el **SUPERSEDE a B4** como ADR central); docs alineados |
+| "Done" significa | `uv run pytest apps/backend/tests/unit/ -q` verde (615 unit tests); `BedrockEmbeddingAdapter` (12 tests) + switch `EMBEDDING_PROVIDER` (5+1 tests) verdes; guardrail AST de boto3 ampliado a `embedding/` verde; `EMBEDDING_PROVIDER=ollama` (default) → pipeline B4/B5 idéntico (regresión); node group Ollama del EKS eliminado (reversible vía git); Bedrock model access (`cohere.embed-multilingual-v3`) AVAILABLE en `us-east-1`; ADRs B8-D1…D8 escritos (con el **SUPERSEDE a B4** como ADR central); docs alineados |
 
 ---
 
@@ -28,7 +28,7 @@
 >
 > **Regresión B4/B5 = invariante transversal.** Con `EMBEDDING_PROVIDER=ollama` (el default), el pipeline de B4 queda IDÉNTICO y el gate de B4/B5 sigue verde. El branch `bedrock` es **aditivo**.
 >
-> **Decisiones cerradas (proposal + design):** D1 SUPERSEDE a B4 (2º adapter + switch en código, ADR-5 ⭐) · D2 Cohere Embed Multilingual v3 = 1024 dims = bge-m3 (mismo índice) · D3 boto3 `invoke_model` crudo en `asyncio.to_thread` (NO `AsyncAnthropicBedrock`) · D4 default `embedding_provider="ollama"` · D5 `input_type` por método (`embed`→`search_query`, `embed_batch`→`search_document`) · D6 boto3 confinado a `embedding/` + import lazy en el worker · D7 auth por AWS credential chain (sin API key) · D8 node group Ollama scaled-to-zero (reversible).
+> **Decisiones cerradas (proposal + design):** D1 SUPERSEDE a B4 (2º adapter + switch en código, ADR-5 ⭐) · D2 Cohere Embed Multilingual v3 = 1024 dims = bge-m3 (mismo índice) · D3 boto3 `invoke_model` crudo en `asyncio.to_thread` (NO `AsyncAnthropicBedrock`) · D4 default `embedding_provider="ollama"` · D5 `input_type` por método (`embed`→`search_query`, `embed_batch`→`search_document`) · D6 boto3 confinado a `embedding/` + import lazy en el worker · D7 auth por AWS credential chain (sin API key) · D8 node group Ollama eliminado (el scaled-to-zero no apagaba; reversible vía git).
 
 ---
 
@@ -91,13 +91,13 @@
 
 ---
 
-## Fase 3 — Infra: node group Ollama del EKS scaled-to-zero (B8.E.3) [commit `d2011a1`]
+## Fase 3 — Infra: node group Ollama del EKS eliminado (B8.E.3) [commit `e962b42`]
 
-> Con embeddings por Bedrock, no se necesita Ollama self-hosted en AWS → el node group queda escalado a cero (reversible, no se borra). Capability: `ollama-scaled-to-zero-aws`. Traza a: design §1 ADR-6; proposal §What Changes §4. **Infra declarativa (Terraform), no ciclo TDD.**
+> Con embeddings por Bedrock, no se necesita Ollama self-hosted en AWS → el node group se elimina. El scaled-to-zero (`d2011a1`) no apagaba el nodo (el módulo eks ignora `desired_size`), por eso se eliminó (`e962b42`). Capability: `ollama-node-group-removed`. Traza a: design §1 ADR-6; proposal §What Changes §4. **Infra declarativa (Terraform), no ciclo TDD.**
 
-- [x] **3.1** **Node group Ollama scaled-to-zero (reversible).** En `infra/terraform/modules/eks/variables.tf`: `ollama_min_size = 0`, `ollama_desired_size = 0`. **`ollama_max_size = 2` SIN cambios** (un EKS Managed Node Group exige `max_size >= 1` — `max=0` es inválido; R9). El node group NO se borra → queda a cero, reversible (un `apply` restaurando `min`/`desired` lo levanta de nuevo). Cero instancias Ollama corriendo → cero costo de cómputo Ollama en AWS.
-  _impl: capability `ollama-scaled-to-zero-aws`; design §1 ADR-6 (scaled-to-zero, reversible, `max>=1` lo exige el MNG); proposal §What Changes §4; D8/R9_
-  _verif: `infra/terraform/modules/eks/variables.tf` con `ollama_min_size=0`, `ollama_desired_size=0`, `ollama_max_size=2`; `git show d2011a1 -- infra/terraform/modules/eks/variables.tf` muestra el cambio; reversible vía Terraform `apply`_
+- [x] **3.1** **Node group Ollama ELIMINADO (reversible vía git).** El intento inicial de scaled-to-zero (`d2011a1`: `ollama_min_size=0`, `ollama_desired_size=0`) NO apagaba el nodo: el módulo `terraform-aws-modules/eks` ignora `scaling_config.desired_size` (`ignore_changes`, lo gestiona el autoscaler), así que el ASG quedaba `min=0` pero `desired=1` y el `m6i.large` seguía corriendo. Corrección (`e962b42`): se elimina el node group `ollama` de `eks_managed_node_groups` (`modules/eks/main.tf`) + sus vars `ollama_*` (`variables.tf`). El `apply` destruye el `m6i.large` → cero costo. Reversible vía git (el bloque queda en el historial).
+  _impl: capability `ollama-node-group-removed`; design §1 ADR-6 (eliminado, reversible vía git); proposal §What Changes §4; D8/R9_
+  _verif: `infra/terraform/modules/eks/main.tf` sin el node group `ollama` + `variables.tf` sin las vars `ollama_*`; `git show e962b42` muestra el cambio; el `plan:dev` muestra el `destroy` del node group ollama; reversible vía git_
 
 ---
 
@@ -113,9 +113,9 @@
 
 ## Fase 5 — Docs: alinear documentación con embeddings por Bedrock (B8.E) [commit `e480e63`]
 
-> Registrar el slice en la documentación: el supersede a B4 como ADR central, el cambio de estrategia de embeddings en AWS, el node group scaled-to-zero. Traza a: design §1 (ADR-1..ADR-6), §8 (mapeo ADR↔capability↔tarea); proposal §Decisiones cerradas.
+> Registrar el slice en la documentación: el supersede a B4 como ADR central, el cambio de estrategia de embeddings en AWS, el node group Ollama eliminado. Traza a: design §1 (ADR-1..ADR-6), §8 (mapeo ADR↔capability↔tarea); proposal §Decisiones cerradas.
 
-- [x] **5.1** **ADRs B8-D1…D8 + docs alineados.** Escribir/alinear los ADRs del slice (en `design.md` y/o `docs/adr/`): ADR-1 (boto3 `invoke_model` + `asyncio.to_thread`), ADR-2 (switch `EMBEDDING_PROVIDER` en dos composition roots, default `ollama`), ADR-3 (`input_type` por heurística del método), ADR-4 (validación defensiva 1024 = `pgvector(1024)`), **ADR-5 (SUPERSEDE a B4 ⭐ — citar `bloque-4-embeddings/proposal.md:81,111`)**, ADR-6 (node group Ollama scaled-to-zero). Alinear las docs (README/planning) con la estrategia de embeddings por Bedrock + Ollama scaled-to-zero. El stack del PRD (§3) NO se contradice: Ollama bge-m3 sigue siendo el default (local/dev); Bedrock es el provider AWS detrás del mismo `EmbeddingPort` (PRD §1.1: SDK confinado al adapter).
+- [x] **5.1** **ADRs B8-D1…D8 + docs alineados.** Escribir/alinear los ADRs del slice (en `design.md` y/o `docs/adr/`): ADR-1 (boto3 `invoke_model` + `asyncio.to_thread`), ADR-2 (switch `EMBEDDING_PROVIDER` en dos composition roots, default `ollama`), ADR-3 (`input_type` por heurística del método), ADR-4 (validación defensiva 1024 = `pgvector(1024)`), **ADR-5 (SUPERSEDE a B4 ⭐ — citar `bloque-4-embeddings/proposal.md:81,111`)**, ADR-6 (node group Ollama eliminado). Alinear las docs (README/planning) con la estrategia de embeddings por Bedrock + Ollama eliminado. El stack del PRD (§3) NO se contradice: Ollama bge-m3 sigue siendo el default (local/dev); Bedrock es el provider AWS detrás del mismo `EmbeddingPort` (PRD §1.1: SDK confinado al adapter).
   _impl: design §1 (ADRs), §8 (mapeo ADR↔capability↔tarea); proposal §Decisiones cerradas (D1–D8), §Trazabilidad al PRD_
   _verif: los 6 ADRs registrados (ADR-5 supersede a B4 con cita explícita `bloque-4-embeddings/proposal.md:81,111`); docs alineadas con embeddings por Bedrock. (Commit `e480e63`.)_
   _(depende de Fases 1–4)_

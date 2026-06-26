@@ -21,7 +21,7 @@ B8 es **"Deploy AWS / prod"** — el bloque más grande del roadmap (`docs/plann
 
 La realidad de B8 reveló que la afirmación de B4 — *"el swap de embeddings local↔AWS sería por values (Helm), confinando el cliente HTTP a `OllamaEmbeddingAdapter`"* (`bloque-4-embeddings/proposal.md:111`) — **no aplica** para Bedrock. Cohere en Bedrock no es un Ollama con otra URL: es otro **transporte** (boto3 `invoke_model`, no HTTP `/api/embed`), otro **contrato de request/response**, otra **auth** (AWS credential chain, no key). Eso es **un segundo adaptador del `EmbeddingPort`**, no un swap de values. Y acá está la enseñanza: **el patrón de ports/adapters hace que esto sea BARATO y CORRECTO** — el `EmbeddingPort` ya existía desde B4, así que "agregar un adapter AWS-native" es exactamente lo que la arquitectura hexagonal te regala. El cliente AWS (`boto3`) queda **confinado al adaptador**, igual que `httpx` quedó confinado a Ollama (PRD §1.1: protocolos estándar / SDKs detrás de puertos).
 
-A diferencia de B4 (código + Helm + migración), **este slice es CÓDIGO de aplicación puro + una vuelta de tuerca de infra (scaled-to-zero del node group Ollama)** — y se desarrolló con **Strict TDD real** (615 unit tests verdes; ver sección dedicada). No toca el índice `pgvector(1024)` ni el dominio.
+A diferencia de B4 (código + Helm + migración), **este slice es CÓDIGO de aplicación puro + una vuelta de tuerca de infra (eliminación del node group Ollama)** — y se desarrolló con **Strict TDD real** (615 unit tests verdes; ver sección dedicada). No toca el índice `pgvector(1024)` ni el dominio.
 
 ---
 
@@ -50,8 +50,8 @@ El `EmbeddingPort` se inyecta desde **dos lugares** (query y ingesta) — ambos 
 ### 3. Guardrail AST de boto3 ampliado
 El guardrail `test_boto_not_imported_outside_adapter` (`tests/unit/test_s3_adapter.py`) que confina `boto3`/`aioboto3`/`botocore` a los adaptadores AWS-facing se amplía: `allowed_dirs` ahora incluye **`infrastructure/adapters/embedding/`** (antes solo `storage/` y `search/`). El SDK AWS sigue **prohibido** en dominio/application/ports/adaptadores no-AWS (frontera hexagonal, PRD §1.1).
 
-### 4. Infra: node group Ollama del EKS scaled-to-zero
-`infra/terraform/modules/eks/variables.tf`: `ollama_min_size = 0`, `ollama_desired_size = 0` (`ollama_max_size = 2` **sin cambios** porque un EKS Managed Node Group exige `max >= 1`). **Reversible.** Con embeddings por Bedrock, no se necesita Ollama self-hosted en AWS — el node group queda escalado a cero (no se borra, por si se quisiera volver).
+### 4. Infra: node group Ollama del EKS eliminado
+Con embeddings por Bedrock no se necesita Ollama self-hosted en AWS, así que el node group `ollama` se **elimina** de `eks_managed_node_groups` (+ sus variables `ollama_*`) en `infra/terraform/modules/eks/`. El intento previo de scaled-to-zero (`min=desired=0`, `d2011a1`) NO apagaba el nodo: el módulo eks ignora `desired_size` (`ignore_changes`, lo gestiona el autoscaler), así que el ASG quedaba `min=0` pero `desired=1`. **Reversible vía git** (el bloque queda en el historial).
 
 ### 5. Operativo: Bedrock model access habilitado en `us-east-1`
 `cohere.embed-multilingual-v3` + `anthropic.claude-sonnet-4-6` habilitados en la consola de Bedrock (ambos `agreementAvailability = AVAILABLE`).
@@ -85,7 +85,7 @@ Para acotar este slice a **la estrategia de embeddings de B8** y mantenerlo veri
 | `apps/backend/tests/unit/test_embedding_provider_switch.py` (nuevo) | 5 tests: `TestEmbeddingSettings` (defaults + override por env), `TestGetEmbeddingAdapterSwitch` (ollama default, bedrock) |
 | `apps/backend/tests/unit/observability/test_bootstrap_invocation.py` | + `test_worker_startup_uses_bedrock_embedding_when_provider_bedrock` |
 | `apps/backend/tests/unit/test_s3_adapter.py` | Guardrail AST `test_boto_not_imported_outside_adapter`: `allowed_dirs` += `infrastructure/adapters/embedding/` |
-| `infra/terraform/modules/eks/variables.tf` | `ollama_min_size=0`, `ollama_desired_size=0` (scaled-to-zero; `ollama_max_size=2` sin cambios) |
+| `infra/terraform/modules/eks/{main,variables}.tf` | node group `ollama` eliminado de `eks_managed_node_groups` + vars `ollama_*` quitadas |
 | (operativo, AWS console) | Bedrock model access en `us-east-1`: `cohere.embed-multilingual-v3` + `anthropic.claude-sonnet-4-6` (ambos AVAILABLE) |
 
 ---
@@ -105,7 +105,7 @@ Este slice es **código de aplicación + una vuelta de infra reversible**, sin m
 
 - **Provider switch:** `EMBEDDING_PROVIDER=ollama` (el **default**) revierte al comportamiento de B4 al instante, sin tocar código. Local/dev no se entera porque nunca dejó de ser `ollama`.
 - **Código (`BedrockEmbeddingAdapter` + branches):** `git revert` de los commits del branch `8_DeployAWS` (`159fc8b`, `552505b`, `d2011a1`, `e480e63`). Como el branch `bedrock` es aditivo y el default es `ollama`, revertir no rompe el path local.
-- **Infra (node group Ollama scaled-to-zero):** **reversible** — `ollama_min_size`/`ollama_desired_size` vuelven a su valor previo (`apply` de Terraform) y el node group vuelve a levantar Ollama en AWS si hiciera falta. El node group **no se borra**.
+- **Infra (node group Ollama eliminado):** **reversible vía git** — el bloque del node group queda en el historial; volver a Ollama self-hosted = revertir el commit `e962b42` + `apply`.
 - **Sin migración de datos / sin re-indexar:** ambos providers son 1024-dim sobre el mismo índice `pgvector(1024)`. El corpus en AWS se ingesta fresco; no hay backfill que deshacer.
 - **Bedrock model access:** habilitar acceso a un modelo es no destructivo y reversible desde la consola; no afecta a otros entornos.
 
@@ -133,7 +133,7 @@ Igual que B2/B3/B4, este slice es **código de aplicación Python** → **Strict
 | R6 | **`batch_size` > 96** (cap de Cohere) → `invoke_model` rechaza el request | Media | Clamp a 96 en el constructor; `embed_batch` parte en sub-lotes ≤96 preservando el orden |
 | R7 | **Auth AWS mal configurada** (IRSA sin `bedrock:InvokeModel`, región sin model access) → `AccessDenied`/`ValidationException` | Media | IAM del backend ya tiene `bedrock:InvokeModel`; model access habilitado en `us-east-1` (AVAILABLE); errores mapeados a `EmbeddingAdapterError` con mensaje claro |
 | R8 | **Regresión en local/dev** (el cambio rompe Ollama) | Media | Default `EMBEDDING_PROVIDER=ollama` → path local idéntico a B4; el branch Bedrock es aditivo; 615 tests verdes |
-| R9 | **Node group Ollama scaled-to-zero rompe `max>=1`** del EKS MNG | Baja | `ollama_max_size=2` sin cambios (solo `min`/`desired`=0); reversible vía Terraform `apply` |
+| R9 | **Scaled-to-zero NO apaga el nodo** (el módulo eks ignora `desired_size`) | Detectado en `plan:dev` | Resuelto: se **ELIMINA** el node group (commit `e962b42`) en vez de scaled-to-zero; el `apply` destruye el `m6i.large`; reversible vía git |
 
 ---
 
@@ -148,7 +148,7 @@ Igual que B2/B3/B4, este slice es **código de aplicación Python** → **Strict
 | **D5** | `input_type` de Cohere | **Inferido del método** (`embed`→`search_query`, `embed_batch`→`search_document`) | Cohere mejora el retrieval distinguiéndolos; el `EmbeddingPort` no pasa `input_type` → se infiere sin tocar la firma del puerto |
 | **D6** | Confinamiento de boto3 | **`boto3` solo en `infrastructure/adapters/embedding/`** + import LAZY en el worker | PRD §1.1 (SDKs detrás de puertos); guardrail AST extendido; el path Ollama nunca carga boto3 |
 | **D7** | Auth a Bedrock | **AWS credential chain** (IRSA en EKS / instance profile / `AWS_PROFILE`) — sin API key | El IAM del backend ya tiene `bedrock:InvokeModel`; mismo patrón que el adaptador LLM Bedrock |
-| **D8** | Ollama en AWS | **Node group scaled-to-zero** (`min=0`, `desired=0`; `max=2` sin cambios) | Embeddings por Bedrock → no se necesita Ollama self-hosted en AWS; reversible; `max>=1` lo exige el EKS MNG |
+| **D8** | Ollama en AWS | **Node group ELIMINADO** (el scaled-to-zero no apagaba: el módulo eks ignora `desired_size`) | Embeddings por Bedrock → no se necesita Ollama self-hosted; el `apply` destruye el nodo; reversible vía git (`e962b42` corrige `d2011a1`) |
 
 ---
 
@@ -157,8 +157,8 @@ Igual que B2/B3/B4, este slice es **código de aplicación Python** → **Strict
 `/sdd-spec` y `/sdd-design` para `bloque-8-deploy-aws` (slice de embeddings). **Capabilities (specs delta) propuestas**:
 - `bedrock-embedding-adapter` (BedrockEmbeddingAdapter: contrato `EmbeddingPort`, Cohere v3 vía `invoke_model`, guard 1024, mapeo de errores botocore, `input_type` por método)
 - `embedding-provider-switch` (switch `EMBEDDING_PROVIDER` en `get_embedding_adapter` + `_worker_startup`, settings, guardrail boto3)
-- `ollama-scaled-to-zero-aws` (node group Ollama del EKS a cero, reversible)
+- `ollama-node-group-removed` (node group Ollama del EKS eliminado, reversible vía git)
 
 - **Spec**: requisitos Given/When/Then (RFC 2119) — `EMBEDDING_PROVIDER=bedrock` → `BedrockEmbeddingAdapter`; `embed`/`embed_batch` → `Embedding` 1024-dim por Cohere; `input_type` correcto por método; errores botocore mapeados a la jerarquía del dominio; `EMBEDDING_PROVIDER=ollama` (default) → pipeline B4 idéntico (regresión); boto3 confinado al adaptador.
-- **Design**: ADRs de D1–D8, con el **supersede a B4** (citar `bloque-4-embeddings/proposal.md:81,111`) como el ADR central; la estructura del adaptador (boto3 lazy/inyectable, `asyncio.to_thread`, sub-lotes ≤96); el mapeo botocore → `EmbeddingAdapterError`; el switch en los dos composition roots (import lazy en el worker); el guardrail AST; el scaled-to-zero del node group.
+- **Design**: ADRs de D1–D8, con el **supersede a B4** (citar `bloque-4-embeddings/proposal.md:81,111`) como el ADR central; la estructura del adaptador (boto3 lazy/inyectable, `asyncio.to_thread`, sub-lotes ≤96); el mapeo botocore → `EmbeddingAdapterError`; el switch en los dos composition roots (import lazy en el worker); el guardrail AST; la eliminación del node group Ollama.
 - Luego `/sdd-tasks` para el checklist (todas marcadas HECHAS — documentación retroactiva).

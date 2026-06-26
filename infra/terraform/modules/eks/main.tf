@@ -1,5 +1,5 @@
 #############################################################
-# Módulo eks — cluster EKS + node groups (app + ollama)     #
+# Módulo eks — cluster EKS + node group app (sin Ollama)    #
 # Usa el módulo oficial terraform-aws-modules/eks v21.       #
 # Nomenclatura v21 (sin prefijo cluster_). Ver ADR-037.      #
 #                                                            #
@@ -66,31 +66,11 @@ module "eks" {
       # Es ADICIONAL al node-SG que crea el módulo (no lo reemplaza).
       vpc_security_group_ids = [var.app_security_group_id]
     }
-
-    # Ollama embeddings (bge-m3, CPU) — APAGADO (scaled-to-zero) desde B8: los
-    # embeddings van por Cohere en Amazon Bedrock a demanda, no por Ollama. El NG
-    # queda definido (min=desired=0 en variables.tf) para poder revertir. Aislado por
-    # taint; si se reactiva, los pods llevan toleration + nodeSelector (workload=ollama).
-    ollama = {
-      ami_type       = "AL2023_x86_64_STANDARD"
-      instance_types = [var.ollama_instance_type]
-      capacity_type  = "ON_DEMAND"
-
-      min_size     = var.ollama_min_size
-      desired_size = var.ollama_desired_size
-      max_size     = var.ollama_max_size
-
-      labels = { workload = "ollama" }
-      taints = {
-        dedicated = {
-          key    = "dedicated"
-          value  = "ollama"
-          effect = "NO_SCHEDULE"
-        }
-      }
-
-      vpc_security_group_ids = [var.app_security_group_id]
-    }
+    # Node group Ollama ELIMINADO (B8): los embeddings del RAG en AWS van por Amazon
+    # Bedrock (Cohere Embed Multilingual v3) a demanda, no por Ollama self-hosted. El
+    # módulo eks ignora desired_size (lo gestiona el autoscaler), así que un scaled-to-zero
+    # no apagaba el nodo → se elimina el node group para no pagar el m6i.large. Reversible
+    # vía git (este bloque está en el historial). Ver openspec/changes/bloque-8-deploy-aws.
   }
 
   tags = var.tags
