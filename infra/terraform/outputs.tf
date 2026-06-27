@@ -83,3 +83,16 @@ output "iam_external_secrets_role_arn" {
   description = "Anotar el SA de External Secrets: eks.amazonaws.com/role-arn"
   value       = module.iam.external_secrets_role_arn
 }
+
+################################################################################
+# IRSA de add-ons (Fase C) — ARNs para anotar los SA de cada add-on (Helm).
+################################################################################
+output "alb_controller_role_arn" {
+  description = "Anotar el SA kube-system/aws-load-balancer-controller: eks.amazonaws.com/role-arn"
+  value       = module.alb_controller_irsa.arn
+}
+
+output "ebs_csi_role_arn" {
+  description = "Anotar el SA kube-system/ebs-csi-controller-sa: eks.amazonaws.com/role-arn"
+  value       = module.ebs_csi_irsa.arn
+}

@@ -1,0 +1,60 @@
+# =============================================================================
+# Add-ons del cluster (Fase C, B8) — EBS CSI · ALB Controller · External Secrets.
+#
+# El API server del EKS es PRIVADO (endpoint_public_access=false). El rol OIDC del
+# CI YA es admin del cluster (cluster_creator), así que los PERMISOS de Kubernetes
+# están cubiertos; lo único incierto es la CONECTIVIDAD de red: ¿el runner alcanza
+# el endpoint privado? Eso lo verifica `addons:preflight` ANTES de escribir los
+# jobs de Helm — no asumimos la topología de red de Tekiio, la probamos.
+#
+# Auth: OIDC (web identity, igual que infra.yml/build.yml — sin claves estáticas).
+# `aws eks update-kubeconfig` solo necesita la API de AWS (eks:DescribeCluster, que
+# el rol admin tiene); `kubectl get nodes` es el que de verdad golpea el API server
+# privado → si ese pasa, el runner llega y Helm desde CI es viable.
+# =============================================================================
+
+# --- Preflight: ¿el runner llega al API server PRIVADO del EKS? ---------------
+addons:preflight:
+  stage: cluster-addons
+  image:
+    name: amazon/aws-cli:latest
+    entrypoint: [""]
+  tags:
+    - arm64
+  variables:
+    AWS_REGION: us-east-1
+    AWS_DEFAULT_REGION: us-east-1
+    # = terraform output eks_cluster_name
+    CLUSTER_NAME: mobeats-kb-dev
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  before_script:
+    # OIDC → AssumeRoleWithWebIdentity (sin claves estáticas).
+    - unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+    - test -n "$AWS_OIDC_ROLE_ARN"
+    - export AWS_ROLE_ARN="$AWS_OIDC_ROLE_ARN"
+    - export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
+    - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    # kubectl (arm64) — amazon/aws-cli trae aws + curl, pero no kubectl.
+    - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable.txt)/bin/linux/arm64/kubectl"
+    - install -m 0755 kubectl /usr/local/bin/kubectl
+  script:
+    # 1) AWS API (no toca el endpoint privado): valida permisos del rol OIDC.
+    - echo "== 1/3 == aws eks update-kubeconfig (solo API de AWS, no el endpoint)"
+    - aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
+    - aws eks describe-cluster --name "$CLUSTER_NAME" --query 'cluster.{privateAccess:resourcesVpcConfig.endpointPrivateAccess,publicAccess:resourcesVpcConfig.endpointPublicAccess}' --output table
+    # 2) ESTE es el test real: kubectl golpea el API server PRIVADO. --request-timeout
+    #    corta rápido (30s) si NO hay ruta de red, en vez de colgar hasta el timeout del job.
+    - echo "== 2/3 == kubectl get nodes (golpea el API server PRIVADO — el test de conectividad)"
+    - kubectl version --request-timeout=30s
+    - kubectl get nodes -o wide --request-timeout=30s
+    - echo "== 3/3 == namespaces (confirma RBAC de admin del rol)"
+    - kubectl get ns --request-timeout=30s
+    - echo "OK — el runner ALCANZA el endpoint privado: Helm desde CI es viable."
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
+      when: manual
+  # Es una PRUEBA de conectividad: si falla (runner sin ruta a la VPC), no debe
+  # romper el pipeline — nos dice qué resolver (runner en VPC / SSM / endpoint).
+  allow_failure: true
