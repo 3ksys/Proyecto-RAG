@@ -40,18 +40,23 @@ addons:preflight:
     - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable.txt)/bin/linux/arm64/kubectl"
     - install -m 0755 kubectl /usr/local/bin/kubectl
   script:
-    # 1) AWS API (no toca el endpoint privado): valida permisos del rol OIDC.
+    # 1) AWS API (no toca el endpoint privado) — valida permisos del rol OIDC.
     - echo "== 1/3 == aws eks update-kubeconfig (solo API de AWS, no el endpoint)"
     - aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
-    - aws eks describe-cluster --name "$CLUSTER_NAME" --query 'cluster.{privateAccess:resourcesVpcConfig.endpointPrivateAccess,publicAccess:resourcesVpcConfig.endpointPublicAccess}' --output table
-    # 2) ESTE es el test real: kubectl golpea el API server PRIVADO. --request-timeout
+    # describe-cluster como bloque literal: el --query JMESPath usa {} y : que romperían
+    # el parser YAML si fueran un item plano. Dentro de | son literales (y es un solo comando).
+    - |
+      aws eks describe-cluster --name "$CLUSTER_NAME" \
+        --query 'cluster.{privateAccess:resourcesVpcConfig.endpointPrivateAccess,publicAccess:resourcesVpcConfig.endpointPublicAccess}' \
+        --output table
+    # 2) ESTE es el test real — kubectl golpea el API server PRIVADO. --request-timeout
     #    corta rápido (30s) si NO hay ruta de red, en vez de colgar hasta el timeout del job.
-    - echo "== 2/3 == kubectl get nodes (golpea el API server PRIVADO — el test de conectividad)"
+    - echo "== 2/3 == kubectl get nodes (golpea el API server PRIVADO, el test de conectividad)"
     - kubectl version --request-timeout=30s
     - kubectl get nodes -o wide --request-timeout=30s
     - echo "== 3/3 == namespaces (confirma RBAC de admin del rol)"
     - kubectl get ns --request-timeout=30s
-    - echo "OK — el runner ALCANZA el endpoint privado: Helm desde CI es viable."
+    - echo "OK -- el runner ALCANZA el endpoint privado. Helm desde CI es viable."
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
       when: manual
