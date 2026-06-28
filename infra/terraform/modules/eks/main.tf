@@ -65,6 +65,16 @@ module "eks" {
       # app-sg de security/: origen de los ingress de rds/redis/opensearch.
       # Es ADICIONAL al node-SG que crea el módulo (no lo reemplaza).
       vpc_security_group_ids = [var.app_security_group_id]
+
+      # SSM Session Manager: registra el nodo en Systems Manager. Habilita el
+      # port-forward al API server PRIVADO (AWS-StartPortForwardingSessionToRemoteHost)
+      # para operar el cluster —add-ons de la Fase C, bootstrap— sin exponer el endpoint
+      # a internet (ver header de este módulo: "operación por SSM"). AL2023 ya trae el
+      # agent instalado; solo faltaba el permiso. Es un cambio del IAM role del node
+      # group (NO recrea las instancias); el agent se registra solo a los pocos minutos.
+      iam_role_additional_policies = {
+        AmazonSSMManagedInstanceCore = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+      }
     }
     # Node group Ollama ELIMINADO (B8): los embeddings del RAG en AWS van por Amazon
     # Bedrock (Cohere Embed Multilingual v3) a demanda, no por Ollama self-hosted. El
