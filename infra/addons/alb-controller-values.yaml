@@ -1,0 +1,23 @@
+# values - AWS Load Balancer Controller (chart eks/aws-load-balancer-controller 3.4.0)
+# Cluster: mobeats-kb-dev | K8s 1.34 | region us-east-1 | cuenta 828876761290
+# IRSA: el rol YA existe (terraform: infra/terraform/addons-irsa.tf -> alb_controller_irsa).
+#
+# OJO CRDs: el chart NO instala los CRDs (TargetGroupBinding, IngressClassParams) con
+# `helm upgrade`. Hay que aplicarlos ANTES (ver README, paso 2). Sin ellos el controller crashea.
+clusterName: mobeats-kb-dev
+region: us-east-1
+vpcId: vpc-01898f8e122dfe906
+
+# 2 replicas (leader election, 1 activo a la vez).
+replicaCount: 2
+
+serviceAccount:
+  # create=TRUE a proposito: el rol IRSA existe (terraform) pero el SA NO, y nada mas lo crea.
+  # Con create=false sin SA preexistente el Deployment no levanta. El chart crea el SA ya anotado.
+  create: true
+  name: aws-load-balancer-controller
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::828876761290:role/mobeats-kb-dev-alb-controller-irsa
+
+# Webhook con cert self-signed autogenerado por el chart: cert-manager NO requerido.
+enableCertManager: false
