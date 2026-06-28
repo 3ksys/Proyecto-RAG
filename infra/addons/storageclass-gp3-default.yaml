@@ -1,0 +1,20 @@
+# StorageClass gp3 marcada como default (provisioner del aws-ebs-csi-driver).
+# Aplicar DESPUES de instalar el EBS CSI driver:  kubectl apply -f storageclass-gp3-default.yaml
+#
+# OJO (gotcha): EKS suele traer una StorageClass 'gp2' (in-tree) ya marcada como default.
+# NO puede haber DOS defaults. Despues de aplicar esta, desmarca gp2:
+#   kubectl patch storageclass gp2 -p '{"metadata":{"annotations":{"storageclass.kubernetes.io/is-default-class":"false"}}}'
+# Verifica:  kubectl get sc   (gp3 debe figurar como (default) y gp2 sin el marcador)
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"
+provisioner: ebs.csi.aws.com
+volumeBindingMode: WaitForFirstConsumer # crea el EBS en la misma AZ que el pod
+allowVolumeExpansion: true
+reclaimPolicy: Delete
+parameters:
+  type: gp3
+  encrypted: "true" # cifra con la KMS key por defecto de EBS
