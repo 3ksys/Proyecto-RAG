@@ -63,3 +63,52 @@ addons:preflight:
   # Es una PRUEBA de conectividad: si falla (runner sin ruta a la VPC), no debe
   # romper el pipeline — nos dice qué resolver (runner en VPC / SSM / endpoint).
   allow_failure: true
+
+# --- Diagnóstico de red del runner: ¿qué cuenta/VPC/IP de egreso tiene? --------
+# Si el runner NO aparece como instancia EC2 en la cuenta del EKS, probablemente
+# corre en OTRA cuenta. Este job lo confirma desde la PROPIA VM: la IP pública de
+# egreso (candidata a allow-list de CIDR si vamos por endpoint público restringido)
+# + la cuenta/VPC reales vía IMDSv2 (si el contenedor llega al metadata service).
+# Todo el script es un bloque | (un solo string) → sin traps de ": " en YAML.
+addons:runner-netinfo:
+  stage: cluster-addons
+  image:
+    name: amazon/aws-cli:latest
+    entrypoint: [""]
+  tags:
+    - arm64
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  variables:
+    AWS_REGION: us-east-1
+    AWS_DEFAULT_REGION: us-east-1
+  script:
+    - |
+      echo "== identidad para AWS (la cuenta donde el rol OIDC opera, NO la VM) =="
+      unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+      export AWS_ROLE_ARN="$AWS_OIDC_ROLE_ARN"
+      export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
+      printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+      aws sts get-caller-identity || true
+      echo ""
+      echo "== IP publica de EGRESO del runner (candidata a allow-list de CIDR) =="
+      curl -s --max-time 10 https://checkip.amazonaws.com || echo "checkip FAIL"
+      echo ""
+      echo "== IMDSv2: cuenta/VPC REALES de la VM del runner (si el contenedor llega) =="
+      TOKEN=$(curl -s --max-time 5 -X PUT "http://169.254.169.254/latest/api/token" -H "X-aws-ec2-metadata-token-ttl-seconds: 120" || true)
+      if [ -n "$TOKEN" ]; then
+        H="X-aws-ec2-metadata-token: $TOKEN"
+        echo "instance-identity-document:"
+        curl -s --max-time 5 -H "$H" http://169.254.169.254/latest/dynamic/instance-identity/document || true
+        MAC=$(curl -s --max-time 5 -H "$H" http://169.254.169.254/latest/meta-data/mac)
+        echo ""
+        echo "vpc-id--> $(curl -s --max-time 5 -H "$H" http://169.254.169.254/latest/meta-data/network/interfaces/macs/$MAC/vpc-id)"
+        echo "region--> $(curl -s --max-time 5 -H "$H" http://169.254.169.254/latest/meta-data/placement/region)"
+      else
+        echo "IMDS NO accesible desde el contenedor (hop-limit) — usamos la IP de egreso de arriba."
+      fi
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
+      when: manual
+  allow_failure: true
