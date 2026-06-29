@@ -142,11 +142,23 @@ metadata:
     {{- include "mobeats-kb.labels" . | nindent 4 }}
     app.kubernetes.io/component: "backend"
 data:
-  OPENSEARCH_URL: "http://opensearch-cluster-master:9200"
-  STORAGE_ENDPOINT_URL: "http://mobeats-kb-minio:9000"
-  STORAGE_BUCKET_RAW: "mobeats-kb-raw"
-  STORAGE_REGION: "us-east-1"
-  FRONTEND_ORIGIN: "http://localhost:3000"
+  # Topología/runtime parametrizada por .Values.appConfig.* — defaults = perfil LOCAL
+  # (in-cluster). En AWS, values-dev.yaml override: OpenSearch HTTPS+SigV4, S3 real
+  # (STORAGE_ENDPOINT_URL vacío → boto default), Bedrock LLM+embeddings.
+  OPENSEARCH_URL: {{ (.Values.appConfig).opensearchUrl | default "http://opensearch-cluster-master:9200" | quote }}
+  OPENSEARCH_USE_SSL: {{ (.Values.appConfig).opensearchUseSsl | default false | quote }}
+  OPENSEARCH_AUTH_MODE: {{ (.Values.appConfig).opensearchAuthMode | default "none" | quote }}
+  OPENSEARCH_AWS_REGION: {{ (.Values.appConfig).opensearchAwsRegion | default "us-east-1" | quote }}
+  # SIN `default`: "" es un valor LEGÍTIMO (AWS S3 real → boto usa su endpoint default).
+  # `default` trataría "" como vacío y reinyectaría MinIO. values.yaml base provee el local.
+  STORAGE_ENDPOINT_URL: {{ (.Values.appConfig).storageEndpointUrl | quote }}
+  STORAGE_BUCKET_RAW: {{ (.Values.appConfig).storageBucketRaw | default "mobeats-kb-raw" | quote }}
+  STORAGE_REGION: {{ (.Values.appConfig).storageRegion | default "us-east-1" | quote }}
+  FRONTEND_ORIGIN: {{ (.Values.appConfig).frontendOrigin | default "http://localhost:3000" | quote }}
+  EMBEDDING_PROVIDER: {{ (.Values.appConfig).embeddingProvider | default "ollama" | quote }}
+  BEDROCK_REGION: {{ (.Values.appConfig).bedrockRegion | default "us-east-1" | quote }}
+  BEDROCK_MODEL_ID: {{ (.Values.appConfig).bedrockModelId | default "anthropic.claude-3-5-sonnet-20241022-v2:0" | quote }}
+  BEDROCK_EMBEDDING_MODEL: {{ (.Values.appConfig).bedrockEmbeddingModel | default "cohere.embed-multilingual-v3" | quote }}
   LLM_PROVIDER: {{ (.Values.appConfig).llmProvider | default "vertex_gemini" | quote }}
   GCP_PROJECT_ID: {{ ((.Values.appConfig).gcp).projectId | default "" | quote }}
   GCP_REGION: {{ ((.Values.appConfig).gcp).region | default "us-central1" | quote }}

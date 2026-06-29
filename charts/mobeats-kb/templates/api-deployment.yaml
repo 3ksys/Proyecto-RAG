@@ -15,6 +15,7 @@ spec:
       labels:
         {{- include "mobeats-kb.componentLabels" (dict "component" "api" "root" .) | nindent 8 }}
     spec:
+      serviceAccountName: {{ include "mobeats-kb.serviceAccountName" . }}
       containers:
         - name: api
           image: "{{ .Values.image.repository }}/api:{{ include "mobeats-kb.imageTag" . }}"

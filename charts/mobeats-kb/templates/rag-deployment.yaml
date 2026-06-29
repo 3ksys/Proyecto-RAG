@@ -16,6 +16,7 @@ spec:
       labels:
         {{- include "mobeats-kb.componentLabels" (dict "component" "rag" "root" .) | nindent 8 }}
     spec:
+      serviceAccountName: {{ include "mobeats-kb.serviceAccountName" . }}
       containers:
         - name: rag
           image: "{{ .Values.image.repository }}/api:{{ include "mobeats-kb.imageTag" . }}"

@@ -15,6 +15,7 @@ spec:
       labels:
         {{- include "mobeats-kb.componentLabels" (dict "component" "worker" "root" .) | nindent 8 }}
     spec:
+      serviceAccountName: {{ include "mobeats-kb.serviceAccountName" . }}
       containers:
         - name: worker
           # api and worker share the same image; differentiated by CMD/entrypoint
