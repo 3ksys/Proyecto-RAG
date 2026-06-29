@@ -68,19 +68,19 @@ build:api:
 
 build:frontend:
   extends: .buildkit_ecr
-  # MANUAL: el frontend embebe NEXT_PUBLIC_* en BUILD TIME (Next.js). NEXT_PUBLIC_API_URL y
-  # NEXT_PUBLIC_OIDC_REDIRECT_URI dependen del DOMINIO de dev (Fase F, decisión abierta) →
-  # se setean en Settings > CI/CD > Variables. Hasta entonces, manual + el guard del script
-  # evita generar una imagen apuntando a localhost. Los valores OIDC de Cognito ya se conocen
-  # (terraform output cognito_issuer / cognito_audience).
+  # MANUAL: el frontend embebe NEXT_PUBLIC_* en BUILD TIME (Next.js standalone). Para dev el
+  # acceso es por PORT-FORWARD + localhost (decisión Fase F cerrada), así que los 4 build-args
+  # son valores fijos de localhost. Cuando dev tenga dominio propio, sobreescribí
+  # NEXT_PUBLIC_API_URL y NEXT_PUBLIC_OIDC_REDIRECT_URI en Settings > CI/CD > Variables (las
+  # project vars tienen PRECEDENCIA sobre estas del job) — sin tocar este archivo.
   variables:
     BUILD_CONTEXT: "$CI_PROJECT_DIR/apps/frontend"
     IMAGE_NAME: "mobeats-kb-dev/frontend"
+    NEXT_PUBLIC_API_URL: "http://localhost:8000"
     NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
     NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
+    NEXT_PUBLIC_OIDC_REDIRECT_URI: "http://localhost:3000/auth/callback"
   script:
-    - test -n "$NEXT_PUBLIC_API_URL" || { echo "FALTA NEXT_PUBLIC_API_URL (dominio de dev) — setealo en Settings > CI/CD > Variables"; exit 1; }
-    - test -n "$NEXT_PUBLIC_OIDC_REDIRECT_URI" || { echo "FALTA NEXT_PUBLIC_OIDC_REDIRECT_URI (dominio de dev) — setealo en Settings > CI/CD > Variables"; exit 1; }
     - |
       buildctl-daemonless.sh build \
         --frontend dockerfile.v0 \
