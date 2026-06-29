@@ -47,6 +47,12 @@ spec:
                 name: mobeats-kb-ollama-config
             - configMapRef:
                 name: mobeats-kb-otel-config
+            # Coherencia con worker: si rag.enabled se prende (entrypoint real), necesita la
+            # config + credenciales de runtime (DB/Redis/Storage) igual que el worker.
+            - configMapRef:
+                name: mobeats-kb-app-config
+            - secretRef:
+                name: mobeats-kb-app-secret
           resources:
             {{- toYaml .Values.rag.resources | nindent 12 }}
 {{- end }}

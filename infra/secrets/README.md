@@ -191,6 +191,12 @@ El password de Valkey ahora se genera sin especiales (`special = false`) para qu
    kubectl -n mobeats-kb-dev delete secret mobeats-kb-valkey-secret   # ESO lo recrea con el nuevo pass
    kubectl -n mobeats-kb-dev get externalsecret mobeats-kb-valkey      # SecretSynced=True
    ```
+3. Confirmar que el password quedó URL-safe (alfanumérico); si no, el `REDIS_URL` se rompe:
+   ```bash
+   aws secretsmanager get-secret-value --secret-id mobeats-kb/dev/valkey --region us-east-1 \
+     --query SecretString --output text \
+     | python3 -c "import json,sys,re; p=json.load(sys.stdin)['redis-password']; print('OK URL-safe' if re.fullmatch(r'[A-Za-z0-9]+', p) else 'ABORT: el password trae especiales')"
+   ```
 
 ## 1. ExternalSecret del app-secret (túnel SSM arriba)
 ```bash
@@ -213,7 +219,10 @@ kubectl -n mobeats-kb-dev describe secret mobeats-kb-app-secret   # keys: APP_DA
 ```bash
 IMAGE_TAG=$(aws ecr describe-images --region us-east-1 --repository-name mobeats-kb-dev/api \
   --query 'sort_by(imageDetails,&imagePushedAt)[-1].imageTags[0]' --output text)
+# NO deployar sin tag real (el default 0.1.0-main-0000000 no existe en ECR → ImagePullBackOff):
+test -n "$IMAGE_TAG" && [ "$IMAGE_TAG" != "None" ] || { echo "ABORT: IMAGE_TAG vacío"; }
 
+# OJO: NO override --set serviceAccount.name — el rol IRSA confía en 'mobeats-kb-backend' (terraform).
 helm upgrade --install mobeats-kb ./charts/mobeats-kb \
   -f charts/mobeats-kb/values-dev.yaml -n mobeats-kb-dev \
   --set image.tag="${IMAGE_TAG}" --wait --timeout 5m
@@ -229,6 +238,14 @@ kubectl -n mobeats-kb-dev exec deploy/mobeats-kb-api -- wget -qO- localhost:8000
 ```
 > El startup del api conecta EAGER a Redis (pool de Arq) → si `REDIS_URL` está mal, el pod no
 > arranca. La DB es lazy. Si un pod queda en CrashLoop, mirá `kubectl logs` + `describe`.
+>
+> **TLS de Redis (ElastiCache):** `rediss://` verifica el cert del servidor. ElastiCache usa certs
+> de Amazon (CA estándar) y `python:3.12-slim` trae `ca-certificates` → debería validar sin config
+> extra. Si el pod falla con `SSL: CERTIFICATE_VERIFY_FAILED` al conectar a Redis, el fix es agregar
+> `?ssl_cert_reqs=none` al `REDIS_URL` del ExternalSecret.
+>
+> **Bedrock:** `POST /query` (Fase F) necesita el model access de `us.anthropic.claude-sonnet-4-6`
+> habilitado en consola; sin él `InvokeModel` da `AccessDenied` — pero los pods arrancan igual (lazy).
 
 ## Fuera de alcance de la Fase E (va en Fase F)
 - **Frontend**: `build:frontend` (depende del dominio de dev) + `frontend.enabled=true` en values-dev.

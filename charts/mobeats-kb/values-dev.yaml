@@ -30,7 +30,7 @@ appConfig:
   llmProvider: "bedrock"
   embeddingProvider: "bedrock"
   # OpenSearch managed: HTTPS + SigV4 (auth por IRSA, sin user/pass).
-  opensearchUrl: "https://vpc-mobeats-kb-dev-envjcnlzg7kwnw6xzzehuqetci.us-east-1.es.amazonaws.com"
+  opensearchUrl: "https://vpc-mobeats-kb-dev-envjcnlzg7kwnw6xzzehuqetci.us-east-1.es.amazonaws.com:443"
   opensearchUseSsl: true
   opensearchAuthMode: "sigv4"
   opensearchAwsRegion: "us-east-1"
