@@ -112,14 +112,16 @@ def upgrade() -> None:
     )
 
     # ---- Runtime app role: NO BYPASSRLS, NOT superuser (the R7 guard) ------- #
-    # Idempotent AND FAIL-CLOSED. The security-critical attributes (NOBYPASSRLS,
-    # NOSUPERUSER, NOCREATEROLE, NOCREATEDB, NOREPLICATION) are stated EXPLICITLY —
-    # never left to the Postgres default — AND re-asserted via ALTER ROLE whether or
-    # not the role already exists. This closes a real prod leak (R7): if the role was
-    # pre-created out-of-band WITH BYPASSRLS or SUPERUSER, a bare ``IF NOT EXISTS``
-    # CREATE would silently accept it and RLS would never apply. The ALTER ROLE
-    # normalizes the attributes on EVERY run, so the role's isolation guarantee holds
-    # regardless of how it came to exist.
+    # Idempotent AND FAIL-CLOSED. The security-critical attributes (NOSUPERUSER,
+    # NOBYPASSRLS, NOREPLICATION) are the CREATE ROLE DEFAULTS, so the role is safe
+    # even when they are not stated explicitly. We still RE-ASSERT them via ALTER ROLE
+    # to close the R7 leak (a role pre-created out-of-band WITH BYPASSRLS/SUPERUSER) —
+    # but ONLY when the current role is a real SUPERUSER, because setting those three
+    # attributes REQUIRES SUPERUSER. On managed Postgres (AWS RDS, B8) the master is
+    # ``rds_superuser`` (NOT a real SUPERUSER): it cannot set them — and cannot grant
+    # them to anyone either — so falling back to the safe defaults preserves the
+    # isolation guarantee on RDS. The non-gated attributes (LOGIN, NOINHERIT,
+    # NOCREATEROLE, NOCREATEDB) do not require SUPERUSER and are re-asserted always.
     # noqa S608: ``_APP_PASSWORD`` is a module-level constant (dev/test credential),
     # NOT user input — there is no injection surface here. PostgreSQL's CREATE ROLE
     # does not accept bind parameters, so the literal is interpolated by necessity.
@@ -128,14 +130,17 @@ def upgrade() -> None:
         DO $$
         BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mobeats_app') THEN
-                CREATE ROLE mobeats_app LOGIN NOINHERIT
-                    NOSUPERUSER NOCREATEROLE NOCREATEDB NOBYPASSRLS NOREPLICATION
+                CREATE ROLE mobeats_app LOGIN NOINHERIT NOCREATEROLE NOCREATEDB
                     PASSWORD '{_APP_PASSWORD}';
             END IF;
-            -- Re-assert the security attributes ALWAYS (fail-closed on a pre-existing
-            -- role that may have been created with BYPASSRLS/SUPERUSER out-of-band).
-            ALTER ROLE mobeats_app LOGIN NOINHERIT
-                NOSUPERUSER NOCREATEROLE NOCREATEDB NOBYPASSRLS NOREPLICATION;
+            -- Non-superuser-gated attrs: re-assert ALWAYS (idempotent, no SUPERUSER needed).
+            ALTER ROLE mobeats_app LOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
+            -- Superuser-gated attrs (NOSUPERUSER/NOBYPASSRLS/NOREPLICATION): re-assert
+            -- ONLY as a real SUPERUSER (e.g. the CNPG owner). RDS (rds_superuser) skips
+            -- this; the CREATE ROLE defaults already make the role safe there.
+            IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper) THEN
+                ALTER ROLE mobeats_app NOSUPERUSER NOBYPASSRLS NOREPLICATION;
+            END IF;
         END
         $$
         """  # noqa: S608
