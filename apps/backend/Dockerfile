@@ -33,6 +33,12 @@ COPY --from=builder /app/.venv /app/.venv
 # Copy the application source
 COPY --from=builder /app/src /app/src
 
+# Copy the Alembic config (lives OUTSIDE src/ at the build-context root).
+# Without it `python -m alembic upgrade head` has no script_location / prepend_sys_path
+# and the migration Job (B8 Fase D) cannot run. The versions/ + env.py already ship
+# under src/. WORKDIR is /app, so alembic.ini resolves at /app/alembic.ini.
+COPY alembic.ini ./alembic.ini
+
 # Activate the virtualenv by prepending it to PATH
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONPATH="/app/src"
