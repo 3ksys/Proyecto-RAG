@@ -97,6 +97,7 @@ async def run_ingest_source(
 
     # Import infra pieces HERE (inside the worker function, not at module level)
     # to keep the import graph clean for lint-imports at the use case level.
+    from mobeats_kb.api.settings import get_settings
     from mobeats_kb.application.services.chunking import ChunkingService
     from mobeats_kb.application.use_cases.ingest_document import IngestDocumentUseCase
     from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
@@ -209,11 +210,19 @@ async def run_ingest_source(
                 embedding_port = ctx.get("embedding_port")
                 search_port = ctx.get("search_port")
 
+                # B8 FIX: inyectar el bucket raw CONFIGURADO (STORAGE_BUCKET_RAW = mobeats-kb-dev-raw
+                # en AWS). Sin esto el use case usa su default hardcodeado "mobeats-kb-raw", que no
+                # existe en AWS dev y que la policy IRSA del SA no cubre → get/put_object fallan con
+                # NoSuchBucket/AccessDenied y la source queda failed. En tests get_settings() devuelve
+                # el default "mobeats-kb-raw", que matchea los fixtures (sin cambio de comportamiento).
+                raw_bucket = get_settings().storage_bucket_raw
+
                 use_case = IngestDocumentUseCase(
                     storage=storage,
                     parser_factory=parser_factory,
                     chunking_service=chunking_service,
                     chunk_repo=repo,
+                    raw_bucket=raw_bucket,
                     embedding_port=embedding_port,
                     search_port=search_port,
                 )
