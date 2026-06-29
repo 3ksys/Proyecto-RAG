@@ -176,7 +176,13 @@ export async function handleCallback(
 ): Promise<void> {
   try {
     const user = await getUserManager().signinRedirectCallback();
-    authStore.getState().setSession(user.access_token);
+    // Mandamos el ID token al backend, NO el access token. El api valida aud=client_id
+    // (require_aud) y exige los custom claims org_id/project_ids/roles_json; en Cognito SOLO
+    // el ID token trae aud + jti, y la Pre-Token Lambda inyecta los custom claims únicamente
+    // en el ID token. El access token de Cognito no tiene aud ni esos claims → lo rechazarían
+    // tanto el backend como authStore.setSession.
+    if (!user.id_token) throw new Error("OIDC callback returned no id_token");
+    authStore.getState().setSession(user.id_token);
     push("/chat");
   } catch {
     authStore.getState().clear();
@@ -200,8 +206,9 @@ export async function silentRenew(
 ): Promise<void> {
   try {
     const user = await getUserManager().signinSilent({ prompt: "none" });
-    if (user) {
-      authStore.getState().setSession(user.access_token);
+    if (user?.id_token) {
+      // Ver handleCallback: usamos el ID token (trae aud + custom claims), no el access token.
+      authStore.getState().setSession(user.id_token);
     }
   } catch {
     authStore.getState().clear();
