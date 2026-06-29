@@ -1,0 +1,2 @@
+# Artefacto que genera archive_file en cada plan/apply — NO se commitea (se regenera).
+*.zip

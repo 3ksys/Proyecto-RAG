@@ -9,6 +9,13 @@
 resource "aws_cognito_user_pool" "this" {
   name = "${var.name_prefix}-users"
 
+  # ESSENTIALS es REQUISITO del trigger Pre-Token V2_0 (lambda_config abajo): V1_0 anda en
+  # LITE, pero la customización de tokens V2_0/V3_0 exige Essentials o Plus (AWS docs). Los
+  # pools creados post-2024 ya arrancan en ESSENTIALS por default; lo dejamos explícito para
+  # que la dependencia viva en el IaC. En `terraform plan` no debería figurar cambio si el
+  # pool ya estaba en Essentials.
+  user_pool_tier = "ESSENTIALS"
+
   username_attributes      = ["email"]
   auto_verified_attributes = ["email"]
 
@@ -26,6 +33,58 @@ resource "aws_cognito_user_pool" "this" {
     recovery_mechanism {
       name     = "verified_email"
       priority = 1
+    }
+  }
+
+  # Custom attributes que alimentan los claims del token. Los setea el operador en el usuario
+  # (admin-set-user-attributes); la Pre-Token Lambda (lambda.tf) los transforma a claims.
+  # Cognito los expone como custom:org_id / custom:project_ids / custom:roles_json.
+  #
+  # ⚠️ AGREGAR schema a un pool EXISTENTE es IN-PLACE en el provider AWS >= 6 (el campo schema
+  #    NO tiene ForceNew, verificado en el source del provider). PERO antes del apply confirmá
+  #    en `terraform plan` que el pool diga "~ update in-place" y NO "-/+ destroy and then
+  #    create": recrearlo destruiría el user pool (cambia issuer y client_id) y rompería todo
+  #    lo cableado en values-dev.yaml. Si el plan muestra replace → FRENÁ.
+  schema {
+    name                     = "org_id"
+    attribute_data_type      = "String"
+    mutable                  = true
+    required                 = false
+    developer_only_attribute = false
+    string_attribute_constraints {
+      min_length = 0
+      max_length = 64
+    }
+  }
+  schema {
+    name                     = "project_ids"
+    attribute_data_type      = "String"
+    mutable                  = true
+    required                 = false
+    developer_only_attribute = false
+    string_attribute_constraints {
+      min_length = 0
+      max_length = 2048
+    }
+  }
+  schema {
+    name                     = "roles_json"
+    attribute_data_type      = "String"
+    mutable                  = true
+    required                 = false
+    developer_only_attribute = false
+    string_attribute_constraints {
+      min_length = 0
+      max_length = 2048
+    }
+  }
+
+  # Pre-Token-Generation V2_0 → inyecta org_id/project_ids/roles_json en el ID token.
+  # V2_0 (no V1_0) porque project_ids viaja como ARRAY (V1_0 solo permite claims string).
+  lambda_config {
+    pre_token_generation_config {
+      lambda_arn     = aws_lambda_function.pretoken.arn
+      lambda_version = "V2_0"
     }
   }
 
