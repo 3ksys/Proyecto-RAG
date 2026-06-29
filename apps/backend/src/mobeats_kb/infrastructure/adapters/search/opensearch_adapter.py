@@ -22,6 +22,7 @@ silently ignored.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
 
 from opensearchpy import (
     AsyncHttpConnection,
@@ -73,8 +74,17 @@ class OpenSearchSearchAdapter(SearchPort):
         aws_region: str = "us-east-1",
     ) -> None:
         self._base_url = base_url
+        # B8 FIX (SigV4): pasar host+port SEPARADOS, NO la URL completa con ":443". El signer
+        # AWSV4Signer de opensearch-py firma el header `host` tomándolo del netloc de la URL,
+        # que conserva el ":443"; pero aiohttp manda `Host:` SIN el puerto default de https →
+        # 403 "The request signature we calculated does not match". Con host+port como dict
+        # (patrón de la guía oficial), opensearch-py omite el puerto default del Host canónico
+        # y la firma matchea. Para http/none-mode (local) el puerto explícito 9200 es correcto.
+        parsed = urlparse(base_url)
+        os_host = parsed.hostname or base_url
+        os_port = parsed.port or (443 if use_ssl else 9200)
         client_kwargs: dict[str, Any] = {
-            "hosts": [base_url],
+            "hosts": [{"host": os_host, "port": os_port}],
             "use_ssl": use_ssl,
             "verify_certs": use_ssl,
             "ssl_show_warn": False,
