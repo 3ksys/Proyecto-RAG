@@ -152,6 +152,15 @@ class OIDCAuthAdapter(AuthPort):
                     "verify_exp": True,
                     "verify_nbf": True,
                     "verify_signature": True,
+                    # at_hash liga el ID token al access token (OIDC) y SOLO tiene sentido para
+                    # un cliente que recibe AMBOS tokens. Acá el ID token llega como Bearer SIN
+                    # el access token, así que python-jose (verify_at_hash=True por defecto), al
+                    # ver el at_hash que Cognito incluye en el ID token, lanza "No access_token
+                    # provided to compare against at_hash claim" → 401. Lo desactivamos: la firma
+                    # RS256 ya garantiza integridad y aud/iss/exp/jti se siguen validando; at_hash
+                    # no aporta nada a un resource server que valida el ID token. (No saltaba con
+                    # Keycloak porque el front mandaba el access token, que no trae at_hash.)
+                    "verify_at_hash": False,
                 },
             )
         except JWTError as exc:

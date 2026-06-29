@@ -331,6 +331,31 @@ async def test_valid_token_returns_claims(
     assert claims.jti == "tok-xyz"
 
 
+async def test_id_token_with_at_hash_accepted(
+    adapter: OIDCAuthAdapter,
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """An ID token carrying ``at_hash`` (Cognito includes it) is ACCEPTED (B8 regression).
+
+    The ID token is presented as the Bearer WITHOUT the access_token. python-jose
+    defaults ``verify_at_hash=True``: on seeing an ``at_hash`` claim it tries to compare
+    it against the access_token and, with none provided, raises "No access_token provided
+    to compare against at_hash claim" → 401. That broke the first real Cognito login (the
+    frontend correctly sends the ID token, which carries ``at_hash``; the access token does
+    not, which is why local/Keycloak never hit it). The adapter sets ``verify_at_hash=False``
+    — a resource server validates the ID token ALONE; the RS256 signature already guarantees
+    integrity and aud/iss/exp/jti are still enforced. Before the fix this test is RED.
+    """
+    serve_jwks()
+    token = make_jwt_token(_valid_claims(at_hash="8wIhimtCg8oAY7zdSFXGKQ"))
+
+    claims = await adapter.verify_token(token)
+
+    assert claims.sub == "user-123"
+    assert claims.jti == "tok-xyz"
+
+
 async def test_invalid_signature_raises_401(
     adapter: OIDCAuthAdapter,
     make_jwt_token: Callable[..., str],
