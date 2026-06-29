@@ -52,7 +52,12 @@ module "eks" {
   eks_managed_node_groups = {
     # api / worker / frontend + runners CI. Sin taint (cargas generales).
     app = {
-      ami_type       = "AL2023_x86_64_STANDARD"
+      # ARM64 (Graviton): la imagen de la app la construye el runner arm64 de CI
+      # (.gitlab/ci/build.yml, BuildKit sin --platform → arm64 nativo). El AMI y el
+      # instance_type DEBEN ser arm64 o el contenedor da "exec format error" en runtime.
+      # Graviton además es ~20% más barato. Los add-ons (EBS CSI/ALB/External Secrets)
+      # son multi-arch → corren en arm64 sin cambios.
+      ami_type       = "AL2023_ARM_64_STANDARD"
       instance_types = [var.app_instance_type]
       capacity_type  = "ON_DEMAND"
 

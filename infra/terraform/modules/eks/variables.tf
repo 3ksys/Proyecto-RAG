@@ -49,9 +49,12 @@ variable "endpoint_public_access_cidrs" {
 
 # --- App node group (api/worker/frontend + runners CI) -----------------------
 variable "app_instance_type" {
-  description = "Instancia del App NG."
+  # Graviton (arm64) para matchear el AMI ARM y la imagen arm64 del runner de CI.
+  # m7g.large = 2 vCPU / 8 GiB (equivalente a m6i.large pero Graviton3, ~20% más barato).
+  # OJO: si se cambia a una familia Intel/AMD hay que volver ami_type a x86_64 (van juntos).
+  description = "Instancia del App NG (familia arm64/Graviton; debe coincidir con ami_type ARM)."
   type        = string
-  default     = "m6i.large"
+  default     = "m7g.large"
 }
 
 variable "app_min_size" {
