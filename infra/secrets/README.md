@@ -175,11 +175,64 @@ kubectl config set-cluster "$CLUSTER_KEY" --server="https://$ENDPOINT"   # rever
 
 ---
 
-## Fuera de alcance de la Fase D (va en Fase E)
+---
 
-- **SA `mobeats-kb-backend`** (IRSA → S3/Bedrock/OpenSearch) — lo consumen los pods de la app,
-  NO la migración (commit aparte, en el chart).
-- **`mobeats-kb-app-secret`** (APP_DATABASE_URL / REDIS_URL ensambladas con el host de RDS /
-  ElastiCache) — lo consumen api/worker. OJO: el rol `mobeats_app` se crea con password
-  `mobeats_app_local` (hardcoded en la migración B2) y ElastiCache exige TLS (`rediss://`).
-- **`values-dev.yaml`** con los endpoints reales (`terraform output`) + el `helm upgrade`.
+# Fase E (B8) — Deploy de la app (Helm) · runbook
+
+Orden: **terraform apply (Valkey URL-safe) → ExternalSecret app-secret → helm upgrade**.
+SA backend, env vars de AWS y el toggle del frontend ya están en el chart (commits de Fase E).
+
+## 0. Prerequisito: rotar el auth token de Valkey a URL-safe
+El password de Valkey ahora se genera sin especiales (`special = false`) para que entre limpio en
+`REDIS_URL` (`rediss://:<pass>@host`). Aplicá el cambio de infra ANTES del app-secret:
+1. push+merge a `dev` → job **`apply:dev`** (rota el token; actualiza el secret `mobeats-kb/dev/valkey`).
+2. Forzar el re-sync del ExternalSecret de Valkey (o esperar el refreshInterval de 1h):
+   ```bash
+   kubectl -n mobeats-kb-dev delete secret mobeats-kb-valkey-secret   # ESO lo recrea con el nuevo pass
+   kubectl -n mobeats-kb-dev get externalsecret mobeats-kb-valkey      # SecretSynced=True
+   ```
+
+## 1. ExternalSecret del app-secret (túnel SSM arriba)
+```bash
+RDS_HOST=$(aws rds describe-db-instances --region us-east-1 \
+  --db-instance-identifier mobeats-kb-dev-postgres \
+  --query 'DBInstances[0].Endpoint.Address' --output text)
+ELASTICACHE_HOST=$(aws elasticache describe-replication-groups --region us-east-1 \
+  --replication-group-id mobeats-kb-dev-valkey \
+  --query 'ReplicationGroups[0].NodeGroups[0].PrimaryEndpoint.Address' --output text)
+echo "rds=$RDS_HOST  valkey=$ELASTICACHE_HOST"   # NO sigas si alguno está vacío
+
+sed -e "s#REPLACE_RDS_HOST#${RDS_HOST}#" -e "s#REPLACE_ELASTICACHE_HOST#${ELASTICACHE_HOST}#" \
+  infra/secrets/40-external-secret-app.yaml | kubectl apply -f -
+
+kubectl -n mobeats-kb-dev wait --for=condition=Ready externalsecret/mobeats-kb-app --timeout=120s
+kubectl -n mobeats-kb-dev describe secret mobeats-kb-app-secret   # keys: APP_DATABASE_URL, REDIS_URL
+```
+
+## 2. helm upgrade (deploy de la app)
+```bash
+IMAGE_TAG=$(aws ecr describe-images --region us-east-1 --repository-name mobeats-kb-dev/api \
+  --query 'sort_by(imageDetails,&imagePushedAt)[-1].imageTags[0]' --output text)
+
+helm upgrade --install mobeats-kb ./charts/mobeats-kb \
+  -f charts/mobeats-kb/values-dev.yaml -n mobeats-kb-dev \
+  --set image.tag="${IMAGE_TAG}" --wait --timeout 5m
+
+kubectl -n mobeats-kb-dev get pods    # mobeats-kb-api + mobeats-kb-worker → Running
+```
+
+## 3. Verificar
+```bash
+kubectl -n mobeats-kb-dev rollout status deploy/mobeats-kb-api
+kubectl -n mobeats-kb-dev logs deploy/mobeats-kb-api --tail=40   # startup OK (conecta a Redis al arrancar)
+kubectl -n mobeats-kb-dev exec deploy/mobeats-kb-api -- wget -qO- localhost:8000/health   # {"status":"ok"}
+```
+> El startup del api conecta EAGER a Redis (pool de Arq) → si `REDIS_URL` está mal, el pod no
+> arranca. La DB es lazy. Si un pod queda en CrashLoop, mirá `kubectl logs` + `describe`.
+
+## Fuera de alcance de la Fase E (va en Fase F)
+- **Frontend**: `build:frontend` (depende del dominio de dev) + `frontend.enabled=true` en values-dev.
+- **Ingress/ALB + Route53 + dominio** de dev (`api.ingress.enabled=true` + annotations ALB).
+- **Reloader** (stakater) para la rotación de la password de RDS (7 días).
+- **Model access de Claude en Bedrock** (consola) — sin él, `InvokeModel` da `AccessDenied`.
+- **Securizar** el password de `mobeats_app` (hoy `mobeats_app_local`) + rotar el master de RDS.

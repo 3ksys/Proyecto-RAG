@@ -1,0 +1,126 @@
+# values-dev.yaml — perfil AWS dev (cuenta 828876761290, us-east-1, ns mobeats-kb-dev).
+# B8 — Fase E. Endpoints reales de `terraform output` (apply:dev). Secrets vía External Secrets
+# (Fase D: postgres/valkey; Fase E: app-secret). In-cluster deps OFF (managed services AWS).
+#
+# Deploy (CloudShell + túnel SSM):
+#   helm upgrade --install mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-dev.yaml \
+#     -n mobeats-kb-dev --set image.tag=<dev-SHA del último build:api>
+
+global:
+  namespace: mobeats-kb-dev
+  env: dev
+  # Las K8s Secrets las crea External Secrets desde Secrets Manager (NO el chart).
+  createDevSecrets: false
+
+image:
+  # ecr_image_repository_prefix (terraform). El chart le suma /api y /frontend.
+  repository: 828876761290.dkr.ecr.us-east-1.amazonaws.com/mobeats-kb-dev
+  # tag: pasarlo con --set image.tag=<dev-SHA> en el helm (el último build:api).
+  pullPolicy: IfNotPresent
+
+# SA del backend con IRSA → S3 / Bedrock / OpenSearch (sin claves estáticas).
+serviceAccount:
+  create: true
+  name: "mobeats-kb-backend"
+  annotations:
+    eks.amazonaws.com/role-arn: arn:aws:iam::828876761290:role/mobeats-kb-dev-backend-irsa
+
+# App runtime config (no-secreto) → ConfigMap mobeats-kb-app-config. Perfil AWS.
+appConfig:
+  llmProvider: "bedrock"
+  embeddingProvider: "bedrock"
+  # OpenSearch managed: HTTPS + SigV4 (auth por IRSA, sin user/pass).
+  opensearchUrl: "https://vpc-mobeats-kb-dev-envjcnlzg7kwnw6xzzehuqetci.us-east-1.es.amazonaws.com"
+  opensearchUseSsl: true
+  opensearchAuthMode: "sigv4"
+  opensearchAwsRegion: "us-east-1"
+  # S3 real: endpoint vacío → boto usa el endpoint default de S3 (NO MinIO); creds por IRSA.
+  storageEndpointUrl: ""
+  storageBucketRaw: "mobeats-kb-dev-raw"
+  storageRegion: "us-east-1"
+  # CORS: Fase F lo cambia al dominio real de dev. Por ahora localhost (deploy sin frontend público).
+  frontendOrigin: "http://localhost:3000"
+  bedrockRegion: "us-east-1"
+  # Claude 4.x en Bedrock = inference profile regional. Requiere model access habilitado (consola).
+  bedrockModelId: "us.anthropic.claude-sonnet-4-6"
+  bedrockEmbeddingModel: "cohere.embed-multilingual-v3"
+
+# Auth / Cognito (terraform output cognito_*).
+auth:
+  issuer: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
+  jwksUri: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9/.well-known/jwks.json"
+  # audience = client id REAL de Cognito (autogenerado), NO el literal "mobeats-backend".
+  # Debe matchear el aud del JWT y NEXT_PUBLIC_OIDC_CLIENT_ID del frontend.
+  audience: "5t21ale1i95ou83da46d00luq8"
+
+# --- Servicios externos AWS (managed). in-cluster OFF. ---
+externalPostgres:
+  enabled: true
+  host: "mobeats-kb-dev-postgres.c034iwemktkv.us-east-1.rds.amazonaws.com"
+  port: 5432
+  database: "mobeats_kb"
+  secretRef: "mobeats-kb-postgres-secret"
+
+externalRedis:
+  enabled: true
+  host: "master.mobeats-kb-dev-valkey.s435yv.use1.cache.amazonaws.com"
+  port: 6379
+  secretRef: "mobeats-kb-valkey-secret"
+
+externalOpenSearch:
+  enabled: true
+  host: "vpc-mobeats-kb-dev-envjcnlzg7kwnw6xzzehuqetci.us-east-1.es.amazonaws.com"
+  port: 443
+  secretRef: "mobeats-kb-opensearch-secret"
+
+externalS3:
+  enabled: true
+  endpoint: ""              # S3 real (IRSA, sin endpoint custom)
+  bucket: "mobeats-kb-dev-raw"
+  region: "us-east-1"
+  secretRef: ""             # sin secret → IRSA
+
+# --- In-cluster deps: TODAS OFF (managed services AWS) ---
+cloudnative-pg:
+  enabled: false
+opensearch:
+  enabled: false
+minio:
+  enabled: false
+redis:
+  enabled: false
+valkey:
+  enabled: false
+ollama:
+  enabled: false
+keycloak:
+  enabled: false
+signoz:
+  enabled: false
+
+# Observabilidad: collector in-cluster (Fase F puede apuntarlo a CloudWatch / SigNoz Cloud).
+observability:
+  enabled: true
+  otlpEndpoint: "http://mobeats-kb-otel-collector:4317"
+otelCollector:
+  enabled: true
+
+# RAG corre DENTRO del proceso api; el deployment rag es un stub → OFF.
+rag:
+  enabled: false
+
+# 1 réplica por workload en dev (holgura en el nodo m7g.large único).
+api:
+  replicaCount: 1
+  # Ingress OFF en Fase E: el ALB necesita dominio (Fase F). Pods Running sin HTTP externo.
+  ingress:
+    enabled: false
+
+worker:
+  replicaCount: 1
+
+frontend:
+  # OFF en Fase E: su imagen (build:frontend) depende del dominio de dev → se prende en Fase F.
+  enabled: false
+  ingress:
+    enabled: false
