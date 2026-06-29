@@ -91,3 +91,12 @@ Image tag helper — returns the configured image tag.
 {{- define "mobeats-kb.imageTag" -}}
 {{- .Values.image.tag | default "0.1.0-main-0000000" }}
 {{- end }}
+
+{{/*
+Backend ServiceAccount name — used by api/worker/rag (NOT the frontend).
+In AWS it carries the IRSA annotation (eks.amazonaws.com/role-arn). The IRSA role trust
+expects this EXACT name in the app namespace (terraform modules/iam → mobeats-kb-backend).
+*/}}
+{{- define "mobeats-kb.serviceAccountName" -}}
+{{- (.Values.serviceAccount).name | default "mobeats-kb-backend" -}}
+{{- end }}

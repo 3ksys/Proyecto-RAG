@@ -16,6 +16,16 @@ image:
   tag: "0.1.0-main-0000000"
   pullPolicy: IfNotPresent
 
+# ServiceAccount de los workloads del backend (api/worker/rag). NO lo usa el frontend.
+# En AWS lleva la annotation IRSA (eks.amazonaws.com/role-arn) → S3/Bedrock/OpenSearch por
+# el rol del pod, sin claves estáticas. El trust del rol IRSA espera el nombre exacto
+# 'mobeats-kb-backend' en el namespace de la app (terraform modules/iam). En local el SA
+# se crea igual (sin annotations) — inocuo.
+serviceAccount:
+  create: true
+  name: "mobeats-kb-backend"
+  annotations: {}
+
 # API deployment config
 api:
   replicaCount: 1
@@ -58,6 +68,7 @@ rag:
 # Frontend (Next.js 14) deployment config — B6, task 0.6, design §9
 # Naming: mobeats-kb-frontend (ADR-014). Port 3000. Health: GET /api/health.
 frontend:
+  enabled: true
   replicaCount: 1
   resources:
     requests:
@@ -184,6 +195,28 @@ externalS3:
   bucket: "mobeats-kb"
   region: "us-east-1"
   secretRef: "s3-creds"
+
+# --- App runtime config (no-secreto) → ConfigMap mobeats-kb-app-config ---
+# Defaults = perfil LOCAL (in-cluster). values-dev.yaml/values-aws.yaml overridean para AWS:
+# OpenSearch HTTPS+SigV4, S3 real (storageEndpointUrl: "" → boto default), Bedrock LLM+embeddings.
+appConfig:
+  llmProvider: "vertex_gemini"        # AWS: bedrock
+  embeddingProvider: "ollama"         # AWS: bedrock
+  opensearchUrl: "http://opensearch-cluster-master:9200"
+  opensearchUseSsl: false             # AWS: true
+  opensearchAuthMode: "none"          # AWS: sigv4
+  opensearchAwsRegion: "us-east-1"
+  storageEndpointUrl: "http://mobeats-kb-minio:9000"   # AWS: "" (S3 real, boto default endpoint)
+  storageBucketRaw: "mobeats-kb-raw"
+  storageRegion: "us-east-1"
+  frontendOrigin: "http://localhost:3000"
+  bedrockRegion: "us-east-1"
+  bedrockModelId: "anthropic.claude-3-5-sonnet-20241022-v2:0"
+  bedrockEmbeddingModel: "cohere.embed-multilingual-v3"
+  gcp:
+    projectId: ""
+    region: "us-central1"
+    modelId: "gemini-2.5-flash"
 
 # --- Observabilidad (B7) — OTel backend + collector + SigNoz. Default OFF (fail-safe). ---
 # observability.enabled → OTEL_ENABLED del ConfigMap (short-circuit del bootstrap Python).

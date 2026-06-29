@@ -3,7 +3,10 @@ frontend-deployment.yaml — Next.js 14 frontend (B6, task 0.6, design §9).
 Naming: mobeats-kb-frontend (ADR-014).
 Port: 3000. Health: GET /api/health.
 Image tag follows semver+branch+sha convention (ADR-011/016 — never :latest).
+Gated by frontend.enabled (default true). In AWS dev it is OFF until the frontend image
+exists in ECR (build:frontend depends on the dev domain → Fase F).
 */ -}}
+{{- if .Values.frontend.enabled }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -54,3 +57,4 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.frontend.resources | nindent 12 }}
+{{- end }}

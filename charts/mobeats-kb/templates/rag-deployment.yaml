@@ -16,6 +16,7 @@ spec:
       labels:
         {{- include "mobeats-kb.componentLabels" (dict "component" "rag" "root" .) | nindent 8 }}
     spec:
+      serviceAccountName: {{ include "mobeats-kb.serviceAccountName" . }}
       containers:
         - name: rag
           image: "{{ .Values.image.repository }}/api:{{ include "mobeats-kb.imageTag" . }}"
@@ -46,6 +47,12 @@ spec:
                 name: mobeats-kb-ollama-config
             - configMapRef:
                 name: mobeats-kb-otel-config
+            # Coherencia con worker: si rag.enabled se prende (entrypoint real), necesita la
+            # config + credenciales de runtime (DB/Redis/Storage) igual que el worker.
+            - configMapRef:
+                name: mobeats-kb-app-config
+            - secretRef:
+                name: mobeats-kb-app-secret
           resources:
             {{- toYaml .Values.rag.resources | nindent 12 }}
 {{- end }}

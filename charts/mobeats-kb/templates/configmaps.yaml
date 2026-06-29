@@ -69,7 +69,8 @@ data:
 # ConfigMap: mobeats-kb-ollama-config (B4.1)
 # Topology config for the Ollama embeddings server.
 # When ollama.enabled=true (local): OLLAMA_BASE_URL → in-cluster Service mobeats-kb-ollama:11434.
-# When ollama.enabled=false (AWS): OLLAMA_BASE_URL → external/managed Ollama (REPLACE_ME for B8).
+# When ollama.enabled=false (AWS): OLLAMA_BASE_URL → appConfig.ollamaBaseUrl (vacío si no se usa;
+# con EMBEDDING_PROVIDER=bedrock el adapter Ollama no se instancia → no se necesita).
 # EMBEDDING_MODEL: the model used by the OllamaEmbeddingAdapter (default: bge-m3, 1024 dims).
 # Both api and worker Deployments consume this ConfigMap via envFrom (same chain as
 # DATABASE_URL/REDIS_URL from B1/B3). See design §8, spec ollama-helm-deploy §configmap-backend-ollama.
@@ -85,8 +86,10 @@ data:
   {{- if .Values.ollama.enabled }}
   OLLAMA_BASE_URL: "http://mobeats-kb-ollama:11434"
   {{- else }}
-  # Ollama in-cluster disabled (AWS mode). Set to external/managed Ollama endpoint (B8).
-  OLLAMA_BASE_URL: "http://REPLACE_ME_EXTERNAL_OLLAMA:11434"
+  # Ollama in-cluster OFF (AWS): INERTE cuando embeddingProvider=bedrock (el adapter Ollama no
+  # se instancia). Vacío por default → sin REPLACE_ME colgado. Si algún entorno usa un Ollama
+  # externo/managed, setear appConfig.ollamaBaseUrl.
+  OLLAMA_BASE_URL: {{ (.Values.appConfig).ollamaBaseUrl | default "" | quote }}
   {{- end }}
   EMBEDDING_MODEL: {{ (.Values.ollama).model | default "bge-m3" | quote }}
 ---
@@ -142,11 +145,23 @@ metadata:
     {{- include "mobeats-kb.labels" . | nindent 4 }}
     app.kubernetes.io/component: "backend"
 data:
-  OPENSEARCH_URL: "http://opensearch-cluster-master:9200"
-  STORAGE_ENDPOINT_URL: "http://mobeats-kb-minio:9000"
-  STORAGE_BUCKET_RAW: "mobeats-kb-raw"
-  STORAGE_REGION: "us-east-1"
-  FRONTEND_ORIGIN: "http://localhost:3000"
+  # Topología/runtime parametrizada por .Values.appConfig.* — defaults = perfil LOCAL
+  # (in-cluster). En AWS, values-dev.yaml override: OpenSearch HTTPS+SigV4, S3 real
+  # (STORAGE_ENDPOINT_URL vacío → boto default), Bedrock LLM+embeddings.
+  OPENSEARCH_URL: {{ (.Values.appConfig).opensearchUrl | default "http://opensearch-cluster-master:9200" | quote }}
+  OPENSEARCH_USE_SSL: {{ (.Values.appConfig).opensearchUseSsl | default false | quote }}
+  OPENSEARCH_AUTH_MODE: {{ (.Values.appConfig).opensearchAuthMode | default "none" | quote }}
+  OPENSEARCH_AWS_REGION: {{ (.Values.appConfig).opensearchAwsRegion | default "us-east-1" | quote }}
+  # SIN `default`: "" es un valor LEGÍTIMO (AWS S3 real → boto usa su endpoint default).
+  # `default` trataría "" como vacío y reinyectaría MinIO. values.yaml base provee el local.
+  STORAGE_ENDPOINT_URL: {{ (.Values.appConfig).storageEndpointUrl | quote }}
+  STORAGE_BUCKET_RAW: {{ (.Values.appConfig).storageBucketRaw | default "mobeats-kb-raw" | quote }}
+  STORAGE_REGION: {{ (.Values.appConfig).storageRegion | default "us-east-1" | quote }}
+  FRONTEND_ORIGIN: {{ (.Values.appConfig).frontendOrigin | default "http://localhost:3000" | quote }}
+  EMBEDDING_PROVIDER: {{ (.Values.appConfig).embeddingProvider | default "ollama" | quote }}
+  BEDROCK_REGION: {{ (.Values.appConfig).bedrockRegion | default "us-east-1" | quote }}
+  BEDROCK_MODEL_ID: {{ (.Values.appConfig).bedrockModelId | default "anthropic.claude-3-5-sonnet-20241022-v2:0" | quote }}
+  BEDROCK_EMBEDDING_MODEL: {{ (.Values.appConfig).bedrockEmbeddingModel | default "cohere.embed-multilingual-v3" | quote }}
   LLM_PROVIDER: {{ (.Values.appConfig).llmProvider | default "vertex_gemini" | quote }}
   GCP_PROJECT_ID: {{ ((.Values.appConfig).gcp).projectId | default "" | quote }}
   GCP_REGION: {{ ((.Values.appConfig).gcp).region | default "us-central1" | quote }}

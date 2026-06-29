@@ -7,9 +7,10 @@
 
 resource "random_password" "valkey_auth" {
   length = 32
-  # auth_token de ElastiCache acepta solo este set de especiales.
-  special          = true
-  override_special = "!&#$^<>-"
+  # Alfanumérico (sin especiales): el token va embebido en REDIS_URL como
+  # rediss://:<token>@host — caracteres como '#' rompen el parseo de la URL (fragment).
+  # 32 chars alfanuméricos = entropía de sobra para el auth_token de ElastiCache.
+  special = false
 }
 
 resource "aws_elasticache_subnet_group" "valkey" {
