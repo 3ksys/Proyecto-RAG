@@ -123,7 +123,16 @@ worker:
   replicaCount: 1
 
 frontend:
-  # OFF en Fase E: su imagen (build:frontend) depende del dominio de dev → se prende en Fase F.
-  enabled: false
+  # ON: acceso por PORT-FORWARD + localhost (sin dominio/ALB/cert). Cognito acepta el callback
+  # en localhost (callback_urls ya = http://localhost:3000/auth/callback). El build del frontend
+  # debe usar NEXT_PUBLIC_API_URL=http://localhost:8000 + REDIRECT_URI=http://localhost:3000/auth/callback.
+  enabled: true
   ingress:
     enabled: false
+  # NEXT_PUBLIC_* — se INLINEAN en build time (CI build-args); acá quedan como fuente de verdad
+  # de lo que se buildeó (el container env no cambia el bundle del cliente).
+  env:
+    NEXT_PUBLIC_API_URL: "http://localhost:8000"
+    NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
+    NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
+    NEXT_PUBLIC_OIDC_REDIRECT_URI: "http://localhost:3000/auth/callback"
