@@ -115,9 +115,20 @@ rag:
 # 1 réplica por workload en dev (holgura en el nodo m7g.large único).
 api:
   replicaCount: 1
-  # Ingress OFF en Fase E: el ALB necesita dominio (Fase F). Pods Running sin HTTP externo.
+  # ALB internet-facing SOLO para el api (valida JWT Bearer → HTTP sin dominio es OK), restringido
+  # por IP de origen (inbound-cidrs). El ALB da un hostname AWS (xxx.us-east-1.elb.amazonaws.com),
+  # sin dominio propio. El frontend (login OIDC) sigue por port-forward+localhost.
   ingress:
-    enabled: false
+    enabled: true
+    className: "alb"
+    host: ""            # sin dominio → el ALB responde a cualquier host
+    path: "/"
+    annotations:
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/inbound-cidrs: "201.213.122.181/32"
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+      alb.ingress.kubernetes.io/healthcheck-path: /health
 
 worker:
   replicaCount: 1
