@@ -98,12 +98,15 @@ keycloak:
 signoz:
   enabled: false
 
-# Observabilidad: collector in-cluster (Fase F puede apuntarlo a CloudWatch / SigNoz Cloud).
+# Observabilidad OFF en Fase E: la imagen otel/opentelemetry-collector-contrib:0.115.0 ya NO está
+# en Docker Hub (OTel migró a GHCR) → ErrImagePull, y además no hay backend OTLP externo hasta
+# Fase F. Con enabled=false el api pone OTEL_ENABLED=false (no exporta, sin ruido en logs) y el
+# collector no se despliega. Fase F: reactivar con la imagen correcta (GHCR) + endpoint externo.
 observability:
-  enabled: true
+  enabled: false
   otlpEndpoint: "http://mobeats-kb-otel-collector:4317"
 otelCollector:
-  enabled: true
+  enabled: false
 
 # RAG corre DENTRO del proceso api; el deployment rag es un stub → OFF.
 rag:

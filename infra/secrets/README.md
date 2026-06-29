@@ -216,6 +216,23 @@ kubectl -n mobeats-kb-dev describe secret mobeats-kb-app-secret   # keys: APP_DA
 ```
 
 ## 2. helm upgrade (deploy de la app)
+
+> ⚠️ **Preparar el chart en CloudShell (una vez).** El chart NO está en CloudShell y sus deps
+> (`charts/mobeats-kb/charts/*.tgz`) están **gitignored** → hay que reconstruirlas:
+> ```bash
+> # helm (si no está en CloudShell):
+> curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+> # clonar el repo (rama dev) si no lo tenés, y entrar:
+> git clone <repo> && cd ai-knowledgebase && git checkout dev    # o git pull
+> # repos de las deps + bajar los .tgz:
+> helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts
+> helm repo add opensearch     https://opensearch-project.github.io/helm-charts
+> helm repo add valkey         https://valkey.io/valkey-helm/
+> helm repo add minio          https://charts.min.io/
+> helm repo add signoz         https://charts.signoz.io
+> helm dependency update charts/mobeats-kb        # crea charts/mobeats-kb/charts/*.tgz
+> ```
+
 ```bash
 IMAGE_TAG=$(aws ecr describe-images --region us-east-1 --repository-name mobeats-kb-dev/api \
   --query 'sort_by(imageDetails,&imagePushedAt)[-1].imageTags[0]' --output text)

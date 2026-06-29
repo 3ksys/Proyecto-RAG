@@ -15,10 +15,16 @@ locals {
   # El sub/aud del OIDC se referencian sin el https://.
   oidc_host = replace(var.oidc_provider_url, "https://", "")
 
-  # Bedrock: si no se pasan ARNs, se permite invocar foundation-models +
-  # inference-profiles de la región (acotado a región, no a toda la cuenta).
+  # Bedrock: si no se pasan ARNs, se permite invocar foundation-models + inference-profiles.
+  # OJO cross-region inference (CRIS): los inference profiles `us.anthropic.*` rutean la
+  # invocación a CUALQUIERA de las regiones US (us-east-1/us-east-2/us-west-2), así que
+  # InvokeModel necesita los foundation-model de las 3 — no solo la del cluster — o da
+  # AccessDenied cuando el profile rutea fuera de var.region. El inference-profile en sí
+  # vive/se invoca en la región del cluster (var.region).
   bedrock_resources = length(var.bedrock_model_arns) > 0 ? var.bedrock_model_arns : [
-    "arn:aws:bedrock:${var.region}::foundation-model/*",
+    "arn:aws:bedrock:us-east-1::foundation-model/*",
+    "arn:aws:bedrock:us-east-2::foundation-model/*",
+    "arn:aws:bedrock:us-west-2::foundation-model/*",
     "arn:aws:bedrock:${var.region}:${data.aws_caller_identity.current.account_id}:inference-profile/*",
   ]
 }
