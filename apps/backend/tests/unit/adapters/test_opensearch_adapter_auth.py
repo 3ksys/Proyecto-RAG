@@ -60,6 +60,8 @@ class TestOpenSearchAdapterAuth:
         assert captured["http_auth"] is None
         # En modo none NO se usa connection_class custom (default AIOHttpConnection).
         assert "connection_class" not in captured
+        # host+port parseados como dict (no la URL completa) — mismo formato en ambos modos.
+        assert captured["hosts"] == [{"host": "opensearch-master", "port": 9200}]
 
     def test_sigv4_mode_builds_signed_tls_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """auth_mode='sigv4' → AWSV4SignerAsyncAuth + use_ssl=True + AsyncHttpConnection."""
@@ -88,6 +90,37 @@ class TestOpenSearchAdapterAuth:
         assert captured["verify_certs"] is True
         assert isinstance(captured["http_auth"], AWSV4SignerAsyncAuth)
         assert captured["connection_class"] is AsyncHttpConnection
+        # B8 fix: host+port como dict (no la URL) → el signer SigV4 firma el Host sin el
+        # puerto default y evita el 403 "signature does not match".
+        assert captured["hosts"] == [
+            {"host": "search-mobeats-kb-dev.us-east-1.es.amazonaws.com", "port": 443}
+        ]
+
+    def test_sigv4_separates_host_from_default_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """base_url con ':443' explícito → hosts=[{host SIN puerto, port:443}] (B8 fix SigV4).
+
+        Regresión del 403 "signature does not match": si se pasa la URL completa con ':443',
+        el signer firma 'host:443' pero aiohttp manda 'Host: host' (sin el puerto default) y la
+        firma no matchea. El adapter separa host y puerto para que el Host canónico no lleve :443.
+        """
+        import mobeats_kb.infrastructure.adapters.search.opensearch_adapter as mod
+
+        monkeypatch.setattr(
+            "boto3.Session", lambda *a, **k: MagicMock(get_credentials=lambda: MagicMock())
+        )
+        captured: dict = {}
+        monkeypatch.setattr(mod, "AsyncOpenSearch", lambda **kw: captured.update(kw) or MagicMock())
+
+        mod.OpenSearchSearchAdapter(
+            base_url="https://vpc-mobeats-kb-dev.us-east-1.es.amazonaws.com:443",
+            use_ssl=True,
+            auth_mode="sigv4",
+            aws_region="us-east-1",
+        )
+
+        assert captured["hosts"] == [
+            {"host": "vpc-mobeats-kb-dev.us-east-1.es.amazonaws.com", "port": 443}
+        ]
 
     def test_sigv4_uses_es_service_for_managed_domain(
         self, monkeypatch: pytest.MonkeyPatch
