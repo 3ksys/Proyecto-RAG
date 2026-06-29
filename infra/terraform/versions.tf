@@ -13,5 +13,10 @@ terraform {
       source  = "hashicorp/random"
       version = ">= 3.0"
     }
+    # Empaqueta el .py de la Pre-Token Lambda (modules/cognito) en un zip sin pip/layers.
+    archive = {
+      source  = "hashicorp/archive"
+      version = ">= 2.0"
+    }
   }
 }

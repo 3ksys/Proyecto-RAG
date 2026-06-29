@@ -115,15 +115,35 @@ rag:
 # 1 réplica por workload en dev (holgura en el nodo m7g.large único).
 api:
   replicaCount: 1
-  # Ingress OFF en Fase E: el ALB necesita dominio (Fase F). Pods Running sin HTTP externo.
+  # ALB internet-facing SOLO para el api (valida JWT Bearer → HTTP sin dominio es OK), restringido
+  # por IP de origen (inbound-cidrs). El ALB da un hostname AWS (xxx.us-east-1.elb.amazonaws.com),
+  # sin dominio propio. El frontend (login OIDC) sigue por port-forward+localhost.
   ingress:
-    enabled: false
+    enabled: true
+    className: "alb"
+    host: ""            # sin dominio → el ALB responde a cualquier host
+    path: "/"
+    annotations:
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/inbound-cidrs: "201.213.122.181/32"
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+      alb.ingress.kubernetes.io/healthcheck-path: /health
 
 worker:
   replicaCount: 1
 
 frontend:
-  # OFF en Fase E: su imagen (build:frontend) depende del dominio de dev → se prende en Fase F.
-  enabled: false
+  # ON: acceso por PORT-FORWARD + localhost (sin dominio/ALB/cert). Cognito acepta el callback
+  # en localhost (callback_urls ya = http://localhost:3000/auth/callback). El build del frontend
+  # debe usar NEXT_PUBLIC_API_URL=http://localhost:8000 + REDIRECT_URI=http://localhost:3000/auth/callback.
+  enabled: true
   ingress:
     enabled: false
+  # NEXT_PUBLIC_* — se INLINEAN en build time (CI build-args); acá quedan como fuente de verdad
+  # de lo que se buildeó (el container env no cambia el bundle del cliente).
+  env:
+    NEXT_PUBLIC_API_URL: "http://localhost:8000"
+    NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
+    NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
+    NEXT_PUBLIC_OIDC_REDIRECT_URI: "http://localhost:3000/auth/callback"

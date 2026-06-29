@@ -41,7 +41,12 @@ api:
     port: 8000
   ingress:
     enabled: false
+    className: "nginx"
     host: "kb.local"
+    path: "/"
+    # Annotations por perfil (helm mergea con el -f del entorno): local agrega nginx.* si las
+    # necesita; AWS dev agrega alb.ingress.kubernetes.io/* en values-dev.yaml.
+    annotations: {}
 
 # Worker deployment config
 worker:
