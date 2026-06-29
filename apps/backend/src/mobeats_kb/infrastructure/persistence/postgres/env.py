@@ -30,7 +30,13 @@ config = context.config
 
 # Inject the Postgres URL from Settings (env-driven, not hardcoded). Alembic's
 # async_engine_from_config reads the ``sqlalchemy.url`` key, which we set here.
-config.set_main_option("sqlalchemy.url", Settings().database_url)
+# Escape ``%`` as ``%%``: set_main_option stores the URL in Alembic's ConfigParser,
+# which treats ``%`` as interpolation syntax (``%(name)s``). A URL-encoded password
+# (e.g. ``%5B`` for ``[``) otherwise raises "invalid interpolation syntax" on set.
+# get_section collapses ``%%`` back to ``%`` when read, so SQLAlchemy still receives
+# the correctly URL-encoded URL. (B8: RDS-managed passwords carry special chars that
+# the migration Job URL-encodes before building DATABASE_URL.)
+config.set_main_option("sqlalchemy.url", Settings().database_url.replace("%", "%%"))
 
 # Configure Python logging from the alembic.ini [loggers] section if present.
 if config.config_file_name is not None:
