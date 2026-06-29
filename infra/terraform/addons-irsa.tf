@@ -25,7 +25,11 @@ module "alb_controller_irsa" {
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts"
   version = "6.6.1"
 
+  # use_name_prefix=false: nombre EXACTO sin sufijo aleatorio. El ARN del rol se
+  # referencia tal cual en infra/addons/alb-controller-values.yaml (annotation IRSA del SA);
+  # un sufijo hash haría ese ARN impredecible y desincronizaría el value.
   name                                   = "${local.cluster_name}-alb-controller-irsa"
+  use_name_prefix                        = false
   attach_load_balancer_controller_policy = true
 
   oidc_providers = {
@@ -42,7 +46,9 @@ module "ebs_csi_irsa" {
   source  = "terraform-aws-modules/iam/aws//modules/iam-role-for-service-accounts"
   version = "6.6.1"
 
+  # use_name_prefix=false: nombre EXACTO sin sufijo (ver nota en alb_controller_irsa).
   name                  = "${local.cluster_name}-ebs-csi-irsa"
+  use_name_prefix       = false
   attach_ebs_csi_policy = true
 
   oidc_providers = {
