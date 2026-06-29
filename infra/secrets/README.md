@@ -1,0 +1,185 @@
+# Fase D (B8) — Secrets + Migración · runbook
+
+Crea las **K8s Secrets** desde AWS Secrets Manager (External Secrets) y corre la **migración**
+de la base (`alembic upgrade head` → schema + `CREATE EXTENSION vector`) contra RDS.
+
+| Campo | Valor |
+|-------|-------|
+| Cluster | `mobeats-kb-dev` (K8s 1.34, us-east-1, cuenta `828876761290`) |
+| Namespace de la app | `mobeats-kb-dev` |
+| Ejecución | **manual desde CloudShell** vía túnel SSM (el runner de CI no llega al endpoint privado) |
+| Orden | RDS ✅ → **ExternalSecrets → migración** → (Fase E: app) |
+
+Manifests de esta carpeta (orden de aplicación):
+
+| Archivo | Qué crea |
+|---------|----------|
+| `00-namespace.yaml` | namespace `mobeats-kb-dev` |
+| `10-cluster-secret-store.yaml` | `ClusterSecretStore` `aws-secrets-manager` (IRSA del controller) |
+| `20-external-secret-postgres.yaml` | `mobeats-kb-postgres-secret` (username, password) ← RDS master |
+| `21-external-secret-valkey.yaml` | `mobeats-kb-valkey-secret` (redis-password) ← `mobeats-kb/dev/valkey` |
+| `30-migration-job.yaml` | Job `mobeats-kb-migrate` (`alembic upgrade head`) |
+
+---
+
+## Prerequisitos
+
+1. **Fase C aplicada**: los 3 add-ons Running, en particular **External Secrets Operator** con
+   el SA `external-secrets` anotado con el IRSA (`mobeats-kb-dev-external-secrets-irsa`).
+   ```bash
+   kubectl -n external-secrets get pods           # controller + webhook + cert-controller Running
+   kubectl get crd | grep external-secrets.io     # CRDs presentes
+   ```
+2. **Imagen `api` con el fix de `alembic.ini`** ya en ECR. El `Dockerfile` ahora hace
+   `COPY alembic.ini ./alembic.ini` → hay que **re-correr `build:api`** (pipeline normal de CI,
+   build a ECR por OIDC; NO necesita acceso al cluster) y usar ESE tag en el Job. Sin el fix,
+   `alembic upgrade head` no encuentra el config y el Job falla.
+3. **Red**: el SG de RDS debe permitir ingress en `5432` desde el SG de los nodos del EKS
+   (mismo VPC). Si el Job queda colgado conectando, es esto.
+4. **Pull de ECR**: el Job usa una imagen de ECR privado. Los nodos managed del EKS ya traen
+   `AmazonEC2ContainerRegistryReadOnly` → el kubelet pullea sin `imagePullSecret`. Si ves
+   `ImagePullBackOff`, revisá el rol del node group (no hace falta secret de pull).
+
+---
+
+## 1. Túnel SSM al API server privado (terminal A — dejar abierta)
+
+Mismo procedimiento que la Fase C (ver [infra/addons/README.md](../addons/README.md) §Conectividad).
+Resumen:
+```bash
+export CLUSTER=mobeats-kb-dev REGION=us-east-1
+ENDPOINT=$(aws eks describe-cluster --name "$CLUSTER" --region "$REGION" --query 'cluster.endpoint' --output text | sed 's|https://||')
+NODE=$(aws ec2 describe-instances --region "$REGION" \
+  --filters "Name=tag:eks:cluster-name,Values=$CLUSTER" "Name=instance-state-name,Values=running" \
+  --query 'Reservations[0].Instances[0].InstanceId' --output text)
+aws ssm start-session --target "$NODE" --region "$REGION" \
+  --document-name AWS-StartPortForwardingSessionToRemoteHost \
+  --parameters "host=$ENDPOINT,portNumber=443,localPortNumber=6443"
+```
+En terminal B, apuntar el kubeconfig al túnel (cert real vía `--tls-server-name`):
+```bash
+export CLUSTER=mobeats-kb-dev REGION=us-east-1
+ENDPOINT=$(aws eks describe-cluster --name "$CLUSTER" --region "$REGION" --query 'cluster.endpoint' --output text | sed 's|https://||')
+aws eks update-kubeconfig --name "$CLUSTER" --region "$REGION"
+CTX=$(kubectl config current-context)
+CLUSTER_KEY=$(kubectl config view -o jsonpath="{.contexts[?(@.name=='$CTX')].context.cluster}")
+kubectl config set-cluster "$CLUSTER_KEY" --server="https://localhost:6443" --tls-server-name="$ENDPOINT"
+kubectl get nodes   # debe responder
+```
+
+---
+
+## 2. Namespace + ClusterSecretStore
+
+```bash
+kubectl apply -f infra/secrets/00-namespace.yaml
+kubectl apply -f infra/secrets/10-cluster-secret-store.yaml
+
+# Verificar que el store quedó READY (auth IRSA OK):
+kubectl get clustersecretstore aws-secrets-manager
+#   NAME                  AGE   STATUS   CAPABILITIES   READY
+#   aws-secrets-manager   ...   Valid    ReadWrite      True
+```
+> Si `READY=False`: revisar `kubectl describe clustersecretstore aws-secrets-manager`.
+> Causa típica: el SA `external-secrets` sin la annotation de IRSA, o el rol sin permiso STS.
+
+---
+
+## 3. ExternalSecrets (Postgres + Valkey)
+
+El ARN del secret master de RDS es **dinámico** → se inyecta con `sed` al aplicar:
+```bash
+RDS_SECRET_ARN=$(aws rds describe-db-instances --region us-east-1 \
+  --db-instance-identifier mobeats-kb-dev-postgres \
+  --query 'DBInstances[0].MasterUserSecret.SecretArn' --output text)
+echo "RDS secret ARN: $RDS_SECRET_ARN"
+test -n "$RDS_SECRET_ARN" && [ "$RDS_SECRET_ARN" != "None" ] || { echo "ABORT: RDS_SECRET_ARN vacío"; }   # NO apliques si está vacío
+
+sed "s#REPLACE_RDS_SECRET_ARN#${RDS_SECRET_ARN}#" infra/secrets/20-external-secret-postgres.yaml | kubectl apply -f -
+kubectl apply -f infra/secrets/21-external-secret-valkey.yaml
+```
+Verificar que **sincronizaron** (SecretSynced=True) y que se crearon las K8s Secrets:
+```bash
+kubectl -n mobeats-kb-dev get externalsecret
+#   NAME                  STORE                 REFRESH   STATUS         READY
+#   mobeats-kb-postgres   aws-secrets-manager   1h        SecretSynced   True
+#   mobeats-kb-valkey     aws-secrets-manager   1h        SecretSynced   True
+
+kubectl -n mobeats-kb-dev get secret mobeats-kb-postgres-secret mobeats-kb-valkey-secret
+# Confirmar las KEYS (sin imprimir valores):
+kubectl -n mobeats-kb-dev get secret mobeats-kb-postgres-secret -o jsonpath='{.data}' | tr ',' '\n'
+#   debe listar "username" y "password"
+kubectl -n mobeats-kb-dev get secret mobeats-kb-valkey-secret -o jsonpath='{.data}' | tr ',' '\n'
+#   debe listar "redis-password"
+
+# Esperar a que el ExternalSecret de postgres esté Ready ANTES de correr el Job (paso 4):
+kubectl -n mobeats-kb-dev wait --for=condition=Ready externalsecret/mobeats-kb-postgres --timeout=120s
+```
+> Si `STATUS != SecretSynced`: `kubectl -n mobeats-kb-dev describe externalsecret mobeats-kb-postgres`.
+> Causas típicas: ARN mal, el rol IRSA sin `GetSecretValue` sobre ese ARN, o el webhook no
+> estaba listo (se instaló con `--wait` en Fase C, pero reintenta).
+
+---
+
+## 4. Migración (Job)
+
+Inyectar el tag de la imagen (la construida CON el fix del Dockerfile) y el host de RDS:
+```bash
+IMAGE_TAG=$(aws ecr describe-images --region us-east-1 --repository-name mobeats-kb-dev/api \
+  --query 'sort_by(imageDetails,&imagePushedAt)[-1].imageTags[0]' --output text)
+RDS_HOST=$(aws rds describe-db-instances --region us-east-1 \
+  --db-instance-identifier mobeats-kb-dev-postgres \
+  --query 'DBInstances[0].Endpoint.Address' --output text)
+echo "image tag: $IMAGE_TAG | rds host: $RDS_HOST"
+# NO apliques con variables vacías (quedaría el literal REPLACE_* y el Job falla obscuro):
+test -n "$IMAGE_TAG" && [ "$IMAGE_TAG" != "None" ] || { echo "ABORT: IMAGE_TAG vacío"; }
+test -n "$RDS_HOST"  && [ "$RDS_HOST"  != "None" ] || { echo "ABORT: RDS_HOST vacío"; }
+
+sed -e "s#REPLACE_IMAGE_TAG#${IMAGE_TAG}#" -e "s#REPLACE_RDS_HOST#${RDS_HOST}#" \
+  infra/secrets/30-migration-job.yaml | kubectl apply -f -
+```
+> Confirmá que `IMAGE_TAG` es realmente el build post-fix (mirá la fecha del push / el SHA del commit del Dockerfile).
+
+Seguir el Job:
+```bash
+kubectl -n mobeats-kb-dev wait --for=condition=complete job/mobeats-kb-migrate --timeout=300s
+kubectl -n mobeats-kb-dev logs job/mobeats-kb-migrate
+#   se esperan los INFO de alembic aplicando las 3 revisiones (…a1b2c3d4e5f6 → …b3c4d5e6f7a8 → …c4d5e6f7a8b9)
+```
+
+Verificación final (schema + extensión + rol):
+```bash
+# Tabla de versión de alembic apuntando a la última revisión:
+#   (desde un psql/cliente con acceso a RDS, o un pod efímero con la imagen api)
+#   SELECT version_num FROM alembic_version;            -> c4d5e6f7a8b9
+#   SELECT extname FROM pg_extension WHERE extname='vector';   -> vector
+#   SELECT 1 FROM pg_roles WHERE rolname='mobeats_app';        -> 1
+```
+
+> **Re-correr**: alembic trackea el progreso en `alembic_version` y corre cada revisión en
+> una transacción → en Postgres (DDL transaccional) un fallo a mitad hace **rollback** de esa
+> revisión, así que reintentar es seguro. OJO: las tablas se crean con `CREATE TABLE` (sin
+> `IF NOT EXISTS`); solo el rol (`DO $$ IF NOT EXISTS`) y la extensión (`CREATE EXTENSION IF
+> NOT EXISTS`) son idempotentes a nivel SQL. Antes de re-correr, mirá los logs y, si dudás,
+> `SELECT version_num FROM alembic_version;`. Para reintentar:
+> `kubectl -n mobeats-kb-dev delete job mobeats-kb-migrate` y repetí el paso 4.
+
+---
+
+## Después del túnel
+
+```bash
+kubectl config set-cluster "$CLUSTER_KEY" --server="https://$ENDPOINT"   # revertir kubeconfig
+# Ctrl-C en terminal A para cerrar el túnel SSM
+```
+
+---
+
+## Fuera de alcance de la Fase D (va en Fase E)
+
+- **SA `mobeats-kb-backend`** (IRSA → S3/Bedrock/OpenSearch) — lo consumen los pods de la app,
+  NO la migración (commit aparte, en el chart).
+- **`mobeats-kb-app-secret`** (APP_DATABASE_URL / REDIS_URL ensambladas con el host de RDS /
+  ElastiCache) — lo consumen api/worker. OJO: el rol `mobeats_app` se crea con password
+  `mobeats_app_local` (hardcoded en la migración B2) y ElastiCache exige TLS (`rediss://`).
+- **`values-dev.yaml`** con los endpoints reales (`terraform output`) + el `helm upgrade`.
