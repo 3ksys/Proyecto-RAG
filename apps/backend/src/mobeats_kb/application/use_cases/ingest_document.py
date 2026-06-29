@@ -26,6 +26,7 @@ RE-INGESTION FLOW (design §8.1, atomic single txn):
 from __future__ import annotations
 
 import dataclasses
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -50,6 +51,8 @@ _RAW_BUCKET = "mobeats-kb-raw"
 
 # Shared index name for OpenSearch (design §3 / D8).
 _OPENSEARCH_INDEX = "mobeats-kb-chunks"
+
+_logger = logging.getLogger(__name__)
 
 
 class IngestDocumentUseCase:
@@ -230,24 +233,37 @@ class IngestDocumentUseCase:
             # this, re-ingestion (and a partial/failed prior run) leaves orphaned docs of
             # old versions accumulating in the index (BM25 noise for B5). Idempotent:
             # initial ingestion clears 0 docs; re-ingestion clears the previous version's.
-            await self._search_port.delete_by_term(_OPENSEARCH_INDEX, "source_id", source_id)
-            for chunk in chunks:
-                await self._search_port.index(
-                    _OPENSEARCH_INDEX,
-                    str(chunk.id.value),
-                    {
-                        "text": chunk.text,
-                        "org_id": str(chunk.org_id.value),
-                        "project_id": str(chunk.project_id.value),
-                        "source_id": str(chunk.source_id.value),
-                        # B5 F3: index source_url so BM25-only (lexical) hits can be
-                        # cited at retrieval time. pgvector chunks carry source_url in
-                        # the row; OpenSearch did NOT — a lexical-only chunk had no URL
-                        # to cite. Additive field; chunk.source_url is a plain str.
-                        "source_url": chunk.source_url,
-                        "chunk_index": chunk.chunk_index,
-                        "language": chunk.language,
-                    },
+            # B8: OpenSearch (BM25/lexical) es BEST-EFFORT. pgvector (semantic) ya es la fuente de
+            # verdad del retrieval y los chunks YA se persistieron arriba (mismo txn). Si OpenSearch
+            # falla (p.ej. el bug de firma SigV4 async de opensearch-py), NO tiramos la ingesta:
+            # logueamos y seguimos → la source queda 'completed' y la query degrada a semantic-only.
+            # (Antes esto propagaba → rollback PG + source 'failed'.)
+            try:
+                await self._search_port.delete_by_term(_OPENSEARCH_INDEX, "source_id", source_id)
+                for chunk in chunks:
+                    await self._search_port.index(
+                        _OPENSEARCH_INDEX,
+                        str(chunk.id.value),
+                        {
+                            "text": chunk.text,
+                            "org_id": str(chunk.org_id.value),
+                            "project_id": str(chunk.project_id.value),
+                            "source_id": str(chunk.source_id.value),
+                            # B5 F3: index source_url so BM25-only (lexical) hits can be
+                            # cited at retrieval time. pgvector chunks carry source_url in
+                            # the row; OpenSearch did NOT — a lexical-only chunk had no URL
+                            # to cite. Additive field; chunk.source_url is a plain str.
+                            "source_url": chunk.source_url,
+                            "chunk_index": chunk.chunk_index,
+                            "language": chunk.language,
+                        },
+                    )
+            except Exception as exc:  # noqa: BLE001 — degradación intencional best-effort (B8)
+                _logger.warning(
+                    "OpenSearch indexing failed for source_id=%s — degrading to pgvector-only "
+                    "(chunks persisted, BM25/lexical unavailable until OpenSearch is fixed): %s",
+                    source_id,
+                    exc,
                 )
 
         # Step 7 — mark source completed

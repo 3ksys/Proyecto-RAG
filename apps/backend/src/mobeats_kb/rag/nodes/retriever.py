@@ -15,6 +15,7 @@ avoided at runtime — only the return values are used (duck-typing).
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
@@ -23,6 +24,7 @@ from opentelemetry import trace
 from mobeats_kb.rag.state import RAGState
 
 _TRACER_NAME = __name__
+_logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     pass
@@ -65,17 +67,29 @@ def make_retriever(
             # 2. Fan-out: semantic vector search + lexical BM25 search in parallel.
             #    Filters for lexical search contain EXACTLY {org_id, project_id} — no extras.
             #    (Design §4: multi-tenant isolation; no RLS GUC needed for OpenSearch.)
+            #    B8: lexical (OpenSearch/BM25) es BEST-EFFORT. Si falla (p.ej. el bug de firma
+            #    SigV4 async de opensearch-py), degradamos a semantic-only (lexical_hits=[]) en
+            #    vez de tirar toda la query. Semantic (pgvector) es el camino principal; SU fallo
+            #    SÍ propaga (no hay retrieval sin él).
+            async def _safe_lexical() -> list[dict[str, Any]]:
+                try:
+                    return await search.lexical_search(
+                        "mobeats-kb-chunks",
+                        state["question"],
+                        size=state["top_k"],
+                        filters={
+                            "org_id": state["org_id"],
+                            "project_id": state["project_id"],
+                        },
+                    )
+                except Exception as exc:  # noqa: BLE001 — degradación intencional best-effort (B8)
+                    span.set_attribute("rag.lexical_degraded", True)
+                    _logger.warning("lexical_search failed — degrading to semantic-only: %s", exc)
+                    return []
+
             semantic_hits, lexical_hits = await asyncio.gather(
                 retrieval.semantic_search(qvec, state["project_id"], state["top_k"]),
-                search.lexical_search(
-                    "mobeats-kb-chunks",
-                    state["question"],
-                    size=state["top_k"],
-                    filters={
-                        "org_id": state["org_id"],
-                        "project_id": state["project_id"],
-                    },
-                ),
+                _safe_lexical(),
             )
 
             span.set_attribute("rag.semantic_hits_count", len(semantic_hits))

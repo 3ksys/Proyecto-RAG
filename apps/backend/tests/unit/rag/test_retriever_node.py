@@ -202,6 +202,38 @@ async def test_retriever_returns_partial_state_update() -> None:
 
 
 # ---------------------------------------------------------------------------
+# test_retriever_degrades_to_semantic_only_when_lexical_fails (B8)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_retriever_degrades_to_semantic_only_when_lexical_fails() -> None:
+    """B8: si lexical_search (OpenSearch/BM25) falla, el nodo degrada a semantic-only.
+
+    lexical_hits=[] y semantic_hits intactos — la query NO se cae por un fallo de OpenSearch
+    (p.ej. el bug de firma SigV4 async de opensearch-py). El fallo de semantic SÍ propagaría
+    (es el camino principal del retrieval) — no se cubre acá.
+    """
+    embedding, retrieval, search = _make_ports()
+    search.lexical_search = AsyncMock(
+        side_effect=RuntimeError("OpenSearch 403 signature does not match")
+    )
+
+    state: dict[str, Any] = {
+        "question": "q",
+        "project_id": "proj-1",
+        "org_id": "org-1",
+        "top_k": 5,
+    }
+
+    retriever = make_retriever(embedding, retrieval, search)
+    result = await retriever(state)  # type: ignore[arg-type]
+
+    assert result["lexical_hits"] == []
+    assert result["semantic_hits"] == [_CHUNK_A]
+
+
+# ---------------------------------------------------------------------------
 # test_lint_imports_retriever_does_not_import_infrastructure
 # ---------------------------------------------------------------------------
 
