@@ -1,23 +1,26 @@
 # =============================================================================
-# Deploy a dev (B8) — helm upgrade del api+worker en EKS dev.
+# Deploy a dev (B8) — helm upgrade del api+worker en EKS dev VÍA TÚNEL SSM.
 #
-# Auth: OIDC → AssumeRoleWithWebIdentity (sin claves estáticas), MISMO patrón que
-# addons:preflight / infra.yml. El rol OIDC ya es admin del cluster.
+# El API server del EKS es PRIVADO (decisión confirmada: endpoint privado + acceso por
+# SSM — infra/terraform/main.tf). El runner de GitLab corre en otra cuenta/VPC (Tekiio,
+# 802307542024) y NO tiene ruta al endpoint privado (addons:preflight = timeout). Este job
+# replica CloudShell: abre un PORT-FORWARD por SSM a través de un NODO del EKS (jump host)
+# y corre helm contra localhost (cert validado contra el FQDN real con --tls-server-name).
 #
-# `needs: [build:api]` DESACOPLA el deploy de la app del gate de terraform (apply:dev):
-# esta feature es app-only, no tiene por qué esperar el apply de infra. Corre apenas
-# build:api termina, manualmente.
+# Auth: OIDC → AssumeRoleWithWebIdentity (rol en la cuenta del EKS, admin del cluster).
+# IAM que necesita el rol OIDC: ssm:StartSession, ssm:TerminateSession,
+# ssm:DescribeInstanceInformation, ssmmessages:{Create,Open}{Control,Data}Channel,
+# ec2:DescribeInstances, ecr:DescribeImages. (Admin ya los tiene; si no, DevOps los suma —
+# TerraformGitMobeatsRole es externo a este repo.) Sin esto → AccessDenied.
 #
-# image.tag: el chart usa UN tag global para api+worker; --set image.tag=$IMAGE_TAG
-# (mismo valor que build:api en este pipeline) los bumpea. El frontend NO se toca: pinea
-# su propio frontend.image.tag en values-dev (tag por-componente, ver frontend-deployment).
+# FRAGILIDAD CONOCIDA (best-effort): el jump host es un NODO del data-plane que ROTA; si se
+# recicla durante el `helm --atomic` el túnel se corta. Por eso `--atomic` (rollback, evita
+# release pegado en pending-upgrade) y el deploy es reintentable. La solución ROBUSTA a
+# futuro es un runner dedicado DENTRO de la VPC del EKS (sin túnel). Para la demo, el
+# fallback es helm manual desde CloudShell.
 #
-# Deps del chart: charts/*/charts y Chart.lock están gitignoreados → el checkout del CI
-# no los tiene → `helm dependency update` los resuelve desde los repos Helm (egress).
-#
-# PRE-REQUISITO: addons:preflight debe confirmar que el runner ALCANZA el endpoint
-# privado del EKS. Si preflight da rojo, este job va a fallar en update-kubeconfig/helm
-# (no hay ruta de red) y hay que resolver conectividad primero (runner en VPC / SSM).
+# `needs:[build:api]` desacopla del gate apply:dev. image.tag global solo toca api+worker
+# (frontend off en values-dev). Subcharts gitignoreados → helm repo add + dependency update.
 # =============================================================================
 deploy:dev:
   stage: deploy-staging
@@ -36,6 +39,9 @@ deploy:dev:
     NAMESPACE: mobeats-kb-dev
     RELEASE: mobeats-kb
     HELM_VERSION: v3.16.4
+    LOCAL_PORT: "6443"
+    # kubeconfig AISLADO por job (evita contaminación de estado entre corridas del runner).
+    KUBECONFIG: "$CI_PROJECT_DIR/.kube/config"
   id_tokens:
     GITLAB_OIDC_TOKEN:
       aud: sts.amazonaws.com
@@ -48,26 +54,98 @@ deploy:dev:
     - export AWS_ROLE_ARN="$AWS_OIDC_ROLE_ARN"
     - export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
     - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
-    # kubectl (arm64) — amazon/aws-cli trae aws + curl, no kubectl/helm.
+    - mkdir -p "$CI_PROJECT_DIR/.kube"
+    # kubectl (arm64) — amazon/aws-cli trae aws + curl, no kubectl/helm/ssm-plugin.
     - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable.txt)/bin/linux/arm64/kubectl"
     - install -m 0755 kubectl /usr/local/bin/kubectl
     # helm (arm64)
     - curl -sL "https://get.helm.sh/helm-${HELM_VERSION}-linux-arm64.tar.gz" | tar -xz
     - install -m 0755 linux-arm64/helm /usr/local/bin/helm
-    - aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
+    # session-manager-plugin (arm64): instalar el RPM con rpm --nodeps (es un binario
+    # autocontenido) — NO usar dnf/yum, que requeriría mirrors de Amazon Linux alcanzables.
+    - curl -sL "https://s3.amazonaws.com/session-manager-downloads/plugin/latest/linux_arm64/session-manager-plugin.rpm" -o /tmp/smp.rpm
+    - rpm -Uvh --nodeps /tmp/smp.rpm
+    - session-manager-plugin --version
   script:
-    - echo "Deploy ${RELEASE} (api+worker @ ${IMAGE_TAG}) -> ns ${NAMESPACE}"
-    # Subcharts + Chart.lock gitignoreados: resolver desde los repos Helm.
-    - helm dependency update charts/mobeats-kb
     - |
+      set -euo pipefail
+      : "${IMAGE_TAG:?IMAGE_TAG vacío — debería venir del global de .gitlab-ci.yml}"
+
+      echo "== 1/7 == kubeconfig + FQDN del endpoint privado"
+      aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
+      CLUSTER_ARN="$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" --query 'cluster.arn' --output text)"
+      EKS_EP="$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" --query 'cluster.endpoint' --output text)"
+      EKS_HOST="${EKS_EP#https://}"
+      echo "cluster: $CLUSTER_ARN | endpoint: $EKS_HOST"
+
+      echo "== 2/7 == verificar que ${CLUSTER_NAME}/api:${IMAGE_TAG} existe en ECR (fail-fast)"
+      aws ecr describe-images --region "$AWS_REGION" \
+        --repository-name "${CLUSTER_NAME}/api" --image-ids "imageTag=$IMAGE_TAG" >/dev/null \
+        || { echo "ERROR: no existe ${CLUSTER_NAME}/api:${IMAGE_TAG} en ECR (¿build:api falló?)"; exit 1; }
+
+      echo "== 3/7 == jump host: un NODO del EKS Online en SSM (NO cualquier instancia)"
+      NODE_IDS="$(aws ec2 describe-instances --region "$AWS_REGION" \
+        --filters "Name=tag:eks:cluster-name,Values=$CLUSTER_NAME" "Name=instance-state-name,Values=running" \
+        --query 'Reservations[].Instances[].InstanceId' --output text)"
+      [ -n "$NODE_IDS" ] || { echo "ERROR: no hay nodos EC2 del cluster (tag eks:cluster-name=$CLUSTER_NAME)"; exit 1; }
+      TARGET=""
+      for id in $NODE_IDS; do
+        st="$(aws ssm describe-instance-information --region "$AWS_REGION" \
+          --filters "Key=InstanceIds,Values=$id" \
+          --query 'InstanceInformationList[0].PingStatus' --output text 2>/dev/null || true)"
+        if [ "$st" = "Online" ]; then TARGET="$id"; break; fi
+      done
+      [ -n "$TARGET" ] || { echo "ERROR: ningún nodo del cluster está Online en SSM"; exit 1; }
+      echo "jump host: $TARGET"
+
+      echo "== 4/7 == abrir túnel SSM (nodo -> ${EKS_HOST}:443 -> localhost:${LOCAL_PORT})"
+      aws ssm start-session --region "$AWS_REGION" --target "$TARGET" \
+        --document-name AWS-StartPortForwardingSessionToRemoteHost \
+        --parameters "{\"host\":[\"$EKS_HOST\"],\"portNumber\":[\"443\"],\"localPortNumber\":[\"$LOCAL_PORT\"]}" \
+        > /tmp/ssm.log 2>&1 &
+      SSM_PID=$!
+      SID=""
+      for _ in $(seq 1 10); do
+        SID="$(grep -oE 'SessionId: [^ ]+' /tmp/ssm.log 2>/dev/null | head -1 | cut -d' ' -f2 || true)"
+        [ -n "$SID" ] && break
+        sleep 1
+      done
+      cleanup() {
+        kill "$SSM_PID" 2>/dev/null || true
+        [ -n "${SID:-}" ] && aws ssm terminate-session --region "$AWS_REGION" --session-id "$SID" >/dev/null 2>&1 || true
+      }
+      trap cleanup EXIT
+
+      echo "== 5/7 == esperar a que el túnel responda (máx 60s)"
+      READY=""
+      for _ in $(seq 1 30); do
+        if curl -sk --max-time 3 "https://localhost:${LOCAL_PORT}/livez" -o /dev/null; then READY=1; break; fi
+        kill -0 "$SSM_PID" 2>/dev/null || { echo "ERROR: la sesión SSM murió"; cat /tmp/ssm.log; exit 1; }
+        sleep 2
+      done
+      [ -n "$READY" ] || { echo "ERROR: el túnel SSM no respondió en 60s"; cat /tmp/ssm.log; exit 1; }
+      echo "túnel OK"
+
+      echo "== 6/7 == apuntar kubectl/helm al túnel (cert validado contra el FQDN real)"
+      kubectl config set-cluster "$CLUSTER_ARN" --server="https://localhost:${LOCAL_PORT}" --tls-server-name="$EKS_HOST"
+      kubectl version -o yaml --request-timeout=20s >/dev/null
+
+      echo "== 7/7 == helm deps (repos públicos) + upgrade (api+worker @ ${IMAGE_TAG})"
+      helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts >/dev/null
+      helm repo add opensearch https://opensearch-project.github.io/helm-charts >/dev/null
+      helm repo add valkey https://valkey.io/valkey-helm/ >/dev/null
+      helm repo add minio https://charts.min.io/ >/dev/null
+      helm repo add signoz https://charts.signoz.io >/dev/null
+      helm repo update >/dev/null
+      helm dependency update charts/mobeats-kb
       helm upgrade --install "$RELEASE" charts/mobeats-kb \
         -f charts/mobeats-kb/values-dev.yaml \
         -n "$NAMESPACE" \
         --set image.tag="$IMAGE_TAG" \
-        --wait --timeout 6m
-    # Confirmar que los rollouts del api y el worker terminaron OK (la imagen nueva quedó Ready).
-    - kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-api --timeout=300s
-    - kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-worker --timeout=300s
+        --atomic --timeout 8m
+      kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-api --timeout=300s
+      kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-worker --timeout=300s
+      echo "deploy OK"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
       when: manual
