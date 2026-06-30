@@ -52,7 +52,7 @@ appConfig:
 # ingress; los anchors garantizan una sola fuente de verdad. albCertArn: REEMPLAZAR con
 # `terraform output frontend_cert_arn` tras el apply (es solo el anchor holder, ningún
 # template lo consume directo).
-albCertArn: &albCertArn "REEMPLAZAR_CON_frontend_cert_arn"
+albCertArn: &albCertArn "arn:aws:acm:us-east-1:828876761290:certificate/00e0ad13-407b-4512-a9e4-f72c01e64c46"
 albInboundCidrs: &albInboundCidrs "201.213.122.181/32,186.127.121.249/32"
 
 # Auth / Cognito (terraform output cognito_*).
