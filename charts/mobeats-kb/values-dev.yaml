@@ -126,7 +126,7 @@ api:
     annotations:
       alb.ingress.kubernetes.io/scheme: internet-facing
       alb.ingress.kubernetes.io/target-type: ip
-      alb.ingress.kubernetes.io/inbound-cidrs: "201.213.122.181/32"
+      alb.ingress.kubernetes.io/inbound-cidrs: "186.127.121.249/32"
       alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
       alb.ingress.kubernetes.io/healthcheck-path: /health
 
