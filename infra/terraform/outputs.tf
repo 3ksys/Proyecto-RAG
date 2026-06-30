@@ -72,6 +72,27 @@ output "cognito_audience" {
 }
 
 ################################################################################
+# ACM — certificado del frontend (ALB HTTPS). DNS externo → los registros de
+# validación se cargan a mano en el DNS de mobeats.io. Una vez ISSUED, el ARN va
+# en la annotation alb.ingress.kubernetes.io/certificate-arn del Ingress.
+################################################################################
+output "frontend_cert_arn" {
+  description = "→ alb.ingress.kubernetes.io/certificate-arn (usar cuando el cert esté ISSUED)."
+  value       = one(aws_acm_certificate.frontend[*].arn)
+}
+
+output "frontend_cert_validation" {
+  description = "CNAME(s) a cargar en el DNS de mobeats.io para validar el cert (DNS externo)."
+  value = var.frontend_domain == "" ? [] : [
+    for o in aws_acm_certificate.frontend[0].domain_validation_options : {
+      name  = o.resource_record_name
+      type  = o.resource_record_type
+      value = o.resource_record_value
+    }
+  ]
+}
+
+################################################################################
 # IAM (IRSA) — ARNs para anotar los ServiceAccounts en el chart.
 ################################################################################
 output "iam_backend_role_arn" {

@@ -54,6 +54,15 @@ variable "s3_bucket_name" {
   type        = string
 }
 
+variable "frontend_domain" {
+  description = <<-EOT
+    Dominio propio del frontend del entorno (ej. rag-kb-dev.mobeats.io). Usado por el
+    certificado ACM y por el Ingress ALB HTTPS. Vacío = sin cert/dominio (no se crea el cert).
+  EOT
+  type        = string
+  default     = ""
+}
+
 variable "cognito_callback_urls" {
   description = "Callback URLs OAuth del frontend (SPA). Ajustar al dominio real del entorno."
   type        = list(string)
