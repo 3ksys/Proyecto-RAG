@@ -3,10 +3,11 @@
  *
  * Renders the generation token usage + estimated USD cost for an answer:
  *   usage === null → renders nothing (cost only applies when the backend reports data)
- *   usage present  → "<total_tokens> tokens · ~US$<cost_usd to 4 decimals>"
+ *   usage present  → "<total> tokens (entrada <in> · salida <out>) · ~US$<cost> · <model>"
  *
- * The format is deterministic (NO locale formatting) so tests are stable across
- * machines. A title tooltip shows the input/output breakdown (not tested).
+ * Todo INLINE: entrada/salida de tokens + modelo visibles al lado del total y el costo
+ * (NO en un tooltip). Formato determinístico (sin locale) para tests estables. El modelo
+ * se omite si viene null.
  *
  * Spec: usage-badge-muestra-tokens-y-costo + frontera-arquitectonica-componentes-puros
  * Props: usage — pure, no store access, no HTTP, no side effects.
@@ -30,21 +31,22 @@ export function UsageBadge({ usage, className }: UsageBadgeProps) {
     return null;
   }
 
-  const tooltip = `Entrada: ${usage.input_tokens} · Salida: ${usage.output_tokens}${
-    usage.model ? ` · ${usage.model}` : ""
-  }`;
+  const modelSuffix = usage.model ? ` · ${usage.model}` : "";
+  const label =
+    `${usage.total_tokens} tokens ` +
+    `(entrada ${usage.input_tokens} · salida ${usage.output_tokens}) · ` +
+    `~US$${usage.cost_usd.toFixed(4)}${modelSuffix}`;
 
   return (
     <span
       data-testid="usage-badge"
-      title={tooltip}
       className={cn(
         "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium",
         "bg-blue-50 text-blue-700",
         className
       )}
     >
-      {usage.total_tokens} tokens · ~US${usage.cost_usd.toFixed(4)}
+      {label}
     </span>
   );
 }
