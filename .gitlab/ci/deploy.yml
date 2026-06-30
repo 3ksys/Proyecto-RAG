@@ -55,6 +55,10 @@ deploy:dev:
     - export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
     - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
     - mkdir -p "$CI_PROJECT_DIR/.kube"
+    # amazon/aws-cli es amazonlinux:2023 ADELGAZADO: trae aws+curl+dnf+rpm pero NO tar/gzip
+    # (helm se distribuye como .tar.gz). Instalarlos con dnf (la base tiene dnf; rpm ya está,
+    # para el session-manager-plugin). Si dnf no estuviera, habría que cambiar la imagen base.
+    - dnf install -y -q tar gzip
     # kubectl (arm64) — amazon/aws-cli trae aws + curl, no kubectl/helm/ssm-plugin.
     - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable.txt)/bin/linux/arm64/kubectl"
     - install -m 0755 kubectl /usr/local/bin/kubectl
