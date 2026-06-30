@@ -21,13 +21,27 @@ const USAGE = {
 };
 
 describe("UsageBadge", () => {
-  it("test_usage_badge_shows_tokens_and_cost", () => {
+  it("test_usage_badge_shows_tokens_cost_breakdown_and_model_inline", () => {
     render(<UsageBadge usage={USAGE} />);
     const badge = screen.getByTestId("usage-badge");
     expect(badge).toBeInTheDocument();
     expect(badge).toHaveTextContent(/2500/);
     expect(badge).toHaveTextContent(/tokens/);
     expect(badge).toHaveTextContent(/0\.0135/);
+    // entrada/salida + modelo ahora INLINE (antes vivían en el tooltip).
+    expect(badge).toHaveTextContent(/entrada 2000/);
+    expect(badge).toHaveTextContent(/salida 500/);
+    expect(badge).toHaveTextContent(/us\.anthropic\.claude-sonnet-4-6/);
+    // ya no se usa el tooltip title: la info está visible.
+    expect(badge).not.toHaveAttribute("title");
+  });
+
+  it("test_usage_badge_without_model_omits_it", () => {
+    render(<UsageBadge usage={{ ...USAGE, model: null }} />);
+    const badge = screen.getByTestId("usage-badge");
+    expect(badge).toHaveTextContent(/entrada 2000/);
+    expect(badge).toHaveTextContent(/salida 500/);
+    expect(badge).not.toHaveTextContent(/claude-sonnet/);
   });
 
   it("test_usage_badge_null_renders_nothing", () => {
