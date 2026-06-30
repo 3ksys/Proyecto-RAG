@@ -47,6 +47,13 @@ const FULL_RESPONSE: QueryResponse = {
   sources: [{ source_url: "s3://bucket/doc.pdf", chunk_index: 1 }],
   status: "ok",
   confidence: 0.82,
+  usage: {
+    input_tokens: 2000,
+    output_tokens: 500,
+    total_tokens: 2500,
+    cost_usd: 0.0135,
+    model: "us.anthropic.claude-sonnet-4-6",
+  },
 };
 
 // ---------------------------------------------------------------------------
@@ -82,6 +89,7 @@ describe("ChatPanel", () => {
       sources: [],
       confidence: 0.0,
       status: "ok",
+      usage: null,
     };
     mockHook({ isPending: false, isSuccess: true, data: noContextResponse });
     render(<ChatPanel projectId="p1" />);
@@ -109,6 +117,7 @@ describe("ChatPanel", () => {
       sources: [],
       confidence: null,
       status: "ok",
+      usage: null,
     };
     mockHook({ isPending: false, isSuccess: true, data: nullConfResponse });
     render(<ChatPanel projectId="p1" />);

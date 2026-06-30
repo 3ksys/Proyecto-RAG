@@ -45,7 +45,7 @@ import anthropic as _anthropic_errors
 from anthropic import AsyncAnthropicBedrock
 from opentelemetry import trace
 
-from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError, LLMUnavailableError
+from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError, LLMResult, LLMUnavailableError
 
 _TRACER_NAME = "mobeats_kb.llm.bedrock"
 
@@ -85,14 +85,23 @@ class BedrockAdapter(LLMPort):
             }
         ]
 
-    async def generate(
+    async def generate_with_usage(
         self,
         system: str,
         messages: list[dict[str, str]],
         max_tokens: int | None = None,
         temperature: float = 0.0,
-    ) -> str:
-        """Generate a text completion; returns concatenated text blocks."""
+    ) -> LLMResult:
+        """Generate a text completion and return token usage alongside the text.
+
+        This is the single source of truth for invoking the Bedrock Messages API.
+        ``generate()`` delegates here — there is NO duplicated SDK call logic.
+
+        Returns:
+            ``LLMResult`` with concatenated text blocks, the model id, and
+            ``input_tokens`` / ``output_tokens`` from the response (or ``None``
+            if the response carries no usage object).
+        """
         with trace.get_tracer(_TRACER_NAME).start_as_current_span("llm.generate") as span:
             span.set_attribute("llm.model", self._model)
             t0 = time.perf_counter()
@@ -106,14 +115,26 @@ class BedrockAdapter(LLMPort):
                     temperature=temperature,
                 )
                 usage = getattr(resp, "usage", None)
+                input_tokens: int | None = None
+                output_tokens: int | None = None
                 if usage is not None:
-                    span.set_attribute("llm.input_tokens", usage.input_tokens)
-                    span.set_attribute("llm.output_tokens", usage.output_tokens)
+                    input_tokens = getattr(usage, "input_tokens", None)
+                    output_tokens = getattr(usage, "output_tokens", None)
+                    if input_tokens is not None:
+                        span.set_attribute("llm.input_tokens", input_tokens)
+                    if output_tokens is not None:
+                        span.set_attribute("llm.output_tokens", output_tokens)
                     cache_read = getattr(usage, "cache_read_input_tokens", None)
                     if cache_read is not None:
                         span.set_attribute("llm.cache_read_input_tokens", cache_read)
                 span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
-                return "".join(block.text for block in resp.content if block.type == "text")
+                text = "".join(block.text for block in resp.content if block.type == "text")
+                return LLMResult(
+                    text=text,
+                    model=self._model,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                )
             except _anthropic_errors.RateLimitError as exc:
                 span.record_exception(exc)
                 span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
@@ -126,6 +147,26 @@ class BedrockAdapter(LLMPort):
                 span.record_exception(exc)
                 span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
                 raise LLMResponseError(str(exc)) from exc
+
+    async def generate(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int | None = None,
+        temperature: float = 0.0,
+    ) -> str:
+        """Generate a text completion; returns concatenated text blocks.
+
+        Delegates to ``generate_with_usage`` — single source of truth for the
+        Bedrock SDK call. Strips usage metadata and returns only the text string.
+        """
+        result = await self.generate_with_usage(
+            system=system,
+            messages=messages,
+            max_tokens=max_tokens,
+            temperature=temperature,
+        )
+        return result.text
 
     async def stream(
         self,

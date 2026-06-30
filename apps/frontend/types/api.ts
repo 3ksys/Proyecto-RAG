@@ -35,6 +35,19 @@ export interface QuerySource {
   chunk_index: number;
 }
 
+/**
+ * Generation token usage + estimated USD cost.
+ * Mirrors the QueryUsage Pydantic schema. null on QueryResponse when the
+ * backend can't report it.
+ */
+export interface QueryUsage {
+  input_tokens: number;
+  output_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  model: string | null;
+}
+
 /** Response body for 200 OK on POST /query (mirrors QueryResponse Pydantic schema). */
 export interface QueryResponse {
   answer: string | null;
@@ -42,6 +55,8 @@ export interface QueryResponse {
   status: string;
   /** Reranker confidence score. 0.0 = no context found; null = not computed. */
   confidence: number | null;
+  /** Generation token usage + estimated USD cost. null when the backend can't report it. */
+  usage: QueryUsage | null;
 }
 
 // ---------------------------------------------------------------------------

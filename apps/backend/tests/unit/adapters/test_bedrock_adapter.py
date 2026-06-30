@@ -467,3 +467,103 @@ async def test_stream_maps_api_error_to_llm_response_error(adapter_and_mock):
     with pytest.raises(LLMResponseError):
         async for _tok in adapter.stream(system="sys", messages=[]):
             pass
+
+
+# ===========================================================================
+# Requirement: generate-with-usage-retorna-llm-result-con-tokens
+# ===========================================================================
+
+
+def _fake_response_with_usage(*blocks: Any, input_tokens: int = 10, output_tokens: int = 20) -> SimpleNamespace:
+    """Wrap blocks in a fake anthropic Messages response with usage info."""
+    return SimpleNamespace(
+        content=list(blocks),
+        usage=SimpleNamespace(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            cache_read_input_tokens=0,
+        ),
+    )
+
+
+@pytest.mark.asyncio
+async def test_generate_with_usage_returns_llm_result_with_text_and_tokens(adapter_and_mock):
+    """generate_with_usage retorna LLMResult con texto concatenado, tokens y model."""
+    from mobeats_kb.ports.llm_port import LLMResult
+
+    adapter, mock_create, _ = adapter_and_mock
+    mock_create.return_value = _fake_response_with_usage(
+        _text_block("Hola "),
+        _text_block("mundo"),
+        input_tokens=150,
+        output_tokens=42,
+    )
+
+    result = await adapter.generate_with_usage(
+        system="sys",
+        messages=[{"role": "user", "content": "q"}],
+    )
+
+    assert isinstance(result, LLMResult)
+    assert result.text == "Hola mundo"
+    assert result.input_tokens == 150
+    assert result.output_tokens == 42
+    assert result.model == "anthropic.claude-3-5-sonnet-20241022-v2:0"
+
+
+@pytest.mark.asyncio
+async def test_generate_with_usage_without_usage_returns_none_tokens(adapter_and_mock):
+    """generate_with_usage con respuesta SIN usage → input/output_tokens en None."""
+    from mobeats_kb.ports.llm_port import LLMResult
+
+    adapter, mock_create, _ = adapter_and_mock
+    # _fake_response() does NOT include a usage attribute
+    mock_create.return_value = _fake_response(_text_block("sin uso"))
+
+    result = await adapter.generate_with_usage(
+        system="sys",
+        messages=[{"role": "user", "content": "q"}],
+    )
+
+    assert isinstance(result, LLMResult)
+    assert result.text == "sin uso"
+    assert result.input_tokens is None
+    assert result.output_tokens is None
+
+
+@pytest.mark.asyncio
+async def test_generate_with_usage_maps_rate_limit_error_to_llm_unavailable(adapter_and_mock):
+    """RateLimitError en generate_with_usage se mapea a LLMUnavailableError."""
+    import anthropic
+
+    adapter, mock_create, _ = adapter_and_mock
+    mock_create.side_effect = anthropic.RateLimitError(
+        "rate limit", response=_fake_http_response(429), body=None
+    )
+
+    with pytest.raises(LLMUnavailableError):
+        await adapter.generate_with_usage(system="sys", messages=[])
+
+
+@pytest.mark.asyncio
+async def test_generate_delegates_to_generate_with_usage(adapter_and_mock):
+    """generate() delega a generate_with_usage() — una sola fuente de verdad."""
+    from unittest.mock import AsyncMock
+
+    from mobeats_kb.ports.llm_port import LLMResult
+
+    adapter, _, _ = adapter_and_mock
+    # Reemplazamos generate_with_usage con un mock para verificar la delegacion
+    adapter.generate_with_usage = AsyncMock(
+        return_value=LLMResult(text="delegado", model="m", input_tokens=5, output_tokens=3)
+    )
+
+    result = await adapter.generate(system="sys", messages=[{"role": "user", "content": "q"}])
+
+    assert result == "delegado"
+    adapter.generate_with_usage.assert_called_once_with(
+        system="sys",
+        messages=[{"role": "user", "content": "q"}],
+        max_tokens=None,
+        temperature=0.0,
+    )

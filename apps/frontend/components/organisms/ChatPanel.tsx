@@ -107,6 +107,7 @@ export function ChatPanel({ projectId }: ChatPanelProps) {
             answer={msg.response.answer}
             sources={msg.response.sources}
             confidence={msg.response.confidence}
+            usage={msg.response.usage}
           />
         </div>
       ))}

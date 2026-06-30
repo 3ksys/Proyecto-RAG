@@ -34,9 +34,13 @@ _EMBEDDING = Embedding(values=tuple([0.1] * 8))
 
 
 def _make_llm_mock(intent: str = "query") -> MagicMock:
+    from mobeats_kb.ports.llm_port import LLMResult
+
     llm = MagicMock()
     llm.generate_tool = AsyncMock(return_value={"intent": intent, "filters": {}})
     llm.generate = AsyncMock(return_value="respuesta generada")
+    # generate_with_usage is called by the generator node (B8-usage feature).
+    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="respuesta generada"))
     return llm
 
 

@@ -72,6 +72,7 @@ async def test_query_knowledge_use_case_returns_answer_sources_and_confidence():
     assert result["answer"] == "resp"
     assert result["sources"] == [{"source_url": "s3://b/d.pdf", "chunk_index": 2}]
     assert result["confidence"] == 0.82
+    assert result["usage"] is None  # fake_result has no "usage" key
 
 
 @pytest.mark.asyncio
@@ -138,3 +139,53 @@ async def test_execute_builds_rag_state_with_correct_fields():
     assert captured_state["project_id"] == "p-123"
     assert captured_state["org_id"] == "o-456"
     assert captured_state["top_k"] == 7
+
+
+# ---------------------------------------------------------------------------
+# execute — usage propagation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_query_knowledge_use_case_propagates_usage_with_cost():
+    """When graph returns usage with tokens, the use case computes cost and total_tokens."""
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    fake_result = {
+        "answer": "resp with usage",
+        "sources": [],
+        "confidence": 0.9,
+        "usage": {
+            "model": "us.anthropic.claude-sonnet-4-6",
+            "input_tokens": 2000,
+            "output_tokens": 500,
+        },
+    }
+
+    fake_graph = MagicMock()
+    fake_graph.ainvoke = AsyncMock(return_value=fake_result)
+
+    with patch(
+        "mobeats_kb.application.use_cases.query_knowledge.build_graph",
+        return_value=fake_graph,
+    ):
+        uc = QueryKnowledgeUseCase(
+            embedding=MagicMock(),
+            search=MagicMock(),
+            llm=MagicMock(),
+            retrieval=MagicMock(),
+        )
+        result = await uc.execute(
+            question="test usage",
+            project_id="proj-1",
+            org_id="org-1",
+        )
+
+    assert result["usage"] is not None
+    assert result["usage"]["total_tokens"] == 2500
+    assert result["usage"]["input_tokens"] == 2000
+    assert result["usage"]["output_tokens"] == 500
+    assert result["usage"]["model"] == "us.anthropic.claude-sonnet-4-6"
+    # 2000 in * 3/1M + 500 out * 15/1M = 0.006 + 0.0075 = 0.0135
+    import pytest as _pytest
+    assert result["usage"]["cost_usd"] == _pytest.approx(0.0135)

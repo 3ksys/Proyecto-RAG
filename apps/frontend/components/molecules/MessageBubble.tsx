@@ -13,13 +13,16 @@
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ConfidenceBadge } from "@/components/atoms/ConfidenceBadge";
+import { UsageBadge } from "@/components/atoms/UsageBadge";
 import { SourceCitation } from "@/components/molecules/SourceCitation";
-import type { QuerySource } from "@/types/api";
+import type { QuerySource, QueryUsage } from "@/types/api";
 
 interface MessageBubbleProps {
   answer: string | null;
   sources: QuerySource[];
   confidence: number | null;
+  /** Generation token usage + estimated USD cost. null/undefined → badge not shown. */
+  usage?: QueryUsage | null;
 }
 
 /**
@@ -67,7 +70,7 @@ const MARKDOWN_COMPONENTS = {
  * MessageBubble — pure molecule.
  * No store reads, no HTTP calls, no side effects.
  */
-export function MessageBubble({ answer, sources, confidence }: MessageBubbleProps) {
+export function MessageBubble({ answer, sources, confidence, usage }: MessageBubbleProps) {
   return (
     <div className="flex flex-col gap-2 rounded-lg bg-white p-4 shadow-sm border border-gray-100">
       {/* Answer — rendered as markdown for readability */}
@@ -81,9 +84,10 @@ export function MessageBubble({ answer, sources, confidence }: MessageBubbleProp
         )}
       </div>
 
-      {/* Confidence badge */}
-      <div className="flex items-center gap-2">
+      {/* Confidence + usage badges */}
+      <div className="flex flex-wrap items-center gap-2">
         <ConfidenceBadge confidence={confidence} />
+        <UsageBadge usage={usage ?? null} />
       </div>
 
       {/* Source citations */}

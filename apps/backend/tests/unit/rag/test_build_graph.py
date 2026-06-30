@@ -96,10 +96,14 @@ async def test_build_graph_ainvoke_query_path_returns_answer():
         score=0.9,
     )
 
+    from mobeats_kb.ports.llm_port import LLMResult
+
     llm = AsyncMock()
     # generate_tool is called by query_analyzer; branch by tool name
     llm.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
     llm.generate = AsyncMock(return_value="answer text")
+    # generate_with_usage is called by the generator node (B8-usage feature)
+    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="answer text"))
 
     embedding = AsyncMock()
     embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))

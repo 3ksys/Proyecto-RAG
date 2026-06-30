@@ -48,4 +48,25 @@ describe("MessageBubble", () => {
     ).not.toThrow();
     expect(screen.getByText("resp")).toBeInTheDocument();
   });
+
+  it("test_message_bubble_renders_usage_badge_when_usage_present", () => {
+    render(
+      <MessageBubble
+        answer="r"
+        sources={[]}
+        confidence={0.5}
+        usage={{
+          input_tokens: 2000,
+          output_tokens: 500,
+          total_tokens: 2500,
+          cost_usd: 0.0135,
+          model: "us.anthropic.claude-sonnet-4-6",
+        }}
+      />
+    );
+    const badge = screen.getByTestId("usage-badge");
+    expect(badge).toBeInTheDocument();
+    expect(badge).toHaveTextContent(/2500/);
+    expect(badge).toHaveTextContent(/0\.0135/);
+  });
 });

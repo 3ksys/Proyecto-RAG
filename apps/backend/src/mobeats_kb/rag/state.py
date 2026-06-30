@@ -35,6 +35,9 @@ class RAGState(TypedDict, total=False):
         answer:         Generated answer string (set by generator, F4).
         sources:        list[dict] citation records for the answer (set by generator).
         confidence:     Float in [0,1] — RRF-based confidence (set by reranker).
+        usage:          Token usage from the generation step, set by the generator node.
+                        Shape: ``{"model": str|None, "input_tokens": int, "output_tokens": int}``.
+                        Absent when the LLM adapter does not report token counts.
         test_case:      Dict of the test-case fixture for the validator node (F4).
         is_valid:       Bool result from the validator node (F4).
         issues:         list[str] of validation issue descriptions (F4).
@@ -53,6 +56,7 @@ class RAGState(TypedDict, total=False):
     answer: str | None
     sources: list[dict[str, Any]]
     confidence: float | None
+    usage: dict[str, Any]
     test_case: dict[str, Any]
     is_valid: bool | None
     issues: list[str]

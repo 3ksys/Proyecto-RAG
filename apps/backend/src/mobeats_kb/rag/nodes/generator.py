@@ -65,13 +65,21 @@ def make_generator(llm: LLMPort) -> Callable[[RAGState], Awaitable[dict[str, Any
 
             # El span llm.generate de ClaudeAdapter anidará bajo este span
             # por propagación de contexto OTel (AD-B7-2).
-            answer = await llm.generate(
+            result = await llm.generate_with_usage(
                 system=_GROUNDING_SYSTEM_PROMPT,
                 messages=[{"role": "user", "content": user_msg}],
             )
+            answer = result.text
 
             sources = [{"source_url": c.source_url, "chunk_index": c.chunk_index} for c in chunks]
 
-            return {"answer": answer, "sources": sources}
+            partial: dict[str, Any] = {"answer": answer, "sources": sources}
+            if result.input_tokens is not None:
+                partial["usage"] = {
+                    "model": result.model,
+                    "input_tokens": result.input_tokens,
+                    "output_tokens": result.output_tokens,
+                }
+            return partial
 
     return generator
