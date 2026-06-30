@@ -42,6 +42,12 @@ from mobeats_kb.ports.embedding_port import EmbeddingPort
 _EXPECTED_DIM = 1024
 # Cohere Embed v3 accepts at most 96 texts per invoke_model call.
 _COHERE_MAX_TEXTS = 96
+# Cohere Embed v3 en Bedrock valida maxLength=2048 CARACTERES por texto en el schema de entrada:
+# rechaza el request (ValidationException) ANTES de correr el modelo si algún texto se pasa. El
+# param truncate:"END" es a nivel modelo/tokens y NO salva esta validación de schema. Por eso
+# truncamos a 2048 chars como red de seguridad (el chunking ya debería entrar, pero un chunk
+# outlier no debe tumbar todo el batch).
+_COHERE_MAX_CHARS = 2048
 
 
 class BedrockEmbeddingAdapter(EmbeddingPort):
@@ -100,7 +106,10 @@ class BedrockEmbeddingAdapter(EmbeddingPort):
 
     async def _invoke(self, texts: list[str], model: str, *, input_type: str) -> list[list[float]]:
         """Run Bedrock invoke_model (Cohere) off the event loop; validate the response."""
-        body = json.dumps({"texts": texts, "input_type": input_type, "truncate": "END"})
+        # Red de seguridad: truncar a 2048 chars por texto (límite de schema de Cohere/Bedrock).
+        # No cambia la cantidad de textos → expected_count sigue siendo len(texts).
+        safe_texts = [t[:_COHERE_MAX_CHARS] for t in texts]
+        body = json.dumps({"texts": safe_texts, "input_type": input_type, "truncate": "END"})
         client = self._get_client()
         try:
             resp = await asyncio.to_thread(

@@ -196,11 +196,15 @@ async def run_ingest_source(
                 # the CharTokenCounter default.  Design §7 requires the tokenizer to be
                 # loaded once in _worker_startup (ctx["token_counter"]).  Per-job loading
                 # is NOT done here — if the key is absent the default is used.
+                # B8: chunk_size REDUCIDO a 300 tokens (vs el default 512). Cohere Embed v3 en
+                # Bedrock limita cada texto a 2048 CARACTERES; a 512 tokens los chunks (español/
+                # técnico) daban 2000-3450 chars → ValidationException. A 300 tokens entran cómodos
+                # en <2048 chars (y el adapter trunca a 2048 igual, como backstop).
                 token_counter = ctx.get("token_counter")
                 if token_counter is not None:
-                    chunking_service = ChunkingService(token_counter=token_counter)
+                    chunking_service = ChunkingService(chunk_size=300, token_counter=token_counter)
                 else:
-                    chunking_service = ChunkingService()
+                    chunking_service = ChunkingService(chunk_size=300)
 
                 # B4.7: Retrieve embedding + search adapters from ctx.
                 # _worker_startup (production) sets these from settings.

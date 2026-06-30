@@ -125,6 +125,22 @@ class TestEmbedBatch:
         assert out == []
         client.invoke_model.assert_not_called()
 
+    @pytest.mark.anyio
+    async def test_long_text_truncated_to_2048_chars(self) -> None:
+        """B8: un texto > 2048 chars se trunca a 2048 antes de mandarlo a Bedrock.
+
+        Cohere Embed v3 en Bedrock valida maxLength=2048 chars por texto (rechaza el request con
+        ValidationException ANTES de correr el modelo). Regresión del bug de ingesta de BRDs, donde
+        chunks de 2000-3450 chars tumbaban todo el batch. El conteo de textos NO cambia.
+        """
+        big = "x" * 3000
+        client = _fake_client({"embeddings": [_vec(), _vec()]})
+        await _adapter(client).embed_batch([big, "corto"])
+        body = json.loads(client.invoke_model.call_args.kwargs["body"])
+        assert len(body["texts"]) == 2
+        assert len(body["texts"][0]) == 2048
+        assert body["texts"][1] == "corto"
+
 
 class TestValidation:
     """Defensive validation (mirrors Ollama D1 / response-shape checks)."""
