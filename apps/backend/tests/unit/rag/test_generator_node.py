@@ -4,14 +4,16 @@ Strict TDD RED cycle: tests written BEFORE the implementation.
 Tests verify the make_generator factory and the returned async node.
 
 Node contract:
-  - Calls llm.generate() with a grounding system prompt containing "SOLO"
-    and "NUNCA inventes"
+  - Calls llm.generate_with_usage() with a grounding system prompt containing
+    "SOLO" and "NUNCA inventes"
   - Builds a user message numbering each RetrievedChunk by attribute access
     (NOT dict access)
   - Returns {"answer": str, "sources": list[dict]}
   - sources entries contain "source_url" and "chunk_index" only
-  - With empty chunks: still calls generate, sources=[]
+  - With empty chunks: still calls generate_with_usage, sources=[]
   - Propagates LLMResponseError (fail-closed)
+  - When generate_with_usage returns tokens → "usage" key present in result
+  - When generate_with_usage returns no tokens → "usage" key absent
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError
+from mobeats_kb.ports.llm_port import LLMPort, LLMResponseError, LLMResult
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
 from mobeats_kb.rag.state import RAGState
 
@@ -58,7 +60,7 @@ def _make_state(
 
 def _make_llm(return_value: str = "La respuesta es 42.") -> AsyncMock:
     mock = AsyncMock(spec=LLMPort)
-    mock.generate.return_value = return_value
+    mock.generate_with_usage.return_value = LLMResult(text=return_value)
     return mock
 
 
@@ -96,7 +98,7 @@ async def test_generator_returns_answer_and_sources():
 
     assert result["answer"] == answer_text
     assert result["sources"] == [{"source_url": "/docs/teoria/acordes", "chunk_index": 3}]
-    llm.generate.assert_called_once()
+    llm.generate_with_usage.assert_called_once()
 
 
 # ===========================================================================
@@ -118,7 +120,7 @@ async def test_generator_with_empty_chunks_declares_no_context():
 
     assert result["answer"] == no_context_reply
     assert result["sources"] == []
-    llm.generate.assert_called_once()
+    llm.generate_with_usage.assert_called_once()
 
 
 # ===========================================================================
@@ -165,8 +167,9 @@ async def test_generator_system_prompt_contains_grounding_instruction():
 
     await node(state)
 
-    system_arg = llm.generate.call_args.kwargs.get(
-        "system", llm.generate.call_args.args[0] if llm.generate.call_args.args else ""
+    system_arg = llm.generate_with_usage.call_args.kwargs.get(
+        "system",
+        llm.generate_with_usage.call_args.args[0] if llm.generate_with_usage.call_args.args else "",
     )
     assert "SOLO" in system_arg, f"Expected 'SOLO' in system prompt, got: {system_arg!r}"
     assert "NUNCA inventes" in system_arg, (
@@ -185,9 +188,57 @@ async def test_generator_propagates_llm_response_error():
     from mobeats_kb.rag.nodes.generator import make_generator
 
     llm = AsyncMock(spec=LLMPort)
-    llm.generate.side_effect = LLMResponseError("unexpected response")
+    llm.generate_with_usage.side_effect = LLMResponseError("unexpected response")
     node = make_generator(llm)
     state = _make_state(reranked_chunks=[_chunk()])
 
     with pytest.raises(LLMResponseError):
         await node(state)
+
+
+# ===========================================================================
+# Requirement: generator-includes-usage-when-tokens-reported
+# ===========================================================================
+
+
+@pytest.mark.asyncio
+async def test_generator_includes_usage_when_tokens_reported():
+    """When generate_with_usage returns tokens, result contains 'usage' dict."""
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    llm = AsyncMock(spec=LLMPort)
+    llm.generate_with_usage.return_value = LLMResult(
+        text="Respuesta con tokens.",
+        model="us.anthropic.claude-sonnet-4-6",
+        input_tokens=1840,
+        output_tokens=500,
+    )
+    node = make_generator(llm)
+    state = _make_state(reranked_chunks=[_chunk()])
+
+    result = await node(state)
+
+    assert "usage" in result, "Expected 'usage' key in result when tokens are reported"
+    assert result["usage"] == {
+        "model": "us.anthropic.claude-sonnet-4-6",
+        "input_tokens": 1840,
+        "output_tokens": 500,
+    }
+
+
+@pytest.mark.asyncio
+async def test_generator_omits_usage_when_no_tokens():
+    """When generate_with_usage returns no tokens (None), 'usage' is NOT in result."""
+    from mobeats_kb.rag.nodes.generator import make_generator
+
+    llm = AsyncMock(spec=LLMPort)
+    # LLMResult with tokens=None (default _make_llm behavior)
+    llm.generate_with_usage.return_value = LLMResult(text="Sin tokens.", model=None)
+    node = make_generator(llm)
+    state = _make_state(reranked_chunks=[_chunk()])
+
+    result = await node(state)
+
+    assert "usage" not in result, (
+        f"Expected 'usage' to be absent when no tokens reported. Got: {result}"
+    )

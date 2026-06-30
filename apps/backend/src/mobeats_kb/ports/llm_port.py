@@ -15,7 +15,29 @@ from __future__ import annotations
 
 import abc
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass(frozen=True)
+class LLMResult:
+    """Value object returned by generate_with_usage().
+
+    Carries the generated text plus optional token usage metadata from the LLM
+    provider. Adapters that cannot report usage leave ``model``, ``input_tokens``,
+    and ``output_tokens`` as ``None``.
+
+    Attributes:
+        text: The generated text (concatenated from all text blocks).
+        model: The model id used for generation (as returned by the provider).
+        input_tokens: Number of input tokens consumed, or ``None`` if not reported.
+        output_tokens: Number of output tokens generated, or ``None`` if not reported.
+    """
+
+    text: str
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class LLMError(Exception):
@@ -70,6 +92,35 @@ class LLMPort(abc.ABC):
         nunca ``await`` — por lo que el contrato runtime es idéntico.
         """
         ...
+
+    async def generate_with_usage(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> LLMResult:
+        """Generate a text completion and return usage metadata alongside the text.
+
+        Variante usage-aware usada por el nodo generator para mostrar tokens+costo
+        en el chat; adapters que pueden reportar usage la overridean.
+
+        Default implementation delegates to ``generate()`` and wraps the result
+        in an ``LLMResult`` with ``model``, ``input_tokens``, and ``output_tokens``
+        set to ``None``. Adapters that can report token usage (e.g. BedrockAdapter,
+        ClaudeAdapter) should override this method.
+
+        Args:
+            system: System prompt string.
+            messages: List of message dicts with ``role`` and ``content`` keys.
+            max_tokens: Maximum tokens to generate (default 2048).
+            temperature: Sampling temperature (default 0.0).
+
+        Returns:
+            An ``LLMResult`` with the generated text and optional usage info.
+        """
+        text = await self.generate(system, messages, max_tokens, temperature)
+        return LLMResult(text=text)
 
     @abc.abstractmethod
     async def generate_tool(

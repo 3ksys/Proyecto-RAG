@@ -14,6 +14,7 @@ import type {
   QueryRequest,
   QueryResponse,
   QuerySource,
+  QueryUsage,
   ValidateRequest,
   ValidateResponse,
   CreateSourceRequest,
@@ -52,6 +53,26 @@ const querySource: QuerySource = {
 };
 
 // ---------------------------------------------------------------------------
+// QueryUsage — correct shape
+// ---------------------------------------------------------------------------
+const queryUsage: QueryUsage = {
+  input_tokens: 2000,
+  output_tokens: 500,
+  total_tokens: 2500,
+  cost_usd: 0.0135,
+  model: "us.anthropic.claude-sonnet-4-6",
+};
+
+// model is string | null — null is valid
+const queryUsageNullModel: QueryUsage = {
+  input_tokens: 100,
+  output_tokens: 50,
+  total_tokens: 150,
+  cost_usd: 0.0009,
+  model: null,
+};
+
+// ---------------------------------------------------------------------------
 // QueryResponse — correct shape
 // ---------------------------------------------------------------------------
 const queryResp: QueryResponse = {
@@ -59,6 +80,7 @@ const queryResp: QueryResponse = {
   sources: [querySource],
   status: "ok",
   confidence: 0.85,
+  usage: queryUsage,
 };
 
 const queryRespNull: QueryResponse = {
@@ -66,6 +88,7 @@ const queryRespNull: QueryResponse = {
   sources: [],
   status: "ok",
   confidence: null,
+  usage: null,
 };
 
 const queryRespLowConf: QueryResponse = {
@@ -73,6 +96,7 @@ const queryRespLowConf: QueryResponse = {
   sources: [],
   status: "ok",
   confidence: 0.0,
+  usage: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -248,7 +272,14 @@ const _badQuerySource: QuerySource = { chunk_index: 0 };
 
 // confidence is number | null, never string
 // @ts-expect-error confidence must not be a string
-const _badQueryResp: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: "high" };
+const _badQueryResp: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: "high", usage: null };
+
+// usage.cost_usd is number, never string. All other usage fields are valid;
+// the ONLY error is cost_usd being a string. Kept on ONE line so the type error
+// lands on the line immediately after the directive (multiline literals shift the
+// error onto the offending property line, leaving the directive unused).
+// @ts-expect-error usage.cost_usd must not be a string
+const _badQueryUsage: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: 0.5, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, cost_usd: "caro", model: null } };
 
 // ---------------------------------------------------------------------------
 // Export all fixtures to prevent "unused variable" errors
@@ -258,6 +289,8 @@ export {
   queryReq,
   queryReqMinimal,
   querySource,
+  queryUsage,
+  queryUsageNullModel,
   queryResp,
   queryRespNull,
   queryRespLowConf,
@@ -287,4 +320,5 @@ export {
   _badCreateSource,
   _badQuerySource,
   _badQueryResp,
+  _badQueryUsage,
 };

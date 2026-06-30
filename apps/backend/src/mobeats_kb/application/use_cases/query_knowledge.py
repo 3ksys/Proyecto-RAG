@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from mobeats_kb.application.services.pricing import estimate_generation_cost_usd
 from mobeats_kb.rag.graph import build_graph
 
 
@@ -72,8 +73,22 @@ class QueryKnowledgeUseCase:
                 "top_k": top_k,
             }
         )
+        usage_raw = result.get("usage")
+        usage: dict[str, Any] | None = None
+        if usage_raw and usage_raw.get("input_tokens") is not None:
+            it: int = usage_raw["input_tokens"]
+            ot: int = usage_raw["output_tokens"]
+            cost = estimate_generation_cost_usd(usage_raw.get("model"), it, ot)
+            usage = {
+                "input_tokens": it,
+                "output_tokens": ot,
+                "total_tokens": it + ot,
+                "cost_usd": round(cost, 6),
+                "model": usage_raw.get("model"),
+            }
         return {
             "answer": result.get("answer"),
             "sources": result.get("sources", []),
             "confidence": result.get("confidence"),
+            "usage": usage,
         }

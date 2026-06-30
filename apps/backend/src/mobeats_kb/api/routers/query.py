@@ -115,5 +115,6 @@ async def query_knowledge_base(
         answer=result["answer"],
         sources=result["sources"],
         confidence=result["confidence"],
+        usage=result.get("usage"),  # Pydantic coerces dict → UsageInfo; None when not reported
         status="ok",
     )

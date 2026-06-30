@@ -50,6 +50,7 @@ const MOCK_RESPONSE: QueryResponse = {
   sources: [{ source_url: "s3://bucket/doc.pdf", chunk_index: 1 }],
   status: "ok",
   confidence: 0.82,
+  usage: null,
 };
 
 // ---------------------------------------------------------------------------
