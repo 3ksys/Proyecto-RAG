@@ -1,22 +1,29 @@
 ################################################################################
-# Certificado TLS del frontend (ej. rag-kb-dev.mobeats.io) para el ALB HTTPS.
+# TLS (ACM) + validación DNS (Route53) — wildcard *.<zona> para el ALB HTTPS.
 #
-# Cognito exige callback HTTPS para CUALQUIER host que no sea localhost, así que el
-# frontend deployado necesita TLS en el ALB. El cert es REGIONAL (us-east-1, la misma
-# región del ALB).
+# La hosted zone (var.dns_zone_name, ej. tekiio.mobeats.io) vive en Route53 EN ESTA
+# cuenta, así que la validación del cert es AUTOMÁTICA: terraform crea el CNAME de
+# validación en Route53 y aws_acm_certificate_validation BLOQUEA el apply hasta ISSUED.
+# (Reemplaza el flujo anterior de DNS externo + validación manual.)
 #
-# DNS EXTERNO: mobeats.io NO está en Route53 de esta cuenta → la validación es MANUAL.
-# Terraform crea el cert en PENDING_VALIDATION y expone los CNAME de validación
-# (output `frontend_cert_validation`). El operador los carga en el DNS de mobeats.io;
-# ACM valida async → ISSUED. A propósito NO se usa `aws_acm_certificate_validation`:
-# bloquearía el apply esperando un registro que se crea fuera de terraform.
+# Cert REGIONAL en us-east-1 (misma región del ALB). El wildcard *.<zona> cubre el
+# frontend (rag-kb-dev.<zona>) y el api (api-rag-kb-dev.<zona>) con UN solo certificado.
+# Cognito exige callback HTTPS para cualquier host que no sea localhost → el frontend
+# deployado necesita TLS en el ALB.
 #
-# Gateado por `frontend_domain != ""` para no romper entornos sin dominio.
+# Gateado por dns_zone_name != "" (entornos sin dominio no crean nada).
 ################################################################################
-resource "aws_acm_certificate" "frontend" {
-  count = var.frontend_domain != "" ? 1 : 0
 
-  domain_name       = var.frontend_domain
+data "aws_route53_zone" "main" {
+  count        = var.dns_zone_name != "" ? 1 : 0
+  name         = var.dns_zone_name
+  private_zone = false
+}
+
+resource "aws_acm_certificate" "frontend" {
+  count = var.dns_zone_name != "" ? 1 : 0
+
+  domain_name       = "*.${var.dns_zone_name}"
   validation_method = "DNS"
 
   lifecycle {
@@ -24,6 +31,32 @@ resource "aws_acm_certificate" "frontend" {
   }
 
   tags = {
-    Name = "${var.project}-${var.environment}-frontend"
+    Name = "${var.project}-${var.environment}-wildcard"
   }
+}
+
+# Registros CNAME de validación en Route53 (automático — un registro por SAN del cert).
+resource "aws_route53_record" "cert_validation" {
+  for_each = var.dns_zone_name == "" ? {} : {
+    for o in aws_acm_certificate.frontend[0].domain_validation_options : o.domain_name => {
+      name  = o.resource_record_name
+      type  = o.resource_record_type
+      value = o.resource_record_value
+    }
+  }
+
+  zone_id         = data.aws_route53_zone.main[0].zone_id
+  name            = each.value.name
+  type            = each.value.type
+  records         = [each.value.value]
+  ttl             = 60
+  allow_overwrite = true
+}
+
+# Bloquea el apply hasta que ACM valide el cert (estado ISSUED).
+resource "aws_acm_certificate_validation" "frontend" {
+  count = var.dns_zone_name != "" ? 1 : 0
+
+  certificate_arn         = aws_acm_certificate.frontend[0].arn
+  validation_record_fqdns = [for r in aws_route53_record.cert_validation : r.fqdn]
 }

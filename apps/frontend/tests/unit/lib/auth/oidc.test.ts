@@ -111,9 +111,10 @@ describe("login", () => {
 // ---------------------------------------------------------------------------
 
 describe("handleCallback", () => {
-  it("test_handle_callback_calls_set_session_with_access_token", async () => {
+  it("test_handle_callback_calls_set_session_with_id_token", async () => {
+    // El backend valida aud + custom claims que SOLO trae el ID token de Cognito (no el access).
     mockSigninRedirectCallback.mockResolvedValueOnce({
-      access_token: VALID_JWT,
+      id_token: VALID_JWT,
       profile: { sub: "u-1" },
     });
 
@@ -129,7 +130,7 @@ describe("handleCallback", () => {
   // Scenario: handleCallback redirige a /chat tras exito
   it("test_handle_callback_redirects_to_chat_on_success", async () => {
     mockSigninRedirectCallback.mockResolvedValueOnce({
-      access_token: VALID_JWT,
+      id_token: VALID_JWT,
       profile: { sub: "u-1" },
     });
 
@@ -163,7 +164,7 @@ describe("handleCallback", () => {
 
 describe("silentRenew", () => {
   it("test_silent_renew_calls_set_session_with_new_token", async () => {
-    mockSigninSilent.mockResolvedValueOnce({ access_token: NEW_JWT });
+    mockSigninSilent.mockResolvedValueOnce({ id_token: NEW_JWT });
 
     const setSessionSpy = vi.spyOn(authStore.getState(), "setSession");
 
@@ -234,6 +235,38 @@ describe("logout", () => {
     await logout();
 
     expect(mockSignoutRedirect).toHaveBeenCalledWith({ id_token_hint: "id-tok-xyz" });
+  });
+
+  // Scenario: con NEXT_PUBLIC_COGNITO_DOMAIN (perfil AWS) el logout NO usa signoutRedirect
+  // (Cognito no expone end_session_endpoint) sino su /logout propio del hosted UI.
+  it("test_logout_uses_cognito_logout_endpoint_when_domain_set", async () => {
+    authStore.getState().setSession(VALID_JWT);
+    const assignSpy = vi.fn();
+    const originalLocation = window.location;
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: { ...originalLocation, origin: "https://rag-kb-dev.tekiio.mobeats.io", assign: assignSpy },
+    });
+    const prevDomain = process.env.NEXT_PUBLIC_COGNITO_DOMAIN;
+    process.env.NEXT_PUBLIC_COGNITO_DOMAIN = "mobeats-kb-dev.auth.us-east-1.amazoncognito.com";
+    const clearSpy = vi.spyOn(authStore.getState(), "clear");
+
+    try {
+      const { logout } = await import("@/lib/auth/oidc");
+      await logout();
+
+      expect(clearSpy).toHaveBeenCalled();
+      expect(mockSignoutRedirect).not.toHaveBeenCalled();
+      expect(assignSpy).toHaveBeenCalledOnce();
+      const url = assignSpy.mock.calls[0][0] as string;
+      expect(url).toContain("https://mobeats-kb-dev.auth.us-east-1.amazoncognito.com/logout");
+      expect(url).toContain("client_id=");
+      expect(url).toContain("logout_uri=https%3A%2F%2Frag-kb-dev.tekiio.mobeats.io");
+    } finally {
+      Object.defineProperty(window, "location", { configurable: true, value: originalLocation });
+      if (prevDomain === undefined) delete process.env.NEXT_PUBLIC_COGNITO_DOMAIN;
+      else process.env.NEXT_PUBLIC_COGNITO_DOMAIN = prevDomain;
+    }
   });
 });
 

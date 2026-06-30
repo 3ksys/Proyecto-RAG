@@ -33,11 +33,15 @@ ARG NEXT_PUBLIC_API_URL=http://localhost:8000
 ARG NEXT_PUBLIC_OIDC_ISSUER=http://localhost:8080/realms/mobeats
 ARG NEXT_PUBLIC_OIDC_CLIENT_ID=mobeats-frontend
 ARG NEXT_PUBLIC_OIDC_REDIRECT_URI=http://localhost:3000/auth/callback
+# Hosted UI domain de Cognito para el logout (Cognito no expone end_session_endpoint).
+# Vacío en local/Keycloak → el frontend cae al SLO estándar (signoutRedirect).
+ARG NEXT_PUBLIC_COGNITO_DOMAIN=
 
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
 ENV NEXT_PUBLIC_OIDC_ISSUER=$NEXT_PUBLIC_OIDC_ISSUER
 ENV NEXT_PUBLIC_OIDC_CLIENT_ID=$NEXT_PUBLIC_OIDC_CLIENT_ID
 ENV NEXT_PUBLIC_OIDC_REDIRECT_URI=$NEXT_PUBLIC_OIDC_REDIRECT_URI
+ENV NEXT_PUBLIC_COGNITO_DOMAIN=$NEXT_PUBLIC_COGNITO_DOMAIN
 
 # Disable Next.js telemetry during CI builds
 ENV NEXT_TELEMETRY_DISABLED=1

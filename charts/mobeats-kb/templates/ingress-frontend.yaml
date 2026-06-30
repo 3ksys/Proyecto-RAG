@@ -1,0 +1,38 @@
+{{- if .Values.frontend.ingress.enabled -}}
+{{- /*
+ingress-frontend.yaml — Ingress del frontend (Fase F). Espeja ingress.yaml (api) pero
+apunta al service mobeats-kb-frontend.
+
+AWS dev: ingressClassName alb + annotations alb.ingress.kubernetes.io/*. Comparte UN ALB
+con el ingress del api vía alb.ingress.kubernetes.io/group.name (IngressGroup): mismo ALB,
+ruteo por HOST (rag-kb-dev.<zona> -> frontend, api-rag-kb-dev.<zona> -> api). HTTPS 443 con
+el cert wildcard (certificate-arn) + redirect 80->443 + filtro por IP (inbound-cidrs).
+Cognito exige callback HTTPS para el frontend deployado -> de ahí el TLS.
+*/ -}}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: mobeats-kb-frontend
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" | quote }}
+  labels:
+    {{- include "mobeats-kb.componentLabels" (dict "component" "frontend" "root" .) | nindent 4 }}
+  {{- with .Values.frontend.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  ingressClassName: {{ .Values.frontend.ingress.className | default "nginx" }}
+  rules:
+    - http:
+        paths:
+          - path: {{ .Values.frontend.ingress.path | default "/" | quote }}
+            pathType: Prefix
+            backend:
+              service:
+                name: mobeats-kb-frontend
+                port:
+                  name: http
+      {{- with .Values.frontend.ingress.host }}
+      host: {{ . | quote }}
+      {{- end }}
+{{- end }}

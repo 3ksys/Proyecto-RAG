@@ -68,18 +68,20 @@ build:api:
 
 build:frontend:
   extends: .buildkit_ecr
-  # MANUAL: el frontend embebe NEXT_PUBLIC_* en BUILD TIME (Next.js standalone). Para dev el
-  # acceso es por PORT-FORWARD + localhost (decisión Fase F cerrada), así que los 4 build-args
-  # son valores fijos de localhost. Cuando dev tenga dominio propio, sobreescribí
-  # NEXT_PUBLIC_API_URL y NEXT_PUBLIC_OIDC_REDIRECT_URI en Settings > CI/CD > Variables (las
-  # project vars tienen PRECEDENCIA sobre estas del job) — sin tocar este archivo.
+  # Fase F: el frontend embebe NEXT_PUBLIC_* en BUILD TIME (Next.js standalone). Apuntan al
+  # dominio real de dev (HTTPS): el api por su subdominio y el callback OIDC por el del sitio.
+  # DEBEN coincidir con frontend.env en charts/mobeats-kb/values-dev.yaml. Para overridear sin
+  # tocar este archivo: Settings > CI/CD > Variables (las project vars tienen PRECEDENCIA).
   variables:
     BUILD_CONTEXT: "$CI_PROJECT_DIR/apps/frontend"
     IMAGE_NAME: "mobeats-kb-dev/frontend"
-    NEXT_PUBLIC_API_URL: "http://localhost:8000"
+    NEXT_PUBLIC_API_URL: "https://api-rag-kb-dev.tekiio.mobeats.io"
     NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
     NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
-    NEXT_PUBLIC_OIDC_REDIRECT_URI: "http://localhost:3000/auth/callback"
+    NEXT_PUBLIC_OIDC_REDIRECT_URI: "https://rag-kb-dev.tekiio.mobeats.io/auth/callback"
+    # Hosted UI de Cognito (para el logout). VERIFICAR con `terraform output
+    # cognito_hosted_ui_domain` — debe coincidir con el dominio del user pool.
+    NEXT_PUBLIC_COGNITO_DOMAIN: "mobeats-kb-dev.auth.us-east-1.amazoncognito.com"
   script:
     - |
       buildctl-daemonless.sh build \
@@ -90,8 +92,8 @@ build:frontend:
         --opt build-arg:NEXT_PUBLIC_OIDC_ISSUER="$NEXT_PUBLIC_OIDC_ISSUER" \
         --opt build-arg:NEXT_PUBLIC_OIDC_CLIENT_ID="$NEXT_PUBLIC_OIDC_CLIENT_ID" \
         --opt build-arg:NEXT_PUBLIC_OIDC_REDIRECT_URI="$NEXT_PUBLIC_OIDC_REDIRECT_URI" \
+        --opt build-arg:NEXT_PUBLIC_COGNITO_DOMAIN="$NEXT_PUBLIC_COGNITO_DOMAIN" \
         --output type=image,name="${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}",push=true
-  rules:
-    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
-      when: manual
-      allow_failure: true
+  # Sin override de rules → hereda las de .buildkit_ecr: AUTOMÁTICO en push a dev. El frontend
+  # ahora se deploya en el cluster, así que su imagen debe existir en cada pipeline de dev
+  # (deploy:dev lo necesita vía needs).

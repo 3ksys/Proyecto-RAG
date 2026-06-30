@@ -217,18 +217,36 @@ export async function silentRenew(
 }
 
 // ---------------------------------------------------------------------------
-// logout — clears local state and redirects to Keycloak SLO
+// logout — clears local state and redirects to the IdP logout
 // ---------------------------------------------------------------------------
 
 /**
- * Logs out: clears authStore (memory + sessionStorage), then redirects to Keycloak
- * Single Logout (SLO) via signoutRedirect.
+ * Logs out: clears authStore (memory + sessionStorage), then redirects to the IdP logout.
+ *
+ * Cognito NO publica `end_session_endpoint` en su OIDC discovery → `signoutRedirect()` (que
+ * lo resuelve del discovery) ROMPE contra Cognito. Cuando hay un hosted UI domain de Cognito
+ * (NEXT_PUBLIC_COGNITO_DOMAIN, perfil AWS) usamos su endpoint propio:
+ *   GET https://<domain>/logout?client_id=<id>&logout_uri=<origen>
+ * El logout_uri (window.location.origin) DEBE estar en los logout_urls del app client
+ * (ver cognito_logout_urls en dev.tfvars). Sin ese dominio (local / Keycloak) se usa el SLO
+ * estándar via signoutRedirect.
  */
 export async function logout(): Promise<void> {
   authStore.getState().clear();
 
+  const cognitoDomain = process.env.NEXT_PUBLIC_COGNITO_DOMAIN ?? "";
+  if (cognitoDomain) {
+    const clientId = process.env.NEXT_PUBLIC_OIDC_CLIENT_ID ?? "";
+    const logoutUri = window.location.origin;
+    window.location.assign(
+      `https://${cognitoDomain}/logout?client_id=${encodeURIComponent(clientId)}` +
+        `&logout_uri=${encodeURIComponent(logoutUri)}`
+    );
+    return;
+  }
+
+  // Local / Keycloak: SLO estándar (resuelve end_session_endpoint del discovery).
   const manager = getUserManager();
-  // Get id_token_hint from current user object if available
   const user = await manager.getUser().catch(() => null);
   await manager.signoutRedirect(
     user?.id_token ? { id_token_hint: user.id_token } : undefined
