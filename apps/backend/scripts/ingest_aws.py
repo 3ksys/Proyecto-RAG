@@ -27,14 +27,20 @@ worker usa (claims.project_ids[0]).
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 import boto3
+
+# El port-forward del api a veces parpadea/cae a mitad de un batch (RemoteDisconnected). El POST
+# se reintenta con backoff; combinado con un port-forward self-healing (loop) el batch sobrevive.
+_POST_RETRIES = 4
 
 _DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 CONTENT_TYPES: dict[str, str] = {
@@ -95,21 +101,35 @@ def main() -> None:
         body = json.dumps(
             {"name": path.stem, "config": {"type": "manual", "filename": path.name, "content_type": ct}}
         ).encode()
-        req = urllib.request.Request(
-            f"{api}/projects/{project_id}/sources",
-            data=body,
-            headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
-            method="POST",
-        )
-        try:
-            with urllib.request.urlopen(req) as resp:  # noqa: S310 - URL fija (localhost port-forward)
-                data = json.loads(resp.read())
-        except urllib.error.HTTPError as exc:
-            detail = exc.read().decode(errors="replace")[:300]
-            print(f"  ERROR {path.name}: POST {exc.code} → {detail}")
-            continue
-        except urllib.error.URLError as exc:
-            sys.exit(f"  ERROR de conexión a {api} ({exc}). ¿Está arriba el port-forward del api?")
+        data: dict | None = None
+        last_err: Exception | None = None
+        for attempt in range(1, _POST_RETRIES + 1):
+            req = urllib.request.Request(
+                f"{api}/projects/{project_id}/sources",
+                data=body,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310 - URL fija (port-forward)
+                    data = json.loads(resp.read())
+                break
+            except urllib.error.HTTPError as exc:
+                # Error HTTP (401/403/422/5xx) → no es transient, no reintentar.
+                print(f"  ERROR {path.name}: POST {exc.code} → {exc.read().decode(errors='replace')[:300]}")
+                break
+            except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as exc:
+                # Conexión cortada (port-forward parpadeó) → reintentar con backoff.
+                last_err = exc
+                if attempt < _POST_RETRIES:
+                    time.sleep(min(2 * attempt, 8))
+        if data is None:
+            if last_err is not None:
+                print(
+                    f"  ERROR {path.name}: conexión falló tras {_POST_RETRIES} intentos "
+                    f"({last_err}). ¿El port-forward del api está arriba?"
+                )
+            continue  # saltear este archivo, seguir con el resto (no tumbar el batch)
 
         source_id = data.get("source_id")
         if not source_id:
