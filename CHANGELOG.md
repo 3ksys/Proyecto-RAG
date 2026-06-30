@@ -12,14 +12,17 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
-Despliegue en AWS (**Bloque 8**) — *en progreso*. Slice de **embeddings por Amazon Bedrock** + la
-**infra de red** del cluster en `dev`, sin tocar el dominio ni el índice `pgvector(1024)`. El RAG en AWS
-deja de depender de Ollama self-hosted: los embeddings van por **Cohere Embed Multilingual v3** en Bedrock
-a demanda (pay-per-use), detrás del mismo `EmbeddingPort` (segundo adaptador + switch por provider —
-demostración del patrón hexagonal). Operativo en AWS: **model access** de Bedrock habilitado en `us-east-1`
-(`cohere.embed-multilingual-v3` + `anthropic.claude-sonnet-4-6`); infra de red aplicada por CI (OIDC).
-Verificado con Strict TDD (615 unit tests verdes). **Pendiente para cerrar B8:** deploy de la app
-(imágenes ECR → add-ons → secrets → Helm → DNS).
+## [0.9.0] - 2026-06-30
+
+Despliegue en AWS (**Bloque 8**). El RAG completo corre en **Amazon EKS** (`dev`, cuenta 828876761290,
+`us-east-1`) sobre servicios **managed** (RDS Postgres+pgvector, ElastiCache Valkey, OpenSearch, S3, Amazon
+Bedrock, Cognito) y un **frontend público con HTTPS + login Cognito + filtro por IP + DNS**. El despliegue es
+**CI-driven end-to-end**: imágenes a ECR con BuildKit/OIDC, `plan`/`apply` de Terraform por OIDC, y
+`deploy:dev` (Helm) atravesando el endpoint **privado** del EKS por un **túnel SSM** desde el runner (sin
+bastion, sin exponer el API server). El RAG en AWS deja de depender de Ollama self-hosted: los embeddings van
+por **Cohere Embed Multilingual v3** en Bedrock a demanda, detrás del mismo `EmbeddingPort` (segundo adaptador
++ switch por provider — demostración del patrón hexagonal), sin tocar el dominio ni el índice `pgvector(1024)`.
+Verificado con Strict TDD; **demo end-to-end OK** (login → chat citado con badge de tokens/costo → logout).
 
 ### Added
 
@@ -48,6 +51,41 @@ Verificado con Strict TDD (615 unit tests verdes). **Pendiente para cerrar B8:**
   **validado en el CI** (imagen `mobeats-kb-dev/api` pusheada a ECR). `build:frontend` pasa los `NEXT_PUBLIC_*`
   como build-args (OIDC de Cognito ya cableado; `API_URL`/`REDIRECT_URI` esperan el dominio de dev, con un
   guard que falla claro si faltan — Next.js los embebe en build-time).
+- **Add-ons del cluster por IRSA (Fase C, B8)** — **AWS Load Balancer Controller** (provisiona los ALB de los
+  Ingress) y **EBS CSI driver** (volúmenes EBS), instalados por Helm con **IRSA** (roles `terraform` dedicados,
+  `use_name_prefix=false` → nombre exacto para anotar el SA, sin claves estáticas). **SSM** habilitado en el
+  node group de la app → acceso al endpoint **privado** del EKS sin bastion (base del túnel del CI). Jobs CI
+  `addons:preflight` (valida `kubectl` contra el cluster privado) y `addons:runner-netinfo` (diagnostica la red
+  del runner). Values + runbook de los 3 add-ons.
+- **Migración de datos + secrets gestionados (Fase D, B8)** — **External Secrets Operator** sincroniza AWS
+  Secrets Manager → K8s Secrets (postgres/valkey/app), sin secretos en el chart. **Job de migración Alembic**
+  (con `alembic.ini` en la imagen del api) corre las migraciones contra RDS antes del rollout. Node group a
+  **Graviton arm64** (`m7g`) — alinea la arquitectura con las imágenes buildeadas en el runner arm64.
+- **Chart listo para AWS (Fase E, B8)** — `values-dev.yaml`: SA del backend con **IRSA** (Bedrock/S3/OpenSearch
+  sin claves), env vars de Bedrock/OpenSearch, in-cluster deps OFF (managed services) y `frontend` toggle.
+  `ExternalSecret` `app-secret` para los secretos de la app + runbook de preparación en CloudShell.
+- **Auth real con Cognito (Fase F, B8)** — **Cognito** como IdP en AWS (reemplaza Keycloak): **Pre-Token-
+  Generation Lambda (V2_0)** inyecta los custom claims (`org_id`, `project_ids`, `roles_json`) en el ID token;
+  el backend valida el **ID token** (no el access token — el `aud` + los custom claims SOLO viven ahí) y acepta
+  `at_hash` (`verify_at_hash=False`, Cognito lo incluye). Logout por el **hosted UI de Cognito** (`/logout`)
+  porque Cognito no expone `end_session_endpoint` (gateado por `NEXT_PUBLIC_COGNITO_DOMAIN` → fallback a
+  `signoutRedirect` en local/Keycloak). Seed Job org+project para las FK de `sources`/`chunks`.
+- **Frontend público con HTTPS + DNS (Fase F, B8)** — frontend deployado en el cluster, servido por un **ALB
+  compartido** (`IngressGroup` vía `alb.ingress.kubernetes.io/group.name`) con **host-based routing**:
+  `rag-kb-dev.tekiio.mobeats.io` (frontend) y `api-rag-kb-dev.tekiio.mobeats.io` (api) en un único ALB. **Cert
+  ACM wildcard** `*.tekiio.mobeats.io` **auto-validado por Route53** (DNS validation, bloquea hasta `ISSUED`);
+  redirect 80→443 (`ssl-redirect`) y **filtro por IP** (`inbound-cidrs`). DNS por registros **ALIAS A** en
+  Route53 → ALB. Terraform: `data` de la hosted zone, cert + validación, callbacks/logout HTTPS de Cognito.
+- **Deploy CI-driven por túnel SSM (B8)** — `deploy:dev` (Helm, manual) corre desde el runner contra el endpoint
+  **privado** del EKS abriendo un **port-forward SSM** (`AWS-StartPortForwardingSessionToRemoteHost`) a través
+  de un **jump host** del cluster (descubierto por tag `eks:cluster-name` + `SSM Online`) → `localhost:6443`.
+  `helm upgrade --install --atomic` con rollout de api/worker/frontend. Auth OIDC (sin claves); imágenes
+  verificadas en ECR antes del deploy.
+- **Tokens usados + costo de generación en el chat (B8)** — `LLMResult` (texto + modelo + `input_tokens`/
+  `output_tokens`) en `LLMPort`; `generate_with_usage` en `BedrockAdapter` (lee `resp.usage`, fuente única);
+  servicio `pricing.estimate_generation_cost_usd` (rates por modelo: `claude-sonnet-4-6` $3/$15 por 1M). El
+  `usage` se propaga por el `RAGState` → `QueryResponse` → **badge** inline en el frontend
+  (`N tokens (entrada · salida) · ~US$ · modelo`). Solo generación (no embeddings).
 
 ### Changed
 
@@ -57,6 +95,11 @@ Verificado con Strict TDD (615 unit tests verdes). **Pendiente para cerrar B8:**
   reflejan embeddings por Bedrock + node group Ollama eliminado.
 - **Tracking openspec reconciliado** — `bloque-3-api-ingesta` y `bloque-4-embeddings`: tasks marcadas como
   hechas (releases `v0.4.0`/`v0.5.0`), que estaban sin marcar pese al código en `main`.
+- **Despliegue CI-driven sobre EKS privado (B8)** — el endpoint del API server queda **privado** (sin acceso
+  público); `plan`/`apply` (Terraform) y `deploy:dev` (Helm) corren por OIDC desde el CI, el deploy a través del
+  túnel SSM. No hay `kubectl` manual contra el cluster en el flujo normal.
+- **OpenSearch best-effort en AWS (B8)** — ingesta y query **degradan a semantic-only** (pgvector) si OpenSearch
+  no responde, en vez de romper el pipeline. El retrieval híbrido (BM25 + SigV4) queda como deuda (ver abajo).
 
 ### Removed
 
@@ -71,6 +114,44 @@ Verificado con Strict TDD (615 unit tests verdes). **Pendiente para cerrar B8:**
   **multi-plataforma** (incluido `linux_arm64`, el runner del CI). El lock estaba en `6.51.0` pero la config
   requiere `>= 6.52.0` (módulo eks v21.24), así que `terraform init` sin `-upgrade` fallaba con
   `control_plane_egress_mode is not expected` (el CI lo tapaba con `-upgrade`).
+- **`exec format error` en AWS (Fase D, B8)** — el node group estaba en `x86_64` y las imágenes se buildean
+  `arm64` en el runner Graviton; se pasó el node group a **Graviton arm64**.
+- **URL de Alembic con passwords URL-encoded (Fase D, B8)** — se escapa `%` en la URL (el `ConfigParser` de
+  `alembic.ini` interpola `%`), evitando que passwords con caracteres especiales rompan la migración.
+- **Rol de app compatible con RDS (Fase D, B8)** — re-assert del rol `mobeats_app` gateado por superuser
+  condicional (RDS no otorga `SUPERUSER`).
+- **Valkey auth token URL-safe (Fase E, B8)** — token generado sin caracteres especiales (`special=false`) para
+  que `REDIS_URL` no se corrompa al parsearse.
+- **InvokeModel cross-region para inference profiles (Fase E, B8)** — la policy IAM del backend permite
+  `bedrock:InvokeModel` sobre los `foundation-model` de las 3 regiones del inference profile `us.*`
+  (`us-east-1`/`us-east-2`/`us-west-2`); sin esto Claude Sonnet 4.6 (perfil regional) daba `AccessDenied`.
+- **Observabilidad apagada en `dev` (Fase E, B8)** — la imagen del OTel collector
+  (`otel/opentelemetry-collector-contrib`) ya no está en Docker Hub (OTel migró a GHCR) → `ErrImagePull`; con
+  `observability.enabled=false` el api pone `OTEL_ENABLED=false` (sin exportar, sin ruido) y el collector no se
+  despliega. Reactivar en B9 con la imagen de GHCR + backend OTLP externo.
+- **Chunks dentro del límite de Cohere/Bedrock (Fase F, B8)** — el chunking respeta el tope de **2048 chars** de
+  `cohere.embed-multilingual-v3` en Bedrock (la ingesta de PDF/DOCX excedía y fallaba el embedding).
+- **Ingesta resiliente a cortes del port-forward (Fase F, B8)** — `ingest_aws.py` reintenta para sobrevivir
+  cortes del túnel durante la ingesta batch (Cognito + S3 real).
+- **`deploy:dev` endurecido tras review adversarial (B8)** — `helm repo add` de los 5 subcharts (Helm los
+  requiere aunque estén con `condition:false`), jump host filtrado por tag (no el primer SSM cualquiera),
+  `session-manager-plugin` por `rpm --nodeps`, guard de `IMAGE_TAG`, verificación de imágenes en ECR,
+  `--atomic`, `KUBECONFIG` aislado, `trap` que cierra la sesión SSM, e instalación de `tar`/`gzip`
+  (`amazon/aws-cli` es slim y Helm viene `.tar.gz`).
+
+### Known limitations / deuda (Bloque 8)
+
+- **Retrieval híbrido OpenSearch (SigV4) deshabilitado en AWS** — corre **semantic-only** (pgvector); la
+  autenticación SigV4 contra OpenSearch managed quedó best-effort. Re-habilitar BM25 + RRF en AWS es deuda.
+- **Connector de Google Drive** — la ingesta en AWS fue por script batch (S3 real); el connector automático
+  queda pendiente.
+- **Secret master de RDS sin rotar** — rotación del secret master de RDS pendiente.
+- **OCR de PDFs escaneados** — los PDFs sin capa de texto no se parsean (sin OCR).
+- **Silent renew degradado con Cognito** — `prompt=none` no refresca de forma transparente; al expirar el token
+  el usuario re-loguea (aceptable para dev).
+- **`qa-gate` / `deploy-prod` placeholders** — el camino a prod (`main`) no está cableado.
+- **Skew de versión de `kubectl`** — `deploy:dev` no pinea la versión de `kubectl` (warning de skew); pinear.
+- **2 tests pre-existentes de `ChatPanel`** — fallan desde antes del feature de tokens (no introducidos por B8).
 
 ## [0.8.0] - 2026-06-11
 
@@ -551,7 +632,8 @@ que se construyen los bloques B1–B8. Entrega el esqueleto ejecutable y las con
 - `docs/architecture/overview.md` — reemplazado por
   `docs/architecture/mobeats-knowledgebase-architecture.md`.
 
-[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.8.0...dev
+[Unreleased]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.9.0...dev
+[0.9.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.8.0...v0.9.0
 [0.8.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.7.0...v0.8.0
 [0.7.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.6.0...v0.7.0
 [0.6.0]: https://git.mobeats.com.ar/mobeatsproducts/ai-knowledgebase/-/compare/v0.5.0...v0.6.0
