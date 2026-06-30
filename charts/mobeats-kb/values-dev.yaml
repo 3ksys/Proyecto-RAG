@@ -38,12 +38,22 @@ appConfig:
   storageEndpointUrl: ""
   storageBucketRaw: "mobeats-kb-dev-raw"
   storageRegion: "us-east-1"
-  # CORS: Fase F lo cambia al dominio real de dev. Por ahora localhost (deploy sin frontend público).
-  frontendOrigin: "http://localhost:3000"
+  # CORS (Fase F): el api permite el origen del frontend deployado (HTTPS). allow_origins es
+  # un solo origen (settings.frontend_origin); el frontend local quedaría fuera de CORS contra
+  # este api — si hace falta, se extiende a lista separada por comas en el backend.
+  frontendOrigin: "https://rag-kb-dev.tekiio.mobeats.io"
   bedrockRegion: "us-east-1"
   # Claude 4.x en Bedrock = inference profile regional. Requiere model access habilitado (consola).
   bedrockModelId: "us.anthropic.claude-sonnet-4-6"
   bedrockEmbeddingModel: "cohere.embed-multilingual-v3"
+
+# --- ALB compartido (Fase F) — anchors referenciados por los ingress de api y frontend.
+# En un IngressGroup las annotations a nivel ALB (cert, CIDRs) DEBEN ser idénticas en ambos
+# ingress; los anchors garantizan una sola fuente de verdad. albCertArn: REEMPLAZAR con
+# `terraform output frontend_cert_arn` tras el apply (es solo el anchor holder, ningún
+# template lo consume directo).
+albCertArn: &albCertArn "REEMPLAZAR_CON_frontend_cert_arn"
+albInboundCidrs: &albInboundCidrs "201.213.122.181/32,186.127.121.249/32"
 
 # Auth / Cognito (terraform output cognito_*).
 auth:
@@ -115,41 +125,57 @@ rag:
 # 1 réplica por workload en dev (holgura en el nodo m7g.large único).
 api:
   replicaCount: 1
-  # ALB internet-facing SOLO para el api (valida JWT Bearer → HTTP sin dominio es OK), restringido
-  # por IP de origen (inbound-cidrs). El ALB da un hostname AWS (xxx.us-east-1.elb.amazonaws.com),
-  # sin dominio propio. El frontend (login OIDC) sigue por port-forward+localhost.
+  # Fase F: el api entra al ALB COMPARTIDO (group.name) por su propio host HTTPS
+  # (api-rag-kb-dev.<zona>). Cert wildcard, redirect 80→443, filtro por IP. El frontend
+  # (HTTPS) lo llama por este host → sin mixed-content. CORS permite el origen del frontend.
   ingress:
     enabled: true
     className: "alb"
-    host: ""            # sin dominio → el ALB responde a cualquier host
+    host: "api-rag-kb-dev.tekiio.mobeats.io"
     path: "/"
     annotations:
+      alb.ingress.kubernetes.io/group.name: mobeats-kb-dev
       alb.ingress.kubernetes.io/scheme: internet-facing
       alb.ingress.kubernetes.io/target-type: ip
-      # IP de origen dinámica (el ISP rota): se permiten las IPs conocidas. Si aparece una
-      # nueva, sumarla acá (y kubectl annotate para efecto inmediato).
-      alb.ingress.kubernetes.io/inbound-cidrs: "201.213.122.181/32,186.127.121.249/32"
-      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}]'
+      # IP de origen dinámica (el ISP rota): si aparece una nueva, actualizá el anchor
+      # albInboundCidrs arriba (y kubectl annotate para efecto inmediato en ambos ingress).
+      alb.ingress.kubernetes.io/inbound-cidrs: *albInboundCidrs
+      alb.ingress.kubernetes.io/certificate-arn: *albCertArn
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+      alb.ingress.kubernetes.io/ssl-redirect: '443'
       alb.ingress.kubernetes.io/healthcheck-path: /health
 
 worker:
   replicaCount: 1
 
 frontend:
-  # OFF en el cluster: NO hay un frontend deployado en dev (verificado: deploy
-  # mobeats-kb-frontend NotFound). La demo usa el frontend LOCAL (npm run dev → localhost),
-  # y el build del cluster embebería NEXT_PUBLIC_*=localhost (inútil vía ALB de todas formas).
-  # Con enabled:false, deploy:dev (helm) solo toca api+worker y NO intenta crear un frontend
-  # → evita ImagePullBackOff por un tag que no existe en ECR (build:frontend es manual).
-  # Reactivar (Fase F, con dominio real): enabled:true + pinear frontend.image.tag con un tag
-  # real de build:frontend — el chart ya usa tag por-componente (ver frontend-deployment.yaml).
-  enabled: false
+  # Fase F: frontend deployado en el cluster, servido por el ALB compartido en HTTPS
+  # (rag-kb-dev.<zona>) con login Cognito + filtro por IP. Usa el tag GLOBAL (image.tag) que
+  # setea deploy:dev → build:frontend DEBE correr en el mismo pipeline (es automático en dev).
+  enabled: true
   ingress:
-    enabled: false
-  # NEXT_PUBLIC_* — se INLINEAN en build time (CI build-args); acá quedan como fuente de verdad
-  # de lo que se buildeó (el container env no cambia el bundle del cliente).
+    enabled: true
+    className: "alb"
+    host: "rag-kb-dev.tekiio.mobeats.io"
+    path: "/"
+    annotations:
+      alb.ingress.kubernetes.io/group.name: mobeats-kb-dev
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/inbound-cidrs: *albInboundCidrs
+      alb.ingress.kubernetes.io/certificate-arn: *albCertArn
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
+      alb.ingress.kubernetes.io/ssl-redirect: '443'
+      # El Next.js sirve /api/health (no /health) → healthcheck del target group del frontend.
+      alb.ingress.kubernetes.io/healthcheck-path: /api/health
+  # NEXT_PUBLIC_* — se INLINEAN en BUILD time (build-args de build:frontend); acá quedan como
+  # fuente de verdad de lo que se buildeó (el env del container NO cambia el bundle del cliente).
+  # DEBEN coincidir con los build-args de .gitlab/ci/build.yml (build:frontend).
   env:
-    NEXT_PUBLIC_API_URL: "http://localhost:8000"
+    NEXT_PUBLIC_API_URL: "https://api-rag-kb-dev.tekiio.mobeats.io"
     NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
     NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
-    NEXT_PUBLIC_OIDC_REDIRECT_URI: "http://localhost:3000/auth/callback"
+    NEXT_PUBLIC_OIDC_REDIRECT_URI: "https://rag-kb-dev.tekiio.mobeats.io/auth/callback"
+    # Hosted UI de Cognito para el logout (Cognito no expone end_session_endpoint). DEBE
+    # coincidir con el build-arg de build.yml y con `terraform output cognito_hosted_ui_domain`.
+    NEXT_PUBLIC_COGNITO_DOMAIN: "mobeats-kb-dev.auth.us-east-1.amazoncognito.com"

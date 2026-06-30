@@ -54,10 +54,29 @@ variable "s3_bucket_name" {
   type        = string
 }
 
+variable "dns_zone_name" {
+  description = <<-EOT
+    Hosted zone de Route53 (en esta cuenta) bajo la que viven los subdominios del entorno
+    (ej. tekiio.mobeats.io). Se usa para el cert wildcard *.<zona> y para validarlo por DNS
+    automáticamente. Vacío = sin cert/dominio (no se crea ACM ni records).
+  EOT
+  type        = string
+  default     = ""
+}
+
 variable "frontend_domain" {
   description = <<-EOT
-    Dominio propio del frontend del entorno (ej. rag-kb-dev.mobeats.io). Usado por el
-    certificado ACM y por el Ingress ALB HTTPS. Vacío = sin cert/dominio (no se crea el cert).
+    FQDN del frontend del entorno (ej. rag-kb-dev.tekiio.mobeats.io). Lo cubre el cert
+    wildcard; se usa en los callbacks de Cognito y como referencia del Ingress.
+  EOT
+  type        = string
+  default     = ""
+}
+
+variable "api_domain" {
+  description = <<-EOT
+    FQDN del api del entorno (ej. api-rag-kb-dev.tekiio.mobeats.io). Lo cubre el cert
+    wildcard; el frontend lo usa como NEXT_PUBLIC_API_URL y el api lo permite por CORS.
   EOT
   type        = string
   default     = ""

@@ -19,8 +19,9 @@
 # futuro es un runner dedicado DENTRO de la VPC del EKS (sin túnel). Para la demo, el
 # fallback es helm manual desde CloudShell.
 #
-# `needs:[build:api]` desacopla del gate apply:dev. image.tag global solo toca api+worker
-# (frontend off en values-dev). Subcharts gitignoreados → helm repo add + dependency update.
+# `needs:[build:api,build:frontend]` desacopla del gate apply:dev Y garantiza que ambas
+# imágenes existan al mismo tag. image.tag global toca api+worker+frontend (Fase F: frontend
+# deployado). Subcharts gitignoreados → helm repo add + dependency update.
 # =============================================================================
 deploy:dev:
   stage: deploy-staging
@@ -31,6 +32,8 @@ deploy:dev:
     - arm64
   needs:
     - job: build:api
+      artifacts: false
+    - job: build:frontend
       artifacts: false
   variables:
     AWS_REGION: us-east-1
@@ -86,6 +89,9 @@ deploy:dev:
       aws ecr describe-images --region "$AWS_REGION" \
         --repository-name "${CLUSTER_NAME}/api" --image-ids "imageTag=$IMAGE_TAG" >/dev/null \
         || { echo "ERROR: no existe ${CLUSTER_NAME}/api:${IMAGE_TAG} en ECR (¿build:api falló?)"; exit 1; }
+      aws ecr describe-images --region "$AWS_REGION" \
+        --repository-name "${CLUSTER_NAME}/frontend" --image-ids "imageTag=$IMAGE_TAG" >/dev/null \
+        || { echo "ERROR: no existe ${CLUSTER_NAME}/frontend:${IMAGE_TAG} en ECR (¿build:frontend falló?)"; exit 1; }
 
       echo "== 3/7 == jump host: un NODO del EKS Online en SSM (NO cualquier instancia)"
       NODE_IDS="$(aws ec2 describe-instances --region "$AWS_REGION" \
@@ -149,6 +155,7 @@ deploy:dev:
         --atomic --timeout 8m
       kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-api --timeout=300s
       kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-worker --timeout=300s
+      kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-frontend --timeout=300s
       echo "deploy OK"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'

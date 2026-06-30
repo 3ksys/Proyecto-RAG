@@ -77,19 +77,28 @@ output "cognito_audience" {
 # en la annotation alb.ingress.kubernetes.io/certificate-arn del Ingress.
 ################################################################################
 output "frontend_cert_arn" {
-  description = "→ alb.ingress.kubernetes.io/certificate-arn (usar cuando el cert esté ISSUED)."
-  value       = one(aws_acm_certificate.frontend[*].arn)
+  description = "ARN del cert wildcard ISSUED → alb.ingress.kubernetes.io/certificate-arn en values-dev."
+  value       = one(aws_acm_certificate_validation.frontend[*].certificate_arn)
 }
 
-output "frontend_cert_validation" {
-  description = "CNAME(s) a cargar en el DNS de mobeats.io para validar el cert (DNS externo)."
-  value = var.frontend_domain == "" ? [] : [
-    for o in aws_acm_certificate.frontend[0].domain_validation_options : {
-      name  = o.resource_record_name
-      type  = o.resource_record_type
-      value = o.resource_record_value
-    }
-  ]
+output "dns_zone_id" {
+  description = "Zone ID de Route53 (para crear los CNAME de los subdominios → ALB tras el deploy)."
+  value       = one(data.aws_route53_zone.main[*].zone_id)
+}
+
+output "frontend_domain" {
+  description = "FQDN del frontend (host del Ingress + callback Cognito)."
+  value       = var.frontend_domain
+}
+
+output "api_domain" {
+  description = "FQDN del api (host del Ingress + NEXT_PUBLIC_API_URL del frontend)."
+  value       = var.api_domain
+}
+
+output "cognito_hosted_ui_domain" {
+  description = "Hosted UI de Cognito → NEXT_PUBLIC_COGNITO_DOMAIN del frontend (para el logout)."
+  value       = "${module.cognito.domain}.auth.${var.region}.amazoncognito.com"
 }
 
 ################################################################################
