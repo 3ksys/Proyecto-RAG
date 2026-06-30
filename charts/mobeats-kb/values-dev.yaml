@@ -136,10 +136,14 @@ worker:
   replicaCount: 1
 
 frontend:
-  # ON: acceso por PORT-FORWARD + localhost (sin dominio/ALB/cert). Cognito acepta el callback
-  # en localhost (callback_urls ya = http://localhost:3000/auth/callback). El build del frontend
-  # debe usar NEXT_PUBLIC_API_URL=http://localhost:8000 + REDIRECT_URI=http://localhost:3000/auth/callback.
-  enabled: true
+  # OFF en el cluster: NO hay un frontend deployado en dev (verificado: deploy
+  # mobeats-kb-frontend NotFound). La demo usa el frontend LOCAL (npm run dev → localhost),
+  # y el build del cluster embebería NEXT_PUBLIC_*=localhost (inútil vía ALB de todas formas).
+  # Con enabled:false, deploy:dev (helm) solo toca api+worker y NO intenta crear un frontend
+  # → evita ImagePullBackOff por un tag que no existe en ECR (build:frontend es manual).
+  # Reactivar (Fase F, con dominio real): enabled:true + pinear frontend.image.tag con un tag
+  # real de build:frontend — el chart ya usa tag por-componente (ver frontend-deployment.yaml).
+  enabled: false
   ingress:
     enabled: false
   # NEXT_PUBLIC_* — se INLINEAN en build time (CI build-args); acá quedan como fuente de verdad
