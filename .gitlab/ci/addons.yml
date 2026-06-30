@@ -21,6 +21,10 @@ addons:preflight:
     entrypoint: [""]
   tags:
     - arm64
+  # DESACOPLADO del gate apply:dev (stage infra-apply): es una prueba de RED read-only,
+  # no depende del apply de terraform. Con needs:[] queda disponible (▶) apenas arranca el
+  # pipeline, sin tener que correr apply:dev primero.
+  needs: []
   variables:
     AWS_REGION: us-east-1
     AWS_DEFAULT_REGION: us-east-1
@@ -77,6 +81,8 @@ addons:runner-netinfo:
     entrypoint: [""]
   tags:
     - arm64
+  # Diagnóstico de red read-only: también desacoplado del gate apply:dev (ver preflight).
+  needs: []
   id_tokens:
     GITLAB_OIDC_TOKEN:
       aud: sts.amazonaws.com

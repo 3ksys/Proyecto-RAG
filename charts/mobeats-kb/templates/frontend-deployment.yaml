@@ -26,7 +26,11 @@ spec:
     spec:
       containers:
         - name: frontend
-          image: "{{ .Values.image.repository }}/frontend:{{ include "mobeats-kb.imageTag" . }}"
+          # Tag POR-COMPONENTE: el frontend pinea su propio tag (frontend.image.tag en
+          # values-dev) y cae al tag global (image.tag) solo si no está seteado. Así el
+          # deploy del api por CI (--set image.tag=<sha>) NO bumpea el frontend a un tag
+          # que quizá no existe en ECR (build:frontend es manual) → evita ImagePullBackOff.
+          image: "{{ .Values.image.repository }}/frontend:{{ dig "image" "tag" (include "mobeats-kb.imageTag" .) (.Values.frontend | default dict) }}"
           imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
           ports:
             - name: http

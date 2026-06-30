@@ -1,11 +1,77 @@
-deploy-staging:
+# =============================================================================
+# Deploy a dev (B8) — helm upgrade del api+worker en EKS dev.
+#
+# Auth: OIDC → AssumeRoleWithWebIdentity (sin claves estáticas), MISMO patrón que
+# addons:preflight / infra.yml. El rol OIDC ya es admin del cluster.
+#
+# `needs: [build:api]` DESACOPLA el deploy de la app del gate de terraform (apply:dev):
+# esta feature es app-only, no tiene por qué esperar el apply de infra. Corre apenas
+# build:api termina, manualmente.
+#
+# image.tag: el chart usa UN tag global para api+worker; --set image.tag=$IMAGE_TAG
+# (mismo valor que build:api en este pipeline) los bumpea. El frontend NO se toca: pinea
+# su propio frontend.image.tag en values-dev (tag por-componente, ver frontend-deployment).
+#
+# Deps del chart: charts/*/charts y Chart.lock están gitignoreados → el checkout del CI
+# no los tiene → `helm dependency update` los resuelve desde los repos Helm (egress).
+#
+# PRE-REQUISITO: addons:preflight debe confirmar que el runner ALCANZA el endpoint
+# privado del EKS. Si preflight da rojo, este job va a fallar en update-kubeconfig/helm
+# (no hay ruta de red) y hay que resolver conectividad primero (runner en VPC / SSM).
+# =============================================================================
+deploy:dev:
   stage: deploy-staging
-  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  image:
+    name: amazon/aws-cli:latest
+    entrypoint: [""]
   tags:
     - arm64
+  needs:
+    - job: build:api
+      artifacts: false
+  variables:
+    AWS_REGION: us-east-1
+    AWS_DEFAULT_REGION: us-east-1
+    CLUSTER_NAME: mobeats-kb-dev
+    NAMESPACE: mobeats-kb-dev
+    RELEASE: mobeats-kb
+    HELM_VERSION: v3.16.4
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  environment:
+    name: dev
+  before_script:
+    # OIDC → AssumeRoleWithWebIdentity (igual que addons.yml / infra.yml).
+    - unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+    - test -n "$AWS_OIDC_ROLE_ARN"
+    - export AWS_ROLE_ARN="$AWS_OIDC_ROLE_ARN"
+    - export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
+    - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    # kubectl (arm64) — amazon/aws-cli trae aws + curl, no kubectl/helm.
+    - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable.txt)/bin/linux/arm64/kubectl"
+    - install -m 0755 kubectl /usr/local/bin/kubectl
+    # helm (arm64)
+    - curl -sL "https://get.helm.sh/helm-${HELM_VERSION}-linux-arm64.tar.gz" | tar -xz
+    - install -m 0755 linux-arm64/helm /usr/local/bin/helm
+    - aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
   script:
-    - echo "placeholder — helm upgrade en EKS staging, implementar en B8"
-  when: manual
+    - echo "Deploy ${RELEASE} (api+worker @ ${IMAGE_TAG}) -> ns ${NAMESPACE}"
+    # Subcharts + Chart.lock gitignoreados: resolver desde los repos Helm.
+    - helm dependency update charts/mobeats-kb
+    - |
+      helm upgrade --install "$RELEASE" charts/mobeats-kb \
+        -f charts/mobeats-kb/values-dev.yaml \
+        -n "$NAMESPACE" \
+        --set image.tag="$IMAGE_TAG" \
+        --wait --timeout 6m
+    # Confirmar que los rollouts del api y el worker terminaron OK (la imagen nueva quedó Ready).
+    - kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-api --timeout=300s
+    - kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-worker --timeout=300s
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
+      when: manual
+  allow_failure: false
 
 qa-gate:
   stage: qa-gate
