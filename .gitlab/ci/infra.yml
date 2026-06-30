@@ -76,6 +76,10 @@ infra:validate:
     - terraform -chdir="$TF_ROOT" workspace show
     - terraform -chdir="$TF_ROOT" plan -input=false -var-file="envs/${TF_ENV}.tfvars" -out="plan-${TF_ENV}.tfplan"
     - terraform -chdir="$TF_ROOT" apply -input=false -auto-approve "plan-${TF_ENV}.tfplan"
+    # Outputs al final del log (frontend_cert_arn, cognito_hosted_ui_domain, ...) para copiarlos
+    # a values-dev / verificar. Son ARNs/dominios, NO secretos (los outputs sensibles van marcados
+    # sensitive y terraform los oculta solo).
+    - terraform -chdir="$TF_ROOT" output
   when: manual
   allow_failure: false
 
