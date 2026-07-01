@@ -20,6 +20,9 @@ test:backend:
     - job: lint:backend
       optional: true
   rules:
+    # dev/main (integración: son merge commits donde rules:changes es flaky) → SIEMPRE corre el gate.
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main"'
+    # MR y feature branches (commits normales, changes es confiable) → solo si cambió el backend.
     - changes:
         - apps/backend/**
 
@@ -47,5 +50,8 @@ test:frontend:
     - job: lint:frontend
       optional: true
   rules:
+    # dev/main (integración: son merge commits donde rules:changes es flaky) → SIEMPRE corre el gate.
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main"'
+    # MR y feature branches (commits normales, changes es confiable) → solo si cambió el frontend.
     - changes:
         - apps/frontend/**
