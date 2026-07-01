@@ -26,6 +26,13 @@ _RATES_USD_PER_1M: dict[str, tuple[float, float]] = {
     "anthropic.claude-sonnet-4-6": (3.00, 15.00),
     # Claude 3.5 Sonnet v2 — stable widely-available Bedrock model
     "anthropic.claude-3-5-sonnet-20241022-v2:0": (3.00, 15.00),
+    # Claude Haiku 4.5 — cheaper tier for the high-volume nodes (query_analyzer +
+    # generator). ~3x cheaper output than Sonnet. The US inference-profile id below is the one
+    # the deploy actually uses (values-dev bedrockFastModelId); the others cover aliases.
+    "us.anthropic.claude-haiku-4-5-20251001-v1:0": (1.00, 5.00),
+    "us.anthropic.claude-haiku-4-5": (1.00, 5.00),
+    "anthropic.claude-haiku-4-5": (1.00, 5.00),
+    "anthropic.claude-haiku-4-5-20251001-v1:0": (1.00, 5.00),
 }
 
 #: Default rates used when the model id is unknown or None.

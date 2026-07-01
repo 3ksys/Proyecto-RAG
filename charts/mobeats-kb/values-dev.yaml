@@ -45,6 +45,11 @@ appConfig:
   bedrockRegion: "us-east-1"
   # Claude 4.x en Bedrock = inference profile regional. Requiere model access habilitado (consola).
   bedrockModelId: "us.anthropic.claude-sonnet-4-6"
+  # Optimización de costo: los nodos de alto volumen (query_analyzer + generator) corren en
+  # Haiku 4.5 (~3x más barato). El validator (red de seguridad) se queda en bedrockModelId
+  # (Sonnet). Id del US inference profile VERIFICADO con `aws bedrock-runtime converse` en la
+  # cuenta (2026-07); enruta a us-east-1/us-east-2/us-west-2.
+  bedrockFastModelId: "us.anthropic.claude-haiku-4-5-20251001-v1:0"
   bedrockEmbeddingModel: "cohere.embed-multilingual-v3"
 
 # --- ALB compartido (Fase F) — anchors referenciados por los ingress de api y frontend.

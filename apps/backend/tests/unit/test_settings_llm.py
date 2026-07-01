@@ -129,3 +129,73 @@ def test_get_llm_adapter_bedrock_needs_no_key(monkeypatch):
     finally:
         sm.get_settings.cache_clear()
         deps.get_llm_adapter.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# Per-node fast model (cost optimization) — BEDROCK_FAST_MODEL_ID +
+# get_fast_llm_adapter.
+# ---------------------------------------------------------------------------
+
+
+def test_settings_bedrock_fast_model_id_default_none():
+    """bedrock_fast_model_id is OPTIONAL (default None → no per-node split)."""
+    from mobeats_kb.api.settings import Settings
+
+    s = Settings()
+    assert s.bedrock_fast_model_id is None
+
+
+def test_get_fast_llm_adapter_uses_fast_model_when_set(monkeypatch):
+    """provider=bedrock + BEDROCK_FAST_MODEL_ID → BedrockAdapter con el modelo fast (Haiku)."""
+    from unittest.mock import patch
+
+    monkeypatch.setenv("LLM_PROVIDER", "bedrock")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("BEDROCK_REGION", "us-east-1")
+    monkeypatch.setenv("BEDROCK_MODEL_ID", "us.anthropic.claude-sonnet-4-6")
+    monkeypatch.setenv("BEDROCK_FAST_MODEL_ID", "us.anthropic.claude-haiku-4-5")
+
+    from mobeats_kb.api import dependencies as deps
+    from mobeats_kb.api import settings as sm
+    from mobeats_kb.infrastructure.adapters.llm.bedrock_adapter import BedrockAdapter
+
+    sm.get_settings.cache_clear()
+    deps.get_llm_adapter.cache_clear()
+    deps.get_fast_llm_adapter.cache_clear()
+    try:
+        with patch("mobeats_kb.infrastructure.adapters.llm.bedrock_adapter.AsyncAnthropicBedrock"):
+            adapter = deps.get_fast_llm_adapter()
+        assert isinstance(adapter, BedrockAdapter)
+        assert adapter._model == "us.anthropic.claude-haiku-4-5"
+    finally:
+        sm.get_settings.cache_clear()
+        deps.get_llm_adapter.cache_clear()
+        deps.get_fast_llm_adapter.cache_clear()
+
+
+def test_get_fast_llm_adapter_falls_back_to_primary_when_unset(monkeypatch):
+    """Sin BEDROCK_FAST_MODEL_ID → el fast adapter usa el modelo primario (sin split)."""
+    from unittest.mock import patch
+
+    monkeypatch.setenv("LLM_PROVIDER", "bedrock")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("BEDROCK_REGION", "us-east-1")
+    monkeypatch.setenv("BEDROCK_MODEL_ID", "us.anthropic.claude-sonnet-4-6")
+    monkeypatch.delenv("BEDROCK_FAST_MODEL_ID", raising=False)
+
+    from mobeats_kb.api import dependencies as deps
+    from mobeats_kb.api import settings as sm
+    from mobeats_kb.infrastructure.adapters.llm.bedrock_adapter import BedrockAdapter
+
+    sm.get_settings.cache_clear()
+    deps.get_llm_adapter.cache_clear()
+    deps.get_fast_llm_adapter.cache_clear()
+    try:
+        with patch("mobeats_kb.infrastructure.adapters.llm.bedrock_adapter.AsyncAnthropicBedrock"):
+            adapter = deps.get_fast_llm_adapter()
+        assert isinstance(adapter, BedrockAdapter)
+        assert adapter._model == "us.anthropic.claude-sonnet-4-6"
+    finally:
+        sm.get_settings.cache_clear()
+        deps.get_llm_adapter.cache_clear()
+        deps.get_fast_llm_adapter.cache_clear()

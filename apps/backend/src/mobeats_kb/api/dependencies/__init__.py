@@ -334,6 +334,34 @@ def get_llm_adapter() -> LLMPort:
 
 
 @lru_cache(maxsize=1)
+def get_fast_llm_adapter() -> LLMPort:
+    """Return the cheaper "fast" LLM adapter for high-volume nodes (query_analyzer + generator).
+
+    Cost optimization (per-node models): when ``LLM_PROVIDER=bedrock`` AND
+    ``BEDROCK_FAST_MODEL_ID`` is set, returns a ``BedrockAdapter`` bound to that cheaper
+    model (e.g. Claude Haiku 4.5) while the strict nodes keep using the primary
+    ``get_llm_adapter`` (e.g. Claude Sonnet 4.6). When the fast model is unset — or the
+    provider is not bedrock — it falls back to ``get_llm_adapter`` (no split; zero cost
+    or behaviour change).
+
+    NOTE: non-bedrock providers (claude / ollama / vertex_gemini) intentionally IGNORE
+    ``bedrock_fast_model_id`` — the fast split is bedrock-only for now (AWS = bedrock,
+    local = claude/ollama). A future per-provider fast tier should add a generic
+    fast-model resolver, NOT more provider branches bolted onto this function.
+
+    Tests override this via ``app.dependency_overrides[get_fast_llm_adapter]``.
+    """
+    settings = get_settings()
+    if settings.llm_provider == "bedrock" and settings.bedrock_fast_model_id:
+        return BedrockAdapter(
+            region=settings.bedrock_region,
+            model=settings.bedrock_fast_model_id,
+            max_tokens=settings.llm_max_tokens,
+        )
+    return get_llm_adapter()
+
+
+@lru_cache(maxsize=1)
 def get_embedding_adapter() -> EmbeddingPort:
     """Return the SINGLETON embedding adapter (one per process, memoized).
 

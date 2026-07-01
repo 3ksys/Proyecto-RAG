@@ -24,7 +24,12 @@ from fastapi import APIRouter, Depends
 from opentelemetry import trace
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from mobeats_kb.api.dependencies import get_embedding_adapter, get_llm_adapter, get_search_adapter
+from mobeats_kb.api.dependencies import (
+    get_embedding_adapter,
+    get_fast_llm_adapter,
+    get_llm_adapter,
+    get_search_adapter,
+)
 from mobeats_kb.api.dependencies.rbac import require
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.validate import ValidateRequest, ValidateResponse
@@ -64,6 +69,7 @@ async def validate_test_case(
     claims: Claims = Depends(require(Action.WRITE)),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
     llm: LLMPort = Depends(get_llm_adapter),
+    fast_llm: LLMPort = Depends(get_fast_llm_adapter),
     embedding: EmbeddingPort = Depends(get_embedding_adapter),
     search: SearchPort = Depends(get_search_adapter),
 ) -> ValidateResponse:
@@ -100,6 +106,7 @@ async def validate_test_case(
                     search=search,
                     llm=llm,
                     retrieval=retrieval,
+                    fast_llm=fast_llm,
                 )
                 result = await uc.execute(
                     test_case=body.test_case,

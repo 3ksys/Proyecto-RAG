@@ -1077,6 +1077,7 @@ def test_e2e_query_returns_contract(
     from mobeats_kb.api.dependencies import (
         get_auth_port,
         get_embedding_adapter,
+        get_fast_llm_adapter,
         get_llm_adapter,
         get_queue_port,
         get_search_adapter,
@@ -1093,6 +1094,7 @@ def test_e2e_query_returns_contract(
     app.dependency_overrides[get_queue_port] = lambda: simple_queue
     app.dependency_overrides[get_sessionmaker] = lambda: noop_sm
     app.dependency_overrides[get_llm_adapter] = lambda: _FakeLLMAdapterB3()
+    app.dependency_overrides[get_fast_llm_adapter] = lambda: _FakeLLMAdapterB3()
     app.dependency_overrides[get_embedding_adapter] = lambda: _FakeEmbeddingAdapterB3()
     app.dependency_overrides[get_search_adapter] = lambda: _FakeSearchAdapterB3()
 
@@ -1181,6 +1183,7 @@ def test_e2e_validate_returns_contract(
     from mobeats_kb.api.dependencies import (
         get_auth_port,
         get_embedding_adapter,
+        get_fast_llm_adapter,
         get_llm_adapter,
         get_queue_port,
         get_search_adapter,
@@ -1197,6 +1200,9 @@ def test_e2e_validate_returns_contract(
     app.dependency_overrides[get_queue_port] = lambda: simple_queue
     app.dependency_overrides[get_sessionmaker] = lambda: noop_sm
     app.dependency_overrides[get_llm_adapter] = lambda: _FakeLLMAdapterB3(
+        tool_return={"intent": "validate", "filters": {}}
+    )
+    app.dependency_overrides[get_fast_llm_adapter] = lambda: _FakeLLMAdapterB3(
         tool_return={"intent": "validate", "filters": {}}
     )
     app.dependency_overrides[get_embedding_adapter] = lambda: _FakeEmbeddingAdapterB3()

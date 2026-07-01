@@ -161,6 +161,11 @@ data:
   EMBEDDING_PROVIDER: {{ (.Values.appConfig).embeddingProvider | default "ollama" | quote }}
   BEDROCK_REGION: {{ (.Values.appConfig).bedrockRegion | default "us-east-1" | quote }}
   BEDROCK_MODEL_ID: {{ (.Values.appConfig).bedrockModelId | default "anthropic.claude-3-5-sonnet-20241022-v2:0" | quote }}
+  {{- if (.Values.appConfig).bedrockFastModelId }}
+  # Cheaper model for the high-volume nodes (query_analyzer + generator); validator stays
+  # on BEDROCK_MODEL_ID. Only emitted when set → absent = no split (settings default None).
+  BEDROCK_FAST_MODEL_ID: {{ (.Values.appConfig).bedrockFastModelId | quote }}
+  {{- end }}
   BEDROCK_EMBEDDING_MODEL: {{ (.Values.appConfig).bedrockEmbeddingModel | default "cohere.embed-multilingual-v3" | quote }}
   LLM_PROVIDER: {{ (.Values.appConfig).llmProvider | default "vertex_gemini" | quote }}
   GCP_PROJECT_ID: {{ ((.Values.appConfig).gcp).projectId | default "" | quote }}

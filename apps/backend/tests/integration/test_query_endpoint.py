@@ -446,6 +446,7 @@ def _make_test_client(
     from mobeats_kb.api.dependencies import (
         get_auth_port,
         get_embedding_adapter,
+        get_fast_llm_adapter,
         get_llm_adapter,
         get_search_adapter,
     )
@@ -460,6 +461,7 @@ def _make_test_client(
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
     app.dependency_overrides[get_sessionmaker] = lambda: app_sm
     app.dependency_overrides[get_llm_adapter] = lambda: llm
+    app.dependency_overrides[get_fast_llm_adapter] = lambda: llm
     app.dependency_overrides[get_embedding_adapter] = lambda: emb
     app.dependency_overrides[get_search_adapter] = lambda: search
     return TestClient(app, raise_server_exceptions=False)
