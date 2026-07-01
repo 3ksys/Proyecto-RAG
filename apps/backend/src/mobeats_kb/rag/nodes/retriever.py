@@ -73,7 +73,7 @@ def make_retriever(
             #    SÍ propaga (no hay retrieval sin él).
             async def _safe_lexical() -> list[dict[str, Any]]:
                 try:
-                    return await search.lexical_search(
+                    hits: list[dict[str, Any]] = await search.lexical_search(
                         "mobeats-kb-chunks",
                         state["question"],
                         size=state["top_k"],
@@ -82,6 +82,7 @@ def make_retriever(
                             "project_id": state["project_id"],
                         },
                     )
+                    return hits
                 except Exception as exc:  # noqa: BLE001 — degradación intencional best-effort (B8)
                     span.set_attribute("rag.lexical_degraded", True)
                     _logger.warning("lexical_search failed — degrading to semantic-only: %s", exc)

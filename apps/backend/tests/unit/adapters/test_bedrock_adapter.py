@@ -474,7 +474,9 @@ async def test_stream_maps_api_error_to_llm_response_error(adapter_and_mock):
 # ===========================================================================
 
 
-def _fake_response_with_usage(*blocks: Any, input_tokens: int = 10, output_tokens: int = 20) -> SimpleNamespace:
+def _fake_response_with_usage(
+    *blocks: Any, input_tokens: int = 10, output_tokens: int = 20
+) -> SimpleNamespace:
     """Wrap blocks in a fake anthropic Messages response with usage info."""
     return SimpleNamespace(
         content=list(blocks),

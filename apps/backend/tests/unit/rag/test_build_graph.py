@@ -219,9 +219,7 @@ async def test_build_graph_per_node_llm_uses_fast_for_query_analyzer_and_generat
         query_analyzer_llm=fast,
         generator_llm=fast,
     )
-    result = await graph.ainvoke(
-        {"question": "q", "project_id": "p", "org_id": "o", "top_k": 5}
-    )
+    result = await graph.ainvoke({"question": "q", "project_id": "p", "org_id": "o", "top_k": 5})
 
     assert result["answer"] == "FAST"
     fast.generate_with_usage.assert_awaited()  # generator used the fast llm
@@ -281,9 +279,7 @@ def test_build_graph_defaults_all_nodes_to_single_llm():
     from mobeats_kb.rag.graph import build_graph
 
     llm = AsyncMock()
-    graph = build_graph(
-        llm=llm, embedding=AsyncMock(), search=AsyncMock(), retrieval=AsyncMock()
-    )
+    graph = build_graph(llm=llm, embedding=AsyncMock(), search=AsyncMock(), retrieval=AsyncMock())
     assert hasattr(graph, "ainvoke")
 
 
@@ -338,9 +334,7 @@ async def test_build_graph_generator_usage_reflects_fast_model():
         query_analyzer_llm=fast,
         generator_llm=fast,
     )
-    result = await graph.ainvoke(
-        {"question": "q", "project_id": "p", "org_id": "o", "top_k": 5}
-    )
+    result = await graph.ainvoke({"question": "q", "project_id": "p", "org_id": "o", "top_k": 5})
 
     # The badge id is the generator's ACTUAL model (Haiku), never the primary Sonnet.
     assert result["usage"]["model"] == "us.anthropic.claude-haiku-4-5"

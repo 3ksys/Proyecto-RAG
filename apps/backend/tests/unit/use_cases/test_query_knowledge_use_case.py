@@ -188,6 +188,7 @@ async def test_query_knowledge_use_case_propagates_usage_with_cost():
     assert result["usage"]["model"] == "us.anthropic.claude-sonnet-4-6"
     # 2000 in * 3/1M + 500 out * 15/1M = 0.006 + 0.0075 = 0.0135
     import pytest as _pytest
+
     assert result["usage"]["cost_usd"] == _pytest.approx(0.0135)
 
 

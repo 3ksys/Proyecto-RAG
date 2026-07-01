@@ -15,7 +15,6 @@ import pytest
 
 from mobeats_kb.ports.llm_port import LLMPort, LLMResult
 
-
 # ---------------------------------------------------------------------------
 # Minimal concrete subclass (only implements the 3 abstract methods)
 # ---------------------------------------------------------------------------

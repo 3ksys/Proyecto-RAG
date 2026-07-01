@@ -214,11 +214,12 @@ async def run_ingest_source(
                 embedding_port = ctx.get("embedding_port")
                 search_port = ctx.get("search_port")
 
-                # B8 FIX: inyectar el bucket raw CONFIGURADO (STORAGE_BUCKET_RAW = mobeats-kb-dev-raw
-                # en AWS). Sin esto el use case usa su default hardcodeado "mobeats-kb-raw", que no
-                # existe en AWS dev y que la policy IRSA del SA no cubre → get/put_object fallan con
-                # NoSuchBucket/AccessDenied y la source queda failed. En tests get_settings() devuelve
-                # el default "mobeats-kb-raw", que matchea los fixtures (sin cambio de comportamiento).
+                # B8 FIX: inyectar el bucket raw CONFIGURADO (STORAGE_BUCKET_RAW =
+                # mobeats-kb-dev-raw en AWS). Sin esto el use case usa su default hardcodeado
+                # "mobeats-kb-raw", que no existe en AWS dev y que la policy IRSA del SA no cubre
+                # → get/put_object fallan con NoSuchBucket/AccessDenied y la source queda failed.
+                # En tests get_settings() devuelve el default "mobeats-kb-raw", que matchea los
+                # fixtures (sin cambio de comportamiento).
                 raw_bucket = get_settings().storage_bucket_raw
 
                 use_case = IngestDocumentUseCase(
