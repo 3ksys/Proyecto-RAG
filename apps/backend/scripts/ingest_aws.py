@@ -15,7 +15,7 @@ DÓNDE: CloudShell (tiene boto3 + creds AWS para S3). El api se alcanza por PORT
 (Actions → Upload file).
 
 ENV:
-    ID_TOKEN        token de Cognito (ID token; refrescalo sin browser con el REFRESH de ~/smoke.env)
+    ID_TOKEN        token de Cognito (ID token; refrescalo con el REFRESH de ~/smoke.env)
     API_BASE_URL    default http://localhost:8000 (el port-forward)
     STORAGE_BUCKET_RAW  default mobeats-kb-dev-raw
     AWS_REGION      default us-east-1
@@ -65,7 +65,9 @@ def main() -> None:
 
     token = os.environ.get("ID_TOKEN", "").strip()
     if not token:
-        sys.exit("ERROR: falta ID_TOKEN (token de Cognito). Refrescalo con el REFRESH de ~/smoke.env.")
+        sys.exit(
+            "ERROR: falta ID_TOKEN (token de Cognito). Refrescalo con el REFRESH de ~/smoke.env."
+        )
 
     api = os.environ.get("API_BASE_URL", "http://localhost:8000").rstrip("/")
     bucket = os.environ.get("STORAGE_BUCKET_RAW", "mobeats-kb-dev-raw")
@@ -80,7 +82,9 @@ def main() -> None:
     if isinstance(project_ids, str):
         project_ids = [project_ids]
     if not org_id or not project_ids:
-        sys.exit("ERROR: el token no trae org_id/project_ids (¿es el ID token con los custom claims?).")
+        sys.exit(
+            "ERROR: el token no trae org_id/project_ids (¿es el ID token con los custom claims?)."
+        )
     project_id = str(project_ids[0])
 
     paths = [Path(f) for f in files]
@@ -95,16 +99,22 @@ def main() -> None:
     for path in paths:
         ct = CONTENT_TYPES.get(path.suffix.lower())
         if ct is None:
-            print(f"  SKIP {path.name}: extensión no soportada (usá {', '.join(sorted(CONTENT_TYPES))})")
+            print(
+                f"  SKIP {path.name}: extensión no soportada "
+                f"(usá {', '.join(sorted(CONTENT_TYPES))})"
+            )
             continue
 
         body = json.dumps(
-            {"name": path.stem, "config": {"type": "manual", "filename": path.name, "content_type": ct}}
+            {
+                "name": path.stem,
+                "config": {"type": "manual", "filename": path.name, "content_type": ct},
+            }
         ).encode()
         data: dict | None = None
         last_err: Exception | None = None
         for attempt in range(1, _POST_RETRIES + 1):
-            req = urllib.request.Request(
+            req = urllib.request.Request(  # noqa: S310 - URL fija (port-forward)
                 f"{api}/projects/{project_id}/sources",
                 data=body,
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
@@ -116,9 +126,17 @@ def main() -> None:
                 break
             except urllib.error.HTTPError as exc:
                 # Error HTTP (401/403/422/5xx) → no es transient, no reintentar.
-                print(f"  ERROR {path.name}: POST {exc.code} → {exc.read().decode(errors='replace')[:300]}")
+                print(
+                    f"  ERROR {path.name}: POST {exc.code} "
+                    f"→ {exc.read().decode(errors='replace')[:300]}"
+                )
                 break
-            except (urllib.error.URLError, http.client.HTTPException, ConnectionError, TimeoutError) as exc:
+            except (
+                urllib.error.URLError,
+                http.client.HTTPException,
+                ConnectionError,
+                TimeoutError,
+            ) as exc:
                 # Conexión cortada (port-forward parpadeó) → reintentar con backoff.
                 last_err = exc
                 if attempt < _POST_RETRIES:
