@@ -39,6 +39,7 @@ from fastapi.testclient import TestClient
 from mobeats_kb.api.dependencies import (
     get_auth_port,
     get_embedding_adapter,
+    get_fast_llm_adapter,
     get_llm_adapter,
     get_queue_port,
     get_search_adapter,
@@ -272,6 +273,7 @@ def _apply_rag_overrides(app: Any) -> None:
     return an empty result set — confidence=0.0, sources=[].
     """
     app.dependency_overrides[get_llm_adapter] = lambda: _fake_llm_query
+    app.dependency_overrides[get_fast_llm_adapter] = lambda: _fake_llm_query
     app.dependency_overrides[get_embedding_adapter] = lambda: _fake_embedding
     app.dependency_overrides[get_search_adapter] = lambda: _fake_search
 

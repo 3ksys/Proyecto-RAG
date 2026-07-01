@@ -189,3 +189,99 @@ async def test_query_knowledge_use_case_propagates_usage_with_cost():
     # 2000 in * 3/1M + 500 out * 15/1M = 0.006 + 0.0075 = 0.0135
     import pytest as _pytest
     assert result["usage"]["cost_usd"] == _pytest.approx(0.0135)
+
+
+# ---------------------------------------------------------------------------
+# Per-node LLM (cost optimization): fast_llm drives query_analyzer + generator
+# ---------------------------------------------------------------------------
+
+
+def test_query_knowledge_use_case_accepts_fast_llm():
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    llm = MagicMock()
+    fast = MagicMock()
+    uc = QueryKnowledgeUseCase(
+        embedding=MagicMock(), search=MagicMock(), llm=llm, retrieval=MagicMock(), fast_llm=fast
+    )
+    assert uc._fast_llm is fast
+
+
+def test_query_knowledge_use_case_fast_llm_defaults_to_llm():
+    """When no fast_llm is given, the primary llm is used for every node (no split)."""
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    llm = MagicMock()
+    uc = QueryKnowledgeUseCase(
+        embedding=MagicMock(), search=MagicMock(), llm=llm, retrieval=MagicMock()
+    )
+    assert uc._fast_llm is llm
+
+
+@pytest.mark.asyncio
+async def test_query_knowledge_passes_fast_llm_to_analyzer_and_generator():
+    """execute() must wire query_analyzer_llm + generator_llm = fast_llm; llm stays primary."""
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    llm = MagicMock()
+    fast = MagicMock()
+    captured: dict = {}
+
+    def _fake_build_graph(**kwargs):
+        captured.update(kwargs)
+        g = MagicMock()
+        g.ainvoke = AsyncMock(return_value={"answer": "x", "sources": [], "confidence": 0.5})
+        return g
+
+    with patch(
+        "mobeats_kb.application.use_cases.query_knowledge.build_graph",
+        side_effect=_fake_build_graph,
+    ):
+        uc = QueryKnowledgeUseCase(
+            embedding=MagicMock(),
+            search=MagicMock(),
+            llm=llm,
+            retrieval=MagicMock(),
+            fast_llm=fast,
+        )
+        await uc.execute(question="q", project_id="p", org_id="o")
+
+    assert captured["llm"] is llm
+    assert captured["query_analyzer_llm"] is fast
+    assert captured["generator_llm"] is fast
+
+
+@pytest.mark.asyncio
+async def test_query_knowledge_usage_cost_uses_haiku_rates():
+    """End-to-end badge: a Haiku model id in usage → cost computed at Haiku rates (1/5),
+    NOT the Sonnet default — this is the whole point of moving the generator to Haiku."""
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    fake_result = {
+        "answer": "resp",
+        "sources": [],
+        "confidence": 0.9,
+        "usage": {
+            "model": "us.anthropic.claude-haiku-4-5",
+            "input_tokens": 100,
+            "output_tokens": 50,
+        },
+    }
+    fake_graph = MagicMock()
+    fake_graph.ainvoke = AsyncMock(return_value=fake_result)
+
+    with patch(
+        "mobeats_kb.application.use_cases.query_knowledge.build_graph",
+        return_value=fake_graph,
+    ):
+        uc = QueryKnowledgeUseCase(
+            embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
+        )
+        result = await uc.execute(question="q", project_id="p", org_id="o")
+
+    assert result["usage"]["model"] == "us.anthropic.claude-haiku-4-5"
+    assert result["usage"]["total_tokens"] == 150
+    # 100 in * 1/1M + 50 out * 5/1M = 0.0001 + 0.00025 = 0.00035 (Haiku rates, not Sonnet)
+    import pytest as _pytest
+
+    assert result["usage"]["cost_usd"] == _pytest.approx(0.00035)

@@ -125,6 +125,13 @@ class Settings(BaseSettings):
     #                      Claude 3.5 Sonnet v2 (stable, widely available).
     bedrock_region: str = "us-east-1"
     bedrock_model_id: str = "anthropic.claude-3-5-sonnet-20241022-v2:0"
+    # Optional cheaper "fast" model for the high-volume nodes (query_analyzer + generator).
+    # When set (provider=bedrock), those nodes run on this model (e.g. Claude Haiku 4.5)
+    # while the validator stays on bedrock_model_id (the strict safety-net). None → no
+    # split: every node uses bedrock_model_id (zero cost/behaviour change). See
+    # get_fast_llm_adapter + build_graph per-node wiring.
+    #   BEDROCK_FAST_MODEL_ID : e.g. "us.anthropic.claude-haiku-4-5"
+    bedrock_fast_model_id: str | None = None
     # Embedding model on Bedrock (EMBEDDING_PROVIDER=bedrock). Cohere Embed Multilingual v3
     # is 1024-dim (matches bge-m3 → no pgvector change) and strong in Spanish. The pod's IAM
     # role needs bedrock:InvokeModel; enable "model access" for Cohere in the Bedrock console.

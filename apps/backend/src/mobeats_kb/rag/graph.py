@@ -77,6 +77,9 @@ def build_graph(
     embedding: Any,
     search: Any,
     retrieval: Any,
+    query_analyzer_llm: Any | None = None,
+    generator_llm: Any | None = None,
+    validator_llm: Any | None = None,
 ) -> Any:
     """Build and compile the RAG LangGraph StateGraph.
 
@@ -96,14 +99,26 @@ def build_graph(
       validator -> END
 
     Args:
-        llm:       LLMPort implementation (injected by composition root).
+        llm:       LLMPort implementation (injected by composition root). Used for any
+                   node whose per-node llm below is not given.
         embedding: EmbeddingPort implementation.
         search:    SearchPort implementation.
         retrieval: RetrievalPort implementation.
+        query_analyzer_llm: Optional LLMPort for the query_analyzer node (defaults to llm).
+        generator_llm:      Optional LLMPort for the generator node (defaults to llm).
+        validator_llm:      Optional LLMPort for the validator node (defaults to llm).
 
     Returns:
         A compiled LangGraph CompiledStateGraph ready for ainvoke.
     """
+    # Per-node LLM (cost optimization): a node without an explicit llm falls back to
+    # `llm`. Backward-compatible — a single injected model still drives every node.
+    # Enables e.g. a cheaper "fast" model for query_analyzer + generator while the
+    # validator (the strict safety-net) stays on the primary model.
+    query_analyzer_llm = query_analyzer_llm if query_analyzer_llm is not None else llm
+    generator_llm = generator_llm if generator_llm is not None else llm
+    validator_llm = validator_llm if validator_llm is not None else llm
+
     g: StateGraph[RAGState, None, RAGState, RAGState] = StateGraph(RAGState)
 
     # Call the node factories with KEYWORD args: their parameter orders differ
@@ -117,15 +132,15 @@ def build_graph(
     # cuando el nodo llega como valor ``Callable`` en lugar de un ``async def``
     # declarado directamente — limitación de los stubs de langgraph 1.0, no del
     # código. En runtime los nodos son async callables válidos sobre RAGState.
-    g.add_node("query_analyzer", make_query_analyzer(llm))  # type: ignore[call-overload]
+    g.add_node("query_analyzer", make_query_analyzer(query_analyzer_llm))  # type: ignore[call-overload]
     g.add_node(  # type: ignore[call-overload]
         "retriever", make_retriever(embedding=embedding, retrieval=retrieval, search=search)
     )
     g.add_node("reranker", make_reranker())  # type: ignore[call-overload]
-    g.add_node("generator", make_generator(llm))  # type: ignore[call-overload]
+    g.add_node("generator", make_generator(generator_llm))  # type: ignore[call-overload]
     g.add_node(  # type: ignore[call-overload]
         "validator",
-        make_validator(llm=llm, embedding=embedding, retrieval=retrieval, search=search),
+        make_validator(llm=validator_llm, embedding=embedding, retrieval=retrieval, search=search),
     )
 
     g.add_edge(START, "query_analyzer")

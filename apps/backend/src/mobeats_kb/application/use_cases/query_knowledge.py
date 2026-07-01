@@ -34,11 +34,15 @@ class QueryKnowledgeUseCase:
         search: Any,
         llm: Any,
         retrieval: Any,
+        fast_llm: Any | None = None,
     ) -> None:
         self._embedding = embedding
         self._search = search
         self._llm = llm
         self._retrieval = retrieval
+        # Cost optimization: query_analyzer + generator run on the cheaper fast_llm when
+        # provided; otherwise they fall back to the primary llm (no split).
+        self._fast_llm = fast_llm if fast_llm is not None else llm
 
     async def execute(
         self,
@@ -64,6 +68,8 @@ class QueryKnowledgeUseCase:
             embedding=self._embedding,
             search=self._search,
             retrieval=self._retrieval,
+            query_analyzer_llm=self._fast_llm,
+            generator_llm=self._fast_llm,
         )
         result = await graph.ainvoke(
             {

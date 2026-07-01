@@ -32,11 +32,15 @@ class ValidateTestCaseUseCase:
         search: Any,
         llm: Any,
         retrieval: Any,
+        fast_llm: Any | None = None,
     ) -> None:
         self._embedding = embedding
         self._search = search
         self._llm = llm
         self._retrieval = retrieval
+        # Cost optimization: the query_analyzer runs on the cheaper fast_llm when provided.
+        # The validator (the strict safety-net) ALWAYS stays on the primary llm.
+        self._fast_llm = fast_llm if fast_llm is not None else llm
 
     async def execute(
         self,
@@ -81,6 +85,8 @@ class ValidateTestCaseUseCase:
             embedding=self._embedding,
             search=self._search,
             retrieval=self._retrieval,
+            query_analyzer_llm=self._fast_llm,
+            # validator_llm intentionally omitted → defaults to llm (strict safety-net).
         )
         result = await graph.ainvoke(state)
 

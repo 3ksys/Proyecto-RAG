@@ -160,3 +160,65 @@ async def test_validate_use_case_returns_none_confidence_when_missing():
 
     assert result["confidence"] is None
     assert result["suggestions"] is None
+
+
+# ---------------------------------------------------------------------------
+# Per-node LLM (cost optimization): fast_llm drives ONLY query_analyzer here;
+# the validator stays on the primary/strict llm (the safety net).
+# ---------------------------------------------------------------------------
+
+
+def test_validate_use_case_accepts_fast_llm():
+    from mobeats_kb.application.use_cases.validate_test_case import ValidateTestCaseUseCase
+
+    llm = MagicMock()
+    fast = MagicMock()
+    uc = ValidateTestCaseUseCase(
+        embedding=MagicMock(), search=MagicMock(), llm=llm, retrieval=MagicMock(), fast_llm=fast
+    )
+    assert uc._fast_llm is fast
+
+
+def test_validate_use_case_fast_llm_defaults_to_llm():
+    from mobeats_kb.application.use_cases.validate_test_case import ValidateTestCaseUseCase
+
+    llm = MagicMock()
+    uc = ValidateTestCaseUseCase(
+        embedding=MagicMock(), search=MagicMock(), llm=llm, retrieval=MagicMock()
+    )
+    assert uc._fast_llm is llm
+
+
+@pytest.mark.asyncio
+async def test_validate_passes_fast_to_analyzer_keeps_validator_primary():
+    """execute() wires query_analyzer_llm=fast; validator must stay on the primary llm."""
+    from mobeats_kb.application.use_cases.validate_test_case import ValidateTestCaseUseCase
+
+    llm = MagicMock()
+    fast = MagicMock()
+    captured: dict = {}
+
+    def _fake_build_graph(**kwargs):
+        captured.update(kwargs)
+        g = MagicMock()
+        g.ainvoke = AsyncMock(return_value={"is_valid": True, "issues": []})
+        return g
+
+    with patch(
+        "mobeats_kb.application.use_cases.validate_test_case.build_graph",
+        side_effect=_fake_build_graph,
+    ):
+        uc = ValidateTestCaseUseCase(
+            embedding=MagicMock(),
+            search=MagicMock(),
+            llm=llm,
+            retrieval=MagicMock(),
+            fast_llm=fast,
+        )
+        await uc.execute(test_case={"title": "TC"}, project_id="p", org_id="o")
+
+    assert captured["llm"] is llm
+    assert captured["query_analyzer_llm"] is fast
+    # The validator is the safety net — it must NOT be downgraded to the fast model.
+    assert captured.get("validator_llm", llm) is llm
+    assert captured.get("validator_llm", llm) is not fast

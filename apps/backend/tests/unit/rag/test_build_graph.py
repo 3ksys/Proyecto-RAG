@@ -178,3 +178,171 @@ async def test_build_graph_ainvoke_validate_path_returns_is_valid():
     assert isinstance(result.get("is_valid"), bool)
     assert result["is_valid"] is True
     assert isinstance(result.get("issues"), list)
+
+
+# ---------------------------------------------------------------------------
+# Per-node LLM routing (cost optimization: generator + query_analyzer on a
+# cheaper "fast" model; validator stays on the primary/strict model).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_build_graph_per_node_llm_uses_fast_for_query_analyzer_and_generator():
+    """query_analyzer + generator use the fast llm; the primary llm is NOT touched."""
+    from mobeats_kb.ports.llm_port import LLMResult
+    from mobeats_kb.rag.graph import build_graph
+
+    chunk = RetrievedChunk(
+        chunk_id="c1", text="t", source_url="s3://b/d.pdf", chunk_index=0, score=0.9
+    )
+
+    primary = AsyncMock()
+    primary.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
+    primary.generate_with_usage = AsyncMock(return_value=LLMResult(text="PRIMARY"))
+
+    fast = AsyncMock()
+    fast.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
+    fast.generate_with_usage = AsyncMock(return_value=LLMResult(text="FAST"))
+
+    embedding = AsyncMock()
+    embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
+    retrieval = AsyncMock()
+    retrieval.semantic_search = AsyncMock(return_value=[chunk])
+    search = AsyncMock()
+    search.lexical_search = AsyncMock(return_value=[])
+
+    graph = build_graph(
+        llm=primary,
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        query_analyzer_llm=fast,
+        generator_llm=fast,
+    )
+    result = await graph.ainvoke(
+        {"question": "q", "project_id": "p", "org_id": "o", "top_k": 5}
+    )
+
+    assert result["answer"] == "FAST"
+    fast.generate_with_usage.assert_awaited()  # generator used the fast llm
+    primary.generate_with_usage.assert_not_awaited()
+    fast.generate_tool.assert_awaited()  # analyzer used the fast llm
+    primary.generate_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_build_graph_per_node_llm_keeps_validator_on_primary():
+    """query_analyzer uses fast; validator stays on the primary llm (default)."""
+    from mobeats_kb.rag.graph import build_graph
+
+    primary = AsyncMock()
+    primary.generate_tool = AsyncMock(
+        return_value={"is_valid": True, "issues": [], "suggestions": []}
+    )
+
+    fast = AsyncMock()
+    fast.generate_tool = AsyncMock(return_value={"intent": "validate", "filters": {}})
+
+    embedding = AsyncMock()
+    embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
+    retrieval = AsyncMock()
+    retrieval.semantic_search = AsyncMock(return_value=[])
+    search = AsyncMock()
+    search.lexical_search = AsyncMock(return_value=[])
+
+    graph = build_graph(
+        llm=primary,
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        query_analyzer_llm=fast,  # validator_llm defaults to llm (primary)
+    )
+    result = await graph.ainvoke(
+        {
+            "question": "v",
+            "test_case": {"title": "TC"},
+            "project_id": "p",
+            "org_id": "o",
+            "top_k": 5,
+        }
+    )
+
+    assert result["is_valid"] is True
+    assert fast.generate_tool.await_count == 1  # analyzer only
+    assert primary.generate_tool.await_count == 1  # validator only
+    fast_tools = [c.kwargs["tools"][0]["name"] for c in fast.generate_tool.await_args_list]
+    primary_tools = [c.kwargs["tools"][0]["name"] for c in primary.generate_tool.await_args_list]
+    assert fast_tools == ["analyze_query"]
+    assert primary_tools == ["validate"]
+
+
+def test_build_graph_defaults_all_nodes_to_single_llm():
+    """Backward-compat: when no per-node llm is given, all nodes share `llm`."""
+    from mobeats_kb.rag.graph import build_graph
+
+    llm = AsyncMock()
+    graph = build_graph(
+        llm=llm, embedding=AsyncMock(), search=AsyncMock(), retrieval=AsyncMock()
+    )
+    assert hasattr(graph, "ainvoke")
+
+
+@pytest.mark.asyncio
+async def test_build_graph_generator_usage_reflects_fast_model():
+    """Cost-badge chain: the generator on the fast model emits THAT model id into usage.
+
+    Proves result['usage']['model'] is the fast (Haiku) id — the badge cannot show the
+    primary/Sonnet id when the generator actually ran on the fast model.
+    """
+    from mobeats_kb.ports.llm_port import LLMResult
+    from mobeats_kb.rag.graph import build_graph
+
+    chunk = RetrievedChunk(
+        chunk_id="c1", text="t", source_url="s3://b/d.pdf", chunk_index=0, score=0.9
+    )
+
+    primary = AsyncMock()
+    primary.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
+    primary.generate_with_usage = AsyncMock(
+        return_value=LLMResult(
+            text="SONNET",
+            model="us.anthropic.claude-sonnet-4-6",
+            input_tokens=999,
+            output_tokens=999,
+        )
+    )
+
+    fast = AsyncMock()
+    fast.generate_tool = AsyncMock(return_value={"intent": "query", "filters": {}})
+    fast.generate_with_usage = AsyncMock(
+        return_value=LLMResult(
+            text="FAST",
+            model="us.anthropic.claude-haiku-4-5",
+            input_tokens=100,
+            output_tokens=50,
+        )
+    )
+
+    embedding = AsyncMock()
+    embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
+    retrieval = AsyncMock()
+    retrieval.semantic_search = AsyncMock(return_value=[chunk])
+    search = AsyncMock()
+    search.lexical_search = AsyncMock(return_value=[])
+
+    graph = build_graph(
+        llm=primary,
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        query_analyzer_llm=fast,
+        generator_llm=fast,
+    )
+    result = await graph.ainvoke(
+        {"question": "q", "project_id": "p", "org_id": "o", "top_k": 5}
+    )
+
+    # The badge id is the generator's ACTUAL model (Haiku), never the primary Sonnet.
+    assert result["usage"]["model"] == "us.anthropic.claude-haiku-4-5"
+    assert result["usage"]["input_tokens"] == 100
+    assert result["usage"]["output_tokens"] == 50
