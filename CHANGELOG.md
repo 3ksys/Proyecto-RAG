@@ -12,6 +12,48 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+### Added
+
+- **Frontend en el CI** — `lint:frontend` (ESLint + `tsc --noEmit`) y `test:frontend` (vitest) en el pipeline (`node:20-bookworm-slim`, cache de npm por `package-lock.json`, `rules:changes` de `apps/frontend/**`). Cierra el gap: los tests del frontend (oidc, badge de tokens, RBAC) ya no quedan fuera de CI.
+
+### Changed
+
+- **CI más estable y rápido** — `kubectl` pineado al minor del cluster (`stable-1.34.txt`, respeta la skew policy ±1) en `addons:preflight` y `deploy:dev`; cache de `uv` compartido (por `uv.lock`) en `lint:backend` y `test:backend` (evita re-bajar ~170 paquetes por corrida).
+
+### Fixed
+
+- **Fixtures de tests del frontend desactualizados** — emitían el claim viejo `roles` (objeto); el frontend (`authStore.setSession`) parsea `roles_json` (string JSON) desde el cambio de auth → 8 tests (useCan × 7 + authStore × 1) quedaban rojos con `claims.roles = {}`. Actualizados a `roles_json`.
+
+### Deuda técnica / pendientes
+
+Backlog abierto post-0.9.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
+
+**CI/CD**
+- **Build siempre-on** — `build:api`/`build:frontend` rebuildean en cada push a `dev`, incluso commits de solo-docs. El filtro por `changes` quedó DIFERIDO: `rules:changes` es inconsistente en los merge commits de `dev` (ver `infra.yml`) → riesgo de deploy stale silencioso. El fix robusto depende del runner in-VPC (abajo).
+- **Runner dedicado dentro de la VPC del EKS** — `deploy:dev` usa un túnel SSM best-effort (el jump host rota). Un runner in-VPC elimina el túnel y habilita cache de registry + build selectivo seguro.
+- **Scope de `test:backend`** — verificar si `pytest -v` corre las integraciones (testcontainers); si sí, necesita `services: docker:dind`; si no, la cobertura de integración no está en CI.
+- **Security scan** — sumar trivy sobre las imágenes ECR + `pip-audit` / `npm audit`, antes de prod.
+- **Camino a prod sin cablear** — `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod).
+
+**RAG / datos**
+- **Retrieval híbrido OpenSearch (SigV4) deshabilitado en AWS** — corre semantic-only (pgvector); re-habilitar BM25 + RRF.
+- **Connector de Google Drive** — la ingesta en AWS fue por script batch; falta el connector automático.
+- **OCR de PDFs escaneados** — los PDFs sin capa de texto no se parsean.
+- **Rotar el secret master de RDS**.
+- **Validar calidad de Haiku en español** — el `generator` corre en Haiku 4.5; validar con más queries del corpus antes de darlo definitivo (revertir = `bedrockFastModelId`).
+
+**Auth / seguridad**
+- **Relevamiento de roles finos** — Tekiio accede con `viewer` genérico; definir qué personas necesitan `analyst`/`qa`/etc. (el RBAC ya soporta los 5 roles; solo se actualiza `roles_json`).
+- **WAF para prod** — se sacó el filtro de IP del ALB (Cognito es el gate); sumar WAF como control de red flexible en prod.
+- **MFA en Cognito** — el pool lo soporta; evaluar activarlo para prod.
+- **Silent renew degradado con Cognito** — `prompt=none` no refresca transparente; al expirar el token el usuario re-loguea.
+
+**Observabilidad**
+- **Observabilidad OFF en dev** — la imagen del OTel collector migró a GHCR (`ErrImagePull` en Docker Hub) y no hay backend OTLP; reactivar con la imagen de GHCR + endpoint OTLP externo.
+
+**Tests / calidad**
+- **2 tests de `ChatPanel` en cuarentena (`it.skip`)** — el mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod.
+
 ## [0.9.0] - 2026-06-30
 
 Despliegue en AWS (**Bloque 8**). El RAG completo corre en **Amazon EKS** (`dev`, cuenta 828876761290,
