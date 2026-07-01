@@ -215,7 +215,7 @@ sequenceDiagram
 
 ### 4.3 Comparación con prod (post-B8, Multi-AZ)
 
-> **Actualiza la estimación previa** ([`aws-cost-estimate-prod.md`](../planning/aws-cost-estimate-prod.md), v1.1.0 pre-B8): B8 **eliminó el node group de Ollama/embeddings** (~$497/mes) — los embeddings ahora van por Bedrock a demanda.
+> Alineado con [`aws-cost-estimate-prod.md`](../planning/aws-cost-estimate-prod.md) **v2.0.0 (post-B8)**: B8 eliminó el node group de Ollama/embeddings (~$497/mes) — los embeddings ahora van por Bedrock a demanda.
 
 | Ítem | dev ~$/mes | prod ~$/mes (Multi-AZ, ~50 usuarios) |
 |------|-----------:|-------------------------------------:|
@@ -236,7 +236,7 @@ sequenceDiagram
 
 Dev es ~1/8 de prod por ser single-AZ, instancias chicas y 1 nodo.
 
-**Palancas de prod** (sin lock-in, desde el día 1): Graviton (ya usado), single-NAT, S3 lifecycle, model-routing Haiku↔Sonnet + prompt caching → ~−20%. Con Savings Plans / RI 1 año (tras validar carga) → otro ~−20% → prod ~$1.800/mes.
+**Palancas de prod** (sin lock-in, desde el día 1): Graviton (ya usado), single-NAT, S3 lifecycle, model-routing Haiku↔Sonnet + prompt caching → ~−20%. Con Savings Plans / RI 1 año (tras validar carga) → otro ~−20% → prod **~$1.600/mes** (ver §8 del doc de prod).
 
 ### 4.4 Alertas de costo (AWS Budgets)
 
