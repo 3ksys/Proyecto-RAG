@@ -213,9 +213,51 @@ sequenceDiagram
 3. Los actuals revelaron **CloudWatch** (~$7/mes) y **KMS** (~$1), ya incluidos en §4.1.
 4. Julio será el primer mes completo de referencia.
 
-### 4.3 Comparación con prod
+### 4.3 Comparación con prod (post-B8, Multi-AZ)
 
-El mismo stack en **prod** (Multi-AZ, instancias grandes, 2 node groups, SLA 99.9%) está estimado en **~US$2.050–2.925/mes** — ver [`aws-cost-estimate-prod.md`](../planning/aws-cost-estimate-prod.md). Dev es ~1/8 por ser single-AZ, instancias chicas y 1 nodo.
+> **Actualiza la estimación previa** ([`aws-cost-estimate-prod.md`](../planning/aws-cost-estimate-prod.md), v1.1.0 pre-B8): B8 **eliminó el node group de Ollama/embeddings** (~$497/mes) — los embeddings ahora van por Bedrock a demanda.
+
+| Ítem | dev ~$/mes | prod ~$/mes (Multi-AZ, ~50 usuarios) |
+|------|-----------:|-------------------------------------:|
+| EKS control plane | $73 | $73 |
+| Nodos EKS (app) | $60 | $360 (3× `m7g.xlarge`) |
+| RDS Postgres + pgvector | $47 | $375 (`r6g.large` Multi-AZ) |
+| OpenSearch | $28 | $310 (×3 Multi-AZ) |
+| ElastiCache (Valkey) | $12 | $215 (primary + réplica) |
+| NAT + EBS + transfer | ~$45 | ~$174 (2× NAT) |
+| ALB | $20 | $35 |
+| CloudFront + WAF | — | $60 (edge prod) |
+| CloudWatch | $7 | $40 |
+| S3 | $2 | $40 (~1 TB) |
+| Secrets · KMS · ECR · state | ~$5 | ~$11 |
+| **Subtotal infra** | **~$300** | **~$1.700** |
+| Bedrock (LLM + embeddings) | ~$10 (uso) | ~$350–700 (routing → Sonnet) |
+| **TOTAL / mes** | **~$300** | **~$2.050–2.400** |
+
+Dev es ~1/8 de prod por ser single-AZ, instancias chicas y 1 nodo.
+
+**Palancas de prod** (sin lock-in, desde el día 1): Graviton (ya usado), single-NAT, S3 lifecycle, model-routing Haiku↔Sonnet + prompt caching → ~−20%. Con Savings Plans / RI 1 año (tras validar carga) → otro ~−20% → prod ~$1.800/mes.
+
+### 4.4 Alertas de costo (AWS Budgets)
+
+Ahora que arranca el primer mes completo, conviene un budget mensual con alertas por email (Budgets es gratis, los primeros 2). Correr en CloudShell (reemplazar el email):
+
+```bash
+ACCOUNT_ID=828876761290
+EMAIL="TU_EMAIL@dominio.com"   # email de alerta (ops / vos)
+
+aws budgets create-budget \
+  --account-id "$ACCOUNT_ID" \
+  --budget '{"BudgetName":"mobeats-kb-dev-monthly","BudgetLimit":{"Amount":"400","Unit":"USD"},"TimeUnit":"MONTHLY","BudgetType":"COST"}' \
+  --notifications-with-subscribers '[
+    {"Notification":{"NotificationType":"ACTUAL","ComparisonOperator":"GREATER_THAN","Threshold":80,"ThresholdType":"PERCENTAGE"},"Subscribers":[{"SubscriptionType":"EMAIL","Address":"'"$EMAIL"'"}]},
+    {"Notification":{"NotificationType":"ACTUAL","ComparisonOperator":"GREATER_THAN","Threshold":100,"ThresholdType":"PERCENTAGE"},"Subscribers":[{"SubscriptionType":"EMAIL","Address":"'"$EMAIL"'"}]},
+    {"Notification":{"NotificationType":"FORECASTED","ComparisonOperator":"GREATER_THAN","Threshold":100,"ThresholdType":"PERCENTAGE"},"Subscribers":[{"SubscriptionType":"EMAIL","Address":"'"$EMAIL"'"}]}
+  ]'
+```
+
+- **Límite $400/mes** (run-rate ~$300 + headroom). Alertas: **80% real** ($320, drift temprano), **100% real**, y **100% proyectado** (forecast). Las alertas de Budgets van por email directo (sin confirmar SNS).
+- Ajustar `Amount` por entorno. Para prod, un budget aparte (~$2.500) con los mismos umbrales.
 
 ---
 

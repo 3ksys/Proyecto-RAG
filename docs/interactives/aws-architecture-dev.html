@@ -170,6 +170,104 @@
 
     <p class="hint"><span class="pulse"></span> Interactivo — hacé click en un servicio (o en un paso del flujo) para ver el detalle en el panel.</p>
 
+    <section class="topo" style="margin:0 0 26px;">
+      <div style="display:flex;align-items:baseline;gap:12px;margin-bottom:12px;">
+        <span style="font-family:var(--mono);font-size:13px;color:var(--faint);">◇</span>
+        <h2 style="font-size:clamp(18px,3vw,22px);margin:0;color:#eaf1f7;letter-spacing:-.01em;">Topología</h2>
+        <span style="font-family:var(--mono);font-size:11px;color:var(--faint);margin-left:auto;">— sólida = datos · ┄ punteada = auth/TLS/deploy</span>
+      </div>
+      <div style="overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:10px;">
+        <svg viewBox="0 0 960 620" style="min-width:740px;width:100%;height:auto;display:block;" role="img" aria-label="Diagrama de topología AWS de Mobeats KB">
+          <defs>
+            <marker id="ah" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="var(--faint)"/></marker>
+            <marker id="ahd" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L6,3 L0,6 Z" fill="var(--accent)"/></marker>
+          </defs>
+          <style>
+            .t{font:600 12.5px var(--sans);fill:#eaf1f7}
+            .s{font:10px var(--mono);fill:var(--muted)}
+            .bl{font:10.5px var(--mono);fill:var(--faint);letter-spacing:.04em}
+            .al{font:9.5px var(--mono);fill:var(--faint)}
+            .ln{stroke:var(--faint);stroke-width:1.3;fill:none;marker-end:url(#ah);opacity:.7}
+            .ld{stroke:var(--accent);stroke-width:1.2;stroke-dasharray:4 3;fill:none;marker-end:url(#ahd);opacity:.65}
+            rect.b{fill:var(--surface2);stroke-width:1.5}
+          </style>
+          <!-- edges (behind boxes) -->
+          <path class="ln" d="M480,52 L480,101"/>
+          <path class="ln" d="M400,201 L235,262"/>
+          <path class="ln" d="M480,201 L480,262"/>
+          <path class="ln" d="M410,322 L170,411"/>
+          <path class="ln" d="M458,322 L352,411"/>
+          <path class="ln" d="M500,322 L528,411"/>
+          <path class="ln" d="M538,322 L693,411"/>
+          <path class="ln" d="M788,322 L840,411"/>
+          <path class="ln" d="M705,322 L560,411"/>
+          <path class="ln" d="M678,322 L398,411"/>
+          <path class="ld" d="M235,116 L318,152"/>
+          <path class="ld" d="M352,132 L418,150"/>
+          <path class="ld" d="M588,278 L742,120"/>
+          <path class="ld" d="M175,522 L175,355"/>
+          <path class="ld" d="M700,522 L700,355"/>
+          <text class="al" x="300" y="232">host routing</text>
+          <text class="al" x="648" y="150">OIDC</text>
+          <text class="al" x="182" y="430">sync</text>
+          <text class="al" x="712" y="430">deploy · SSM</text>
+          <!-- user -->
+          <rect class="b" x="400" y="14" width="160" height="38" rx="8" style="stroke:var(--edge)"/>
+          <text class="t" x="480" y="38" text-anchor="middle">👤 Usuario</text>
+          <!-- edge row -->
+          <rect class="b" x="70" y="78" width="175" height="44" rx="8" style="stroke:var(--edge)"/>
+          <text class="t" x="157" y="98" text-anchor="middle">Route 53</text>
+          <text class="s" x="157" y="113" text-anchor="middle">DNS · ALIAS A</text>
+          <rect class="b" x="275" y="78" width="150" height="44" rx="8" style="stroke:var(--edge)"/>
+          <text class="t" x="350" y="98" text-anchor="middle">ACM</text>
+          <text class="s" x="350" y="113" text-anchor="middle">cert TLS wildcard</text>
+          <rect class="b" x="730" y="78" width="170" height="44" rx="8" style="stroke:var(--auth)"/>
+          <text class="t" x="815" y="98" text-anchor="middle">Cognito</text>
+          <text class="s" x="815" y="113" text-anchor="middle">OIDC + PKCE</text>
+          <!-- alb -->
+          <rect class="b" x="300" y="153" width="360" height="48" rx="8" style="stroke:var(--edge)"/>
+          <text class="t" x="480" y="174" text-anchor="middle">Application Load Balancer</text>
+          <text class="s" x="480" y="190" text-anchor="middle">HTTPS · redirect · filtro IP · host routing</text>
+          <!-- eks boundary -->
+          <rect x="60" y="228" width="840" height="128" rx="12" style="fill:rgba(91,147,214,.05);stroke:var(--compute);stroke-width:1.3;stroke-dasharray:6 4"/>
+          <text class="bl" x="74" y="247">EKS privado — mobeats-kb-dev · 1× m7g.large (Graviton)</text>
+          <rect class="b" x="95" y="266" width="215" height="56" rx="8" style="stroke:var(--compute)"/>
+          <text class="t" x="202" y="290" text-anchor="middle">frontend</text>
+          <text class="s" x="202" y="306" text-anchor="middle">Next.js 14</text>
+          <rect class="b" x="375" y="266" width="210" height="56" rx="8" style="stroke:var(--compute)"/>
+          <text class="t" x="480" y="290" text-anchor="middle">api · FastAPI</text>
+          <text class="s" x="480" y="306" text-anchor="middle">RAG in-process</text>
+          <rect class="b" x="650" y="266" width="210" height="56" rx="8" style="stroke:var(--compute)"/>
+          <text class="t" x="755" y="290" text-anchor="middle">worker · Arq</text>
+          <text class="s" x="755" y="306" text-anchor="middle">ingesta</text>
+          <!-- backends -->
+          <rect class="b" x="60" y="411" width="190" height="58" rx="8" style="stroke:var(--ai)"/>
+          <text class="t" x="155" y="435" text-anchor="middle">Amazon Bedrock</text>
+          <text class="s" x="155" y="451" text-anchor="middle">Haiku·Sonnet·Cohere</text>
+          <rect class="b" x="270" y="411" width="160" height="58" rx="8" style="stroke:var(--data)"/>
+          <text class="t" x="350" y="435" text-anchor="middle">RDS</text>
+          <text class="s" x="350" y="451" text-anchor="middle">Postgres+pgvector</text>
+          <rect class="b" x="452" y="411" width="160" height="58" rx="8" style="stroke:var(--data)"/>
+          <text class="t" x="532" y="435" text-anchor="middle">OpenSearch</text>
+          <text class="s" x="532" y="451" text-anchor="middle">BM25</text>
+          <rect class="b" x="634" y="411" width="130" height="58" rx="8" style="stroke:var(--data)"/>
+          <text class="t" x="699" y="435" text-anchor="middle">ElastiCache</text>
+          <text class="s" x="699" y="451" text-anchor="middle">Valkey</text>
+          <rect class="b" x="786" y="411" width="110" height="58" rx="8" style="stroke:var(--data)"/>
+          <text class="t" x="841" y="435" text-anchor="middle">S3</text>
+          <text class="s" x="841" y="451" text-anchor="middle">raw docs</text>
+          <!-- support -->
+          <rect class="b" x="60" y="522" width="250" height="44" rx="8" style="stroke:var(--ops)"/>
+          <text class="t" x="185" y="541" text-anchor="middle">Secrets Manager</text>
+          <text class="s" x="185" y="557" text-anchor="middle">→ External Secrets</text>
+          <rect class="b" x="520" y="522" width="376" height="44" rx="8" style="stroke:var(--ops)"/>
+          <text class="t" x="708" y="541" text-anchor="middle">ECR + GitLab CI</text>
+          <text class="s" x="708" y="557" text-anchor="middle">deploy por túnel SSM al endpoint privado</text>
+        </svg>
+      </div>
+      <p style="font-size:12px;color:var(--faint);margin:8px 2px 0;">El <b>worker</b> también escribe en RDS/OpenSearch durante la ingesta (persist + index). Detalle completo por servicio: en las tarjetas de abajo.</p>
+    </section>
+
     <div class="flow">
       <h3>Flujo de una consulta (RAG)</h3>
       <div class="flow-row" id="flow-query"></div>
@@ -204,6 +302,33 @@
             <b>Reconciliado con datos reales.</b> El costo de junio ($74.20) sale de AWS Cost Explorer. Como fue el mes parcial del deploy, la tabla muestra el <b>run-rate mensual proyectado</b> (mes completo 24/7), validado anualizando los parciales. Julio será el primer mes real de referencia. Los actuals revelaron <b>CloudWatch</b> y <b>KMS</b>, ya sumados.
           </div>
         </div>
+      </div>
+
+      <h3 style="font-size:17px;color:#eaf1f7;margin:34px 0 6px;">dev vs prod — comparativa</h3>
+      <p class="lede" style="margin-bottom:14px;">Prod post-B8 (Multi-AZ, SLA 99.9%, ~50 usuarios). <b>Actualiza la estimación previa</b>: B8 eliminó el node group de Ollama/embeddings (~$497/mes) — los embeddings ahora van por Bedrock. Referencia para pitch / board.</p>
+      <div class="cost-table" style="overflow-x:auto;">
+        <table>
+          <thead><tr><th>Ítem</th><th class="r">dev ~$/mes</th><th class="r">prod ~$/mes (Multi-AZ)</th></tr></thead>
+          <tbody>
+            <tr><td>EKS control plane</td><td class="r num">$73</td><td class="r num">$73</td></tr>
+            <tr><td>Nodos EKS (app)</td><td class="r num">$60</td><td class="r num">$360 <span style="color:var(--faint)">3× m7g.xlarge</span></td></tr>
+            <tr><td>RDS Postgres + pgvector</td><td class="r num">$47</td><td class="r num">$375 <span style="color:var(--faint)">r6g.large Multi-AZ</span></td></tr>
+            <tr><td>OpenSearch</td><td class="r num">$28</td><td class="r num">$310 <span style="color:var(--faint)">×3 Multi-AZ</span></td></tr>
+            <tr><td>ElastiCache (Valkey)</td><td class="r num">$12</td><td class="r num">$215 <span style="color:var(--faint)">primary+réplica</span></td></tr>
+            <tr><td>NAT + EBS + transfer</td><td class="r num">~$45</td><td class="r num">~$174 <span style="color:var(--faint)">2× NAT</span></td></tr>
+            <tr><td>ALB</td><td class="r num">$20</td><td class="r num">$35</td></tr>
+            <tr><td>CloudFront + WAF</td><td class="r num" style="color:var(--faint)">—</td><td class="r num">$60 <span style="color:var(--faint)">edge prod</span></td></tr>
+            <tr><td>CloudWatch</td><td class="r num">$7</td><td class="r num">$40</td></tr>
+            <tr><td>S3</td><td class="r num">$2</td><td class="r num">$40 <span style="color:var(--faint)">~1 TB</span></td></tr>
+            <tr><td>Secrets · KMS · ECR · state</td><td class="r num">~$5</td><td class="r num">~$11</td></tr>
+            <tr style="font-weight:700;background:var(--surface2)"><td>Subtotal infra</td><td class="r num">~$300</td><td class="r num">~$1.700</td></tr>
+            <tr><td>Bedrock (LLM + embeddings)</td><td class="r num" style="color:var(--ai)">~$10 uso</td><td class="r num" style="color:var(--ai)">~$350–700 <span style="color:var(--faint)">50 users</span></td></tr>
+          </tbody>
+          <tfoot><tr><td>TOTAL / mes</td><td class="r num">~$300</td><td class="r num">~$2.050–2.400</td></tr></tfoot>
+        </table>
+      </div>
+      <div class="callout" style="border-left-color: var(--money); margin-top:16px;">
+        <b>Palancas de prod (sin lock-in, desde el día 1):</b> Graviton (ya usado), single-NAT, S3 lifecycle, model-routing Haiku↔Sonnet + prompt caching → ~−20%. Con <b>Savings Plans / RI 1 año</b> (tras validar carga) → otro ~−20%, llevando prod a <b>~$1.800/mes</b>. Detalle: <code>docs/planning/aws-cost-estimate-prod.md</code>.
       </div>
     </section>
 
