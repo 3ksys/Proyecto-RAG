@@ -594,6 +594,16 @@ class _FakeLLMAdapterB3:
     async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
         return "B3 E2E fake answer."
 
+    async def generate_with_usage(
+        self, system: str, messages: list[dict[str, str]], **kwargs: Any
+    ) -> Any:
+        # El generator (B8-usage) llama a este metodo, no a generate(). Delegamos a
+        # generate() y envolvemos en LLMResult (texto sin tokens), igual que la default
+        # de LLMPort. Import local: mismo estilo que _FakeEmbeddingAdapterB3 con Embedding.
+        from mobeats_kb.ports.llm_port import LLMResult
+
+        return LLMResult(text=await self.generate(system, messages))
+
     async def generate_tool(
         self,
         system: str,
