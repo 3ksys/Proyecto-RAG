@@ -33,7 +33,8 @@ function makeJwtWithRole(projectId: string, role: string): string {
     sub: "u-1",
     org_id: "org-1",
     project_ids: [projectId],
-    roles: { [projectId]: role },
+    // El token real (Cognito/Keycloak) trae roles_json (STRING JSON), NO un objeto roles.
+    roles_json: JSON.stringify({ [projectId]: role }),
     jti: "jti-xyz",
     exp: 9999999999,
   });

@@ -32,7 +32,8 @@ const VALID_PAYLOAD = {
   sub: "u-1",
   org_id: "org-1",
   project_ids: ["p-1", "p-2"],
-  roles: { "p-1": "analyst", "p-2": "viewer" },
+  // Token real: roles_json es un STRING JSON (lo parsea authStore.setSession), NO objeto roles.
+  roles_json: JSON.stringify({ "p-1": "analyst", "p-2": "viewer" }),
   jti: "jti-xyz",
   exp: 9999999999,
 };
@@ -41,7 +42,7 @@ const VALID_JWT = makeJwt(VALID_PAYLOAD);
 const MISSING_ORG_JWT = makeJwt({
   sub: "u-1",
   project_ids: ["p-1"],
-  roles: {},
+  roles_json: "{}",
   jti: "jti-abc",
   exp: 9999999999,
 });
@@ -195,7 +196,7 @@ describe("setSession — expired token", () => {
       sub: "u-1",
       org_id: "org-1",
       project_ids: ["p-1"],
-      roles: { "p-1": "analyst" },
+      roles_json: JSON.stringify({ "p-1": "analyst" }),
       jti: "jti-exp",
       exp: 1, // epoch 1 (1970) — long expired
     });
