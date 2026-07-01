@@ -12,12 +12,23 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+### Added
+
+- **Frontend en el CI** — `lint:frontend` (ESLint + `tsc --noEmit`) y `test:frontend` (vitest) en el pipeline (`node:20-bookworm-slim`, cache de npm por `package-lock.json`, `rules:changes` de `apps/frontend/**`). Cierra el gap: los tests del frontend (oidc, badge de tokens, RBAC) ya no quedan fuera de CI.
+
+### Changed
+
+- **CI más estable y rápido** — `kubectl` pineado al minor del cluster (`stable-1.34.txt`, respeta la skew policy ±1) en `addons:preflight` y `deploy:dev`; cache de `uv` compartido (por `uv.lock`) en `lint:backend` y `test:backend` (evita re-bajar ~170 paquetes por corrida).
+
+### Fixed
+
+- **Fixtures de tests del frontend desactualizados** — emitían el claim viejo `roles` (objeto); el frontend (`authStore.setSession`) parsea `roles_json` (string JSON) desde el cambio de auth → 8 tests (useCan × 7 + authStore × 1) quedaban rojos con `claims.roles = {}`. Actualizados a `roles_json`.
+
 ### Deuda técnica / pendientes
 
 Backlog abierto post-0.9.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
 
 **CI/CD**
-- **Frontend fuera del CI** — no hay `test:frontend` (vitest) ni `lint:frontend` (eslint + `tsc`); los tests del frontend (oidc, badge de tokens) NUNCA corren en el pipeline. *(En progreso en `feat/ci-refinements`.)*
 - **Build siempre-on** — `build:api`/`build:frontend` rebuildean en cada push a `dev`, incluso commits de solo-docs. El filtro por `changes` quedó DIFERIDO: `rules:changes` es inconsistente en los merge commits de `dev` (ver `infra.yml`) → riesgo de deploy stale silencioso. El fix robusto depende del runner in-VPC (abajo).
 - **Runner dedicado dentro de la VPC del EKS** — `deploy:dev` usa un túnel SSM best-effort (el jump host rota). Un runner in-VPC elimina el túnel y habilita cache de registry + build selectivo seguro.
 - **Scope de `test:backend`** — verificar si `pytest -v` corre las integraciones (testcontainers); si sí, necesita `services: docker:dind`; si no, la cobertura de integración no está en CI.
@@ -41,7 +52,7 @@ Backlog abierto post-0.9.0 (algunas arrastradas de las *Known limitations* de B8
 - **Observabilidad OFF en dev** — la imagen del OTel collector migró a GHCR (`ErrImagePull` en Docker Hub) y no hay backend OTLP; reactivar con la imagen de GHCR + endpoint OTLP externo.
 
 **Tests / calidad**
-- **2 tests pre-existentes de `ChatPanel`** — fallan desde antes del feature de tokens (no introducidos por B8).
+- **2 tests de `ChatPanel` en cuarentena (`it.skip`)** — el mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod.
 
 ## [0.9.0] - 2026-06-30
 
