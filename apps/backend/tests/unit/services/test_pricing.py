@@ -98,3 +98,13 @@ class TestEstimateGenerationCostUsd:
             output_tokens=0,
         )
         assert cost == pytest.approx(1.0)
+
+    def test_haiku_4_5_us_versioned_profile_rates(self):
+        """us.anthropic.claude-haiku-4-5-20251001-v1:0 (el US inference profile REAL que usa
+        el deploy) → 1M in + 1M out = 6.0 USD. Es el id que el badge mostrará en producción."""
+        cost = estimate_generation_cost_usd(
+            model="us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            input_tokens=1_000_000,
+            output_tokens=1_000_000,
+        )
+        assert cost == pytest.approx(6.0)
