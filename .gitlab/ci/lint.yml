@@ -21,6 +21,9 @@ lint:backend:
     - uv run mypy src
     - uv run lint-imports
   rules:
+    # dev/main (integración: son merge commits donde rules:changes es flaky) → SIEMPRE corre el gate.
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main"'
+    # MR y feature branches (commits normales, changes es confiable) → solo si cambió el backend.
     - changes:
         - apps/backend/**
 
@@ -46,5 +49,8 @@ lint:frontend:
     - npm run lint
     - npm run typecheck
   rules:
+    # dev/main (integración: son merge commits donde rules:changes es flaky) → SIEMPRE corre el gate.
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main"'
+    # MR y feature branches (commits normales, changes es confiable) → solo si cambió el frontend.
     - changes:
         - apps/frontend/**
