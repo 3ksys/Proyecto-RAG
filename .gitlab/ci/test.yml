@@ -44,7 +44,9 @@ test:frontend:
       - .npm-frontend
   script:
     - cd apps/frontend
-    - npm ci
+    # npm install (NO ci): el lock (generado en Windows) no trae los optionals de linux-arm64
+    # → npm ci falla. npm install resuelve por plataforma. Ver el comment en lint:frontend.
+    - npm install --no-audit --no-fund
     - npm test
   needs:
     - job: lint:frontend
