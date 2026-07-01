@@ -41,6 +41,8 @@ deploy:dev:
     CLUSTER_NAME: mobeats-kb-dev
     NAMESPACE: mobeats-kb-dev
     RELEASE: mobeats-kb
+    # kubectl pineado al MINOR del cluster (skew ±1). Bumpear al subir el cluster.
+    K8S_MINOR: "1.34"
     HELM_VERSION: v3.16.4
     LOCAL_PORT: "6443"
     # kubeconfig AISLADO por job (evita contaminación de estado entre corridas del runner).
@@ -63,7 +65,7 @@ deploy:dev:
     # para el session-manager-plugin). Si dnf no estuviera, habría que cambiar la imagen base.
     - dnf install -y -q tar gzip
     # kubectl (arm64) — amazon/aws-cli trae aws + curl, no kubectl/helm/ssm-plugin.
-    - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable.txt)/bin/linux/arm64/kubectl"
+    - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable-${K8S_MINOR}.txt)/bin/linux/arm64/kubectl"
     - install -m 0755 kubectl /usr/local/bin/kubectl
     # helm (arm64)
     - curl -sL "https://get.helm.sh/helm-${HELM_VERSION}-linux-arm64.tar.gz" | tar -xz

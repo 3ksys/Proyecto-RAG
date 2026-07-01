@@ -3,6 +3,15 @@ test:backend:
   image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
   tags:
     - arm64
+  variables:
+    UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
+  # Misma key que lint:backend → comparten el cache de uv (invalidado por uv.lock).
+  cache:
+    key:
+      files:
+        - apps/backend/uv.lock
+    paths:
+      - .uv-cache
   script:
     - cd apps/backend
     - uv sync
