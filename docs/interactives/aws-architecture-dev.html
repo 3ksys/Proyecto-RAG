@@ -1,0 +1,451 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mobeats KB — Arquitectura AWS (dev)</title>
+<style>html,body{margin:0;background:#0b1017}</style>
+</head>
+<body>
+<style>
+  :root {
+    --ink:      #0b1017;
+    --surface:  #121b25;
+    --surface2: #18232f;
+    --line:     #253442;
+    --line-2:   #33475a;
+    --text:     #c9d5df;
+    --muted:    #7d8d9a;
+    --faint:    #566470;
+    --accent:   #4ea8de;
+    --edge:     #3fb8c9;
+    --compute:  #5b93d6;
+    --ai:       #5cae82;
+    --data:     #d9a24a;
+    --auth:     #cf7ba6;
+    --ops:      #93a1af;
+    --money:    #e0b24a;
+    --sans: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: "SF Mono", "Cascadia Code", "JetBrains Mono", Consolas, "Roboto Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  .app {
+    background:
+      radial-gradient(1200px 600px at 80% -10%, rgba(78,168,222,.07), transparent 60%),
+      var(--ink);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    padding: 0 20px 80px;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; }
+
+  /* ---------- header ---------- */
+  header.top { padding: 44px 0 26px; border-bottom: 1px solid var(--line); margin-bottom: 26px; }
+  .eyebrow {
+    font-family: var(--mono); font-size: 12px; letter-spacing: .16em; text-transform: uppercase;
+    color: var(--accent); margin: 0 0 14px; display: flex; gap: 12px; flex-wrap: wrap; align-items: center;
+  }
+  .eyebrow .sep { color: var(--faint); }
+  h1 { font-size: clamp(26px, 4vw, 38px); font-weight: 700; letter-spacing: -.02em; margin: 0 0 12px; color: #eaf1f7; text-wrap: balance; }
+  .sub { color: var(--muted); max-width: 70ch; margin: 0 0 20px; font-size: 15.5px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 8px; }
+  .fact { font-family: var(--mono); font-size: 11.5px; color: var(--muted); border: 1px solid var(--line); border-radius: 6px; padding: 5px 11px; background: var(--surface); }
+  .fact b { color: var(--text); font-weight: 600; }
+
+  /* ---------- layout: diagram + panel ---------- */
+  .stage { display: grid; grid-template-columns: 1fr; gap: 22px; }
+  @media (min-width: 940px) { .stage { grid-template-columns: 1fr 340px; align-items: start; } }
+
+  .hint { font-size: 13px; color: var(--muted); margin: 0 0 16px; display: flex; align-items: center; gap: 8px; }
+  .hint .pulse { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 0 rgba(78,168,222,.5); animation: pulse 2.2s infinite; }
+  @keyframes pulse { 0%{box-shadow:0 0 0 0 rgba(78,168,222,.45)} 70%{box-shadow:0 0 0 7px rgba(78,168,222,0)} 100%{box-shadow:0 0 0 0 rgba(78,168,222,0)} }
+
+  /* flow strip */
+  .flow { margin: 0 0 24px; padding: 14px 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; }
+  .flow h3 { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--faint); margin: 0 0 10px; font-family: var(--mono); }
+  .flow-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .flow-chip { font-family: var(--mono); font-size: 11.5px; padding: 5px 10px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--line-2); color: var(--text); cursor: pointer; transition: all .15s; }
+  .flow-chip:hover { border-color: var(--accent); color: #eaf1f7; }
+  .flow-arrow { color: var(--faint); font-size: 13px; }
+
+  /* layer groups */
+  .layer { margin-bottom: 20px; }
+  .layer-head { display: flex; align-items: center; gap: 9px; margin: 0 0 11px; }
+  .layer-dot { width: 10px; height: 10px; border-radius: 3px; }
+  .layer-name { font-family: var(--mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--text); }
+  .layer-meta { font-family: var(--mono); font-size: 11px; color: var(--faint); margin-left: auto; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 10px; }
+
+  .card {
+    text-align: left; background: var(--surface); border: 1px solid var(--line);
+    border-left: 3px solid var(--lc, var(--line-2)); border-radius: 8px; padding: 12px 13px;
+    cursor: pointer; transition: transform .12s, border-color .12s, background .12s; color: inherit; font: inherit;
+    display: flex; flex-direction: column; gap: 5px; min-height: 78px;
+  }
+  .card:hover { transform: translateY(-2px); background: var(--surface2); }
+  .card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .card.active { border-color: var(--lc); background: var(--surface2); box-shadow: 0 0 0 1px var(--lc) inset; }
+  .card .svc { font-weight: 650; font-size: 14px; color: #eaf1f7; line-height: 1.2; }
+  .card .kind { font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+  .card .cost { font-family: var(--mono); font-size: 11px; color: var(--money); margin-top: auto; font-variant-numeric: tabular-nums; }
+  .card .cost.usage { color: var(--ai); }
+  .card .cost.free { color: var(--faint); }
+
+  /* detail panel */
+  .panel { position: sticky; top: 16px; background: var(--surface); border: 1px solid var(--line-2); border-radius: 12px; padding: 20px; min-height: 260px; }
+  .panel .p-layer { font-family: var(--mono); font-size: 11px; letter-spacing: .1em; text-transform: uppercase; margin: 0 0 8px; display: inline-flex; align-items: center; gap: 7px; }
+  .panel .p-layer .d { width: 8px; height: 8px; border-radius: 2px; }
+  .panel h2 { font-size: 20px; margin: 0 0 4px; color: #eaf1f7; letter-spacing: -.01em; text-wrap: balance; }
+  .panel .p-kind { font-family: var(--mono); font-size: 12px; color: var(--muted); margin: 0 0 14px; }
+  .panel .p-sec { margin: 14px 0 0; padding: 11px 12px; background: var(--surface2); border-radius: 8px; border: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+  .panel .p-sec b { color: var(--text); font-weight: 600; }
+  .panel .p-fn { font-size: 14px; color: var(--text); margin: 0; }
+  .panel .p-cost { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); font-family: var(--mono); font-size: 13px; display: flex; justify-content: space-between; align-items: baseline; }
+  .panel .p-cost .v { color: var(--money); font-size: 17px; font-weight: 600; }
+  .panel .p-cost .v.usage { color: var(--ai); }
+  .panel .p-cost .v.free { color: var(--faint); }
+  .panel .p-default { color: var(--muted); font-size: 14px; }
+  .panel .p-default strong { color: var(--text); }
+  .stat-row { display: flex; gap: 18px; margin-top: 16px; }
+  .stat { flex: 1; }
+  .stat .n { font-family: var(--mono); font-size: 22px; color: #eaf1f7; font-weight: 600; }
+  .stat .l { font-size: 11px; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; }
+
+  /* cost section */
+  section.cost { margin-top: 44px; padding-top: 30px; border-top: 1px solid var(--line); }
+  .sec-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 6px; }
+  .sec-head h2 { font-size: clamp(20px, 3vw, 26px); margin: 0; color: #eaf1f7; letter-spacing: -.01em; }
+  .sec-head .n { font-family: var(--mono); font-size: 13px; color: var(--faint); }
+  .lede { color: var(--muted); font-size: 14.5px; max-width: 74ch; margin: 0 0 22px; }
+  .cost-grid { display: grid; grid-template-columns: 1fr; gap: 26px; }
+  @media (min-width: 820px) { .cost-grid { grid-template-columns: 1.15fr 1fr; } }
+
+  .bars { display: flex; flex-direction: column; gap: 9px; }
+  .bar-row { display: grid; grid-template-columns: 148px 1fr 62px; align-items: center; gap: 10px; }
+  .bar-lab { font-size: 12.5px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-track { height: 20px; background: var(--surface); border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; width: 0; transition: width 1s cubic-bezier(.2,.7,.2,1); }
+  .bar-val { font-family: var(--mono); font-size: 12px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+
+  .cost-table { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  thead th { background: var(--surface2); text-align: left; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); padding: 10px 13px; border-bottom: 1px solid var(--line-2); }
+  th.r, td.r { text-align: right; }
+  tbody td { padding: 9px 13px; border-bottom: 1px solid var(--line); }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody .num { font-family: var(--mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  tfoot td { padding: 12px 13px; font-weight: 700; color: #eaf1f7; border-top: 2px solid var(--line-2); background: var(--surface2); }
+  tfoot .num { font-family: var(--mono); color: var(--money); }
+  .badge-usage { font-family: var(--mono); font-size: 10px; color: var(--ai); border: 1px solid rgba(92,174,130,.35); border-radius: 4px; padding: 1px 5px; margin-left: 6px; }
+  .badge-shared { font-family: var(--mono); font-size: 10px; color: var(--muted); border: 1px solid var(--line-2); border-radius: 4px; padding: 1px 5px; margin-left: 6px; }
+
+  .callout { margin-top: 22px; padding: 15px 17px; background: var(--surface); border: 1px solid var(--line); border-left: 3px solid var(--money); border-radius: 8px; font-size: 13.5px; color: var(--muted); }
+  .callout b { color: var(--text); }
+  .callout code { font-family: var(--mono); font-size: 12px; color: var(--accent); background: rgba(78,168,222,.08); padding: 1px 6px; border-radius: 4px; }
+
+  footer { margin-top: 46px; padding-top: 22px; border-top: 1px solid var(--line); font-size: 12px; color: var(--faint); line-height: 1.7; }
+  footer b { color: var(--muted); }
+
+  @media (prefers-reduced-motion: reduce) { .bar-fill { transition: none; } .hint .pulse { animation: none; } }
+</style>
+
+<div class="app">
+  <div class="wrap">
+    <header class="top">
+      <p class="eyebrow"><span>Bloque 8 · Deploy AWS</span><span class="sep">/</span><span>Arquitectura viva</span><span class="sep">/</span><span>entorno dev</span></p>
+      <h1>Mobeats Knowledge Base — Arquitectura AWS</h1>
+      <p class="sub">RAG multi-tenant en <b>Amazon EKS privado</b> sobre servicios managed. Tocá cualquier servicio para ver su función, su sizing y su costo. Todo el sizing sale del Terraform real; los precios son de lista aproximados de <b>us-east-1</b>.</p>
+      <div class="facts">
+        <span class="fact">cuenta <b>828876761290</b></span>
+        <span class="fact">región <b>us-east-1</b></span>
+        <span class="fact">cluster <b>mobeats-kb-dev</b></span>
+        <span class="fact">EKS <b>1.34</b> · endpoint privado</span>
+        <span class="fact">nodos <b>Graviton arm64</b></span>
+      </div>
+    </header>
+
+    <p class="hint"><span class="pulse"></span> Interactivo — hacé click en un servicio (o en un paso del flujo) para ver el detalle en el panel.</p>
+
+    <div class="flow">
+      <h3>Flujo de una consulta (RAG)</h3>
+      <div class="flow-row" id="flow-query"></div>
+    </div>
+    <div class="flow">
+      <h3>Flujo de ingesta (worker)</h3>
+      <div class="flow-row" id="flow-ingest"></div>
+    </div>
+
+    <div class="stage">
+      <div id="layers"></div>
+      <aside class="panel" id="panel"></aside>
+    </div>
+
+    <section class="cost">
+      <div class="sec-head"><span class="n">$</span><h2>Costo mensual aproximado — dev</h2></div>
+      <p class="lede">La tabla es el <b>run-rate de un mes completo</b> (24/7, precios de lista us-east-1, on-demand, <b>single-AZ</b> dev). El grueso es fijo (EKS + datos managed + red); Bedrock es <b>por uso</b> y a volumen de dev es marginal.</p>
+      <div class="callout" style="border-left-color: var(--ai); margin-top:0; margin-bottom:22px;">
+        <b>💡 Costo REAL — junio 2026 (AWS Cost Explorer): US$74.20.</b> Pero junio fue el mes del <b>deploy</b>: la infra se levantó progresivamente (EKS ~25-jun, RDS ~26-jun, ALB 30-jun), así que es un mes <b>parcial</b>. Líneas reales top: EC2-Other (EBS+NAT+transfer) $22.87 · nodo EC2 $16.51 · EKS $13.54 · RDS $7.90 · OpenSearch $5.37. <b>Bedrock: solo $0.13</b> (Sonnet) + $0.003 (Cohere) — el LLM es marginal, como estaba previsto. Anualizando los parciales de junio se llega al run-rate de abajo.
+      </div>
+      <div class="cost-grid">
+        <div class="cost-table">
+          <table id="cost-table"><thead><tr><th>Servicio</th><th>Sizing</th><th class="r">~US$/mes</th></tr></thead><tbody id="cost-body"></tbody>
+          <tfoot><tr><td colspan="2">Total dev (fijo + uso estimado)</td><td class="r num" id="cost-total"></td></tr></tfoot></table>
+        </div>
+        <div>
+          <div class="bars" id="cost-bars"></div>
+          <div class="callout">
+            <b>Comparación:</b> el mismo stack en <b>prod</b> (Multi-AZ, instancias grandes, 2 node groups, SLA 99.9%) está estimado en <b>~US$2.050–2.925/mes</b> — ver <code>docs/planning/aws-cost-estimate-prod.md</code>. Dev es ~1/8 porque es single-AZ, instancias chicas y 1 nodo.
+          </div>
+          <div class="callout" style="border-left-color: var(--accent);">
+            <b>Reconciliado con datos reales.</b> El costo de junio ($74.20) sale de AWS Cost Explorer. Como fue el mes parcial del deploy, la tabla muestra el <b>run-rate mensual proyectado</b> (mes completo 24/7), validado anualizando los parciales. Julio será el primer mes real de referencia. Los actuals revelaron <b>CloudWatch</b> y <b>KMS</b>, ya sumados.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer id="foot"></footer>
+  </div>
+</div>
+
+<script>
+(function () {
+  var LAYERS = {
+    edge:    { name: "Edge / Red", color: "#3fb8c9" },
+    compute: { name: "Cómputo — EKS", color: "#5b93d6" },
+    ai:      { name: "IA — Bedrock", color: "#5cae82" },
+    data:    { name: "Datos (managed)", color: "#d9a24a" },
+    auth:    { name: "Identidad", color: "#cf7ba6" },
+    ops:     { name: "Secrets · IAM · CI", color: "#93a1af" }
+  };
+
+  // cost: monthly USD estimate. type: 'fixed' | 'usage' | 'free' | 'shared'
+  var S = [
+    // edge
+    { id:"route53", layer:"edge", name:"Route 53", kind:"DNS · hosted zone", cost:1, type:"fixed",
+      fn:"Zona hosted tekiio.mobeats.io. Registros ALIAS A rag-kb-dev y api-rag-kb-dev apuntando al ALB. Resuelve el dominio del sitio y del api.",
+      sec:"Zona compartida en la cuenta; ~US$0.50/mes por zona + queries." },
+    { id:"acm", layer:"edge", name:"ACM", kind:"Certificado TLS", cost:0, type:"free",
+      fn:"Certificado wildcard *.tekiio.mobeats.io (cubre frontend + api), validado por DNS en Route 53 y auto-renovado. Termina TLS en el ALB.",
+      sec:"Gratis. La validación DNS bloquea hasta ISSUED en el apply." },
+    { id:"alb", layer:"edge", name:"Application Load Balancer", kind:"ALB · IngressGroup", cost:20, type:"fixed",
+      fn:"ALB internet-facing COMPARTIDO (IngressGroup mobeats-kb-dev) con host-based routing: rag-kb-dev → frontend, api-rag-kb-dev → api. HTTPS con el cert ACM, redirect 80→443, y filtro por IP (inbound-cidrs).",
+      sec:"Lo provisiona el AWS Load Balancer Controller desde los Ingress. ~US$16 base + LCUs." },
+
+    // compute
+    { id:"eks", layer:"compute", name:"Amazon EKS", kind:"Control plane · K8s 1.34", cost:73, type:"fixed",
+      fn:"Cluster mobeats-kb-dev con el API server PRIVADO (sin acceso público). El acceso operativo y el deploy del CI entran por un túnel SSM. Orquesta todos los workloads.",
+      sec:"Endpoint privado (endpoint_public_access=false). ~US$0.10/hr fijo por cluster." },
+    { id:"node", layer:"compute", name:"Managed Node Group", kind:"1× m7g.large (Graviton)", cost:60, type:"fixed",
+      fn:"Un nodo Graviton arm64 (2 vCPU / 8 GiB), desired=1 (min 1 / max 3). Corre api, worker, frontend, los add-ons y los pods de sistema. SSM habilitado (hace de jump host al endpoint privado).",
+      sec:"arm64 debe matchear la imagen arm64 del runner de CI (si no, exec format error)." },
+    { id:"api", layer:"compute", name:"api (FastAPI)", kind:"pod · 1 réplica", cost:0, type:"free",
+      fn:"Sirve /query, /validate, /sources, etc. Corre el pipeline RAG en proceso (query_analyzer → retriever → reranker → generator/validator). Valida el JWT de Cognito.",
+      sec:"IRSA → Bedrock / S3 / OpenSearch, sin claves estáticas. Corre en el nodo (sin costo aparte)." },
+    { id:"worker", layer:"compute", name:"worker (Arq)", kind:"pod · 1 réplica", cost:0, type:"free",
+      fn:"Ingesta asíncrona: baja el raw de S3 → parsea (PDF/DOCX/TXT) → chunkea → embebe (Cohere) → persiste en pgvector → indexa en OpenSearch. Cola vía Valkey.",
+      sec:"Mismo IRSA del backend. Retry + dead-letter (Arq)." },
+    { id:"frontend", layer:"compute", name:"frontend (Next.js 14)", kind:"pod · 1 réplica", cost:0, type:"free",
+      fn:"SPA del chat. OIDC Authorization Code + PKCE contra Cognito, respuestas citadas, badge de confianza y de tokens/costo. Llama al api por su subdominio HTTPS.",
+      sec:"NEXT_PUBLIC_* horneadas en build time (build-args)." },
+    { id:"addons", layer:"compute", name:"Add-ons del cluster", kind:"ALB Ctrl · EBS CSI · Ext. Secrets", cost:2, type:"fixed",
+      fn:"AWS Load Balancer Controller (provisiona el ALB), EBS CSI driver (volúmenes gp3 para PVCs) y External Secrets Operator (sincroniza Secrets Manager → K8s Secrets). Los 3 con IRSA.",
+      sec:"Costo = EBS de los PVCs (~US$2/mes). Los controllers corren en el nodo." },
+
+    // ai
+    { id:"bedrock-gen", layer:"ai", name:"Bedrock — Generación", kind:"Haiku 4.5 + Sonnet 4.6", cost:8, type:"usage",
+      fn:"Modelo por nodo: query_analyzer + generator en Claude Haiku 4.5 (~3x más barato); validator en Claude Sonnet 4.6 (la red de seguridad). Invocado por Converse/Messages con IRSA.",
+      sec:"Por uso: Haiku $1/$5, Sonnet $3/$15 por 1M tokens. A volumen dev es marginal; escala lineal con las queries." },
+    { id:"bedrock-emb", layer:"ai", name:"Bedrock — Embeddings", kind:"Cohere Embed Multilingual v3", cost:2, type:"usage",
+      fn:"Vectoriza queries (retrieval) e ingesta (chunks) a 1024 dims — matchea el índice pgvector(1024). Fuerte en español.",
+      sec:"Por uso: ~US$0.10 por 1M tokens. Casi despreciable en dev." },
+
+    // data
+    { id:"rds", layer:"data", name:"RDS PostgreSQL + pgvector", kind:"db.t4g.medium · 20 GB · single-AZ", cost:50, type:"fixed",
+      fn:"La fuente de verdad. Postgres 16 con pgvector: orgs/users/projects/sources/chunks + la columna embedding vector(1024) con índice HNSW. RLS multi-tenant (aislamiento por org_id).",
+      sec:"single-AZ en dev (Multi-AZ en prod). 20 GB gp3 con autoscale a 100. Secreto en Secrets Manager." },
+    { id:"opensearch", layer:"data", name:"Amazon OpenSearch", kind:"t3.small.search ×1 · 20 GB", cost:28, type:"fixed",
+      fn:"Índice léxico BM25 (mobeats-kb-chunks) para el retrieval híbrido. Hoy best-effort: si SigV4 falla, degrada a semantic-only (pgvector) sin romper la query.",
+      sec:"1 instancia en dev. Auth por SigV4/IRSA. Re-habilitar BM25 en AWS es deuda post-B8." },
+    { id:"valkey", layer:"data", name:"ElastiCache (Valkey)", kind:"cache.t4g.micro ×1", cost:12, type:"fixed",
+      fn:"Store de protocolo Redis: cola Arq de la ingesta + cache + blacklist de JWT revocados (fail-closed).",
+      sec:"single node en dev. Auth token URL-safe. Secreto en Secrets Manager." },
+    { id:"s3", layer:"data", name:"Amazon S3", kind:"mobeats-kb-dev-raw", cost:2, type:"fixed",
+      fn:"Almacén de documentos raw. El alta escribe la key {org_id}/{source_id}/{filename}; el worker la baja para parsear.",
+      sec:"Acceso por IRSA (sin endpoint custom). force_destroy=true en dev (efímero)." },
+
+    // auth
+    { id:"cognito", layer:"auth", name:"Amazon Cognito", kind:"User pool · OIDC", cost:0, type:"free",
+      fn:"IdP en AWS (reemplaza Keycloak). User pool us-east-1_D5LYBnwE9, Authorization Code + PKCE, hosted UI para login y logout. El backend valida el ID token.",
+      sec:"Free tier en dev. El logout usa el /logout del hosted UI (Cognito no expone end_session_endpoint)." },
+    { id:"lambda", layer:"auth", name:"Lambda (Pre-Token-Gen)", kind:"Trigger V2_0", cost:0, type:"free",
+      fn:"Trigger de Cognito que inyecta los custom claims (org_id, project_ids, roles_json) en el ID token — el sustrato del RBAC y el RLS multi-tenant.",
+      sec:"Invocaciones despreciables → ~US$0." },
+
+    // ops
+    { id:"secrets", layer:"ops", name:"Secrets Manager", kind:"postgres · valkey · opensearch · app", cost:2, type:"fixed",
+      fn:"Guarda los secretos de la app y de los servicios de datos. External Secrets Operator los sincroniza a K8s Secrets; los consumidores no cambian.",
+      sec:"~US$0.40 por secreto/mes. Real jun-2026 (parcial): US$0.14." },
+    { id:"cloudwatch", layer:"ops", name:"CloudWatch", kind:"Logs + métricas", cost:7, type:"fixed",
+      fn:"Logs de los pods (api / worker / frontend) y métricas de la infra. Detectado en el gasto real — no estaba en la estimación inicial.",
+      sec:"Real jun-2026 (parcial): US$2.57 → run-rate ~US$7/mes. Ajustable con la retención de logs." },
+    { id:"kms", layer:"ops", name:"AWS KMS", kind:"Claves de cifrado at-rest", cost:1, type:"fixed",
+      fn:"Claves para cifrar RDS, Secrets Manager, EBS y OpenSearch en reposo. Detectado en el gasto real.",
+      sec:"Real jun-2026: US$0.18 → ~US$1/mes." },
+    { id:"iam", layer:"ops", name:"IAM / IRSA", kind:"4 roles (backend, ext-secrets, alb, ebs)", cost:0, type:"free",
+      fn:"Auth de AWS a nivel de pod (IAM Roles for Service Accounts): backend (Bedrock/S3/OpenSearch), external-secrets (Secrets Manager), ALB Controller y EBS CSI. Cero claves estáticas.",
+      sec:"El rol del backend usa wildcards de foundation-model en us-east-1/2/west-2 + inference-profile → cubre Sonnet y Haiku." },
+    { id:"ecr", layer:"ops", name:"Amazon ECR", kind:"api + frontend images", cost:1, type:"fixed",
+      fn:"Registry privado de las imágenes mobeats-kb-dev/api y /frontend. Repos immutable; build con BuildKit y push por OIDC.",
+      sec:"~US$0.10 por GB/mes." },
+    { id:"cicd", layer:"ops", name:"GitLab CI + SSM", kind:"externo · túnel al EKS privado", cost:0, type:"free",
+      fn:"El runner (cuenta Tekiio) autentica por OIDC (AssumeRoleWithWebIdentity). Buildea a ECR, corre Terraform (plan/apply) y deploya con Helm atravesando el endpoint privado por un port-forward SSM (jump host → localhost:6443).",
+      sec:"El runner es externo (no factura en esta cuenta). SSM sin costo." },
+    { id:"tfstate", layer:"ops", name:"Terraform state", kind:"S3 + DynamoDB lock", cost:1, type:"fixed",
+      fn:"Backend de estado de IaC: S3 guarda el state, DynamoDB el lock. Workspaces por entorno (dev/prod).",
+      sec:"Uso mínimo → ~US$1/mes." },
+    { id:"nat", layer:"ops", name:"NAT Gateway", kind:"VPC compartido (Tekiio)", cost:33, type:"shared",
+      fn:"Egress de las subnets privadas hacia internet (pull de imágenes, llamadas a Bedrock/AWS APIs). Vive en el stack vpcs de Tekiio, no en este stack.",
+      sec:"Infra COMPARTIDA: ~US$33/mes por GW si se atribuye. Se consume la VPC read-only (tags k8s por aws_ec2_tag)." }
+  ];
+
+  var byId = {};
+  S.forEach(function (s) { byId[s.id] = s; });
+
+  var costFmt = function (s) {
+    if (s.type === "free") return "incluido";
+    if (s.type === "usage") return "~$" + s.cost + " uso";
+    if (s.type === "shared") return "~$" + s.cost + " compart.";
+    return "~$" + s.cost + "/mes";
+  };
+  var costClass = function (s) { return s.type === "free" ? "free" : (s.type === "usage" ? "usage" : ""); };
+
+  // ---- render layers + cards ----
+  var layersEl = document.getElementById("layers");
+  Object.keys(LAYERS).forEach(function (lk) {
+    var items = S.filter(function (s) { return s.layer === lk; });
+    var sum = items.reduce(function (a, s) { return a + s.cost; }, 0);
+    var group = document.createElement("div");
+    group.className = "layer";
+    var head = document.createElement("div");
+    head.className = "layer-head";
+    head.innerHTML = '<span class="layer-dot" style="background:' + LAYERS[lk].color + '"></span>' +
+      '<span class="layer-name">' + LAYERS[lk].name + '</span>' +
+      '<span class="layer-meta">' + items.length + ' svc · ~$' + sum + '/mes</span>';
+    group.appendChild(head);
+    var cards = document.createElement("div");
+    cards.className = "cards";
+    items.forEach(function (s) {
+      var b = document.createElement("button");
+      b.className = "card";
+      b.style.setProperty("--lc", LAYERS[lk].color);
+      b.setAttribute("data-id", s.id);
+      b.innerHTML = '<span class="svc">' + s.name + '</span>' +
+        '<span class="kind">' + s.kind + '</span>' +
+        '<span class="cost ' + costClass(s) + '">' + costFmt(s) + '</span>';
+      b.addEventListener("click", function () { select(s.id); });
+      cards.appendChild(b);
+    });
+    group.appendChild(cards);
+    layersEl.appendChild(group);
+  });
+
+  // ---- flow strips ----
+  function buildFlow(elId, ids) {
+    var el = document.getElementById(elId);
+    ids.forEach(function (id, i) {
+      if (i) { var a = document.createElement("span"); a.className = "flow-arrow"; a.textContent = "→"; el.appendChild(a); }
+      var s = byId[id];
+      var chip = document.createElement("button");
+      chip.className = "flow-chip";
+      chip.textContent = s ? s.name : id;
+      if (s) chip.addEventListener("click", function () { select(id); });
+      el.appendChild(chip);
+    });
+    // leading "Usuario"
+    var u = document.createElement("span"); u.className = "flow-chip"; u.style.cursor = "default"; u.textContent = "👤 Usuario";
+    el.insertBefore(u, el.firstChild);
+    var a0 = document.createElement("span"); a0.className = "flow-arrow"; a0.textContent = "→"; el.insertBefore(a0, el.children[1]);
+  }
+  buildFlow("flow-query", ["route53", "alb", "frontend", "api", "bedrock-gen", "rds", "opensearch"]);
+  buildFlow("flow-ingest", ["s3", "worker", "bedrock-emb", "rds", "opensearch"]);
+
+  // ---- detail panel ----
+  var panel = document.getElementById("panel");
+  var totalFixed = S.reduce(function (a, s) { return a + s.cost; }, 0);
+
+  function renderDefault() {
+    panel.innerHTML =
+      '<p class="p-default"><strong>Arquitectura B8 — dev.</strong> ' + S.length + ' servicios AWS sobre un EKS privado. ' +
+      'Seleccioná uno para ver qué hace, cómo está dimensionado y cuánto cuesta.</p>' +
+      '<div class="stat-row">' +
+        '<div class="stat"><div class="n">' + S.length + '</div><div class="l">Servicios</div></div>' +
+        '<div class="stat"><div class="n">~$' + totalFixed + '</div><div class="l">USD / mes (dev)</div></div>' +
+      '</div>' +
+      '<div class="p-sec"><b>Principio de diseño:</b> in-cluster OFF, todo managed. La arquitectura hexagonal deja swapear proveedores (Bedrock, Cognito, RDS) sin tocar el dominio.</div>';
+  }
+
+  function select(id) {
+    var s = byId[id];
+    if (!s) return;
+    var c = LAYERS[s.layer].color;
+    Array.prototype.forEach.call(document.querySelectorAll(".card"), function (el) {
+      el.classList.toggle("active", el.getAttribute("data-id") === id);
+    });
+    var vClass = costClass(s);
+    var costLabel = s.type === "free" ? "Sin costo directo" : (s.type === "usage" ? "Por uso (estimado)" : (s.type === "shared" ? "Compartido (VPC)" : "Fijo mensual"));
+    var costVal = s.type === "free" ? "incluido" : "~US$" + s.cost + (s.type === "usage" || s.type === "shared" ? "" : "/mes");
+    panel.innerHTML =
+      '<p class="p-layer" style="color:' + c + '"><span class="d" style="background:' + c + '"></span>' + LAYERS[s.layer].name + '</p>' +
+      '<h2>' + s.name + '</h2>' +
+      '<p class="p-kind">' + s.kind + '</p>' +
+      '<p class="p-fn">' + s.fn + '</p>' +
+      (s.sec ? '<div class="p-sec">' + s.sec + '</div>' : '') +
+      '<div class="p-cost"><span>' + costLabel + '</span><span class="v ' + vClass + '">' + costVal + '</span></div>';
+    if (window.matchMedia("(max-width: 939px)").matches) {
+      panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }
+  }
+
+  renderDefault();
+
+  // ---- cost table + bars ----
+  var billable = S.filter(function (s) { return s.cost > 0; }).slice().sort(function (a, b) { return b.cost - a.cost; });
+  var total = billable.reduce(function (a, s) { return a + s.cost; }, 0);
+  var maxC = billable[0].cost;
+
+  var body = document.getElementById("cost-body");
+  billable.forEach(function (s) {
+    var tr = document.createElement("tr");
+    var extra = s.type === "usage" ? '<span class="badge-usage">uso</span>' : (s.type === "shared" ? '<span class="badge-shared">compart.</span>' : "");
+    tr.innerHTML = '<td>' + s.name + extra + '</td><td class="num" style="color:var(--muted)">' + s.kind + '</td><td class="r num">$' + s.cost + '</td>';
+    body.appendChild(tr);
+  });
+  document.getElementById("cost-total").textContent = "~$" + total + "/mes";
+
+  var bars = document.getElementById("cost-bars");
+  billable.forEach(function (s) {
+    var row = document.createElement("div");
+    row.className = "bar-row";
+    row.innerHTML = '<span class="bar-lab">' + s.name + '</span>' +
+      '<span class="bar-track"><span class="bar-fill" style="background:' + LAYERS[s.layer].color + '"></span></span>' +
+      '<span class="bar-val">$' + s.cost + '</span>';
+    bars.appendChild(row);
+    var fill = row.querySelector(".bar-fill");
+    var pct = Math.max(3, Math.round((s.cost / maxC) * 100));
+    requestAnimationFrame(function () { setTimeout(function () { fill.style.width = pct + "%"; }, 60); });
+  });
+
+  document.getElementById("foot").innerHTML =
+    '<b>Metodología.</b> Sizing del Terraform real (infra/terraform: db.t4g.medium, cache.t4g.micro, t3.small.search, m7g.large — single-AZ en dev). ' +
+    'La tabla es el run-rate mensual (mes completo 24/7, precios de lista us-east-1 on-demand). ' +
+    'Reconciliado con el gasto REAL de jun-2026 (AWS Cost Explorer, US$74.20 mes parcial de deploy): confirma la estimación y reveló CloudWatch + KMS. ' +
+    'Bedrock y transferencia son por uso (jun-2026 real: Bedrock US$0.13). ' +
+    'La estimación de prod (Multi-AZ, SLA 99.9%) vive en docs/planning/aws-cost-estimate-prod.md.';
+})();
+</script>
+</body>
+</html>

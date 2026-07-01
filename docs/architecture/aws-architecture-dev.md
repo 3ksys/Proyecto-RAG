@@ -11,9 +11,10 @@
 | Bloque | B8 — Deploy AWS |
 
 > 🖱️ **Diagrama interactivo** (servicios clickeables con detalle funcional + desglose de costos):
-> <https://claude.ai/code/artifact/69a93141-e454-47d4-83e8-b3ffb169702b>
+> - Local (repo): [`../interactives/aws-architecture-dev.html`](../interactives/aws-architecture-dev.html) — descargar y abrir en el browser.
+> - Hosteado: <https://claude.ai/code/artifact/69a93141-e454-47d4-83e8-b3ffb169702b>
 >
-> Este documento es la fuente de verdad versionada; el artifact es la vista interactiva.
+> Este documento (`.md`) es la fuente de verdad versionada; el HTML es la vista interactiva.
 
 ---
 
