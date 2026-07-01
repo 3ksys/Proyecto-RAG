@@ -45,7 +45,10 @@ lint:frontend:
       - .npm-frontend
   script:
     - cd apps/frontend
-    - npm ci
+    # npm install (NO ci): el package-lock.json se genera en Windows y NO incluye los optional
+    # deps de linux-arm64 (@emnapi/*, @swc/*) → npm ci (estricto) falla con "missing from lock".
+    # npm install resuelve por plataforma. Deuda: regenerar el lock en linux para volver a npm ci.
+    - npm install --no-audit --no-fund
     - npm run lint
     - npm run typecheck
   rules:
