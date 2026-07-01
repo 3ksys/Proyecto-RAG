@@ -12,6 +12,37 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+### Deuda técnica / pendientes
+
+Backlog abierto post-0.9.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
+
+**CI/CD**
+- **Frontend fuera del CI** — no hay `test:frontend` (vitest) ni `lint:frontend` (eslint + `tsc`); los tests del frontend (oidc, badge de tokens) NUNCA corren en el pipeline. *(En progreso en `feat/ci-refinements`.)*
+- **Build siempre-on** — `build:api`/`build:frontend` rebuildean en cada push a `dev`, incluso commits de solo-docs. El filtro por `changes` quedó DIFERIDO: `rules:changes` es inconsistente en los merge commits de `dev` (ver `infra.yml`) → riesgo de deploy stale silencioso. El fix robusto depende del runner in-VPC (abajo).
+- **Runner dedicado dentro de la VPC del EKS** — `deploy:dev` usa un túnel SSM best-effort (el jump host rota). Un runner in-VPC elimina el túnel y habilita cache de registry + build selectivo seguro.
+- **Scope de `test:backend`** — verificar si `pytest -v` corre las integraciones (testcontainers); si sí, necesita `services: docker:dind`; si no, la cobertura de integración no está en CI.
+- **Security scan** — sumar trivy sobre las imágenes ECR + `pip-audit` / `npm audit`, antes de prod.
+- **Camino a prod sin cablear** — `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod).
+
+**RAG / datos**
+- **Retrieval híbrido OpenSearch (SigV4) deshabilitado en AWS** — corre semantic-only (pgvector); re-habilitar BM25 + RRF.
+- **Connector de Google Drive** — la ingesta en AWS fue por script batch; falta el connector automático.
+- **OCR de PDFs escaneados** — los PDFs sin capa de texto no se parsean.
+- **Rotar el secret master de RDS**.
+- **Validar calidad de Haiku en español** — el `generator` corre en Haiku 4.5; validar con más queries del corpus antes de darlo definitivo (revertir = `bedrockFastModelId`).
+
+**Auth / seguridad**
+- **Relevamiento de roles finos** — Tekiio accede con `viewer` genérico; definir qué personas necesitan `analyst`/`qa`/etc. (el RBAC ya soporta los 5 roles; solo se actualiza `roles_json`).
+- **WAF para prod** — se sacó el filtro de IP del ALB (Cognito es el gate); sumar WAF como control de red flexible en prod.
+- **MFA en Cognito** — el pool lo soporta; evaluar activarlo para prod.
+- **Silent renew degradado con Cognito** — `prompt=none` no refresca transparente; al expirar el token el usuario re-loguea.
+
+**Observabilidad**
+- **Observabilidad OFF en dev** — la imagen del OTel collector migró a GHCR (`ErrImagePull` en Docker Hub) y no hay backend OTLP; reactivar con la imagen de GHCR + endpoint OTLP externo.
+
+**Tests / calidad**
+- **2 tests pre-existentes de `ChatPanel`** — fallan desde antes del feature de tokens (no introducidos por B8).
+
 ## [0.9.0] - 2026-06-30
 
 Despliegue en AWS (**Bloque 8**). El RAG completo corre en **Amazon EKS** (`dev`, cuenta 828876761290,
