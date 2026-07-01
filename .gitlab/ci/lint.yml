@@ -23,3 +23,28 @@ lint:backend:
   rules:
     - changes:
         - apps/backend/**
+
+
+# --- Frontend (Next.js): ESLint + type-check ---------------------------------
+lint:frontend:
+  stage: lint
+  image: node:20-bookworm-slim
+  tags:
+    - arm64
+  variables:
+    npm_config_cache: "$CI_PROJECT_DIR/.npm-frontend"
+  # Cache del download de npm (compartido con test:frontend). Se invalida con package-lock.json.
+  cache:
+    key:
+      files:
+        - apps/frontend/package-lock.json
+    paths:
+      - .npm-frontend
+  script:
+    - cd apps/frontend
+    - npm ci
+    - npm run lint
+    - npm run typecheck
+  rules:
+    - changes:
+        - apps/frontend/**

@@ -22,3 +22,30 @@ test:backend:
   rules:
     - changes:
         - apps/backend/**
+
+
+# --- Frontend (Next.js): vitest ----------------------------------------------
+test:frontend:
+  stage: test
+  image: node:20-bookworm-slim
+  tags:
+    - arm64
+  variables:
+    npm_config_cache: "$CI_PROJECT_DIR/.npm-frontend"
+  # Misma key que lint:frontend → comparten el cache de npm.
+  cache:
+    key:
+      files:
+        - apps/frontend/package-lock.json
+    paths:
+      - .npm-frontend
+  script:
+    - cd apps/frontend
+    - npm ci
+    - npm test
+  needs:
+    - job: lint:frontend
+      optional: true
+  rules:
+    - changes:
+        - apps/frontend/**
