@@ -58,7 +58,11 @@ appConfig:
 # `terraform output frontend_cert_arn` tras el apply (es solo el anchor holder, ningún
 # template lo consume directo).
 albCertArn: &albCertArn "arn:aws:acm:us-east-1:828876761290:certificate/00e0ad13-407b-4512-a9e4-f72c01e64c46"
-albInboundCidrs: &albInboundCidrs "201.213.122.181/32,186.127.121.249/32"
+# Sin filtro de IP: acceso de Tekiio desde ubicaciones variables (equipo distribuido) → el
+# gate real es Cognito (OIDC). Un allowlist de IPs estáticas para un equipo distribuido es
+# inmantenible (las IPs rotan). Para PROD: sumar WAF (rate limiting + reglas managed) como
+# control de red flexible. Para restringir a una oficina/VPN, poné su CIDR acá.
+albInboundCidrs: &albInboundCidrs "0.0.0.0/0"
 
 # Auth / Cognito (terraform output cognito_*).
 auth:
@@ -142,8 +146,8 @@ api:
       alb.ingress.kubernetes.io/group.name: mobeats-kb-dev
       alb.ingress.kubernetes.io/scheme: internet-facing
       alb.ingress.kubernetes.io/target-type: ip
-      # IP de origen dinámica (el ISP rota): si aparece una nueva, actualizá el anchor
-      # albInboundCidrs arriba (y kubectl annotate para efecto inmediato en ambos ingress).
+      # Sin filtro de IP (albInboundCidrs=0.0.0.0/0): el gate es Cognito. Para restringir por
+      # red, poné CIDRs en el anchor albInboundCidrs (arriba) + WAF en prod.
       alb.ingress.kubernetes.io/inbound-cidrs: *albInboundCidrs
       alb.ingress.kubernetes.io/certificate-arn: *albCertArn
       alb.ingress.kubernetes.io/listen-ports: '[{"HTTP": 80}, {"HTTPS": 443}]'
