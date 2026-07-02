@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth/useAuth";
 import { projectStore, useActiveProjectId } from "@/stores/projectStore";
 import { ProjectSelector } from "@/components/molecules/ProjectSelector";
 import { CreateSourceForm } from "@/components/organisms/CreateSourceForm";
+import { SourcesPanel } from "@/components/organisms/SourcesPanel";
 
 /**
  * Sources management page — F3.
@@ -55,6 +56,12 @@ function SourcesPageContent() {
           activeProjectId={activeProjectId}
           onSelect={handleProjectSelect}
         />
+      </section>
+
+      {/* DocumentsPanel (read-only) — shows ingested sources for the active project */}
+      <section aria-label="Documentos ingresados" className="mb-6">
+        <h2 className="mb-3 text-lg font-semibold text-foreground">Documentos ingresados</h2>
+        <SourcesPanel projectId={activeProjectId} />
       </section>
 
       <CreateSourceForm />

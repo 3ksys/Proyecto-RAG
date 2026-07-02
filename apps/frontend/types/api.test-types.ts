@@ -27,6 +27,9 @@ import type {
   ManualConfig,
   Claims,
   ProblemDetail,
+  SourceSummary,
+  ListSourcesResponse,
+  SourceStatus,
 } from "./api";
 
 // ---------------------------------------------------------------------------
@@ -282,6 +285,59 @@ const _badQueryResp: QueryResponse = { answer: "x", sources: [], status: "ok", c
 const _badQueryUsage: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: 0.5, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, cost_usd: "caro", model: null } };
 
 // ---------------------------------------------------------------------------
+// SourceStatus — valid union literal values (T2-04)
+// ---------------------------------------------------------------------------
+const statusQueued: SourceStatus = "queued";
+const statusProcessing: SourceStatus = "processing";
+const statusCompleted: SourceStatus = "completed";
+const statusFailed: SourceStatus = "failed";
+const statusPendingTranscription: SourceStatus = "pending_transcription";
+
+// ---------------------------------------------------------------------------
+// SourceSummary — positive fixture (T2-04)
+// ---------------------------------------------------------------------------
+const sourceSummary: SourceSummary = {
+  name: "Meeting Notes Q1",
+  type: "manual",
+  status: "completed",
+  chunk_count: 12,
+};
+
+const sourceSummaryZeroChunks: SourceSummary = {
+  name: "Draft Upload",
+  type: "google_drive",
+  status: "queued",
+  chunk_count: 0,
+};
+
+// ---------------------------------------------------------------------------
+// ListSourcesResponse — positive fixture (T2-04)
+// ---------------------------------------------------------------------------
+const listSourcesResponse: ListSourcesResponse = {
+  sources: [sourceSummary, sourceSummaryZeroChunks],
+};
+
+const listSourcesResponseEmpty: ListSourcesResponse = {
+  sources: [],
+};
+
+// ---------------------------------------------------------------------------
+// NEGATIVE fixtures — SourceSummary (T2-04 @ts-expect-error guards)
+// ---------------------------------------------------------------------------
+
+// extra field rejected — SourceSummary has no `extra` field
+// @ts-expect-error excess field `extra` must be rejected by SourceSummary
+const _badSourceSummaryExtraField: SourceSummary = { name: "x", type: "manual", status: "completed", chunk_count: 1, extra: "bad" };
+
+// invalid status string not in union
+// @ts-expect-error status "unknown_status" is not in SourceStatus union
+const _badSourceSummaryInvalidStatus: SourceSummary = { name: "x", type: "manual", status: "unknown_status", chunk_count: 0 };
+
+// chunk_count must be number, not string
+// @ts-expect-error chunk_count must be a number, not a string
+const _badSourceSummaryChunkCountString: SourceSummary = { name: "x", type: "manual", status: "completed", chunk_count: "twelve" };
+
+// ---------------------------------------------------------------------------
 // Export all fixtures to prevent "unused variable" errors
 // (tsc strict mode flags unused locals)
 // ---------------------------------------------------------------------------
@@ -321,4 +377,17 @@ export {
   _badQuerySource,
   _badQueryResp,
   _badQueryUsage,
+  // T2-04 SourceSummary / SourceStatus fixtures
+  statusQueued,
+  statusProcessing,
+  statusCompleted,
+  statusFailed,
+  statusPendingTranscription,
+  sourceSummary,
+  sourceSummaryZeroChunks,
+  listSourcesResponse,
+  listSourcesResponseEmpty,
+  _badSourceSummaryExtraField,
+  _badSourceSummaryInvalidStatus,
+  _badSourceSummaryChunkCountString,
 };
