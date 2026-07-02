@@ -13,6 +13,7 @@
 
 import AuthGuard from "@/components/organisms/AuthGuard";
 import { AppNavClient } from "@/components/molecules/AppNavClient";
+import { UserMenuClient } from "@/components/organisms/UserMenuClient";
 
 export default function AppLayout({
   children,
@@ -33,6 +34,11 @@ export default function AppLayout({
 
         {/* Navigation */}
         <AppNavClient />
+
+        {/* User menu — pushed to the right */}
+        <div className="ml-auto">
+          <UserMenuClient />
+        </div>
       </header>
 
       {/* Protected content */}

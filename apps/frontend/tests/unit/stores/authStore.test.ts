@@ -209,3 +209,52 @@ describe("setSession — expired token", () => {
     expect(sessionStorage.getItem("mobeats_kb.access_token")).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Requirement: OIDC ID token carries email + name (scope includes 'email profile').
+// Scenario: setSession populates claims.email and claims.name when present.
+// ---------------------------------------------------------------------------
+
+describe("setSession — email and name extraction from OIDC ID token", () => {
+  it("test_set_session_populates_email_and_name_when_present", () => {
+    const jwt = makeJwt({
+      ...VALID_PAYLOAD,
+      email: "ana@tekiio.com",
+      name: "Ana García",
+    });
+    store.getState().setSession(jwt);
+
+    const { claims } = store.getState();
+    expect(claims).not.toBeNull();
+    expect(claims!.email).toBe("ana@tekiio.com");
+    expect(claims!.name).toBe("Ana García");
+    // Required fields still intact
+    expect(claims!.sub).toBe("u-1");
+    expect(store.getState().status).toBe("authed");
+  });
+
+  it("test_set_session_leaves_email_and_name_undefined_when_absent", () => {
+    // VALID_PAYLOAD has no email or name — setSession must still succeed (authed)
+    store.getState().setSession(VALID_JWT);
+
+    const { claims } = store.getState();
+    expect(claims).not.toBeNull();
+    expect(store.getState().status).toBe("authed");
+    expect(claims!.email).toBeUndefined();
+    expect(claims!.name).toBeUndefined();
+  });
+
+  it("test_set_session_populates_only_email_when_name_absent", () => {
+    const jwt = makeJwt({
+      ...VALID_PAYLOAD,
+      email: "solo@tekiio.com",
+      // name intentionally omitted
+    });
+    store.getState().setSession(jwt);
+
+    const { claims } = store.getState();
+    expect(claims!.email).toBe("solo@tekiio.com");
+    expect(claims!.name).toBeUndefined();
+    expect(store.getState().status).toBe("authed");
+  });
+});
