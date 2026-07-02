@@ -3,8 +3,9 @@
  *
  * Renders the full query response:
  *   - "Fundamentado en N fuentes" pill ABOVE answer when sources.length > 0
- *   - answer: rendered via renderAnswerWithCitations → plain text with teal
- *     <sup> [n] chips for matched citations (raw "[source: X]" never shown)
+ *   - answer: rendered as MARKDOWN (react-markdown + remark-gfm) with inline
+ *     [source: X] / [source_url: X] markers replaced by teal <sup> [n] chips
+ *     (raw "[source: X]" never shown, raw "**" / "##" never shown)
  *   - sources as numbered SourceGroupList cards (deduped by URL, 1-based index)
  *   - ConfidenceBadge + UsageBadge
  *   - "Sin contexto de fuentes" notice when confidence===0 && sources===[] && answer!=null
@@ -15,6 +16,10 @@
  * Props: answer, sources, confidence — pure, no store access, no HTTP.
  */
 
+import React from "react";
+import ReactMarkdown from "react-markdown";
+import type { Components, ExtraProps } from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { renderAnswerWithCitations } from "@/lib/citations";
 import type { AnswerSegment } from "@/lib/citations";
 import { ConfidenceBadge } from "@/components/atoms/ConfidenceBadge";
@@ -50,16 +55,108 @@ function CitationChip({ n, sourceUrl }: { n: number; sourceUrl: string }) {
 }
 
 /**
- * renderSegments — convert an AnswerSegment array to React nodes.
+ * segmentsToNodes — convert AnswerSegment[] into React nodes.
  * Text segments → plain strings; cite segments → CitationChip.
+ * keyPrefix is used to scope React keys when called from different node types.
  */
-function renderSegments(segments: AnswerSegment[]): React.ReactNode {
+function segmentsToNodes(segments: AnswerSegment[], keyPrefix: string): React.ReactNode {
   return segments.map((seg, i) => {
     if (seg.type === "text") {
-      return seg.value ? <span key={i}>{seg.value}</span> : null;
+      return seg.value ? <React.Fragment key={`${keyPrefix}-t${i}`}>{seg.value}</React.Fragment> : null;
     }
-    return <CitationChip key={i} n={seg.n} sourceUrl={seg.sourceUrl} />;
+    return <CitationChip key={`${keyPrefix}-c${i}`} n={seg.n} sourceUrl={seg.sourceUrl} />;
   });
+}
+
+/**
+ * injectCitations — walk React children produced by react-markdown and replace
+ * string children that contain citation markers with CitationChip nodes.
+ *
+ * XSS-safe: we NEVER use rehype-raw or dangerouslySetInnerHTML.
+ * We only create React elements — no raw HTML injection.
+ */
+function injectCitations(
+  children: React.ReactNode,
+  sources: QuerySource[],
+  keyPrefix: string
+): React.ReactNode {
+  return React.Children.map(children, (child, idx) => {
+    const nodeKey = `${keyPrefix}-${idx}`;
+
+    // String node — run citation replacement
+    if (typeof child === "string") {
+      const segments = renderAnswerWithCitations(child, sources);
+      // If nothing changed (no markers), return original string for efficiency
+      if (segments.length === 1 && segments[0].type === "text" && segments[0].value === child) {
+        return child;
+      }
+      return segmentsToNodes(segments, nodeKey);
+    }
+
+    // React element — recurse into its children
+    if (React.isValidElement(child)) {
+      const el = child as React.ReactElement<{ children?: React.ReactNode }>;
+      if (el.props.children != null) {
+        const newChildren = injectCitations(el.props.children, sources, nodeKey);
+        return React.cloneElement(el, { key: nodeKey, children: newChildren } as React.HTMLAttributes<HTMLElement>);
+      }
+    }
+
+    return child;
+  });
+}
+
+/**
+ * makeCitationWrapper — factory that creates a react-markdown component override
+ * for a given HTML tag, injecting CitationChips in place of raw "[source: X]" markers.
+ *
+ * react-markdown v10 types each component as:
+ *   ComponentType<JSX.IntrinsicElements[Key] & ExtraProps>
+ * where ExtraProps = { node?: Element | undefined }.
+ * We accept the union of all possible element props and strip `node` before forwarding.
+ */
+type AnyHtmlProps = React.HTMLAttributes<HTMLElement> &
+  ExtraProps & { children?: React.ReactNode };
+
+function makeCitationWrapper(
+  Tag: keyof React.JSX.IntrinsicElements,
+  sources: QuerySource[]
+): React.FC<AnyHtmlProps> {
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const Wrapped: React.FC<AnyHtmlProps> = ({ children, node, ...rest }) => {
+    const injected = injectCitations(children, sources, Tag as string);
+    return React.createElement(Tag, rest, injected);
+  };
+  Wrapped.displayName = `CitationWrapped_${Tag}`;
+  return Wrapped;
+}
+
+/**
+ * makeMarkdownComponents — returns a react-markdown `components` map that
+ * injects citation chips into the text nodes of each rendered markdown element.
+ *
+ * We override the common container elements so that wherever the LLM may have
+ * placed a [source: X] marker (inside a paragraph, a list item, a heading, etc.)
+ * it is replaced with the correct CitationChip.
+ *
+ * The cast to Components is required because our AnyHtmlProps union is a supertype
+ * of each element's specific prop type, which TypeScript's strict assignability
+ * rejects — but at runtime the DOM elements only care about the subset they know.
+ */
+function makeMarkdownComponents(sources: QuerySource[]): Components {
+  return {
+    p: makeCitationWrapper("p", sources) as Components["p"],
+    li: makeCitationWrapper("li", sources) as Components["li"],
+    h1: makeCitationWrapper("h1", sources) as Components["h1"],
+    h2: makeCitationWrapper("h2", sources) as Components["h2"],
+    h3: makeCitationWrapper("h3", sources) as Components["h3"],
+    h4: makeCitationWrapper("h4", sources) as Components["h4"],
+    h5: makeCitationWrapper("h5", sources) as Components["h5"],
+    h6: makeCitationWrapper("h6", sources) as Components["h6"],
+    td: makeCitationWrapper("td", sources) as Components["td"],
+    th: makeCitationWrapper("th", sources) as Components["th"],
+    blockquote: makeCitationWrapper("blockquote", sources) as Components["blockquote"],
+  };
 }
 
 /**
@@ -75,14 +172,14 @@ export function MessageBubble({ answer, sources, confidence, usage }: MessageBub
   const noContext = confidence === 0 && sources.length === 0 && answer !== null;
   const hasSources = sources.length > 0;
 
-  // Parse answer into segments (cite chips + text)
-  const segments = answer ? renderAnswerWithCitations(answer, sources) : null;
-
   // Pill label: "Fundamentado en N fuentes" / "Fundamentado en 1 fuente"
   const pilLabel =
     sources.length === 1
       ? "Fundamentado en 1 fuente"
       : `Fundamentado en ${sources.length} fuentes`;
+
+  // react-markdown components — inject citation chips into text nodes
+  const mdComponents = makeMarkdownComponents(sources);
 
   return (
     <div className="flex flex-col gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
@@ -96,10 +193,12 @@ export function MessageBubble({ answer, sources, confidence, usage }: MessageBub
         </span>
       )}
 
-      {/* Answer — rendered with citation chips inline */}
-      <div className="text-sm text-foreground leading-relaxed">
-        {segments ? (
-          <p className="mb-0">{renderSegments(segments)}</p>
+      {/* Answer — rendered as markdown with citation chips inline */}
+      <div className="prose prose-sm max-w-none text-foreground leading-relaxed">
+        {answer ? (
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={mdComponents}>
+            {answer}
+          </ReactMarkdown>
         ) : (
           <span className="italic text-muted-foreground">Sin respuesta</span>
         )}

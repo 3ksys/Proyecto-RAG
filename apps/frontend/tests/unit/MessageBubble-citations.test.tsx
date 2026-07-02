@@ -139,4 +139,43 @@ describe("MessageBubble — citations [n] + pill (T3-04)", () => {
     // "Fundamentado en 1 fuente" (singular) or "Fundamentado en 1 fuentes" — accept either
     expect(pill).toHaveTextContent(/Fundamentado en 1 fuente/);
   });
+
+  // T3-04-i: RED → markdown + citations coexist (regression guard)
+  // The answer contains bold (** **), a list (- ...), and a citation marker.
+  // After implementation:
+  //   (a) <strong> with "Objetivo General" must be in the DOM (markdown rendered)
+  //   (b) <li> elements must be rendered (bullet list rendered)
+  //   (c) cite-chip-1 must be in the DOM (citation chip rendered)
+  //   (d) raw substring "[source:" must NOT be in DOM text
+  //   (e) raw "**" must NOT be in DOM text
+  it("test_markdown_and_citations_coexist", () => {
+    const answer =
+      "**Objetivo General**\n\nEl documento detalla las integraciones [source: BRD-DEV-006.pdf].\n\n- Punto uno\n- Punto dos";
+    const sources: QuerySource[] = [
+      { source_url: "https://bucket.s3/BRD-DEV-006.pdf", chunk_index: 0 },
+    ];
+    const { container } = render(
+      <MessageBubble answer={answer} sources={sources} confidence={0.9} />
+    );
+
+    // (a) markdown: ** bold → <strong>
+    const strongs = container.querySelectorAll("strong");
+    const hasObjGeneral = Array.from(strongs).some((el) =>
+      el.textContent?.includes("Objetivo General")
+    );
+    expect(hasObjGeneral).toBe(true);
+
+    // (b) markdown: - list → <li> elements
+    const listItems = container.querySelectorAll("li");
+    expect(listItems.length).toBeGreaterThanOrEqual(2);
+
+    // (c) citation chip rendered
+    expect(screen.getByTestId("cite-chip-1")).toBeInTheDocument();
+
+    // (d) raw "[source:" NOT in DOM
+    expect(container.textContent).not.toMatch(/\[source:/i);
+
+    // (e) raw "**" NOT in DOM
+    expect(container.textContent).not.toContain("**");
+  });
 });
