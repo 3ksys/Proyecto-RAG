@@ -1,13 +1,13 @@
 /**
  * SourcesPanel.tsx — Organism component (uses useSources hook).
  *
- * Tasks: T2-11 (implementation for T2-10 RED tests)
+ * Tasks: T2-11 (implementation for T2-10 RED tests), T2-13 (Skeleton polish)
  * Spec: R-DP-01 through R-DP-06
  *
  * Renders the read-only Documents panel for the /sources page.
  * Four states:
  *   - no projectId       → "Seleccioná un proyecto" prompt (R-DP-04) — does NOT call API
- *   - loading            → Skeleton / Spinner (R-DP-05)
+ *   - loading            → Skeleton rows (R-DP-05) [T2-13: shadcn Skeleton]
  *   - error              → "Error al cargar las fuentes" (R-DP-06)
  *   - empty []           → "No hay fuentes ingresadas aún" (R-DP-03)
  *   - data               → <SourceList /> (R-DP-01)
@@ -20,7 +20,7 @@
 
 import { useSources } from "@/lib/api/useSources";
 import { SourceList } from "@/components/molecules/SourceList";
-import { Spinner } from "@/components/atoms/Spinner";
+import { Skeleton } from "@/components/ui/skeleton";
 
 // ---------------------------------------------------------------------------
 // Props
@@ -50,15 +50,16 @@ export function SourcesPanel({ projectId }: SourcesPanelProps) {
     );
   }
 
-  // R-DP-05 — loading state
+  // R-DP-05 — loading state (T2-13: shadcn Skeleton rows)
   if (isLoading) {
     return (
       <div
         data-testid="sources-loading"
-        className="flex items-center justify-center gap-2 rounded-lg border border-border py-12"
+        className="space-y-3 rounded-lg border border-border p-4"
       >
-        <Spinner label="Cargando fuentes..." />
-        <span className="text-sm text-muted-foreground">Cargando fuentes...</span>
+        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-10 w-full" />
+        <Skeleton className="h-10 w-3/4" />
       </div>
     );
   }

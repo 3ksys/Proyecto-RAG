@@ -76,6 +76,15 @@ describe("SourcesPanel — organism", () => {
     expect(loading).not.toBeNull();
   });
 
+  // T2-13 — loading state uses shadcn Skeleton (animate-pulse class present)
+  it("test_renders_skeleton_rows_when_loading", () => {
+    mockHook({ isLoading: true, isPending: true, isFetching: true });
+    const { container } = render(<SourcesPanel projectId="proj-1" />);
+    // shadcn Skeleton renders divs with animate-pulse class
+    const skeletons = container.querySelectorAll(".animate-pulse");
+    expect(skeletons.length).toBeGreaterThan(0);
+  });
+
   // R-DP-03 — empty state
   it("test_renders_empty_state_when_no_sources", () => {
     mockHook({ isLoading: false, isPending: false, isSuccess: true, data: [] });
