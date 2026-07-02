@@ -60,7 +60,7 @@ const MARKDOWN_COMPONENTS = {
     <code className="rounded bg-gray-100 px-1 py-0.5 font-mono text-xs">{children}</code>
   ),
   a: ({ href, children }: { href?: string; children?: React.ReactNode }) => (
-    <a href={href} className="text-blue-600 underline" target="_blank" rel="noreferrer">
+    <a href={href} className="text-primary underline" target="_blank" rel="noreferrer">
       {children}
     </a>
   ),

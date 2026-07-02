@@ -2,22 +2,80 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
-}
+/* ============================================================
+   Tekiio Design Tokens — light-only (no dark-mode block)
+   Palette source: tekiio.com real homepage (2026-06)
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+   App-shell nav  → --nav   (navy  #143b54)
+   Primary accent → --primary (teal #0f7387)  bright teal #21a5bd on navy
+   CTA buttons    → --cta   (orange #e5843c)
+   Neutrals       → --background / --foreground / --muted / --border
+
+   All color tokens expressed as H S% L% so Tailwind hsl(var(--x)) works.
+   ============================================================ */
+
+:root {
+  /* ---- Base ---- */
+  --background: 0 0% 100%;          /* #ffffff  */
+  --foreground: 210 26% 14%;        /* #18232e  */
+
+  /* ---- Card / Popover (same as background for now) ---- */
+  --card: 0 0% 100%;
+  --card-foreground: 210 26% 14%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 210 26% 14%;
+
+  /* ---- Primary (teal #0f7387) ---- */
+  --primary: 192 78% 29%;           /* #0f7387  */
+  --primary-foreground: 0 0% 100%;  /* white    */
+
+  /* ---- Secondary (teal-soft bg #e1f1f4) ---- */
+  --secondary: 192 40% 92%;         /* #e1f1f4  */
+  --secondary-foreground: 192 78% 21%;
+
+  /* ---- Muted (page bg #f4f6f7, muted-fg #586472) ---- */
+  --muted: 200 10% 96%;             /* #f4f6f7  */
+  --muted-foreground: 210 10% 37%;  /* #586472  */
+
+  /* ---- Accent (bright teal #21a5bd — fills on navy) ---- */
+  --accent: 191 70% 43%;            /* #21a5bd  */
+  --accent-foreground: 0 0% 100%;
+
+  /* ---- Destructive ---- */
+  --destructive: 0 72% 51%;
+  --destructive-foreground: 0 0% 100%;
+
+  /* ---- Border / Input / Ring ---- */
+  --border: 210 18% 88%;            /* #e3e8ec  */
+  --input: 210 18% 88%;
+  --ring: 192 78% 29%;              /* teal — matches --primary */
+
+  /* ---- Radius ---- */
+  --radius: 0.5rem;
+
+  /* ---- Semantic badges (SEPARATE from neutral muted) ---- */
+  --success: 142 55% 34%;
+  --success-foreground: 0 0% 100%;
+  --warning: 38 92% 45%;
+  --warning-foreground: 0 0% 100%;
+  --danger: 0 72% 51%;
+  --danger-foreground: 0 0% 100%;
+
+  /* ---- Brand extras ---- */
+  /* Navy header #143b54 */
+  --nav: 205 61% 20%;
+  --nav-foreground: 0 0% 100%;
+
+  /* Orange CTA #e5843c  hover #d16f27 */
+  --cta: 28 75% 56%;
+  --cta-foreground: 0 0% 100%;
+  --cta-hover: 26 65% 49%;
 }
 
 body {
-  color: var(--foreground);
-  background: var(--background);
-  font-family: Arial, Helvetica, sans-serif;
+  color: hsl(var(--foreground));
+  background: hsl(var(--background));
+  font-family: var(--font-sans), system-ui, sans-serif;
 }
 
 @layer utilities {

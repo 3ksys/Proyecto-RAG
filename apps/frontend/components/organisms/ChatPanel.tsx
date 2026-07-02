@@ -99,7 +99,7 @@ export function ChatPanel({ projectId }: ChatPanelProps) {
       {history.map((msg) => (
         <div key={msg.id} className="flex flex-col gap-2">
           {/* User question */}
-          <div className="self-end max-w-xl rounded-2xl bg-blue-600 px-4 py-2 text-sm text-white">
+          <div className="self-end max-w-xl rounded-2xl bg-nav px-4 py-2 text-sm text-nav-foreground">
             {msg.question}
           </div>
           {/* Assistant answer */}
@@ -115,7 +115,7 @@ export function ChatPanel({ projectId }: ChatPanelProps) {
       {/* Pending question bubble while waiting */}
       {isPending && pendingQuestion && (
         <div className="flex flex-col gap-2">
-          <div className="self-end max-w-xl rounded-2xl bg-blue-600 px-4 py-2 text-sm text-white">
+          <div className="self-end max-w-xl rounded-2xl bg-nav px-4 py-2 text-sm text-nav-foreground">
             {pendingQuestion}
           </div>
           <div className="flex items-center gap-2 rounded-lg bg-white p-4 shadow-sm border border-gray-100">

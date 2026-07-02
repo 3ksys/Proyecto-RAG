@@ -55,7 +55,7 @@ export default function AuthGuard({ children }: AuthGuardProps) {
         role="status"
         aria-label="Loading"
       >
-        <div className="animate-spin h-8 w-8 rounded-full border-4 border-blue-600 border-t-transparent" />
+        <div className="animate-spin h-8 w-8 rounded-full border-4 border-primary border-t-transparent" />
       </div>
     );
   }
