@@ -12,21 +12,9 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
-### Added
-
-- **Frontend en el CI** — `lint:frontend` (ESLint + `tsc --noEmit`) y `test:frontend` (vitest) en el pipeline (`node:20-bookworm-slim`, cache de npm por `package-lock.json`, `rules:changes` de `apps/frontend/**`). Cierra el gap: los tests del frontend (oidc, badge de tokens, RBAC) ya no quedan fuera de CI.
-
-### Changed
-
-- **CI más estable y rápido** — `kubectl` pineado al minor del cluster (`stable-1.34.txt`, respeta la skew policy ±1) en `addons:preflight` y `deploy:dev`; cache de `uv` compartido (por `uv.lock`) en `lint:backend` y `test:backend` (evita re-bajar ~170 paquetes por corrida).
-
-### Fixed
-
-- **Fixtures de tests del frontend desactualizados** — emitían el claim viejo `roles` (objeto); el frontend (`authStore.setSession`) parsea `roles_json` (string JSON) desde el cambio de auth → 8 tests (useCan × 7 + authStore × 1) quedaban rojos con `claims.roles = {}`. Actualizados a `roles_json`.
-
 ### Deuda técnica / pendientes
 
-Backlog abierto post-0.9.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
+Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
 
 **CI/CD**
 - **Build siempre-on** — `build:api`/`build:frontend` rebuildean en cada push a `dev`, incluso commits de solo-docs. El filtro por `changes` quedó DIFERIDO: `rules:changes` es inconsistente en los merge commits de `dev` (ver `infra.yml`) → riesgo de deploy stale silencioso. El fix robusto depende del runner in-VPC (abajo).
@@ -47,12 +35,85 @@ Backlog abierto post-0.9.0 (algunas arrastradas de las *Known limitations* de B8
 - **WAF para prod** — se sacó el filtro de IP del ALB (Cognito es el gate); sumar WAF como control de red flexible en prod.
 - **MFA en Cognito** — el pool lo soporta; evaluar activarlo para prod.
 - **Silent renew degradado con Cognito** — `prompt=none` no refresca transparente; al expirar el token el usuario re-loguea.
+- **Logout server-side (revocación de JTI)** — el logout es client-side (borra la sesión OIDC del navegador); el access token sigue válido hasta expirar. Falta endpoint de backend que revoque el JTI para invalidación inmediata.
+
+**Frontend / UX**
+- **Grounding-scope funcional (Phase 4 backend)** — los checkboxes de scope y el hover-excerpt del panel de Fuentes son de UI; falta cablearlos al backend (filtrar el retrieval por documento seleccionado y servir el excerpt real del chunk).
 
 **Observabilidad**
 - **Observabilidad OFF en dev** — la imagen del OTel collector migró a GHCR (`ErrImagePull` en Docker Hub) y no hay backend OTLP; reactivar con la imagen de GHCR + endpoint OTLP externo.
 
 **Tests / calidad**
 - **2 tests de `ChatPanel` en cuarentena (`it.skip`)** — el mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod.
+- **Flake de vitest en Windows (pool paralelo)** — `ChatComposer`/`ChatPanel`/`CreateSourceForm` dan timeouts intermitentes con el pool default; correr con `--pool=threads` los estabiliza. Ajustar la config de vitest para no depender del flag manual.
+
+## [0.10.0] - 2026-07-02
+
+Restyle **Tekiio** del frontend (sources-first + branding), indicador de usuario y logout, email
+de invitación de Cognito branded, script de provisioning de usuarios, **LLM por-nodo** (Haiku en el
+hot path, Sonnet como safety-net), docs de arquitectura AWS y endurecimiento del CI (frontend en el
+pipeline). Todo sobre el deploy de B8 (EKS privado, embeddings por Bedrock).
+
+### Added
+
+- **Restyle Tekiio del frontend — sources-first (P1/P2/P3)** — tokens de marca navy/teal/naranja en
+  `globals.css` + `tailwind.config.ts`, tipografías vía `next/font` (Familjen Grotesk + Inter),
+  app-shell navy con nav + wordmark **TEKIIO** y branding en el home (reemplaza "Mobeats"). Layout
+  **two-pane** en `/chat` (chat + panel de Fuentes con search/filtro/contexto) + follow-up chips.
+  Migración a primitivos **shadcn** (badge/skeleton/etc). Purga de blue/indigo → tokens semánticos.
+- **Citas `[n]` inline + cards de fuentes** — chips teal `[n]` dentro de la respuesta (markdown),
+  cards de fuentes numeradas agrupadas/dedupeadas por documento, pill "Fundamentado en N fuentes" y
+  estado "sin contexto" cuando no hay grounding.
+- **Panel de Documentos + `GET /projects/{id}/sources`** — endpoint read-only que lista las fuentes
+  embebidas del tenant (con `chunk_count`, gateado por RLS + `require READ`) y panel de Documentos en
+  `/sources` (hook `useSources`).
+- **Indicador de usuario logueado + logout** — el header muestra el usuario (email/nombre del claim)
+  y dispara el logout OIDC contra Cognito.
+- **Email de invitación de Cognito branded (Tekiio)** — `AdminCreateUser` con subject
+  "RAG Tekiio - Nuevo usuario" y body HTML con link a la plataforma
+  (`admin_create_user_config.invite_message_template` en Terraform). Update **in-place** del pool.
+- **Script de alta de usuarios en Cognito** — `scripts/provision_cognito_users.sh`: provisioning
+  idempotente con `custom:org_id`/`custom:project_ids`/`custom:roles_json` (defaults = tenant real
+  Tekiio dev) + doc de auth/roles/acceso.
+- **Frontend en el CI** — `lint:frontend` (ESLint + `tsc --noEmit`) y `test:frontend` (vitest) en el
+  pipeline (`node:20-bookworm-slim`, cache de npm por `package-lock.json`, `rules:changes` de
+  `apps/frontend/**`). Cierra el gap: los tests del frontend (oidc, badge de tokens, RBAC) entran a CI.
+- **Docs de arquitectura AWS (B8)** — diagrama + servicios + costos reales de dev, vista HTML
+  interactiva (`docs/interactives/`), topología SVG con columna de prod + alertas de costo (AWS
+  Budgets) y cotización de prod actualizada a v2.0.0.
+- **Scripts de ops desde CloudShell** — `scale-worker.sh` (túnel SSM + escalar worker) y
+  `kubectl-dev.sh` (túnel SSM efímero + passthrough de `kubectl`) para operar el EKS privado sin
+  bastion. `.gitattributes` fuerza LF en `*.sh` (evita que el CRLF de Windows rompa los scripts en Linux).
+
+### Changed
+
+- **LLM por-nodo en Bedrock (Haiku en el hot path)** — `query_analyzer` + `generator` corren en
+  **Haiku 4.5** (`bedrockFastModelId`, id versionado y verificado en Bedrock); el `validator` se
+  mantiene en **Sonnet 4.6** (safety-net estricto). ~3x más barato en el camino caliente
+  (~US$0.006/query) sin debilitar la validación. Revertir = quitar `bedrockFastModelId`.
+- **ALB sin filtro de IP** — se removió el filtro de IP del ALB; **Cognito (OIDC) es el gate** de
+  acceso, habilitando el acceso distribuido de Tekiio. (WAF queda como deuda para prod.)
+- **CI más estable y rápido** — `kubectl` pineado al minor del cluster (`stable-1.34.txt`, respeta la
+  skew policy ±1) en `addons:preflight` y `deploy:dev`; cache de `uv` compartido (por `uv.lock`) en
+  `lint:backend`/`test:backend` (evita re-bajar ~170 paquetes por corrida); `lint`/`test` corren
+  siempre en `dev`/`main` (el `rules:changes` era flaky en los merge commits).
+
+### Fixed
+
+- **Cognito exige `sms_message` en `invite_message_template`** — aunque la entrega sea EMAIL, la API
+  valida `sms_message` (len>=6, con `{username}`+`{####}`); sin él, el apply fallaba con
+  `InvalidParameterException`. Agregado (no se usa en la práctica; satisface la validación).
+- **`provision_cognito_users.sh`: atributos con JSON** — el shorthand `Name=X,Value={JSON}` rompía con
+  el valor JSON de `custom:roles_json` (`ParamValidation`); se construyen los `--user-attributes` con `jq`.
+- **Regresión de markdown en las respuestas** — la inyección de chips `[n]` había quitado
+  `react-markdown` (las respuestas salían como texto plano); restaurado el render markdown
+  (`react-markdown` + `remark-gfm`) manteniendo las citas inline, **sin `rehype-raw`** (XSS-safe).
+- **Fake LLM adapters sin `generate_with_usage`** — los tests de integración fallaban porque los
+  fakes no exponían `generate_with_usage`; agregado para alinear con el puerto real.
+- **Fixtures de tests del frontend desactualizados** — emitían el claim viejo `roles` (objeto); el
+  frontend (`authStore.setSession`) parsea `roles_json` (string JSON) desde el cambio de auth → 8
+  tests (useCan × 7 + authStore × 1) quedaban rojos. Actualizados a `roles_json`.
+- **Deuda de lint pre-existente (ruff/mypy)** — resuelta para dejar `lint:backend` verde.
 
 ## [0.9.0] - 2026-06-30
 
