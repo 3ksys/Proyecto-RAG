@@ -35,13 +35,14 @@ describe("MessageBubble", () => {
         confidence={0.7}
       />
     );
-    // With SourceGroupList: 2 unique URLs → 2 source-group links
+    // With SourceGroupList: 2 unique URLs → 2 source-group cards
     const groups = screen.getAllByTestId("source-group");
     expect(groups).toHaveLength(2);
     expect(groups[0]).toHaveAttribute("href", "s3://b/a.pdf");
-    expect(groups[0]).toHaveTextContent(/\[1\]/); // first-appearance index
-    expect(groups[1]).toHaveAttribute("href", "s3://b/b.pdf");
-    expect(groups[1]).toHaveTextContent(/\[2\]/); // second-appearance index
+    // numbered badge: "1" for first-appearance, "2" for second
+    const badges = screen.getAllByTestId("source-number");
+    expect(badges[0]).toHaveTextContent("1");
+    expect(badges[1]).toHaveTextContent("2");
   });
 
   it("test_message_bubble_renders_without_store_providers", () => {

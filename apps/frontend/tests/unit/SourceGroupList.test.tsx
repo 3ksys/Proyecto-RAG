@@ -33,10 +33,11 @@ describe("SourceGroupList", () => {
 
   it("test_group_numbers_by_first_appearance", () => {
     render(<SourceGroupList sources={TWO_GROUPS} />);
-    // [1] for a.pdf (first), [2] for b.pdf (second)
-    expect(screen.getByText(/\[1\]/)).toBeInTheDocument();
-    expect(screen.getByText(/\[2\]/)).toBeInTheDocument();
-    expect(screen.queryByText(/\[3\]/)).not.toBeInTheDocument();
+    // numbered badge shows 1 for a.pdf (first), 2 for b.pdf (second)
+    const badges = screen.getAllByTestId("source-number");
+    expect(badges[0]).toHaveTextContent("1");
+    expect(badges[1]).toHaveTextContent("2");
+    expect(badges).toHaveLength(2); // no badge "3"
   });
 
   it("test_label_fuentes_with_count", () => {
@@ -65,7 +66,9 @@ describe("SourceGroupList", () => {
     const groups = screen.getAllByTestId("source-group");
     expect(groups).toHaveLength(1);
     expect(screen.getByText(/Fuentes \(1\)/)).toBeInTheDocument();
-    expect(screen.getByText(/\[1\]/)).toBeInTheDocument();
+    // numbered badge shows "1" (no brackets in new card design)
+    const badge = screen.getByTestId("source-number");
+    expect(badge).toHaveTextContent("1");
   });
 
   it("test_group_renders_document_title", () => {
