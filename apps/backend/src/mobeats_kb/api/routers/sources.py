@@ -40,12 +40,18 @@ import uuid
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies import get_queue_port
 from mobeats_kb.api.dependencies.rbac import require
 from mobeats_kb.api.schemas.problem import ProblemDetail
-from mobeats_kb.api.schemas.sources import CreateSourceRequest, CreateSourceResponse
+from mobeats_kb.api.schemas.sources import (
+    CreateSourceRequest,
+    CreateSourceResponse,
+    ListSourcesResponse,
+    SourceSummary,
+)
 from mobeats_kb.application.services.rbac import Action
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
@@ -157,3 +163,79 @@ async def create_source(
     )
 
     return CreateSourceResponse(source_id=source_id, job_id=job_id, status="queued")
+
+
+# ---------------------------------------------------------------------------
+# GET /projects/{project_id}/sources — Phase 2, T2-02/T2-03, R-GS-01..R-GS-07
+# ---------------------------------------------------------------------------
+
+_LIST_SOURCES_SQL = text(
+    """
+    SELECT
+        s.name,
+        s.source_type,
+        s.status,
+        COUNT(c.id) FILTER (WHERE c.deleted_at IS NULL) AS chunk_count
+    FROM sources s
+    LEFT JOIN chunks c ON c.source_id = s.id AND c.org_id = s.org_id
+    WHERE s.project_id = :pid
+      AND s.deleted_at IS NULL
+    GROUP BY s.id, s.name, s.source_type, s.status
+    ORDER BY s.created_at DESC
+    """
+)
+
+
+@router.get(
+    "/projects/{project_id}/sources",
+    response_model=ListSourcesResponse,
+    summary="List ingested sources for a project (read-only)",
+    tags=["sources"],
+    responses={
+        401: {"model": ProblemDetail, "description": "Not authenticated"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Forbidden — insufficient role or not a member",
+        },
+    },
+)
+async def list_sources(
+    project_id: str,
+    claims: Claims = Depends(require(Action.READ)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> ListSourcesResponse:
+    """Return a read-only list of sources for a project with their chunk counts (R-GS-01..07).
+
+    Security:
+      - RBAC: require(Action.READ) — Viewer and above.
+      - RLS: tenant GUC (app.current_org_id) set via SET LOCAL inside the transaction.
+        After COMMIT on a pooled connection the GUC resets to '' → RLS sees NULLIF('',
+        '')::uuid = NULL → 0 rows (fail-safe). Cross-tenant queries return [].
+
+    Query design:
+      - LEFT JOIN chunks so sources with 0 active chunks appear with chunk_count=0.
+      - COUNT FILTER (WHERE c.deleted_at IS NULL) excludes soft-deleted chunks.
+      - WHERE s.deleted_at IS NULL excludes soft-deleted sources.
+      - GROUP BY s.id so each source appears exactly once regardless of chunk count.
+
+    Response shape (R-GS-02):
+      {sources: [{name, type, status, chunk_count}]}
+      Field 'type' is populated from the source_type DB column via Pydantic alias.
+    """
+    async with sm() as session:
+        async with session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)
+            result = await conn.execute(_LIST_SOURCES_SQL, {"pid": project_id})
+            rows = result.fetchall()
+
+    sources = [
+        SourceSummary(
+            name=row[0],
+            type=row[1],  # field name 'type'; alias 'source_type' used for dict construction
+            status=row[2],
+            chunk_count=int(row[3]),
+        )
+        for row in rows
+    ]
+    return ListSourcesResponse(sources=sources)
