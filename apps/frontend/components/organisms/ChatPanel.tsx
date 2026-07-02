@@ -11,6 +11,8 @@
  *   - Shows error toast (role="alert") on ApiError or network failure
  *   - No-context case (confidence=0.0, sources=[]) renders answer + Baja badge (no error)
  *   - null confidence renders answer + Sin dato badge (no error)
+ *   - FollowUpChips below the latest answer (T3-09)
+ *   - onContextChange callback for parent to receive the latest source_urls (T3-07)
  *
  * Spec: spinner-durante-loading, render-answer-y-sources-como-citaciones,
  *       caso-sin-contexto-renderiza-answer-backend-con-badge-gris-o-rojo,
@@ -23,7 +25,18 @@ import { useState, useRef, useEffect } from "react";
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import { ChatComposer } from "@/components/organisms/ChatComposer";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
+import { FollowUpChips } from "@/components/molecules/FollowUpChips";
 import type { QueryResponse } from "@/types/api";
+
+// ---------------------------------------------------------------------------
+// Static follow-up prompts (T3-09)
+// ---------------------------------------------------------------------------
+
+const FOLLOW_UP_PROMPTS = [
+  "¿Podés ampliar esta respuesta con más detalle?",
+  "¿Cuáles son los próximos pasos recomendados?",
+  "¿Hay algún riesgo o consideración importante que mencionar?",
+];
 
 // ---------------------------------------------------------------------------
 // Types
@@ -58,9 +71,15 @@ function resolveErrorMessage(error: Error): string {
 
 interface ChatPanelProps {
   projectId: string;
+  /**
+   * Optional callback called after each successful answer.
+   * Receives the source_urls from the latest answer — used by the parent
+   * two-pane layout to update the DocumentsSidebar context grouping (T3-07).
+   */
+  onContextChange?: (sourceUrls: string[]) => void;
 }
 
-export function ChatPanel({ projectId }: ChatPanelProps) {
+export function ChatPanel({ projectId, onContextChange }: ChatPanelProps) {
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -73,6 +92,8 @@ export function ChatPanel({ projectId }: ChatPanelProps) {
           { id: Date.now(), question: pendingQuestion, response: data },
         ]);
         setPendingQuestion(null);
+        // Notify parent of the new context source URLs (T3-07)
+        onContextChange?.(data.sources.map((s) => s.source_url));
       }
     },
   });
@@ -96,21 +117,31 @@ export function ChatPanel({ projectId }: ChatPanelProps) {
   return (
     <div className="flex flex-col gap-4">
       {/* Message history */}
-      {history.map((msg) => (
-        <div key={msg.id} className="flex flex-col gap-2">
-          {/* User question */}
-          <div className="self-end max-w-xl rounded-2xl bg-nav px-4 py-2 text-sm text-nav-foreground">
-            {msg.question}
+      {history.map((msg, idx) => {
+        const isLatest = idx === history.length - 1;
+        return (
+          <div key={msg.id} className="flex flex-col gap-2">
+            {/* User question */}
+            <div className="self-end max-w-xl rounded-2xl bg-nav px-4 py-2 text-sm text-nav-foreground">
+              {msg.question}
+            </div>
+            {/* Assistant answer */}
+            <MessageBubble
+              answer={msg.response.answer}
+              sources={msg.response.sources}
+              confidence={msg.response.confidence}
+              usage={msg.response.usage}
+            />
+            {/* Follow-up chips below the latest answer only (T3-09) */}
+            {isLatest && !isPending && (
+              <FollowUpChips
+                prompts={FOLLOW_UP_PROMPTS}
+                onPick={handleSubmit}
+              />
+            )}
           </div>
-          {/* Assistant answer */}
-          <MessageBubble
-            answer={msg.response.answer}
-            sources={msg.response.sources}
-            confidence={msg.response.confidence}
-            usage={msg.response.usage}
-          />
-        </div>
-      ))}
+        );
+      })}
 
       {/* Pending question bubble while waiting */}
       {isPending && pendingQuestion && (

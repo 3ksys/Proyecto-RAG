@@ -56,6 +56,111 @@ export function deriveSourceTitle(url: string): string {
   }
 }
 
+// ---------------------------------------------------------------------------
+// renderAnswerWithCitations
+// ---------------------------------------------------------------------------
+
+/**
+ * A segment produced by renderAnswerWithCitations.
+ * type 'text' → plain answer text.
+ * type 'cite' → an inline citation resolved to a 1-based index.
+ */
+export type AnswerSegment =
+  | { type: "text"; value: string }
+  | { type: "cite"; n: number; sourceUrl: string };
+
+/**
+ * Regex that matches both "[source: X]" and "[source_url: X]".
+ * Case-insensitive, spaces-tolerant around keyword, colon, and value.
+ * Capture group 1 = the X value (trimmed by the outer code).
+ */
+const CITATION_REGEX =
+  /\[\s*source(?:_url)?\s*:\s*(.*?)\s*\]/gi;
+
+/**
+ * resolveSourceIndex(x, groups) — find the SourceGroup whose source_url matches X.
+ *
+ * Matching priority (case-insensitive):
+ *   1. deriveSourceTitle(source_url) === x
+ *   2. basename of source_url === x  (same as #1 for most URLs, but kept explicit)
+ *   3. source_url includes x
+ *   4. x includes basename
+ *
+ * Returns the group if found, undefined otherwise.
+ */
+function resolveSourceIndex(
+  x: string,
+  groups: ReturnType<typeof groupSources>
+): ReturnType<typeof groupSources>[number] | undefined {
+  const xLower = x.toLowerCase();
+  for (const group of groups) {
+    const title = group.title.toLowerCase();
+    const urlLower = group.source_url.toLowerCase();
+    if (
+      title === xLower ||
+      urlLower.includes(xLower) ||
+      xLower.includes(title)
+    ) {
+      return group;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * renderAnswerWithCitations(answer, sources) — Parse the LLM answer and replace
+ * "[source: X]" / "[source_url: X]" markers with typed segments.
+ *
+ * - Matched marker → { type: 'cite', n, sourceUrl }
+ * - Unmatched marker → DROPPED (removed from output as noise)
+ * - Text between markers → { type: 'text', value }
+ * - Empty string text segments are filtered out.
+ * - Numbering agrees with groupSources() (first-appearance order).
+ *
+ * PURE: no side effects, no hooks, no HTTP.
+ */
+export function renderAnswerWithCitations(
+  answer: string,
+  sources: QuerySource[]
+): AnswerSegment[] {
+  const groups = groupSources(sources);
+  const segments: AnswerSegment[] = [];
+
+  let lastIndex = 0;
+  // Reset regex state (global flag keeps lastIndex between calls otherwise)
+  CITATION_REGEX.lastIndex = 0;
+
+  let match: RegExpExecArray | null;
+  while ((match = CITATION_REGEX.exec(answer)) !== null) {
+    const matchStart = match.index;
+    const matchEnd = matchStart + match[0].length;
+    const rawX = match[1].trim();
+
+    // Push text before this marker
+    if (matchStart > lastIndex) {
+      segments.push({ type: "text", value: answer.slice(lastIndex, matchStart) });
+    }
+
+    // Try to resolve the citation
+    const group = resolveSourceIndex(rawX, groups);
+    if (group) {
+      segments.push({ type: "cite", n: group.index, sourceUrl: group.source_url });
+    }
+    // Unmatched → dropped (no segment pushed)
+
+    lastIndex = matchEnd;
+  }
+
+  // Remaining text after last marker
+  if (lastIndex < answer.length) {
+    segments.push({ type: "text", value: answer.slice(lastIndex) });
+  }
+
+  return segments;
+}
+
+// ---------------------------------------------------------------------------
+
 /**
  * groupSources(sources) — Deduplicate QuerySources by source_url.
  *
