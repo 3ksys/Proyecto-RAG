@@ -6,6 +6,11 @@
  *   test_usage_badge_shows_tokens_and_cost
  *   test_usage_badge_null_renders_nothing
  *   test_usage_badge_renders_without_any_provider
+ *   --- T1-16: teal token restyle ---
+ *   test_usage_badge_has_data_testid
+ *   test_usage_badge_no_blue_50_class
+ *   test_usage_badge_no_blue_700_class
+ *   test_usage_badge_uses_primary_teal_token
  */
 
 import { describe, it, expect } from "vitest";
@@ -53,5 +58,34 @@ describe("UsageBadge", () => {
     // Must render without any store/QueryClient provider
     expect(() => render(<UsageBadge usage={USAGE} />)).not.toThrow();
     expect(screen.getByTestId("usage-badge")).toBeInTheDocument();
+  });
+
+  // --- T1-16: Teal token restyle (no hardcoded blue classes) ---
+
+  it("test_usage_badge_has_data_testid", () => {
+    render(<UsageBadge usage={USAGE} />);
+    expect(screen.getByTestId("usage-badge")).toBeInTheDocument();
+  });
+
+  it("test_usage_badge_no_blue_50_class", () => {
+    const { container } = render(<UsageBadge usage={USAGE} />);
+    const badge = container.querySelector("[data-testid='usage-badge']") as HTMLElement;
+    expect(badge?.className).not.toMatch(/bg-blue-50/);
+    expect(badge?.className).not.toMatch(/blue-50/);
+  });
+
+  it("test_usage_badge_no_blue_700_class", () => {
+    const { container } = render(<UsageBadge usage={USAGE} />);
+    const badge = container.querySelector("[data-testid='usage-badge']") as HTMLElement;
+    expect(badge?.className).not.toMatch(/text-blue-700/);
+    expect(badge?.className).not.toMatch(/blue-700/);
+  });
+
+  it("test_usage_badge_uses_primary_teal_token", () => {
+    // After T1-17 restyle: badge uses bg-primary/10 text-primary (teal)
+    const { container } = render(<UsageBadge usage={USAGE} />);
+    const badge = container.querySelector("[data-testid='usage-badge']") as HTMLElement;
+    // Tailwind JIT generates exact class names like "bg-primary\/10" or "text-primary"
+    expect(badge?.className).toMatch(/primary/);
   });
 });
