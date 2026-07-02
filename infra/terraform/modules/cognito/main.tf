@@ -53,6 +53,9 @@ resource "aws_cognito_user_pool" "this" {
       email_message = <<-EOT
         Se ha dado de alta el nuevo usuario <b>{username}</b> y el password temporal es <b>{####}</b>. Puede ingresar a la plataforma de la base de conocimiento del RAG desde <a href="${local.invite_app_url}">aquí</a>.
       EOT
+      # Cognito EXIGE sms_message (len>=6, con {username}+{####}) cuando hay invite_message_template,
+      # aunque la entrega sea solo EMAIL. No se usa en la práctica; satisface la validación de la API.
+      sms_message = "RAG Tekiio: usuario {username} / clave temporal {####}"
     }
   }
 
