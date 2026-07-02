@@ -9,6 +9,10 @@
  *   test_confidence_badge_zero_is_baja_not_sin_dato
  *   test_confidence_badge_null_shows_sin_dato_gray
  *   test_confidence_badge_renders_without_any_provider
+ *   --- T1-14 semantic tokens ---
+ *   test_confidence_badge_low_has_data_variant_low
+ *   test_confidence_badge_low_has_no_slate_or_gray_class
+ *   test_confidence_badge_uses_semantic_token_classes_not_hardcoded_colors
  */
 
 import { describe, it, expect } from "vitest";
@@ -21,33 +25,20 @@ describe("ConfidenceBadge", () => {
     expect(screen.getByText(/Alta/i)).toBeInTheDocument();
     // Value visible per PRD §5.3
     expect(screen.getByText(/0\.82/)).toBeInTheDocument();
-    // Green indicator — data-variant or bg-green class
-    const badge = container.firstChild as HTMLElement;
-    const hasGreen =
-      badge?.getAttribute("data-variant") === "high" ||
-      badge?.className?.includes("green") ||
-      container.querySelector("[data-variant='high']") !== null ||
-      container.querySelector("[class*='green']") !== null;
-    expect(hasGreen).toBe(true);
+    // data-variant drives styling (semantic tokens) — no longer check bg-green-100
+    expect(container.querySelector("[data-variant='high']")).not.toBeNull();
   });
 
   it("test_confidence_badge_mid_shows_media_yellow", () => {
     const { container } = render(<ConfidenceBadge confidence={0.55} />);
     expect(screen.getByText(/Media/i)).toBeInTheDocument();
-    const hasYellow =
-      container.querySelector("[data-variant='medium']") !== null ||
-      container.querySelector("[class*='yellow']") !== null ||
-      container.querySelector("[class*='amber']") !== null;
-    expect(hasYellow).toBe(true);
+    expect(container.querySelector("[data-variant='medium']")).not.toBeNull();
   });
 
   it("test_confidence_badge_low_shows_baja_red", () => {
     const { container } = render(<ConfidenceBadge confidence={0.25} />);
     expect(screen.getByText(/Baja/i)).toBeInTheDocument();
-    const hasRed =
-      container.querySelector("[data-variant='low']") !== null ||
-      container.querySelector("[class*='red']") !== null;
-    expect(hasRed).toBe(true);
+    expect(container.querySelector("[data-variant='low']")).not.toBeNull();
   });
 
   it("test_confidence_badge_zero_is_baja_not_sin_dato", () => {
@@ -55,31 +46,61 @@ describe("ConfidenceBadge", () => {
     // Must show "Baja" (not "Sin dato")
     expect(screen.getByText(/Baja/i)).toBeInTheDocument();
     expect(screen.queryByText(/Sin dato/i)).not.toBeInTheDocument();
-    // Must be red (not gray)
-    const hasRed =
-      container.querySelector("[data-variant='low']") !== null ||
-      container.querySelector("[class*='red']") !== null;
-    expect(hasRed).toBe(true);
-    const hasGray =
-      container.querySelector("[data-variant='none']") !== null ||
-      container.querySelector("[class*='gray']") !== null ||
-      container.querySelector("[class*='slate']") !== null;
-    expect(hasGray).toBe(false);
+    // data-variant must be "low", not "none"
+    expect(container.querySelector("[data-variant='low']")).not.toBeNull();
+    expect(container.querySelector("[data-variant='none']")).toBeNull();
+    // Must NOT use gray or slate classes (those are for null/no-data only)
+    const badge = container.querySelector("[data-variant='low']") as HTMLElement;
+    expect(badge?.className).not.toMatch(/gray/);
+    expect(badge?.className).not.toMatch(/slate/);
   });
 
   it("test_confidence_badge_null_shows_sin_dato_gray", () => {
     const { container } = render(<ConfidenceBadge confidence={null} />);
     expect(screen.getByText(/Sin dato/i)).toBeInTheDocument();
-    const hasGray =
-      container.querySelector("[data-variant='none']") !== null ||
-      container.querySelector("[class*='gray']") !== null ||
-      container.querySelector("[class*='slate']") !== null;
-    expect(hasGray).toBe(true);
+    // null uses muted/neutral styling (not a semantic signal)
+    expect(container.querySelector("[data-variant='none']")).not.toBeNull();
   });
 
   it("test_confidence_badge_renders_without_any_provider", () => {
     // Must render without any store/QueryClient provider
     expect(() => render(<ConfidenceBadge confidence={0.7} />)).not.toThrow();
     expect(screen.getByText(/Alta/i)).toBeInTheDocument();
+  });
+
+  // --- T1-14: Semantic token tests (RED until impl uses token utilities) ---
+
+  it("test_confidence_badge_low_has_data_variant_low", () => {
+    const { container } = render(<ConfidenceBadge confidence={0.1} />);
+    const badge = container.querySelector("[data-testid='confidence-badge']") as HTMLElement;
+    expect(badge).not.toBeNull();
+    expect(badge?.getAttribute("data-variant")).toBe("low");
+  });
+
+  it("test_confidence_badge_low_has_no_slate_or_gray_class", () => {
+    const { container } = render(<ConfidenceBadge confidence={0.1} />);
+    const badge = container.querySelector("[data-testid='confidence-badge']") as HTMLElement;
+    // low/"Baja" must use danger token, NEVER gray/slate
+    expect(badge?.className).not.toMatch(/slate/);
+    expect(badge?.className).not.toMatch(/gray/);
+  });
+
+  it("test_confidence_badge_uses_semantic_token_classes_not_hardcoded_colors", () => {
+    // After restyle: classes should reference semantic tokens (bg-danger, bg-success, etc.)
+    // NOT hardcoded Tailwind palette classes like bg-green-100, bg-yellow-100, bg-red-100
+    const { container: highContainer } = render(<ConfidenceBadge confidence={0.82} />);
+    const highBadge = highContainer.querySelector("[data-variant='high']") as HTMLElement;
+    expect(highBadge?.className).not.toMatch(/bg-green-\d+/);
+    expect(highBadge?.className).not.toMatch(/text-green-\d+/);
+
+    const { container: midContainer } = render(<ConfidenceBadge confidence={0.55} />);
+    const midBadge = midContainer.querySelector("[data-variant='medium']") as HTMLElement;
+    expect(midBadge?.className).not.toMatch(/bg-yellow-\d+/);
+    expect(midBadge?.className).not.toMatch(/text-yellow-\d+/);
+
+    const { container: lowContainer } = render(<ConfidenceBadge confidence={0.1} />);
+    const lowBadge = lowContainer.querySelector("[data-variant='low']") as HTMLElement;
+    expect(lowBadge?.className).not.toMatch(/bg-red-\d+/);
+    expect(lowBadge?.className).not.toMatch(/text-red-\d+/);
   });
 });

@@ -42,7 +42,7 @@ export function UsageBadge({ usage, className }: UsageBadgeProps) {
       data-testid="usage-badge"
       className={cn(
         "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium",
-        "bg-blue-50 text-blue-700",
+        "bg-primary/10 text-primary",
         className
       )}
     >

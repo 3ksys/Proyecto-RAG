@@ -23,7 +23,7 @@ export function SourceCitation({ sourceUrl, chunkIndex }: SourceCitationProps) {
       href={sourceUrl}
       target="_blank"
       rel="noopener noreferrer"
-      className="inline-flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800 underline break-all"
+      className="inline-flex items-center gap-1 text-xs text-primary hover:text-primary/80 underline break-all"
     >
       {sourceUrl} [#{chunkIndex}]
     </a>

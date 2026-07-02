@@ -180,7 +180,7 @@ export function CreateSourceForm() {
             onChange={(e) => setName(e.target.value)}
             placeholder="Nombre de la fuente"
             aria-label="Name"
-            className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+            className="block w-full rounded-md border border-input px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
           />
           {errors["name"] && (
             <p className="text-xs text-red-600" role="alert">
@@ -214,7 +214,7 @@ export function CreateSourceForm() {
           disabled={isPending}
           aria-busy={isPending}
           data-testid="add-source-btn"
-          className="w-full rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60 disabled:cursor-not-allowed"
+          className="w-full rounded-md bg-cta px-4 py-2 text-sm font-medium text-cta-foreground shadow-sm hover:bg-cta-hover focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 disabled:cursor-not-allowed"
         >
           {isPending ? "Cargando..." : "Crear fuente"}
         </button>

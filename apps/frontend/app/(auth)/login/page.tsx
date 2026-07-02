@@ -46,7 +46,7 @@ export default function LoginPage() {
           role="status"
           aria-label="Iniciando sesión automáticamente"
         >
-          <div className="animate-spin mx-auto h-8 w-8 rounded-full border-4 border-blue-600 border-t-transparent" />
+          <div className="animate-spin mx-auto h-8 w-8 rounded-full border-4 border-primary border-t-transparent" />
           <p className="mt-4 text-gray-600">Iniciando sesión…</p>
         </div>
       </main>
@@ -56,10 +56,10 @@ export default function LoginPage() {
   return (
     <main className="flex min-h-screen items-center justify-center">
       <div className="text-center">
-        <h1 className="text-2xl font-bold mb-4">Mobeats Knowledge Base</h1>
+        <h1 className="text-2xl font-bold mb-4">Tekiio Knowledge Base</h1>
         <button
           onClick={() => login()}
-          className="px-4 py-2 bg-blue-600 text-white rounded"
+          className="px-4 py-2 bg-cta text-cta-foreground rounded hover:bg-cta-hover"
         >
           {t("loginWith")}
         </button>

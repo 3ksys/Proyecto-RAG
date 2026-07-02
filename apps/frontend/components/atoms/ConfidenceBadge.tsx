@@ -37,28 +37,28 @@ export function getConfidenceConfig(confidence: number | null): BadgeConfig {
     return {
       label: "Sin dato",
       variant: "none",
-      classes: "bg-gray-100 text-gray-600",
+      classes: "bg-muted text-muted-foreground",
     };
   }
   if (confidence >= 0.7) {
     return {
       label: "Alta",
       variant: "high",
-      classes: "bg-green-100 text-green-700",
+      classes: "bg-success/10 text-success",
     };
   }
   if (confidence >= 0.4) {
     return {
       label: "Media",
       variant: "medium",
-      classes: "bg-yellow-100 text-yellow-700",
+      classes: "bg-warning/10 text-warning",
     };
   }
   // confidence < 0.4 (includes 0.0)
   return {
     label: "Baja",
     variant: "low",
-    classes: "bg-red-100 text-red-700",
+    classes: "bg-danger/10 text-danger",
   };
 }
 
