@@ -6,6 +6,12 @@
 # lo autogenera; no se puede nombrar "mobeats-backend").     #
 #############################################################
 
+locals {
+  # URL base de la app para el link del email de invitación: la primera logout_url https
+  # (ignora el http://localhost:3000 de dev). Fallback al primer elemento si no hubiera https.
+  invite_app_url = try([for u in var.logout_urls : u if startswith(u, "https://")][0], var.logout_urls[0])
+}
+
 resource "aws_cognito_user_pool" "this" {
   name = "${var.name_prefix}-users"
 
@@ -33,6 +39,20 @@ resource "aws_cognito_user_pool" "this" {
     recovery_mechanism {
       name     = "verified_email"
       priority = 1
+    }
+  }
+
+  # Email de invitación (AdminCreateUser) branded para Tekiio. Placeholders OBLIGATORIOS de
+  # Cognito: {username} y {####} (password temporal). El body se envía como HTML.
+  # ⚠️ apply: agregar este bloque es update IN-PLACE del pool (no ForceNew). Igual, confirmá en
+  #    `terraform plan` que diga "~ update in-place" y NO "-/+ replace" (recrear el pool cambia
+  #    issuer/client_id y rompe todo lo cableado en values-dev.yaml). Si muestra replace → FRENÁ.
+  admin_create_user_config {
+    invite_message_template {
+      email_subject = "RAG Tekiio - Nuevo usuario"
+      email_message = <<-EOT
+        Se ha dado de alta el nuevo usuario <b>{username}</b> y el password temporal es <b>{####}</b>. Puede ingresar a la plataforma de la base de conocimiento del RAG desde <a href="${local.invite_app_url}">aquí</a>.
+      EOT
     }
   }
 
