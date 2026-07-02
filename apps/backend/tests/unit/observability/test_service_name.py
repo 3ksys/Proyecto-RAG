@@ -81,9 +81,9 @@ def test_resource_has_service_name_worker_with_override(
 
 
 def test_version_is_reconciled_to_canonical() -> None:
-    """__version__ en mobeats_kb.__init__ es '0.9.0' (fuente única de verdad, W1)."""
+    """__version__ en mobeats_kb.__init__ es '0.10.0' (fuente única de verdad, W1)."""
     from mobeats_kb import __version__
 
-    assert __version__ == "0.9.0", (
-        f"__version__ debe ser '0.9.0', pero es '{__version__}'. Reconciliar en __init__.py (W1)."
+    assert __version__ == "0.10.0", (
+        f"__version__ debe ser '0.10.0', pero es '{__version__}'. Reconciliar en __init__.py (W1)."
     )
