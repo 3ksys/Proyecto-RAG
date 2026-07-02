@@ -76,6 +76,7 @@ fi
 
 # --- Validaciones -----------------------------------------------------------
 command -v aws >/dev/null 2>&1 || { echo "aws cli no está instalado / en PATH." >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || { echo "jq no está instalado / en PATH (CloudShell lo trae)." >&2; exit 1; }
 case "$VALID_ROLES" in *" $ROLE "*) ;; *)
   echo "Rol inválido: '$ROLE'. Válidos:${VALID_ROLES}" >&2; exit 1 ;;
 esac
@@ -112,16 +113,23 @@ for EMAIL in "${EMAILS[@]}"; do
     echo "  [dry-run] crearía: $EMAIL"
     continue
   fi
+  # --user-attributes como JSON via jq: la sintaxis shorthand (Name=,Value=) se ROMPE con el
+  # valor JSON de roles_json (llaves/comillas/comas). jq escapa todo correctamente.
+  attrs=$(jq -nc \
+    --arg email "$EMAIL" \
+    --arg org "$ORG_ID" \
+    --arg pids "$PROJECT_IDS" \
+    --arg roles "$ROLES_JSON" \
+    '[{Name:"email",Value:$email},
+      {Name:"email_verified",Value:"true"},
+      {Name:"custom:org_id",Value:$org},
+      {Name:"custom:project_ids",Value:$pids},
+      {Name:"custom:roles_json",Value:$roles}]')
   if err=$(aws cognito-idp admin-create-user \
       --region "$REGION" \
       --user-pool-id "$POOL_ID" \
       --username "$EMAIL" \
-      --user-attributes \
-        Name=email,Value="$EMAIL" \
-        Name=email_verified,Value=true \
-        Name="custom:org_id",Value="$ORG_ID" \
-        Name="custom:project_ids",Value="$PROJECT_IDS" \
-        Name="custom:roles_json",Value="$ROLES_JSON" \
+      --user-attributes "$attrs" \
       --desired-delivery-mediums EMAIL 2>&1); then
     echo "  ✓ creado:   $EMAIL"
     created=$((created + 1))
