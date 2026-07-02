@@ -13,6 +13,9 @@
  *   test_confidence_badge_low_has_data_variant_low
  *   test_confidence_badge_low_has_no_slate_or_gray_class
  *   test_confidence_badge_uses_semantic_token_classes_not_hardcoded_colors
+ *   --- T2-13 shadcn Badge primitive wrapping ---
+ *   test_confidence_badge_wraps_shadcn_badge_has_border_class
+ *   test_confidence_badge_wraps_shadcn_badge_has_transition_colors_class
  */
 
 import { describe, it, expect } from "vitest";
@@ -83,6 +86,22 @@ describe("ConfidenceBadge", () => {
     // low/"Baja" must use danger token, NEVER gray/slate
     expect(badge?.className).not.toMatch(/slate/);
     expect(badge?.className).not.toMatch(/gray/);
+  });
+
+  // --- T2-13: shadcn Badge primitive wrapping (RED until ConfidenceBadge wraps Badge) ---
+
+  it("test_confidence_badge_wraps_shadcn_badge_has_border_class", () => {
+    // shadcn Badge cva base always includes 'border' — current plain span does not
+    const { container } = render(<ConfidenceBadge confidence={0.82} />);
+    const badge = container.querySelector("[data-testid='confidence-badge']") as HTMLElement;
+    expect(badge?.className).toMatch(/\bborder\b/);
+  });
+
+  it("test_confidence_badge_wraps_shadcn_badge_has_transition_colors_class", () => {
+    // shadcn Badge cva base includes 'transition-colors' — current plain span does not
+    const { container } = render(<ConfidenceBadge confidence={0.5} />);
+    const badge = container.querySelector("[data-testid='confidence-badge']") as HTMLElement;
+    expect(badge?.className).toMatch(/transition-colors/);
   });
 
   it("test_confidence_badge_uses_semantic_token_classes_not_hardcoded_colors", () => {

@@ -12,8 +12,12 @@
  *
  * The numeric value is shown per PRD §5.3 (confianza visible).
  * Spec: confidence-badge-mapea-float-a-color-y-label
+ *
+ * T2-13: Wraps shadcn Badge primitive for base styling (border, transitions,
+ * focus ring) while preserving Phase-1 semantic token classes for colors.
  */
 
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 
 // ---------------------------------------------------------------------------
@@ -74,6 +78,8 @@ interface ConfidenceBadgeProps {
 /**
  * ConfidenceBadge — pure atom.
  * No store reads, no HTTP calls, no side effects.
+ * Wraps shadcn Badge for base styling; uses semantic token classes for color.
+ * Preserves: data-testid="confidence-badge", data-variant, no slate/gray on low.
  */
 export function ConfidenceBadge({ confidence, className }: ConfidenceBadgeProps) {
   const config = getConfidenceConfig(confidence);
@@ -82,17 +88,19 @@ export function ConfidenceBadge({ confidence, className }: ConfidenceBadgeProps)
     confidence !== null ? ` · ${confidence.toFixed(2)}` : "";
 
   return (
-    <span
+    <Badge
       data-testid="confidence-badge"
       data-variant={config.variant}
+      variant="outline"
       className={cn(
-        "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium",
+        // Override shadcn outline variant colors with semantic tokens
+        "border-transparent font-medium",
         config.classes,
         className
       )}
     >
       {config.label}
       {numericDisplay}
-    </span>
+    </Badge>
   );
 }

@@ -172,6 +172,42 @@ export interface Claims {
 }
 
 // ---------------------------------------------------------------------------
+// GET /projects/{project_id}/sources
+// ---------------------------------------------------------------------------
+
+/**
+ * SourceStatus — union literal mirroring the status column in the sources table.
+ * Spec R-GS-07, R-GS-02.
+ */
+export type SourceStatus =
+  | "queued"
+  | "processing"
+  | "completed"
+  | "failed"
+  | "pending_transcription";
+
+/**
+ * SourceSummary — one source entry returned by GET /projects/{project_id}/sources.
+ * Mirrors the SourceSummary Pydantic model in api/schemas/sources.py.
+ * Spec R-GS-07: { name, type (SourceType), status (SourceStatus), chunk_count }
+ */
+export interface SourceSummary {
+  name: string;
+  type: SourceType;
+  status: SourceStatus;
+  chunk_count: number;
+}
+
+/**
+ * ListSourcesResponse — response body for GET /projects/{project_id}/sources.
+ * Mirrors ListSourcesResponse Pydantic model.
+ * Spec R-GS-02.
+ */
+export interface ListSourcesResponse {
+  sources: SourceSummary[];
+}
+
+// ---------------------------------------------------------------------------
 // GET /projects
 // ---------------------------------------------------------------------------
 

@@ -11,6 +11,9 @@
  *   test_usage_badge_no_blue_50_class
  *   test_usage_badge_no_blue_700_class
  *   test_usage_badge_uses_primary_teal_token
+ *   --- T2-13: shadcn Badge primitive wrapping ---
+ *   test_usage_badge_wraps_shadcn_badge_has_border_class
+ *   test_usage_badge_wraps_shadcn_badge_has_transition_colors_class
  */
 
 import { describe, it, expect } from "vitest";
@@ -87,5 +90,21 @@ describe("UsageBadge", () => {
     const badge = container.querySelector("[data-testid='usage-badge']") as HTMLElement;
     // Tailwind JIT generates exact class names like "bg-primary\/10" or "text-primary"
     expect(badge?.className).toMatch(/primary/);
+  });
+
+  // --- T2-13: shadcn Badge primitive wrapping (RED until UsageBadge wraps Badge) ---
+
+  it("test_usage_badge_wraps_shadcn_badge_has_border_class", () => {
+    // shadcn Badge cva base always includes 'border' — current plain span does not
+    const { container } = render(<UsageBadge usage={USAGE} />);
+    const badge = container.querySelector("[data-testid='usage-badge']") as HTMLElement;
+    expect(badge?.className).toMatch(/\bborder\b/);
+  });
+
+  it("test_usage_badge_wraps_shadcn_badge_has_transition_colors_class", () => {
+    // shadcn Badge cva base includes 'transition-colors' — current plain span does not
+    const { container } = render(<UsageBadge usage={USAGE} />);
+    const badge = container.querySelector("[data-testid='usage-badge']") as HTMLElement;
+    expect(badge?.className).toMatch(/transition-colors/);
   });
 });

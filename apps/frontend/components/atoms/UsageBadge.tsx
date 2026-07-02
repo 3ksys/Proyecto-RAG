@@ -11,8 +11,12 @@
  *
  * Spec: usage-badge-muestra-tokens-y-costo + frontera-arquitectonica-componentes-puros
  * Props: usage — pure, no store access, no HTTP, no side effects.
+ *
+ * T2-13: Wraps shadcn Badge primitive for base styling (border, transitions,
+ * focus ring) while preserving Phase-1 brand token classes for color.
  */
 
+import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { QueryUsage } from "@/types/api";
 
@@ -25,6 +29,7 @@ interface UsageBadgeProps {
  * UsageBadge — pure atom.
  * No store reads, no HTTP calls, no side effects.
  * Returns null when there is no usage to report.
+ * Wraps shadcn Badge for base styling; uses primary teal token for color.
  */
 export function UsageBadge({ usage, className }: UsageBadgeProps) {
   if (usage === null) {
@@ -38,15 +43,16 @@ export function UsageBadge({ usage, className }: UsageBadgeProps) {
     `~US$${usage.cost_usd.toFixed(4)}${modelSuffix}`;
 
   return (
-    <span
+    <Badge
       data-testid="usage-badge"
+      variant="outline"
       className={cn(
-        "inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium",
-        "bg-primary/10 text-primary",
+        // Override shadcn outline variant with brand primary token
+        "border-transparent font-medium bg-primary/10 text-primary",
         className
       )}
     >
       {label}
-    </span>
+    </Badge>
   );
 }

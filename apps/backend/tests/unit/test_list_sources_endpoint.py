@@ -1,0 +1,389 @@
+"""Unit tests for GET /projects/{project_id}/sources (Phase 2, T2-01).
+
+Contract + RBAC tests (no Docker, no testcontainers). The mock sessionmaker
+returns a pre-set list of rows so we can verify the response shape without
+hitting a real Postgres instance.
+
+Covers R-GS-01..R-GS-04 (contract + RBAC paths):
+  - R-GS-01: route exists and is reachable
+  - R-GS-02: 200 + response shape {sources: [{name, type, status, chunk_count}]}
+  - R-GS-03: 401 unauthenticated, 403 non-member, 200 viewer, 200 analyst
+
+Strict TDD: written BEFORE the implementation (RED phase).
+"""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock
+
+from fastapi.testclient import TestClient
+
+from mobeats_kb.api.dependencies import get_auth_port
+from mobeats_kb.api.dependencies.rbac import get_rbac_service
+from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.domain.exceptions import ForbiddenError
+from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.ports.auth_port import AuthPort, Claims
+
+# ---------------------------------------------------------------------------
+# Constants
+# ---------------------------------------------------------------------------
+
+_RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+_PROBLEM_CT = "application/problem+json"
+
+_ORG_ID = str(uuid.uuid4())
+_PROJECT_ID = str(uuid.uuid4())
+_OTHER_PROJECT_ID = str(uuid.uuid4())
+
+_BEARER = {"Authorization": "Bearer some.valid.token"}
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+
+def _make_claims(
+    *,
+    project_ids: tuple[str, ...] | None = None,
+    roles: dict[str, str] | None = None,
+    org_id: str | None = None,
+) -> Claims:
+    pids = project_ids if project_ids is not None else (_PROJECT_ID,)
+    r = roles if roles is not None else {_PROJECT_ID: "analyst"}
+    return Claims(
+        sub="user-1",
+        org_id=org_id or _ORG_ID,
+        project_ids=pids,
+        roles=r,
+        jti="jti-1",
+        exp=9_999_999_999,
+    )
+
+
+def _make_auth_mock(claims: Claims | None) -> AsyncMock:
+    mock = AsyncMock(spec=AuthPort)
+    if claims is not None:
+        mock.verify_token.return_value = claims
+    else:
+        from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
+
+        mock.verify_token.side_effect = AuthError("no token")
+    return mock
+
+
+def _make_mock_sessionmaker(rows: list[tuple[Any, ...]] | None = None) -> Any:
+    """Return an async_sessionmaker mock whose conn.execute().fetchall() returns `rows`.
+
+    Default rows (None): two source rows with different chunk_counts, mirroring
+    the shape returned by the SQL query in list_sources.
+    """
+    if rows is None:
+        rows = [
+            ("Source Alpha", "manual", "completed", 3),
+            ("Source Beta", "google_drive", "queued", 0),
+        ]
+
+    mock_execute_result = MagicMock()
+    mock_execute_result.fetchall = MagicMock(return_value=rows)
+
+    mock_conn = AsyncMock()
+    mock_conn.execute = AsyncMock(return_value=mock_execute_result)
+
+    mock_session = AsyncMock()
+    mock_session.connection = AsyncMock(return_value=mock_conn)
+
+    mock_begin_ctx = AsyncMock()
+    mock_begin_ctx.__aenter__ = AsyncMock(return_value=None)
+    mock_begin_ctx.__aexit__ = AsyncMock(return_value=False)
+    mock_session.begin = MagicMock(return_value=mock_begin_ctx)
+
+    mock_session_ctx = AsyncMock()
+    mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
+
+    return MagicMock(return_value=mock_session_ctx)
+
+
+def _make_rbac_mock(*, raise_forbidden: bool = False) -> MagicMock:
+    mock = MagicMock(spec=RbacService)
+    if raise_forbidden:
+        mock.authorize.side_effect = ForbiddenError("Forbidden")
+    return mock
+
+
+def _make_client(
+    claims: Claims | None,
+    *,
+    raise_forbidden: bool = False,
+    rows: list[tuple[Any, ...]] | None = None,
+) -> TestClient:
+    from mobeats_kb.api.main import app
+
+    auth_mock = _make_auth_mock(claims)
+    rbac_mock = _make_rbac_mock(raise_forbidden=raise_forbidden)
+    sm_mock = _make_mock_sessionmaker(rows=rows)
+
+    app.dependency_overrides[get_auth_port] = lambda: auth_mock
+    app.dependency_overrides[get_rbac_service] = lambda: rbac_mock
+    app.dependency_overrides[get_sessionmaker] = lambda: sm_mock
+    tc = TestClient(app, raise_server_exceptions=False)
+    return tc
+
+
+def _cleanup() -> None:
+    from mobeats_kb.api.main import app
+
+    app.dependency_overrides.clear()
+
+
+def _assert_problem_json(resp: Any, expected_status: int) -> dict[str, Any]:
+    assert resp.status_code == expected_status, (
+        f"Expected {expected_status}, got {resp.status_code}. Body: {resp.text}"
+    )
+    ct = resp.headers.get("content-type", "")
+    assert _PROBLEM_CT in ct, f"Expected CT {_PROBLEM_CT!r}, got {ct!r}"
+    body = resp.json()
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"RFC 7807 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(body.keys())!r}"
+    )
+    assert body["status"] == expected_status
+    return body
+
+
+# ---------------------------------------------------------------------------
+# R-GS-01: route exists
+# ---------------------------------------------------------------------------
+
+
+def test_get_sources_route_exists_in_openapi() -> None:
+    """GET /projects/{project_id}/sources MUST appear in the OpenAPI schema (R-GS-01)."""
+    from mobeats_kb.api.main import app
+
+    paths = app.openapi()["paths"]
+    route_key = "/projects/{project_id}/sources"
+    assert route_key in paths, (
+        f"Route {route_key!r} not found in OpenAPI paths. Available paths: {list(paths.keys())}"
+    )
+    assert "get" in paths[route_key], (
+        f"GET method not registered for {route_key!r}. Methods: {list(paths[route_key].keys())}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# R-GS-03: 401 unauthenticated
+# ---------------------------------------------------------------------------
+
+
+def test_get_sources_no_auth_returns_401() -> None:
+    """Unauthenticated request → GET /sources → 401 problem+json (R-GS-03)."""
+    client = _make_client(None)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        _assert_problem_json(resp, 401)
+    finally:
+        _cleanup()
+
+
+def test_get_sources_missing_header_returns_401() -> None:
+    """Missing Authorization header → 401 problem+json (R-GS-03)."""
+    client = _make_client(None)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources")
+        _assert_problem_json(resp, 401)
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# R-GS-03: 403 non-member / insufficient role
+# ---------------------------------------------------------------------------
+
+
+def test_get_sources_non_member_returns_403() -> None:
+    """Non-member project → GET /sources → 403 problem+json (R-GS-03)."""
+    claims = _make_claims(project_ids=(_OTHER_PROJECT_ID,), roles={_OTHER_PROJECT_ID: "analyst"})
+    client = _make_client(claims, raise_forbidden=True)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        body = _assert_problem_json(resp, 403)
+        # SECURITY: detail must NOT reveal project existence
+        detail = str(body.get("detail", "")).lower()
+        assert "not found" not in detail
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# R-GS-03: 200 for viewer
+# ---------------------------------------------------------------------------
+
+
+def test_get_sources_viewer_returns_200() -> None:
+    """Role.VIEWER → GET /sources → 200 (viewer has READ) (R-GS-03)."""
+    claims = _make_claims(roles={_PROJECT_ID: "viewer"})
+    client = _make_client(claims, raise_forbidden=False)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# R-GS-03: 200 for analyst
+# ---------------------------------------------------------------------------
+
+
+def test_get_sources_analyst_returns_200() -> None:
+    """Role.ANALYST → GET /sources → 200 (analyst has READ) (R-GS-03)."""
+    claims = _make_claims(roles={_PROJECT_ID: "analyst"})
+    client = _make_client(claims, raise_forbidden=False)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# R-GS-02: 200 response shape
+# ---------------------------------------------------------------------------
+
+
+def test_get_sources_200_response_shape() -> None:
+    """200 response MUST be {sources: [{name, type, status, chunk_count}]} (R-GS-02)."""
+    claims = _make_claims()
+    rows = [
+        ("Alpha Doc", "manual", "completed", 5),
+        ("Beta Drive", "google_drive", "queued", 0),
+    ]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        body = resp.json()
+
+        # Top-level must have 'sources' key
+        assert "sources" in body, f"Response missing 'sources' key: {body}"
+        sources = body["sources"]
+        assert isinstance(sources, list), f"'sources' must be a list, got: {type(sources)}"
+        assert len(sources) == 2, f"Expected 2 sources, got {len(sources)}"
+
+        # Verify shape of each item
+        required_keys = {"name", "type", "status", "chunk_count"}
+        for item in sources:
+            assert set(item.keys()) == required_keys, (
+                f"Source item keys mismatch. Expected {required_keys}, got {set(item.keys())!r}"
+            )
+
+        # Verify values for first item
+        alpha = sources[0]
+        assert alpha["name"] == "Alpha Doc"
+        assert alpha["type"] == "manual"
+        assert alpha["status"] == "completed"
+        assert alpha["chunk_count"] == 5
+
+        # Verify 0-chunk source appears with chunk_count=0
+        beta = sources[1]
+        assert beta["name"] == "Beta Drive"
+        assert beta["type"] == "google_drive"
+        assert beta["chunk_count"] == 0, (
+            f"Source with 0 chunks MUST appear with chunk_count=0, got {beta['chunk_count']}"
+        )
+    finally:
+        _cleanup()
+
+
+def test_get_sources_empty_list_returns_200_with_empty_sources() -> None:
+    """Project with no sources → 200 + {sources: []} (R-GS-02)."""
+    claims = _make_claims()
+    client = _make_client(claims, rows=[])
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        body = resp.json()
+        assert body == {"sources": []}, f"Expected {{sources: []}}, got {body}"
+    finally:
+        _cleanup()
+
+
+def test_get_sources_type_field_uses_json_name_type() -> None:
+    """The JSON field name MUST be 'type' (not 'source_type') (R-GS-02, R-GS-06).
+
+    The Pydantic model maps source_type column → JSON key 'type' via alias.
+    This test verifies the aliasing works end-to-end.
+    """
+    claims = _make_claims()
+    rows = [("My Source", "transcript", "processing", 2)]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200
+        body = resp.json()
+        sources = body["sources"]
+        assert len(sources) == 1
+        item = sources[0]
+        # 'type' must be present, 'source_type' must NOT appear
+        assert "type" in item, f"JSON key 'type' missing in {item}"
+        assert "source_type" not in item, (
+            f"JSON key 'source_type' must NOT appear (alias to 'type'), got: {item}"
+        )
+        assert item["type"] == "transcript"
+    finally:
+        _cleanup()
+
+
+def test_get_sources_chunk_count_is_integer() -> None:
+    """chunk_count MUST be an integer in the JSON response (R-GS-02)."""
+    claims = _make_claims()
+    rows = [("Doc", "manual", "completed", 7)]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200
+        item = resp.json()["sources"][0]
+        assert isinstance(item["chunk_count"], int), (
+            f"chunk_count must be int, got {type(item['chunk_count'])}: {item['chunk_count']}"
+        )
+        assert item["chunk_count"] == 7
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# Guardrail: the new endpoint must not break the existing fail-open guardrail
+# ---------------------------------------------------------------------------
+
+
+def test_get_sources_guardrail_requires_project_id_in_path() -> None:
+    """GET /projects/{project_id}/sources has project_id in path → guardrail passes.
+
+    The test_no_protected_endpoint_allows_optional_project_id guardrail (in
+    test_require_dependency.py) must still count this as a properly-protected
+    endpoint. We verify it here independently: the route path MUST include
+    {project_id} so require() can resolve it (R-GS-03).
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+
+    sources_get = next(
+        (
+            r
+            for r in app.routes
+            if isinstance(r, APIRoute)
+            and r.path == "/projects/{project_id}/sources"
+            and "GET" in r.methods
+        ),
+        None,
+    )
+    assert sources_get is not None, (
+        "GET /projects/{project_id}/sources route not found in the application"
+    )
+    assert "{project_id}" in sources_get.path, (
+        "The route path MUST contain {project_id} so require() can resolve and authorize it"
+    )
