@@ -169,6 +169,12 @@ export interface Claims {
   roles: Record<string, string>;
   jti: string;
   exp: number;
+  /**
+   * OIDC ID token claims — present when the IdP includes 'email profile' scope.
+   * Optional: must NOT fail validation when absent (required fields: sub, org_id, etc.).
+   */
+  email?: string;
+  name?: string;
 }
 
 // ---------------------------------------------------------------------------

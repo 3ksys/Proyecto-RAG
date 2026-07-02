@@ -108,6 +108,9 @@ export function createAuthStore() {
         roles,
         jti: decoded.jti as string,
         exp: decoded.exp as number,
+        // OIDC profile scope — optional, must not fail validation when absent
+        ...(typeof decoded.email === "string" ? { email: decoded.email } : {}),
+        ...(typeof decoded.name === "string" ? { name: decoded.name } : {}),
       };
 
       // Store in sessionStorage (NOT localStorage) for reload survival
