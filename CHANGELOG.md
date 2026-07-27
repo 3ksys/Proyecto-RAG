@@ -12,6 +12,44 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+### Added
+
+- **Gate de cobertura de integración** — el suite de integración ya no puede saltarse en
+  silencio. `tests/support/integration_gate.py` + hooks en `conftest.py` imprimen **siempre**
+  un resumen cuando hay tests de integración skipeados, y con `KB_REQUIRE_INTEGRATION=1`
+  cualquier skip falla la sesión. Arranca **apagado**: sin la variable, el resultado del
+  pipeline no cambia (solo se suma la línea de aviso al log). Dos exenciones explícitas:
+  `requires_docker_cluster` (tests que necesitan un **cluster** Postgres dedicado, no solo
+  una base — los roles son cluster-wide) y los skips declarados por el autor
+  (`@pytest.mark.skip`/`skipif`), que son exclusiones deliberadas y no fallas de entorno.
+
+### Changed
+
+- **Fixtures Postgres dual-mode: testcontainer o servicio externo** —
+  `tests/support/postgres_endpoint.py` unifica las fixtures que estaban duplicadas en 12
+  módulos de integración. En local siguen usando testcontainers; con `KB_TEST_POSTGRES_HOST`
+  se conectan a un Postgres ya provisto (un `services:` de CI), provisionando **una base
+  throwaway por fixture** para preservar el aislamiento que daba un contenedor por módulo.
+  Es seguro porque la migración RLS crea el rol `mobeats_app` de forma idempotente. Colapsa
+  además el armado de URL, el subprocess de `alembic upgrade head` y el retry de conexión
+  (los tres estaban copiados en ~10 archivos). Modo externo ~2.4x más rápido: no arranca un
+  contenedor por módulo.
+
+### Fixed
+
+- **`generate_with_usage` faltante en 3 fakes de LLM** — el nodo `generator` migró a
+  `LLMPort.generate_with_usage` (B8-usage), pero los fakes del suite son duck-typed y **no
+  heredan** la implementación default del puerto. 7 tests de integración de `/query` fallaban
+  con `AttributeError`, sin que nadie lo viera porque el suite nunca corrió en CI. Corregidos
+  `_FakeLLM` (conftest), `_FakeLLM` de `test_query_endpoint` (clase **local** que tapaba a la
+  compartida) y `_FakeLLMValidate`. Se agrega un guard que deriva la superficie de `LLMPort`
+  con `inspect`, para que el próximo método del puerto falle en un unit test rápido en vez de
+  romper en silencio un test de integración.
+- **URL con base hardcodeada en `test_vector_persistence`** — armaba la URL de conexión con
+  `_DB_NAME` en lugar de la base real, así que contra un Postgres externo apuntaba a una base
+  inexistente y el assert de RLS fallaba con *"database does not exist"* en vez de la
+  violación de política. Ahora deriva la base de la conexión viva.
+
 ### Deuda técnica / pendientes
 
 Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
@@ -19,7 +57,7 @@ Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B
 **CI/CD**
 - **Build siempre-on** — `build:api`/`build:frontend` rebuildean en cada push a `dev`, incluso commits de solo-docs. El filtro por `changes` quedó DIFERIDO: `rules:changes` es inconsistente en los merge commits de `dev` (ver `infra.yml`) → riesgo de deploy stale silencioso. El fix robusto depende del runner in-VPC (abajo).
 - **Runner dedicado dentro de la VPC del EKS** — `deploy:dev` usa un túnel SSM best-effort (el jump host rota). Un runner in-VPC elimina el túnel y habilita cache de registry + build selectivo seguro.
-- **Scope de `test:backend`** — verificar si `pytest -v` corre las integraciones (testcontainers); si sí, necesita `services: docker:dind`; si no, la cobertura de integración no está en CI.
+- **Cobertura de integración en CI, a medio camino** — diagnosticado: `test:backend` corre `uv run pytest -v` y las ~23 suites de integración se **colectan y se skipean** (las fixtures llaman a `pytest.skip()` sin daemon Docker), así que el job salía verde sin ejercitar RLS multi-tenant, pgvector, la cola ARQ ni la blacklist de JWT. El gate y las fixtures dual-mode (arriba) ya cubren la mitad del problema. **`services: docker:dind` NO es el camino**: exige un runner privilegiado, y el runner usa Kubernetes executor (ADR-010, *Decisión*: *"sin Docker daemon, requisito del K8s executor"*), coherente con que `build.yml` use BuildKit rootless. Falta, en este orden: **(1)** equivalente externo para los contenedores no-Postgres — Valkey (`test_valkey_blacklist_ttl`, `test_queue_arq`), MinIO (`test_storage_s3` + fixture `minio_container`), OpenSearch (fixture `opensearch_container`) y `test_b3_e2e` (usa pg + MinIO juntos); **(2)** cablear `services:` en `test.yml` con `KB_TEST_POSTGRES_HOST=localhost` — con K8s executor los services comparten el network namespace del pod, **no** se resuelven por hostname como con el Docker executor; **(3)** recién entonces prender `KB_REQUIRE_INTEGRATION=1`, que antes de (1) y (2) deja el pipeline rojo.
 - **Security scan** — sumar trivy sobre las imágenes ECR + `pip-audit` / `npm audit`, antes de prod.
 - **Camino a prod sin cablear** — `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod).
 
@@ -44,6 +82,7 @@ Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B
 - **Observabilidad OFF en dev** — la imagen del OTel collector migró a GHCR (`ErrImagePull` en Docker Hub) y no hay backend OTLP; reactivar con la imagen de GHCR + endpoint OTLP externo.
 
 **Tests / calidad**
+- **5 fakes de LLM duck-typed duplicados** — `_FakeLLM` (conftest), `_FakeLLM` (test_query_endpoint), `_FakeLLMValidate`, `_FakeLLMAdapter` (test_api_endpoints) y `_FakeLLMAdapterB3`. Ninguno hereda de `LLMPort`, así que cada método nuevo del puerto puede driftear en cualquiera de ellos — es exactamente lo que pasó con `generate_with_usage`. El guard de `test_fake_llm_contract.py` solo cubre el fake **compartido** de conftest. Fix de raíz: hacerlos heredar de `LLMPort` para recibir los defaults concretos gratis (implica implementar sus métodos abstractos en cada uno).
 - **2 tests de `ChatPanel` en cuarentena (`it.skip`)** — el mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod.
 - **Flake de vitest en Windows (pool paralelo)** — `ChatComposer`/`ChatPanel`/`CreateSourceForm` dan timeouts intermitentes con el pool default; correr con `--pool=threads` los estabiliza. Ajustar la config de vitest para no depender del flag manual.
 
