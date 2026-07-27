@@ -25,7 +25,6 @@ from __future__ import annotations
 import base64
 import json
 import os
-import time
 from collections.abc import Callable, Iterator
 from typing import Any, NamedTuple
 
@@ -41,6 +40,8 @@ from tests.support.integration_gate import (
     is_integration_node,
     strict_integration_enabled,
 )
+from tests.support.opensearch_endpoint import opensearch_endpoint
+from tests.support.s3_endpoint import s3_endpoint
 
 DEFAULT_KID = "test-key"
 DEFAULT_JWKS_URI = "https://idp.test/realms/mobeats/protocol/openid-connect/certs"
@@ -158,182 +159,43 @@ def fake_jwks(
 
 
 # =============================================================================
-# B3.5 MinIO testcontainer fixture (Fase 0.3 — ANDAMIAJE, NOT RED→GREEN)
+# B3.5 MinIO fixture (ANDAMIAJE, NOT RED→GREEN)
 # =============================================================================
 
 _MINIO_IMAGE = "minio/minio"
-_MINIO_ROOT_USER = "minioadmin"
-_MINIO_ROOT_PASSWORD = "minioadmin"  # noqa: S105 - throwaway test container credential
-_MINIO_BUCKET_RAW = "mobeats-kb-raw"
-_MINIO_PORT = 9000
 
 
 @pytest.fixture(scope="session")
 def minio_container() -> Iterator[dict[str, Any]]:
-    """Start a real MinIO container, wait for health, create the raw bucket.
+    """Provide a real MinIO with the raw bucket created.
 
-    Yields a dict with keys:
-        endpoint_url: str  — e.g. "http://127.0.0.1:<mapped_port>"
-        access_key:   str  — MINIO_ROOT_USER
-        secret_key:   str  — MINIO_ROOT_PASSWORD
-        bucket_raw:   str  — "mobeats-kb-raw"
+    Yields {"endpoint_url", "access_key", "secret_key", "bucket_raw"}.
 
-    Requires a running Docker daemon; skips cleanly if Docker is unavailable.
-
-    GOTCHA Windows (testcontainers): TESTCONTAINERS_RYUK_DISABLED=true because
-    Ryuk (the reaper container) does not work reliably with Docker Desktop on Windows.
-    Cleanup is done MANUALLY in the finally block (container.stop()).
-
-    Health check: polls GET /minio/health/live until it returns 200.
-    This is the MinIO-specific endpoint — NOT the "ready to accept connections"
-    Postgres pattern. The health endpoint is available before the S3 API is ready,
-    so we add a brief polling loop with urllib.
+    MinIO comes from a testcontainer locally, or from ``KB_TEST_S3_ENDPOINT_URL``
+    when CI provides one (the K8s-executor runner has no Docker daemon). The name
+    is kept as ``minio_container`` so the consuming tests read unchanged.
     """
-    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
-
-    try:
-        from testcontainers.core.container import DockerContainer
-    except ImportError as exc:  # pragma: no cover - environment guard
-        pytest.skip(f"testcontainers not available: {exc}")
-
-    try:
-        import urllib.request
-
-        from testcontainers.core.waiting_utils import wait_for_logs
-
-        container = (
-            DockerContainer(_MINIO_IMAGE)
-            .with_exposed_ports(_MINIO_PORT)
-            .with_env("MINIO_ROOT_USER", _MINIO_ROOT_USER)
-            .with_env("MINIO_ROOT_PASSWORD", _MINIO_ROOT_PASSWORD)
-            .with_command("server /data --console-address ':9001'")
-        )
-        container.start()
-    except Exception as exc:  # pragma: no cover - environment guard
-        pytest.skip(f"Docker/MinIO unavailable: {exc}")
-
-    try:
-        # Wait for MinIO to log that it is ready — this also ensures the port
-        # mapping is populated before we call get_exposed_port (Docker Desktop
-        # Windows gotcha: port mapping is only available after the container
-        # has fully started).
-        wait_for_logs(container, r"API:", timeout=60)
-
-        # Extra poll to let Docker Desktop map the port on Windows
-        time.sleep(1.0)
-
-        host = container.get_container_host_ip()
-        port = int(container.get_exposed_port(_MINIO_PORT))
-        endpoint_url = f"http://{host}:{port}"
-
-        # Poll /minio/health/live until it returns 200 (max ~30s)
-        health_url = f"{endpoint_url}/minio/health/live"
-        deadline = time.monotonic() + 30.0
-        ready = False
-        while time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(health_url, timeout=2) as resp:  # noqa: S310
-                    if resp.status == 200:
-                        ready = True
-                        break
-            except Exception:  # noqa: BLE001 - polling until ready
-                time.sleep(0.5)
-        if not ready:
-            pytest.fail(f"MinIO health check timed out after 30s at {health_url}")
-
-        # Create the mobeats-kb-raw bucket via boto3 (sync, setup only)
-        import boto3
-        from botocore.config import Config
-
-        s3 = boto3.client(
-            "s3",
-            endpoint_url=endpoint_url,
-            aws_access_key_id=_MINIO_ROOT_USER,
-            aws_secret_access_key=_MINIO_ROOT_PASSWORD,
-            region_name="us-east-1",
-            config=Config(signature_version="s3v4"),
-        )
-        # Create the bucket (idempotent — skip if already exists)
-        existing = [b["Name"] for b in s3.list_buckets().get("Buckets", [])]
-        if _MINIO_BUCKET_RAW not in existing:
-            s3.create_bucket(Bucket=_MINIO_BUCKET_RAW)
-
-        yield {
-            "endpoint_url": endpoint_url,
-            "access_key": _MINIO_ROOT_USER,
-            "secret_key": _MINIO_ROOT_PASSWORD,
-            "bucket_raw": _MINIO_BUCKET_RAW,
-        }
-    finally:
-        container.stop()
+    with s3_endpoint(image=_MINIO_IMAGE) as payload:
+        yield payload
 
 
 # =============================================================================
-# B4.5 OpenSearch testcontainer fixture (Fase 0.4 — ANDAMIAJE, NOT RED→GREEN)
+# B4.5 OpenSearch fixture (ANDAMIAJE, NOT RED→GREEN)
 # =============================================================================
 
 _OPENSEARCH_IMAGE = "opensearchproject/opensearch:2.13.0"
-_OPENSEARCH_PORT = 9200
 
 
 @pytest.fixture(scope="session")
 def opensearch_container() -> Iterator[dict[str, Any]]:
-    """Start a real OpenSearch single-node container (security disabled) for BM25 tests.
+    """Provide a real OpenSearch for the BM25 tests. Yields {"url": ...}.
 
-    Yields {"url": "http://host:port"}.
-
-    GOTCHA Windows (testcontainers): TESTCONTAINERS_RYUK_DISABLED=true + manual cleanup.
-    Security plugin disabled (DISABLE_SECURITY_PLUGIN=true) to match the local chart
-    (plugins.security.disabled) — no auth in tests. Heap capped at 512m. The JVM is
-    slow to start, so we poll GET /_cluster/health until status is yellow|green
-    (NOT wait_for_logs — the log pattern is brittle; the health endpoint is the truth).
+    Comes from a testcontainer locally, or from ``KB_TEST_OPENSEARCH_URL`` when CI
+    provides one (the K8s-executor runner has no Docker daemon). The name is kept as
+    ``opensearch_container`` so the consuming tests read unchanged.
     """
-    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
-    try:
-        from testcontainers.core.container import DockerContainer
-    except ImportError as exc:  # pragma: no cover - environment guard
-        pytest.skip(f"testcontainers not available: {exc}")
-
-    try:
-        import urllib.request
-
-        container = (
-            DockerContainer(_OPENSEARCH_IMAGE)
-            .with_exposed_ports(_OPENSEARCH_PORT)
-            .with_env("discovery.type", "single-node")
-            .with_env("DISABLE_SECURITY_PLUGIN", "true")
-            .with_env("DISABLE_INSTALL_DEMO_CONFIG", "true")
-            .with_env("OPENSEARCH_JAVA_OPTS", "-Xms512m -Xmx512m")
-        )
-        container.start()
-    except Exception as exc:  # pragma: no cover - environment guard
-        pytest.skip(f"Docker/OpenSearch unavailable: {exc}")
-
-    try:
-        time.sleep(2.0)  # let Docker Desktop map the port (Windows gotcha)
-        host = container.get_container_host_ip()
-        port = int(container.get_exposed_port(_OPENSEARCH_PORT))
-        url = f"http://{host}:{port}"
-
-        health_url = f"{url}/_cluster/health"
-        deadline = time.monotonic() + 90.0  # OpenSearch JVM cold start is slow
-        ready = False
-        while time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(health_url, timeout=3) as resp:  # noqa: S310
-                    if resp.status == 200:
-                        status = json.loads(resp.read().decode()).get("status")
-                        if status in ("yellow", "green"):
-                            ready = True
-                            break
-            except Exception:  # noqa: BLE001 - polling until ready
-                time.sleep(1.0)
-        if not ready:
-            pytest.fail(f"OpenSearch health check timed out after 90s at {health_url}")
-
-        yield {"url": url}
-    finally:
-        container.stop()
+    with opensearch_endpoint(image=_OPENSEARCH_IMAGE) as payload:
+        yield payload
 
 
 # =============================================================================
