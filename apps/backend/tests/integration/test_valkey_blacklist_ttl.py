@@ -14,7 +14,6 @@ Requires a running Docker daemon. Skips cleanly if Docker/Valkey is unavailable.
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 from collections.abc import Iterator
 
@@ -24,6 +23,7 @@ import redis.asyncio as aioredis
 from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
     ValkeyBlacklistAdapter,
 )
+from tests.support.valkey_endpoint import valkey_endpoint
 
 pytestmark = pytest.mark.integration
 
@@ -33,32 +33,13 @@ _PREFIX = "jwt:blacklist:"
 
 @pytest.fixture(scope="module")
 def valkey_url() -> Iterator[str]:
-    """Start a real Valkey container and yield its connection URL.
+    """Provide a real Valkey and yield its connection URL.
 
-    Ryuk (the testcontainers reaper) is disabled because on Docker Desktop for
-    Windows its port mapping is unreliable (port 8080 not exposed) and aborts
-    container startup. We clean up explicitly via ``container.stop()`` instead.
+    Valkey comes from a testcontainer locally, or from ``KB_TEST_VALKEY_HOST`` when
+    CI provides one (the K8s-executor runner has no Docker daemon).
     """
-    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
-    try:
-        from testcontainers.core.container import DockerContainer
-        from testcontainers.core.waiting_utils import wait_for_logs
-    except ImportError as exc:  # pragma: no cover - environment guard
-        pytest.skip(f"testcontainers not available: {exc}")
-
-    try:
-        container = DockerContainer(_VALKEY_IMAGE).with_exposed_ports(6379)
-        container.start()
-    except Exception as exc:  # pragma: no cover - environment guard
-        pytest.skip(f"Docker/Valkey unavailable: {exc}")
-
-    try:
-        wait_for_logs(container, "Ready to accept connections", timeout=30)
-        host = container.get_container_host_ip()
-        port = container.get_exposed_port(6379)
-        yield f"redis://{host}:{port}/0"
-    finally:
-        container.stop()
+    with valkey_endpoint(image=_VALKEY_IMAGE) as url:
+        yield url
 
 
 async def test_jti_key_expires_after_ttl(valkey_url: str) -> None:
