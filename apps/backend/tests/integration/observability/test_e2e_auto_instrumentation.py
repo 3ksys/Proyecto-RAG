@@ -249,15 +249,22 @@ def test_httpx_span_appears_for_ollama_embeddings_call(
     assert httpx_spans[0].parent is not None
 
 
-def test_opensearch_span_appears_for_lexical_search(
-    otel_test_provider: InMemorySpanExporter,
-) -> None:
-    """Diferido: OpenSearch no tiene instrumentor OTel automático en PyPI."""
-    pytest.skip(
+@pytest.mark.skip(
+    reason=(
         "OpenSearch has no OTel auto-instrumentor on PyPI (opensearch-py unsupported); "
         "query timing is covered by the inline rag.retriever span in F2. "
         "See auto-instrumentation spec reconciliation note."
     )
+)
+def test_opensearch_span_appears_for_lexical_search(
+    otel_test_provider: InMemorySpanExporter,
+) -> None:
+    """Deferred: OpenSearch has no automatic OTel instrumentor on PyPI.
+
+    Declared with @pytest.mark.skip (not a runtime pytest.skip) so the
+    integration-coverage gate treats it as an AUTHOR-declared exclusion rather than
+    a missing-infrastructure skip. See tests/support/integration_gate.py.
+    """
 
 
 # ---------------------------------------------------------------------------

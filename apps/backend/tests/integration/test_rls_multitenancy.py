@@ -37,6 +37,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
+from tests.support.postgres_endpoint import (
+    PostgresEndpoint,
+    postgres_endpoint,
+    run_alembic_upgrade,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -96,77 +101,34 @@ async def _connect_with_retry(url: str, *, attempts: int = 30, delay: float = 1.
 
 
 @pytest.fixture(scope="module")
-def pg_container() -> Iterator[tuple[str, int]]:
-    """Start a real Postgres container, apply the migration, yield (host, port).
+def pg_container() -> Iterator[PostgresEndpoint]:
+    """Provide Postgres and apply the migration with the REAL alembic runner.
 
-    Ryuk (the testcontainers reaper) is disabled because on Docker Desktop for
-    Windows its port mapping is unreliable; we clean up explicitly with
-    ``container.stop()`` in ``finally``.
+    Postgres comes from a testcontainer locally, or from ``KB_TEST_POSTGRES_HOST``
+    when CI provides one (the K8s-executor runner has no Docker daemon). The
+    migration creates the ``mobeats_app`` runtime role (no BYPASSRLS).
 
-    The migration is applied with ``alembic upgrade head`` (real runner) by
-    pointing ``DATABASE_URL`` at the container's OWNER role (``postgres``). The
-    migration itself creates the ``mobeats_app`` runtime role (no BYPASSRLS).
+    NOTE: ``test_preexisting_role_with_bypassrls_is_corrected_by_migration`` below
+    can NOT use this fixture — it needs a cluster where the role does not yet exist.
     """
-    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
-    try:
-        from testcontainers.core.container import DockerContainer
-        from testcontainers.core.waiting_utils import wait_for_logs
-    except ImportError as exc:  # pragma: no cover - environment guard
-        pytest.skip(f"testcontainers not available: {exc}")
-
-    try:
-        container = (
-            DockerContainer(_PG_IMAGE)
-            .with_exposed_ports(5432)
-            .with_env("POSTGRES_USER", _OWNER_USER)
-            .with_env("POSTGRES_PASSWORD", _OWNER_PASSWORD)
-            .with_env("POSTGRES_DB", _DB_NAME)
-        )
-        container.start()
-    except Exception as exc:  # pragma: no cover - environment guard
-        pytest.skip(f"Docker/Postgres unavailable: {exc}")
-
-    try:
-        # Postgres logs the "ready" line twice (init, then real start); wait for
-        # the second occurrence so the server actually accepts connections.
-        wait_for_logs(
-            container,
-            r"database system is ready to accept connections",
-            timeout=60,
-        )
-        host = container.get_container_host_ip()
-        port = int(container.get_exposed_port(5432))
-
-        # Apply the migration with the REAL alembic runner, as the OWNER role.
-        owner_url = _async_url(host, port, _OWNER_USER, _OWNER_PASSWORD)
-        env = {**os.environ, "DATABASE_URL": owner_url}
-        result = subprocess.run(  # noqa: S603
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=str(_BACKEND_DIR),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if result.returncode != 0:
-            pytest.fail(
-                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
-            )
-        yield host, port
-    finally:
-        container.stop()
+    with postgres_endpoint(
+        image=_PG_IMAGE,
+        owner_user=_OWNER_USER,
+        owner_password=_OWNER_PASSWORD,
+        db_name=_DB_NAME,
+    ) as endpoint:
+        run_alembic_upgrade(endpoint.owner_url())
+        yield endpoint
 
 
 @pytest.fixture(scope="module")
-def owner_engine_url(pg_container: tuple[str, int]) -> str:
-    host, port = pg_container
-    return _async_url(host, port, _OWNER_USER, _OWNER_PASSWORD)
+def owner_engine_url(pg_container: PostgresEndpoint) -> str:
+    return pg_container.owner_url()
 
 
 @pytest.fixture(scope="module")
-def app_engine_url(pg_container: tuple[str, int]) -> str:
-    host, port = pg_container
-    return _async_url(host, port, _APP_USER, _APP_PASSWORD)
+def app_engine_url(pg_container: PostgresEndpoint) -> str:
+    return pg_container.async_url(_APP_USER, _APP_PASSWORD)
 
 
 @pytest.fixture
@@ -738,6 +700,7 @@ async def test_guc_directional_no_positive_leak_across_tenants(
     assert all(str(r[0]) == ORG_B for r in rows_b), "org A rows leaked into org B's view"
 
 
+@pytest.mark.requires_docker_cluster
 async def test_preexisting_role_with_bypassrls_is_corrected_by_migration() -> None:
     """The migration MUST be fail-closed about the app role's attributes.
 

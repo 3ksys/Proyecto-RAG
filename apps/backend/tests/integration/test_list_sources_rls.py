@@ -17,14 +17,9 @@ Strict TDD: written BEFORE the implementation (RED phase).
 
 from __future__ import annotations
 
-import asyncio
-import os
-import subprocess
-import sys
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -34,6 +29,11 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
+from tests.support.postgres_endpoint import (
+    PostgresEndpoint,
+    postgres_endpoint,
+    run_alembic_upgrade,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -50,8 +50,6 @@ _OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
 _DB_NAME = "mobeats_kb"
 _APP_USER = "mobeats_app"
 _APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container credential
-
-_BACKEND_DIR = Path(__file__).resolve().parents[2]  # apps/backend/
 
 # Module-level org IDs seeded once
 ORG_A = str(uuid.uuid4())
@@ -84,85 +82,31 @@ _LIST_SOURCES_SQL = text(
 # ---------------------------------------------------------------------------
 
 
-def _async_url(host: str, port: int, user: str, password: str) -> str:
-    return f"postgresql+asyncpg://{user}:{password}@{host}:{port}/{_DB_NAME}"
+@pytest.fixture(scope="module")
+def pg_container() -> Iterator[PostgresEndpoint]:
+    """Provide Postgres and run alembic upgrade head.
 
-
-async def _connect_with_retry(url: str, *, attempts: int = 30, delay: float = 1.0) -> None:
-    """Poll SELECT 1 until Postgres accepts asyncpg connections (bounded ~30s)."""
-    last: Exception | None = None
-    for _ in range(attempts):
-        engine = create_async_engine(url, poolclass=sa.pool.NullPool)
-        try:
-            async with engine.connect() as conn:
-                await conn.execute(sa.text("SELECT 1"))
-            return
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-            await asyncio.sleep(delay)
-        finally:
-            await engine.dispose()
-    raise RuntimeError(f"Postgres not connectable after {attempts} attempts: {last}")
+    Postgres comes from a testcontainer locally, or from ``KB_TEST_POSTGRES_HOST``
+    when CI provides one (the K8s-executor runner has no Docker daemon).
+    """
+    with postgres_endpoint(
+        image=_PG_IMAGE,
+        owner_user=_OWNER_USER,
+        owner_password=_OWNER_PASSWORD,
+        db_name=_DB_NAME,
+    ) as endpoint:
+        run_alembic_upgrade(endpoint.owner_url())
+        yield endpoint
 
 
 @pytest.fixture(scope="module")
-def pg_container() -> Iterator[tuple[str, int]]:
-    """Start a real Postgres container, run alembic upgrade head, yield (host, port)."""
-    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
-    try:
-        from testcontainers.core.container import DockerContainer
-        from testcontainers.core.waiting_utils import wait_for_logs
-    except ImportError as exc:  # pragma: no cover
-        pytest.skip(f"testcontainers not available: {exc}")
-
-    try:
-        container = (
-            DockerContainer(_PG_IMAGE)
-            .with_exposed_ports(5432)
-            .with_env("POSTGRES_USER", _OWNER_USER)
-            .with_env("POSTGRES_PASSWORD", _OWNER_PASSWORD)
-            .with_env("POSTGRES_DB", _DB_NAME)
-        )
-        container.start()
-    except Exception as exc:  # pragma: no cover
-        pytest.skip(f"Docker/Postgres unavailable: {exc}")
-
-    try:
-        wait_for_logs(container, r"database system is ready to accept connections", timeout=60)
-        host = container.get_container_host_ip()
-        port = int(container.get_exposed_port(5432))
-
-        owner_url = _async_url(host, port, _OWNER_USER, _OWNER_PASSWORD)
-        asyncio.run(_connect_with_retry(owner_url))
-
-        env = {**os.environ, "DATABASE_URL": owner_url}
-        result = subprocess.run(  # noqa: S603
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=str(_BACKEND_DIR),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if result.returncode != 0:
-            pytest.fail(
-                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
-            )
-        yield host, port
-    finally:
-        container.stop()
+def owner_engine_url(pg_container: PostgresEndpoint) -> str:
+    return pg_container.owner_url()
 
 
 @pytest.fixture(scope="module")
-def owner_engine_url(pg_container: tuple[str, int]) -> str:
-    host, port = pg_container
-    return _async_url(host, port, _OWNER_USER, _OWNER_PASSWORD)
-
-
-@pytest.fixture(scope="module")
-def app_engine_url(pg_container: tuple[str, int]) -> str:
-    host, port = pg_container
-    return _async_url(host, port, _APP_USER, _APP_PASSWORD)
+def app_engine_url(pg_container: PostgresEndpoint) -> str:
+    return pg_container.async_url(_APP_USER, _APP_PASSWORD)
 
 
 @pytest.fixture

@@ -34,6 +34,14 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jose import jwt
 
+from tests.support.integration_gate import (
+    format_skip_summary,
+    integration_gate_failure,
+    is_gate_exempt,
+    is_integration_node,
+    strict_integration_enabled,
+)
+
 DEFAULT_KID = "test-key"
 DEFAULT_JWKS_URI = "https://idp.test/realms/mobeats/protocol/openid-connect/certs"
 
@@ -400,11 +408,15 @@ def _set_anthropic_api_key_for_tests(monkeypatch: pytest.MonkeyPatch) -> None:
 class _FakeLLM:
     """Configurable LLMPort test double — duck-typed, no anthropic SDK, no network.
 
-    Implements the LLMPort surface that B5 nodes use: generate(), stream() and
-    generate_tool() (the latter is added to the LLMPort ABC in B5.1). Records each
-    call in .calls so graph/node tests can assert call order and arguments.
+    Implements the LLMPort surface that B5 nodes use: generate(), generate_with_usage(),
+    stream() and generate_tool() (the latter is added to the LLMPort ABC in B5.1).
+    Records each call in .calls so graph/node tests can assert call order and arguments.
     The ClaudeAdapter UNIT tests mock the anthropic SDK directly; this fake is for the
     rag/ graph layer (nodes depend on the port surface, not on the concrete adapter).
+
+    DUCK-TYPED, so it inherits NOTHING from LLMPort — including the concrete default
+    `generate_with_usage`. Every method the port declares must be restated here; the
+    regression guard for that lives in tests/unit/test_fake_llm_contract.py.
     """
 
     def __init__(
@@ -426,6 +438,31 @@ class _FakeLLM:
     ) -> str:
         self.calls.append(("generate", system, messages))
         return self._generate_return
+
+    async def generate_with_usage(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> Any:
+        """Usage-aware variant — what the generator node (B8-usage) actually calls.
+
+        Mirrors LLMPort's DEFAULT implementation: same text as generate(), wrapped in
+        an LLMResult with NO usage metadata. A fake must not invent token counts, and
+        leaving them None keeps the generator on its deterministic no-usage branch
+        (it only emits "usage" when input_tokens is not None).
+
+        Does NOT delegate to self.generate(): that would append a phantom "generate"
+        entry to .calls and silently break call-order assertions.
+
+        Local import (same style as the other duck-typed fakes) to keep this module's
+        import graph free of mobeats_kb at collection time.
+        """
+        from mobeats_kb.ports.llm_port import LLMResult
+
+        self.calls.append(("generate_with_usage", system, messages))
+        return LLMResult(text=self._generate_return)
 
     async def stream(
         self,
@@ -464,3 +501,56 @@ def fake_llm() -> Callable[..., _FakeLLM]:
         return _FakeLLM(generate_return=generate_return, tool_return=tool_return)
 
     return _make
+
+
+# =============================================================================
+# Integration-coverage gate — see tests/support/integration_gate.py for the WHY.
+#
+# Short version: the integration fixtures skip cleanly when Docker is missing, so
+# `pytest -v` exits 0 with the whole integration suite skipped. These hooks make
+# that ALWAYS VISIBLE, and a HARD FAILURE when KB_REQUIRE_INTEGRATION is truthy.
+# Default (env unset) = OFF → no behaviour change for local runs or today's CI.
+# =============================================================================
+
+_skipped_integration_nodes: list[str] = []
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """Record integration tests reported as skipped.
+
+    The fixtures call ``pytest.skip()`` during SETUP (not the call phase), which is
+    why every report is inspected rather than only ``report.when == "call"``.
+    """
+    if (
+        report.skipped
+        and is_integration_node(report.nodeid, report.keywords)
+        and not is_gate_exempt(report.keywords)
+    ):
+        _skipped_integration_nodes.append(report.nodeid)
+
+
+def pytest_terminal_summary(
+    terminalreporter: Any,
+    exitstatus: int,
+    config: pytest.Config,
+) -> None:
+    """Print the integration-coverage verdict so a skipped suite cannot pass unnoticed."""
+    summary = format_skip_summary(_skipped_integration_nodes)
+    if summary is None:
+        return
+
+    failure = integration_gate_failure(
+        strict=strict_integration_enabled(os.environ),
+        skipped=_skipped_integration_nodes,
+    )
+    terminalreporter.section("integration coverage", sep="=", red=failure is not None)
+    terminalreporter.write_line(failure if failure is not None else summary)
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Fail the session when the gate is enabled and integration tests were skipped."""
+    if integration_gate_failure(
+        strict=strict_integration_enabled(os.environ),
+        skipped=_skipped_integration_nodes,
+    ):
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED

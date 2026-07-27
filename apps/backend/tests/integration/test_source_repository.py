@@ -21,13 +21,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import subprocess
-import sys
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -39,6 +35,11 @@ from mobeats_kb.domain.value_objects.enums import SourceType
 from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
 from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
     SQLASourceRepository,
+)
+from tests.support.postgres_endpoint import (
+    PostgresEndpoint,
+    postgres_endpoint,
+    run_alembic_upgrade,
 )
 
 if TYPE_CHECKING:
@@ -55,81 +56,28 @@ _DB_NAME = "mobeats_kb"
 _APP_USER = "mobeats_app"
 _APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container credential
 
-_BACKEND_DIR = Path(__file__).resolve().parents[2]  # apps/backend/
-
 ORG_A = str(uuid.uuid4())
 ORG_B = str(uuid.uuid4())
 
 
-def _async_url(host: str, port: int, user: str, password: str) -> str:
-    return f"postgresql+asyncpg://{user}:{password}@{host}:{port}/{_DB_NAME}"
-
-
-async def _connect_with_retry(url: str, *, attempts: int = 30, delay: float = 1.0) -> None:
-    """Poll until Postgres accepts asyncpg connections (2nd-'ready' gotcha, Windows)."""
-    last: Exception | None = None
-    for _ in range(attempts):
-        engine = create_async_engine(url, poolclass=sa.pool.NullPool)
-        try:
-            async with engine.connect() as conn:
-                await conn.execute(sa.text("SELECT 1"))
-            return
-        except Exception as exc:  # noqa: BLE001 - bounded retry over startup race
-            last = exc
-            await asyncio.sleep(delay)
-        finally:
-            await engine.dispose()
-    raise RuntimeError(f"Postgres not connectable after {attempts} attempts: {last}")
-
-
 @pytest.fixture(scope="module")
-def pg_container() -> Iterator[tuple[str, int]]:
-    """Start Postgres, run alembic upgrade head, seed org-A/org-B + project-A."""
-    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
-    try:
-        from testcontainers.core.container import DockerContainer
-        from testcontainers.core.waiting_utils import wait_for_logs
-    except ImportError as exc:  # pragma: no cover - environment guard
-        pytest.skip(f"testcontainers not available: {exc}")
+def pg_container() -> Iterator[PostgresEndpoint]:
+    """Provide Postgres, run alembic upgrade head, seed org-A/org-B + project-A.
 
-    try:
-        container = (
-            DockerContainer(_PG_IMAGE)
-            .with_exposed_ports(5432)
-            .with_env("POSTGRES_USER", _OWNER_USER)
-            .with_env("POSTGRES_PASSWORD", _OWNER_PASSWORD)
-            .with_env("POSTGRES_DB", _DB_NAME)
-        )
-        container.start()
-    except Exception as exc:  # pragma: no cover - environment guard
-        pytest.skip(f"Docker/Postgres unavailable: {exc}")
-
-    try:
-        wait_for_logs(container, r"database system is ready to accept connections", timeout=60)
-        host = container.get_container_host_ip()
-        port = int(container.get_exposed_port(5432))
-
-        owner_url = _async_url(host, port, _OWNER_USER, _OWNER_PASSWORD)
-        asyncio.run(_connect_with_retry(owner_url))
-
-        env = {**os.environ, "DATABASE_URL": owner_url}
-        result = subprocess.run(  # noqa: S603
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=str(_BACKEND_DIR),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if result.returncode != 0:
-            pytest.fail(
-                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
-            )
-
+    Postgres comes from a testcontainer locally, or from ``KB_TEST_POSTGRES_HOST``
+    when CI provides one (the K8s-executor runner has no Docker daemon). The name
+    is kept as ``pg_container`` so the consuming fixtures below read unchanged.
+    """
+    with postgres_endpoint(
+        image=_PG_IMAGE,
+        owner_user=_OWNER_USER,
+        owner_password=_OWNER_PASSWORD,
+        db_name=_DB_NAME,
+    ) as endpoint:
+        owner_url = endpoint.owner_url()
+        run_alembic_upgrade(owner_url)
         asyncio.run(_seed_tenants(owner_url))
-        yield host, port
-    finally:
-        container.stop()
+        yield endpoint
 
 
 @pytest.fixture(scope="module")
@@ -173,15 +121,13 @@ async def _seed_tenants(owner_url: str) -> None:
 
 
 @pytest.fixture(scope="module")
-def app_engine_url(pg_container: tuple[str, int]) -> str:
-    host, port = pg_container
-    return _async_url(host, port, _APP_USER, _APP_PASSWORD)
+def app_engine_url(pg_container: PostgresEndpoint) -> str:
+    return pg_container.async_url(_APP_USER, _APP_PASSWORD)
 
 
 @pytest.fixture(scope="module")
-def owner_engine_url(pg_container: tuple[str, int]) -> str:
-    host, port = pg_container
-    return _async_url(host, port, _OWNER_USER, _OWNER_PASSWORD)
+def owner_engine_url(pg_container: PostgresEndpoint) -> str:
+    return pg_container.owner_url()
 
 
 @pytest.fixture
