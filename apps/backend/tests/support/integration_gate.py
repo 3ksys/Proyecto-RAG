@@ -28,10 +28,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 
+from tests.support.env_flags import is_truthy
+
 #: Env var that switches the hard gate on. Truthy → skipped integration tests fail.
 STRICT_ENV_VAR = "KB_REQUIRE_INTEGRATION"
-
-_TRUTHY = frozenset({"1", "true", "yes", "on"})
 
 #: Cap the node ids listed in the failure message so a fully-skipped suite
 #: (~23 modules) does not bury the explanation under hundreds of lines.
@@ -92,7 +92,7 @@ def strict_integration_enabled(env: Mapping[str, str]) -> bool:
     Absent, empty, or explicitly falsy values keep the gate OFF — the default
     must never change behaviour for someone running the suite locally.
     """
-    return env.get(STRICT_ENV_VAR, "").strip().lower() in _TRUTHY
+    return is_truthy(env.get(STRICT_ENV_VAR))
 
 
 def _unique(node_ids: Iterable[str]) -> list[str]:
