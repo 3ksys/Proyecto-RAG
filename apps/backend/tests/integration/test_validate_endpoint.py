@@ -189,6 +189,17 @@ class _FakeLLMValidate:
     async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
         return "Validation answer."
 
+    async def generate_with_usage(
+        self, system: str, messages: list[dict[str, str]], **kwargs: Any
+    ) -> Any:
+        # The generator node (B8-usage) calls THIS, not generate(). Delegate and wrap
+        # in LLMResult with no usage metadata, same as LLMPort's default.
+        # NOTE: deliberately does NOT touch _call_count — that counter sequences the
+        # generate_tool() calls (query_analyzer then validator) and must stay untouched.
+        from mobeats_kb.ports.llm_port import LLMResult
+
+        return LLMResult(text=await self.generate(system, messages))
+
     async def generate_tool(
         self,
         system: str,

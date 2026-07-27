@@ -197,6 +197,15 @@ class _FakeLLM:
     async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
         return "This is the answer from the fake LLM."
 
+    async def generate_with_usage(
+        self, system: str, messages: list[dict[str, str]], **kwargs: Any
+    ) -> Any:
+        # The generator node (B8-usage) calls THIS, not generate(). Delegate and wrap
+        # in LLMResult with no usage metadata, same as LLMPort's default.
+        from mobeats_kb.ports.llm_port import LLMResult
+
+        return LLMResult(text=await self.generate(system, messages))
+
     async def generate_tool(
         self,
         system: str,

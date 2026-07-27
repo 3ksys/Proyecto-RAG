@@ -400,11 +400,15 @@ def _set_anthropic_api_key_for_tests(monkeypatch: pytest.MonkeyPatch) -> None:
 class _FakeLLM:
     """Configurable LLMPort test double — duck-typed, no anthropic SDK, no network.
 
-    Implements the LLMPort surface that B5 nodes use: generate(), stream() and
-    generate_tool() (the latter is added to the LLMPort ABC in B5.1). Records each
-    call in .calls so graph/node tests can assert call order and arguments.
+    Implements the LLMPort surface that B5 nodes use: generate(), generate_with_usage(),
+    stream() and generate_tool() (the latter is added to the LLMPort ABC in B5.1).
+    Records each call in .calls so graph/node tests can assert call order and arguments.
     The ClaudeAdapter UNIT tests mock the anthropic SDK directly; this fake is for the
     rag/ graph layer (nodes depend on the port surface, not on the concrete adapter).
+
+    DUCK-TYPED, so it inherits NOTHING from LLMPort — including the concrete default
+    `generate_with_usage`. Every method the port declares must be restated here; the
+    regression guard for that lives in tests/unit/test_fake_llm_contract.py.
     """
 
     def __init__(
@@ -426,6 +430,31 @@ class _FakeLLM:
     ) -> str:
         self.calls.append(("generate", system, messages))
         return self._generate_return
+
+    async def generate_with_usage(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> Any:
+        """Usage-aware variant — what the generator node (B8-usage) actually calls.
+
+        Mirrors LLMPort's DEFAULT implementation: same text as generate(), wrapped in
+        an LLMResult with NO usage metadata. A fake must not invent token counts, and
+        leaving them None keeps the generator on its deterministic no-usage branch
+        (it only emits "usage" when input_tokens is not None).
+
+        Does NOT delegate to self.generate(): that would append a phantom "generate"
+        entry to .calls and silently break call-order assertions.
+
+        Local import (same style as the other duck-typed fakes) to keep this module's
+        import graph free of mobeats_kb at collection time.
+        """
+        from mobeats_kb.ports.llm_port import LLMResult
+
+        self.calls.append(("generate_with_usage", system, messages))
+        return LLMResult(text=self._generate_return)
 
     async def stream(
         self,
