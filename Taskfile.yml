@@ -20,6 +20,13 @@ vars:
   CHART: ./charts/mobeats-kb
 
 tasks:
+  ci:validate:
+    desc: "Validate the GitLab CI yml files BEFORE pushing (a broken pipeline runs 0 jobs)"
+    cmds:
+      # Corre local a propósito: si el pipeline es inválido, GitLab no ejecuta
+      # NINGÚN job, así que un job de CI que valide esto nunca correría.
+      - uv run --directory apps/backend python ../../scripts/validate-ci-yaml.py
+
   context:
     desc: "Show & switch to the local K8s context (docker-desktop), list namespaces"
     cmds:
