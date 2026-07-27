@@ -138,6 +138,11 @@ pythonpath = ["src"]
 addopts = "--cov=mobeats_kb --cov-report=term-missing"
 markers = [
     "integration: tests that need a real backend (Docker/testcontainers).",
+    # Roles in Postgres are CLUSTER-wide, so a test that pre-creates `mobeats_app`
+    # before running the migration cannot use a shared external service (the role
+    # already exists there). These tests keep spawning their own container and are
+    # EXEMPT from the KB_REQUIRE_INTEGRATION gate — see tests/support/integration_gate.py.
+    "requires_docker_cluster: needs a dedicated Postgres cluster, not just a database.",
 ]
 
 # =============================================================================

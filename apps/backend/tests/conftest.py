@@ -34,6 +34,14 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jose import jwt
 
+from tests.support.integration_gate import (
+    format_skip_summary,
+    integration_gate_failure,
+    is_gate_exempt,
+    is_integration_node,
+    strict_integration_enabled,
+)
+
 DEFAULT_KID = "test-key"
 DEFAULT_JWKS_URI = "https://idp.test/realms/mobeats/protocol/openid-connect/certs"
 
@@ -493,3 +501,56 @@ def fake_llm() -> Callable[..., _FakeLLM]:
         return _FakeLLM(generate_return=generate_return, tool_return=tool_return)
 
     return _make
+
+
+# =============================================================================
+# Integration-coverage gate — see tests/support/integration_gate.py for the WHY.
+#
+# Short version: the integration fixtures skip cleanly when Docker is missing, so
+# `pytest -v` exits 0 with the whole integration suite skipped. These hooks make
+# that ALWAYS VISIBLE, and a HARD FAILURE when KB_REQUIRE_INTEGRATION is truthy.
+# Default (env unset) = OFF → no behaviour change for local runs or today's CI.
+# =============================================================================
+
+_skipped_integration_nodes: list[str] = []
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    """Record integration tests reported as skipped.
+
+    The fixtures call ``pytest.skip()`` during SETUP (not the call phase), which is
+    why every report is inspected rather than only ``report.when == "call"``.
+    """
+    if (
+        report.skipped
+        and is_integration_node(report.nodeid, report.keywords)
+        and not is_gate_exempt(report.keywords)
+    ):
+        _skipped_integration_nodes.append(report.nodeid)
+
+
+def pytest_terminal_summary(
+    terminalreporter: Any,
+    exitstatus: int,
+    config: pytest.Config,
+) -> None:
+    """Print the integration-coverage verdict so a skipped suite cannot pass unnoticed."""
+    summary = format_skip_summary(_skipped_integration_nodes)
+    if summary is None:
+        return
+
+    failure = integration_gate_failure(
+        strict=strict_integration_enabled(os.environ),
+        skipped=_skipped_integration_nodes,
+    )
+    terminalreporter.section("integration coverage", sep="=", red=failure is not None)
+    terminalreporter.write_line(failure if failure is not None else summary)
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Fail the session when the gate is enabled and integration tests were skipped."""
+    if integration_gate_failure(
+        strict=strict_integration_enabled(os.environ),
+        skipped=_skipped_integration_nodes,
+    ):
+        session.exitstatus = pytest.ExitCode.TESTS_FAILED
