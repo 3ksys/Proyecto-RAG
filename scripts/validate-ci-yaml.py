@@ -32,6 +32,7 @@ Sale 1 si encuentra algo que GitLab rechazaría.
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 from typing import Any
 
@@ -39,6 +40,13 @@ import yaml
 
 #: Claves cuyos items GitLab exige que sean strings (o arrays anidados de strings).
 SCRIPT_KEYS = ("script", "before_script", "after_script")
+
+#: Las `variables:` de un JOB las exporta el runner con bash, así que el nombre
+#: tiene que ser un identificador válido. Las de un SERVICE las consume Docker
+#: directamente (sin export), así que ahí un punto es legal — es la diferencia que
+#: hizo fallar probe:services con:
+#:     export: `discovery.type=single-node': not a valid identifier
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 
@@ -84,16 +92,27 @@ def main() -> int:
             for key in SCRIPT_KEYS:
                 if key in config:
                     _check_items(f"{path.name}::{job}:{key}", config[key], problems)
+            for name in config.get("variables") or {}:
+                if not IDENTIFIER.fullmatch(str(name)):
+                    problems.append(
+                        (
+                            f"{path.name}::{job}:variables",
+                            "nombre no exportable por bash",
+                            f"{name!r} — moverlo a variables del service si es para un service",
+                        )
+                    )
         print(f"{path.name}: OK")
 
     if problems:
-        print("\nGitLab va a RECHAZAR el pipeline por estos items:")
+        print("\nEl pipeline va a FALLAR por esto:")
         for where, kind, value in problems:
-            print(f"  {where}: es {kind}, no str -> {value}")
-        print(
-            "\nCausa casi siempre la misma: un ': ' dentro de un comando sin quotes. "
-            "Encerrá la línea en comillas simples."
-        )
+            print(f"  {where}: {kind} -> {value}")
+        # El hint solo si aplica: mezclar las dos causas desorienta a quien lo lee.
+        if any(":variables" not in where for where, _, _ in problems):
+            print(
+                "\nEn los script, la causa casi siempre es un ': ' dentro de un comando "
+                "sin quotes (YAML lo vuelve un mapping). Encerrá la línea en comillas simples."
+            )
         return 1
 
     print(f"\nOK: todos los items de script son strings en {len(files)} archivo(s).")

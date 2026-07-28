@@ -2,18 +2,54 @@
 # Jobs de DIAGNÓSTICO — TEMPORALES. Borrar este archivo (y su include en
 # .gitlab-ci.yml) una vez que `services:` esté cableado en test.yml.
 #
-# Por qué existen: las fixtures de integración ya soportan servicios externos
-# (KB_TEST_POSTGRES_HOST / KB_TEST_VALKEY_HOST / KB_TEST_S3_ENDPOINT_URL /
-# KB_TEST_OPENSEARCH_URL), pero cablearlos como `services:` implica levantar
-# CUATRO contenedores en el pod de cada job de test:backend — y OpenSearch pide
-# 512m de heap. Antes de diseñar eso hay que saber qué recursos tiene el runner
-# realmente, en vez de suponerlo.
+# =============================================================================
+# LO QUE YA MIDIÓ probe:runner (pipeline #7640) — NO hace falta volver a correrlo
+# =============================================================================
+# - Executor: **docker+machine** (AWS Autoscaling ARM Runner), NO Kubernetes.
+#   `KUBERNETES_SERVICE_HOST` ausente. ADR-010 dice "Kubernetes executor en el
+#   namespace mobeats-kb-infra": eso es la intención, NO la realidad. El que
+#   describe bien el estado actual es docs/architecture/aws-architecture-dev.md.
+# - Runner PRIVILEGIADO: CapEff = 000001ffffffffff (mask lleno; el default no
+#   privilegiado es 00000000a80425fb) y el bounding set trae cap_sys_admin /
+#   cap_sys_module / cap_sys_rawio. O sea `privileged = true` en el config.toml.
+#   => `services: docker:dind` ERA viable. Igual seguimos con servicios externos:
+#   no depende de privilegios (revocables), evita Docker anidado, y evita la
+#   fricción conocida de testcontainers+Ryuk dentro de dind.
+# - Recursos: SIN límite de memoria en el job (cgroup v2 memory.max = max), nodo
+#   de ~8 GB, 2 vCPU sin quota. Los 4 services (~1.5-2 GB) caben de sobra; el
+#   cuello son los 2 vCPU (arranque de la JVM de OpenSearch), no la memoria.
+# - Sin /var/run/docker.sock montado.
 #
-# Ambos jobs son `when: manual` → nunca corren solos y no bloquean el pipeline.
-# Ninguno falla el pipeline: reportan y salen 0, para que el log sea el dato.
+# =============================================================================
+# LO QUE DESCUBRIÓ EL PRIMER probe:services FALLIDO
+# =============================================================================
+# 1. El runner corre con **network_mode = "host"**. Evidencia: el health check de
+#    GitLab murió con "conflicting options: host type networking can't be used
+#    with links", y MinIO reportó bindear 172.31.92.162 (la IP privada del EC2),
+#    que un contenedor en bridge no vería.
+#    CONSECUENCIAS, y son las que definen cómo se cablea test.yml:
+#      a) Los services SÍ se alcanzan por **localhost** (comparten el netns del
+#         host), pero NO por su `alias` — los links están inutilizables.
+#      b) El health check propio de GitLab NO FUNCIONA. Los avisos
+#         "*** WARNING: Service ... probably didn't start properly" son ESPERADOS
+#         y NO significan que el service falló: en ese mismo log los cuatro
+#         arrancaron bien ("database system is ready to accept connections",
+#         "Ready to accept connections tcp", etc.). Hay que esperar readiness a
+#         mano en el script.
+#      c) Los services bindean puertos del HOST (5432/6379/9000/9200). Dos jobs
+#         concurrentes en la misma máquina chocarían. El runner es autoscaling,
+#         pero conviene tenerlo presente antes de subir la concurrencia.
+# 2. `discovery.type` NO puede ir en las `variables:` del job: el runner las
+#    exporta con bash y el punto no es un identificador válido ->
+#    "export: `discovery.type=single-node': not a valid identifier" y el job muere.
+#    Va como variable DEL SERVICE (soportado desde GitLab 14.5), así el shell del
+#    build nunca la toca. La imagen sí la recibe bien (Docker no usa bash export).
+#
+# Ambos jobs son `when: manual` + `allow_failure: true`: no corren solos y no
+# bloquean el pipeline.
 # =============================================================================
 
-# --- Probe 1: recursos y capacidades del runner (sin services) ---------------
+# --- Probe 1: recursos y capacidades del runner (YA CORRIÓ, ver cabecera) -----
 probe:runner:
   stage: test
   image: alpine:3.20
@@ -24,13 +60,11 @@ probe:runner:
   script:
     - apk add --no-cache libcap >/dev/null 2>&1 || true
     - echo "===== EXECUTOR ====="
-    # KUBERNETES_SERVICE_HOST presente => Kubernetes executor (lo que dice ADR-010).
     - 'echo "KUBERNETES_SERVICE_HOST: ${KUBERNETES_SERVICE_HOST:-<ausente>}"'
     - 'echo "CI_RUNNER_DESCRIPTION: ${CI_RUNNER_DESCRIPTION:-?}"'
     - 'echo "CI_RUNNER_TAGS: ${CI_RUNNER_TAGS:-?}"'
     - 'echo "CI_RUNNER_VERSION: ${CI_RUNNER_VERSION:-?}"'
-    - echo "===== LÍMITE DE MEMORIA DEL JOB ====="
-    # Esto es EL dato que decide si cuatro services caben. cgroup v2 primero.
+    - echo "===== LIMITE DE MEMORIA DEL JOB ====="
     - |
       if [ -f /sys/fs/cgroup/memory.max ]; then
         echo "cgroup v2 memory.max: $(cat /sys/fs/cgroup/memory.max)"
@@ -45,15 +79,13 @@ probe:runner:
     - 'echo "nproc: $(nproc)"'
     - |
       if [ -f /sys/fs/cgroup/cpu.max ]; then echo "cgroup v2 cpu.max: $(cat /sys/fs/cgroup/cpu.max)"; fi
-    - echo "===== CAPABILITIES (responde si el runner es privilegiado) ====="
-    # CapEff con mask lleno (0000003fffffffff) => privilegiado => dind sería viable.
-    # Mask reducido (típico 00000000a80425fb) => NO privilegiado => dind descartado.
+    - echo "===== CAPABILITIES ====="
     - grep -E '^Cap(Eff|Prm|Bnd)' /proc/self/status || echo "sin CapEff visible"
     - capsh --print 2>/dev/null | head -3 || true
     - echo "===== DOCKER SOCKET ====="
-    - ls -l /var/run/docker.sock 2>&1 || echo "sin socket (esperado con K8s executor)"
+    - ls -l /var/run/docker.sock 2>&1 || echo "sin socket"
 
-# --- Probe 2: ¿arrancan y son alcanzables los cuatro services? --------------
+# --- Probe 2: alcanzabilidad de los 4 services (localhost vs alias) ----------
 probe:services:
   stage: test
   image: alpine:3.20
@@ -61,24 +93,14 @@ probe:services:
     - arm64
   when: manual
   allow_failure: true
-  # Las variables van a nivel de job (no por service) para no depender de la
-  # sintaxis `services[].variables`, que varía según la versión de GitLab.
-  # Son inocuas cruzadas: cada imagen ignora las que no le corresponden.
   variables:
+    # Solo nombres que bash pueda exportar. Nada con puntos: el runner exporta
+    # estas variables con bash y un punto rompe el job (ver cabecera).
     POSTGRES_USER: postgres
     POSTGRES_PASSWORD: postgres
     POSTGRES_DB: postgres
     MINIO_ROOT_USER: minioadmin
     MINIO_ROOT_PASSWORD: minioadmin
-    # OJO: `discovery.type` lleva un PUNTO. Es el nombre que exige OpenSearch (no
-    # acepta DISCOVERY_TYPE), pero algunas versiones de GitLab validan los nombres
-    # de variables contra [a-zA-Z_][a-zA-Z0-9_]* y lo rechazan. Si el pipeline da
-    # error de configuración señalando esta línea, el fallback es sacarla de acá y
-    # pasarla como argumento del service:
-    #     command: ["-Ediscovery.type=single-node"]
-    # (el entrypoint de la imagen reenvía los -E a opensearch). El síntoma sería un
-    # error de config inmediato, no una falla silenciosa.
-    discovery.type: single-node
     DISABLE_SECURITY_PLUGIN: "true"
     DISABLE_INSTALL_DEMO_CONFIG: "true"
     OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
@@ -92,42 +114,54 @@ probe:services:
       command: ["server", "/data"]
     - name: opensearchproject/opensearch:2.13.0
       alias: opensearch
+      # Variable DEL SERVICE: el punto nunca pasa por el bash del build.
+      variables:
+        discovery.type: single-node
   script:
     - apk add --no-cache curl postgresql-client redis >/dev/null 2>&1 || true
-    - echo "===== LÍMITE DE MEMORIA CON LOS 4 SERVICES ARRIBA ====="
+    - echo "===== NOTA ====="
+    - 'echo "Los WARNING de GitLab sobre services que no arrancaron son ESPERADOS:"'
+    - 'echo "su health check usa links, incompatibles con network_mode=host."'
+    - echo "===== MEMORIA CON LOS 4 SERVICES ARRIBA ====="
     - |
       if [ -f /sys/fs/cgroup/memory.max ]; then
         echo "memory.max: $(cat /sys/fs/cgroup/memory.max)"
         echo "memory.current: $(cat /sys/fs/cgroup/memory.current)"
       fi
-    # La pregunta central: con Kubernetes executor los services comparten el
-    # network namespace del pod => se alcanzan por LOCALHOST. Con Docker executor
-    # se alcanzan por el ALIAS. Probamos LOS DOS y que el log lo resuelva, en vez
-    # de asumirlo.
+    # Esperamos readiness A MANO porque el health check de GitLab no funciona acá.
     - echo "===== POSTGRES ====="
-    - 'pg_isready -h localhost -p 5432 -U postgres && echo "  -> POSTGRES OK por localhost" || echo "  -> localhost NO"'
-    - 'pg_isready -h postgres -p 5432 -U postgres && echo "  -> POSTGRES OK por alias" || echo "  -> alias NO"'
-    - echo "===== VALKEY ====="
-    - 'redis-cli -h localhost -p 6379 ping && echo "  -> VALKEY OK por localhost" || echo "  -> localhost NO"'
-    - 'redis-cli -h valkey -p 6379 ping && echo "  -> VALKEY OK por alias" || echo "  -> alias NO"'
-    - echo "===== MINIO ====="
-    - 'curl -sf --max-time 5 http://localhost:9000/minio/health/live && echo "  -> MINIO OK por localhost" || echo "  -> localhost NO"'
-    - 'curl -sf --max-time 5 http://minio:9000/minio/health/live && echo "  -> MINIO OK por alias" || echo "  -> alias NO"'
-    # Quoteado a propósito: un ": " (dos puntos + espacio) dentro de un escalar YAML
-    # sin quotes lo convierte en un MAPPING, y GitLab rechaza el job con
-    # "script config should be a string or a nested array of strings".
-    - 'echo "===== OPENSEARCH (la JVM tarda hasta 90s) ====="'
     - |
-      for i in $(seq 1 45); do
-        if curl -sf --max-time 3 http://localhost:9200/_cluster/health >/dev/null 2>&1; then
-          echo "  -> OPENSEARCH OK por localhost tras ~$((i*2))s"; break
-        fi
-        if curl -sf --max-time 3 http://opensearch:9200/_cluster/health >/dev/null 2>&1; then
-          echo "  -> OPENSEARCH OK por alias tras ~$((i*2))s"; break
-        fi
+      for i in $(seq 1 30); do
+        pg_isready -h localhost -p 5432 -U postgres >/dev/null 2>&1 && { echo "  OK por localhost tras ~${i}s"; break; }
+        sleep 1
+      done
+      pg_isready -h localhost -p 5432 -U postgres || echo "  localhost NO"
+      pg_isready -h postgres -p 5432 -U postgres >/dev/null 2>&1 && echo "  OK por alias" || echo "  alias NO (esperado con host networking)"
+    - echo "===== VALKEY ====="
+    - |
+      for i in $(seq 1 30); do
+        redis-cli -h localhost -p 6379 ping >/dev/null 2>&1 && { echo "  OK por localhost tras ~${i}s"; break; }
+        sleep 1
+      done
+      redis-cli -h localhost -p 6379 ping || echo "  localhost NO"
+      redis-cli -h valkey -p 6379 ping >/dev/null 2>&1 && echo "  OK por alias" || echo "  alias NO (esperado)"
+    - echo "===== MINIO ====="
+    - |
+      for i in $(seq 1 30); do
+        curl -sf --max-time 3 http://localhost:9000/minio/health/live >/dev/null 2>&1 && { echo "  OK por localhost tras ~${i}s"; break; }
+        sleep 1
+      done
+      curl -sf --max-time 3 http://localhost:9000/minio/health/live >/dev/null 2>&1 || echo "  localhost NO"
+      curl -sf --max-time 3 http://minio:9000/minio/health/live >/dev/null 2>&1 && echo "  OK por alias" || echo "  alias NO (esperado)"
+    - echo "===== OPENSEARCH (la JVM puede tardar ~90s con 2 vCPU) ====="
+    - |
+      for i in $(seq 1 60); do
+        curl -sf --max-time 3 http://localhost:9200/_cluster/health >/dev/null 2>&1 && { echo "  OK por localhost tras ~$((i*2))s"; break; }
         sleep 2
       done
-      curl -s --max-time 3 http://localhost:9200/_cluster/health || echo "  -> OPENSEARCH NO alcanzable"
+      curl -s --max-time 3 http://localhost:9200/_cluster/health || echo "  localhost NO"
+      echo ""
+      curl -sf --max-time 3 http://opensearch:9200/_cluster/health >/dev/null 2>&1 && echo "  OK por alias" || echo "  alias NO (esperado)"
     - echo "===== RESUMEN ====="
-    - 'echo "Si los 4 dicen OK, services: es viable tal cual."'
-    - 'echo "Si el job muere por OOM o algún service no arranca, hay que partir test:backend."'
+    - 'echo "Si los 4 dan OK por localhost, test.yml se cablea con KB_TEST_*_HOST=localhost."'
+    - 'echo "Anotar cuanto tardo OpenSearch: define el timeout de readiness en test:backend."'
