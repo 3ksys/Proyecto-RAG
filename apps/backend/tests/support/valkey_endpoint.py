@@ -45,6 +45,7 @@ from typing import NamedTuple
 import pytest
 
 from tests.support.env_flags import is_truthy
+from tests.support.readiness import wait_until_ready
 
 #: Setting the host is what activates external mode.
 HOST_ENV_VAR = "KB_TEST_VALKEY_HOST"
@@ -134,6 +135,22 @@ def _external_valkey(config: ExternalValkey) -> Iterator[str]:
     import redis.asyncio as aioredis
 
     url = build_valkey_url(config.host, config.port, config.db)
+
+    # El health check de GitLab no funciona con network_mode=host (ver readiness.py),
+    # así que esperar acá es la ÚNICA garantía de que el service ya escucha.
+    async def _ping() -> None:
+        # socket_connect_timeout corto: sin él, un puerto FILTRADO (no "refused")
+        # cuelga cada intento con el default del SO, y el loop de readiness deja de
+        # estar acotado. El target es local, así que 3s sobra.
+        client: aioredis.Redis = aioredis.from_url(
+            url, decode_responses=True, socket_connect_timeout=3
+        )
+        try:
+            await client.ping()
+        finally:
+            await client.aclose()
+
+    wait_until_ready(lambda: asyncio.run(_ping()), what=f"Valkey en {config.host}:{config.port}")
 
     async def _prepare() -> None:
         client: aioredis.Redis = aioredis.from_url(url, decode_responses=True)

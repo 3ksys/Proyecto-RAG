@@ -1,3 +1,31 @@
+# =============================================================================
+# test:backend — corre el suite completo CON infraestructura real.
+#
+# Antes, `pytest -v` colectaba las ~23 suites de integración y las SKIPEABA en
+# silencio (sus fixtures llaman a pytest.skip() cuando no hay daemon Docker), así
+# que el job salía verde sin ejercitar RLS multi-tenant, pgvector, la cola ARQ ni
+# la blacklist de JWT. Los `services:` de abajo son lo que cierra ese agujero.
+#
+# `services: docker:dind` NO era el camino: el runner es docker+machine y las
+# fixtures ahora soportan servicios EXTERNOS (KB_TEST_*), que no dependen de
+# privilegios ni de Docker anidado.
+#
+# HOST NETWORKING — medido con probe:services (pipeline #7640), no supuesto:
+#   - El runner corre con network_mode = "host", así que los services se alcanzan
+#     por **localhost**, NUNCA por su alias. Los alias de abajo son sólo para que
+#     el log de GitLab sea legible.
+#   - El health check de GitLab NO funciona acá (falla con "host type networking
+#     can't be used with links"). Los avisos "*** WARNING: Service ... probably
+#     didn't start properly" son ESPERADOS y no indican falla. Quien garantiza el
+#     readiness son las fixtures (tests/support/readiness.py), no GitLab.
+#   - Los cuatro respondieron en ~1-2s y el job usó ~19 MB con todos arriba, sin
+#     límite de memoria (nodo de 8 GB). El cuello son los 2 vCPU, no la RAM.
+#
+# EL GATE SIGUE APAGADO A PROPÓSITO: `test_b3_e2e` todavía levanta su propio MinIO
+# y Postgres inline, así que va a skipear igual. Encender KB_REQUIRE_INTEGRATION=1
+# ahora pondría el job rojo. Se enciende recién cuando ese módulo esté migrado; el
+# resumen "integration coverage" del log dice exactamente qué queda.
+# =============================================================================
 test:backend:
   stage: test
   image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
@@ -5,6 +33,36 @@ test:backend:
     - arm64
   variables:
     UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
+    # --- Apuntar las fixtures a los services (localhost: ver host networking) ---
+    KB_TEST_POSTGRES_HOST: localhost
+    KB_TEST_VALKEY_HOST: localhost
+    KB_TEST_S3_ENDPOINT_URL: "http://localhost:9000"
+    KB_TEST_OPENSEARCH_URL: "http://localhost:9200"
+    # --- Config que consumen los services ---
+    # Sólo nombres exportables por bash: el runner las exporta con bash y un punto
+    # rompe el job. `discovery.type` va como variable DEL SERVICE, más abajo.
+    POSTGRES_USER: postgres
+    POSTGRES_PASSWORD: postgres
+    POSTGRES_DB: postgres
+    MINIO_ROOT_USER: minioadmin
+    MINIO_ROOT_PASSWORD: minioadmin
+    DISABLE_SECURITY_PLUGIN: "true"
+    DISABLE_INSTALL_DEMO_CONFIG: "true"
+    OPENSEARCH_JAVA_OPTS: "-Xms512m -Xmx512m"
+  services:
+    # pgvector (no postgres pelado): la migración B4 usa el tipo `vector`.
+    - name: pgvector/pgvector:pg16
+      alias: postgres
+    - name: valkey/valkey:8.0
+      alias: valkey
+    - name: minio/minio
+      alias: minio
+      command: ["server", "/data"]
+    - name: opensearchproject/opensearch:2.13.0
+      alias: opensearch
+      variables:
+        # Al nivel del SERVICE: el punto nunca pasa por el bash del build.
+        discovery.type: single-node
   # Misma key que lint:backend → comparten el cache de uv (invalidado por uv.lock).
   cache:
     key:
@@ -14,6 +72,9 @@ test:backend:
       - .uv-cache
   script:
     - cd apps/backend
+    # `uv sync` le da a los services (sobre todo a la JVM de OpenSearch) tiempo de
+    # arranque gratis, en paralelo. Las fixtures igual esperan readiness por su
+    # cuenta, así que no dependemos de que eso alcance.
     - uv sync
     - uv run pytest -v
   needs:

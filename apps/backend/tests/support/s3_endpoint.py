@@ -53,6 +53,7 @@ from typing import Any, NamedTuple
 import pytest
 
 from tests.support.env_flags import is_truthy
+from tests.support.readiness import wait_until_ready
 
 #: Setting the endpoint is what activates external mode.
 ENDPOINT_ENV_VAR = "KB_TEST_S3_ENDPOINT_URL"
@@ -113,7 +114,14 @@ def bucket_refusal(*, exists: bool, object_count: int, allow_non_empty: bool) ->
 
 
 def _client(config_endpoint: str, access_key: str, secret_key: str) -> Any:
-    """Build a sync boto3 S3 client (setup/teardown only — tests use the real adapter)."""
+    """Build a sync boto3 S3 client (setup/teardown only — tests use the real adapter).
+
+    Timeouts CORTOS y sin reintentos internos a propósito. Los defaults de botocore
+    (connect_timeout 60s, 5 reintentos) se multiplican por los intentos del loop de
+    readiness: contra un endpoint caído, 30 intentos se vuelven MINUTOS y el job
+    queda colgado en vez de fallar rápido, rompiendo la cota que promete readiness.py.
+    El target es siempre local (un `services:` o un contenedor), así que 3s alcanza.
+    """
     import boto3
     from botocore.config import Config
 
@@ -123,7 +131,12 @@ def _client(config_endpoint: str, access_key: str, secret_key: str) -> Any:
         aws_access_key_id=access_key,
         aws_secret_access_key=secret_key,
         region_name=_REGION,
-        config=Config(signature_version="s3v4"),
+        config=Config(
+            signature_version="s3v4",
+            connect_timeout=3,
+            read_timeout=10,
+            retries={"max_attempts": 1, "mode": "standard"},
+        ),
     )
 
 
@@ -160,6 +173,15 @@ def _endpoint_payload(endpoint_url: str, access_key: str, secret_key: str) -> di
 def _external_s3(config: ExternalS3) -> Iterator[dict[str, Any]]:
     """Use an existing server, guarding against writing into a real bucket."""
     client = _client(config.endpoint_url, config.access_key, config.secret_key)
+
+    # El health check de GitLab no funciona con network_mode=host (ver readiness.py),
+    # así que esperar acá es la ÚNICA garantía de que el service ya responde.
+    # list_buckets es la sonda: valida que la API S3 esté sirviendo, no sólo el
+    # endpoint /health (que responde 200 antes de que la API acepte pedidos).
+    wait_until_ready(
+        lambda: client.list_buckets() is not None,
+        what=f"MinIO en {config.endpoint_url}",
+    )
 
     existed = _bucket_exists(client)
     refusal = bucket_refusal(
