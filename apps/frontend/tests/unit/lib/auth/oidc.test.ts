@@ -194,6 +194,72 @@ describe("silentRenew", () => {
 // Scenario: logout llama clear y signoutRedirect
 // ---------------------------------------------------------------------------
 
+describe("logout — revocación server-side del JTI", () => {
+  // El logout era 100% client-side: se borraba la sesión del navegador pero el access
+  // token seguía VÁLIDO hasta expirar. Ahora se avisa al backend (POST /auth/logout)
+  // para que revoque el jti y la invalidación sea inmediata.
+
+  it("llama a POST /auth/logout con el token, ANTES de limpiarlo", async () => {
+    // El orden importa: la llamada necesita el token, así que revocar tiene que pasar
+    // antes de clear(). Si se invierte, se manda un request sin Authorization.
+    authStore.getState().setSession(VALID_JWT);
+    mockGetUser.mockResolvedValueOnce(null);
+    const fetchSpy = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { logout } = await import("@/lib/auth/oidc");
+    await logout();
+
+    expect(fetchSpy).toHaveBeenCalledOnce();
+    const [url, init] = fetchSpy.mock.calls[0];
+    expect(String(url)).toContain("/auth/logout");
+    expect(init.method).toBe("POST");
+    expect(init.headers.Authorization).toBe(`Bearer ${VALID_JWT}`);
+  });
+
+  it("cierra la sesión local IGUAL si el backend falla", async () => {
+    // LA invariante: la revocación es best-effort. Si un fallo del backend abortara el
+    // logout, un hipo del servidor dejaría al usuario atrapado con la sesión abierta —
+    // peor que el comportamiento anterior.
+    authStore.getState().setSession(VALID_JWT);
+    mockGetUser.mockResolvedValueOnce(null);
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("backend caído")));
+
+    const { logout } = await import("@/lib/auth/oidc");
+    await logout();
+
+    expect(authStore.getState().accessToken).toBeNull();
+    expect(mockSignoutRedirect).toHaveBeenCalledOnce();
+  });
+
+  it("cierra la sesión local IGUAL si el backend responde error", async () => {
+    // Un 500 (o un 401 porque el token ya estaba revocado) tampoco debe frenar nada.
+    authStore.getState().setSession(VALID_JWT);
+    mockGetUser.mockResolvedValueOnce(null);
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 500 }));
+
+    const { logout } = await import("@/lib/auth/oidc");
+    await logout();
+
+    expect(authStore.getState().accessToken).toBeNull();
+    expect(mockSignoutRedirect).toHaveBeenCalledOnce();
+  });
+
+  it("no llama al backend si no hay token", async () => {
+    // Sin token no hay jti que revocar, y el request saldría sin Authorization → 401.
+    authStore.getState().clear();
+    mockGetUser.mockResolvedValueOnce(null);
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { logout } = await import("@/lib/auth/oidc");
+    await logout();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockSignoutRedirect).toHaveBeenCalledOnce();
+  });
+});
+
 describe("logout", () => {
   it("test_logout_calls_clear_then_signout_redirect", async () => {
     // Set up active session first

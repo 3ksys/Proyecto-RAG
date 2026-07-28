@@ -46,13 +46,14 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from mobeats_kb.api.dependencies import get_auth_port, get_settings
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.middleware.auth import get_current_claims
+from mobeats_kb.api.routers import auth as auth_router
 from mobeats_kb.application.services.rbac import Action, RbacService
 from mobeats_kb.domain.value_objects.ids import ProjectId
 from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
     ValkeyBlacklistAdapter,
 )
-from mobeats_kb.ports.auth_port import AuthPort, Claims
+from mobeats_kb.ports.auth_port import Claims
 
 # DEFAULT_JWKS_URI / DEFAULT_KID from conftest — fake_jwks serves the test public
 # key at this URI, and make_jwt_token stamps this kid by default.
@@ -246,19 +247,12 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
         state_claims: Claims = request.state.claims
         return {"sub": state_claims.sub, "action": Action.ADMIN}
 
-    @test_app.post("/logout", status_code=status.HTTP_200_OK)
-    async def logout(
-        request: Request,
-        claims: Claims = Depends(get_current_claims),
-    ) -> dict[str, Any]:
-        # REAL logout flow: revoke the caller's own jti via AuthPort.revoke →
-        # blacklist.add. If the blacklist is down, revoke MUST fail-closed
-        # (BlacklistUnavailableError → 401), never silently succeed.
-        # Runs inside the TestClient's event loop, so fakeredis stays on a single
-        # loop (the adapter's revoke and is_revoked share the same connection).
-        adapter_for_revoke: AuthPort = request.app.dependency_overrides[get_auth_port]()
-        await adapter_for_revoke.revoke(claims.jti, claims.exp)
-        return {"revoked": claims.jti}
+    # El /logout ya NO se define acá: se monta el router de PRODUCCIÓN, así estos
+    # tests ejercitan el endpoint real (POST /auth/logout) en vez de una copia de
+    # scaffolding que podía driftear del comportamiento verdadero. El router usa
+    # Depends(get_auth_port), que resuelve al override de abajo — el mismo adapter,
+    # así fakeredis sigue en el único event loop del TestClient.
+    test_app.include_router(auth_router.router)
 
     # Override get_auth_port to return the REAL adapter (NOT a mock).
     test_app.dependency_overrides[get_auth_port] = lambda: adapter
@@ -403,7 +397,7 @@ def test_revoked_token_returns_401(client: TestClient, make_jwt_token: Callable[
     Asserting the 200→401 DELTA on a single token isolates the cause to the
     revocation alone — a bare 401 could be a 401 for the WRONG reason (e.g. a
     silently-broken signature). Logout goes over the wire through the REAL
-    AuthPort.revoke → blacklist.add (the /logout endpoint), so revoke and the
+    AuthPort.revoke → blacklist.add (the real POST /auth/logout endpoint), so revoke and the
     later is_revoked share fakeredis on the TestClient's single event loop; the
     next request hits is_revoked → 401."""
     token = make_jwt_token(_claims_payload(jti="jti-revoked"))
@@ -413,8 +407,8 @@ def test_revoked_token_returns_401(client: TestClient, make_jwt_token: Callable[
     assert before.status_code == 200
 
     # 2. Logout over HTTP: the REAL adapter.revoke → blacklist.add runs server-side.
-    logout = client.post("/logout", headers=_auth(token))
-    assert logout.status_code == 200
+    logout = client.post("/auth/logout", headers=_auth(token))
+    assert logout.status_code == 204  # el endpoint real devuelve 204 No Content
 
     # 3. Same token, now revoked → 401. The ONLY variable changed was the revoke.
     after = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
@@ -435,7 +429,7 @@ def test_logout_fail_closed_when_valkey_down_returns_401(
     Exercises the ``_RaisingRedis.set`` write path that the read-only fail-closed
     test never reaches."""
     token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client_valkey_down.post("/logout", headers=_auth(token))
+    response = client_valkey_down.post("/auth/logout", headers=_auth(token))
 
     assert response.status_code == 401
     assert response.status_code not in (200, 503)

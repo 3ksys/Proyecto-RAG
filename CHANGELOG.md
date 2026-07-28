@@ -37,6 +37,19 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
   nunca llegaría a correr. Las dos clases de error que cubre ya rompieron el pipeline una vez
   cada una.
 
+- **Logout server-side: revocación inmediata del JTI** — nuevo `POST /auth/logout` que revoca
+  el token con el que se llama. Antes el logout era 100% client-side: se borraba la sesión OIDC
+  del navegador pero el access token seguía VÁLIDO hasta expirar, así que quien lo hubiera
+  capturado podía seguir usándolo. Toda la infraestructura de revocación ya existía sin usar
+  (`BlacklistPort`, `ValkeyBlacklistAdapter` con TTL = exp - now, `AuthPort.revoke`, y la
+  consulta fail-closed de `is_revoked` en cada request): faltaba únicamente la ruta HTTP, así
+  que `revoke` era código muerto. El frontend ahora la llama desde `logout()`, **best-effort**:
+  si el backend falla el logout local sucede igual, porque abortarlo dejaría al usuario
+  atrapado con la sesión abierta — peor que el comportamiento anterior. Revoca el `jti` de los
+  claims YA verificados (nunca uno del body) y no tiene gate de RBAC, porque cerrar tu propia
+  sesión no es una acción privilegiada y gatearla dejaría sin salida al rol `viewer`, que es
+  con el que accede Tekiio.
+
 ### Changed
 
 - **Los servicios de infraestructura de los tests son dual-mode: testcontainer o servicio
@@ -100,7 +113,6 @@ Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B
 - **WAF para prod** — se sacó el filtro de IP del ALB (Cognito es el gate); sumar WAF como control de red flexible en prod.
 - **MFA en Cognito** — el pool lo soporta; evaluar activarlo para prod.
 - **Silent renew degradado con Cognito** — `prompt=none` no refresca transparente; al expirar el token el usuario re-loguea.
-- **Logout server-side (revocación de JTI)** — el logout es client-side (borra la sesión OIDC del navegador); el access token sigue válido hasta expirar. Falta endpoint de backend que revoque el JTI para invalidación inmediata.
 
 **Frontend / UX**
 - **Grounding-scope funcional (Phase 4 backend)** — los checkboxes de scope y el hover-excerpt del panel de Fuentes son de UI; falta cablearlos al backend (filtrar el retrieval por documento seleccionado y servir el excerpt real del chunk).
