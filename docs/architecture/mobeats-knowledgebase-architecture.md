@@ -577,7 +577,7 @@ Stage 6: DEPLOY PROD (blue-green)
 | AD-002 | Mecanismo de revocación JWT | Tokens cortos (~15 min) + blacklist Redis por `jti` | ADR-002 |
 | AD-003 | Schema `config` por tipo de fuente | JSON Schema por `source.type`, discriminated unions Pydantic | ADR-003 |
 | AD-008 | Cola de tareas async | Arq (async-native, Redis broker); Celery como fallback | ADR-008 |
-| AD-010 | Plataforma CI/CD | GitLab CI, 6 stages, K8s executor, registry :5050 | ADR-010 |
+| AD-010 | Plataforma CI/CD | GitLab CI, 6 stages, registry :5050. Runner real: `docker+machine` externo y privilegiado (el K8s executor que decidió el ADR nunca se implementó) | ADR-010 |
 | — | Postgres+pgvector en K8s | CloudNativePG operator (CNCF) + charts oficiales | ADR-011 |
 | — | Package manager Python | uv | ADR-012 |
 | — | Task runner | Taskfile (go-task) | ADR-013 |
