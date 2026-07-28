@@ -10,7 +10,7 @@ Infrastructure:
   - Postgres: pgvector/pgvector:pg16 + alembic upgrade head + mobeats_app role (RLS)
   - OpenSearch: opensearch_container fixture from conftest.py (module-scoped)
   - Real RS256 JWT via make_jwt_token + fake_jwks (conftest B2, no real Keycloak)
-  - Fake LLM: duck-typed _FakeLLM that returns fixed tool/generate results
+  - Fake LLM: _FakeLLM (hereda de LLMPort) con resultados fijos de tool/generate
   - Fake Embedding: returns fixed 1024-dim zero vector
   - Real OpenSearch adapter (testcontainer) for lexical_search (returns empty — no indexed docs)
   - Real Postgres sessionmaker (testcontainer) for PgVectorRetrievalAdapter
@@ -49,6 +49,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from mobeats_kb.ports.llm_port import LLMPort
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     postgres_endpoint,
@@ -165,24 +166,21 @@ async def _insert_chunk(
 # ---------------------------------------------------------------------------
 
 
-class _FakeLLM:
-    """Duck-typed LLMPort for query endpoint E2E tests.
+class _FakeLLM(LLMPort):
+    """LLMPort para los E2E del endpoint de query (hereda: generate_with_usage viene del puerto).
 
     generate_tool() -> always returns {"intent": "query", "filters": {}}.
     generate()      -> returns a fixed answer string.
     """
 
-    async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
+    async def generate(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> str:
         return "This is the answer from the fake LLM."
-
-    async def generate_with_usage(
-        self, system: str, messages: list[dict[str, str]], **kwargs: Any
-    ) -> Any:
-        # The generator node (B8-usage) calls THIS, not generate(). Delegate and wrap
-        # in LLMResult with no usage metadata, same as LLMPort's default.
-        from mobeats_kb.ports.llm_port import LLMResult
-
-        return LLMResult(text=await self.generate(system, messages))
 
     async def generate_tool(
         self,

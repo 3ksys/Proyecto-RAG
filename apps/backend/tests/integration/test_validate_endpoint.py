@@ -9,7 +9,7 @@ STRICT TDD: these tests were written FIRST (RED) before validate.py was wired (G
 Infrastructure:
   - Postgres: pgvector/pgvector:pg16 + alembic upgrade head + mobeats_app role (RLS)
   - Real RS256 JWT via make_jwt_token + fake_jwks (conftest B2, no real Keycloak)
-  - Fake LLM: duck-typed adapter; for validate intent, generate_tool returns validator result
+  - Fake LLM: adapter que hereda de LLMPort; para intent validate, generate_tool devuelve el resultado del validator
   - Fake Embedding: returns fixed 1024-dim zero vector
   - Fake Search: always returns empty lexical results
 
@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
+from mobeats_kb.ports.llm_port import LLMPort
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     postgres_endpoint,
@@ -155,8 +156,8 @@ async def _insert_chunk(
 # ---------------------------------------------------------------------------
 
 
-class _FakeLLMValidate:
-    """LLMPort fake for validate endpoint tests.
+class _FakeLLMValidate(LLMPort):
+    """LLMPort fake para los tests de validate (hereda: generate_with_usage viene del puerto).
 
     generate_tool() call 1 (query_analyzer): returns {"intent": "validate", "filters": {}}
     generate_tool() call 2 (validator node): returns is_valid=True, issues=[], suggestions=[]
@@ -165,19 +166,14 @@ class _FakeLLMValidate:
     def __init__(self) -> None:
         self._call_count = 0
 
-    async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
+    async def generate(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> str:
         return "Validation answer."
-
-    async def generate_with_usage(
-        self, system: str, messages: list[dict[str, str]], **kwargs: Any
-    ) -> Any:
-        # The generator node (B8-usage) calls THIS, not generate(). Delegate and wrap
-        # in LLMResult with no usage metadata, same as LLMPort's default.
-        # NOTE: deliberately does NOT touch _call_count — that counter sequences the
-        # generate_tool() calls (query_analyzer then validator) and must stay untouched.
-        from mobeats_kb.ports.llm_port import LLMResult
-
-        return LLMResult(text=await self.generate(system, messages))
 
     async def generate_tool(
         self,
