@@ -56,6 +56,70 @@ _MAPPING: dict[str, Any] = {
 }
 
 
+#: Headers hop-by-hop (RFC 9110 §7.6.1). NO deben firmarse con SigV4: no describen el
+#: mensaje de punta a punta y cualquier proxy puede reescribirlos entre que se firma y
+#: que llega al destino.
+_HOP_BY_HOP_HEADERS = frozenset(
+    {
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailer",
+        "upgrade",
+    }
+)
+
+
+class _SigV4AuthWithoutHopByHopHeaders:
+    """Envuelve el signer de opensearch-py para excluir headers hop-by-hop de la firma.
+
+    POR QUÉ EXISTE — el 403 real de dev AWS:
+
+        AuthorizationException(403, 'The request signature we calculated does not
+        match the signature you provided...')
+
+    Cadena de causa, verificada leyendo el código de las libs instaladas:
+
+    1. `opensearchpy/_async/http_aiohttp.py` hace
+       ``self.headers.setdefault("connection", "keep-alive")``.
+    2. Esos headers se le pasan TAL CUAL al signer
+       (``self._http_auth(method=..., url=..., body=..., headers=req_headers)``).
+    3. botocore **no** excluye `connection` al firmar: su ``SIGNED_HEADERS_BLACKLIST``
+       es solo ``['expect', 'transfer-encoding', 'user-agent', 'x-amzn-trace-id']``.
+       Así que `connection` entra en ``SignedHeaders`` con el valor ``keep-alive``.
+    4. aiohttp manda ``Connection: close`` en el cable.
+
+    => Se firma un valor y se envía otro; el dominio recalcula la firma con lo que
+    recibió y no matchea. El síntoma en producción NO es un error visible: el
+    ``retriever`` atrapa la excepción y degrada a semantic-only, así que el RAG pierde
+    el aporte de BM25 sin que nadie se entere (y OTel está apagado en dev, con lo cual
+    el atributo ``rag.lexical_degraded`` tampoco se ve).
+
+    El fix es sacar `connection` de lo que se firma, no forzar su valor: es hop-by-hop,
+    firmarlo es incorrecto de entrada.
+    """
+
+    def __init__(self, signer: Any) -> None:
+        self._signer = signer
+
+    def __call__(
+        self,
+        method: str,
+        url: str,
+        body: Any = None,
+        headers: dict[str, str] | None = None,
+    ) -> dict[str, str]:
+        signable = {
+            name: value
+            for name, value in (headers or {}).items()
+            if name.lower() not in _HOP_BY_HOP_HEADERS
+        }
+        result: dict[str, str] = self._signer(method=method, url=url, body=body, headers=signable)
+        return result
+
+
 class OpenSearchSearchAdapter(SearchPort):
     """Async OpenSearch adapter for BM25 full-text indexing.
 
@@ -97,7 +161,12 @@ class OpenSearchSearchAdapter(SearchPort):
             import boto3
 
             credentials = boto3.Session().get_credentials()
-            client_kwargs["http_auth"] = AWSV4SignerAsyncAuth(credentials, aws_region, "es")
+            # Envuelto para NO firmar el header hop-by-hop `connection` — sin esto el
+            # dominio devuelve 403 y el retriever degrada a semantic-only en silencio.
+            # Ver _SigV4AuthWithoutHopByHopHeaders para la cadena de causa completa.
+            client_kwargs["http_auth"] = _SigV4AuthWithoutHopByHopHeaders(
+                AWSV4SignerAsyncAuth(credentials, aws_region, "es")
+            )
             client_kwargs["connection_class"] = AsyncHttpConnection
         else:
             # local/test: OpenSearch with security.disabled=true (plaintext, no auth).
