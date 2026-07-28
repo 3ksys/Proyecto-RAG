@@ -91,6 +91,21 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ### Fixed
 
+- **Login en bucle infinito sin ningún mensaje de error** — un usuario provisionado sin los
+  custom attributes en el IdP (`custom:org_id` / `custom:project_ids`) quedaba rebotando entre
+  `/login` y `/auth/callback` para siempre, con la pantalla de login en blanco y la consola
+  vacía. Tres fallas mudas encadenadas: `authStore.setSession()` descartaba el token con un
+  `clear()` que no devolvía ni logueaba nada; `handleCallback()` navegaba a `/chat` **igual**,
+  aunque el store hubiera quedado `anon`, y ahí el `AuthGuard` lo pateaba de vuelta a `/login`
+  (el IdP seguía con sesión válida, así que el siguiente intento volvía al callback). Ahora
+  `setSession` devuelve el motivo (`missing_claims` con los claims faltantes / `expired` /
+  `malformed_token`), `handleCallback` sólo va a `/chat` cuando la sesión quedó realmente
+  autenticada y si no redirige con `?error=<código>` + un `console.error` que nombra los claims
+  ausentes, y la página de login muestra el mensaje correspondiente — `no_access` (falta
+  provisioning: el usuario no puede hacer nada, tiene que verlo un operador) se distingue de
+  `invalid_token` y de `callback_failed` (falló el intercambio del code). `silentRenew` tenía el
+  mismo agujero: podía resolver bien y recibir un token que el store rechazaba, dejando al
+  usuario en una página protegida con el store en `anon`; ahora también redirige con el motivo.
 - **`generate_with_usage` faltante en 3 fakes de LLM** — el nodo `generator` migró a
   `LLMPort.generate_with_usage` (B8-usage), pero los fakes del suite son duck-typed y **no
   heredan** la implementación default del puerto. 7 tests de integración de `/query` fallaban

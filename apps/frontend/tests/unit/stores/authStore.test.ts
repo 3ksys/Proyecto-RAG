@@ -211,6 +211,54 @@ describe("setSession — expired token", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Requirement: setSession MUST report WHY it rejected a token.
+//
+// It used to fail mute (clear() with no signal), so a user provisioned without the
+// custom claims got an endless /login -> /auth/callback -> /login loop with no error
+// anywhere: not on screen, not in the console. Callers cannot react to — or even
+// observe — a failure they are never told about, so the reason is now returned.
+// ---------------------------------------------------------------------------
+
+describe("setSession — explicit result (observability)", () => {
+  it("returns ok on a valid token", () => {
+    expect(store.getState().setSession(VALID_JWT)).toEqual({ ok: true });
+  });
+
+  it("names the missing claims when the token lacks them", () => {
+    // THE lzarate case: Cognito user with no custom attributes -> the pre-token Lambda
+    // injects nothing -> org_id and project_ids never reach the ID token.
+    const noCustomClaims = makeJwt({ sub: "u-1", jti: "j-1", exp: 9999999999 });
+
+    const result = store.getState().setSession(noCustomClaims);
+
+    expect(result).toEqual({
+      ok: false,
+      reason: "missing_claims",
+      missing: ["org_id", "project_ids"],
+    });
+  });
+
+  it("reports a single missing claim", () => {
+    const result = store.getState().setSession(MISSING_ORG_JWT);
+
+    expect(result).toEqual({ ok: false, reason: "missing_claims", missing: ["org_id"] });
+  });
+
+  it("distinguishes an expired token from a token missing claims", () => {
+    const expired = makeJwt({ ...VALID_PAYLOAD, exp: 1 });
+
+    expect(store.getState().setSession(expired)).toEqual({ ok: false, reason: "expired" });
+  });
+
+  it("reports an undecodable token as malformed", () => {
+    expect(store.getState().setSession("not-a-jwt")).toEqual({
+      ok: false,
+      reason: "malformed_token",
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Requirement: OIDC ID token carries email + name (scope includes 'email profile').
 // Scenario: setSession populates claims.email and claims.name when present.
 // ---------------------------------------------------------------------------

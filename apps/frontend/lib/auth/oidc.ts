@@ -12,7 +12,50 @@
  */
 
 import { UserManager, WebStorageStateStore } from "oidc-client-ts";
-import { authStore } from "@/stores/authStore";
+import { authStore, type SetSessionResult } from "@/stores/authStore";
+
+// ---------------------------------------------------------------------------
+// Failure reporting — why the login bounced
+// ---------------------------------------------------------------------------
+
+/**
+ * Codes carried to /login?error=<code>. The login page maps each one to a message,
+ * so adding a code here without a message is a TYPE ERROR, not a blank screen.
+ *
+ * - no_access      : token is fine, but this user has no org_id/project_ids provisioned.
+ *                    Nothing the user can do — an operator must set their attributes.
+ * - invalid_token  : token unreadable or already expired. Retrying may work.
+ * - callback_failed: the authorization-code exchange itself failed (invalid_grant,
+ *                    redirect_uri mismatch, lost PKCE state).
+ */
+export type LoginErrorCode = "no_access" | "invalid_token" | "callback_failed";
+
+type SetSessionFailure = Extract<SetSessionResult, { ok: false }>;
+
+const ERROR_CODE_BY_REASON: Record<SetSessionFailure["reason"], LoginErrorCode> = {
+  missing_claims: "no_access",
+  malformed_token: "invalid_token",
+  expired: "invalid_token",
+};
+
+/**
+ * Logs WHY the token was refused and returns the code for the /login redirect.
+ *
+ * The console line is the whole point: before it, diagnosing this meant reading the
+ * redirect chain in the Network tab and decoding the ID token by hand to find out
+ * which claim was absent. Now the missing claim names are right there.
+ */
+function reportRejectedToken(failure: SetSessionFailure, origin: string): LoginErrorCode {
+  const detail =
+    failure.reason === "missing_claims"
+      ? `ID token is missing required claims: ${failure.missing.join(", ")}. ` +
+        "The user likely has no custom attributes set in the identity provider."
+      : `ID token rejected: ${failure.reason}.`;
+
+  console.error(`[auth] ${origin}: ${detail}`);
+
+  return ERROR_CODE_BY_REASON[failure.reason];
+}
 
 // ---------------------------------------------------------------------------
 // UserManager singleton
@@ -167,7 +210,12 @@ export async function devRenew(): Promise<boolean> {
  * Handles the OIDC redirect callback (app/auth/callback page).
  * Exchanges the authorization code for an access token (PKCE).
  * On success: calls authStore.setSession(token) and navigates to /chat.
- * On error: calls authStore.clear() and navigates to /login?error=callback_failed.
+ * On failure: navigates to /login?error=<code> — see LoginErrorCode.
+ *
+ * It navigates to /chat ONLY when the store actually went 'authed'. Pushing /chat
+ * with an 'anon' store is what created the infinite login loop: AuthGuard immediately
+ * replaced back to /login, the IdP session was still valid so the next attempt came
+ * straight back here, and nothing ever said why.
  */
 export async function handleCallback(
   push: (path: string) => void = (path) => {
@@ -182,9 +230,20 @@ export async function handleCallback(
     // en el ID token. El access token de Cognito no tiene aud ni esos claims → lo rechazarían
     // tanto el backend como authStore.setSession.
     if (!user.id_token) throw new Error("OIDC callback returned no id_token");
-    authStore.getState().setSession(user.id_token);
+
+    const result = authStore.getState().setSession(user.id_token);
+    if (!result.ok) {
+      // setSession already cleared the store. Report the reason instead of pretending
+      // the login worked — the user gets a message, the dev gets a console line.
+      push(`/login?error=${reportRejectedToken(result, "callback")}`);
+      return;
+    }
+
     push("/chat");
-  } catch {
+  } catch (err) {
+    // The code exchange itself failed — a DIFFERENT problem from a token without
+    // claims, and it must not be collapsed into the same message.
+    console.error("[auth] callback: authorization code exchange failed.", err);
     authStore.getState().clear();
     push("/login?error=callback_failed");
   }
@@ -198,6 +257,11 @@ export async function handleCallback(
  * Attempts silent token renewal (prompt=none).
  * On success: calls authStore.setSession(newToken).
  * On failure: calls authStore.clear() and navigates to /login.
+ *
+ * A renewal can SUCCEED at the IdP and still hand back a token the store refuses (a
+ * user whose claims were revoked mid-session). setSession then wipes the session, so
+ * staying put would leave the user on a protected page with an 'anon' store — the same
+ * silent bounce as the callback. That case redirects with its reason too.
  */
 export async function silentRenew(
   redirect: (path: string) => void = (path) => {
@@ -208,7 +272,10 @@ export async function silentRenew(
     const user = await getUserManager().signinSilent({ prompt: "none" });
     if (user?.id_token) {
       // Ver handleCallback: usamos el ID token (trae aud + custom claims), no el access token.
-      authStore.getState().setSession(user.id_token);
+      const result = authStore.getState().setSession(user.id_token);
+      if (!result.ok) {
+        redirect(`/login?error=${reportRejectedToken(result, "silent renew")}`);
+      }
     }
   } catch {
     authStore.getState().clear();

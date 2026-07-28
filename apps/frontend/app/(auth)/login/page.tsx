@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { login, devAutoLogin } from "@/lib/auth/oidc";
+import { login, devAutoLogin, type LoginErrorCode } from "@/lib/auth/oidc";
 
 /**
  * Login page — delegates OIDC PKCE login to lib/auth/oidc.
@@ -15,10 +15,33 @@ import { login, devAutoLogin } from "@/lib/auth/oidc";
  */
 const DEV_AUTOLOGIN = process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true";
 
+/**
+ * ?error=<code> from handleCallback / silentRenew -> message key in messages/*.json.
+ * Typed as Record<LoginErrorCode, …> on purpose: a new code without a message fails
+ * the build instead of silently rendering nothing.
+ */
+const ERROR_MESSAGE_KEY: Record<LoginErrorCode, string> = {
+  no_access: "errorNoAccess",
+  invalid_token: "errorInvalidToken",
+  callback_failed: "errorCallbackFailed",
+};
+
+function isLoginErrorCode(code: string): code is LoginErrorCode {
+  return code in ERROR_MESSAGE_KEY;
+}
+
 export default function LoginPage() {
   const t = useTranslations("auth");
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [autoLoginFailed, setAutoLoginFailed] = useState(false);
+
+  // An unmapped code still shows the generic message — a silent screen is the very
+  // failure this replaces.
+  const errorCode = searchParams.get("error");
+  const errorKey = errorCode
+    ? ERROR_MESSAGE_KEY[isLoginErrorCode(errorCode) ? errorCode : "callback_failed"]
+    : null;
 
   useEffect(() => {
     if (!DEV_AUTOLOGIN) return;
@@ -57,6 +80,14 @@ export default function LoginPage() {
     <main className="flex min-h-screen items-center justify-center">
       <div className="text-center">
         <h1 className="text-2xl font-bold mb-4">Tekiio Knowledge Base</h1>
+        {errorKey && (
+          <p
+            role="alert"
+            className="mx-auto mb-4 max-w-sm rounded border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-800"
+          >
+            {t(errorKey)}
+          </p>
+        )}
         <button
           onClick={() => login()}
           className="px-4 py-2 bg-cta text-cta-foreground rounded hover:bg-cta-hover"
