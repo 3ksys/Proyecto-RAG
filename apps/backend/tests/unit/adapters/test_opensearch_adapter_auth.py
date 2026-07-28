@@ -64,7 +64,7 @@ class TestOpenSearchAdapterAuth:
         assert captured["hosts"] == [{"host": "opensearch-master", "port": 9200}]
 
     def test_sigv4_mode_builds_signed_tls_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """auth_mode='sigv4' → AWSV4SignerAsyncAuth + use_ssl=True + AsyncHttpConnection."""
+        """auth_mode='sigv4' → signer envuelto + use_ssl=True + AsyncHttpConnection."""
         from opensearchpy import AsyncHttpConnection, AWSV4SignerAsyncAuth
 
         import mobeats_kb.infrastructure.adapters.search.opensearch_adapter as mod
@@ -88,7 +88,11 @@ class TestOpenSearchAdapterAuth:
 
         assert captured["use_ssl"] is True
         assert captured["verify_certs"] is True
-        assert isinstance(captured["http_auth"], AWSV4SignerAsyncAuth)
+        # El signer va ENVUELTO para no firmar headers hop-by-hop: si se pasa el
+        # AWSV4SignerAsyncAuth pelado, firma `connection: keep-alive` mientras aiohttp
+        # manda `close` → 403 y el retriever degrada a semantic-only en silencio.
+        assert isinstance(captured["http_auth"], mod._SigV4AuthWithoutHopByHopHeaders)
+        assert isinstance(captured["http_auth"]._signer, AWSV4SignerAsyncAuth)
         assert captured["connection_class"] is AsyncHttpConnection
         # B8 fix: host+port como dict (no la URL) → el signer SigV4 firma el Host sin el
         # puerto default y evita el 403 "signature does not match".
@@ -150,3 +154,88 @@ class TestOpenSearchAdapterAuth:
 
         assert captured_signer["service"] == "es"
         assert captured_signer["region"] == "eu-west-1"
+
+
+# ---------------------------------------------------------------------------
+# SigV4: el header hop-by-hop `connection` NO debe firmarse
+# ---------------------------------------------------------------------------
+
+
+class TestSigV4DoesNotSignHopByHopHeaders:
+    """El 403 real de dev AWS: 'The request signature we calculated does not match'.
+
+    Cadena de causa, verificada en el código de las libs instaladas:
+      1. `opensearchpy/_async/http_aiohttp.py` hace
+         `self.headers.setdefault("connection", "keep-alive")`.
+      2. Esos headers se le pasan tal cual al signer.
+      3. botocore NO excluye `connection` al firmar — su SIGNED_HEADERS_BLACKLIST es
+         solo ['expect', 'transfer-encoding', 'user-agent', 'x-amzn-trace-id'].
+      4. aiohttp manda `Connection: close` en el cable.
+      => se firma `keep-alive`, se envía `close`, la firma no matchea → 403.
+
+    `Connection` es hop-by-hop (RFC 9110 §7.6.1): no describe el mensaje de punta a
+    punta y cualquier proxy puede reescribirlo, así que firmarlo es incorrecto además
+    de frágil.
+    """
+
+    def _wrapper(self, recorder: list[dict[str, object]]):
+        from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
+            _SigV4AuthWithoutHopByHopHeaders,
+        )
+
+        def _fake_signer(**kwargs: object) -> dict[str, str]:
+            recorder.append(kwargs)
+            return {"Authorization": "AWS4-HMAC-SHA256 ..."}
+
+        return _SigV4AuthWithoutHopByHopHeaders(_fake_signer)
+
+    def test_connection_header_is_not_signed(self) -> None:
+        """EL fix: `connection` no llega al signer, así que no entra en SignedHeaders."""
+        seen: list[dict[str, object]] = []
+        self._wrapper(seen)(
+            method="POST",
+            url="https://dominio/_search",
+            body=b"{}",
+            headers={"connection": "keep-alive", "content-type": "application/json"},
+        )
+        assert "connection" not in seen[0]["headers"]  # type: ignore[operator]
+
+    def test_connection_header_is_stripped_case_insensitively(self) -> None:
+        """opensearch-py lo escribe en minúscula, pero HTTP no distingue mayúsculas."""
+        seen: list[dict[str, object]] = []
+        self._wrapper(seen)(
+            method="GET", url="https://d/_x", body=None, headers={"Connection": "close"}
+        )
+        assert seen[0]["headers"] == {}
+
+    def test_other_headers_are_preserved(self) -> None:
+        """Solo se saca lo hop-by-hop: content-type SÍ se firma (AWS lo espera)."""
+        seen: list[dict[str, object]] = []
+        self._wrapper(seen)(
+            method="POST",
+            url="https://d/_search",
+            body=b"{}",
+            headers={"connection": "keep-alive", "content-type": "application/json"},
+        )
+        assert seen[0]["headers"] == {"content-type": "application/json"}
+
+    def test_method_url_and_body_pass_through_untouched(self) -> None:
+        """El wrapper solo filtra headers; el resto de la firma no se toca."""
+        seen: list[dict[str, object]] = []
+        self._wrapper(seen)(
+            method="POST", url="https://d/mobeats-kb-chunks/_search", body=b'{"q":1}', headers={}
+        )
+        assert seen[0]["method"] == "POST"
+        assert seen[0]["url"] == "https://d/mobeats-kb-chunks/_search"
+        assert seen[0]["body"] == b'{"q":1}'
+
+    def test_returns_the_signers_headers(self) -> None:
+        """Lo que devuelve el signer (Authorization, X-Amz-*) se propaga sin cambios."""
+        result = self._wrapper([])(method="GET", url="https://d/_x", body=None, headers={})
+        assert result == {"Authorization": "AWS4-HMAC-SHA256 ..."}
+
+    def test_none_headers_do_not_explode(self) -> None:
+        """El contrato del callable permite headers=None."""
+        seen: list[dict[str, object]] = []
+        self._wrapper(seen)(method="GET", url="https://d/_x", body=None, headers=None)
+        assert seen[0]["headers"] == {}

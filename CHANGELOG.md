@@ -134,6 +134,23 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
   inexistente y el assert de RLS fallaba con *"database does not exist"* en vez de la
   violación de política. Ahora deriva la base de la conexión viva.
 
+- **Retrieval híbrido caía a semantic-only en AWS por firmar un header hop-by-hop** — el
+  dominio OpenSearch managed devolvía `403 The request signature we calculated does not
+  match`, el `retriever` atrapaba la excepción y seguía con semantic-only, así que el RAG
+  perdía el aporte de BM25 **sin ningún síntoma visible** (y con OTel apagado en dev, el
+  atributo `rag.lexical_degraded` tampoco se veía). Cadena de causa, verificada leyendo el
+  código de las libs instaladas: `opensearchpy/_async/http_aiohttp.py` hace
+  `headers.setdefault("connection", "keep-alive")`; esos headers se le pasan tal cual al
+  signer; botocore **no** excluye `connection` al firmar (su `SIGNED_HEADERS_BLACKLIST` es
+  solo `expect`/`transfer-encoding`/`user-agent`/`x-amzn-trace-id`); y aiohttp manda
+  `Connection: close` en el cable. Se firmaba un valor y se enviaba otro. El fix envuelve el
+  signer para excluir los headers hop-by-hop (RFC 9110 §7.6.1), que no deben firmarse: no
+  describen el mensaje de punta a punta y cualquier proxy puede reescribirlos. Verificado
+  con el signer REAL de botocore: sin el fix, `SignedHeaders` es
+  `connection;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token` —
+  idéntico al que AWS reportó en el 403 de dev — y con el fix `connection` desaparece
+  mientras `content-type` se sigue firmando.
+
 ### Deuda técnica / pendientes
 
 Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
@@ -145,7 +162,7 @@ Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B
 - **Camino a prod sin cablear** — `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod).
 
 **RAG / datos**
-- **Retrieval híbrido OpenSearch (SigV4) deshabilitado en AWS** — corre semantic-only (pgvector); re-habilitar BM25 + RRF.
+- **Retrieval híbrido en AWS: causa raíz encontrada y corregida — FALTA VERIFICAR EN DEV.** Ojo con la redacción anterior: decía "re-habilitar BM25 + RRF", lo que sugiere que faltaba implementarlo. **Está todo implementado** hace tiempo (RRF en `rag/nodes/reranker.py`, fan-out paralelo en `retriever.py`, `lexical_search` y firma SigV4 en el adapter, con tests). Lo que fallaba era la firma: el dominio devolvía 403 y el `retriever` degradaba a semantic-only **en silencio**. Corregido en este release (ver *Fixed*). Queda pendiente CONFIRMARLO en dev tras el deploy: correr una query y verificar que el log del pod ya no traiga `degrading to semantic-only`.
 - **Connector de Google Drive** — la ingesta en AWS fue por script batch; falta el connector automático.
 - **OCR de PDFs escaneados** — los PDFs sin capa de texto no se parsean.
 - **Rotar el secret master de RDS**.
