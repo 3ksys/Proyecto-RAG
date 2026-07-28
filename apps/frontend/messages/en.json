@@ -15,7 +15,10 @@
     "loginWith": "Sign in with Keycloak",
     "unauthorized": "Unauthorized",
     "forbidden": "No permission for this action",
-    "sessionExpired": "Your session expired. Please sign in again."
+    "sessionExpired": "Your session expired. Please sign in again.",
+    "errorNoAccess": "Your account does not have access configured yet. Ask an administrator to assign you an organization and a project.",
+    "errorInvalidToken": "The token received is invalid or has expired. Please sign in again.",
+    "errorCallbackFailed": "We could not complete the sign-in. Please try again."
   },
   "chat": {
     "placeholder": "Type your question...",

@@ -11,6 +11,7 @@
  */
 
 import { createStore } from "zustand/vanilla";
+import type { StoreApi } from "zustand";
 import { jwtDecode } from "jwt-decode";
 import type { Claims } from "@/types/api";
 
@@ -26,15 +27,53 @@ export const SESSION_STORAGE_KEY = "mobeats_kb.access_token";
 
 export type AuthStatus = "anon" | "authenticating" | "authed";
 
+/**
+ * Why setSession refused a token. Returned instead of failing mute: a caller that
+ * cannot tell "the token is unreadable" from "this user has no claims provisioned"
+ * has nothing to show the user and nothing to log — which is how a mis-provisioned
+ * account turned into an endless /login -> /auth/callback -> /login loop with a blank
+ * screen and an empty console.
+ */
+export type SetSessionResult =
+  | { ok: true }
+  | { ok: false; reason: "malformed_token" }
+  | { ok: false; reason: "missing_claims"; missing: string[] }
+  | { ok: false; reason: "expired" };
+
 export interface AuthStore {
   accessToken: string | null;
   claims: Claims | null;
   status: AuthStatus;
 
-  /** Decodes JWT, stores token in memory + sessionStorage, sets claims. */
-  setSession: (token: string) => void;
+  /**
+   * Decodes JWT, stores token in memory + sessionStorage, sets claims.
+   * Returns why it refused the token — callers MUST NOT assume success.
+   */
+  setSession: (token: string) => SetSessionResult;
   /** Clears token from memory and sessionStorage. Status -> 'anon'. */
   clear: () => void;
+}
+
+// ---------------------------------------------------------------------------
+// Claim presence — fail closed
+// ---------------------------------------------------------------------------
+
+/**
+ * A claim counts as absent when it is missing OR carries no value: an empty/blank
+ * string, or an empty array.
+ *
+ * Checking only undefined/null was fail-OPEN. An empty `org_id` or an empty
+ * `project_ids` array reached status 'authed' with an empty tenant scope, and since
+ * RLS is FORCE-d and deny-by-default the user got in and saw nothing — a worse symptom
+ * than being locked out, because the app looks empty instead of broken.
+ *
+ * Numbers (exp) are deliberately untouched: emptiness applies to strings and arrays.
+ */
+function isClaimAbsent(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value.trim() === "";
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -47,14 +86,14 @@ export function createAuthStore() {
     claims: null,
     status: "anon",
 
-    setSession(token: string) {
+    setSession(token: string): SetSessionResult {
       let decoded: Record<string, unknown>;
 
       try {
         decoded = jwtDecode<Record<string, unknown>>(token);
       } catch {
         get().clear();
-        return;
+        return { ok: false, reason: "malformed_token" };
       }
 
       // Validate required claims fields
@@ -66,11 +105,14 @@ export function createAuthStore() {
         "exp",
       ];
 
-      for (const field of requiredFields) {
-        if (decoded[field] === undefined || decoded[field] === null) {
-          get().clear();
-          return;
-        }
+      // Collect ALL missing claims, not just the first: the caller reports them, and
+      // "org_id, project_ids" points straight at an unprovisioned Cognito user while a
+      // lone "org_id" is a different (partial) provisioning mistake.
+      const missing = requiredFields.filter((field) => isClaimAbsent(decoded[field]));
+
+      if (missing.length > 0) {
+        get().clear();
+        return { ok: false, reason: "missing_claims", missing };
       }
 
       // Reject an already-expired token — do NOT mark 'authed'. The spec
@@ -79,7 +121,7 @@ export function createAuthStore() {
       // clock-skewed / replayed / just-expired token must not leave the UI authed.
       if ((decoded.exp as number) * 1000 <= Date.now()) {
         get().clear();
-        return;
+        return { ok: false, reason: "expired" };
       }
 
       // RBAC: el realm + el backend (_parse_roles) emiten el claim `roles_json` — un STRING
@@ -117,6 +159,7 @@ export function createAuthStore() {
       sessionStorage.setItem(SESSION_STORAGE_KEY, token);
 
       set({ accessToken: token, claims, status: "authed" });
+      return { ok: true };
     },
 
     clear() {
@@ -139,10 +182,33 @@ export function createAuthStore() {
 
 export const authStore = createAuthStore();
 
+/**
+ * Reads the stored token and seeds the session. Returns the setSession result, or null
+ * when there was nothing stored (not a failure — a first visit).
+ *
+ * Extracted from the module body so it is testable, and so a REFUSED stored token gets
+ * logged. It cannot redirect (there is no router at module scope), but staying mute
+ * reproduced the original symptom from a different entry point: on a hard reload with a
+ * stale token the session is wiped, AuthGuard bounces to a bare /login, and the console
+ * says nothing.
+ */
+export function rehydrateFromSessionStorage(
+  store: StoreApi<AuthStore> = authStore,
+): SetSessionResult | null {
+  const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+  if (!stored) return null;
+
+  const result = store.getState().setSession(stored);
+  if (!result.ok) {
+    console.error(
+      `[auth] stored session discarded on load: ${result.reason}` +
+        (result.reason === "missing_claims" ? ` (${result.missing.join(", ")})` : ""),
+    );
+  }
+  return result;
+}
+
 // Eager rehydration — browser only, runs synchronously at module import time
 if (typeof window !== "undefined") {
-  const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-  if (stored) {
-    authStore.getState().setSession(stored);
-  }
+  rehydrateFromSessionStorage();
 }

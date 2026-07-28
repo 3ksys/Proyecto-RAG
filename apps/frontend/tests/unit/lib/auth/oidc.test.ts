@@ -158,6 +158,84 @@ describe("handleCallback", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Requirement: the callback MUST tell apart a failed code exchange from a token the
+// store refused, and it MUST NOT land on /chat when the session was never established.
+//
+// Before this, handleCallback pushed '/chat' unconditionally: a token without the
+// custom claims left the store 'anon', AuthGuard bounced back to /login, and the user
+// looped forever with no error on screen and nothing in the console.
+// ---------------------------------------------------------------------------
+
+describe("handleCallback — tells the failure reasons apart", () => {
+  const NO_CUSTOM_CLAIMS_JWT = makeJwt({ sub: "u-1", jti: "j-1", exp: 9999999999 });
+  const EXPIRED_JWT = makeJwt({
+    sub: "u-1",
+    org_id: "org-1",
+    project_ids: ["p-1"],
+    jti: "j-2",
+    exp: 1,
+  });
+
+  it("redirects with error=no_access when the token carries no custom claims", async () => {
+    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: NO_CUSTOM_CLAIMS_JWT });
+    const pushMock = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(pushMock);
+
+    expect(pushMock).toHaveBeenCalledWith("/login?error=no_access");
+  });
+
+  it("does NOT land on /chat when the store refused the token", async () => {
+    // The loop's root cause: /chat with an 'anon' store means AuthGuard sends the
+    // user straight back to /login, forever.
+    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: NO_CUSTOM_CLAIMS_JWT });
+    const pushMock = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(pushMock);
+
+    expect(pushMock).not.toHaveBeenCalledWith("/chat");
+    expect(authStore.getState().status).toBe("anon");
+  });
+
+  it("logs which claims were missing, so diagnosing takes the console and not the AWS CLI", async () => {
+    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: NO_CUSTOM_CLAIMS_JWT });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(vi.fn());
+
+    expect(errorSpy).toHaveBeenCalled();
+    const logged = errorSpy.mock.calls.flat().join(" ");
+    expect(logged).toContain("org_id");
+    expect(logged).toContain("project_ids");
+  });
+
+  it("reports an expired token as invalid_token, not as no_access", async () => {
+    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: EXPIRED_JWT });
+    const pushMock = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(pushMock);
+
+    expect(pushMock).toHaveBeenCalledWith("/login?error=invalid_token");
+  });
+
+  it("keeps error=callback_failed when the code exchange itself fails", async () => {
+    // A broken exchange (invalid_grant, redirect_uri mismatch, lost state) is a
+    // DIFFERENT problem from a valid token without claims — same screen would hide it.
+    mockSigninRedirectCallback.mockRejectedValueOnce(new Error("invalid_grant"));
+    const pushMock = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(pushMock);
+
+    expect(pushMock).toHaveBeenCalledWith("/login?error=callback_failed");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Requirement: silent-renew-antes-del-vencimiento
 // Scenario: silentRenew actualiza el token en el store
 // ---------------------------------------------------------------------------
@@ -186,6 +264,19 @@ describe("silentRenew", () => {
 
     expect(clearSpy).toHaveBeenCalled();
     expect(redirectMock).toHaveBeenCalledWith("/login");
+  });
+
+  // The other half of silentRenew's failure surface. Redirecting without saying why
+  // leaves the same "it just kicked me out" report with an empty console.
+  it("logs why the renewal failed instead of redirecting mute", async () => {
+    mockSigninSilent.mockRejectedValueOnce(new Error("login_required"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { silentRenew } = await import("@/lib/auth/oidc");
+    await silentRenew(vi.fn());
+
+    expect(errorSpy).toHaveBeenCalled();
+    expect(errorSpy.mock.calls.flat().join(" ")).toContain("login_required");
   });
 });
 
@@ -351,5 +442,39 @@ describe("silentRenew — null response", () => {
 
     // No error, setSession not called when user is null
     expect(setSessionSpy).not.toHaveBeenCalled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// silentRenew has the SAME mute-failure hole as handleCallback: signinSilent can
+// resolve fine and still hand back a token the store refuses. setSession then wipes
+// the session and, without a redirect, the user is left on a protected page with an
+// 'anon' store — the loop again, one step removed.
+// ---------------------------------------------------------------------------
+
+describe("silentRenew — token refused by the store", () => {
+  it("redirects with the reason when the renewed token has no custom claims", async () => {
+    mockSigninSilent.mockResolvedValueOnce({
+      id_token: makeJwt({ sub: "u-1", jti: "j-9", exp: 9999999999 }),
+    });
+    const redirectMock = vi.fn();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { silentRenew } = await import("@/lib/auth/oidc");
+    await silentRenew(redirectMock);
+
+    expect(redirectMock).toHaveBeenCalledWith("/login?error=no_access");
+    expect(authStore.getState().status).toBe("anon");
+  });
+
+  it("does not redirect when the renewed token is accepted", async () => {
+    mockSigninSilent.mockResolvedValueOnce({ id_token: NEW_JWT });
+    const redirectMock = vi.fn();
+
+    const { silentRenew } = await import("@/lib/auth/oidc");
+    await silentRenew(redirectMock);
+
+    expect(redirectMock).not.toHaveBeenCalled();
+    expect(authStore.getState().status).toBe("authed");
   });
 });
