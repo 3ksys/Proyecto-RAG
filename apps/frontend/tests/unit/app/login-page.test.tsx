@@ -71,6 +71,18 @@ describe("LoginPage — failure reason from the callback", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("errorCallbackFailed");
   });
 
+  // A `code in obj` guard also matches Object.prototype members, so these codes used to
+  // pass validation and resolve to a FUNCTION instead of a message key — the fallback
+  // silently skipped, which is the failure this whole page exists to prevent.
+  it.each(["constructor", "toString", "hasOwnProperty", "__proto__", "valueOf"])(
+    "falls back to the generic message for the prototype-chain code %s",
+    async (code) => {
+      await renderLogin(`error=${code}`);
+
+      expect(screen.getByRole("alert")).toHaveTextContent("errorCallbackFailed");
+    },
+  );
+
   it("shows no alert on a clean visit", async () => {
     await renderLogin();
 

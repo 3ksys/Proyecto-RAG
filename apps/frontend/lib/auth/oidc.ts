@@ -277,7 +277,10 @@ export async function silentRenew(
         redirect(`/login?error=${reportRejectedToken(result, "silent renew")}`);
       }
     }
-  } catch {
+  } catch (err) {
+    // Logged for the same reason as everything else here: a redirect with no
+    // explanation is the "it just kicked me out" report with an empty console.
+    console.error("[auth] silent renew: token renewal failed.", err);
     authStore.getState().clear();
     redirect("/login");
   }

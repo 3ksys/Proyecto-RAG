@@ -265,6 +265,19 @@ describe("silentRenew", () => {
     expect(clearSpy).toHaveBeenCalled();
     expect(redirectMock).toHaveBeenCalledWith("/login");
   });
+
+  // The other half of silentRenew's failure surface. Redirecting without saying why
+  // leaves the same "it just kicked me out" report with an empty console.
+  it("logs why the renewal failed instead of redirecting mute", async () => {
+    mockSigninSilent.mockRejectedValueOnce(new Error("login_required"));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { silentRenew } = await import("@/lib/auth/oidc");
+    await silentRenew(vi.fn());
+
+    expect(errorSpy).toHaveBeenCalled();
+    expect(errorSpy.mock.calls.flat().join(" ")).toContain("login_required");
+  });
 });
 
 // ---------------------------------------------------------------------------

@@ -106,6 +106,11 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
   `invalid_token` y de `callback_failed` (falló el intercambio del code). `silentRenew` tenía el
   mismo agujero: podía resolver bien y recibir un token que el store rechazaba, dejando al
   usuario en una página protegida con el store en `anon`; ahora también redirige con el motivo.
+  Del review salieron dos endurecimientos más: un claim **presente pero vacío** (`org_id: ""`,
+  `project_ids: []`) se rechaza igual que uno ausente — antes llegaba a `authed` con scope vacío y
+  el usuario entraba sin ver nada, porque la RLS lo dejaba afuera de todas las filas —, y el guard
+  de códigos de error usa `Object.hasOwn` en vez de `in`, que recorría la cadena de prototipos y
+  dejaba pasar `?error=constructor` resolviendo a una función en lugar de a un mensaje.
 - **`generate_with_usage` faltante en 3 fakes de LLM** — el nodo `generator` migró a
   `LLMPort.generate_with_usage` (B8-usage), pero los fakes del suite son duck-typed y **no
   heredan** la implementación default del puerto. 7 tests de integración de `/query` fallaban

@@ -11,6 +11,7 @@
  */
 
 import { createStore } from "zustand/vanilla";
+import type { StoreApi } from "zustand";
 import { jwtDecode } from "jwt-decode";
 import type { Claims } from "@/types/api";
 
@@ -54,6 +55,28 @@ export interface AuthStore {
 }
 
 // ---------------------------------------------------------------------------
+// Claim presence — fail closed
+// ---------------------------------------------------------------------------
+
+/**
+ * A claim counts as absent when it is missing OR carries no value: an empty/blank
+ * string, or an empty array.
+ *
+ * Checking only undefined/null was fail-OPEN. An empty `org_id` or an empty
+ * `project_ids` array reached status 'authed' with an empty tenant scope, and since
+ * RLS is FORCE-d and deny-by-default the user got in and saw nothing — a worse symptom
+ * than being locked out, because the app looks empty instead of broken.
+ *
+ * Numbers (exp) are deliberately untouched: emptiness applies to strings and arrays.
+ */
+function isClaimAbsent(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value.trim() === "";
+  if (Array.isArray(value)) return value.length === 0;
+  return false;
+}
+
+// ---------------------------------------------------------------------------
 // Store factory (vanilla — framework-agnostic; can be used in tests + hooks)
 // ---------------------------------------------------------------------------
 
@@ -85,9 +108,7 @@ export function createAuthStore() {
       // Collect ALL missing claims, not just the first: the caller reports them, and
       // "org_id, project_ids" points straight at an unprovisioned Cognito user while a
       // lone "org_id" is a different (partial) provisioning mistake.
-      const missing = requiredFields.filter(
-        (field) => decoded[field] === undefined || decoded[field] === null,
-      );
+      const missing = requiredFields.filter((field) => isClaimAbsent(decoded[field]));
 
       if (missing.length > 0) {
         get().clear();
@@ -161,10 +182,33 @@ export function createAuthStore() {
 
 export const authStore = createAuthStore();
 
+/**
+ * Reads the stored token and seeds the session. Returns the setSession result, or null
+ * when there was nothing stored (not a failure — a first visit).
+ *
+ * Extracted from the module body so it is testable, and so a REFUSED stored token gets
+ * logged. It cannot redirect (there is no router at module scope), but staying mute
+ * reproduced the original symptom from a different entry point: on a hard reload with a
+ * stale token the session is wiped, AuthGuard bounces to a bare /login, and the console
+ * says nothing.
+ */
+export function rehydrateFromSessionStorage(
+  store: StoreApi<AuthStore> = authStore,
+): SetSessionResult | null {
+  const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
+  if (!stored) return null;
+
+  const result = store.getState().setSession(stored);
+  if (!result.ok) {
+    console.error(
+      `[auth] stored session discarded on load: ${result.reason}` +
+        (result.reason === "missing_claims" ? ` (${result.missing.join(", ")})` : ""),
+    );
+  }
+  return result;
+}
+
 // Eager rehydration — browser only, runs synchronously at module import time
 if (typeof window !== "undefined") {
-  const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
-  if (stored) {
-    authStore.getState().setSession(stored);
-  }
+  rehydrateFromSessionStorage();
 }

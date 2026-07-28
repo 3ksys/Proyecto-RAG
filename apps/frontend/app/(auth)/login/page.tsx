@@ -17,8 +17,11 @@ const DEV_AUTOLOGIN = process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true";
 
 /**
  * ?error=<code> from handleCallback / silentRenew -> message key in messages/*.json.
- * Typed as Record<LoginErrorCode, …> on purpose: a new code without a message fails
- * the build instead of silently rendering nothing.
+ *
+ * Typed as Record<LoginErrorCode, …> so a NEW code without an entry here fails the
+ * build. Note what this does NOT cover: nothing ties these values to actual keys in
+ * messages/*.json, so adding an entry and forgetting the translation still degrades at
+ * runtime (next-intl renders the raw key). Check both locale files by hand.
  */
 const ERROR_MESSAGE_KEY: Record<LoginErrorCode, string> = {
   no_access: "errorNoAccess",
@@ -26,8 +29,14 @@ const ERROR_MESSAGE_KEY: Record<LoginErrorCode, string> = {
   callback_failed: "errorCallbackFailed",
 };
 
+/**
+ * Object.hasOwn, NOT `code in ERROR_MESSAGE_KEY`: `in` walks the prototype chain, so
+ * ?error=constructor (or toString, valueOf, __proto__…) passed the guard and resolved
+ * to a FUNCTION instead of a message key — skipping the fallback and breaking the one
+ * guarantee this page owes the user: always say something.
+ */
 function isLoginErrorCode(code: string): code is LoginErrorCode {
-  return code in ERROR_MESSAGE_KEY;
+  return Object.hasOwn(ERROR_MESSAGE_KEY, code);
 }
 
 export default function LoginPage() {

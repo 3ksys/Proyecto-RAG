@@ -259,6 +259,111 @@ describe("setSession — explicit result (observability)", () => {
 });
 
 // ---------------------------------------------------------------------------
+// Requirement: a claim that is PRESENT but empty carries no authorization, so it must
+// be refused like an absent one (fail-closed).
+//
+// Checking only undefined/null let an empty org_id or an empty project_ids array
+// through to status 'authed' with an empty tenant scope: the user gets in and sees
+// nothing, because RLS keeps them out of every row. That is a WORSE symptom than the
+// login loop — the app looks empty instead of broken.
+// ---------------------------------------------------------------------------
+
+describe("setSession — empty claims are refused like missing ones", () => {
+  it("refuses an empty-string org_id", () => {
+    const jwt = makeJwt({ ...VALID_PAYLOAD, org_id: "" });
+
+    expect(store.getState().setSession(jwt)).toEqual({
+      ok: false,
+      reason: "missing_claims",
+      missing: ["org_id"],
+    });
+    expect(store.getState().status).toBe("anon");
+  });
+
+  it("refuses a whitespace-only org_id", () => {
+    const jwt = makeJwt({ ...VALID_PAYLOAD, org_id: "   " });
+
+    expect(store.getState().setSession(jwt)).toEqual({
+      ok: false,
+      reason: "missing_claims",
+      missing: ["org_id"],
+    });
+  });
+
+  it("refuses an empty project_ids array", () => {
+    // What an empty custom:project_ids CSV produces upstream.
+    const jwt = makeJwt({ ...VALID_PAYLOAD, project_ids: [] });
+
+    expect(store.getState().setSession(jwt)).toEqual({
+      ok: false,
+      reason: "missing_claims",
+      missing: ["project_ids"],
+    });
+    expect(store.getState().status).toBe("anon");
+  });
+
+  it("names every empty claim, not just the first", () => {
+    const jwt = makeJwt({ ...VALID_PAYLOAD, org_id: "", project_ids: [] });
+
+    expect(store.getState().setSession(jwt)).toEqual({
+      ok: false,
+      reason: "missing_claims",
+      missing: ["org_id", "project_ids"],
+    });
+  });
+
+  it("still accepts a token whose claims are all non-empty", () => {
+    // Guard against over-tightening: exp is a NUMBER and must not be caught by an
+    // emptiness check meant for strings and arrays.
+    expect(store.getState().setSession(VALID_JWT)).toEqual({ ok: true });
+    expect(store.getState().status).toBe("authed");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Requirement: the eager rehydration at module load must not fail mute either.
+//
+// It runs on every hard reload. When the stored token is stale or tampered it wipes
+// the session and AuthGuard bounces to a bare /login — same blank screen, different
+// entry point. It cannot redirect (no router at module scope), but it MUST say why.
+// ---------------------------------------------------------------------------
+
+describe("rehydrateFromSessionStorage", () => {
+  it("authenticates from a valid stored token", async () => {
+    const { rehydrateFromSessionStorage, SESSION_STORAGE_KEY } = await import(
+      "@/stores/authStore"
+    );
+    sessionStorage.setItem(SESSION_STORAGE_KEY, VALID_JWT);
+
+    expect(rehydrateFromSessionStorage(store)).toEqual({ ok: true });
+    expect(store.getState().status).toBe("authed");
+  });
+
+  it("logs the reason when the stored token is refused", async () => {
+    const { rehydrateFromSessionStorage, SESSION_STORAGE_KEY } = await import(
+      "@/stores/authStore"
+    );
+    sessionStorage.setItem(SESSION_STORAGE_KEY, makeJwt({ ...VALID_PAYLOAD, exp: 1 }));
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = rehydrateFromSessionStorage(store);
+
+    expect(result).toEqual({ ok: false, reason: "expired" });
+    expect(errorSpy).toHaveBeenCalled();
+    expect(errorSpy.mock.calls.flat().join(" ")).toContain("expired");
+  });
+
+  it("does nothing and stays silent when there is no stored token", async () => {
+    const { rehydrateFromSessionStorage } = await import("@/stores/authStore");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(rehydrateFromSessionStorage(store)).toBeNull();
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(store.getState().status).toBe("anon");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Requirement: OIDC ID token carries email + name (scope includes 'email profile').
 // Scenario: setSession populates claims.email and claims.name when present.
 // ---------------------------------------------------------------------------
