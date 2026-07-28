@@ -111,6 +111,16 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
   el usuario entraba sin ver nada, porque la RLS lo dejaba afuera de todas las filas —, y el guard
   de códigos de error usa `Object.hasOwn` en vez de `in`, que recorría la cadena de prototipos y
   dejaba pasar `?error=constructor` resolviendo a una función en lugar de a un mensaje.
+- **Runbook de alta de usuarios: comandos que no corrían y tenant equivocado** — los comandos
+  manuales de `docs/setup/auth-access.md` (§4 Opción B y §5) usaban la sintaxis shorthand
+  `Name=…,Value=…` para `custom:roles_json`, que el AWS CLI **no puede parsear** cuando el valor
+  es JSON: fallaban con `Expected: '=', received: '"'`. Peor, la doc daba como tenant de dev los
+  UUIDs del seed job (`…a1` / `…b1`) mientras que `provision_cognito_users.sh` usa el tenant real
+  de Tekiio (`455de1e7…` / `0a258514…`), que es donde están ingestados los docs — seguir la doc a
+  mano daba un usuario que loguea bien y no ve nada, porque la RLS lo deja afuera. Ahora los
+  comandos pasan `--user-attributes` como lista JSON (verificado: la forma vieja muere en el
+  parseo, la nueva llega hasta la validación de credenciales) y la tabla de tenants dice cuál usar
+  para usuarios reales.
 - **`generate_with_usage` faltante en 3 fakes de LLM** — el nodo `generator` migró a
   `LLMPort.generate_with_usage` (B8-usage), pero los fakes del suite son duck-typed y **no
   heredan** la implementación default del puerto. 7 tests de integración de `/query` fallaban
