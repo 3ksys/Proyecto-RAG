@@ -46,6 +46,7 @@ from mobeats_kb.api.dependencies import (
 )
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.ports.auth_port import AuthPort, Claims
+from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.queue_port import QueuePort
 
 pytestmark = pytest.mark.integration
@@ -103,8 +104,8 @@ _VALIDATOR_TOOL_RETURN: dict[str, Any] = {
 }
 
 
-class _FakeLLMAdapter:
-    """Duck-typed LLMPort for endpoint integration tests.
+class _FakeLLMAdapter(LLMPort):
+    """LLMPort para los tests de integración de endpoints (hereda del puerto).
 
     generate_tool():
       - First call (query_analyzer): returns {"intent": "query"} for /query requests
@@ -118,18 +119,14 @@ class _FakeLLMAdapter:
     def __init__(self, *, tool_return: dict[str, Any] | None = None) -> None:
         self._tool_return = tool_return if tool_return is not None else _QUERY_TOOL_RETURN
 
-    async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
+    async def generate(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> str:
         return _GENERATOR_RETURN
-
-    async def generate_with_usage(
-        self, system: str, messages: list[dict[str, str]], **kwargs: Any
-    ) -> Any:
-        # El generator (B8-usage) llama a este metodo, no a generate(). Delegamos a
-        # generate() y envolvemos en LLMResult (texto sin tokens), igual que la default
-        # de LLMPort. Import local: mismo estilo que _FakeEmbeddingAdapter con Embedding.
-        from mobeats_kb.ports.llm_port import LLMResult
-
-        return LLMResult(text=await self.generate(system, messages))
 
     async def generate_tool(
         self,

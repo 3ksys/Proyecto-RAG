@@ -34,6 +34,31 @@ def _public_port_methods() -> set[str]:
     return {name for name, _ in inspect.getmembers(LLMPort, callable) if not name.startswith("_")}
 
 
+def test_shared_fake_subclasses_the_port(fake_llm: Callable[..., object]) -> None:
+    """EL fix estructural: el fake HEREDA de LLMPort, no lo duck-typea.
+
+    Mientras era duck-typed, cada método nuevo del puerto podía driftear en silencio —
+    y así fue: `generate_with_usage` faltó en 3 fakes y rompió 7 tests de integración
+    sin que nadie lo viera. Heredando, Python exige los métodos abstractos al instanciar
+    y los concretos (como generate_with_usage) se reciben gratis. El bug deja de ser
+    posible en vez de quedar cubierto por un test que hay que acordarse de correr.
+    """
+    assert isinstance(fake_llm(), LLMPort)
+
+
+def test_generate_signature_accepts_the_ports_positional_call(
+    fake_llm: Callable[..., object],
+) -> None:
+    """El default del puerto llama `self.generate(system, messages, max_tokens, temperature)`
+    POSICIONALMENTE. Un fake con `(self, system, messages, **kwargs)` explota con TypeError
+    al heredarlo. Esta es la trampa concreta al pasar de duck-typing a herencia.
+    """
+    import inspect
+
+    params = list(inspect.signature(fake_llm().generate).parameters)  # type: ignore[attr-defined]
+    assert params[:4] == ["system", "messages", "max_tokens", "temperature"]
+
+
 def test_the_port_surface_is_not_empty() -> None:
     """Guard the guard: a broken reflection helper must not vacuously pass."""
     assert "generate" in _public_port_methods()

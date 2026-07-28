@@ -76,6 +76,19 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
   (los tres estaban copiados en ~10 archivos). Modo externo ~2.4x más rápido: no arranca un
   contenedor por módulo.
 
+- **Los fakes de `LLMPort` HEREDAN del puerto en vez de duck-typearlo** — los 5 fakes del
+  suite (`_FakeLLM` de conftest, `_FakeLLM` de test_query_endpoint, `_FakeLLMValidate`,
+  `_FakeLLMAdapter`, `_FakeLLMAdapterB3`) ahora extienden `LLMPort`. Mientras eran
+  duck-typed, cada método nuevo del puerto podía driftear en silencio en cualquiera de
+  ellos — y así fue: cuando el puerto ganó `generate_with_usage`, faltó en 3 fakes y dejó
+  7 tests de integración rotos que nadie vio porque la integración no corría en CI.
+  Heredando, Python exige los métodos abstractos al instanciar y los concretos llegan
+  gratis, así que los overrides redundantes de `generate_with_usage` se borraron. El bug
+  deja de ser posible en vez de depender de un test que haya que acordarse de correr.
+  GOTCHA al migrar: el default del puerto llama `generate(system, messages, max_tokens,
+  temperature)` **posicionalmente**, así que hubo que corregir las firmas `(self, system,
+  messages, **kwargs)` que de otro modo explotaban con `TypeError`.
+
 ### Fixed
 
 - **`generate_with_usage` faltante en 3 fakes de LLM** — el nodo `generator` migró a
@@ -115,13 +128,12 @@ Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B
 - **Silent renew degradado con Cognito** — `prompt=none` no refresca transparente; al expirar el token el usuario re-loguea.
 
 **Frontend / UX**
-- **Grounding-scope funcional (Phase 4 backend)** — los checkboxes de scope y el hover-excerpt del panel de Fuentes son de UI; falta cablearlos al backend (filtrar el retrieval por documento seleccionado y servir el excerpt real del chunk).
+- **Grounding-scope (Phase 4) — DIFERIDO, no empezado.** Ojo con la redacción anterior de este ítem: decía que los checkboxes y el hover-excerpt "son de UI" y faltaba cablearlos, lo que sugiere que la interfaz existe y está desconectada. **No es así**: la afordancia nunca se construyó. `DocumentsSidebar` es read-only y lo declara en su docstring, hay un test que asserta que NO se renderizan checkboxes (`test_no_grounding_checkboxes_rendered`), y `lib/citations.ts` deriva los títulos del basename de la URL sin leer nunca `excerpt`/`page`. O sea que nadie ve una opción que no funcione. Construirlo es un feature de punta a punta y una decisión de producto, no un cableado pendiente: (a) afordancia de selección en el panel de Fuentes; (b) filtrado por documento en el retrieval — hoy `RetrievalPort.semantic_search(query_vector, project_id, top_k)` no acepta filtro por fuente, así que cambia el puerto, el adapter pgvector y el schema de `POST /query`; (c) servir el excerpt real del chunk para el hover.
 
 **Observabilidad**
 - **Observabilidad OFF en dev** — la imagen del OTel collector migró a GHCR (`ErrImagePull` en Docker Hub) y no hay backend OTLP; reactivar con la imagen de GHCR + endpoint OTLP externo.
 
 **Tests / calidad**
-- **5 fakes de LLM duck-typed duplicados** — `_FakeLLM` (conftest), `_FakeLLM` (test_query_endpoint), `_FakeLLMValidate`, `_FakeLLMAdapter` (test_api_endpoints) y `_FakeLLMAdapterB3`. Ninguno hereda de `LLMPort`, así que cada método nuevo del puerto puede driftear en cualquiera de ellos — es exactamente lo que pasó con `generate_with_usage`. El guard de `test_fake_llm_contract.py` solo cubre el fake **compartido** de conftest. Fix de raíz: hacerlos heredar de `LLMPort` para recibir los defaults concretos gratis (implica implementar sus métodos abstractos en cada uno).
 - **2 tests de `ChatPanel` en cuarentena (`it.skip`)** — el mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod.
 - **Flake de vitest en Windows (pool paralelo)** — `ChatComposer`/`ChatPanel`/`CreateSourceForm` dan timeouts intermitentes con el pool default; correr con `--pool=threads` los estabiliza. Ajustar la config de vitest para no depender del flag manual.
 

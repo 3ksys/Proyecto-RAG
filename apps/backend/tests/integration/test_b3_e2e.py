@@ -56,6 +56,7 @@ import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from mobeats_kb.ports.llm_port import LLMPort
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     postgres_endpoint,
@@ -470,8 +471,8 @@ def _build_real_auth_adapter() -> Any:
 # ---------------------------------------------------------------------------
 
 
-class _FakeLLMAdapterB3:
-    """Duck-typed LLMPort for B3 E2E contract tests (F6 update).
+class _FakeLLMAdapterB3(LLMPort):
+    """LLMPort para los tests de contrato B3 E2E (hereda: generate_with_usage viene del puerto).
 
     generate_tool() returns the provided tool_return dict (defaults to query intent).
     generate() returns a fixed string.
@@ -482,18 +483,14 @@ class _FakeLLMAdapterB3:
             tool_return if tool_return is not None else {"intent": "query", "filters": {}}
         )
 
-    async def generate(self, system: str, messages: list[dict[str, str]], **kwargs: Any) -> str:
+    async def generate(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> str:
         return "B3 E2E fake answer."
-
-    async def generate_with_usage(
-        self, system: str, messages: list[dict[str, str]], **kwargs: Any
-    ) -> Any:
-        # El generator (B8-usage) llama a este metodo, no a generate(). Delegamos a
-        # generate() y envolvemos en LLMResult (texto sin tokens), igual que la default
-        # de LLMPort. Import local: mismo estilo que _FakeEmbeddingAdapterB3 con Embedding.
-        from mobeats_kb.ports.llm_port import LLMResult
-
-        return LLMResult(text=await self.generate(system, messages))
 
     async def generate_tool(
         self,

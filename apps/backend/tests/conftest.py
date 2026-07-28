@@ -33,6 +33,11 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jose import jwt
 
+# Import de nivel módulo a propósito: _FakeLLM hereda de LLMPort, así que hace falta al
+# definir la clase. Es seguro — ports/llm_port.py solo importa stdlib, no construye
+# Settings() ni toca env vars (que es lo que obliga al resto de los imports de
+# mobeats_kb en este archivo a ser lazy).
+from mobeats_kb.ports.llm_port import LLMPort
 from tests.support.integration_gate import (
     format_skip_summary,
     integration_gate_failure,
@@ -267,8 +272,8 @@ def _set_anthropic_api_key_for_tests(monkeypatch: pytest.MonkeyPatch) -> None:
 # =============================================================================
 
 
-class _FakeLLM:
-    """Configurable LLMPort test double — duck-typed, no anthropic SDK, no network.
+class _FakeLLM(LLMPort):
+    """Configurable LLMPort test double — no anthropic SDK, no network.
 
     Implements the LLMPort surface that B5 nodes use: generate(), generate_with_usage(),
     stream() and generate_tool() (the latter is added to the LLMPort ABC in B5.1).
@@ -276,9 +281,15 @@ class _FakeLLM:
     The ClaudeAdapter UNIT tests mock the anthropic SDK directly; this fake is for the
     rag/ graph layer (nodes depend on the port surface, not on the concrete adapter).
 
-    DUCK-TYPED, so it inherits NOTHING from LLMPort — including the concrete default
-    `generate_with_usage`. Every method the port declares must be restated here; the
-    regression guard for that lives in tests/unit/test_fake_llm_contract.py.
+    HEREDA de LLMPort a propósito. Antes era duck-typed y eso costó caro: cuando el
+    puerto ganó `generate_with_usage`, el fake no se enteró y 7 tests de integración
+    quedaron rotos sin que nadie lo viera. Heredando, Python exige los métodos
+    abstractos al instanciar y los concretos llegan gratis — el drift deja de ser
+    posible en vez de depender de que alguien corra un test.
+
+    OJO con las firmas: el default del puerto llama
+    `self.generate(system, messages, max_tokens, temperature)` POSICIONALMENTE, así que
+    `generate` no puede declararse `(self, system, messages, **kwargs)`.
     """
 
     def __init__(
