@@ -23,8 +23,36 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
   una base — los roles son cluster-wide) y los skips declarados por el autor
   (`@pytest.mark.skip`/`skipif`), que son exclusiones deliberadas y no fallas de entorno.
 
+- **La cobertura de integración ahora se ejercita de verdad en CI, y no puede volver a
+  saltarse en silencio** — `test:backend` levanta Postgres (pgvector), Valkey, MinIO y
+  OpenSearch como `services:` del job, y `KB_REQUIRE_INTEGRATION=1` hace que un skip por
+  falta de infraestructura FALLE el job. Antes las ~23 suites de integración se colectaban,
+  se skipeaban una por una y `pytest` salía 0: el pipeline daba verde sin haber ejercitado
+  RLS multi-tenant, pgvector, la cola ARQ ni la blacklist de JWT. Verificado en dev: 998
+  tests, los 2 únicos skips restantes son exenciones explícitas.
+- **`scripts/validate-ci-yaml.py` (+ `task ci:validate`)** — valida el contrato de GitLab CI
+  antes del push: que cada item de `script` sea un string, y que los nombres de variables de
+  job sean identificadores exportables por bash. Corre LOCAL por necesidad: cuando un archivo
+  de pipeline es inválido GitLab no ejecuta NINGÚN job, así que un job de CI que lo validara
+  nunca llegaría a correr. Las dos clases de error que cubre ya rompieron el pipeline una vez
+  cada una.
+
 ### Changed
 
+- **Los servicios de infraestructura de los tests son dual-mode: testcontainer o servicio
+  externo** — `tests/support/{postgres,valkey,s3,opensearch}_endpoint.py` unifican fixtures que
+  estaban duplicadas en 14 módulos. En local siguen usando testcontainers; con
+  `KB_TEST_*_HOST` se conectan a servicios provistos, que es lo que permite correr integración
+  en un runner sin daemon Docker. Cada uno trae un guard **fail-closed** para que una variable
+  mal apuntada a una instancia real se detenga en vez de destruir datos: Valkey se niega a
+  `FLUSHDB` una base con keys, MinIO a usar un bucket con objetos (y sólo borra el bucket si lo
+  creó él), y OpenSearch a tocar un cluster que ya tenga índices bajo `mobeats-kb-chunks*` —
+  que es el nombre de índice de PRODUCCIÓN. NOTA sobre el runner: medido con un job probe, es
+  **docker+machine PRIVILEGIADO con `network_mode = "host"`**, no Kubernetes executor como dice
+  ADR-010. O sea `docker:dind` era técnicamente viable; se eligió igual el camino de servicios
+  externos porque no depende de privilegios (revocables), evita Docker anidado y evita la
+  fricción de testcontainers+Ryuk dentro de dind. **ADR-010 quedó desactualizado y conviene
+  corregirlo.**
 - **Fixtures Postgres dual-mode: testcontainer o servicio externo** —
   `tests/support/postgres_endpoint.py` unifica las fixtures que estaban duplicadas en 12
   módulos de integración. En local siguen usando testcontainers; con `KB_TEST_POSTGRES_HOST`
@@ -57,7 +85,6 @@ Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B
 **CI/CD**
 - **Build siempre-on** — `build:api`/`build:frontend` rebuildean en cada push a `dev`, incluso commits de solo-docs. El filtro por `changes` quedó DIFERIDO: `rules:changes` es inconsistente en los merge commits de `dev` (ver `infra.yml`) → riesgo de deploy stale silencioso. El fix robusto depende del runner in-VPC (abajo).
 - **Runner dedicado dentro de la VPC del EKS** — `deploy:dev` usa un túnel SSM best-effort (el jump host rota). Un runner in-VPC elimina el túnel y habilita cache de registry + build selectivo seguro.
-- **Cobertura de integración en CI, a medio camino** — diagnosticado: `test:backend` corre `uv run pytest -v` y las ~23 suites de integración se **colectan y se skipean** (las fixtures llaman a `pytest.skip()` sin daemon Docker), así que el job salía verde sin ejercitar RLS multi-tenant, pgvector, la cola ARQ ni la blacklist de JWT. El gate y las fixtures dual-mode (arriba) ya cubren la mitad del problema. **`services: docker:dind` NO es el camino**: exige un runner privilegiado, y el runner usa Kubernetes executor (ADR-010, *Decisión*: *"sin Docker daemon, requisito del K8s executor"*), coherente con que `build.yml` use BuildKit rootless. Falta, en este orden: **(1)** equivalente externo para los contenedores no-Postgres — Valkey (`test_valkey_blacklist_ttl`, `test_queue_arq`), MinIO (`test_storage_s3` + fixture `minio_container`), OpenSearch (fixture `opensearch_container`) y `test_b3_e2e` (usa pg + MinIO juntos); **(2)** cablear `services:` en `test.yml` con `KB_TEST_POSTGRES_HOST=localhost` — con K8s executor los services comparten el network namespace del pod, **no** se resuelven por hostname como con el Docker executor; **(3)** recién entonces prender `KB_REQUIRE_INTEGRATION=1`, que antes de (1) y (2) deja el pipeline rojo.
 - **Security scan** — sumar trivy sobre las imágenes ECR + `pip-audit` / `npm audit`, antes de prod.
 - **Camino a prod sin cablear** — `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod).
 

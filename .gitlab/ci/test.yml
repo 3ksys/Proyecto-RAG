@@ -21,10 +21,20 @@
 #   - Los cuatro respondieron en ~1-2s y el job usó ~19 MB con todos arriba, sin
 #     límite de memoria (nodo de 8 GB). El cuello son los 2 vCPU, no la RAM.
 #
-# EL GATE SIGUE APAGADO A PROPÓSITO: `test_b3_e2e` todavía levanta su propio MinIO
-# y Postgres inline, así que va a skipear igual. Encender KB_REQUIRE_INTEGRATION=1
-# ahora pondría el job rojo. Se enciende recién cuando ese módulo esté migrado; el
-# resumen "integration coverage" del log dice exactamente qué queda.
+# GATE ENCENDIDO (KB_REQUIRE_INTEGRATION=1). Con esto, si un test de integración
+# skipea por falta de infraestructura, el job FALLA. El falso verde deja de ser
+# posible: ya no alcanza con que pytest salga 0, la integración tiene que haberse
+# ejercitado de verdad.
+#
+# Se encendió recién ahora porque antes habría dado un rojo legítimo: hasta el
+# commit anterior `test_b3_e2e` levantaba sus propios contenedores y skipeaba. El
+# pipeline de dev @ 4da8dab confirmó que sus 2 tests ya PASAN, y que los únicos
+# skips restantes son los 2 EXENTOS (el declarado con @pytest.mark.skip por falta
+# de instrumentor OTel, y el que necesita un cluster Postgres dedicado).
+#
+# Si este job vuelve a fallar por el gate, el mensaje lista los node ids exactos que
+# no corrieron. Eso es señal REAL: o falta cablear infraestructura para un test
+# nuevo, o alguien agregó un skip por entorno que debería ser una exención explícita.
 # =============================================================================
 test:backend:
   stage: test
@@ -33,6 +43,8 @@ test:backend:
     - arm64
   variables:
     UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
+    # Un skip de integración por falta de infraestructura FALLA el job. Ver cabecera.
+    KB_REQUIRE_INTEGRATION: "1"
     # --- Apuntar las fixtures a los services (localhost: ver host networking) ---
     KB_TEST_POSTGRES_HOST: localhost
     KB_TEST_VALKEY_HOST: localhost
