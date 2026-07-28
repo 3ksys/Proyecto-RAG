@@ -46,11 +46,6 @@ Strict TDD: these tests were specified BEFORE this file was created (Fase 12).
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
-import sys
-import time
-import urllib.request
 import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -60,6 +55,13 @@ import pytest
 import sqlalchemy as sa
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import create_async_engine
+
+from tests.support.postgres_endpoint import (
+    PostgresEndpoint,
+    postgres_endpoint,
+    run_alembic_upgrade,
+)
+from tests.support.s3_endpoint import TEST_BUCKET, s3_endpoint
 
 pytestmark = [
     pytest.mark.integration,
@@ -81,7 +83,9 @@ _MINIO_IMAGE = "minio/minio"
 _MINIO_USER = "minioadmin"
 _MINIO_PASSWORD = "minioadmin"  # noqa: S105 — throwaway test container credential
 _MINIO_PORT = 9000
-_BUCKET = "mobeats-kb-raw"
+# Apunta a la constante compartida a propósito: si este módulo la redeclarara,
+# podría driftear del bucket que la fixture crea realmente.
+_BUCKET = TEST_BUCKET
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]  # apps/backend/
 _FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
@@ -103,91 +107,38 @@ _USER_SUB = "user-e2e-1"
 # ---------------------------------------------------------------------------
 
 
-async def _connect_with_retry(url: str, *, attempts: int = 30, delay: float = 1.0) -> None:
-    """Poll until Postgres accepts asyncpg connections (bounded ~30 s)."""
-    last: Exception | None = None
-    for _ in range(attempts):
-        engine = create_async_engine(url, poolclass=sa.pool.NullPool)
-        try:
-            async with engine.connect() as conn:
-                await conn.execute(sa.text("SELECT 1"))
-            return
-        except Exception as exc:  # noqa: BLE001
-            last = exc
-            await asyncio.sleep(delay)
-        finally:
-            await engine.dispose()
-    raise RuntimeError(f"Postgres not connectable after {attempts} attempts: {last}")
-
-
 # ---------------------------------------------------------------------------
 # Module-scoped Postgres testcontainer
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
-def pg_container_e2e() -> Iterator[tuple[str, int]]:
-    """Start Postgres, run alembic upgrade head, seed base tenants, yield (host, port)."""
-    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
-    try:
-        from testcontainers.core.container import DockerContainer
-        from testcontainers.core.waiting_utils import wait_for_logs
-    except ImportError as exc:  # pragma: no cover
-        pytest.skip(f"testcontainers not available: {exc}")
+def pg_container_e2e() -> Iterator[PostgresEndpoint]:
+    """Provide Postgres, run alembic upgrade head, seed base tenants.
 
-    try:
-        container = (
-            DockerContainer(_PG_IMAGE)
-            .with_exposed_ports(5432)
-            .with_env("POSTGRES_USER", _PG_OWNER_USER)
-            .with_env("POSTGRES_PASSWORD", _PG_OWNER_PASSWORD)
-            .with_env("POSTGRES_DB", _PG_DB)
-        )
-        container.start()
-    except Exception as exc:  # pragma: no cover
-        pytest.skip(f"Docker/Postgres unavailable: {exc}")
-
-    try:
-        wait_for_logs(container, r"database system is ready to accept connections", timeout=60)
-        host = container.get_container_host_ip()
-        port = int(container.get_exposed_port(5432))
-
-        owner_url = (
-            f"postgresql+asyncpg://{_PG_OWNER_USER}:{_PG_OWNER_PASSWORD}@{host}:{port}/{_PG_DB}"
-        )
-        asyncio.run(_connect_with_retry(owner_url))
-
-        env = {**os.environ, "DATABASE_URL": owner_url}
-        result = subprocess.run(  # noqa: S603
-            [sys.executable, "-m", "alembic", "upgrade", "head"],
-            cwd=str(_BACKEND_DIR),
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if result.returncode != 0:
-            pytest.fail(
-                f"alembic upgrade head failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
-            )
-
+    Postgres comes from a testcontainer locally, o de ``KB_TEST_POSTGRES_HOST``
+    cuando CI lo provee (el runner no tiene daemon Docker).
+    """
+    with postgres_endpoint(
+        image=_PG_IMAGE,
+        owner_user=_PG_OWNER_USER,
+        owner_password=_PG_OWNER_PASSWORD,
+        db_name=_PG_DB,
+    ) as endpoint:
+        owner_url = endpoint.owner_url()
+        run_alembic_upgrade(owner_url)
         asyncio.run(_seed_base_tenants(owner_url))
-
-        yield host, port
-    finally:
-        container.stop()
+        yield endpoint
 
 
 @pytest.fixture(scope="module")
-def pg_owner_url(pg_container_e2e: tuple[str, int]) -> str:
-    host, port = pg_container_e2e
-    return f"postgresql+asyncpg://{_PG_OWNER_USER}:{_PG_OWNER_PASSWORD}@{host}:{port}/{_PG_DB}"
+def pg_owner_url(pg_container_e2e: PostgresEndpoint) -> str:
+    return pg_container_e2e.owner_url()
 
 
 @pytest.fixture(scope="module")
-def pg_app_url(pg_container_e2e: tuple[str, int]) -> str:
-    host, port = pg_container_e2e
-    return f"postgresql+asyncpg://{_PG_APP_USER}:{_PG_APP_PASSWORD}@{host}:{port}/{_PG_DB}"
+def pg_app_url(pg_container_e2e: PostgresEndpoint) -> str:
+    return pg_container_e2e.async_url(_PG_APP_USER, _PG_APP_PASSWORD)
 
 
 # ---------------------------------------------------------------------------
@@ -197,72 +148,12 @@ def pg_app_url(pg_container_e2e: tuple[str, int]) -> str:
 
 @pytest.fixture(scope="module")
 def minio_e2e() -> Iterator[dict[str, Any]]:
-    """Start MinIO, create bucket, yield connection dict."""
-    os.environ.setdefault("TESTCONTAINERS_RYUK_DISABLED", "true")
-    try:
-        from testcontainers.core.container import DockerContainer
-        from testcontainers.core.waiting_utils import wait_for_logs
-    except ImportError as exc:  # pragma: no cover
-        pytest.skip(f"testcontainers not available: {exc}")
+    """Provide MinIO con el bucket raw creado. Yields {endpoint_url, access_key, secret_key, bucket_raw}.
 
-    try:
-        container = (
-            DockerContainer(_MINIO_IMAGE)
-            .with_exposed_ports(_MINIO_PORT)
-            .with_env("MINIO_ROOT_USER", _MINIO_USER)
-            .with_env("MINIO_ROOT_PASSWORD", _MINIO_PASSWORD)
-            .with_command("server /data --console-address ':9001'")
-        )
-        container.start()
-    except Exception as exc:  # pragma: no cover
-        pytest.skip(f"Docker/MinIO unavailable: {exc}")
-
-    try:
-        wait_for_logs(container, r"API:", timeout=60)
-        time.sleep(1.0)  # let Docker Desktop map the port on Windows
-
-        host = container.get_container_host_ip()
-        port = int(container.get_exposed_port(_MINIO_PORT))
-        endpoint_url = f"http://{host}:{port}"
-
-        # Poll health endpoint before using the S3 API
-        health_url = f"{endpoint_url}/minio/health/live"
-        deadline = time.monotonic() + 30.0
-        ready = False
-        while time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(health_url, timeout=2) as resp:  # noqa: S310
-                    if resp.status == 200:
-                        ready = True
-                        break
-            except Exception:  # noqa: BLE001
-                time.sleep(0.5)
-        if not ready:
-            pytest.fail(f"MinIO health timed out at {health_url}")
-
-        import boto3
-        from botocore.config import Config
-
-        s3 = boto3.client(
-            "s3",
-            endpoint_url=endpoint_url,
-            aws_access_key_id=_MINIO_USER,
-            aws_secret_access_key=_MINIO_PASSWORD,
-            region_name="us-east-1",
-            config=Config(signature_version="s3v4"),
-        )
-        existing = [b["Name"] for b in s3.list_buckets().get("Buckets", [])]
-        if _BUCKET not in existing:
-            s3.create_bucket(Bucket=_BUCKET)
-
-        yield {
-            "endpoint_url": endpoint_url,
-            "access_key": _MINIO_USER,
-            "secret_key": _MINIO_PASSWORD,
-            "bucket_raw": _BUCKET,
-        }
-    finally:
-        container.stop()
+    Testcontainer en local, o ``KB_TEST_S3_ENDPOINT_URL`` cuando CI lo provee.
+    """
+    with s3_endpoint(image=_MINIO_IMAGE) as payload:
+        yield payload
 
 
 # ---------------------------------------------------------------------------
@@ -486,7 +377,7 @@ class InlineExecutingQueuePort:
             derived_key = f"{org_id}/{source_id}/{fname}"
             storage_adapter = self._ctx["storage"]
             await storage_adapter.put_object(
-                bucket="mobeats-kb-raw",
+                bucket=_BUCKET,
                 key=derived_key,
                 data=self._raw_bytes,
                 content_type=self._content_type,
