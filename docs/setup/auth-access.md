@@ -69,14 +69,23 @@ Cada usuario Cognito lleva 3 custom attributes que el operador setea; la Lambda 
 | `custom:project_ids` | CSV de UUIDs | `project_ids` (array) | `...b1` (o `...b1,...b2`) |
 | `custom:roles_json` | JSON string `{project: rol}` | `roles_json` | `{"...b1":"viewer"}` |
 
-**Tenant seedeado (dev)** — estos UUIDs YA existen en Postgres (seed job) y DEBEN matchear los
-del token, si no la RLS deja al usuario afuera de sus propios datos:
+Los UUIDs del token DEBEN matchear los que existen en Postgres: si no, la RLS deja al usuario
+afuera de sus propios datos. En dev hay **dos** tenants y elegir el equivocado no rompe el login,
+lo que es peor — el usuario entra y no ve nada:
 
-- org_id: `00000000-0000-0000-0000-0000000000a1`
-- project_id: `00000000-0000-0000-0000-0000000000b1`
+| Tenant | org_id | project_id | Cuándo usarlo |
+|--------|--------|------------|---------------|
+| **Tekiio dev** (real, con los docs ingestados) | `455de1e7-eca1-41a6-8467-9086e1dae138` | `0a258514-bc4c-46f0-bee0-23e3b6d82755` | **Usuarios reales.** Es el default de `provision_cognito_users.sh`. |
+| Seed job | `00000000-0000-0000-0000-0000000000a1` | `00000000-0000-0000-0000-0000000000b1` | Fixtures y pruebas locales. |
 
 > Fuente de verdad: leé los atributos de un usuario que ya funciona con
 > `aws cognito-idp admin-get-user ... --query "UserAttributes[?starts_with(Name,'custom:')]"`.
+
+**Si faltan los custom attributes, el usuario queda en bucle de login.** La Lambda no inventa
+claims: sin `custom:org_id` / `custom:project_ids` el ID token sale sin ellos, el frontend lo
+rechaza y rebota a `/login`. Desde el fix del bucle mudo la pantalla dice *"tu usuario todavía no
+tiene acceso configurado"* y la consola del navegador nombra los claims faltantes — ese síntoma
+significa **este** problema, no una falla de Cognito.
 
 ---
 
@@ -98,25 +107,37 @@ scripts/provision_cognito_users.sh --role analyst --file emails.txt
 scripts/provision_cognito_users.sh --dry-run persona@tekiio.com
 ```
 
-Defaults (overrideables por flag o env): pool `us-east-1_D5LYBnwE9`, org `...a1`, project `...b1`,
-rol `viewer`. Correr en **CloudShell** (necesita `cognito-idp:AdminCreateUser`).
+Defaults (overrideables por flag o env): pool `us-east-1_D5LYBnwE9`, tenant **Tekiio dev**
+(`455de1e7…` / `0a258514…`), rol `viewer`. Correr en **CloudShell** (necesita
+`cognito-idp:AdminCreateUser`). El script arma los atributos con `jq` justamente para esquivar el
+problema de escapado de la Opción B.
 
 ### Opción B — manual (un usuario)
+
+> **La sintaxis shorthand `Name=…,Value=…` NO sirve para `custom:roles_json`.** El parser del AWS
+> CLI corta en las llaves y comas del JSON y falla con
+> `Error parsing parameter '--user-attributes': Expected: '=', received: '"'`. Hay que pasar
+> `--user-attributes` como **lista JSON**:
 
 ```bash
 POOL_ID=us-east-1_D5LYBnwE9
 EMAIL=persona@tekiio.com
-ORG_ID=00000000-0000-0000-0000-0000000000a1
-PROJECT_ID=00000000-0000-0000-0000-0000000000b1
+ORG_ID=455de1e7-eca1-41a6-8467-9086e1dae138
+PROJECT_ID=0a258514-bc4c-46f0-bee0-23e3b6d82755
 
 aws cognito-idp admin-create-user --user-pool-id "$POOL_ID" --username "$EMAIL" \
-  --user-attributes \
-    Name=email,Value="$EMAIL" Name=email_verified,Value=true \
-    Name="custom:org_id",Value="$ORG_ID" \
-    Name="custom:project_ids",Value="$PROJECT_ID" \
-    Name="custom:roles_json",Value="{\"$PROJECT_ID\":\"viewer\"}" \
+  --user-attributes "[
+    {\"Name\":\"email\",\"Value\":\"$EMAIL\"},
+    {\"Name\":\"email_verified\",\"Value\":\"true\"},
+    {\"Name\":\"custom:org_id\",\"Value\":\"$ORG_ID\"},
+    {\"Name\":\"custom:project_ids\",\"Value\":\"$PROJECT_ID\"},
+    {\"Name\":\"custom:roles_json\",\"Value\":\"{\\\"$PROJECT_ID\\\":\\\"viewer\\\"}\"}
+  ]" \
   --desired-delivery-mediums EMAIL
 ```
+
+Si el escapado anidado te resulta frágil (lo es), usá el script de la Opción A: hace lo mismo con
+`jq` y sin comillas a mano.
 
 **Flujo de invitación:** Cognito envía un email con password temporal → en el primer login (hosted
 UI) el usuario setea su propia contraseña (mín. 12 chars, mayús/minús/número/símbolo) → obtiene un
@@ -126,10 +147,15 @@ ID token con los claims → ya puede consultar el chat.
 
 ## 5. Cambiar el rol de un usuario
 
+Misma trampa de escapado que en la Opción B — `--user-attributes` como lista JSON:
+
 ```bash
 aws cognito-idp admin-update-user-attributes --user-pool-id "$POOL_ID" --username "$EMAIL" \
-  --user-attributes Name="custom:roles_json",Value="{\"$PROJECT_ID\":\"analyst\"}"
+  --user-attributes "[{\"Name\":\"custom:roles_json\",\"Value\":\"{\\\"$PROJECT_ID\\\":\\\"analyst\\\"}\"}]"
 ```
+
+El mismo comando sirve para **reparar un usuario sin atributos** (el que queda en bucle de login):
+agregale los tres en una sola llamada.
 
 > El rol viaja en el token, que se acuña al loguear. El cambio toma efecto cuando el usuario
 > **re-loguea** (o su token se refresca). No es instantáneo sobre un token ya emitido.
