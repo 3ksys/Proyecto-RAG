@@ -113,7 +113,10 @@ probe:services:
     - echo "===== MINIO ====="
     - 'curl -sf --max-time 5 http://localhost:9000/minio/health/live && echo "  -> MINIO OK por localhost" || echo "  -> localhost NO"'
     - 'curl -sf --max-time 5 http://minio:9000/minio/health/live && echo "  -> MINIO OK por alias" || echo "  -> alias NO"'
-    - echo "===== OPENSEARCH (la JVM tarda: hasta 90s) ====="
+    # Quoteado a propósito: un ": " (dos puntos + espacio) dentro de un escalar YAML
+    # sin quotes lo convierte en un MAPPING, y GitLab rechaza el job con
+    # "script config should be a string or a nested array of strings".
+    - 'echo "===== OPENSEARCH (la JVM tarda hasta 90s) ====="'
     - |
       for i in $(seq 1 45); do
         if curl -sf --max-time 3 http://localhost:9200/_cluster/health >/dev/null 2>&1; then
