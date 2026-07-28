@@ -231,7 +231,44 @@ export async function silentRenew(
  * (ver cognito_logout_urls en dev.tfvars). Sin ese dominio (local / Keycloak) se usa el SLO
  * estándar via signoutRedirect.
  */
+/**
+ * Avisa al backend para que revoque el `jti` del token actual (POST /auth/logout).
+ *
+ * Sin esto el logout es sólo client-side: se borra la sesión del navegador pero el access
+ * token sigue siendo VÁLIDO hasta expirar, así que quien lo hubiera capturado puede
+ * seguir usándolo. Esta llamada lo mete en la blacklist y la invalidación es inmediata.
+ *
+ * BEST-EFFORT a propósito: cualquier fallo se ignora. Si un backend caído abortara el
+ * logout, un hipo del servidor dejaría al usuario atrapado con la sesión abierta — peor
+ * que el comportamiento que esto reemplaza. Un 401 tampoco importa: significa que el
+ * token ya estaba revocado o vencido, o sea que el objetivo ya está cumplido.
+ *
+ * Usa `fetch` directo y NO `apiClient` por dos razones: (1) apiClient reintenta los 401
+ * con un silent renew, que en un logout es absurdo — refrescar el token que estás por
+ * revocar; (2) `lib/api/client.ts` importa de este módulo, así que usarlo acá sería un
+ * import circular.
+ */
+async function revokeAccessTokenServerSide(): Promise<void> {
+  const token = authStore.getState().accessToken;
+  if (!token) {
+    return; // Sin token no hay jti que revocar, y el request saldría sin Authorization.
+  }
+
+  const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
+  try {
+    await fetch(`${baseUrl}/auth/logout`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    // Silenciado a propósito — ver el contrato best-effort arriba.
+  }
+}
+
 export async function logout(): Promise<void> {
+  // ANTES de clear(): la llamada necesita el token que clear() borra.
+  await revokeAccessTokenServerSide();
+
   authStore.getState().clear();
 
   const cognitoDomain = process.env.NEXT_PUBLIC_COGNITO_DOMAIN ?? "";
