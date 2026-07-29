@@ -191,7 +191,17 @@ class OpenSearchSearchAdapter(SearchPort):
         """
         if index_name in self._ensured_indices:
             return
-        await self._client.indices.create(index=index_name, body=_MAPPING, ignore=400)
+        # request_timeout generoso SOLO acá: el default de opensearch-py es 10s, y crear
+        # un índice en un dominio chico (dev es un t3.small.search de UN nodo, 2 vCPU
+        # burstables) tarda más — alocar shards y actualizar el cluster state no es
+        # instantáneo. Medido en dev: timeout a los 10.7s con el default.
+        # NO se sube el timeout global del cliente a propósito: el camino de consulta lo
+        # usa el retriever en cada request de usuario, y ahí un timeout largo significa
+        # que la degradación a semantic-only tarda más en ocurrir, o sea peor latencia
+        # percibida. La creación del índice es una operación de una sola vez.
+        await self._client.indices.create(
+            index=index_name, body=_MAPPING, ignore=400, request_timeout=120
+        )
         self._ensured_indices.add(index_name)
 
     # ------------------------------------------------------------------
