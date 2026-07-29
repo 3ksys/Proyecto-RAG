@@ -88,6 +88,11 @@ async def _run() -> int:
     except Exception as exc:  # noqa: BLE001 - la falla se reporta y se traduce a exit code
         _logger.error("ABORTADO: %s", exc)
         return 1
+    finally:
+        # Sin esto aiohttp escupe "Unclosed client session" al terminar. No afecta el
+        # resultado (el proceso muere igual), pero ensucia el log de un Job cuyo log ES
+        # la evidencia de la corrida.
+        await search._client.close()  # noqa: SLF001 - el adapter no expone close()
 
     for org_id in org_ids:
         _logger.info(
