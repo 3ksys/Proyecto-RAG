@@ -230,6 +230,33 @@ class OpenSearchSearchAdapter(SearchPort):
             # Document does not exist — that is fine; the operation is idempotent.
             pass
 
+    async def count(self, index_name: str, filters: dict[str, Any]) -> int:
+        """Cuántos documentos matchean los ``filters`` (términos exactos).
+
+        ``filters`` es OBLIGATORIO y no admite vacío a propósito: un count sin filtros
+        recorre TODO el índice, que es compartido por todos los tenants — usarlo para
+        "verificar el backfill" sería leer datos de otras organizaciones. Se filtra con
+        los mismos ``term`` que usa el retriever.
+        """
+        if not filters:
+            raise ValueError(
+                "count() exige filters: contar sin filtros recorre el índice completo, "
+                "que es multi-tenant."
+            )
+        await self.ensure_index(index_name)
+        body = {"query": {"bool": {"filter": [{"term": {k: v}} for k, v in filters.items()]}}}
+        result = await self._client.count(index=index_name, body=body)
+        return int(result["count"])
+
+    async def refresh(self, index_name: str) -> None:
+        """Hace visibles a la búsqueda los documentos recién escritos.
+
+        OpenSearch indexa near-real-time: sin un refresh explícito, un ``count`` inmediato
+        después de escribir puede devolver de menos y hacer fallar una verificación que en
+        realidad estaba bien.
+        """
+        await self._client.indices.refresh(index=index_name)
+
     async def delete_by_term(
         self,
         index_name: str,
