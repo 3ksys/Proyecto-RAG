@@ -12,6 +12,45 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+### Deuda técnica / pendientes
+
+Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
+
+**CI/CD**
+- **Build siempre-on** — `build:api`/`build:frontend` rebuildean en cada push a `dev`, incluso commits de solo-docs. El filtro por `changes` quedó DIFERIDO: `rules:changes` es inconsistente en los merge commits de `dev` (ver `infra.yml`) → riesgo de deploy stale silencioso. El fix robusto depende del runner in-VPC (abajo).
+- **Runner dedicado dentro de la VPC del EKS** — `deploy:dev` usa un túnel SSM best-effort (el jump host rota). Un runner in-VPC elimina el túnel y habilita cache de registry + build selectivo seguro.
+- **Security scan** — sumar trivy sobre las imágenes ECR + `pip-audit` / `npm audit`, antes de prod.
+- **Camino a prod sin cablear** — `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod).
+
+**RAG / datos**
+- **Connector de Google Drive** — la ingesta en AWS fue por script batch; falta el connector automático.
+- **OCR de PDFs escaneados** — los PDFs sin capa de texto no se parsean.
+- **Rotar el secret master de RDS**.
+- **Validar calidad de Haiku en español** — el `generator` corre en Haiku 4.5; validar con más queries del corpus antes de darlo definitivo (revertir = `bedrockFastModelId`).
+
+**Auth / seguridad**
+- **Relevamiento de roles finos** — Tekiio accede con `viewer` genérico; definir qué personas necesitan `analyst`/`qa`/etc. (el RBAC ya soporta los 5 roles; solo se actualiza `roles_json`).
+- **WAF para prod** — se sacó el filtro de IP del ALB (Cognito es el gate); sumar WAF como control de red flexible en prod.
+- **MFA en Cognito** — el pool lo soporta; evaluar activarlo para prod.
+- **Silent renew degradado con Cognito** — `prompt=none` no refresca transparente; al expirar el token el usuario re-loguea.
+
+**Frontend / UX**
+- **Grounding-scope (Phase 4) — DIFERIDO, no empezado.** Ojo con la redacción anterior de este ítem: decía que los checkboxes y el hover-excerpt "son de UI" y faltaba cablearlos, lo que sugiere que la interfaz existe y está desconectada. **No es así**: la afordancia nunca se construyó. `DocumentsSidebar` es read-only y lo declara en su docstring, hay un test que asserta que NO se renderizan checkboxes (`test_no_grounding_checkboxes_rendered`), y `lib/citations.ts` deriva los títulos del basename de la URL sin leer nunca `excerpt`/`page`. O sea que nadie ve una opción que no funcione. Construirlo es un feature de punta a punta y una decisión de producto, no un cableado pendiente: (a) afordancia de selección en el panel de Fuentes; (b) filtrado por documento en el retrieval — hoy `RetrievalPort.semantic_search(query_vector, project_id, top_k)` no acepta filtro por fuente, así que cambia el puerto, el adapter pgvector y el schema de `POST /query`; (c) servir el excerpt real del chunk para el hover.
+
+**Observabilidad**
+- **Observabilidad OFF en dev** — la imagen del OTel collector migró a GHCR (`ErrImagePull` en Docker Hub) y no hay backend OTLP; reactivar con la imagen de GHCR + endpoint OTLP externo.
+
+**Tests / calidad**
+- **2 tests de `ChatPanel` en cuarentena (`it.skip`)** — el mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod.
+- **Flake de vitest en Windows — NO REPRODUCIBLE (investigado 2026-07-28).** El ítem decía que `ChatComposer`/`ChatPanel`/`CreateSourceForm` daban timeouts intermitentes con el pool default y que había que fijar `--pool=threads` en la config. **No se pudo reproducir**: 11 corridas verdes seguidas con el pool default (3 sobre los archivos señalados en aislamiento + 8 de suite completa), 294 passed / 2 skipped en todas. Descartadas las explicaciones fáciles: vitest **nunca se actualizó** (4.1.8 desde el scaffold, o sea el flake se observó con esta misma versión), y los 2 tests de `ChatPanel` en cuarentena lo están por otro motivo documentado (el mock del `isSuccess`), no por flakiness. Tampoco se cambió el pool a `threads`: medido, no es materialmente más rápido (35.0 s vs 33.3 s de promedio, con una varianza intra-pool de hasta 10.4 s que se come la diferencia), y `forks` es el default de vitest por aislamiento — apartarse sin evidencia sería cargo cult. **Dato relevante para quien lo retome**: el workaround `--pool=threads` NO está escrito en ninguna parte del repo, y CI corre `npm test` → `vitest run` con el pool DEFAULT, siempre en verde. O sea que el pipeline nunca usó la mitigación y aun así no falla, lo que apunta a que era una condición local de la máquina Windows y no un problema del suite. Si reaparece: capturar el log del timeout ANTES de cambiar config, y anotar la carga de la máquina.
+
+## [0.11.0] - 2026-07-29
+
+Release de **confiabilidad**: se cierra el falso verde de CI (la integración ahora se
+ejercita de verdad, con gate que lo hace irreversible), se destraba el **retrieval
+híbrido en AWS** —que venía degradado a semantic-only en silencio desde B8— y se suma
+**logout server-side** con revocación inmediata de JTI.
+
 ### Added
 
 - **Gate de cobertura de integración** — el suite de integración ya no puede saltarse en
@@ -150,39 +189,6 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
   `connection;content-type;host;x-amz-content-sha256;x-amz-date;x-amz-security-token` —
   idéntico al que AWS reportó en el 403 de dev — y con el fix `connection` desaparece
   mientras `content-type` se sigue firmando.
-
-### Deuda técnica / pendientes
-
-Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
-
-**CI/CD**
-- **Build siempre-on** — `build:api`/`build:frontend` rebuildean en cada push a `dev`, incluso commits de solo-docs. El filtro por `changes` quedó DIFERIDO: `rules:changes` es inconsistente en los merge commits de `dev` (ver `infra.yml`) → riesgo de deploy stale silencioso. El fix robusto depende del runner in-VPC (abajo).
-- **Runner dedicado dentro de la VPC del EKS** — `deploy:dev` usa un túnel SSM best-effort (el jump host rota). Un runner in-VPC elimina el túnel y habilita cache de registry + build selectivo seguro.
-- **Security scan** — sumar trivy sobre las imágenes ECR + `pip-audit` / `npm audit`, antes de prod.
-- **Camino a prod sin cablear** — `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod).
-
-**RAG / datos**
-- **Retrieval híbrido en AWS: causa raíz encontrada y corregida — FALTA VERIFICAR EN DEV.** Ojo con la redacción anterior: decía "re-habilitar BM25 + RRF", lo que sugiere que faltaba implementarlo. **Está todo implementado** hace tiempo (RRF en `rag/nodes/reranker.py`, fan-out paralelo en `retriever.py`, `lexical_search` y firma SigV4 en el adapter, con tests). Lo que fallaba era la firma: el dominio devolvía 403 y el `retriever` degradaba a semantic-only **en silencio**. Corregido en este release (ver *Fixed*). Queda pendiente CONFIRMARLO en dev tras el deploy: correr una query y verificar que el log del pod ya no traiga `degrading to semantic-only`.
-- **Connector de Google Drive** — la ingesta en AWS fue por script batch; falta el connector automático.
-- **OCR de PDFs escaneados** — los PDFs sin capa de texto no se parsean.
-- **Rotar el secret master de RDS**.
-- **Validar calidad de Haiku en español** — el `generator` corre en Haiku 4.5; validar con más queries del corpus antes de darlo definitivo (revertir = `bedrockFastModelId`).
-
-**Auth / seguridad**
-- **Relevamiento de roles finos** — Tekiio accede con `viewer` genérico; definir qué personas necesitan `analyst`/`qa`/etc. (el RBAC ya soporta los 5 roles; solo se actualiza `roles_json`).
-- **WAF para prod** — se sacó el filtro de IP del ALB (Cognito es el gate); sumar WAF como control de red flexible en prod.
-- **MFA en Cognito** — el pool lo soporta; evaluar activarlo para prod.
-- **Silent renew degradado con Cognito** — `prompt=none` no refresca transparente; al expirar el token el usuario re-loguea.
-
-**Frontend / UX**
-- **Grounding-scope (Phase 4) — DIFERIDO, no empezado.** Ojo con la redacción anterior de este ítem: decía que los checkboxes y el hover-excerpt "son de UI" y faltaba cablearlos, lo que sugiere que la interfaz existe y está desconectada. **No es así**: la afordancia nunca se construyó. `DocumentsSidebar` es read-only y lo declara en su docstring, hay un test que asserta que NO se renderizan checkboxes (`test_no_grounding_checkboxes_rendered`), y `lib/citations.ts` deriva los títulos del basename de la URL sin leer nunca `excerpt`/`page`. O sea que nadie ve una opción que no funcione. Construirlo es un feature de punta a punta y una decisión de producto, no un cableado pendiente: (a) afordancia de selección en el panel de Fuentes; (b) filtrado por documento en el retrieval — hoy `RetrievalPort.semantic_search(query_vector, project_id, top_k)` no acepta filtro por fuente, así que cambia el puerto, el adapter pgvector y el schema de `POST /query`; (c) servir el excerpt real del chunk para el hover.
-
-**Observabilidad**
-- **Observabilidad OFF en dev** — la imagen del OTel collector migró a GHCR (`ErrImagePull` en Docker Hub) y no hay backend OTLP; reactivar con la imagen de GHCR + endpoint OTLP externo.
-
-**Tests / calidad**
-- **2 tests de `ChatPanel` en cuarentena (`it.skip`)** — el mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod.
-- **Flake de vitest en Windows — NO REPRODUCIBLE (investigado 2026-07-28).** El ítem decía que `ChatComposer`/`ChatPanel`/`CreateSourceForm` daban timeouts intermitentes con el pool default y que había que fijar `--pool=threads` en la config. **No se pudo reproducir**: 11 corridas verdes seguidas con el pool default (3 sobre los archivos señalados en aislamiento + 8 de suite completa), 294 passed / 2 skipped en todas. Descartadas las explicaciones fáciles: vitest **nunca se actualizó** (4.1.8 desde el scaffold, o sea el flake se observó con esta misma versión), y los 2 tests de `ChatPanel` en cuarentena lo están por otro motivo documentado (el mock del `isSuccess`), no por flakiness. Tampoco se cambió el pool a `threads`: medido, no es materialmente más rápido (35.0 s vs 33.3 s de promedio, con una varianza intra-pool de hasta 10.4 s que se come la diferencia), y `forks` es el default de vitest por aislamiento — apartarse sin evidencia sería cargo cult. **Dato relevante para quien lo retome**: el workaround `--pool=threads` NO está escrito en ninguna parte del repo, y CI corre `npm test` → `vitest run` con el pool DEFAULT, siempre en verde. O sea que el pipeline nunca usó la mitigación y aun así no falla, lo que apunta a que era una condición local de la máquina Windows y no un problema del suite. Si reaparece: capturar el log del timeout ANTES de cambiar config, y anotar la carga de la máquina.
 
 ## [0.10.0] - 2026-07-02
 
