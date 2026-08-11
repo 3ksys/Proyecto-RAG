@@ -12,6 +12,19 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+### Added
+
+- **Relevamiento de casos de uso RAG con análisis técnico por grupo** (`docs/planning/use-cases/`) —
+  el relevamiento de mercado del equipo de análisis (`casos-de-uso-rag-empresas.md`, 30 casos en 6
+  grupos + 4 funcionalidades transversales, con complejidad y notas por caso) más un análisis
+  detallado por grupo (`01`-`06`) contrastado contra el código real de v0.11.0. Cada análisis
+  documenta qué cubre la plataforma hoy (con evidencia en archivos), los gaps, y un catálogo
+  acumulado de building blocks (BB1-BB35) con ranking de apalancamiento cruzado (doc `06`, §7).
+  Hallazgos verificados destacables: el RLS solo aísla por `org_id` (el aislamiento por proyecto es
+  100% capa de aplicación), el historial de versiones de ADR-021 es inalcanzable vía puertos (MinIO
+  sobrescribe el RAW, OpenSearch borra físicamente), el campo `author` del PRD nunca se implementó,
+  el conector OpenProject es solo schema, y `filters` del `query_analyzer` es código muerto.
+
 ### Deuda técnica / pendientes
 
 Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
