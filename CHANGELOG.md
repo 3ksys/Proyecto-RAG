@@ -12,6 +12,64 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+Dos cambios sobre la gestión de fuentes ya están **mergeados en `dev` y desplegados en AWS `dev`**,
+fuera del tag `v0.11.0`. Sus specs viven mergeados en [`openspec/specs/`](openspec/specs/) y sus
+artefactos en [`openspec/changes/archive/`](openspec/changes/archive/).
+
+### Added
+
+- **Subida e ingesta de fuentes desde la UI** (`web-source-upload-and-delete`, merge `50b0dbfd`) —
+  `POST /projects/{id}/sources/upload` multipart con lectura acotada y cap de 25 MiB (413/415/422/400),
+  `GET /projects/{id}/sources/formats` derivado del registry de parsers, y un selector de tipos de
+  archivo en el form. Formatos soportados hoy: PDF, DOCX, TXT.
+- **Borrado de fuentes con confirmación y purga** — `DELETE /projects/{id}/sources/{source_id}`
+  (`Action.DELETE`, 204 idempotente, 409 por timeout de lock). Purga el objeto raw de S3 y **todas** las
+  referencias del índice de OpenSearch. No es borrado de nivel compliance: el texto de los chunks
+  sobrevive en Postgres bajo `deleted_at`.
+- **Vallas borrado-vs-ingesta** — re-chequeo bajo row lock antes de la **primera escritura de cualquier
+  tipo** del pipeline, no sólo antes de persistir chunks. Cierra la carrera en que un borrado commiteado
+  durante un job en vuelo dejaba chunks consultables o recreaba un objeto raw ya purgado.
+- **Columna `sources.storage_key`** + migración `d5e6f7a8b9c0`, con la invariante de identidad de clave:
+  el basename sanitizado es el único nombre de archivo que llega a `config`.
+- **Límites de tiempo por operación en el `apiClient`** (`sources-debt-paydown`, merge `c7024e22`) —
+  un único chokepoint de `fetch` con `AbortController` y un tramo por tipo de operación.
+- **Campo `failure_code` en el listado de fuentes** — conjunto **cerrado** derivado en el servidor. La
+  excepción cruda **nunca** cruza al cliente: queda en los logs y el frontend renderiza la copy. La query
+  selecciona sólo `config->>'error'`, nunca el blob completo, porque `config` también guarda `api_key`
+  para las fuentes `openproject`.
+- **`content_type` y nombre derivados del archivo elegido** — el `content_type` sale del registry de
+  formatos (MIME primero, extensión como respaldo) y el nombre se completa con el nombre del archivo sin
+  la última extensión, sólo si está vacío. El select sigue visible como override y ofrece siempre una
+  opción vacía, para que un estado sin tipo no se represente eligiendo la primera opción real.
+- **Tokenizer BGE-m3 horneado en la imagen** — el builder baja `tokenizer.json` con
+  `ADD --checksum=sha256:…` desde una revisión pineada de `BAAI/bge-m3` y el runtime lo carga de disco.
+  La ingesta **ya no sale a Hugging Face en runtime**. Mueve [ADR-025](docs/adr/ADR-025-bge-token-counter-infra.md)
+  de aspiración a comportamiento desplegado. Verificado en el worker desplegado: el archivo en la imagen
+  tiene exactamente los 17098108 bytes de la revisión fijada.
+
+### Changed
+
+- **`openspec/specs/` ya no está vacío.** Primera ejecución de la fase archive del proyecto: los **11**
+  cambios acumulados fueron archivados y sus **65** deltas consolidados en **57 capabilities**
+  (340 requisitos, 811 escenarios). En los specs mergeados el encabezado es `## Requirements`, no
+  `## ADDED Requirements` — un spec principal no es un delta.
+  **Rompe enlaces**: lo que apuntaba a `openspec/changes/<nombre>/` ahora vive en
+  `openspec/changes/archive/<nombre>/`. Detalle y salvedades en
+  [`ARCHIVE-REPORT-2026-08-12.md`](openspec/changes/archive/ARCHIVE-REPORT-2026-08-12.md).
+
+### Fixed
+
+- **Una subida que expiraba afirmaba que la fuente no se había creado.** El texto era idéntico al de un
+  rechazo confirmado del servidor, cuando el objeto en S3, la fila en `sources` y el job encolado pueden
+  existir igual. Ahora la copy dice que el resultado es desconocido y pide revisar la lista, y el listado
+  se refresca ante un timeout. Los 426 tests verdes no podían detectarlo: un test **fijaba** el
+  comportamiento equivocado, afirmando la copy genérica para un error sin `status`.
+- **UUIDs no canónicos en el path del `DELETE` filtraban contenido recuperable.** Devolvían 204 sin purgar
+  nada de OpenSearch, sobre una fila que el listado ya ocultaba. Ambas purgas se manejan ahora desde el id
+  canónico de la fila, no desde el string del path.
+- **El cap de subida no era exigible.** Con `File(...)` de FastAPI, Starlette ya había spooleado el cuerpo
+  antes de que el handler pudiera medirlo. Reemplazado por una lectura acotada que corta en el límite.
+
 ### Deuda técnica / pendientes
 
 Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B8). Sin orden de prioridad estricto.
@@ -39,6 +97,8 @@ Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B
 
 **Observabilidad**
 - **Observabilidad OFF en dev** — la imagen del OTel collector migró a GHCR (`ErrImagePull` en Docker Hub) y no hay backend OTLP; reactivar con la imagen de GHCR + endpoint OTLP externo.
+- **Todo el logging `INFO` del worker se descarta en silencio.** El worker arranca por el CLI de `arq`, que configura **sólo** el logger `arq`; nada en `apps/backend/src` configura handlers (salvo `backfill_search_index.py:49`, que es un script aparte). Un `logger.info(...)` de cualquier logger `mobeats_kb.*` no tiene handler propio, propaga al raíz, el raíz tampoco tiene, y cae en `logging.lastResort` — **que sólo emite WARNING o superior**. Ya costó algo concreto: el log de rama del tokenizer (`bge_token_counter.py:110,116`) se agregó como `RESIL-005` precisamente para hacer observable un fallback silencioso a la red, y **nunca se imprime**; los `logger.warning(...)` de `ingest_document.py` (`RESIL-003`) sí salen. Dos arreglos del mismo lote, uno entregado y el otro no, separados sólo por el nivel. Arreglo preferido: configurar logging en el composition root del worker (`basicConfig(level=INFO)` o un `dictConfig` que cubra `mobeats_kb.*`) en lugar de subir esa línea a `warning` — el problema de fondo es que el worker está mudo entero, no esa línea. **Lección transferible: un test con `caplog` prueba que la llamada ocurre, nunca que el registro se emite; sólo es end-to-end si además verifica que existe un handler al nivel correcto.**
+- **Desviación de toggles de B7 sin resolver** — el requisito `doble-toggle-por-perfil-correcto` ([`openspec/specs/signoz-helm-deploy/spec.md`](openspec/specs/signoz-helm-deploy/spec.md), nota `DESVIACIÓN CONOCIDA`) manda `observability.enabled: true` / `otelCollector.enabled: true`, y `charts/mobeats-kb/values-local.yaml:326,333` tienen `false`. **No fue descuido**: el comentario del propio archivo explica que con `observability.enabled: true` y sin Service del collector, el exporter OTLP de la api reintenta y degrada a CrashLoop. Los otros dos perfiles sí satisfacen la tabla. Decisión pendiente: enmendar el requisito para registrar la excepción del perfil demo, o restaurar el values.
 
 **Tests / calidad**
 - **2 tests de `ChatPanel` en cuarentena (`it.skip`)** — el mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod.

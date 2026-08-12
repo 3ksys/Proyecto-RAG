@@ -43,18 +43,29 @@
 
 ### 1.1 Trabajo posterior a `v0.11.0`
 
-Dos cambios sobre la gestión de fuentes viven fuera del último tag. **Están en estados distintos y
-este documento no los trata como equivalentes**: uno corre hoy en AWS `dev`, el otro sólo existe en
-el working tree.
+Dos cambios sobre la gestión de fuentes viven fuera del último tag `v0.11.0`. **Los dos están hoy
+mergeados en `dev` y desplegados en AWS `dev`.**
 
 | Cambio | Estado | Qué entrega | Artefactos |
 |--------|--------|-------------|------------|
-| **`web-source-upload-and-delete`** | ✅ **mergeado y desplegado** — merge `50b0dbfd` en `dev`, migración aplicada, desplegado en AWS `dev` y verificado en vivo (una subida que llegó a S3 y a OpenSearch; borrados que los limpiaron de ambos) | Subida multipart desde la UI, borrado con confirmación y purga, campo `id` en el listado, vallas borrado-vs-ingesta (ver §6.1) | [`openspec/changes/web-source-upload-and-delete/`](../../openspec/changes/web-source-upload-and-delete/) |
-| **`sources-debt-paydown`** | 🟡 **implementado y review-approved, pendiente de commit y despliegue** — existe sólo como working tree sin commitear; **ninguna imagen desplegada lo contiene** | Timeouts por tramo en el `apiClient`, campo `failure_code` en el listado, `content_type` y nombre derivados del archivo, tokenizer BGE horneado en la imagen (ver §9) | [`openspec/changes/sources-debt-paydown/`](../../openspec/changes/sources-debt-paydown/) · review: [`receipt.json`](../../openspec/changes/sources-debt-paydown/reviews/receipt.json) (**`approved`**) + [`ledger.json`](../../openspec/changes/sources-debt-paydown/reviews/ledger.json) |
+| **`web-source-upload-and-delete`** | ✅ **mergeado y desplegado** — merge `50b0dbfd` en `dev`, migración aplicada, desplegado en AWS `dev` y verificado en vivo (una subida que llegó a S3 y a OpenSearch; borrados que los limpiaron de ambos) | Subida multipart desde la UI, borrado con confirmación y purga, campo `id` en el listado, vallas borrado-vs-ingesta (ver §6.1) | [`openspec/changes/archive/web-source-upload-and-delete/`](../../openspec/changes/archive/web-source-upload-and-delete/) |
+| **`sources-debt-paydown`** | ✅ **mergeado y desplegado** — merge `c7024e22` en `dev`, pipeline #8220 verde, desplegado en AWS `dev` (Helm revisión 24, api+worker+frontend rolados) | Timeouts por tramo en el `apiClient`, campo `failure_code` en el listado, `content_type` y nombre derivados del archivo, tokenizer BGE horneado en la imagen (ver §9) | [`openspec/changes/archive/sources-debt-paydown/`](../../openspec/changes/archive/sources-debt-paydown/) · review: [`receipt.json`](../../openspec/changes/archive/sources-debt-paydown/reviews/receipt.json) (**`approved`**) + [`ledger.json`](../../openspec/changes/archive/sources-debt-paydown/reviews/ledger.json) + [`verify.md`](../../openspec/changes/archive/sources-debt-paydown/reviews/verify.md) |
 
-> **Cómo leer el 🟡 de `sources-debt-paydown`**: es código que existe y pasa sus gates, **no**
-> comportamiento observable en ningún entorno. Cada vez que este documento marca algo *pendiente de
-> commit y despliegue*, ese es el significado exacto.
+> **Corregido 2026-08-12.** La versión anterior de esta tabla marcaba `sources-debt-paydown` como
+> 🟡 *pendiente de commit y despliegue*, con la nota de que **ninguna imagen desplegada lo contenía**.
+> Eso era cierto cuando se escribió y dejó de serlo el mismo día, unas horas después, al mergearlo y
+> desplegarlo — sin que la fila se actualizara. Queda anotado porque el propósito declarado de esta
+> sección era justamente no tratar como equivalente lo desplegado y lo no desplegado, y la distinción
+> se venció por dentro.
+>
+> **La convención sigue vigente para el resto del documento**: cada vez que acá se marca algo
+> *pendiente de despliegue* significa código que existe y pasa sus gates, **no** comportamiento
+> observable en ningún entorno.
+>
+> Ambos cambios fueron **archivados** el mismo día (ver
+> [`openspec/changes/archive/ARCHIVE-REPORT-2026-08-12.md`](../../openspec/changes/archive/ARCHIVE-REPORT-2026-08-12.md)),
+> por eso los enlaces apuntan a `changes/archive/` y no a `changes/`. Sus specs ya viven mergeados en
+> [`openspec/specs/`](../../openspec/specs/).
 >
 > El `receipt.json` cierra en `approved`, pero trae su propia advertencia y no hay que contradecirla:
 > **no se escribió cadena CAS content-addressed** (esa herramienta no estaba disponible en la
@@ -451,7 +462,7 @@ corren en el `ExceptionMiddleware`, debajo del CORS middleware, para que el brow
 
 Todo lo de esta sección es de `web-source-upload-and-delete` — ✅ **desplegado y verificado en vivo**.
 El *por qué* de cada decisión está en su
-[`design.md`](../../openspec/changes/web-source-upload-and-delete/design.md); acá sólo qué existe hoy.
+[`design.md`](../../openspec/changes/archive/web-source-upload-and-delete/design.md); acá sólo qué existe hoy.
 
 - **`sources.storage_key`** (`text`, nullable) — migración **`d5e6f7a8b9c0`**, ya aplicada.
   Puramente aditiva, sin backfill: las filas previas quedan en `NULL` y el borrado deriva la key
@@ -610,8 +621,9 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 | Runner dedicado dentro de la VPC del EKS | ⏳ | `deploy:dev` usa un túnel SSM best-effort (el jump host rota). Un runner in-VPC elimina el túnel y habilita cache de registry + build selectivo seguro |
 | ADR-010 desactualizado | 🟡 | Describe un Kubernetes executor que nunca se implementó (ver §8) |
 | App-pod `rag` | ⏳ | `rag.enabled: false` en todos los values; falta `mobeats_kb/rag/__main__.py` si algún día se quiere ese pod |
-| **Tokenizer BGE-m3 horneado en la imagen** | 🟡 implementado, **sin desplegar** | El `Dockerfile` baja `tokenizer.json` en build-time con `ADD --checksum=sha256:…` desde una **revisión pineada** de `BAAI/bge-m3` (URL inmutable + verificación de los bytes que llegan), lo copia al stage runtime y setea `KB_BGE_TOKENIZER_PATH`; el worker resuelve esa variable en el composition root y rutea a `Tokenizer.from_file`, así que la ingesta **no** sale a Hugging Face en runtime. Esto movió **[ADR-025](../adr/ADR-025-bge-token-counter-infra.md)** de aspiración a **código implementado** — todavía **no** a comportamiento desplegado: vive en el working tree de `sources-debt-paydown` y ninguna imagen construida lo contiene |
-| **Tarea 4.5 de `sources-debt-paydown` NO corrida** | ⏳ | La verificación manual (construir la imagen, correr el worker con la red de salida bloqueada, confirmar que **no** aparece el warning de Hugging Face) **nunca se ejecutó**. Es la única confirmación end-to-end de la propiedad "cero requests salientes" del punto anterior. Sustituto parcial ya presente: `infrastructure/tokenizers/bge_token_counter.py` loguea al arrancar **qué rama** tomó (`from_file` vs `from_pretrained`), así que un fallback silencioso a la red queda al menos observable en logs |
+| **Tokenizer BGE-m3 horneado en la imagen** | ✅ **desplegado y verificado** | El `Dockerfile` baja `tokenizer.json` en build-time con `ADD --checksum=sha256:…` desde una **revisión pineada** de `BAAI/bge-m3` (URL inmutable + verificación de los bytes que llegan), lo copia al stage runtime y setea `KB_BGE_TOKENIZER_PATH`; el worker resuelve esa variable en el composition root y rutea a `Tokenizer.from_file`, así que la ingesta **no** sale a Hugging Face en runtime. Esto movió **[ADR-025](../adr/ADR-025-bge-token-counter-infra.md)** de aspiración a comportamiento desplegado. El runner de CI soporta `ADD --checksum=` (BuildKit) y tiene salida a `huggingface.co`: `build:api` pasó en el primer intento |
+| **Tarea 4.5 de `sources-debt-paydown`** | ✅ **verificada en producción 2026-08-12** (por otro método que el planeado) | La verificación planeada era manual y local: construir la imagen, correr el worker con la red de salida bloqueada, confirmar que **no** aparece el warning de Hugging Face. Nunca se ejecutó así. Se cerró probando **la propiedad en lugar de su observabilidad**: un `kubectl exec` en el worker desplegado muestra `KB_BGE_TOKENIZER_PATH=/opt/tokenizers/bge-m3/tokenizer.json` apuntando a un archivo regular de **17098108 bytes**, exactamente el tamaño fijado en la tarea 4.1 junto al sha256 de la revisión pineada. Como `bge_token_counter.py:109` rutea con `Path(...).is_file()`, la rama `from_file` queda determinada por el código — cero requests salientes, sin depender de ningún log. Es **mejor** que la verificación original: valida la imagen realmente desplegada, no un build local |
+| **Todo el logging `INFO` del worker se descarta en silencio** | ⏳ **deuda real** | El worker arranca por el CLI de `arq`, que configura **solo** el logger `arq`. Nada en `apps/backend/src` configura handlers (salvo el script de backfill `backfill_search_index.py:49`). Entonces un `logger.info(...)` de cualquier logger `mobeats_kb.*` no tiene handler propio, propaga al raíz, el raíz tampoco tiene handler, y cae en `logging.lastResort` — **que solo emite WARNING o superior**. Consecuencia concreta: el log de rama del tokenizer (`bge_token_counter.py:110,116`, agregado como `RESIL-005` justamente para hacer observable un fallback silencioso a la red) **nunca se imprime**. La versión anterior de la fila de la tarea 4.5 afirmaba que ese fallback quedaba "al menos observable en logs" — **era falso**. En cambio los `logger.warning(...)` de `ingest_document.py` (`RESIL-003`) **sí** salen: dos arreglos del mismo lote, uno entregado y el otro no, separados solo por el nivel. Arreglo preferido: configurar logging en el composition root del worker (`basicConfig(level=INFO)` o un `dictConfig` que cubra `mobeats_kb.*`), no subir esa línea a `warning` — el problema de fondo es que el worker está mudo entero. **Lección transferible: un test con `caplog` prueba que la llamada ocurre, nunca que el registro se emite** |
 
 ### Tests / calidad
 
