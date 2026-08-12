@@ -1,0 +1,82 @@
+{
+  "review": "implementation (code)",
+  "change": "web-source-upload-and-delete",
+  "target": "the uncommitted backend diff (work units 1-3). Frontend is NOT covered by this receipt.",
+  "outcome": "approved",
+  "terminal": true,
+  "date": "2026-08-12",
+  "ledger": "openspec/changes/web-source-upload-and-delete/reviews/implementation/ledger.json",
+
+  "transaction": {
+    "tier": "High",
+    "tier_reasons": [
+      ">400 authored changed lines (~4200)",
+      "permission change: first router use of Action.DELETE",
+      "data loss + exposure: irreversible S3 purge plus a BM25 content-leak vector"
+    ],
+    "lens_sweeps": 4,
+    "lenses": ["review-risk", "review-reliability", "review-resilience", "review-readability"],
+    "refuter_batches_consumed": 1,
+    "correction_transactions_consumed": 1,
+    "scoped_fix_delta_validations_consumed": 1,
+    "budget_remaining": "none — the transaction is terminal at `approved`. Any further finding requires a NEW review lineage, not another round in this one."
+  },
+
+  "findings": {
+    "total": 17,
+    "severe": 1,
+    "severe_corroborated": 1,
+    "severe_refuted": 0,
+    "severe_inconclusive": 0,
+    "info": 16,
+    "insufficient": 0
+  },
+
+  "the_severe_finding": {
+    "id": "RISK-001",
+    "severity": "CRITICAL",
+    "claim": "DELETE drove both purges from the RAW client-supplied source_id path string instead of the row's canonical id, so a non-canonical form (upper-case hex, hyphens omitted) returned 204 with the source and chunks soft-deleted in Postgres while the OpenSearch keyword `term` matched 0 documents and the legacy S3 key pointed at a key that never existed — leaving chunk TEXT retrievable via BM25 on a row that list_sources then hides.",
+    "root_mechanism": "asyncpg normalizes UUID strings CLIENT-SIDE (uuid.pyx:78-122 accepts length 32..36, skips every '-', decodes upper-case hex into the same 16 bytes), so Postgres matches the row while an exact/unanalyzed/case-sensitive keyword field does not. The fix must never depend on the database rejecting non-canonical input.",
+    "fix": "Defence in depth. ROW-DERIVED: _SOFT_DELETE_SQL RETURNs `id::text AS id` as column 0 (source_repository.py:44-49) mapped to DeletedSourceRef.id (:131-133); the router consumes `ref.id` — not the path string and not even the locally-canonicalized value — for search.delete_by_term (sources.py:752), build_raw_storage_key (:742) and soft_delete_active_chunks (:731). EDGE-NORMALIZED: `canonical_source_id = str(uuid.UUID(source_id))` with `except ValueError -> 404` (sources.py:709-712), with source_id deliberately still typed `str` so FastAPI cannot 422. OBSERVABILITY: delete_by_term's int return is captured and logged instead of discarded, so a 0-document purge is no longer silent.",
+    "validator_discrimination_proof": "Two in-memory revert simulations, no repo files touched. (1) Replacing ref.id with a caller-shaped value fails all 3 purge-target tests, with the non-canonical term/key visible in the assertion diff. (2) Neutering uuid.UUID to an identity passthrough fails the malformed-id test with a real asyncpg DataError reaching the 500 catch-all. The fakes record the ACTUAL (index_name, field, value) tuple and the assertions compare full lists, so a 'a call happened' pass is impossible."
+  },
+
+  "validator_verdict": {
+    "outcome": "approve",
+    "risk_001": { "row_derived": true, "edge_normalized": true, "regression_test_discriminating": true },
+    "ledger_ids_resolved": "all 12 in correction scope, each verified against real files at named line numbers",
+    "over_catch_check": "PASSED — `except (MultiPartException, KeyError)` wraps EXACTLY one statement, and starlette's MultiPartParser.parse() has only two KeyError sites: the intended self.headers['Content-Type'] lookup (formparsers.py:228) and params[b'boundary'] (:235-236), which is already converted to MultiPartException. Blast radius is precisely the intended lookup.",
+    "log_leak_check": "PASSED — the 8 new log sites carry only org_id / source_id / index / docs_deleted / bucket / key; never raw bytes, chunk text or the source name. Both new 400s and the 404 return generic details, so nothing leaks to a client.",
+    "import_linter_check": "PASSED — moving DEFAULT_INDEX into ports/search_port.py adds zero imports and creates no inward dependency (ports sits below application; infrastructure may import ports). 3/3 contracts KEPT.",
+    "independent_cross_check": "The suite is 1106 passed / 1 skipped / 0 failed, exactly +9 over the ledger's 1097 baseline, matching the 9 tests the correction claimed to add (4 delete + 2 index-identity + 1 worker + 2 upload) — corroborating that no claimed test is fictional and no pre-existing test regressed."
+  },
+
+  "evidence_at_approval": {
+    "suite": "1106 passed, 1 skipped, 0 failed (KB_REQUIRE_INTEGRATION=1, independently re-run by both the validator and the orchestrator)",
+    "ruff": "clean",
+    "mypy": "clean, 121 source files",
+    "import_linter": "3/3 contracts KEPT"
+  },
+
+  "residual_recorded_not_fixed": [
+    {
+      "id": "RES-1",
+      "raised_by": "the scoped fix-delta validator",
+      "item": "The endpoint tests cannot distinguish `ref.id` from the locally-computed `canonical_source_id`, because `str(uuid.UUID(x))` and Postgres `id::text` are byte-identical whenever the row matches. And tests/integration/test_source_repository.py asserts ref.storage_key / ref.source_type / ref.legacy_filename but never ref.id. So the tightest possible gate — a repository-level assertion that soft_delete('<UPPER-CASE-ALIAS>') returns ref.id equal to the canonical seeded id — is absent.",
+      "why_not_fixed_now": "The correction budget for this review lineage is spent and the transaction is terminal at `approved`. Reopening it to add a test after approval would defeat the point of a bounded transaction. The validator judged end-to-end coverage adequate without it, and the positional RETURNING mapping means dropping `id::text` shifts ref.id to storage_key, which the endpoint tests already fail loudly on.",
+      "action": "Add the repository-level assertion in the next change that touches this file. It is ~5 lines and it is the tightest gate on the CRITICAL this review found."
+    },
+    {
+      "id": "RISK-002",
+      "item": "The upload cap bounds COMPRESSED request bytes only; nothing bounds decompressed/parsed size downstream (a small DOCX/zip can expand enormously). Now reachable by an authenticated uploader.",
+      "why_deferred": "Frozen as deferred in the ledger — the parse path pre-exists this change and bounding it is its own design question. Should not stay deferred indefinitely."
+    },
+    {
+      "id": "RESIL-004",
+      "item": "No admission control bounds how many in-flight uploads one API process may hold; peak RAM is a multiple of the cap per upload in a container sharing 1Gi with uvicorn.",
+      "why_deferred": "Capacity/infra work, not a code defect in this diff."
+    }
+  ],
+
+  "scope_note": "This receipt is content-bound to the BACKEND diff only. Work units 4 and 5 (frontend plumbing and UI) are not implemented yet and are NOT covered. When they land, the lifecycle gates must validate against a receipt that covers them — this one will report scope-changed, which requires a new lineage rather than a reused approval."
+}

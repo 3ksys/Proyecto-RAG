@@ -1,0 +1,70 @@
+{
+  "review": "implementation (code) — distinct from the design review in ../ledger.json",
+  "change": "web-source-upload-and-delete",
+  "target": "the uncommitted backend diff (~4200 authored lines; apps/backend/uv.lock excluded as a generated golden but retained in snapshot identity)",
+  "tier": "High",
+  "tier_reasons": [
+    ">400 authored changed lines (~4200)",
+    "permission change: first router use of Action.DELETE",
+    "data loss + exposure: irreversible S3 purge plus a BM25 content-leak vector"
+  ],
+  "policy": {
+    "lenses_selected": ["review-risk", "review-reliability", "review-resilience", "review-readability"],
+    "sweeps": "one exhaustive sweep per lens, findings frozen afterwards",
+    "refuter": "exactly ONE transaction-wide detached batch for all inferential severe findings; deterministic severe findings are corroborated by their own proof and never see a refuter",
+    "budget_remaining": "at most ONE correction transaction, then exactly ONE scoped fix-delta validator"
+  },
+  "evidence": {
+    "suite": "1097 passed, 1 skipped, 0 failed (KB_REQUIRE_INTEGRATION=1, so integration genuinely executed)",
+    "ruff": "clean",
+    "mypy": "clean, 121 source files",
+    "import_linter": "3/3 contracts KEPT"
+  },
+  "counts": { "total": 17, "severe": 1, "severe_deterministic": 0, "severe_inferential": 1, "info": 16, "insufficient": 0 },
+  "frozen": true,
+
+  "corroborated_severe": [
+    {
+      "id": "RISK-001",
+      "severity": "CRITICAL",
+      "status": "corroborated",
+      "evidence_class": "inferential (corroborated by the refuter, which additionally settled the one residual inference by reading the installed driver source)",
+      "location": "apps/backend/src/mobeats_kb/api/routers/sources.py:605-693 (specifically :669-687)",
+      "claim": "DELETE drives BOTH purges from the RAW client-supplied path string instead of the row's canonical id. `source_id: str` is never validated or normalized, and `soft_delete()`'s RETURNING clause does not return `id`, so no canonical value is available downstream. A DELETE issued with a non-canonical form of a real source id (upper-case hex, or hyphens omitted) still matches the Postgres row, still soft-deletes the chunks, and still returns 204 — while the OpenSearch purge sends that non-canonical string as a `term` on a KEYWORD field whose indexed values are always canonical lower-case, deleting 0 documents; and for legacy rows (storage_key IS NULL) the fallback S3 key is rebuilt from the same non-canonical string, so delete_object targets a key that never existed and is silently idempotent on the miss.",
+      "impact": "A 204 'deleted' response that leaves full chunk TEXT retrievable through BM25 (lexical hits are served from the OpenSearch `_source` and never re-hydrated from Postgres), and for legacy rows leaves the raw object in the bucket — with no error anywhere. Because the sources row is now soft-deleted, list_sources hides it, so nothing will ever re-purge it. This is exactly the leak class MF-06 mandates must never hide behind a 204, reached WITHOUT any purge call failing.",
+      "proof_refs": [
+        "api/routers/sources.py:605-612 — path params declared `source_id: str`, no Path(pattern=...) and no uuid parse",
+        "infrastructure/persistence/postgres/source_repository.py:39-43 — RETURNING storage_key, source_type, config->>'filename'; `id` is NOT returned",
+        "ports/source_repository_port.py:126 — DeletedSourceRef carries no id",
+        "api/routers/sources.py:669-675 — legacy key built as f\"{claims.org_id}/{source_id}/{ref.legacy_filename}\" from the path string",
+        "api/routers/sources.py:681 — search.delete_by_term(DEFAULT_INDEX, \"source_id\", source_id) passes the path string as the term value, and the int return is DISCARDED (bare await), so a 0-document delete is undetectable",
+        "infrastructure/adapters/search/opensearch_adapter.py:46 — source_id mapped as `keyword` (exact, unanalyzed, case-sensitive); :292-297 — delete_by_query with {\"term\": {field: value}}",
+        "application/use_cases/ingest_document.py:320 — indexed value is str(chunk.source_id.value), fed from the router-generated str(uuid.uuid4()), hence always canonical lower-case",
+        "opensearch_adapter.py:40-56 and :333-336 — `text` is an indexed field present in _source and hits are returned verbatim; rag/nodes/retriever.py:74-89 — lexical hits filtered only by org_id/project_id, never re-hydrated from Postgres",
+        "REFUTER, driver-level proof of the residual inference: .venv/Lib/site-packages/asyncpg/pgproto/uuid.pyx:78-122 accepts any length 32..36, SKIPS every '-' (:96-97) and decodes upper-case hex (_hextable 0x41-0x46, :63-65) into the SAME 16 bytes — so normalization happens CLIENT-SIDE in asyncpg and Postgres matches the row. The mechanism is stronger than the lens claimed.",
+        "REFUTER, scope of exposure: RBAC (api/dependencies/rbac.py:49-64) resolves and authorizes ONLY project_id and never inspects source_id; claims are canonicalized by oidc_adapter.py:270-289 `_require_uuid`, so project_id is protected by comparison against canonical claims while source_id is not protected at all",
+        "tests/integration/test_delete_source_endpoint.py:293-355 — every test uses the canonical str(uuid.uuid4()) form; no coverage of a non-canonical id"
+      ],
+      "required_fix": "Make the purges ROW-DERIVED, not caller-derived: add `id::text` to _SOFT_DELETE_SQL's RETURNING, carry it on DeletedSourceRef, and use that canonical value for BOTH search.delete_by_term(...) and the legacy key derivation. ADDITIONALLY normalize at the edge: parse the path param with uuid.UUID(source_id) and use its canonical str() downstream, rejecting anything unparseable with 404. Add a regression test issuing the DELETE with the upper-case and hyphen-less forms of a seeded source id, asserting the OpenSearch term and the S3 key are the canonical ones."
+    }
+  ],
+
+  "info_selected_for_the_correction": [
+    { "id": "READ-001", "severity": "WARNING", "location": "application/use_cases/ingest_document.py:264-267", "item": "The Fence B inline comment states the load-bearing invariant INVERTED ('NO worker write of any kind AFTER this check' — persist_chunks and the index loop are after it). The orchestrator wrote this comment during amendment AM-1; the intent was 'no write happens unless this check passed'. Fix the wording." },
+    { "id": "READ-002", "severity": "WARNING", "location": "ports/chunk_repository_port.py:120-125", "item": "The PORT contract — the canonical description of the fence for every implementer — still documents the pre-AM-1 placement ('immediately before persist_chunks'). AM-1 updated the use case docstring and the inline comment but missed the port." },
+    { "id": "READ-003 + RELIABILITY-002", "severity": "WARNING", "location": "api/routers/sources.py:681 vs application/use_cases/ingest_document.py:53", "item": "The leak-critical OpenSearch index identity has TWO independent authorities: the delete uses opensearch_adapter.DEFAULT_INDEX, the ingest writes through ingest_document._OPENSEARCH_INDEX. No test pins their equality and both search fakes ignore index_name, so a future divergence would ship silently as retrievable content behind a 204 — the same failure family as RISK-001." },
+    { "id": "RESIL-002 + RELIABILITY-001", "severity": "WARNING", "location": "api/routers/sources.py:480-486", "item": "parse() first does self.headers['Content-Type'] and starlette's Headers.__getitem__ raises KeyError when the header is absent, but the handler catches only MultiPartException. A request with a body and no Content-Type returns 500 instead of the documented 4xx — CF-1's sibling, missed by the CF-1 fix." },
+    { "id": "RESIL-001", "severity": "WARNING", "location": "api/routers/sources.py:471-477", "item": "A client disconnecting mid-drain raises starlette.requests.ClientDisconnect out of `async for chunk in request.stream()`. ClientDisconnect appears nowhere in apps/backend, so it reaches the generic exception handler as a 500." },
+    { "id": "RESIL-003", "severity": "WARNING", "location": "api/routers/sources.py:669-695, 535-541", "item": "The irreversible destructive path emits NO log on either the success or the failure branch. With OTel off in every environment, log lines are the only signal, so an operator cannot confirm or diagnose a purge, an orphaned object, or a fence abort." },
+    { "id": "RELIABILITY-003", "severity": "WARNING", "location": "infrastructure/workers/ingest.py:287-305", "item": "The worker-side half of the D8 abort contract is untested: all four race scenarios drive IngestDocumentUseCase.execute() directly, so nothing asserts run_ingest_source maps ABORTED_SOURCE_DELETED_STATUS without raising (i.e. that arq does not retry an abort)." },
+    { "id": "READ-004", "severity": "WARNING", "location": "application/services/upload_policy.py:131-139", "item": "build_raw_storage_key is introduced as the named single authority for the raw-key layout and its docstring asserts byte-identity with the other sites, but only ONE of the four production derivations calls it. The key-identity invariant that SEV-002 exists to protect is therefore enforced by prose again." },
+    { "id": "READ-005 + RELIABILITY-004", "severity": "SUGGESTION", "location": "infrastructure/parsers/parser_factory.py:88-96, tests/unit/test_formats_endpoint.py:117-118", "item": "list_supported_types' docstring claims 'no other list of supported formats exists anywhere else', but api/schemas/formats.py:24-31 hand-maintains a second keyed copy of the same 3 content types (CF-4's sibling). Separately, the max_bytes assertion only checks isinstance(int) and > 0, so a hardcoded constant in the router would pass it." },
+    { "id": "READ-006", "severity": "SUGGESTION", "location": "domain/entities/source.py:35 and 4 other sites", "item": "Five shipped sites describe code that ships in the SAME change as future work ('the upload endpoint (a later change)', 'the delete endpoint (a later change)'), so a reader concludes storage_key is never written." },
+    { "id": "READ-007", "severity": "SUGGESTION", "location": "api/error_handlers.py:63-65", "item": "The whitelist comment justifies 422's deliberate absence with a premise this change breaks: the router now raises HTTPException(422) directly, which does not go through _validation_error_handler." }
+  ],
+
+  "info_deferred_to_follow_up_changes": [
+    { "id": "RISK-002", "severity": "WARNING", "location": "api/routers/sources.py:454-535 with infrastructure/parsers/docx_parser.py:38-47", "item": "The upload cap bounds COMPRESSED request bytes only; nothing bounds the decompressed/parsed size downstream (a small DOCX/zip can expand enormously). Deferred because the parse path pre-exists this change and bounding it is its own design question — but it is now reachable by an authenticated uploader, so it should not stay deferred indefinitely." },
+    { "id": "RESIL-004", "severity": "WARNING", "location": "api/routers/sources.py:470-510 vs charts/mobeats-kb/values.yaml:30-38", "item": "No admission control bounds how many in-flight uploads one API process may hold, and peak RAM is a multiple of the cap per upload in a container sharing 1Gi with uvicorn. Capacity/infra work, not a code defect in this diff." }
+  ]
+}
