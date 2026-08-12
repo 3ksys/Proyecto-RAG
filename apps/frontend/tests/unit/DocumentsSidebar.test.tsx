@@ -66,18 +66,21 @@ function mockHook(overrides: Partial<UseSourcesReturn>) {
 
 const MOCK_SOURCES: SourceSummary[] = [
   {
+    id: "src-1",
     name: "BRD-Moova.pdf",
     type: "manual",
     status: "completed",
     chunk_count: 10,
   },
   {
+    id: "src-2",
     name: "PC-Nubimetrics.docx",
     type: "manual",
     status: "completed",
     chunk_count: 8,
   },
   {
+    id: "src-3",
     name: "Grabación Sprint 12",
     type: "transcript",
     status: "completed",

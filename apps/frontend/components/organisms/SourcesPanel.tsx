@@ -1,25 +1,40 @@
 /**
  * SourcesPanel.tsx — Organism component (uses useSources hook).
  *
- * Tasks: T2-11 (implementation for T2-10 RED tests), T2-13 (Skeleton polish)
- * Spec: R-DP-01 through R-DP-06
+ * Tasks: T2-11 (implementation for T2-10 RED tests), T2-13 (Skeleton polish);
+ * Phase 19 (web-source-upload-and-delete) adds the delete flow.
+ * Spec: R-DP-01 through R-DP-06, delete-affordance-gated-by-delete-tier
  *
- * Renders the read-only Documents panel for the /sources page.
- * Four states:
+ * Renders the Documents panel for the /sources page.
+ * Four fetch states:
  *   - no projectId       → "Seleccioná un proyecto" prompt (R-DP-04) — does NOT call API
  *   - loading            → Skeleton rows (R-DP-05) [T2-13: shadcn Skeleton]
  *   - error              → "Error al cargar las fuentes" (R-DP-06)
  *   - empty []           → "No hay fuentes ingresadas aún" (R-DP-03)
  *   - data               → <SourceList /> (R-DP-01)
  *
- * ORGANISM: reads useSources hook. SourceList sub-component is a pure molecule.
- * NO delete/edit/re-ingest controls — read-only.
+ * Delete affordance (web-source-upload-and-delete, MF-10): gated by
+ * `useCan("DELETE", projectId ?? "")` — `canDo` fails closed without a real
+ * projectId, mirroring CreateSourceForm's `useCan("WRITE", activeProjectId ?? "")`.
+ * The control is ABSENT (not disabled) for every role without the DELETE
+ * tier (org_admin/project_manager only) — create and delete are
+ * intentionally asymmetric (an analyst can create a source they cannot
+ * remove). On a delete error the dialog stays OPEN and the list query is NOT
+ * invalidated (design.md D13/CF-2) — a 409 means a concurrent ingest holds
+ * the row lock and is retryable.
+ *
+ * ORGANISM: reads useSources/useDeleteSource/useCan. SourceList and
+ * DeleteConfirmDialog stay pure molecules.
  */
 
 "use client";
 
+import { useState } from "react";
 import { useSources } from "@/lib/api/useSources";
+import { useDeleteSource } from "@/lib/api/useDeleteSource";
+import { useCan } from "@/lib/auth/useCan";
 import { SourceList } from "@/components/molecules/SourceList";
+import { DeleteConfirmDialog } from "@/components/molecules/DeleteConfirmDialog";
 import { Skeleton } from "@/components/ui/skeleton";
 
 // ---------------------------------------------------------------------------
@@ -40,6 +55,57 @@ interface SourcesPanelProps {
  */
 export function SourcesPanel({ projectId }: SourcesPanelProps) {
   const { data, isLoading, isError, isSuccess } = useSources(projectId);
+  const canDelete = useCan("DELETE", projectId ?? "");
+  const deleteMutation = useDeleteSource();
+
+  // RISK-001 + READABILITY-005: SNAPSHOT {id, name} when the dialog opens
+  // instead of re-deriving the name from live query data on every render.
+  // Deriving it live (`data?.find(...)`) degrades to `¿Eliminar ""?` the
+  // moment the row leaves `data` while the dialog is deliberately held open
+  // after an error (design.md D13) — losing the naming guarantee
+  // DeleteConfirmDialog documents as mandatory exactly when it matters most.
+  const [pendingDelete, setPendingDelete] = useState<{ id: string; name: string } | null>(
+    null
+  );
+
+  // Read `.status` without importing lib/api/client.ts's ApiError class
+  // directly — components MUST NOT import that module, INCLUDING type-only
+  // imports. The boundary check (tests/unit/ChatPanel.test.tsx and
+  // useQueryKnowledge.test.ts) is a regex —
+  // `/^import\s+.*from\s+['"][@./]*lib\/api\/client['"]/m` — that matches
+  // ANY import line from this path, `import type { X } from "..."` included.
+  // Do NOT "clean up" this cast into a real `ApiError` type import; it would
+  // fail that check. The shape is the same either way.
+  const deleteErrorStatus = deleteMutation.isError
+    ? (deleteMutation.error as { status?: number } | null)?.status ?? null
+    : null;
+
+  function handleRequestDelete(sourceId: string) {
+    deleteMutation.reset();
+    const source = data?.find((s) => s.id === sourceId);
+    setPendingDelete({ id: sourceId, name: source?.name ?? "" });
+  }
+
+  function handleDialogOpenChange(open: boolean) {
+    if (!open) {
+      setPendingDelete(null);
+      deleteMutation.reset();
+    }
+  }
+
+  function handleConfirmDelete() {
+    if (!pendingDelete || !projectId) return;
+    deleteMutation.mutate(
+      { project_id: projectId, source_id: pendingDelete.id },
+      {
+        onSuccess: () => {
+          setPendingDelete(null);
+        },
+        // onError: deliberately do nothing here — the dialog stays open and
+        // the error is surfaced via deleteErrorStatus/hasError (design.md D13).
+      }
+    );
+  }
 
   // R-DP-04 — no project selected
   if (!projectId) {
@@ -91,7 +157,19 @@ export function SourcesPanel({ projectId }: SourcesPanelProps) {
   // R-DP-01 — render source list
   return (
     <div data-testid="sources-list-container">
-      <SourceList sources={data ?? []} />
+      <SourceList
+        sources={data ?? []}
+        onRequestDelete={canDelete ? handleRequestDelete : undefined}
+      />
+      <DeleteConfirmDialog
+        open={pendingDelete !== null}
+        sourceName={pendingDelete?.name ?? ""}
+        onConfirm={handleConfirmDelete}
+        onOpenChange={handleDialogOpenChange}
+        isPending={deleteMutation.isPending}
+        hasError={deleteMutation.isError}
+        errorStatus={deleteErrorStatus}
+      />
     </div>
   );
 }

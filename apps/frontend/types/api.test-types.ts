@@ -301,6 +301,7 @@ const sourceSummary: SourceSummary = {
   type: "manual",
   status: "completed",
   chunk_count: 12,
+  id: "src-1",
 };
 
 const sourceSummaryZeroChunks: SourceSummary = {
@@ -308,6 +309,7 @@ const sourceSummaryZeroChunks: SourceSummary = {
   type: "google_drive",
   status: "queued",
   chunk_count: 0,
+  id: "src-2",
 };
 
 // ---------------------------------------------------------------------------
@@ -326,16 +328,19 @@ const listSourcesResponseEmpty: ListSourcesResponse = {
 // ---------------------------------------------------------------------------
 
 // extra field rejected — SourceSummary has no `extra` field
+// `id` is present so this fails ONLY for the excess-field reason, not a missing `id`.
 // @ts-expect-error excess field `extra` must be rejected by SourceSummary
-const _badSourceSummaryExtraField: SourceSummary = { name: "x", type: "manual", status: "completed", chunk_count: 1, extra: "bad" };
+const _badSourceSummaryExtraField: SourceSummary = { name: "x", type: "manual", status: "completed", chunk_count: 1, id: "src-x", extra: "bad" };
 
 // invalid status string not in union
+// `id` is present so this fails ONLY for the invalid-status reason, not a missing `id`.
 // @ts-expect-error status "unknown_status" is not in SourceStatus union
-const _badSourceSummaryInvalidStatus: SourceSummary = { name: "x", type: "manual", status: "unknown_status", chunk_count: 0 };
+const _badSourceSummaryInvalidStatus: SourceSummary = { name: "x", type: "manual", status: "unknown_status", chunk_count: 0, id: "src-x" };
 
 // chunk_count must be number, not string
+// `id` is present so this fails ONLY for the chunk_count reason, not a missing `id`.
 // @ts-expect-error chunk_count must be a number, not a string
-const _badSourceSummaryChunkCountString: SourceSummary = { name: "x", type: "manual", status: "completed", chunk_count: "twelve" };
+const _badSourceSummaryChunkCountString: SourceSummary = { name: "x", type: "manual", status: "completed", chunk_count: "twelve", id: "src-x" };
 
 // ---------------------------------------------------------------------------
 // Export all fixtures to prevent "unused variable" errors

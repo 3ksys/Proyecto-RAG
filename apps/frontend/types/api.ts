@@ -195,13 +195,19 @@ export type SourceStatus =
 /**
  * SourceSummary — one source entry returned by GET /projects/{project_id}/sources.
  * Mirrors the SourceSummary Pydantic model in api/schemas/sources.py.
- * Spec R-GS-07: { name, type (SourceType), status (SourceStatus), chunk_count }
+ * Spec R-GS-07: { name, type (SourceType), status (SourceStatus), chunk_count, id }
+ *
+ * `id` (web-source-upload-and-delete): the source's unique identifier, required
+ * so a specific row can be targeted for deletion. Declared LAST to mirror the
+ * backend's `_LIST_SOURCES_SQL` column order (appended last, no existing
+ * positional mapping shifts).
  */
 export interface SourceSummary {
   name: string;
   type: SourceType;
   status: SourceStatus;
   chunk_count: number;
+  id: string;
 }
 
 /**
@@ -211,6 +217,37 @@ export interface SourceSummary {
  */
 export interface ListSourcesResponse {
   sources: SourceSummary[];
+}
+
+// ---------------------------------------------------------------------------
+// GET /projects/{project_id}/sources/formats
+// ---------------------------------------------------------------------------
+
+/**
+ * SupportedFormat — one entry in the supported-formats list.
+ * Mirrors the SupportedFormat Pydantic model in api/schemas/formats.py.
+ *
+ * This is the ONLY source of truth for the manual-upload content_type
+ * selector — never hardcode a MIME list in frontend source (frozen decision 4,
+ * spec text-parsers §registry-enumeration-is-the-single-source-of-truth).
+ */
+export interface SupportedFormat {
+  content_type: string;
+  label: string;
+  extensions: string[];
+}
+
+/**
+ * SupportedFormatsResponse — response body for
+ * GET /projects/{project_id}/sources/formats.
+ * Mirrors SupportedFormatsResponse Pydantic model.
+ *
+ * `max_bytes` single-sources the upload size cap so the frontend never
+ * hardcodes it either.
+ */
+export interface SupportedFormatsResponse {
+  formats: SupportedFormat[];
+  max_bytes: number;
 }
 
 // ---------------------------------------------------------------------------

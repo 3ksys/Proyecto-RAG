@@ -2,8 +2,11 @@
  * SourceList.test.tsx — Strict TDD (RED first, then GREEN via T2-11).
  *
  * Tests for SourceList pure molecule: props-only, no hooks, no store.
- * Tasks: T2-10 (RED), T2-11 (IMPL makes this GREEN).
- * Spec: R-DP-01, R-DP-02
+ * Tasks: T2-10 (RED), T2-11 (IMPL makes this GREEN); Phase 19 (web-source-upload-and-delete)
+ * revises the delete-affordance assertions below — the delete control now
+ * renders ONLY when `onRequestDelete` is supplied (delete-affordance-gated-by-delete-tier),
+ * so every OTHER caller of this component is unaffected (no prop = no change).
+ * Spec: R-DP-01, R-DP-02, delete-affordance-gated-by-delete-tier, source-list-keyed-by-source-id
  *
  * Tests:
  *   test_renders_source_name
@@ -15,23 +18,26 @@
  *   test_renders_chunk_count_number
  *   test_renders_dash_when_chunk_count_is_zero
  *   test_renders_without_provider_pure
- *   test_no_delete_button
+ *   test_no_delete_button (revised: absent WITHOUT onRequestDelete)
+ *   test_delete_button_present_with_onRequestDelete_and_click_passes_source_id
  *   test_no_edit_button
+ *   test_rows_keyed_and_referenced_by_id_not_name_type_composite
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { SourceSummary } from "@/types/api";
 
 // Import will fail (RED) until SourceList is implemented in T2-11
 import { SourceList } from "@/components/molecules/SourceList";
 
 const MOCK_SOURCES: SourceSummary[] = [
-  { name: "Meeting Notes Q1", type: "manual", status: "completed", chunk_count: 12 },
-  { name: "Drive Folder", type: "google_drive", status: "failed", chunk_count: 3 },
-  { name: "Video Transcript", type: "video", status: "queued", chunk_count: 0 },
-  { name: "Open Project WP", type: "openproject", status: "processing", chunk_count: 7 },
-  { name: "Pending Audio", type: "transcript", status: "pending_transcription", chunk_count: 0 },
+  { id: "src-1", name: "Meeting Notes Q1", type: "manual", status: "completed", chunk_count: 12 },
+  { id: "src-2", name: "Drive Folder", type: "google_drive", status: "failed", chunk_count: 3 },
+  { id: "src-3", name: "Video Transcript", type: "video", status: "queued", chunk_count: 0 },
+  { id: "src-4", name: "Open Project WP", type: "openproject", status: "processing", chunk_count: 7 },
+  { id: "src-5", name: "Pending Audio", type: "transcript", status: "pending_transcription", chunk_count: 0 },
 ];
 
 describe("SourceList — pure molecule", () => {
@@ -100,9 +106,40 @@ describe("SourceList — pure molecule", () => {
   });
 
   it("test_no_delete_button", () => {
+    // Revised (Phase 19, web-source-upload-and-delete): the delete control is
+    // absent when `onRequestDelete` is NOT supplied — every existing caller
+    // that doesn't pass it stays exactly as before (delete-affordance-gated-by-delete-tier).
     render(<SourceList sources={MOCK_SOURCES} />);
-    // Read-only panel: NO delete controls (R-DP-01)
     expect(screen.queryByRole("button", { name: /eliminar|delete|borrar/i })).not.toBeInTheDocument();
+  });
+
+  it("test_delete_button_present_with_onRequestDelete_and_click_passes_source_id", async () => {
+    const user = userEvent.setup();
+    const onRequestDelete = vi.fn();
+    render(<SourceList sources={MOCK_SOURCES} onRequestDelete={onRequestDelete} />);
+
+    const deleteButtons = screen.getAllByRole("button", { name: /eliminar|delete|borrar/i });
+    expect(deleteButtons.length).toBe(MOCK_SOURCES.length);
+
+    await user.click(deleteButtons[0]);
+    expect(onRequestDelete).toHaveBeenCalledWith(MOCK_SOURCES[0].id);
+  });
+
+  it("test_rows_keyed_and_referenced_by_id_not_name_type_composite", async () => {
+    const user = userEvent.setup();
+    const onRequestDelete = vi.fn();
+    const duplicateNameSources: SourceSummary[] = [
+      { id: "src-dup-1", name: "smoke-doc", type: "manual", status: "completed", chunk_count: 1 },
+      { id: "src-dup-2", name: "smoke-doc", type: "manual", status: "completed", chunk_count: 2 },
+    ];
+    render(<SourceList sources={duplicateNameSources} onRequestDelete={onRequestDelete} />);
+
+    const deleteButtons = screen.getAllByRole("button", { name: /eliminar|delete|borrar/i });
+    expect(deleteButtons.length).toBe(2);
+
+    await user.click(deleteButtons[1]);
+    expect(onRequestDelete).toHaveBeenCalledWith("src-dup-2");
+    expect(onRequestDelete).not.toHaveBeenCalledWith("src-dup-1");
   });
 
   it("test_no_edit_button", () => {

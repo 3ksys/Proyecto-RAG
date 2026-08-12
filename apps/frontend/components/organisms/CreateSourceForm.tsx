@@ -3,11 +3,14 @@
  *
  * Integrates SourceTypeSelector + SourceConfigFields + name field.
  * Client-side validation mirrors the backend discriminated union (defensive).
- * Submit -> useCreateSource.mutate({project_id, name, config}) -> shows 201 queued result.
+ * Submit -> useCreateSource.mutate({project_id, name, config}) -> shows 201 queued result
+ * for the 4 non-manual types; `manual` -> useUploadSource.mutate({..., file}) (FormData)
+ * instead (design.md D5/D11 — manual is upload-only; the JSON manual path is a
+ * knowingly retained, separate failing path this change does not touch).
  * DOES NOT poll /jobs.
  * Hidden entirely when useCan('WRITE') returns false (viewer RBAC).
  *
- * Design §5, §0 (AD-B6-4, AD-B6-5)
+ * Design §5, §0 (AD-B6-4, AD-B6-5); web-source-upload-and-delete D5/D10/D11
  * Spec requirements: create-source-form-*, rbac-viewer-no-ve-el-form,
  *                    queued-status-renderizado-sin-polling, frontera-arquitectonica-*
  *
@@ -23,12 +26,18 @@ import { useState } from "react";
 import { SourceTypeSelector } from "@/components/atoms/SourceTypeSelector";
 import { SourceConfigFields } from "@/components/molecules/SourceConfigFields";
 import { useCreateSource } from "@/lib/api/useCreateSource";
+import { useUploadSource } from "@/lib/api/useUploadSource";
+import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
 import { useCan } from "@/lib/auth/useCan";
 import { useActiveProjectId } from "@/stores/projectStore";
 import type { SourceType, SourceConfig } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Required fields per source type — mirrors backend discriminated union
+//
+// `manual` no longer requires a text `filename` (SEV-004/D11): the file
+// itself is validated separately (see `validate()`'s file-presence check)
+// because it lives in `selectedFile` state, not in `configValues`.
 // ---------------------------------------------------------------------------
 
 const REQUIRED_CONFIG_FIELDS: Record<SourceType, string[]> = {
@@ -36,8 +45,44 @@ const REQUIRED_CONFIG_FIELDS: Record<SourceType, string[]> = {
   openproject: ["project_identifier", "api_url"],
   transcript: ["meeting_id"],
   video: ["video_url"],
-  manual: ["filename", "content_type"],
+  manual: ["content_type"],
 };
+
+// ---------------------------------------------------------------------------
+// Mutation error copy (RELI-001 + RESIL-101) — a pure function mapping the
+// failed mutation's HTTP status to distinct, user-visible copy. Mirrors the
+// SAME shape as DeleteConfirmDialog's errorMessageFor (status in, copy out)
+// rather than inventing a second pattern. Unlike that dialog's helper, this
+// one is TOTAL: every status (including null/unknown, e.g. a network
+// failure with no HTTP response) resolves to a message — no failure path
+// may render nothing (that silence was the CRITICAL defect this fixes).
+// ---------------------------------------------------------------------------
+
+function formatMaxBytesLabel(maxBytes: number | undefined): string {
+  if (!maxBytes) return "el límite permitido";
+  const mib = maxBytes / (1024 * 1024);
+  const rounded = Number.isInteger(mib) ? mib : Math.round(mib * 10) / 10;
+  return `${rounded} MiB`;
+}
+
+function submitErrorMessageFor(
+  status: number | null | undefined,
+  maxBytes: number | undefined
+): string {
+  if (status === 413) {
+    return `El archivo supera el tamaño máximo permitido (${formatMaxBytesLabel(maxBytes)}). Elegí un archivo más chico y volvé a intentar.`;
+  }
+  if (status === 415) {
+    return "El tipo de contenido del archivo no está soportado. Elegí otro archivo o tipo.";
+  }
+  if (status === 422 || status === 400) {
+    return "La solicitud no es válida. Revisá los datos ingresados e intentá de nuevo.";
+  }
+  if (status === 403 || status === 401) {
+    return "No tenés permisos para realizar esta acción.";
+  }
+  return "No se pudo crear la fuente. Intentá de nuevo más tarde.";
+}
 
 // ---------------------------------------------------------------------------
 // CreateSourceForm
@@ -46,12 +91,37 @@ const REQUIRED_CONFIG_FIELDS: Record<SourceType, string[]> = {
 export function CreateSourceForm() {
   const activeProjectId = useActiveProjectId();
   const canWrite = useCan("WRITE", activeProjectId ?? "");
-  const { mutate, isPending, isSuccess, data } = useCreateSource();
+  const { mutate, isPending, isSuccess, isError, error, data } = useCreateSource();
+  const {
+    mutate: uploadMutate,
+    isPending: uploadIsPending,
+    isSuccess: uploadIsSuccess,
+    isError: uploadIsError,
+    error: uploadError,
+    data: uploadData,
+  } = useUploadSource();
+  const { data: formatsData, isLoading: formatsIsLoading, isError: formatsIsError } =
+    useSupportedFormats(activeProjectId);
 
   const [name, setName] = useState("");
   const [sourceType, setSourceType] = useState<SourceType>("google_drive");
   const [configValues, setConfigValues] = useState<Record<string, string>>({});
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [fileInputResetKey, setFileInputResetKey] = useState(0);
+
+  const isManual = sourceType === "manual";
+  const activeIsPending = isManual ? uploadIsPending : isPending;
+  const activeIsSuccess = isManual ? uploadIsSuccess : isSuccess;
+  const activeData = isManual ? uploadData : data;
+  const activeIsError = isManual ? uploadIsError : isError;
+  // Read `.status` without importing lib/api/client.ts's ApiError class
+  // directly — components MUST NOT import that module, INCLUDING type-only
+  // imports (see SourcesPanel.tsx for the exact boundary-test constraint
+  // that forces this cast). The shape is the same either way.
+  const activeErrorStatus = activeIsError
+    ? (((isManual ? uploadError : error) as { status?: number } | null)?.status ?? null)
+    : null;
 
   // No project selected yet — prompt the user to select one first
   if (!activeProjectId) {
@@ -84,6 +154,13 @@ export function CreateSourceForm() {
       }
     }
 
+    // manual: the file lives in separate state (`selectedFile`), not in
+    // `configValues` — validated here instead of via REQUIRED_CONFIG_FIELDS
+    // (SEV-004/D11).
+    if (sourceType === "manual" && !selectedFile) {
+      newErrors["file"] = "El archivo es requerido / file is required";
+    }
+
     setErrors(newErrors);
     return Object.keys(newErrors).length === 0;
   }
@@ -103,6 +180,9 @@ export function CreateSourceForm() {
       case "video":
         return { type: "video", video_url: configValues["video_url"] ?? "" };
       case "manual":
+        // Unreachable on the upload path (handleSubmit routes "manual" to
+        // useUploadSource before buildConfig() is ever called for it) — kept
+        // only so this switch stays exhaustive over SourceType (design.md D11).
         return {
           type: "manual",
           filename: configValues["filename"] ?? "",
@@ -115,6 +195,32 @@ export function CreateSourceForm() {
     e.preventDefault();
 
     if (!validate()) return;
+
+    if (sourceType === "manual") {
+      if (!selectedFile) return; // validate() already guards this; defensive only
+      uploadMutate(
+        {
+          project_id: activeProjectId ?? "",
+          name: name.trim(),
+          content_type: configValues["content_type"] ?? "",
+          file: selectedFile,
+        },
+        {
+          onSuccess: () => {
+            setName("");
+            setConfigValues({});
+            setSelectedFile(null);
+            setErrors({});
+            // RESIL-105: the native <input type="file"> is uncontrolled, so
+            // clearing `selectedFile` state alone leaves the browser still
+            // displaying the previous filename. Bump the reset key to force
+            // SourceConfigFields (and its file input) to remount.
+            setFileInputResetKey((k) => k + 1);
+          },
+        }
+      );
+      return;
+    }
 
     const config = buildConfig();
     mutate(
@@ -134,9 +240,14 @@ export function CreateSourceForm() {
     setConfigValues((prev) => ({ ...prev, ...(partial as Record<string, string>) }));
   }
 
+  function handleFileChange(file: File | null) {
+    setSelectedFile(file);
+  }
+
   function handleTypeChange(type: SourceType) {
     setSourceType(type);
     setConfigValues({});
+    setSelectedFile(null);
     setErrors({});
   }
 
@@ -145,7 +256,7 @@ export function CreateSourceForm() {
       <h2 className="mb-4 text-lg font-semibold text-gray-900">Crear fuente</h2>
 
       {/* Success: show queued result WITHOUT polling */}
-      {isSuccess && data && (
+      {activeIsSuccess && activeData && (
         <div
           className="mb-4 rounded-md border border-green-200 bg-green-50 p-4"
           role="status"
@@ -154,12 +265,12 @@ export function CreateSourceForm() {
             Fuente creada correctamente
           </p>
           <p className="mt-1 text-sm text-green-700">
-            ID: <span className="font-mono">{data.source_id}</span>
+            ID: <span className="font-mono">{activeData.source_id}</span>
           </p>
           <p className="mt-1 text-sm text-green-700">
             Estado:{" "}
-            <span className="font-mono font-medium">{data.status}</span>{" "}
-            {data.status === "queued" && (
+            <span className="font-mono font-medium">{activeData.status}</span>{" "}
+            {activeData.status === "queued" && (
               <span className="text-xs text-green-600">(En cola)</span>
             )}
           </p>
@@ -194,9 +305,15 @@ export function CreateSourceForm() {
 
         {/* Conditional config fields */}
         <SourceConfigFields
+          key={fileInputResetKey}
           sourceType={sourceType}
           onChange={handleConfigChange}
           values={configValues}
+          onFileChange={handleFileChange}
+          selectedFileName={selectedFile?.name}
+          formats={formatsData?.formats}
+          formatsLoading={formatsIsLoading}
+          formatsError={formatsIsError}
         />
 
         {/* Config field errors */}
@@ -208,15 +325,38 @@ export function CreateSourceForm() {
           ) : null
         )}
 
+        {/* manual: file-presence error (the file lives outside REQUIRED_CONFIG_FIELDS) */}
+        {isManual && errors["file"] && (
+          <p className="text-xs text-red-600" role="alert">
+            {errors["file"]}
+          </p>
+        )}
+
+        {/* Mutation error (RELI-001 + RESIL-101): every rejected submission
+            — create OR upload — MUST render distinct, status-specific copy.
+            The selected file/config values are intentionally left untouched
+            so a retry is one click away. */}
+        {activeIsError && (
+          <div
+            className="rounded-md border border-danger/30 bg-danger/5 p-3"
+            role="alert"
+            data-testid="submit-error-message"
+          >
+            <p className="text-sm text-danger">
+              {submitErrorMessageFor(activeErrorStatus, formatsData?.max_bytes)}
+            </p>
+          </div>
+        )}
+
         {/* Submit button */}
         <button
           type="submit"
-          disabled={isPending}
-          aria-busy={isPending}
+          disabled={activeIsPending}
+          aria-busy={activeIsPending}
           data-testid="add-source-btn"
           className="w-full rounded-md bg-cta px-4 py-2 text-sm font-medium text-cta-foreground shadow-sm hover:bg-cta-hover focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 disabled:cursor-not-allowed"
         >
-          {isPending ? "Cargando..." : "Crear fuente"}
+          {activeIsPending ? "Cargando..." : "Crear fuente"}
         </button>
       </form>
     </div>

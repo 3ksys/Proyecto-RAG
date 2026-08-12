@@ -58,7 +58,8 @@ function SourcesPageContent() {
         />
       </section>
 
-      {/* DocumentsPanel (read-only) — shows ingested sources for the active project */}
+      {/* SourcesPanel — shows ingested sources for the active project, with
+          a delete affordance gated by the DELETE permission tier */}
       <section aria-label="Documentos ingresados" className="mb-6">
         <h2 className="mb-3 text-lg font-semibold text-foreground">Documentos ingresados</h2>
         <SourcesPanel projectId={activeProjectId} />

@@ -257,3 +257,73 @@ describe("apiClient — RFC 7807 parsing", () => {
     expect(headers["Authorization"]).toBe(`Bearer ${VALID_JWT}`);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Scenario: FormData body — Content-Type must be OMITTED so the browser can
+// generate the multipart boundary itself (Phase 13, design.md client.ts:57-60).
+// ---------------------------------------------------------------------------
+
+describe("apiClient — FormData body handling", () => {
+  it("test_api_client_omits_content_type_for_formdata_body", async () => {
+    authStore.getState().setSession(VALID_JWT);
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(makeFetchResponse(201, { ok: true }));
+
+    const form = new FormData();
+    form.append("name", "doc.pdf");
+    form.append("content_type", "application/pdf");
+    form.append("file", new Blob(["hi"]), "doc.pdf");
+
+    await apiClient("/projects/proj-1/sources/upload", {
+      method: "POST",
+      body: form,
+    });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = (options.headers as Record<string, string>) ?? {};
+    expect(headers["Content-Type"]).toBeUndefined();
+    // Authorization must still be attached for a FormData request
+    expect(headers["Authorization"]).toBe(`Bearer ${VALID_JWT}`);
+    expect(options.body).toBe(form);
+  });
+
+  it("test_api_client_still_sets_json_content_type_for_non_formdata_body", async () => {
+    authStore.getState().setSession(VALID_JWT);
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(makeFetchResponse(200, { ok: true }));
+
+    await apiClient("/query", { method: "POST", body: JSON.stringify({}) });
+
+    const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = options.headers as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("application/json");
+    expect(headers["Authorization"]).toBe(`Bearer ${VALID_JWT}`);
+  });
+
+  it("test_api_client_explicit_content_type_header_wins_over_formdata_default", async () => {
+    authStore.getState().setSession(VALID_JWT);
+
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(makeFetchResponse(201, { ok: true }));
+
+    const form = new FormData();
+    form.append("name", "doc.pdf");
+
+    // An explicit caller-supplied Content-Type must still win, even for FormData.
+    await apiClient("/projects/proj-1/sources/upload", {
+      method: "POST",
+      body: form,
+      headers: { "Content-Type": "multipart/form-data; boundary=custom" },
+    });
+
+    const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const headers = options.headers as Record<string, string>;
+    expect(headers["Content-Type"]).toBe("multipart/form-data; boundary=custom");
+  });
+});
