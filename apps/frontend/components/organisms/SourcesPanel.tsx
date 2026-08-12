@@ -19,9 +19,14 @@
  * The control is ABSENT (not disabled) for every role without the DELETE
  * tier (org_admin/project_manager only) — create and delete are
  * intentionally asymmetric (an analyst can create a source they cannot
- * remove). On a delete error the dialog stays OPEN and the list query is NOT
- * invalidated (design.md D13/CF-2) — a 409 means a concurrent ingest holds
- * the row lock and is retryable.
+ * remove). On a delete error the dialog stays OPEN; the list query is
+ * invalidated ONLY on a timeout (design.md D5 — sources-debt-paydown — the
+ * outcome is genuinely unknown, so a targeted refetch tells the truth either
+ * way) and left untouched for any other failure (design.md D13/CF-2) — a 409
+ * means a concurrent ingest holds the row lock and is retryable. (R2-003/
+ * R2-004 review correction: this used to claim the list is NEVER
+ * invalidated on error, which went stale the moment the timeout
+ * invalidation was added to useDeleteSource.)
  *
  * ORGANISM: reads useSources/useDeleteSource/useCan. SourceList and
  * DeleteConfirmDialog stay pure molecules.
@@ -68,17 +73,19 @@ export function SourcesPanel({ projectId }: SourcesPanelProps) {
     null
   );
 
-  // Read `.status` without importing lib/api/client.ts's ApiError class
-  // directly — components MUST NOT import that module, INCLUDING type-only
-  // imports. The boundary check (tests/unit/ChatPanel.test.tsx and
-  // useQueryKnowledge.test.ts) is a regex —
-  // `/^import\s+.*from\s+['"][@./]*lib\/api\/client['"]/m` — that matches
-  // ANY import line from this path, `import type { X } from "..."` included.
-  // Do NOT "clean up" this cast into a real `ApiError` type import; it would
-  // fail that check. The shape is the same either way.
+  // Read `.status`/`.timeout` without importing lib/api/client.ts's ApiError
+  // / ApiTimeoutError classes directly — components MUST NOT import that
+  // module, INCLUDING type-only imports. The boundary check
+  // (tests/unit/ChatPanel.test.tsx and useQueryKnowledge.test.ts) is a
+  // regex — `/^import\s+.*from\s+['"][@./]*lib\/api\/client['"]/m` — that
+  // matches ANY import line from this path, `import type { X } from "..."`
+  // included. Do NOT "clean up" these casts into real type imports; it would
+  // fail that check. The shape is the same either way (design.md D3).
   const deleteErrorStatus = deleteMutation.isError
     ? (deleteMutation.error as { status?: number } | null)?.status ?? null
     : null;
+  const deleteTimedOut =
+    (deleteMutation.error as { timeout?: boolean } | null)?.timeout === true;
 
   function handleRequestDelete(sourceId: string) {
     deleteMutation.reset();
@@ -169,6 +176,7 @@ export function SourcesPanel({ projectId }: SourcesPanelProps) {
         isPending={deleteMutation.isPending}
         hasError={deleteMutation.isError}
         errorStatus={deleteErrorStatus}
+        isTimeout={deleteTimedOut}
       />
     </div>
   );

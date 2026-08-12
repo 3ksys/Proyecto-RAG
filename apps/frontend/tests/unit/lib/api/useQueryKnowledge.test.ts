@@ -16,6 +16,7 @@ import React from "react";
 // Mock client.ts — the fetch wrapper
 vi.mock("@/lib/api/client", () => ({
   apiClient: vi.fn(),
+  QUERY_TIMEOUT_MS: 30_000,
   ApiError: class ApiError extends Error {
     constructor(
       public status: number,
@@ -78,14 +79,42 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    expect(apiClient).toHaveBeenCalledWith("/query", {
-      method: "POST",
-      body: JSON.stringify({
-        project_id: "p1",
-        question: "¿qué es un acorde?",
-        top_k: 10,
-      }),
+    expect(apiClient).toHaveBeenCalledWith(
+      "/query",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: "p1",
+          question: "¿qué es un acorde?",
+          top_k: 10,
+        }),
+      },
+      expect.any(Number)
+    );
+  });
+
+  // Task 2.4 — /query has its own SLA-derived tier (design.md D1: 15x the
+  // documented P95 of 2000ms), distinct from the generic default.
+  it("test_use_query_knowledge_passes_query_timeout_ms_to_api_client", async () => {
+    const { QUERY_TIMEOUT_MS } = await import("@/lib/api/client");
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
     });
+
+    await act(async () => {
+      result.current.mutate({ project_id: "p1", question: "q" });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const [, , timeoutMs] = vi.mocked(apiClient).mock.calls[0] as [
+      string,
+      RequestInit,
+      number,
+    ];
+    expect(timeoutMs).toBe(QUERY_TIMEOUT_MS);
   });
 
   it("test_use_query_knowledge_is_pending_during_request", async () => {

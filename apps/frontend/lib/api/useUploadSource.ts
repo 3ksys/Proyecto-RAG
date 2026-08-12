@@ -9,17 +9,32 @@
  * isFormData branch (Phase 13) lets the browser generate the multipart
  * boundary.
  *
+ * Bound by UPLOAD_TIMEOUT_MS (design.md D1/D2, sources-debt-paydown) — a
+ * 25 MiB multipart upload must not share a bound with GET /projects; the
+ * 180s figure assumes a ~1.16 Mbps minimum sustained uplink for the cap.
+ * On a timeout the outcome is UNKNOWN (the file, source row and ingestion
+ * job may already exist server-side, D5) — CreateSourceForm surfaces
+ * non-committal copy, never a claim the upload did not happen (review
+ * correction, SEV-UPLOAD-TIMEOUT-COMMITTAL). `onError` mirrors
+ * useDeleteSource's equivalent guard: on an `ApiTimeoutError` specifically,
+ * it invalidates `["sources", project_id]` as a targeted refetch — never a
+ * retry, no second upload is ever issued — so a source that may already
+ * exist server-side becomes visible instead of silently missing from the
+ * list. A confirmed `ApiError` (413/415/422/...) does NOT invalidate: the
+ * outcome there is CONFIRMED, not unknown, so there is nothing to refetch.
+ *
  * Token is attached by lib/api/client.ts — this hook MUST NOT import
  * lib/auth/ directly. Architectural boundary: components MUST NOT import
  * this file's sibling client.ts directly — they use this hook via its React
  * interface.
  *
- * Spec requirement: use-upload-source-mutation-multipart
+ * Spec requirement: use-upload-source-mutation-multipart,
+ * upload-timeout-surfaces-distinct-non-committal-copy
  */
 
-import { useMutation } from "@tanstack/react-query";
-import { apiClient } from "@/lib/api/client";
-import type { ApiError } from "@/lib/api/client";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { apiClient, UPLOAD_TIMEOUT_MS, isTimeoutError } from "@/lib/api/client";
+import type { ApiRequestError } from "@/lib/api/client";
 import type { CreateSourceResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
@@ -45,10 +60,13 @@ export interface UploadSourceVariables {
  * Throws: ApiError on non-2xx — 413 (over the cap), 415 (unsupported
  * content_type), 422 (missing/invalid part), 403, 401 all relay through with
  * their real HTTP status on the thrown error (never flattened to a generic
- * message).
+ * message); or ApiTimeoutError if the request does not settle within
+ * UPLOAD_TIMEOUT_MS.
  */
 export function useUploadSource() {
-  return useMutation<CreateSourceResponse, ApiError, UploadSourceVariables>({
+  const queryClient = useQueryClient();
+
+  return useMutation<CreateSourceResponse, ApiRequestError, UploadSourceVariables>({
     mutationFn: async ({ project_id, name, content_type, file }) => {
       const body = new FormData();
       body.append("name", name);
@@ -60,8 +78,14 @@ export function useUploadSource() {
         {
           method: "POST",
           body,
-        }
+        },
+        UPLOAD_TIMEOUT_MS
       );
+    },
+    onError: (error, { project_id }) => {
+      if (isTimeoutError(error)) {
+        queryClient.invalidateQueries({ queryKey: ["sources", project_id] });
+      }
     },
   });
 }
