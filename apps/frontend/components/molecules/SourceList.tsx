@@ -1,8 +1,10 @@
 /**
  * SourceList.tsx — Pure molecule component.
  *
- * Tasks: T2-11 (implementation for T2-10 RED tests); Phase 19 (web-source-upload-and-delete)
- * Spec: R-DP-01, R-DP-02, delete-affordance-gated-by-delete-tier, source-list-keyed-by-source-id
+ * Tasks: T2-11 (implementation for T2-10 RED tests); Phase 19 (web-source-upload-and-delete);
+ * sources-debt-paydown slice B (task 3.8) adds the failure reason + correlation id.
+ * Spec: R-DP-01, R-DP-02, delete-affordance-gated-by-delete-tier, source-list-keyed-by-source-id,
+ *       failed-source-shows-reason-and-correlation-id
  *
  * Renders a list of SourceSummary items — read-only unless the caller
  * supplies `onRequestDelete` (see the delete control note below). Each row
@@ -11,6 +13,16 @@
  *   - type badge (SourceType)
  *   - status badge (color-coded via token language)
  *   - chunk_count (integer, or '—' if 0)
+ *   - when status === "failed": a closed-set failure reason (`failureReasonFor`,
+ *     total on any input including `null`/`undefined` — never raw server text)
+ *     plus a correlation id (the source's own `id`, first 8 chars, full id in
+ *     `title`) an operator can use to find the raw diagnostic — either via
+ *     `SELECT config->>'error' FROM sources WHERE id = '<uuid>'` (always
+ *     real, regardless of failure class), or by grepping worker logs, WHICH
+ *     ONLY CARRY THE SOURCE ID for failure sites that actually log it (see
+ *     `application/use_cases/ingest_document.py`'s `_logger.warning` calls,
+ *     added by the same review correction that documented this gap —
+ *     RESIL-003; `enqueue_failed`/`invalid_job_payload` already logged it).
  *
  * Status color mapping (Phase-1 Tekiio tokens):
  *   completed          → success (green)
@@ -68,6 +80,45 @@ const TYPE_LABELS: Record<SourceType, string> = {
 };
 
 // ---------------------------------------------------------------------------
+// failureReasonFor — closed-set voseo copy map (sources-debt-paydown, D7/U1)
+//
+// TOTAL on any input, mirroring the same shape as CreateSourceForm's
+// submitErrorMessageFor / DeleteConfirmDialog's errorMessageFor (mapping IN,
+// copy OUT — never the raw value). A code outside the known 4 keys — including
+// the server's own "unknown" fallback, `null`, and `undefined` (a legacy row
+// that predates this field) — ALL degrade to the SAME generic message. No raw
+// exception string, status code, or path ever reaches this map's input; the
+// server already stripped that (design.md U1).
+// ---------------------------------------------------------------------------
+
+// R2-008 (review correction): this map is the CONSUMER half of a matched
+// pair split across the backend/frontend boundary. The PRODUCER is
+// `_failure_code` in `apps/backend/src/mobeats_kb/api/routers/sources.py` —
+// adding a new sentinel there requires adding a matching key HERE, or it
+// silently degrades to GENERIC_FAILURE_REASON below. Nothing enforces this
+// pairing automatically; if you add a code on one side, go add it on the
+// other side too.
+const FAILURE_REASON_COPY: Record<string, string> = {
+  parse_failed:
+    "No pudimos leer el archivo: puede estar dañado o en un formato no compatible.",
+  no_text_extracted:
+    "No encontramos texto en el archivo: puede ser un documento escaneado sin texto seleccionable.",
+  enqueue_failed:
+    "No pudimos poner la fuente en la cola de procesamiento. Probá subirla de nuevo.",
+  invalid_job_payload: "Hubo un problema interno al procesar la fuente.",
+};
+
+const GENERIC_FAILURE_REASON =
+  "No pudimos procesar esta fuente por un error inesperado.";
+
+function failureReasonFor(code: string | null | undefined): string {
+  if (code != null && code in FAILURE_REASON_COPY) {
+    return FAILURE_REASON_COPY[code];
+  }
+  return GENERIC_FAILURE_REASON;
+}
+
+// ---------------------------------------------------------------------------
 // StatusBadge atom
 // ---------------------------------------------------------------------------
 
@@ -122,13 +173,27 @@ interface SourceRowProps {
 
 function SourceRow({ source, onRequestDelete }: SourceRowProps) {
   const chunkDisplay = source.chunk_count > 0 ? String(source.chunk_count) : "—";
+  const isFailed = source.status === "failed";
 
   return (
     <li className="flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-4 py-3">
-      {/* Name */}
-      <span className="flex-1 truncate text-sm font-medium text-foreground">
-        {source.name}
-      </span>
+      {/* Name (+ failure reason/correlation id — only on a failed row) */}
+      <div className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium text-foreground">
+          {source.name}
+        </span>
+        {isFailed && (
+          <span
+            data-testid="failure-reason"
+            className="block truncate text-xs text-danger"
+          >
+            {failureReasonFor(source.failure_code)}{" "}
+            <span title={source.id} className="font-mono">
+              Código: {source.id.slice(0, 8)}
+            </span>
+          </span>
+        )}
+      </div>
 
       {/* Type badge */}
       <TypeBadge type={source.type} />

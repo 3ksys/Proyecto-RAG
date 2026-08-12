@@ -17,6 +17,7 @@ Strict TDD: written BEFORE the implementation (RED phase).
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -145,12 +146,22 @@ async def _insert_source(
     name: str,
     source_type: str = "manual",
     deleted_at: datetime | None = None,
+    status: str = "queued",
+    config: dict[str, str] | None = None,
 ) -> None:
+    """Insert a `sources` row. `status`/`config` (sources-debt-paydown, task 3.3)
+    let a test seed a `failed` row whose `config` JSONB carries an `error`
+    diagnostic alongside a credential-shaped key (mirrors `openproject`'s
+    `api_key`, PRD §11.3), to assert the credential never reaches a query
+    result that selects only `config->>'error'` (U1).
+    """
+    config_json = json.dumps(config) if config is not None else "{}"
     if deleted_at is not None:
         await conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type, deleted_at) "
-                "VALUES (:id, :org, :proj, :name, :stype, :del)"
+                "INSERT INTO sources "
+                "(id, org_id, project_id, name, source_type, deleted_at, status, config) "
+                "VALUES (:id, :org, :proj, :name, :stype, :del, :status, CAST(:config AS jsonb))"
             ),
             {
                 "id": source_id,
@@ -159,13 +170,15 @@ async def _insert_source(
                 "name": name,
                 "stype": source_type,
                 "del": deleted_at,
+                "status": status,
+                "config": config_json,
             },
         )
     else:
         await conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
-                "VALUES (:id, :org, :proj, :name, :stype)"
+                "INSERT INTO sources (id, org_id, project_id, name, source_type, status, config) "
+                "VALUES (:id, :org, :proj, :name, :stype, :status, CAST(:config AS jsonb))"
             ),
             {
                 "id": source_id,
@@ -173,6 +186,8 @@ async def _insert_source(
                 "proj": project_id,
                 "name": name,
                 "stype": source_type,
+                "status": status,
+                "config": config_json,
             },
         )
 
@@ -427,8 +442,78 @@ async def test_only_active_sources_returned_for_project(
     # only place where the shipped SQL and the `id` semantic are proven together.
     by_name = {row[0]: row for row in rows}
     assert by_name["Multi Chunk Source"][4] == seeded["src_a_multi"], (
-        "The last column of _LIST_SOURCES_SQL must be sources.id. Got "
+        "Column index 4 (the 5th column) of _LIST_SOURCES_SQL must be sources.id — "
+        "no longer the LAST column since sources-debt-paydown appended "
+        "s.config->>'error' after it (task 3.4), but index 4 itself is unaffected. Got "
         f"{by_name['Multi Chunk Source'][4]!r}, expected {seeded['src_a_multi']!r}."
+    )
+
+
+# ---------------------------------------------------------------------------
+# sources-debt-paydown, slice B (task 3.3): the appended `config->>'error'`
+# expression, real Postgres — index 5, and a seeded credential proven absent
+# from the row tuple. A DEDICATED org/project (not the shared `seeded`
+# fixture above) so this addition cannot perturb any count-based assertion
+# on the pre-existing module-scoped seed data.
+# ---------------------------------------------------------------------------
+
+
+async def test_failed_source_row_carries_error_at_index5_and_hides_config_api_key(
+    app_conn: AsyncConnection,
+    owner_engine_url: str,
+) -> None:
+    """A `failed` source row's `config->>'error'` is index 5 — appended AFTER
+    the index-4 `id` pin — and a seeded `config.api_key` (mirroring
+    `openproject`'s credential, PRD §11.3) never appears anywhere in the row
+    tuple, because the SQL selects ONLY the `error` key, never the whole
+    `config` blob (design.md U1).
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    failed_source_id = str(uuid.uuid4())
+    raw_error = "boom: unclassified worker crash while calling the OpenProject API"
+    api_key_value = "sk-should-never-leak"  # noqa: S105 - fixture value, not a real credential
+
+    engine = create_async_engine(owner_engine_url)
+    async with engine.begin() as conn:
+        await _insert_org(conn, org_id, "Failure classification test org")
+        await _insert_project(conn, project_id, org_id, "Failure classification test project")
+        await _insert_source(
+            conn,
+            failed_source_id,
+            org_id,
+            project_id,
+            "Failed OpenProject Source",
+            source_type="openproject",
+            status="failed",
+            config={"error": raw_error, "api_key": api_key_value},
+        )
+    await engine.dispose()
+
+    async with app_conn.begin():
+        await _set_org(app_conn, org_id)
+        rows = (await app_conn.execute(_LIST_SOURCES_SQL, {"pid": project_id})).fetchall()
+
+    assert len(rows) == 1, f"Expected exactly the one seeded failed source, got {len(rows)}"
+    row = rows[0]
+    assert row[4] == failed_source_id, (
+        f"Index 4 (the id pin) must be unaffected by the appended column, got {row[4]!r}"
+    )
+    assert row[5] == raw_error, (
+        f"Index 5 must be the seeded row's config->>'error' value, got {row[5]!r}"
+    )
+    # RELI-003 (review correction): `api_key_value not in row` only catches
+    # the credential appearing as a TOP-LEVEL tuple element equal to that
+    # exact string. If the mutation this test claims to guard against ever
+    # landed — selecting the whole `config` JSONB blob instead of
+    # `config->>'error'` — row[5] would become a dict (or a JSON string)
+    # CONTAINING api_key_value as a substring/nested value, not equal to it,
+    # so the old `in` check would still pass GREEN over a real credential
+    # leak. Stringify every element and check for the substring instead —
+    # this is the check that actually discriminates the mutation.
+    assert not any(api_key_value in str(value) for value in row), (
+        f"config.api_key MUST NOT appear anywhere in the row tuple (checked "
+        f"as a substring of each element's string form), got {row!r}"
     )
 
 

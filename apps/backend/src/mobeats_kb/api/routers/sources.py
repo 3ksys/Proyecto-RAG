@@ -72,6 +72,7 @@ from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
     sanitize_filename,
 )
+from mobeats_kb.application.use_cases.ingest_document import PARSE_FAILURE_PREFIX
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
 from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
@@ -205,7 +206,8 @@ _LIST_SOURCES_SQL = text(
         s.source_type,
         s.status,
         COUNT(c.id) FILTER (WHERE c.deleted_at IS NULL) AS chunk_count,
-        s.id::text
+        s.id::text,
+        s.config->>'error'
     FROM sources s
     LEFT JOIN chunks c ON c.source_id = s.id AND c.org_id = s.org_id
     WHERE s.project_id = :pid
@@ -214,10 +216,56 @@ _LIST_SOURCES_SQL = text(
     ORDER BY s.created_at DESC
     """
 )
-"""The list-sources query (web-source-upload-and-delete: `s.id::text` appended
-LAST so row[0..3] keep their exact prior meaning). Imported directly by
+"""The list-sources query. `s.id::text` (index 4, web-source-upload-and-delete)
+keeps row[0..3]'s exact prior meaning. `s.config->>'error'` (index 5,
+sources-debt-paydown, task 3.4) is appended AFTER it, so the index-4 `id` pin
+(tests/integration/test_list_sources_rls.py) is unaffected. It selects ONLY the
+`error` JSONB key — NEVER the whole `config` blob, which also holds `api_key`
+for `openproject` sources (PRD §11.3, design.md U1) — so a credential can never
+reach this query's result in the first place. The raw value is read into the
+API process solely so `_failure_code` below can classify it; it is never placed
+on a response model. Imported directly by
 tests/integration/test_list_sources_rls.py instead of being re-declared there,
 so that real-Postgres suite always covers the SQL actually shipped."""
+
+
+# ---------------------------------------------------------------------------
+# sources-debt-paydown (D7, task 3.4): closed-set classification of the raw
+# `config->>'error'` diagnostic. Total pure function — every input maps to
+# either a code from the CLOSED set below or None; the raw string itself
+# NEVER crosses into the return value or onto any response model (U1). An
+# unrecognized failure degrades to "unknown", never to a passthrough of `raw`.
+#
+# R2-008 (review correction): this function is the PRODUCER half of a
+# matched pair split across the backend/frontend boundary. The CONSUMER is
+# `FAILURE_REASON_COPY` in
+# `apps/frontend/components/molecules/SourceList.tsx` — adding a new
+# sentinel here requires adding a matching key there too, or the frontend
+# silently degrades any new code to its generic fallback copy. Nothing
+# enforces this pairing automatically.
+# ---------------------------------------------------------------------------
+
+
+def _failure_code(status: str, raw: str | None) -> str | None:
+    """Classify a source's raw diagnostic into a closed-set failure code.
+
+    Returns ``None`` unless ``status == "failed"``, and ``None`` again for a
+    ``failed`` row that carries no ``error`` key at all (``raw is None`` — a
+    legacy row from before this diagnostic existed). Otherwise matches one of
+    the sentinels written by the known failure sites (design.md D7 table), or
+    ``"unknown"`` for any other raw text — never the raw text itself.
+    """
+    if status != "failed" or raw is None:
+        return None
+    if raw.startswith(PARSE_FAILURE_PREFIX):
+        return "parse_failed"
+    if raw == "No text extracted from document":
+        return "no_text_extracted"
+    if raw == "Failed to enqueue ingestion job after upload.":
+        return "enqueue_failed"
+    if raw.startswith("run_ingest_source: project_ids is empty"):
+        return "invalid_job_payload"
+    return "unknown"
 
 
 @router.get(
@@ -252,12 +300,15 @@ async def list_sources(
       - WHERE s.deleted_at IS NULL excludes soft-deleted sources.
       - GROUP BY s.id so each source appears exactly once regardless of chunk count.
 
-    Response shape (web-source-upload-and-delete — 4 fields become 5):
-      {sources: [{name, type, status, chunk_count, id}]}
+    Response shape (web-source-upload-and-delete + sources-debt-paydown — 4
+    fields became 5, now 6):
+      {sources: [{name, type, status, chunk_count, id, failure_code}]}
       Field 'type' is populated from the source_type DB column via Pydantic alias.
       Field 'id' is the source's unique identifier, so a specific row can be
       targeted for deletion (DELETE /projects/{project_id}/sources/{source_id},
-      below).
+      below). Field 'failure_code' (sources-debt-paydown) is the CLOSED-set
+      classification of a `failed` source's raw diagnostic — see `_failure_code`
+      above; the raw diagnostic itself never reaches this response (design.md U1).
     """
     async with sm() as session:
         async with session.begin():
@@ -273,6 +324,7 @@ async def list_sources(
             status=row[2],
             chunk_count=int(row[3]),
             id=row[4],
+            failure_code=_failure_code(row[2], row[5]),
         )
         for row in rows
     ]
