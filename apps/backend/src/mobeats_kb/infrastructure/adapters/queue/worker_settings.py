@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Any
 
 from arq.connections import RedisSettings
@@ -371,7 +372,18 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     )
 
     # B4.6: Load BgeTokenCounter ONCE (design §7 — not per job).
-    ctx["token_counter"] = BgeTokenCounter()
+    # C2/D9 (sources-debt-paydown): KB_BGE_TOKENIZER_PATH is resolved HERE, at the
+    # composition root, directly via `os.environ.get` — R2-010 review correction:
+    # this is NOT the same mechanism the sibling adapters above use (e.g.
+    # `settings.storage_endpoint_url`), which read through the `Settings`
+    # (Pydantic) object. Both live in this same composition-root function, but
+    # via different mechanisms; do not assume `Settings`-style validation or
+    # env-prefix conventions apply to this variable. In the production image it
+    # points at the tokenizer.json baked in at build time (Dockerfile builder
+    # stage), so BgeTokenCounter routes to Tokenizer.from_file with zero outbound
+    # network. Unset in local dev/tests, it falls back to the unchanged hub-id
+    # default ("BAAI/bge-m3" → Tokenizer.from_pretrained).
+    ctx["token_counter"] = BgeTokenCounter(os.environ.get("KB_BGE_TOKENIZER_PATH", "BAAI/bge-m3"))
 
     # B4.7: Build embedding + search adapters ONCE at startup (not per job).
     # INGESTION embedding timeout is DECOUPLED from settings.ollama_timeout_seconds.

@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # =============================================================================
 # Stage 1: builder — resolve and install dependencies with uv
 # =============================================================================
@@ -5,6 +6,30 @@
 FROM ghcr.io/astral-sh/uv:python3.12-bookworm AS builder
 
 WORKDIR /app
+
+# sources-debt-paydown C2 (design.md D9, ADR-025): bake the BGE-m3 tokenizer
+# into the image at BUILD TIME instead of letting the worker fetch it from the
+# HuggingFace Hub at startup. Pinned by a 40-char immutable revision hash (a
+# future upstream commit cannot change what this URL resolves to) AND verified
+# by --checksum (proves the bytes that actually arrive). This layer is placed
+# BEFORE the dependency-manifest COPY so it caches independently of
+# pyproject.toml/uv.lock churn. tokenizer.json is pure JSON — architecture-
+# neutral — so this single ~16.3 MiB layer serves both amd64 and arm64 builds
+# without multiplying per-arch, unlike a compiled artifact.
+#
+# Fallback if the BuildKit frontend lacks `--checksum` support (requires
+# Dockerfile syntax >= 1.6 / buildx >= 0.11 — the `# syntax=` line above pins
+# a compatible frontend explicitly):
+#   RUN curl -fsSL -o /opt/tokenizers/bge-m3/tokenizer.json \
+#         https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/tokenizer.json \
+#     && echo "21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08  /opt/tokenizers/bge-m3/tokenizer.json" \
+#         | sha256sum -c -
+ADD --checksum=sha256:21106b6d7dab2952c1d496fb21d5dc9db75c28ed361a05f5020bbba27810dd08 \
+    https://huggingface.co/BAAI/bge-m3/resolve/5617a9f61b028005a4858fdac845db406aefb181/tokenizer.json \
+    /opt/tokenizers/bge-m3/tokenizer.json
+# ADD <url> lands the file root-owned with mode 0600; appuser (runtime stage)
+# must be able to read it.
+RUN chmod -R a+rX /opt/tokenizers
 
 # Copy dependency manifests first (layer cache optimization)
 COPY pyproject.toml uv.lock* ./
@@ -33,6 +58,11 @@ COPY --from=builder /app/.venv /app/.venv
 # Copy the application source
 COPY --from=builder /app/src /app/src
 
+# sources-debt-paydown C2 (design.md D9): the tokenizer baked into the builder
+# stage above, in a single COPY (one layer, arch-neutral — see the builder-stage
+# comment for the full rationale).
+COPY --from=builder /opt/tokenizers /opt/tokenizers
+
 # Copy the Alembic config (lives OUTSIDE src/ at the build-context root).
 # Without it `python -m alembic upgrade head` has no script_location / prepend_sys_path
 # and the migration Job (B8 Fase D) cannot run. The versions/ + env.py already ship
@@ -44,6 +74,10 @@ ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONPATH="/app/src"
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1
+# sources-debt-paydown C2 (design.md D9): BgeTokenCounter (resolved in
+# worker_settings.py's composition root) loads this file via Tokenizer.from_file —
+# zero outbound network at worker startup or ingestion time.
+ENV KB_BGE_TOKENIZER_PATH="/opt/tokenizers/bge-m3/tokenizer.json"
 
 USER appuser
 
