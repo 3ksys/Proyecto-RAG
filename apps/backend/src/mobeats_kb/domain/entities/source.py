@@ -25,3 +25,13 @@ class Source:
     source_type: SourceType
     config: dict[str, object]
     created_at: datetime
+    storage_key: str | None = None
+    """Raw-bucket S3 object key (web-source-upload-and-delete, design §D1/I-2).
+
+    Declared LAST with a default because the 7 fields above are all required
+    with no defaults — a bare field here would break every existing
+    construction site (api/routers/sources.py for all five source types, and
+    tests/integration/test_source_repository.py). NULL for the 4 legacy JSON
+    source types (they never wrote it); set by the upload endpoint to
+    ``f"{org_id}/{source_id}/{sanitized filename}"``.
+    """

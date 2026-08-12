@@ -1,0 +1,86 @@
+{
+  "change": "web-source-upload-and-delete",
+  "phase": "sdd-design",
+  "target": "openspec/changes/web-source-upload-and-delete/design.md",
+  "revision": 2,
+  "outcome": "approve",
+  "validator": "scoped fix-delta validator (opus, effort max) — detached, read-only, single round",
+  "ledger": "openspec/changes/web-source-upload-and-delete/reviews/ledger.json",
+  "result": {
+    "severe_fixed": ["SEV-001", "SEV-002", "SEV-003", "SEV-004"],
+    "severe_outstanding": [],
+    "must_fix_addressed": 17,
+    "must_fix_unaddressed": 0,
+    "forks_preserved": true,
+    "dis_relitigated": false,
+    "frozen_decisions_honored": "all 10 (25 MiB verified as 26_214_400)"
+  },
+  "how_each_severe_was_fixed": {
+    "SEV-001": "D7 — route declares `request: Request` with NO File(...)/Form(...), so FastAPI never resolves the form (fastapi/routing.py:403-406 gates `await request.form()` behind `if body_field:`) and nothing spools. Cap asserted after every chunk of a request.stream() drain; Content-Length demoted to non-authoritative pre-reject. Test #6 drives api.main.app at the ASGI level with a hand-written receive and asserts bytes-consumed <= cap + one chunk — an assertion that genuinely FAILS under the old placement, unlike 413-on-limit+1.",
+    "SEV-002": "I-2 + D10 — config goes through ManualConfig(filename=safe_name), so the sanitized basename is the only filename that ever reaches config and storage_key is byte-identical to ingest_document.py:137's canonical_key and workers/ingest.py:160's legacy derivation. D9 adds a step-3 `if canonical_key != storage_key` guard (a strict no-op today because api/routers/sources.py:161 hardcodes storage_key=None). Tests #9/#10 LIST bucket keys (exactly one / zero after DELETE) instead of asserting a call.",
+    "SEV-003": "D8 — Fence A (lock-free read before get_object) + Fence B (SELECT deleted_at ... FOR UPDATE immediately before persist_chunks), both inside the worker's existing `async with session.begin():` (workers/ingest.py:186-245). Combined with D9 there is now NO worker write of any kind before Fence B, so the fence is complete rather than partial. Aborts by returning early without raising, so arq does not retry. Exhaustive 4-row interleaving table + test #11 with two real concurrent PG transactions.",
+    "SEV-004": "D11 — new ADDITIVE props onFileChange?: (file: File | null) => void and selectedFileName?: string; onChange/values stay Partial<Record<string,string>> so the prop types the 4 JSON source types render through are NOT widened. File held in organism useState<File | null>. REQUIRED_CONFIG_FIELDS.manual becomes [\"content_type\"] plus a file-present check; buildConfig()'s manual branch retained for exhaustiveness but declared unreachable on the upload path. Frontend test #2 asserts the File instance crosses the boundary, never a path string."
+  },
+  "carry_forward_to_sdd_tasks": [
+    {
+      "id": "CF-1",
+      "severity": "WARNING",
+      "location": "design.md:42,61,103",
+      "item": "Calling starlette's MultiPartParser directly bypasses Starlette's MultiPartException -> HTTP 400 translation (only Request._get_form does it, requests.py:291-295), so a malformed multipart body (e.g. Content-Type with no boundary=, formparsers.py:236; or a non-file text part over the default 1MiB max_part_size) raises an uncaught MultiPartException and lands on the catch-all 500 handler. The endpoint's documented status set (design.md:103) has no 400 at all.",
+      "fix": "Wrap parse() in `except MultiPartException -> HTTPException(400 or 422)` and add the status to the documented set. One line.",
+      "why_non_blocking": "Fails loudly, leaks nothing, and does not affect the cap invariant I-1."
+    },
+    {
+      "id": "CF-2",
+      "severity": "WARNING",
+      "location": "design.md:43,48",
+      "item": "Fence B holds a FOR UPDATE row lock for the TAIL of the ingest transaction — which also contains the embedding calls and the OpenSearch index loop (ingest_document.py:241-260 inside the same txn) — and Postgres row locks block indefinitely by default. A DELETE arriving after Fence B acquires the lock has unbounded latency. D13 tells the frontend to keep the dialog open on error, where a 504 from an ingress timeout is indistinguishable from a failed purge.",
+      "fix": "Set `SET LOCAL lock_timeout` (and/or statement_timeout) in the delete transaction and define the frontend behavior for a timeout distinctly from a failed purge.",
+      "why_non_blocking": "D6's idempotent repeat-DELETE plus D13's retry path make a re-issue safe, and the fence itself is the required remedy for SEV-003."
+    },
+    {
+      "id": "CF-3",
+      "severity": "SUGGESTION",
+      "location": "design.md:188",
+      "item": "Test #6 assertion (c) monkeypatches the WRONG target: it names `tempfile.SpooledTemporaryFile`, but starlette binds the name at import (formparsers.py:6) and instantiates the module-local reference at formparsers.py:209. Patching the tempfile module never intercepts the call, so the counter stays 0 unconditionally and the assertion passes even under a broken implementation — the same vacuous-test anti-pattern the ledger rejected for 413-on-limit+1.",
+      "fix": "Target `starlette.formparsers.SpooledTemporaryFile`.",
+      "why_non_blocking": "Assertion (b) — bytes consumed <= cap + one chunk, measured at the ASGI receive — is the load-bearing proof and is not vacuous."
+    },
+    {
+      "id": "CF-4",
+      "severity": "SUGGESTION",
+      "location": "design.md:30,46,173,203",
+      "item": "Inconsistent new-prop enumeration: I-4 and D11 name exactly two new SourceConfigFields props, but design.md:173 also requires the manual branch to render a <select> from a `formats` PROP, whose optionality is never stated. If implemented as required, every existing render and direct-render test of the component — including the four JSON-type branches — fails `tsc --noEmit`, which IS a CI gate (.gitlab/ci/lint.yml:53), and the blast-radius list at design.md:203 omits SourceConfigFields.test.tsx.",
+      "fix": "Declare `formats?: SupportedFormat[]` (optional) and add SourceConfigFields.test.tsx to the blast-radius list."
+    },
+    {
+      "id": "CF-5",
+      "severity": "SUGGESTION",
+      "location": "design.md:42",
+      "item": "D7's stated resource bound undercounts peak RAM. The specified sequence holds up to THREE simultaneous in-RAM copies: the drain bytearray (<=cap), the `bytes(buf)` copy handed to MultiPartParser (a real copy, not a view), and the `await upload.read()` result needed because StoragePort.put_object takes `bytes` with no streaming variant (ports/storage_port.py:74-81). At a 25 MiB cap that is ~75 MiB, not the stated ~50 MiB, unless the implementation explicitly drops the buffer before reading the part back.",
+      "fix": "Correct the stated bound and either drop the buffer before read-back or size pod memory from ~3x the cap. Pod memory limits are sized from this number, and the api container shares 1Gi with uvicorn."
+    }
+  ],
+  "open_questions_for_follow_up_changes": [
+    "No S3 lifecycle rule reclaims objects orphaned by D4's accepted put_object-then-INSERT failure mode, nor by D12's enqueue-failure compensation path.",
+    "D8's lock-hold cost is documented and accepted at current scale but not validated under load.",
+    "The JSON `manual` path is knowingly retained as a failing ingestion route (frozen decision 2 requires backward compatibility); a later change should deprecate it deliberately."
+  ],
+  "amendments_after_approval": [
+    {
+      "id": "AM-1",
+      "date": "2026-08-12",
+      "amends": "D8 — Fence B placement",
+      "decided_by": "user, on the orchestrator's recommendation",
+      "found_by": "the sdd-apply agent implementing work unit 3, which FLAGGED it instead of silently patching it (it had been told not to improvise on a reviewed design)",
+      "design_said": "Fence B sits 'immediately before persist_chunks'.",
+      "now": "Fence B sits ABOVE the re-ingestion branch, i.e. before the FIRST WRITE OF ANY KIND in the worker transaction.",
+      "why": "The design's placement is safe for INITIAL ingestion but leaks for a RE-INGESTION racing an IN-FLIGHT (uncommitted) delete. While the delete holds its row lock uncommitted, READ COMMITTED still shows the worker the pre-delete state, so `has_active_chunks()` returns True, the branch runs `soft_delete_active_chunks` + `bump_source_version`, and only THEN does Fence B block on the lock, see deleted_at and abort by returning early WITHOUT raising — so the caller's session.begin() commits those two writes anyway. With the delete already COMMITTED the branch is a no-op, which is why scenarios (a)-(d) (all fresh sources) never exposed it.",
+      "impact_if_left": "Cosmetic, not a leak: a redundant chunk soft-delete (the delete does it anyway) plus a spurious version bump on an already-deleted source. SEV-003's actual danger — retrievable content, a resurrected raw object, re-indexed BM25 — remained prevented. The stronger reason to fix it was that the shipped code comment CLAIMED a 'COMPLETE fence', which was false for re-ingestion.",
+      "why_strictly_better": "A Postgres FOR UPDATE row lock is held until the transaction ends, so acquiring it earlier only EXTENDS the protected window — it cannot weaken the original guarantee. Cost is three extra queries under lock, negligible against the embedding + OpenSearch tail already inside it (the dominant cost CF-2 addresses).",
+      "regression_test": "tests/integration/test_ingest_delete_race.py::test_reingestion_racing_inflight_delete_does_not_bump_version — a 5th mechanism-distinct scenario. `sources.version` is the discriminator because it is the one effect the delete does not also produce. PROVEN NON-VACUOUS by mutation: with Fence B returned to its original position the new test FAILS while the other four still PASS, which also confirms the original placement was genuinely safe for initial ingestion.",
+      "docs_updated": "The class docstring and the inline fence comment now state the real invariant and say explicitly not to move the fence back down."
+    }
+  ],
+  "next_recommended": "sdd-spec (then sdd-tasks, which requires spec + design)"
+}

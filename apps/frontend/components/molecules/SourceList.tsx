@@ -1,10 +1,12 @@
 /**
  * SourceList.tsx — Pure molecule component.
  *
- * Tasks: T2-11 (implementation for T2-10 RED tests)
- * Spec: R-DP-01, R-DP-02
+ * Tasks: T2-11 (implementation for T2-10 RED tests); Phase 19 (web-source-upload-and-delete)
+ * Spec: R-DP-01, R-DP-02, delete-affordance-gated-by-delete-tier, source-list-keyed-by-source-id
  *
- * Renders a read-only list of SourceSummary items. Each row shows:
+ * Renders a list of SourceSummary items — read-only unless the caller
+ * supplies `onRequestDelete` (see the delete control note below). Each row
+ * shows:
  *   - source name
  *   - type badge (SourceType)
  *   - status badge (color-coded via token language)
@@ -17,7 +19,12 @@
  *   processing         → warning (yellow/orange)
  *   pending_transcription → muted (gray, same as queued)
  *
- * NO delete/edit/re-ingest controls — read-only panel.
+ * Delete control (web-source-upload-and-delete): renders ONLY when the
+ * optional `onRequestDelete` prop is supplied — every caller that omits it
+ * gets the exact same read-only rendering as before this change. No
+ * edit/re-ingest controls exist either way. Rows are keyed and referenced by
+ * `source.id`, not a `name`+`type` composite — two rows can share a name and
+ * type (real project data does).
  * PURE: no hooks, no store reads, no HTTP calls.
  */
 
@@ -109,9 +116,11 @@ function TypeBadge({ type }: TypeBadgeProps) {
 
 interface SourceRowProps {
   source: SourceSummary;
+  /** Present only when the caller wants a delete affordance on this row. */
+  onRequestDelete?: (sourceId: string) => void;
 }
 
-function SourceRow({ source }: SourceRowProps) {
+function SourceRow({ source, onRequestDelete }: SourceRowProps) {
   const chunkDisplay = source.chunk_count > 0 ? String(source.chunk_count) : "—";
 
   return (
@@ -135,6 +144,18 @@ function SourceRow({ source }: SourceRowProps) {
       >
         {chunkDisplay}
       </span>
+
+      {/* Delete control — renders ONLY when the caller supplies onRequestDelete */}
+      {onRequestDelete && (
+        <button
+          type="button"
+          aria-label={`Eliminar ${source.name}`}
+          onClick={() => onRequestDelete(source.id)}
+          className="rounded-md p-1.5 text-muted-foreground hover:bg-danger/10 hover:text-danger focus:outline-none focus:ring-2 focus:ring-ring"
+        >
+          Eliminar
+        </button>
+      )}
     </li>
   );
 }
@@ -145,14 +166,22 @@ function SourceRow({ source }: SourceRowProps) {
 
 interface SourceListProps {
   sources: SourceSummary[];
+  /**
+   * Optional. When supplied, each row renders a delete button that calls
+   * this with the row's `id`. Omit it to keep the component exactly as
+   * before (no delete control at all) — this is how every existing caller
+   * that doesn't need delete stays unaffected.
+   */
+  onRequestDelete?: (sourceId: string) => void;
 }
 
 /**
  * SourceList — pure molecule.
  * No store reads, no hooks, no HTTP calls.
- * Renders a list of source rows (read-only).
+ * Renders a list of source rows. Read-only unless `onRequestDelete` is
+ * supplied, in which case each row also renders a delete button.
  */
-export function SourceList({ sources }: SourceListProps) {
+export function SourceList({ sources, onRequestDelete }: SourceListProps) {
   if (sources.length === 0) {
     return null;
   }
@@ -160,7 +189,7 @@ export function SourceList({ sources }: SourceListProps) {
   return (
     <ul className="flex flex-col gap-2" role="list">
       {sources.map((source) => (
-        <SourceRow key={`${source.name}-${source.type}`} source={source} />
+        <SourceRow key={source.id} source={source} onRequestDelete={onRequestDelete} />
       ))}
     </ul>
   );

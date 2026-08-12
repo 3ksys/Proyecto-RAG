@@ -32,6 +32,14 @@ if TYPE_CHECKING:
 
     from mobeats_kb.domain.entities.chunk import Chunk
 
+# D8 fence SQL (web-source-upload-and-delete). Two static statements — never
+# f-string-built — so a lock-free read (Fence A) and a `FOR UPDATE` read
+# (Fence B) are each a single fixed, reviewable query.
+_IS_SOURCE_DELETED_SQL = sa.text("SELECT deleted_at FROM sources WHERE id = :source_id")
+_IS_SOURCE_DELETED_FOR_UPDATE_SQL = sa.text(
+    "SELECT deleted_at FROM sources WHERE id = :source_id FOR UPDATE"
+)
+
 
 class SQLAChunkRepository(ChunkRepositoryPort):
     """Persist chunks and update source status using a SQLAlchemy async connection.
@@ -190,3 +198,16 @@ class SQLAChunkRepository(ChunkRepositoryPort):
             )
         ).fetchone()
         return bool(row[0]) if row else False
+
+    async def is_source_deleted(self, source_id: str, *, lock: bool = False) -> bool:
+        """Fence A/B read (design.md D8): see the port docstring for semantics.
+
+        A source row that has vanished entirely (should not happen inside an
+        ingest transaction that already inserted it) is treated as "not
+        deleted" — ``deleted_at`` genuinely NULL is the only "not deleted"
+        signal; a missing row is a different failure mode this fence does not
+        own.
+        """
+        sql = _IS_SOURCE_DELETED_FOR_UPDATE_SQL if lock else _IS_SOURCE_DELETED_SQL
+        row = (await self._conn.execute(sql, {"source_id": source_id})).fetchone()
+        return row is not None and row[0] is not None

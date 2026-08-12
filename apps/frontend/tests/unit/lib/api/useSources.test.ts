@@ -54,8 +54,8 @@ function makeWrapper() {
 }
 
 const MOCK_SOURCES: SourceSummary[] = [
-  { name: "Meeting Notes Q1", type: "manual", status: "completed", chunk_count: 12 },
-  { name: "Product Specs", type: "google_drive", status: "queued", chunk_count: 0 },
+  { id: "src-1", name: "Meeting Notes Q1", type: "manual", status: "completed", chunk_count: 12 },
+  { id: "src-2", name: "Product Specs", type: "google_drive", status: "queued", chunk_count: 0 },
 ];
 
 // ---------------------------------------------------------------------------

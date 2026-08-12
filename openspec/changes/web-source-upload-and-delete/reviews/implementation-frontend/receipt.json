@@ -1,0 +1,92 @@
+{
+  "review": "implementation (frontend code)",
+  "change": "web-source-upload-and-delete",
+  "target": "the uncommitted frontend diff (~1820 authored lines). The BACKEND has its own separate receipt at ../implementation/receipt.json.",
+  "outcome": "approved",
+  "terminal": true,
+  "date": "2026-08-12",
+  "ledger": "openspec/changes/web-source-upload-and-delete/reviews/implementation-frontend/ledger.json",
+
+  "transaction": {
+    "tier": "High",
+    "lens_sweeps": 4,
+    "refuter_batches_consumed": 0,
+    "refuter_note": "not invoked — all 3 severe findings were `deterministic`, corroborated by their own proof",
+    "correction_transactions_consumed": 1,
+    "scoped_fix_delta_validations_consumed": 1,
+    "budget_remaining": "none — terminal at `approved`. Any further finding requires a NEW review lineage."
+  },
+
+  "findings": { "total": 19, "severe": 3, "severe_corroborated": 3, "info": 16, "insufficient": 0 },
+
+  "the_severe_findings": [
+    {
+      "id": "RELI-001 + RESIL-101",
+      "severity": "CRITICAL",
+      "note": "The same defect found independently by two lenses.",
+      "claim": "Every upload failure was silently swallowed. CreateSourceForm never read isError/error, passed no onError, and rendered no mutation-error element — and there was no global surface (no MutationCache, no app-wide toast). A 30 MiB file produced 'Cargando...' then nothing: the 413 that frozen decision 5 makes the ONLY client-visible signal of the 25 MiB cap was invisible, as were 415/422/400/403/401. A rejected upload was indistinguishable from a no-op.",
+      "fix": "CreateSourceForm reads isError/error from both mutations and derives activeIsError/activeErrorStatus; a role=\"alert\" block renders status-specific copy via a TOTAL submitErrorMessageFor (413 quoting max_bytes as '25 MiB', 415, 422/400, 403/401, generic fallback). The selected file survives so retry is one click.",
+      "validator_discrimination_proof": "Eight new tests assert RENDERED TEXT, not mock calls. Every asserted string exists ONLY inside submitErrorMessageFor and is reachable ONLY through the new activeIsError block, so all eight necessarily throw against the pre-correction component the ledger froze as never reading isError/error."
+    },
+    {
+      "id": "RESIL-102",
+      "severity": "CRITICAL",
+      "claim": "A delete failure carrying no HTTP status rendered nothing. The dialog derived its copy from a parsed status and returned null when status was null — but apiClient only produces an ApiError when a RESPONSE exists; a rejected fetch (offline, DNS, CORS/preflight) yields a TypeError with no status. Dialog open, buttons re-enabled, zero message.",
+      "fix": "errorMessageFor(hasError, status) returns null only when (!hasError && status == null), so a statusless failure yields the generic copy; SourcesPanel wires hasError={deleteMutation.isError}.",
+      "validator_discrimination_proof": "The panel-level test drives `error = new TypeError(\"Failed to fetch\")` (no .status) and asserts the message renders — it fails if SourcesPanel omits hasError. The DISTINCT 409 copy is proven not flattened by a textContent comparison of the 500 and 409 cases."
+    }
+  ],
+
+  "validator_verdict": {
+    "outcome": "approve",
+    "both_criticals": "fixed, with discriminating tests asserting rendered DOM",
+    "mock_leak_blast_radius": "PROVEN HARMLESS two ways. (1) Source-level: @vitest/spy/dist/index.js:151-157 shows mockReset RESTORES the implementation passed to vi.fn(impl) in vitest 4.1.8, and the only module-scope mock carrying an implementation (useActiveProjectId) survives; the three mockImplementation calls all live inside their own test bodies, so no pre-existing test depended on an implementation set elsewhere. vitest.setup.ts registers no mocks and vitest isolates per file, so there is no cross-file radius. (2) Empirical: 28/28 in that file, 385 passed / 2 skipped / 0 failed across 45 files, tsc clean.",
+    "coverage_genuineness": "PROVEN. `git diff --stat` on vitest.config.ts and vitest.setup.ts is EMPTY, so the coverage include/exclude is byte-identical to the pre-correction run — the branch gain is new tests, not new exclusions.",
+    "copy": "all new strings verified voseo (Elegí / volvé / Revisá / intentá / No tenés / Esperá / probá), consistent with the app. No status code, exception string or server internal reaches the DOM; the only interpolation is max_bytes -> '25 MiB'.",
+    "frozen_decisions": "intact — manual-only upload routing, the 4 JSON types unchanged with exact-shape payload assertions for ALL FOUR, no MIME list in production frontend source, delete affordance ABSENT (not disabled) without the tier."
+  },
+
+  "evidence_at_approval": {
+    "frontend": "45 files, 385 passed, 2 skipped (independently re-run by the orchestrator); tsc --noEmit clean",
+    "coverage": "statements 84.14% / branches 80.03% (413/516) / functions 85.92% / lines 85.62% — ALL FOUR thresholds now pass",
+    "backend": "1113 passed, 1 skipped, 0 failed (KB_REQUIRE_INTEGRATION=1); ruff/mypy clean; import-linter 3/3 KEPT"
+  },
+
+  "residuals_recorded_not_fixed": [
+    {
+      "id": "FCD-1",
+      "severity": "WARNING",
+      "raised_by": "the scoped fix-delta validator, as a FIX-CAUSED defect",
+      "location": "components/molecules/DeleteConfirmDialog.tsx:104-107 + components/ui/dialog.tsx:47",
+      "item": "Blocking dismissal while the delete is pending (the RESIL-106 fix) leaves the user with NO in-app exit from the modal if the mutation never settles, and the header X button stays visually enabled while being inert. RESIL-107 (no timeout/abort on the fetch) is the amplifier: an indefinitely-hung delete plus a non-dismissible dialog is a worse trap than the state it replaced.",
+      "action": "Pair the dismissal block with a bound — either the AbortSignal work deferred as RESIL-107, or a pending timeout after which dismissal re-enables. Also hide or visibly disable the X while pending so the affordance matches the behaviour. This is the highest-value follow-up in this list."
+    },
+    {
+      "id": "FCD-2",
+      "severity": "SUGGESTION",
+      "location": "components/organisms/CreateSourceForm.tsx:247-252 (with :117)",
+      "item": "The new mutation-error banner goes stale across a source-type change: switching type away and back re-renders the previous failure's copy against a form handleTypeChange has already emptied."
+    },
+    {
+      "id": "FCD-3",
+      "severity": "SUGGESTION",
+      "location": "components/molecules/DeleteConfirmDialog.tsx:70-82",
+      "item": "errorMessageFor's backward-compatibility clause lets the dialog render error copy while the caller says there is no error."
+    },
+    {
+      "id": "RELI-003 residual",
+      "severity": "WARNING",
+      "status": "partially_addressed",
+      "item": "The ledger's concrete complaint IS fixed — the test now clicks confirm, asserts the mutation fired once, and asserts no error message existed before the click. Residual: it asserts only the PRESENCE of the error element, never that the copy is the 409-SPECIFIC string, so the test name's promise of 'distinct 409 copy' is still not fully honoured by its assertions. (The distinctness itself IS proven elsewhere, at DeleteConfirmDialog.test.tsx:95-124.)"
+    },
+    {
+      "id": "coverage margin",
+      "severity": "note",
+      "item": "Branches passes at 80.03% (413/516) — a margin of roughly ONE branch. A single new uncovered branch tips it back below the threshold. The 7 pre-existing low-coverage files (lib/api/useProjects.ts, components/ui/{hover-card,sheet}.tsx, components/organisms/{AppNavClient,ChatPanel}.tsx, lib/auth/oidc.ts) remain untouched and are the structural cause."
+    },
+    { "id": "RESIL-104", "item": "No client-side size pre-check. Deferred by the ledger; correct now that the 413 is surfaced and explained." },
+    { "id": "RESIL-107", "item": "No timeout/abort on the upload or delete — apiClient issues an unguarded fetch with no AbortSignal. Deferred by the ledger; see FCD-1, which it amplifies." }
+  ],
+
+  "scope_note": "Together with ../implementation/receipt.json (backend), the whole change is now covered by two approved implementation-review lineages. Nothing has been committed: the lifecycle gates (pre-commit / pre-push / pre-PR) must validate BOTH receipts against the content they actually gate."
+}

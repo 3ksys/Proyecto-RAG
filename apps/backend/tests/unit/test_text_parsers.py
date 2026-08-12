@@ -91,6 +91,61 @@ def test_factory_raises_unsupported_format_for_audio() -> None:
 
 
 # ===========================================================================
+# Requirement: registry-enumeration-is-the-single-source-of-truth
+# (web-source-upload-and-delete, spec text-parsers)
+# ===========================================================================
+
+
+def test_list_supported_types_matches_the_real_registry_sorted() -> None:
+    """list_supported_types() returns exactly the registry's keys, sorted."""
+    from mobeats_kb.infrastructure.parsers.parser_factory import _REGISTRY, ParserFactory
+
+    factory = ParserFactory()
+    assert factory.list_supported_types() == sorted(_REGISTRY)
+    # Non-vacuity guard: a broken/empty registry must not vacuously pass this test.
+    assert factory.list_supported_types(), "registry must not be empty"
+
+
+def test_unsupported_format_error_message_lists_exactly_the_registry_keys() -> None:
+    """UnsupportedFormatError's message is built from sorted(_REGISTRY), not a
+    hardcoded prose list — so a newly registered format never needs a second,
+    independently-maintained copy of the supported-types list.
+
+    The bare 3-MIME hardcoded prose (pre-fix) happens to already be sorted, so a
+    plain "does the message contain the 3 real types" assertion would pass
+    VACUOUSLY against the unfixed code (the exact anti-pattern the ledger
+    rejected for the old 413-on-limit+1 test). This test instead monkeypatches
+    the registry to a DIFFERENT, distinguishing set of keys — a hardcoded
+    message could never reflect that, only a rebuild-from-registry can.
+    """
+    import mobeats_kb.infrastructure.parsers.parser_factory as factory_mod
+    from mobeats_kb.infrastructure.parsers.parser_factory import (
+        ParserFactory,
+        UnsupportedFormatError,
+    )
+
+    fake_registry = {"application/x-fake-one": object(), "application/x-fake-two": object()}
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(factory_mod, "_REGISTRY", fake_registry)
+        factory = ParserFactory()
+        with pytest.raises(UnsupportedFormatError) as excinfo:
+            factory.get_parser("audio/mpeg")
+
+    message = str(excinfo.value)
+    assert "application/x-fake-one" in message
+    assert "application/x-fake-two" in message
+    # The REAL (unpatched) registry's types must NOT leak into a message built
+    # from the patched registry — proves the message is derived, not hardcoded.
+    assert "application/pdf" not in message
+    assert "text/plain" not in message
+    # Closed-form: exactly the sorted, comma-joined fake registry keys appear.
+    expected_supported = ", ".join(sorted(fake_registry))
+    assert expected_supported in message, (
+        f"Expected sorted, comma-joined registry keys {expected_supported!r} in {message!r}"
+    )
+
+
+# ===========================================================================
 # Requirement: pdf-parser
 # ===========================================================================
 

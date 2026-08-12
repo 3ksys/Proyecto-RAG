@@ -8,6 +8,17 @@ from __future__ import annotations
 import abc
 from typing import Any
 
+# web-source-upload-and-delete (READ-003 + RELIABILITY-002 correction): the
+# SOLE authority for the shared OpenSearch/BM25 index name. Lives HERE — not
+# in infrastructure/adapters/search/opensearch_adapter.py — because
+# application/ (application/use_cases/ingest_document.py, which indexes each
+# chunk) is forbidden by import-linter from importing infrastructure; ports/
+# is the shared, dependency-free layer both the ingestion pipeline and the
+# adapter may import. Both re-export/import this SAME constant, so the two
+# can never independently diverge again (a divergence would silently leave
+# purged content retrievable via BM25 — RISK-001's own failure family).
+DEFAULT_INDEX = "mobeats-kb-chunks"
+
 
 class SearchPort(abc.ABC):
     """Abstract interface for document indexing and retrieval."""

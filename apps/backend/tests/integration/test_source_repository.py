@@ -33,6 +33,9 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
 from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
+from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
+    SQLAChunkRepository,
+)
 from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
     SQLASourceRepository,
 )
@@ -143,7 +146,13 @@ async def _set_org(conn: AsyncConnection, org_id: str) -> None:
     await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id})
 
 
-def _make_source(org_id: str, project_id: str, *, source_id: str | None = None) -> Source:
+def _make_source(
+    org_id: str,
+    project_id: str,
+    *,
+    source_id: str | None = None,
+    storage_key: str | None = None,
+) -> Source:
     """Build a manual Source domain entity for the repo to persist."""
     return Source(
         id=SourceId(source_id or str(uuid.uuid4())),
@@ -153,6 +162,7 @@ def _make_source(org_id: str, project_id: str, *, source_id: str | None = None) 
         source_type=SourceType.MANUAL,
         config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
         created_at=datetime.now(UTC),
+        storage_key=storage_key,
     )
 
 
@@ -199,6 +209,64 @@ async def test_insert_persists_source_with_queued_status(
     cfg = m["config"] if isinstance(m["config"], dict) else json.loads(m["config"])
     assert cfg["type"] == "manual"
     assert cfg["filename"] == "a.pdf"
+
+
+async def test_insert_persists_storage_key(app_conn: AsyncConnection, proj_a_id: str) -> None:
+    """repo.insert() persists a non-NULL storage_key (design.md D1/I-2).
+
+    The upload endpoint (a later change) builds storage_key from
+    ``{org_id}/{source_id}/{sanitized filename}`` and passes it on the Source
+    entity; the repo must write it into the ``sources.storage_key`` column
+    added by the ``d5e6f7a8b9c0`` migration.
+    """
+    key = f"{ORG_A}/some-source-id/a.pdf"
+    source = _make_source(ORG_A, proj_a_id, storage_key=key)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        row = (
+            await app_conn.execute(
+                sa.text("SELECT storage_key FROM sources WHERE id = :id"),
+                {"id": str(source.id.value)},
+            )
+        ).fetchone()
+
+    assert row is not None, "insert() did not persist the source row"
+    assert row._mapping["storage_key"] == key, (
+        f"Expected storage_key={key!r}, got {row._mapping['storage_key']!r}"
+    )
+
+
+async def test_insert_persists_null_storage_key_for_json_sources(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """The 4 legacy JSON source types keep passing no storage_key (backward compat).
+
+    ``storage_key`` is declared ``str | None = None`` as the LAST field on the
+    frozen Source dataclass (design.md D1/MF-02) so every existing construction
+    site — including this one, unchanged above — still builds a valid entity.
+    """
+    source = _make_source(ORG_A, proj_a_id)  # no storage_key kwarg — defaults to None
+    assert source.storage_key is None
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        row = (
+            await app_conn.execute(
+                sa.text("SELECT storage_key FROM sources WHERE id = :id"),
+                {"id": str(source.id.value)},
+            )
+        ).fetchone()
+
+    assert row is not None, "insert() did not persist the source row"
+    assert row._mapping["storage_key"] is None
 
 
 async def test_insert_isolated_by_rls(app_conn: AsyncConnection, proj_a_id: str) -> None:
@@ -248,3 +316,232 @@ async def test_insert_without_guc_is_rejected_by_policy(
     assert any(token in msg for token in ("row-level security", "policy", "row level security")), (
         f"Expected RLS WITH CHECK violation without GUC, got: {msg}"
     )
+
+
+# ============================================================================
+# soft_delete() — web-source-upload-and-delete, design.md D6/9.6
+# ============================================================================
+
+
+async def test_soft_delete_returns_ref_and_sets_deleted_at(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """soft_delete() returns storage_key/source_type and sets deleted_at (D6)."""
+    key = f"{ORG_A}/some-source-id/report.pdf"
+    source = _make_source(ORG_A, proj_a_id, storage_key=key)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref = await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+
+    assert ref is not None
+    assert ref.storage_key == key
+    assert ref.source_type == "manual"
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        row = (
+            await app_conn.execute(
+                sa.text("SELECT deleted_at FROM sources WHERE id = :id"),
+                {"id": str(source.id.value)},
+            )
+        ).fetchone()
+    assert row is not None and row._mapping["deleted_at"] is not None
+
+
+async def test_soft_delete_is_idempotent_preserves_timestamp(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """Repeat soft_delete() returns the SAME ref and does NOT move deleted_at (D6).
+
+    Deliberately NO ``AND deleted_at IS NULL`` guard: COALESCE(deleted_at, now())
+    is a no-op on a row that already has a timestamp — the rejected alternative
+    (empty RETURNING -> 404 on the second call) is recorded in design.md and
+    must not be reintroduced.
+    """
+    source = _make_source(ORG_A, proj_a_id)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        first = await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+    assert first is not None
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        first_deleted_at = (
+            await app_conn.execute(
+                sa.text("SELECT deleted_at FROM sources WHERE id = :id"),
+                {"id": str(source.id.value)},
+            )
+        ).scalar_one()
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        second = await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+    assert second is not None, "repeat soft_delete() must still return a ref, not None (idempotent)"
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        second_deleted_at = (
+            await app_conn.execute(
+                sa.text("SELECT deleted_at FROM sources WHERE id = :id"),
+                {"id": str(source.id.value)},
+            )
+        ).scalar_one()
+
+    assert second_deleted_at == first_deleted_at, (
+        "repeat soft_delete() must preserve the ORIGINAL deleted_at timestamp"
+    )
+
+
+async def test_soft_delete_returns_none_for_wrong_project(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """soft_delete() with the WRONG project_id returns None (defense in depth)."""
+    source = _make_source(ORG_A, proj_a_id)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref = await SQLASourceRepository(app_conn).soft_delete(
+            str(source.id.value), str(uuid.uuid4())
+        )
+    assert ref is None
+
+
+async def test_soft_delete_returns_none_for_another_tenant_rls(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """soft_delete() under org-B's GUC cannot touch org-A's source (RLS)."""
+    source = _make_source(ORG_A, proj_a_id)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_B)
+        ref = await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+    assert ref is None, "RLS violation: org-B could soft-delete org-A's source"
+
+
+async def test_soft_delete_returns_legacy_filename_when_storage_key_is_null(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """MF-01: legacy_filename comes from config->>'filename' when storage_key IS NULL.
+
+    There is NO ``sources.filename`` column — legacy rows (created before this
+    change, or via the untouched JSON route) never got a storage_key, so DELETE
+    must derive its fallback key from the opaque config jsonb.
+    """
+    source = _make_source(ORG_A, proj_a_id)  # storage_key defaults to None
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref = await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+
+    assert ref is not None
+    assert ref.storage_key is None
+    assert ref.legacy_filename == "a.pdf", (
+        f"legacy_filename must come from config->>'filename', got {ref.legacy_filename!r}"
+    )
+
+
+# ============================================================================
+# is_source_deleted() — web-source-upload-and-delete, design.md D8/9.6
+# ============================================================================
+
+
+async def test_is_source_deleted_reflects_committed_delete(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """is_source_deleted() (both lock=False and lock=True) sees a committed delete."""
+    source = _make_source(ORG_A, proj_a_id)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        before = await SQLAChunkRepository(app_conn).is_source_deleted(str(source.id.value))
+    assert before is False, "a freshly-inserted source must NOT report as deleted"
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        after_no_lock = await SQLAChunkRepository(app_conn).is_source_deleted(str(source.id.value))
+        after_locked = await SQLAChunkRepository(app_conn).is_source_deleted(
+            str(source.id.value), lock=True
+        )
+    assert after_no_lock is True, "Fence A (lock=False) must see the committed delete"
+    assert after_locked is True, "Fence B (lock=True) must see the committed delete"
+
+
+async def test_soft_delete_raises_lock_timeout_under_real_contention(
+    app_conn: AsyncConnection,
+    proj_a_id: str,
+    app_engine_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """soft_delete() raises SourceLockTimeoutError under GENUINE cross-connection
+    row-lock contention (CF-2) — a SECOND real connection holds a FOR UPDATE
+    lock on the row past soft_delete()'s (monkeypatched, short) lock_timeout.
+
+    Not a mock/patch of the timeout mechanism: this is two real Postgres
+    transactions on two real connections in the same event loop.
+    """
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.ports.source_repository_port import SourceLockTimeoutError
+
+    monkeypatch.setenv("DELETE_LOCK_TIMEOUT_MS", "200")
+    get_settings.cache_clear()
+
+    source = _make_source(ORG_A, proj_a_id)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    holder_engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    holder_conn = await holder_engine.connect()
+    lock_acquired = asyncio.Event()
+    release_lock = asyncio.Event()
+
+    async def _hold_lock() -> None:
+        async with holder_conn.begin():
+            await _set_org(holder_conn, ORG_A)
+            await holder_conn.execute(
+                sa.text("SELECT id FROM sources WHERE id = :id FOR UPDATE"),
+                {"id": str(source.id.value)},
+            )
+            lock_acquired.set()
+            await release_lock.wait()
+        # commit here releases the row lock
+
+    holder_task = asyncio.create_task(_hold_lock())
+    try:
+        await asyncio.wait_for(lock_acquired.wait(), timeout=5)
+
+        with pytest.raises(SourceLockTimeoutError):
+            async with app_conn.begin():
+                await _set_org(app_conn, ORG_A)
+                await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+    finally:
+        release_lock.set()
+        await holder_task
+        await holder_conn.close()
+        await holder_engine.dispose()
+        monkeypatch.delenv("DELETE_LOCK_TIMEOUT_MS", raising=False)
+        get_settings.cache_clear()

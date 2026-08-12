@@ -352,9 +352,19 @@ async def test_migration_downgrade_removes_column_and_index(
 
     Spec: migracion-columna-embedding-vector-1024 §Scenario downgrade elimina la columna y el indice.
 
-    NOTE: This test runs alembic downgrade -1 and then re-upgrades to keep the
-    container in a consistent state for the remaining tests. The fixture is
+    NOTE: This test downgrades to an EXPLICIT revision and then re-upgrades to keep
+    the container in a consistent state for the remaining tests. The fixture is
     module-scoped so the container persists — we MUST re-apply the migration.
+
+    WHY AN EXPLICIT TARGET AND NOT ``downgrade -1``: this test asserts that the B4
+    migration (``c4d5e6f7a8b9``, embedding column + HNSW index) is reverted. A
+    relative ``-1`` silently means "revert whatever the current head happens to be",
+    which couples this test to the migration chain's tip: the first time ANY unrelated
+    migration is added on top, ``-1`` reverts that one instead and this test fails with
+    "embedding column still exists after downgrade" while pointing at nothing that is
+    actually broken. That already happened once (``d5e6f7a8b9c0``, sources.storage_key).
+    Targeting ``b3c4d5e6f7a8`` — the down_revision of the B4 migration — states the
+    intent and is immune to new migrations. Do NOT change this back to ``-1``.
     """
     import os as _os
     import subprocess as _sub
@@ -366,11 +376,13 @@ async def test_migration_downgrade_removes_column_and_index(
     backend_dir = _Path(__file__).resolve().parents[2]  # noqa: ASYNC240
     env = {**_os.environ, "DATABASE_URL": owner_engine_url}
 
-    # Downgrade -1 (removes B4 migration)
+    # Downgrade to b3c4d5e6f7a8 (the down_revision of the B4 migration c4d5e6f7a8b9),
+    # i.e. revert EXACTLY the embedding column + HNSW index. Explicit on purpose — see
+    # the docstring: a relative "-1" breaks whenever a new migration becomes head.
     # noqa: ASYNC221 — alembic NO tiene CLI async; este round-trip de migración es
     # one-shot dentro de un test de integración (sin concurrencia que bloquear).
     result = _sub.run(  # noqa: S603, ASYNC221
-        [_sys.executable, "-m", "alembic", "downgrade", "-1"],
+        [_sys.executable, "-m", "alembic", "downgrade", "b3c4d5e6f7a8"],
         cwd=str(backend_dir),
         env=env,
         capture_output=True,

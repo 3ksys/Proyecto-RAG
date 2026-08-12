@@ -79,12 +79,15 @@ def _make_mock_sessionmaker(rows: list[tuple[Any, ...]] | None = None) -> Any:
     """Return an async_sessionmaker mock whose conn.execute().fetchall() returns `rows`.
 
     Default rows (None): two source rows with different chunk_counts, mirroring
-    the shape returned by the SQL query in list_sources.
+    the shape returned by the SQL query in list_sources. Row shape is
+    (name, source_type, status, chunk_count, id) — `id` is appended LAST
+    (web-source-upload-and-delete, design.md: "append s.id::text last ... so
+    every existing positional mapping shifts by nothing").
     """
     if rows is None:
         rows = [
-            ("Source Alpha", "manual", "completed", 3),
-            ("Source Beta", "google_drive", "queued", 0),
+            ("Source Alpha", "manual", "completed", 3, str(uuid.uuid4())),
+            ("Source Beta", "google_drive", "queued", 0, str(uuid.uuid4())),
         ]
 
     mock_execute_result = MagicMock()
@@ -255,11 +258,13 @@ def test_get_sources_analyst_returns_200() -> None:
 
 
 def test_get_sources_200_response_shape() -> None:
-    """200 response MUST be {sources: [{name, type, status, chunk_count}]} (R-GS-02)."""
+    """200 response MUST be {sources: [{name, type, status, chunk_count, id}]} (R-GS-02)."""
     claims = _make_claims()
+    alpha_id = str(uuid.uuid4())
+    beta_id = str(uuid.uuid4())
     rows = [
-        ("Alpha Doc", "manual", "completed", 5),
-        ("Beta Drive", "google_drive", "queued", 0),
+        ("Alpha Doc", "manual", "completed", 5, alpha_id),
+        ("Beta Drive", "google_drive", "queued", 0, beta_id),
     ]
     client = _make_client(claims, rows=rows)
     try:
@@ -274,7 +279,7 @@ def test_get_sources_200_response_shape() -> None:
         assert len(sources) == 2, f"Expected 2 sources, got {len(sources)}"
 
         # Verify shape of each item
-        required_keys = {"name", "type", "status", "chunk_count"}
+        required_keys = {"name", "type", "status", "chunk_count", "id"}
         for item in sources:
             assert set(item.keys()) == required_keys, (
                 f"Source item keys mismatch. Expected {required_keys}, got {set(item.keys())!r}"
@@ -286,6 +291,9 @@ def test_get_sources_200_response_shape() -> None:
         assert alpha["type"] == "manual"
         assert alpha["status"] == "completed"
         assert alpha["chunk_count"] == 5
+        assert alpha["id"] == alpha_id, (
+            f"id must match the source's actual identifier, got {alpha['id']!r}"
+        )
 
         # Verify 0-chunk source appears with chunk_count=0
         beta = sources[1]
@@ -294,6 +302,7 @@ def test_get_sources_200_response_shape() -> None:
         assert beta["chunk_count"] == 0, (
             f"Source with 0 chunks MUST appear with chunk_count=0, got {beta['chunk_count']}"
         )
+        assert beta["id"] == beta_id
     finally:
         _cleanup()
 
@@ -318,7 +327,7 @@ def test_get_sources_type_field_uses_json_name_type() -> None:
     This test verifies the aliasing works end-to-end.
     """
     claims = _make_claims()
-    rows = [("My Source", "transcript", "processing", 2)]
+    rows = [("My Source", "transcript", "processing", 2, str(uuid.uuid4()))]
     client = _make_client(claims, rows=rows)
     try:
         resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
@@ -340,7 +349,7 @@ def test_get_sources_type_field_uses_json_name_type() -> None:
 def test_get_sources_chunk_count_is_integer() -> None:
     """chunk_count MUST be an integer in the JSON response (R-GS-02)."""
     claims = _make_claims()
-    rows = [("Doc", "manual", "completed", 7)]
+    rows = [("Doc", "manual", "completed", 7, str(uuid.uuid4()))]
     client = _make_client(claims, rows=rows)
     try:
         resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)

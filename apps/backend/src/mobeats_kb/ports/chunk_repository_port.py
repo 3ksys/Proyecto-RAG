@@ -106,3 +106,33 @@ class ChunkRepositoryPort(abc.ABC):
         Args:
             source_id: UUID string of the source.
         """
+
+    @abc.abstractmethod
+    async def is_source_deleted(self, source_id: str, *, lock: bool = False) -> bool:
+        """Return True if ``sources.deleted_at`` is set for this source (D8 fence).
+
+        Two call shapes (design.md D8 / fence interleaving table,
+        web-source-upload-and-delete):
+
+        - ``lock=False`` (Fence A): a LOCK-FREE read at the very top of
+          ``IngestDocumentUseCase.execute()``, before any raw bytes are
+          touched. Cheap, no contention with a concurrent DELETE.
+        - ``lock=True`` (Fence B): ``SELECT ... FOR UPDATE`` immediately
+          before the FIRST WRITE OF ANY KIND in the caller's transaction.
+          READ-002 correction (AM-1): this is NOT literally "immediately
+          before ``persist_chunks``" — after amendment AM-1 the call site sits
+          ABOVE the re-ingestion branch (``soft_delete_active_chunks`` +
+          ``bump_source_version``) as well, because those are writes too and
+          must be gated by the same fence. See the inline comment at the call
+          site in ``application/use_cases/ingest_document.py`` for the full
+          reasoning. Acquires the row lock so a concurrent DELETE's
+          ``soft_delete()`` either observes this fence's already-committed
+          abort, or genuinely BLOCKS until this ingest transaction
+          commits/rolls back (CF-2 bounds that wait via
+          ``Settings.delete_lock_timeout_ms`` on the DELETE side, not here).
+
+        Args:
+            source_id: UUID string of the source.
+            lock: When True, take the row lock for the remainder of the
+                caller's transaction (Fence B). Defaults to False (Fence A).
+        """

@@ -264,6 +264,24 @@ async def _count_all_chunks(owner_engine_url: str, org_id: str, source_id: str) 
         await engine.dispose()
 
 
+async def _mark_source_deleted(owner_engine_url: str, org_id: str, source_id: str) -> None:
+    """Soft-delete a source directly (owner role) — simulates a DELETE that
+    already committed BEFORE the worker runs (RELIABILITY-003 / Fence A)."""
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+                {"o": org_id},
+            )
+            await conn.execute(
+                sa.text("UPDATE sources SET deleted_at = now() WHERE id = :id"),
+                {"id": source_id},
+            )
+    finally:
+        await engine.dispose()
+
+
 async def _get_source_version(owner_engine_url: str, org_id: str, source_id: str) -> int:
     """Fetch the version column of a source row (owner role)."""
     engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
@@ -574,11 +592,20 @@ async def test_raw_saved_to_minio_before_chunks_persisted(
     Design §7.1 step 3 says: save the canonical raw copy BEFORE parsing.
     This test verifies ordering by spying on put_object and persist_chunks
     and recording their call order.
+
+    web-source-upload-and-delete (D9 guard): ``storage_key`` is deliberately
+    DIFFERENT from the canonical key (``{org_id}/{source_id}/{filename}``) so
+    this test still exercises a GENUINE put_object call — D9 skips it when
+    the two already match (see
+    test_d9_guard_skips_redundant_put_object_when_keys_match below, which
+    covers that now-common case).
     """
     org_id = str(uuid.uuid4())
     project_id = str(uuid.uuid4())
     source_id = str(uuid.uuid4())
-    storage_key = f"{org_id}/{source_id}/order_test.txt"
+    # Deliberately DIFFERENT from the canonical key {org_id}/{source_id}/order_test.txt
+    # (D9 would otherwise make put_object a no-op — see the docstring above).
+    storage_key = f"{org_id}/{source_id}/legacy_upload_key.txt"
 
     raw_text = (
         b"Order test: this text verifies that put_object is called before persist_chunks. " * 10
@@ -662,6 +689,103 @@ async def test_raw_saved_to_minio_before_chunks_persisted(
         f"put_object (call #{put_idx}) must come BEFORE persist_chunks (call #{persist_idx}). "
         f"Full call order: {call_order}"
     )
+
+
+# ============================================================================
+# Test 4b — D9 guard (web-source-upload-and-delete, SEV-002 defense in depth):
+# put_object is a NO-OP when canonical_key == storage_key
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_d9_guard_skips_redundant_put_object_when_keys_match(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """When storage_key already equals the canonical key, put_object must NOT
+    be called again (design.md D9 / spec ingestion-pipeline scenario "el raw
+    del documento se guarda antes del parseo, sin crear un segundo objeto").
+
+    This is the common case today: the upload endpoint and the legacy
+    derivation both build storage_key as {org_id}/{source_id}/{filename} —
+    identical to ingest_document.py's own canonical_key. A divergent case
+    (put_object DOES fire) is covered by
+    test_raw_saved_to_minio_before_chunks_persisted above.
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    filename = "d9_guard_test.txt"
+    storage_key = f"{org_id}/{source_id}/{filename}"  # == canonical_key
+
+    raw_text = b"D9 guard: put_object must not run a second time for this source. " * 10
+    await _pre_populate_minio(minio_container, storage_key, raw_text, "text/plain")
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    from mobeats_kb.application.services.chunking import ChunkingService
+    from mobeats_kb.application.use_cases.ingest_document import IngestDocumentUseCase
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+    from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
+        SQLAChunkRepository,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+    from mobeats_kb.ports.auth_port import Claims
+
+    storage = _build_storage_adapter(minio_container)
+    sessionmaker = _build_sessionmaker(app_engine_url)
+    claims = Claims(sub="worker", org_id=org_id, project_ids=(project_id,), roles={}, jti="", exp=0)
+
+    call_order: list[str] = []
+    original_put = storage.put_object
+
+    async def spy_put(
+        bucket: str, key: str, data: bytes, content_type: str = "application/octet-stream"
+    ) -> None:
+        call_order.append("put_object")
+        return await original_put(bucket=bucket, key=key, data=data, content_type=content_type)
+
+    storage.put_object = spy_put  # type: ignore[method-assign]
+
+    async with sessionmaker() as session:
+        async with session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)
+
+            repo = SQLAChunkRepository(conn)
+            original_persist = repo.persist_chunks
+
+            async def spy_persist(chunks, version: int = 1):
+                call_order.append("persist_chunks")
+                return await original_persist(chunks, version=version)
+
+            repo.persist_chunks = spy_persist  # type: ignore[method-assign]
+
+            use_case = IngestDocumentUseCase(
+                storage=storage,
+                parser_factory=ParserFactory(),
+                chunking_service=ChunkingService(),
+                chunk_repo=repo,
+            )
+
+            result = await use_case.execute(
+                org_id=org_id,
+                project_id=project_id,
+                source_id=source_id,
+                source_type="manual",
+                storage_key=storage_key,
+                content_type="text/plain",
+                language="en",
+                filename=filename,
+            )
+
+    assert result is None, "normal completion must return None, not an abort sentinel"
+    assert "put_object" not in call_order, (
+        f"D9: put_object must be SKIPPED when canonical_key == storage_key, "
+        f"got call_order={call_order!r}"
+    )
+    assert "persist_chunks" in call_order, "ingestion must still complete and persist chunks"
 
 
 # ============================================================================
@@ -1001,6 +1125,71 @@ async def test_run_ingest_source_transcript_sets_pending_transcription(
 
     chunks = await _get_chunks(owner_engine_url, org_id, source_id)
     assert len(chunks) == 0, f"Expected 0 chunks for transcript, got {len(chunks)}"
+
+
+@pytest.mark.asyncio
+async def test_run_ingest_source_aborts_without_raising_when_source_already_deleted(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """RELIABILITY-003: the WORKER-level half of the D8 abort contract was
+    untested — every existing race scenario drives IngestDocumentUseCase
+    directly, so nothing asserted that ``run_ingest_source`` (the real arq
+    entrypoint) maps ``ABORTED_SOURCE_DELETED_STATUS`` WITHOUT raising, which
+    is exactly what stops arq from retrying an abort that is not a failure.
+
+    GIVEN a source whose ``deleted_at`` is already committed BEFORE the worker
+    runs (Fence A's exact trigger)
+    WHEN ``run_ingest_source`` is called
+    THEN it returns ``status='aborted_source_deleted'`` — no exception raised
+    AND zero chunks are persisted
+    AND the source's own status column is untouched (Fence A writes NO
+    status — design.md D8): still the seeded ``'queued'``.
+
+    Deliberately does NOT pre-populate MinIO: if Fence A failed to trip, the
+    use case would try `get_object` on a non-existent key, `run_ingest_source`
+    would catch that, mark the source 'failed' in its own transaction, and
+    RE-RAISE — so a regression here fails LOUDLY (an unhandled exception
+    escaping this test), not silently.
+    """
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/worker_aborted.txt"
+
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+    await _mark_source_deleted(owner_engine_url, org_id, source_id)
+
+    ctx = _build_worker_ctx(app_engine_url, minio_container)
+    result = await run_ingest_source(
+        ctx,
+        org_id=org_id,
+        project_ids=[project_id],
+        source_id=source_id,
+        source_type="manual",
+        config={"content_type": "text/plain", "filename": "worker_aborted.txt", "language": "en"},
+        storage_key=storage_key,
+    )
+
+    assert result["status"] == "aborted_source_deleted", (
+        f"expected the abort sentinel, got {result!r} — a raised exception here "
+        "would make arq retry a delete that already committed"
+    )
+    assert result["source_id"] == source_id
+    assert result["org_id"] == org_id
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert chunks == [], "Fence A must abort before ANY chunk is persisted"
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "queued", (
+        f"Fence A writes NO status (design.md D8) — expected the seeded "
+        f"'queued' status untouched, got {status!r}"
+    )
 
 
 # ----------------------------------------------------------------------------

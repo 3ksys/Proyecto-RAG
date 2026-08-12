@@ -62,6 +62,11 @@ class SourceSummary(BaseModel):
         status: Ingestion status (queued, processing, completed, failed, pending_transcription).
         chunk_count: Count of non-deleted chunks (chunks.deleted_at IS NULL) for this source.
                      Sources with 0 active chunks appear with chunk_count=0 (LEFT JOIN).
+        id: The source's unique identifier (web-source-upload-and-delete), so a
+            specific row can be targeted for deletion. Appended LAST to
+            `_LIST_SOURCES_SQL` in api/routers/sources.py so every existing
+            positional row mapping (name, type, status, chunk_count) shifts
+            by nothing.
 
     ALIAS RATIONALE (R-GS-02):
         The DB column is ``source_type`` (to avoid a reserved word collision) but the
@@ -78,6 +83,7 @@ class SourceSummary(BaseModel):
     type: str = Field(validation_alias="source_type")
     status: str
     chunk_count: int
+    id: str
 
 
 class ListSourcesResponse(BaseModel):

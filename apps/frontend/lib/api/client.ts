@@ -8,8 +8,14 @@
  * 4. On HTTP 401: calls authStore.clear() + silentRenew()
  * 5. On HTTP 403: throws ApiError (does NOT redirect — UI shows toast)
  *
- * Architectural boundary: components/ MUST NOT import this file directly.
- * They use per-file hooks: lib/api/useQueryKnowledge.ts (F2) and lib/api/useCreateSource.ts (F3).
+ * Architectural boundary: components/ MUST NOT import this file directly,
+ * INCLUDING type-only imports (enforced by a regex boundary check in
+ * tests/unit/ChatPanel.test.tsx and useQueryKnowledge.test.ts that matches
+ * ANY import line from this path). They use per-file hooks instead:
+ * lib/api/useQueryKnowledge.ts (F2), lib/api/useCreateSource.ts (F3),
+ * lib/api/useSources.ts, lib/api/useSupportedFormats.ts,
+ * lib/api/useUploadSource.ts, and lib/api/useDeleteSource.ts
+ * (web-source-upload-and-delete).
  */
 
 import { authStore } from "@/stores/authStore";
@@ -54,8 +60,14 @@ export async function apiClient<T = unknown>(
   // Read token from store — NEVER from localStorage
   const token = authStore.getState().accessToken;
 
+  // A FormData body must be sent WITHOUT an explicit Content-Type header so
+  // the browser can generate the multipart boundary itself — setting it
+  // manually produces a body the server cannot parse (web-source-upload-and-delete,
+  // design.md client.ts:57-60). Caller-supplied headers still win either way.
+  const isFormData = init.body instanceof FormData;
+
   const headers: Record<string, string> = {
-    "Content-Type": "application/json",
+    ...(isFormData ? {} : { "Content-Type": "application/json" }),
     ...(init.headers as Record<string, string>),
   };
 

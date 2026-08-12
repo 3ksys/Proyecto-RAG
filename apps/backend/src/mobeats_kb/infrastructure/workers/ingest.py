@@ -99,7 +99,11 @@ async def run_ingest_source(
     # to keep the import graph clean for lint-imports at the use case level.
     from mobeats_kb.api.settings import get_settings
     from mobeats_kb.application.services.chunking import ChunkingService
-    from mobeats_kb.application.use_cases.ingest_document import IngestDocumentUseCase
+    from mobeats_kb.application.services.upload_policy import build_raw_storage_key
+    from mobeats_kb.application.use_cases.ingest_document import (
+        ABORTED_SOURCE_DELETED_STATUS,
+        IngestDocumentUseCase,
+    )
     from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
     from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
         SQLAChunkRepository,
@@ -156,8 +160,10 @@ async def run_ingest_source(
     # When storage_key is not provided in the job payload (legacy), derive it.
     effective_storage_key = storage_key
     if not effective_storage_key:
-        # Fallback: derive from org_id/source_id/filename (matches canonical key pattern)
-        effective_storage_key = f"{org_id}/{source_id}/{filename}"
+        # READ-004 correction: derive via the SAME named function the upload
+        # endpoint and the DELETE fallback use (matches the canonical key
+        # pattern; design.md I-2), instead of re-deriving the shape locally.
+        effective_storage_key = build_raw_storage_key(org_id, source_id, filename)
 
     # Reconstruct minimal Claims for the tenant GUC
     claims = Claims(
@@ -171,6 +177,10 @@ async def run_ingest_source(
 
     # Track chunk count for the return value
     chunks_count = 0
+
+    # web-source-upload-and-delete (D8): captures execute()'s fence sentinel.
+    # None on normal completion; ABORTED_SOURCE_DELETED_STATUS if a fence tripped.
+    execute_result: str | None = None
 
     # FINDING-2 FIX: wrap the data transaction so that StorageError and DB errors
     # also result in source status='failed' rather than leaving the source 'queued'.
@@ -232,7 +242,7 @@ async def run_ingest_source(
                     search_port=search_port,
                 )
 
-                await use_case.execute(
+                execute_result = await use_case.execute(
                     org_id=org_id,
                     project_id=project_id,
                     source_id=source_id,
@@ -243,6 +253,10 @@ async def run_ingest_source(
                     filename=filename,
                     source_url=source_url,
                 )
+                # session.begin() commits normally here even when execute()
+                # aborted via a fence (D8) — that abort wrote nothing (Fence A)
+                # or nothing beyond what D9 already made a no-op (Fence B), so
+                # committing is a no-op, never a partial write.
     except Exception as exc:  # noqa: BLE001
         pipeline_error = exc
         logger.error(
@@ -274,6 +288,24 @@ async def run_ingest_source(
         raise  # re-raise the original exception to the dead-letter wrapper
 
     if pipeline_error is None:
+        if execute_result == ABORTED_SOURCE_DELETED_STATUS:
+            # D8/SEV-003: NOT a failure — write no status, no retry. The
+            # delete's own transaction (already committed, or about to
+            # commit once it acquires the lock this fence just released) is
+            # the source of truth for the source's final (deleted) state.
+            logger.info(
+                "ingest_source ABORTED (source soft-deleted mid-flight): "
+                "org_id=%s source_id=%s source_type=%s",
+                org_id,
+                source_id,
+                source_type,
+            )
+            return {
+                "status": ABORTED_SOURCE_DELETED_STATUS,
+                "source_id": source_id,
+                "org_id": org_id,
+                "chunks_count": 0,
+            }
         logger.info(
             "ingest_source OK: org_id=%s source_id=%s source_type=%s",
             org_id,

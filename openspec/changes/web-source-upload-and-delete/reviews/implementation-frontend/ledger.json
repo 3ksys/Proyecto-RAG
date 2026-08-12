@@ -1,0 +1,64 @@
+{
+  "review": "implementation (frontend code) — a SEPARATE lineage from the backend review in ../implementation/",
+  "change": "web-source-upload-and-delete",
+  "target": "the uncommitted frontend diff (~1820 authored lines: 836 tracked insertions + 984 in new files)",
+  "tier": "High",
+  "tier_reasons": [
+    ">400 authored changed lines (~1820)",
+    "the UI is the last confirmation before an irreversible S3 purge",
+    "the affordance is rendered on a permission tier (Action.DELETE)"
+  ],
+  "policy": {
+    "lenses_selected": ["review-risk", "review-reliability", "review-resilience", "review-readability"],
+    "refuter": "not consumed — all 3 severe findings were classified `deterministic`, so they are corroborated by their own proof and never see a refuter",
+    "budget_remaining": "at most ONE correction transaction, then exactly ONE scoped fix-delta validator"
+  },
+  "evidence": {
+    "frontend": "45 files, 364 passed, 2 skipped; tsc --noEmit clean",
+    "backend": "1113 passed, 1 skipped, 0 failed (KB_REQUIRE_INTEGRATION=1); ruff/mypy clean; import-linter 3/3 KEPT",
+    "coverage": "statements 83.5% / functions 85.64% / lines 84.89% PASS; branches 77.75% FAILS the 80% threshold — verified pre-existing (all 7 culprit files untouched) and NOT a CI gate (CI runs plain `npm test`)"
+  },
+  "counts": { "total": 19, "severe": 3, "severe_deterministic": 3, "severe_inferential": 0, "info": 16, "insufficient": 0 },
+  "frozen": true,
+
+  "corroborated_severe": [
+    {
+      "id": "RELI-001 + RESIL-101",
+      "note": "The SAME defect, found independently by two lenses. Counted once for correction.",
+      "severity": "CRITICAL",
+      "status": "corroborated (deterministic)",
+      "location": "apps/frontend/components/organisms/CreateSourceForm.tsx:58-64, 151-170, 201-291",
+      "claim": "EVERY upload failure is silently swallowed. CreateSourceForm destructures useUploadSource as {mutate, isPending, isSuccess, data} and never reads isError/error, passes no onError to uploadMutate, and renders no mutation-error element — the only messages in the JSX come from local client-side validation. There is no global surface either: the page QueryClient has no MutationCache or global error handler, and the only toast in the codebase belongs to ChatPanel.",
+      "impact": "A user who selects a 30 MiB PDF sees the button read 'Cargando...', then return to 'Crear fuente' — no banner, no message, no created source. The 413 that frozen decision 5 makes the ONLY client-visible signal of the 25 MiB cap produces ZERO feedback, and the same holds for 415 / 422 / 400 / 403 / 401. A rejected upload is indistinguishable from a no-op, so the user's only recourse is unbounded retries of the same rejected file. The spec (specs/sources-management/spec.md:80) explicitly requires useUploadSource to relay ApiError(413/415/422/403/401) to the caller — the sole caller discards it.",
+      "proof_refs": "CreateSourceForm.tsx:59-64 (destructure omits isError/error), :151-168 (uploadMutate called with onSuccess only), :201-291 (JSX renders only client-validation errors); app/(app)/sources/page.tsx:21-26 (QueryClient defaultOptions has no error handler); app/providers.tsx:31-32 (no MutationCache); lib/api/useUploadSource.ts:44-48 (documents the relayed contract); tests/unit/components/CreateSourceForm.test.tsx:95,115 (setupMocks hardcodes isError:false for BOTH mutations — no test drives any upload failure)",
+      "why_it_matters_extra": "The delete flow DOES surface errors via DeleteConfirmDialog's errorStatus, so this silence is an omission, not a deliberate app-wide policy.",
+      "required_fix": "Read isError/error from useUploadSource and render status-specific inline copy: 413 -> over the size cap (quote formatsData.max_bytes), 415 -> unsupported content type, 422/400 -> invalid request, 403/401 -> permission, otherwise generic retry copy. KEEP the selected file so retrying is one click. RED test first: mock isError:true with {status:413} and with {status:415} and assert distinct user-visible messages."
+    },
+    {
+      "id": "RESIL-102",
+      "severity": "CRITICAL",
+      "status": "corroborated (deterministic)",
+      "location": "apps/frontend/components/organisms/SourcesPanel.tsx:68-70 + components/molecules/DeleteConfirmDialog.tsx:58-64",
+      "claim": "A delete failure that carries NO HTTP status renders no error copy at all. SourcesPanel derives `deleteErrorStatus = (error as {status?:number})?.status ?? null`, and DeleteConfirmDialog's errorMessageFor returns null when status is null, so the alert never renders. apiClient only produces an ApiError when a response EXISTS; when `await fetch(...)` itself rejects — API unreachable, offline, DNS failure, CORS/preflight rejection — the mutation error is a TypeError with no `status`.",
+      "impact": "Dialog stays open, both buttons re-enabled, isError true, and ZERO message. The user clicks 'Eliminar' and sees literally nothing happen, with no way to distinguish an unreachable backend from a rejected delete or a partially-completed one. This contradicts D13's stated consequence that the dialog stays open AND the copy tells the user which situation they are in.",
+      "proof_refs": "SourcesPanel.tsx:68-70; DeleteConfirmDialog.tsx:58-64 (`if (status == null) return null;`), :91-95 (alert renders only when errorMessage is truthy); lib/api/client.ts:72-75 (unguarded `await fetch`, so a network rejection propagates as a statusless TypeError); tests/unit/SourcesPanel.test.tsx:231-249 (only the {status:409} case is covered; no statusless-error test exists)",
+      "required_fix": "Drive the dialog's error copy off the PRESENCE of an error, not off a parsed status: pass hasError/isError alongside errorStatus and treat a null or unknown status as the generic failure message, so no failure path is silent."
+    }
+  ],
+
+  "info_selected_for_the_correction": [
+    { "id": "RISK-001 + READABILITY-005", "severity": "WARNING", "location": "SourcesPanel.tsx:63,154", "item": "The dialog's source name is re-derived from live query data on every render (`pendingDeleteSource = data?.find(...)`, `sourceName={pendingDeleteSource?.name ?? \"\"}`). When the row leaves the list while the dialog is deliberately held open after an error, the title degrades to `¿Eliminar \"\"?` — losing exactly the naming guarantee DeleteConfirmDialog documents as mandatory, and losing it precisely in the error case where D13 says the dialog stays open. Snapshot the name when the dialog opens instead of deriving it." },
+    { "id": "RELI-002 + RISK-002", "severity": "WARNING", "location": "tests/unit/SourcesPanel.test.tsx:37-39,107,186,204,234", "item": "The frozen DELETE-not-WRITE tier gate (decision 8) is asserted NOWHERE. `useCan` is mocked with a bare `vi.fn()` (no spec) and stubbed via `mockReturnValue(true|false)`, which ignores the arguments entirely — so changing the gate to `useCan(\"WRITE\", projectId)` would keep every test green. Assert `toHaveBeenCalledWith(\"DELETE\", \"proj-1\")`." },
+    { "id": "RELI-003", "severity": "WARNING", "location": "tests/unit/SourcesPanel.test.tsx:231-249", "item": "`test_delete_error_keeps_dialog_open_with_distinct_409_copy` does not exercise the behaviour its name asserts: it puts the mocked hook into isError:true BEFORE render and then only clicks the row's delete button — it never clicks confirm. A test whose name claims more than it does is worse than a missing test, because it reads as coverage." },
+    { "id": "RELI-004", "severity": "WARNING", "location": "tests/unit/components/CreateSourceForm.test.tsx:199-271", "item": "The frozen backward-compatibility scenario ('the 4 non-manual types submit exactly as before') is proven for only 2 of the 4 JSON types — google_drive and openproject have exact-shape payload assertions, the other two do not. Backward compatibility is a frozen decision; cover all four." },
+    { "id": "RESIL-106", "severity": "WARNING", "location": "DeleteConfirmDialog.tsx:81-82,98-114 + SourcesPanel.tsx:77-82", "item": "The confirm dialog can be dismissed while the IRREVERSIBLE delete is in flight, discarding its outcome. Both footer buttons are disabled while isPending — signalling 'you cannot cancel now' — but the Radix Dialog's onOpenChange still fires on overlay click and Escape. Block dismissal while pending so the signal and the behaviour agree." },
+    { "id": "RESIL-103", "severity": "WARNING", "location": "CreateSourceForm.tsx:65 + SourceConfigFields.tsx:173-187", "item": "useSupportedFormats' degraded states are discarded: CreateSourceForm reads only `data`, so loading, a failed fetch, and a genuinely empty registry all collapse to `formats = []`, rendering a disabled select with no explanation of which situation the user is in." },
+    { "id": "RESIL-105", "severity": "WARNING", "location": "CreateSourceForm.tsx:161-166 + SourceConfigFields.tsx:194-203", "item": "State hygiene after a successful upload is incomplete: onSuccess clears the `selectedFile` state but the native `<input type=\"file\">` is uncontrolled and stays mounted, so it still displays the previous filename — the UI contradicts the state." },
+    { "id": "READABILITY-001..004, 006", "severity": "SUGGESTION", "location": "app/(app)/sources/page.tsx:61; SourceList.tsx:7,21-22,170-171; client.ts:11-12; SourcesPanel.tsx:64-70; tests/unit/SourcesPanel.test.tsx:11-21", "item": "Five docs/comments that no longer match the code — the same defect class this change has now shipped THREE times and had caught in review each time. (a) The production render site still comments 'DocumentsPanel (read-only)'. (b) SourceList's docstring opens with 'read-only list' and contradicts itself 13 lines later. (c) client.ts's boundary docstring still enumerates only two consumer hooks; this change adds three. (d) The inline `{ status?: number }` cast comment states the boundary rule but NOT the constraint that forces it — that the boundary tests regex-match ANY import line from lib/api/client, type-only imports included. Write that constraint down; the next reader will otherwise 'clean up' the cast. (e) The SourcesPanel test-map header lists 9 tests while the file defines 12." }
+  ],
+
+  "info_deferred_to_follow_up_changes": [
+    { "id": "RESIL-104", "item": "No client-side size pre-check before upload despite the UI already knowing max_bytes, so an over-cap file is uploaded in full before the server rejects it. Deferred: once the 413 is surfaced (the CRITICAL fix above) the behaviour is correct and explained; pre-empting it is a UX enhancement, not a defect." },
+    { "id": "RESIL-107", "item": "The multipart upload has no timeout, abort or cancel path — apiClient issues fetch with no AbortSignal. Deferred: plumbing an AbortSignal through the single fetch chokepoint affects every existing caller and is its own change." }
+  ]
+}

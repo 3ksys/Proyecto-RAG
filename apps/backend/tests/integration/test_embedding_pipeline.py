@@ -593,6 +593,12 @@ async def test_embed_runs_inside_worker_transaction_d7() -> None:
     chunking.chunk = MagicMock(return_value=["only chunk"])
 
     repo = AsyncMock()
+    # web-source-upload-and-delete (D8): a bare AsyncMock() attribute defaults
+    # to a truthy MagicMock when awaited — without this, Fence A's
+    # `if await self._chunk_repo.is_source_deleted(...)` would abort
+    # immediately (a false positive "the source is deleted"), and `calls`
+    # would stay empty. Explicitly False: this test's source is NOT deleted.
+    repo.is_source_deleted = AsyncMock(return_value=False)
     repo.has_active_chunks = AsyncMock(return_value=False)
     repo.get_source_version = AsyncMock(return_value=1)
     repo.persist_chunks = AsyncMock(side_effect=lambda *a, **k: calls.append("persist"))

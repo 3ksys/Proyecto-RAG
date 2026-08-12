@@ -24,9 +24,9 @@ from typing import TYPE_CHECKING
 
 import pytest
 import sqlalchemy as sa
-from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
+from mobeats_kb.api.routers.sources import _LIST_SOURCES_SQL
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
 from tests.support.postgres_endpoint import (
@@ -57,24 +57,15 @@ ORG_B = str(uuid.uuid4())
 
 
 # ---------------------------------------------------------------------------
-# The SQL under test — must match the implementation in routers/sources.py
+# The SQL under test — IMPORTED from routers/sources.py (not re-declared here).
+#
+# web-source-upload-and-delete (MF-09): this file used to declare its OWN copy
+# of _LIST_SOURCES_SQL "to match the implementation". A copy silently drifts —
+# when the router grew a 5th column (s.id::text), this file's 4-column copy
+# would have kept passing while no longer covering the SQL actually shipped,
+# including the deleted_at filtering the DELETE endpoint (a later change)
+# depends on. Importing the single source of truth makes that impossible.
 # ---------------------------------------------------------------------------
-
-_LIST_SOURCES_SQL = text(
-    """
-    SELECT
-        s.name,
-        s.source_type,
-        s.status,
-        COUNT(c.id) FILTER (WHERE c.deleted_at IS NULL) AS chunk_count
-    FROM sources s
-    LEFT JOIN chunks c ON c.source_id = s.id AND c.org_id = s.org_id
-    WHERE s.project_id = :pid
-      AND s.deleted_at IS NULL
-    GROUP BY s.id, s.name, s.source_type, s.status
-    ORDER BY s.created_at DESC
-    """
-)
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +413,22 @@ async def test_only_active_sources_returned_for_project(
     assert len(rows) == 3, (
         f"Expected 3 active sources for proj_a (multi, zero, partial), got {len(rows)}. "
         f"Sources: {[r[0] for r in rows]}"
+    )
+
+    # The 5th column MUST be the source id, pinned against real Postgres output.
+    #
+    # WHY THIS ASSERTION EXISTS: every other positional read in this file touches
+    # row[0] (name) and row[3] (chunk_count) only, and the endpoint unit test builds
+    # its row tuples BY HAND — so it asserts the router's mapping against its own
+    # restatement of the assumption, never against the database. Without the check
+    # below, `s.id::text` could be `s.org_id::text` or `s.project_id::text` and the
+    # entire suite would still pass while GET /projects/{id}/sources returned the
+    # wrong identifier — the exact value the DELETE endpoint targets. This is the
+    # only place where the shipped SQL and the `id` semantic are proven together.
+    by_name = {row[0]: row for row in rows}
+    assert by_name["Multi Chunk Source"][4] == seeded["src_a_multi"], (
+        "The last column of _LIST_SOURCES_SQL must be sources.id. Got "
+        f"{by_name['Multi Chunk Source'][4]!r}, expected {seeded['src_a_multi']!r}."
     )
 
 
