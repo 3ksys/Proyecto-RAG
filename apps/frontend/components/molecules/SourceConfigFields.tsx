@@ -5,11 +5,16 @@
  * Fields match EXACTLY the backend discriminated union (source_config.py).
  * Props in, events out. MUST NOT import lib/api, lib/auth, or any global store.
  *
- * `manual` (web-source-upload-and-delete, SEV-004/design.md D11): free-text
- * `filename`/`content_type` inputs are REPLACED by a `content_type` <select>
- * sourced from the optional `formats` prop, plus a native file input. The
- * `File` itself is reported through the NEW additive `onFileChange` callback
- * — never through `onChange`, whose `values`/`config` shape stays
+ * `manual` (web-source-upload-and-delete SEV-004/D11, AMENDED by
+ * sources-debt-paydown D13): the `content_type` <select>, sourced from the
+ * optional `formats` prop, is now a visible OVERRIDE over a value
+ * `CreateSourceForm` derives from the selected `File` — it is no longer the
+ * SOLE input for the type. The select ALWAYS renders a selectable empty
+ * `<option value="">` (its label varies with whether `formats` is empty),
+ * so an undetermined type can never be rendered as the first real option by
+ * accident (the second-upload-cycle defect this amendment fixes). The
+ * `File` itself is reported through the additive `onFileChange` callback —
+ * never through `onChange`, whose `values`/`config` shape stays
  * `Record<string, string>` unchanged so the 4 JSON-type branches keep their
  * original prop types (frozen decision 2). Reporting the selected file via
  * `onChange` would typecheck but silently send the string
@@ -189,7 +194,14 @@ export function SourceConfigFields({
               disabled={formats.length === 0 || formatsLoading}
               className="block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {formats.length === 0 && <option value="">No hay formatos disponibles</option>}
+              {/* D13 safety net: an option matching "" is now STRUCTURAL,
+                  not conditional on an empty registry, so an undetermined
+                  content_type can never be rendered as the first real
+                  option by accident — even if the derivation logic in
+                  CreateSourceForm changes later. */}
+              <option value="">
+                {formats.length === 0 ? "No hay formatos disponibles" : "Seleccioná un tipo"}
+              </option>
               {formats.map((format) => (
                 <option key={format.content_type} value={format.content_type}>
                   {format.label}
