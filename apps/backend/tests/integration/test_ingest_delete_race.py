@@ -148,7 +148,7 @@ async def _seed_source(conn: AsyncConnection, *, source_id: str, storage_key: st
                 "INSERT INTO sources "
                 "(id, org_id, project_id, name, source_type, config, status, storage_key) "
                 "VALUES (:id, :org, :proj, 'Race Doc', 'manual', "
-                "'{\"type\":\"manual\",\"content_type\":\"text/plain\"}'::jsonb, "
+                '\'{"type":"manual","content_type":"text/plain"}\'::jsonb, '
                 "'queued', :sk)"
             ),
             {"id": source_id, "org": _ORG_ID, "proj": _PROJECT_ID, "sk": storage_key},
@@ -171,9 +171,7 @@ async def _count_active_chunks(conn: AsyncConnection, source_id: str) -> int:
         await _set_org(conn, _ORG_ID)
         return (
             await conn.execute(
-                sa.text(
-                    "SELECT count(*) FROM chunks WHERE source_id = :id AND deleted_at IS NULL"
-                ),
+                sa.text("SELECT count(*) FROM chunks WHERE source_id = :id AND deleted_at IS NULL"),
                 {"id": source_id},
             )
         ).scalar_one()
@@ -305,9 +303,7 @@ class _SignalingChunkRepo(SQLAChunkRepository):
 
 
 class _SignalingSourceRepo(SQLASourceRepository):
-    def __init__(
-        self, conn: AsyncConnection, *, on_locked: Callable[[], Awaitable[None]]
-    ) -> None:
+    def __init__(self, conn: AsyncConnection, *, on_locked: Callable[[], Awaitable[None]]) -> None:
         super().__init__(conn)
         self._on_locked = on_locked
 
@@ -443,7 +439,11 @@ async def test_delete_between_fence_a_and_fence_b_aborts_before_persist(
 
     ingest_task = asyncio.create_task(
         _run_ingest(
-            ingest_conn, source_id=source_id, storage_key=storage_key, storage=storage, search=search
+            ingest_conn,
+            source_id=source_id,
+            storage_key=storage_key,
+            storage=storage,
+            search=search,
         )
     )
     try:
@@ -685,7 +685,9 @@ async def test_fence_b_locks_first_delete_blocks_then_cleans_up(
     row = await _fetch_source(assert_conn, source_id)
     assert row is not None
     assert row._mapping["status"] == "completed", "ingest completed before the delete ran"
-    assert row._mapping["deleted_at"] is not None, "the source ends up soft-deleted (not consultable)"
+    assert row._mapping["deleted_at"] is not None, (
+        "the source ends up soft-deleted (not consultable)"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -730,7 +732,11 @@ async def test_delete_locks_first_fence_b_blocks_then_aborts(
 
         ingest_task = asyncio.create_task(
             _run_ingest(
-                ingest_conn, source_id=source_id, storage_key=storage_key, storage=storage, search=search
+                ingest_conn,
+                source_id=source_id,
+                storage_key=storage_key,
+                storage=storage,
+                search=search,
             )
         )
         try:

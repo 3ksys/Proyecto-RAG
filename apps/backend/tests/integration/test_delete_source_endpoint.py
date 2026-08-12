@@ -193,9 +193,7 @@ async def _count_active_chunks(conn: AsyncConnection, source_id: str) -> int:
         await _set_org(conn, _ORG_ID)
         return (
             await conn.execute(
-                sa.text(
-                    "SELECT count(*) FROM chunks WHERE source_id = :id AND deleted_at IS NULL"
-                ),
+                sa.text("SELECT count(*) FROM chunks WHERE source_id = :id AND deleted_at IS NULL"),
                 {"id": source_id},
             )
         ).scalar_one()

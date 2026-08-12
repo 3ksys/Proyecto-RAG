@@ -485,9 +485,7 @@ async def upload_source(
         # generic 500 catch-all (whose response the client cannot receive
         # anyway, but which would otherwise log a scary, misleading stack
         # trace for ordinary client behaviour).
-        raise HTTPException(
-            400, detail="Client disconnected before the upload finished."
-        ) from exc
+        raise HTTPException(400, detail="Client disconnected before the upload finished.") from exc
     body_bytes = bytes(buf)
     del buf  # CF-5 — drop the mutable drain buffer once the immutable copy exists
 

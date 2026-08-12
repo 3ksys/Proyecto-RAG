@@ -304,9 +304,7 @@ def test_lying_content_length_does_not_bypass_the_cap(_app_with_overrides: Any) 
         )
     )
 
-    assert status_code == 413, (
-        f"A lying Content-Length must NOT bypass the cap — got {status_code}"
-    )
+    assert status_code == 413, f"A lying Content-Length must NOT bypass the cap — got {status_code}"
     assert consumed <= cap + _ONE_MIB
 
 

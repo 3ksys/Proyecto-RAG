@@ -735,9 +735,7 @@ async def test_d9_guard_skips_redundant_put_object_when_keys_match(
 
     storage = _build_storage_adapter(minio_container)
     sessionmaker = _build_sessionmaker(app_engine_url)
-    claims = Claims(
-        sub="worker", org_id=org_id, project_ids=(project_id,), roles={}, jti="", exp=0
-    )
+    claims = Claims(sub="worker", org_id=org_id, project_ids=(project_id,), roles={}, jti="", exp=0)
 
     call_order: list[str] = []
     original_put = storage.put_object
