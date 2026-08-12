@@ -1,0 +1,426 @@
+# Spec: custom-spans-llm-rag
+
+> **Capability:** `custom-spans-llm-rag`
+> **Origen:** `openspec/changes/bloque-7-observabilidad/specs/custom-spans-llm-rag/spec.md` — única fuente
+> que toca esta capability; su único bloque de operación es `## ADDED Requirements`.
+> **Merge:** realizado al archivar `bloque-7-observabilidad`. Copia literal de los requirements: no se
+> reescribió, reordenó ni tradujo nada. El encabezado de operación delta
+> `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
+> **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de testing` (antes de los requirements); `Comportamiento DIFERIDO (fuera del scope de esta capability — explícito)` (DESPUÉS de los requirements)
+
+| Campo | Valor |
+|-------|-------|
+| Capability | `custom-spans-llm-rag` |
+| Change | `bloque-7-observabilidad` |
+| Tarea roadmap | B7.3 (spans custom LLM `model/tokens/latency` + RAG `chunks/faithfulness`) |
+| Trazabilidad proposal | §F2 "Spans custom LLM + RAG"; AD-B7-1 (`opentelemetry-api` permitido inline en `rag/`); AD-B7-2 (tres puntos de anclaje no solapados); AD-B7-3 (boundary SDK enforced con test de pureza custom — import-linter NO puede forbidear subpaquetes externos); §PRD §7.2 (tabla de atributos de spans custom); R3 (testabilidad sin provider), R4 (token counts), R6 (`rag.faithfulness_score` null en runtime) |
+| Decisiones resueltas | AD-B7-1 (BLOQUEADA — `opentelemetry-api` inline en `rag/` como concern cross-cutting, no-op sin provider, `astream_events` RECHAZADO); AD-B7-2 (BLOQUEADA — tres puntos de anclaje: ClaudeAdapter, nodos inline, span raíz en router); AD-B7-3 (BLOQUEADA — boundary SDK enforced con `tests/unit/test_otel_purity.py` (AST-walk); import-linter sin cambios — subpaquetes externos inválidos en forbidden) |
+| Archivos afectados | `apps/backend/src/mobeats_kb/infrastructure/adapters/llm/claude_adapter.py` (span LLM); `apps/backend/src/mobeats_kb/rag/nodes/query_analyzer.py`; `apps/backend/src/mobeats_kb/rag/nodes/retriever.py`; `apps/backend/src/mobeats_kb/rag/nodes/reranker.py`; `apps/backend/src/mobeats_kb/rag/nodes/generator.py`; `apps/backend/src/mobeats_kb/rag/nodes/validator.py` (spans inline); `apps/backend/src/mobeats_kb/api/routers/query.py`; `apps/backend/src/mobeats_kb/api/routers/validate.py` (span raíz `rag.pipeline`); `apps/backend/tests/unit/test_otel_purity.py` (test de pureza custom — nuevo); `apps/backend/tests/unit/observability/` (tests por punto de anclaje) |
+| Depende de | **F1** (`otel-bootstrap` + `auto-instrumentation` — el `TracerProvider` debe estar registrado antes de que los spans custom tengan efecto; sin provider los spans son no-op, que es el comportamiento correcto en tests que no usan el fixture); **B5** (pipeline RAG real: nodos + `ClaudeAdapter` ya implementados) |
+| Habilita | **F3** (gate E2E: la traza distribuida completa con spans RAG + LLM visible en SigNoz; ADR-036); **B7.4** (OTel frontend — propagación de traza del browser al backend ya tiene la traza del backend completa) |
+| Modo testing | **Strict TDD — pytest con `InMemorySpanExporter` + `TracerProvider` de test** — fixture `span_exporter` en `tests/unit/observability/conftest.py`; cada punto de anclaje tiene tests RED→GREEN independientes; los tests existentes de nodos RAG corren SIN el fixture (no-op); sin testcontainers (spans unitarios, no integración) |
+
+---
+
+## Nota de testing
+
+Esta capability produce spans de observabilidad — código transversal que no modifica el contrato funcional del backend. Los tests DEBEN:
+
+- Existir y fallar (RED) antes de que los nodos, el adapter y los routers abran el span correspondiente; la instrumentación los hace pasar (GREEN).
+- **Fixture compartido**: `span_exporter` en `tests/unit/observability/conftest.py` arma un `TracerProvider` con `SimpleSpanProcessor` (sync) + `InMemorySpanExporter`. `SimpleSpanProcessor` garantiza que los spans ya estén en `exporter.get_finished_spans()` al salir del `with` — no hay batch delay.
+- **Nodos RAG**: instanciar el nodo con mocks de ports; ejecutar `await node(state_mock)`; assertar `exporter.get_finished_spans()` contiene el span correcto con los atributos esperados.
+- **Span LLM**: mock de `AsyncAnthropic` devolviendo un `resp` con `usage` fake (tokens conocidos); assertar el span `llm.generate` con atributos exactos.
+- **Span `rag.pipeline`**: test de router con `uc.execute` mockeado; assertar `project.id`/`org.id`/`rag.chunks_retrieved`.
+- **Pureza hexagonal (test de pureza custom)**: `tests/unit/test_otel_purity.py` — AST-walk sobre los módulos de `mobeats_kb.rag`, `mobeats_kb.application`, `mobeats_kb.ports` y `mobeats_kb.domain`; asserta que ninguno importa `opentelemetry.sdk` ni `opentelemetry.exporter` (permitiendo `opentelemetry.trace` / `opentelemetry.context`). Este test corre en CI como parte de la suite Strict TDD. **Por qué NO import-linter**: con `include_external_packages=true`, los contratos `forbidden` de import-linter solo aceptan nombres top-level de paquetes externos — subpaquetes como `opentelemetry.exporter` son inválidos (aborta con error); y forbidear `opentelemetry` completo rompe AD-B7-1 (los nodos necesitan `opentelemetry.trace`). import-linter queda SIN CAMBIOS (sigue cubriendo vendor SDKs top-level: anthropic/sqlalchemy/jose/etc.).
+- **Testabilidad sin provider (R3)**: los tests existentes de nodos que NO usan el fixture `span_exporter` deben seguir verdes — sin `TracerProvider`, `start_as_current_span` es no-op, `set_attribute` no lanza.
+- Los tests DEBEN correr con `uv run pytest` sin levantar ningún colector real.
+- Strict TDD: el test RED canónico es `test_retriever_emits_rag_retriever_span_with_hit_counts` — falla porque `apps/backend/src/mobeats_kb/rag/nodes/retriever.py` aún no abre el span; la instrumentación lo hace pasar.
+
+Runner:
+```
+uv run pytest tests/unit/observability/ -o addopts="" --cov=mobeats_kb.rag.nodes --cov=mobeats_kb.infrastructure.adapters.llm --cov=mobeats_kb.api.routers --cov-branch --cov-fail-under=80
+```
+
+---
+
+## Requirements
+
+### Requirement: span-llm-en-claude-adapter-captura-tokens-model-latency
+
+`apps/backend/src/mobeats_kb/infrastructure/adapters/llm/claude_adapter.py` MUST abrir un span `llm.generate` (y equivalentes para `generate_tool`/`stream`) COMO CONTEXT MANAGER que envuelve el bloque try/except existente usando `trace.get_tracer("mobeats_kb.llm.claude")` declarado a nivel módulo. La estructura correcta es:
+
+```python
+with _tracer.start_as_current_span("llm.generate") as span:
+    span.set_attribute("llm.model", self._model)
+    t0 = time.perf_counter()
+    try:
+        resp = await self._client.messages.create(...)
+        # setear tokens aquí
+    except SomeError as exc:
+        span.record_exception(exc)
+        span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+        raise MappedError(...) from exc
+    span.set_attribute("llm.latency_ms", (time.perf_counter() - t0) * 1000)
+```
+
+El span MUST setear los siguientes atributos **antes o al momento de cerrarse**, todos del PRD §7.2:
+
+- `llm.model` — string, de `self._model` (seteado al inicio del span, antes del await)
+- `llm.input_tokens` — int, de `resp.usage.input_tokens`
+- `llm.output_tokens` — int, de `resp.usage.output_tokens`
+- `llm.cache_read_input_tokens` — int, de `resp.usage.cache_read_input_tokens` (MUST setearse solo si el campo está presente en `resp.usage`; usar `getattr` defensivo)
+- `llm.latency_ms` — float, duración del span en milisegundos (calculada con `time.perf_counter()`, seteada tanto en el path de éxito como en el path de error dentro del except — antes del re-raise — para garantizar emisión en ambos casos)
+
+MUST NOT cambiar la firma de `LLMPort` ni del valor de retorno de `generate()` — el span consume `resp.usage` in-situ antes de descartar el objeto (R4). MUST registrar la excepción en el span (`span.record_exception(exc)`) si `self._client.messages.create` lanza, y luego re-raise con la excepción mapeada (`LLMUnavailableError`/`LLMResponseError`). Para `stream()`: usa `async with self._client.messages.stream(...)` (context manager, NO `messages.create`); el span `llm.generate` MUST setear `llm.model` y `llm.latency_ms`; MUST NOT setear tokens (el usage de stream llega en `message_delta`, fuera del hot path MVP — diferido explícito).
+
+#### Scenario: generate() emite span llm.generate con model y tokens correctos
+
+- **GIVEN** el fixture `span_exporter` activo (TracerProvider de test registrado)
+- **AND** `AsyncAnthropic` mockeado para resolver con `resp.usage = { input_tokens: 150, output_tokens: 42, cache_read_input_tokens: 30 }` y `resp.content = [Block(type='text', text='ok')]`
+- **AND** `self._model = 'claude-sonnet-4-6'`
+- **WHEN** `await adapter.generate(system='sys', messages=[...])`
+- **THEN** `exporter.get_finished_spans()` contiene exactamente un span con `name == 'llm.generate'`
+- **AND** `span.attributes['llm.model'] == 'claude-sonnet-4-6'`
+- **AND** `span.attributes['llm.input_tokens'] == 150`
+- **AND** `span.attributes['llm.output_tokens'] == 42`
+- **AND** `span.attributes['llm.cache_read_input_tokens'] == 30`
+- **AND** `span.attributes['llm.latency_ms']` es un float mayor que 0
+- _Verificacion pytest:_ `test_generate_emits_llm_span_with_tokens_and_model`
+
+#### Scenario: generate() setea llm.latency_ms incluso si messages.create lanza
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** `AsyncAnthropic` mockeado para lanzar `anthropic.RateLimitError`
+- **WHEN** `await adapter.generate(...)` (capturar la excepción en el test)
+- **THEN** el span `llm.generate` está en `get_finished_spans()` (cerrado aunque haya excepción)
+- **AND** `span.attributes['llm.latency_ms']` es un float mayor que 0
+- **AND** `span.status.status_code` indica error (o `span.events` contiene un evento de excepción)
+- _Verificacion pytest:_ `test_generate_emits_latency_even_on_error`
+
+#### Scenario: generate() NO setea cache_read_input_tokens si el campo no viene en usage
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** `resp.usage` sin el campo `cache_read_input_tokens` (solo `input_tokens`/`output_tokens`)
+- **WHEN** `await adapter.generate(...)`
+- **THEN** `'llm.cache_read_input_tokens'` NO está en `span.attributes`
+- _Verificacion pytest:_ `test_generate_skips_cache_tokens_when_absent`
+
+#### Scenario: generate_tool() emite span llm.generate con los mismos atributos de tokens
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** `AsyncAnthropic` mockeado para `generate_tool` con `resp.usage = { input_tokens: 200, output_tokens: 10 }` y respuesta de tool call válida
+- **WHEN** `await adapter.generate_tool(system='sys', messages=[...], tools=[...])`
+- **THEN** el span `llm.generate` tiene `llm.input_tokens == 200`, `llm.output_tokens == 10`, `llm.model` presente
+- _Verificacion pytest:_ `test_generate_tool_emits_llm_span_with_tokens`
+
+#### Scenario: generate() sin TracerProvider registrado no falla (no-op)
+
+- **GIVEN** ningún `TracerProvider` registrado (sin fixture `span_exporter`)
+- **WHEN** `await adapter.generate(system='sys', messages=[...])` (con AsyncAnthropic mockeado)
+- **THEN** la función retorna el resultado correctamente sin lanzar excepción
+- **AND** `exporter.get_finished_spans()` no aplica (no hay exporter); el test verifica solo que no lanza
+- _Verificacion pytest:_ `test_generate_works_without_tracer_provider`
+
+---
+
+### Requirement: span-rag-query-analyzer-emite-atributos-de-intent
+
+`apps/backend/src/mobeats_kb/rag/nodes/query_analyzer.py` MUST importar `from opentelemetry import trace` y declarar `_tracer = trace.get_tracer(__name__)` a nivel módulo. El cuerpo de la función del nodo MUST abrir un span `rag.query_analyzer` con `with _tracer.start_as_current_span("rag.query_analyzer") as span:` y setear:
+
+- `rag.node` — string literal `"query_analyzer"`
+- `rag.intent` — string, de `result["intent"]` (o `state["intent"]` según el delta del nodo)
+
+MUST NOT modificar la firma ni el valor de retorno del nodo (los use cases siguen con `ainvoke`). El span MUST abrirse DENTRO del cuerpo de la función, no en el factory, para que los spans auto-instrumentados que ocurran dentro aniden correctamente bajo él.
+
+#### Scenario: query_analyzer emite span rag.query_analyzer con rag.intent
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** el nodo `query_analyzer` instanciado con mocks de ports (LLM mockeado retorna `intent = "query"`)
+- **AND** un `RAGState` de entrada válido con `question = "¿Cuál es la política de reembolso?"`
+- **WHEN** `await node(state)`
+- **THEN** `exporter.get_finished_spans()` contiene un span con `name == 'rag.query_analyzer'`
+- **AND** `span.attributes['rag.node'] == 'query_analyzer'`
+- **AND** `span.attributes['rag.intent'] == 'query'`
+- _Verificacion pytest:_ `test_query_analyzer_emits_rag_query_analyzer_span_with_intent`
+
+#### Scenario: query_analyzer sin TracerProvider no falla (no-op)
+
+- **GIVEN** ningún `TracerProvider` registrado
+- **AND** el nodo instanciado con LLM mockeado
+- **WHEN** `await node(state)`
+- **THEN** el nodo retorna su delta sin lanzar excepción
+- _Verificacion pytest:_ `test_query_analyzer_works_without_tracer_provider`
+
+---
+
+### Requirement: span-rag-retriever-emite-hit-counts-y-embed-model
+
+`apps/backend/src/mobeats_kb/rag/nodes/retriever.py` MUST importar `from opentelemetry import trace` y abrir un span `rag.retriever` DENTRO del cuerpo del nodo. El span MUST setear:
+
+- `rag.node` — string literal `"retriever"`
+- `rag.semantic_hits_count` — int, `len(semantic_hits)` tras la búsqueda semántica
+- `rag.lexical_hits_count` — int, `len(lexical_hits)` tras la búsqueda léxica
+- `rag.embed_model` — string, de `getattr(embedding, "_model", "bge-m3")` o equivalente según cómo el nodo accede al modelo del embedding adapter
+
+Como el span se abre DENTRO del contexto del nodo, los spans auto-instrumentados de SQLAlchemy (búsqueda vectorial) y OpenSearch (búsqueda léxica) que ocurren en el `asyncio.gather(...)` MUST anidar bajo el span `rag.retriever` — la jerarquía correcta se verifica en el test de integración de F1 (§6.3 del design), no en el unit test de esta capability.
+
+#### Scenario: retriever emite span rag.retriever con hit counts correctos
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** el nodo `retriever` instanciado con mocks: embedding adapter devuelve vector fake; semantic search devuelve 5 chunks; lexical search devuelve 3 chunks
+- **AND** un `RAGState` válido con `question = "¿Cómo configuro el SSO?"` y vector embedido
+- **WHEN** `await node(state)`
+- **THEN** el span `rag.retriever` está en `get_finished_spans()`
+- **AND** `span.attributes['rag.semantic_hits_count'] == 5`
+- **AND** `span.attributes['rag.lexical_hits_count'] == 3`
+- **AND** `span.attributes['rag.embed_model']` es un string no vacío
+- _Verificacion pytest:_ `test_retriever_emits_rag_retriever_span_with_hit_counts`
+
+#### Scenario: retriever sin TracerProvider no falla (no-op)
+
+- **GIVEN** ningún `TracerProvider` registrado
+- **AND** el nodo con mocks de búsqueda
+- **WHEN** `await node(state)`
+- **THEN** retorna su delta sin lanzar excepción
+- _Verificacion pytest:_ `test_retriever_works_without_tracer_provider`
+
+---
+
+### Requirement: span-rag-reranker-emite-rrf-k-y-fused-count
+
+`apps/backend/src/mobeats_kb/rag/nodes/reranker.py` MUST importar `from opentelemetry import trace` y abrir un span `rag.reranker` DENTRO del cuerpo del nodo. El span MUST setear:
+
+- `rag.node` — string literal `"reranker"`
+- `rag.rrf_k` — int, la constante `_K = 60` (Reciprocal Rank Fusion k, fija en el nodo)
+- `rag.fused_unique_count` — int, `len(reranked_chunks)` tras el reranking
+- `rag.confidence` — float, el valor de `confidence` calculado por el nodo
+
+**CRITICAL (W9 — early-return)**: el nodo retorna temprano cuando no hay ranked results (`return {"reranked_chunks": [], "confidence": 0.0}`). Los atributos `rag.fused_unique_count` (= 0) y `rag.confidence` (= 0.0) MUST setearse DENTRO del `with` ANTES del early-return — el path sin resultados DEBE emitir atributos igualmente.
+
+#### Scenario: reranker emite span rag.reranker con rrf_k=60 y fused_count
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** el nodo `reranker` instanciado con mocks: state con `semantic_hits` (4 chunks) + `lexical_hits` (3 chunks) — 2 solapados → 5 únicos tras fusión
+- **WHEN** `await node(state)`
+- **THEN** el span `rag.reranker` está en `get_finished_spans()`
+- **AND** `span.attributes['rag.rrf_k'] == 60`
+- **AND** `span.attributes['rag.fused_unique_count'] == 5`
+- **AND** `span.attributes['rag.confidence']` es un float entre 0.0 y 1.0
+- _Verificacion pytest:_ `test_reranker_emits_rag_reranker_span_with_rrf_and_confidence`
+
+#### Scenario: reranker sin TracerProvider no falla (no-op)
+
+- **GIVEN** ningún `TracerProvider` registrado
+- **WHEN** `await node(state)`
+- **THEN** retorna su delta sin lanzar excepción
+- _Verificacion pytest:_ `test_reranker_works_without_tracer_provider`
+
+---
+
+### Requirement: span-rag-generator-anida-span-llm
+
+`apps/backend/src/mobeats_kb/rag/nodes/generator.py` MUST importar `from opentelemetry import trace` y abrir un span `rag.generator` DENTRO del cuerpo del nodo. El span MUST setear:
+
+- `rag.node` — string literal `"generator"`
+
+El span `llm.generate` de `ClaudeAdapter` (requirement anterior) MUST anidar como hijo bajo el span `rag.generator`, dado que el nodo llama `await llm.generate(...)` dentro del `with _tracer.start_as_current_span("rag.generator")` — la anidación es consecuencia directa de la propagación de contexto OTel. Esta anidación se verifica en el test de integración E2E (gate F3), no en el unit test de esta capability; el unit test solo verifica que el span `rag.generator` se emite.
+
+MUST NOT cambiar la firma ni el retorno del nodo.
+
+#### Scenario: generator emite span rag.generator con rag.node
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** el nodo `generator` instanciado con LLM mockeado (devuelve texto fake)
+- **AND** un `RAGState` con `reranked_chunks` y `question`
+- **WHEN** `await node(state)`
+- **THEN** el span `rag.generator` está en `get_finished_spans()`
+- **AND** `span.attributes['rag.node'] == 'generator'`
+- _Verificacion pytest:_ `test_generator_emits_rag_generator_span`
+
+#### Scenario: generator sin TracerProvider no falla (no-op)
+
+- **GIVEN** ningún `TracerProvider` registrado
+- **AND** LLM mockeado
+- **WHEN** `await node(state)`
+- **THEN** retorna su delta sin lanzar excepción
+- _Verificacion pytest:_ `test_generator_works_without_tracer_provider`
+
+---
+
+### Requirement: span-rag-validator-emite-is-valid-e-issues-count
+
+`apps/backend/src/mobeats_kb/rag/nodes/validator.py` MUST importar `from opentelemetry import trace` y abrir un span `rag.validator` DENTRO del cuerpo del nodo. El span MUST setear:
+
+- `rag.node` — string literal `"validator"`
+- `rag.is_valid` — bool, de `result.get("is_valid")` — MUST setearse solo si el valor no es `None` (OTel no acepta `set_attribute(key, None)`)
+- `rag.issues_count` — int, `len(issues)` donde `issues` es la lista de issues retornada por el nodo
+
+**CRITICAL (W9 — early-return)**: el nodo tiene paths de early-return. Los atributos `rag.is_valid` y `rag.issues_count` MUST setearse DENTRO del `with` ANTES de cualquier early-return — todos los paths de salida deben emitir los atributos disponibles en ese punto.
+
+#### Scenario: validator emite span rag.validator con is_valid=True y issues_count=0
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** el nodo `validator` instanciado con LLM mockeado devolviendo validación positiva (`is_valid=True`, `issues=[]`)
+- **AND** un `RAGState` con `answer` generada y `reranked_chunks`
+- **WHEN** `await node(state)`
+- **THEN** el span `rag.validator` está en `get_finished_spans()`
+- **AND** `span.attributes['rag.is_valid'] == True`
+- **AND** `span.attributes['rag.issues_count'] == 0`
+- _Verificacion pytest:_ `test_validator_emits_rag_validator_span_valid_no_issues`
+
+#### Scenario: validator emite is_valid=False e issues_count > 0 cuando hay problemas
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** LLM mockeado devolviendo validación negativa (`is_valid=False`, `issues=["hallucination detected", "source missing"]`)
+- **WHEN** `await node(state)`
+- **THEN** `span.attributes['rag.is_valid'] == False`
+- **AND** `span.attributes['rag.issues_count'] == 2`
+- _Verificacion pytest:_ `test_validator_emits_rag_validator_span_invalid_with_issues`
+
+#### Scenario: validator NO setea rag.is_valid si el resultado retorna None
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** el nodo retornando `is_valid=None` en el delta (estado transitorio)
+- **WHEN** `await node(state)`
+- **THEN** `'rag.is_valid'` NO está en `span.attributes` (evitar `set_attribute(key, None)`)
+- _Verificacion pytest:_ `test_validator_skips_is_valid_when_none`
+
+#### Scenario: validator sin TracerProvider no falla (no-op)
+
+- **GIVEN** ningún `TracerProvider` registrado
+- **WHEN** `await node(state)`
+- **THEN** retorna su delta sin lanzar excepción
+- _Verificacion pytest:_ `test_validator_works_without_tracer_provider`
+
+---
+
+### Requirement: span-raiz-rag-pipeline-en-query-router
+
+`apps/backend/src/mobeats_kb/api/routers/query.py` MUST importar `from opentelemetry import trace` y declarar `_tracer = trace.get_tracer("mobeats_kb.rag.pipeline")` a nivel módulo. El handler `query_knowledge_base` MUST abrir un span `rag.pipeline` alrededor del bloque completo que incluye `await uc.execute(...)`. El span MUST setear:
+
+- `project.id` — string, de `body.project_id` (NEVER del token/claims para este campo — invariante del contrato)
+- `org.id` — string, de `claims.org_id` (NEVER del body — invariante de seguridad existente)
+- `rag.chunks_retrieved` — int, `len(result.get("sources", []))` tras la ejecución del use case
+- `rag.retrieval_latency_ms` — float, duración de `uc.execute()` en milisegundos medida con `time.perf_counter()`
+- `rag.faithfulness_score` — **DIFERIDO: NO se setea en runtime** (RAGAS es offline-only en `eval/ragas_eval.py`; el atributo no se emite — `set_attribute(key, None)` es inválido en OTel — hasta que exista scoring en runtime; documentado en ADR-036 + "Known limitations" del CHANGELOG)
+
+MUST NOT cambiar el contrato del endpoint `/query` (schema de request/response congelado — B7 es aditivo). El span `rag.pipeline` MUST quedar como hijo del span HTTP de FastAPI (padre automático por propagación de contexto).
+
+#### Scenario: query_knowledge_base emite span rag.pipeline con project.id y org.id
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** el router con `uc.execute` mockeado para retornar `{ "sources": [s1, s2, s3], "answer": "resp", "confidence": 0.9, "is_valid": True }`
+- **AND** `body.project_id = 'proj-abc'` y `claims.org_id = 'org-xyz'`
+- **WHEN** `await query_knowledge_base(body, claims, ...)`
+- **THEN** el span `rag.pipeline` está en `get_finished_spans()`
+- **AND** `span.attributes['project.id'] == 'proj-abc'`
+- **AND** `span.attributes['org.id'] == 'org-xyz'`
+- **AND** `span.attributes['rag.chunks_retrieved'] == 3`
+- **AND** `span.attributes['rag.retrieval_latency_ms']` es un float mayor que 0
+- _Verificacion pytest:_ `test_query_router_emits_rag_pipeline_span_with_project_and_org`
+
+#### Scenario: rag.faithfulness_score NO se setea en el span (diferido, RAGAS offline)
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** `uc.execute` mockeado con resultado válido
+- **WHEN** `await query_knowledge_base(...)`
+- **THEN** `'rag.faithfulness_score'` NO está en `span.attributes`
+- _Verificacion pytest:_ `test_query_router_does_not_emit_faithfulness_score`
+
+#### Scenario: span rag.pipeline también se emite en validate.py
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** `apps/backend/src/mobeats_kb/api/routers/validate.py` con el mismo patrón de span `rag.pipeline`
+- **AND** el handler de validate con `uc.execute` mockeado
+- **WHEN** `await validate_knowledge_base(body, claims, ...)`
+- **THEN** el span `rag.pipeline` está en `get_finished_spans()`
+- **AND** `span.attributes['project.id']` y `span.attributes['org.id']` presentes
+- _Verificacion pytest:_ `test_validate_router_emits_rag_pipeline_span`
+
+#### Scenario: rag.pipeline sin TracerProvider registrado no falla (no-op)
+
+- **GIVEN** ningún `TracerProvider` registrado
+- **AND** `uc.execute` mockeado
+- **WHEN** `await query_knowledge_base(...)`
+- **THEN** retorna `QueryResponse` válido sin lanzar excepción
+- _Verificacion pytest:_ `test_query_router_works_without_tracer_provider`
+
+---
+
+### Requirement: pureza-hexagonal-test-otel-purity-custom
+
+El boundary del SDK de OTel se enforce con un **test de pureza custom**, NO con import-linter. Por qué import-linter NO sirve: con `include_external_packages=true`, los contratos `forbidden` de import-linter solo aceptan nombres top-level de paquetes externos, no subpaquetes (verificado empíricamente: `uv run lint-imports` aborta con "Invalid forbidden module opentelemetry.exporter: subpackages of external packages are not valid"). Y forbidear el top-level `opentelemetry` completo rompe AD-B7-1, que necesita `opentelemetry.trace` en `rag/`. No existe ninguna config forbidden que bloquee el SDK y permita la api a la vez. **import-linter queda SIN CAMBIOS** (sigue cubriendo los vendor SDKs top-level: anthropic/sqlalchemy/jose/etc.).
+
+MUST existir `apps/backend/tests/unit/test_otel_purity.py` que:
+- Recorre los imports (AST-walk) de los módulos de `mobeats_kb.rag`, `mobeats_kb.application`, `mobeats_kb.ports` y `mobeats_kb.domain`
+- Asserta que ninguno importa `opentelemetry.sdk` ni `opentelemetry.exporter`
+- Permite `opentelemetry.trace` y `opentelemetry.context` (requeridos por AD-B7-1)
+- Corre con `uv run pytest tests/unit/test_otel_purity.py` como parte de la suite Strict TDD en CI
+
+#### Scenario: test_otel_purity pasa con los nodos instrumentados con opentelemetry.trace
+
+- **GIVEN** `apps/backend/src/mobeats_kb/rag/nodes/*.py` importando solo `from opentelemetry import trace`
+- **AND** `apps/backend/src/mobeats_kb/api/telemetry.py` importando `opentelemetry.sdk.*` y `opentelemetry.exporter.*` (fuera del scope del AST-walk — `api/` no forma parte del contrato puro)
+- **WHEN** `uv run pytest tests/unit/test_otel_purity.py`
+- **THEN** el test PASA — ningún módulo puro contiene `opentelemetry.sdk` ni `opentelemetry.exporter`
+- _Verificacion pytest:_ `test_otel_purity_rag_nodes_do_not_import_sdk`
+
+#### Scenario: test_otel_purity FALLA si un nodo rag importa opentelemetry.sdk (red de seguridad)
+
+- **GIVEN** un nodo `apps/backend/src/mobeats_kb/rag/nodes/retriever.py` con `import opentelemetry.sdk.trace` (plantado para el test adversarial)
+- **WHEN** `uv run pytest tests/unit/test_otel_purity.py`
+- **THEN** el test FALLA con AssertionError indicando el módulo y el import prohibido
+- _Verificacion:_ test adversarial documentado en tasks (manual o fixture temporal — NO commitear el import prohibido)
+
+#### Scenario: opentelemetry.trace en rag/ NO es bloqueado por test_otel_purity
+
+- **GIVEN** `apps/backend/src/mobeats_kb/rag/nodes/*.py` con `from opentelemetry import trace` (el import real de la instrumentación)
+- **WHEN** `uv run pytest tests/unit/test_otel_purity.py`
+- **THEN** el test PASA — `opentelemetry.trace` está en la lista de permitidos; solo `opentelemetry.sdk` y `opentelemetry.exporter` están en la lista de prohibidos
+- _Verificacion pytest:_ incluido en `test_otel_purity_rag_nodes_do_not_import_sdk`
+
+#### Scenario: lint-imports sigue reportando contratos existentes KEPT sin cambios
+
+- **GIVEN** `apps/backend/pyproject.toml` sin modificaciones en los forbidden_modules de import-linter (contratos top-level anthropic/sqlalchemy/jose/etc. inalterados)
+- **WHEN** `uv run lint-imports`
+- **THEN** exit code 0
+- **AND** todos los contratos existentes reportan estado `KEPT`
+- _Verificacion CI:_ gate F2 como comando CI separado de `test_otel_purity`
+
+---
+
+### Requirement: ruteo-condicional-generator-vs-validator-exclusivo
+
+El grafo RAG (`graph.py`, función `route_after_rerank`) rutea exclusivamente: una request `/query` activa el nodo `generator` y NO el nodo `validator`; una request `/validate` activa el nodo `validator` y NO el nodo `generator`. Los spans emitidos DEBEN reflejar esta exclusividad — un span `rag.generator` y un span `rag.validator` nunca deben coexistir en la misma traza.
+
+#### Scenario: una request /query produce span rag.generator y NO span rag.validator
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** el pipeline RAG completo instanciado con mocks (LLM mockeado, chunks fake)
+- **AND** un `RAGState` de entrada con `intent = "query"` (path de generación)
+- **WHEN** el grafo ejecuta con `route_after_rerank` eligiendo el nodo `generator`
+- **THEN** `exporter.get_finished_spans()` contiene un span con `name == 'rag.generator'`
+- **AND** NO existe ningún span con `name == 'rag.validator'` en `get_finished_spans()`
+- _Verificacion pytest:_ `test_query_intent_produces_generator_span_not_validator`
+
+#### Scenario: una request /validate produce span rag.validator y NO span rag.generator
+
+- **GIVEN** el fixture `span_exporter` activo
+- **AND** el pipeline RAG completo instanciado con mocks
+- **AND** un `RAGState` de entrada con `intent = "validate"` (path de validación)
+- **WHEN** el grafo ejecuta con `route_after_rerank` eligiendo el nodo `validator`
+- **THEN** `exporter.get_finished_spans()` contiene un span con `name == 'rag.validator'`
+- **AND** NO existe ningún span con `name == 'rag.generator'` en `get_finished_spans()`
+- _Verificacion pytest:_ `test_validate_intent_produces_validator_span_not_generator`
+
+---
+
+## Comportamiento DIFERIDO (fuera del scope de esta capability — explícito)
+
+| Comportamiento | Razón | Dónde se implementa |
+|----------------|-------|---------------------|
+| `rag.faithfulness_score` en runtime | RAGAS es offline-only (`eval/ragas_eval.py`); el atributo no es computable en el hot path de una request (R6) | Change separado (scoring en runtime) |
+| Tokens en `stream()` de `ClaudeAdapter` | El `usage` de stream llega en `message_delta`; los routers `/query`/`/validate` usan `generate`/`generate_tool`, no `stream` — fuera del hot path MVP | Trabajo futuro en B7 |
+| Anidación verificada E2E (spans auto bajo nodo) | Requiere testcontainers + TracerProvider real — es el gate F3, no un unit test de esta capability | Gate F3 (verificación E2E en SigNoz) |
+| OTel en frontend (Web Vitals + propagación W3C TraceContext) | Depende de B6 completado; change separado | B7.4 |
+| Dashboards base + alertas P1/P2/P3 (PRD §7.3) | Requiere SigNoz estable con datos históricos | B7.5 |
