@@ -11,7 +11,12 @@
 
 import { describe, it, expect, beforeEach, vi, afterEach } from "vitest";
 import { authStore } from "@/stores/authStore";
-import { ApiError, apiClient } from "@/lib/api/client";
+import {
+  ApiError,
+  apiClient,
+  ApiTimeoutError,
+  DEFAULT_TIMEOUT_MS,
+} from "@/lib/api/client";
 
 // ---------------------------------------------------------------------------
 // Mock oidc silentRenew — we don't want real network calls
@@ -19,6 +24,7 @@ import { ApiError, apiClient } from "@/lib/api/client";
 
 vi.mock("@/lib/auth/oidc", () => ({
   silentRenew: vi.fn().mockResolvedValue(undefined),
+  devRenew: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
   handleCallback: vi.fn(),
@@ -325,5 +331,266 @@ describe("apiClient — FormData body handling", () => {
     const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
     const headers = options.headers as Record<string, string>;
     expect(headers["Content-Type"]).toBe("multipart/form-data; boundary=custom");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario: cada request está acotada por un límite de tiempo, distinguible
+// de forma estructural de un rechazo del servidor (design.md D1-D4, task 2.1)
+// ---------------------------------------------------------------------------
+
+describe("apiClient — timeout (D1-D4)", () => {
+  // A hanging fetch that respects AbortSignal — mirrors real fetch behaviour:
+  // it never resolves on its own, but rejects with an AbortError the moment
+  // the signal it was given is aborted.
+  function hangingFetch() {
+    return vi.fn((_url: string, options?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        options?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("The operation was aborted.", "AbortError"));
+        });
+      });
+    });
+  }
+
+  afterEach(() => {
+    vi.useRealTimers();
+    delete process.env.NEXT_PUBLIC_DEV_AUTOLOGIN;
+  });
+
+  it("test_api_client_rejects_with_ApiTimeoutError_after_default_timeout", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", hangingFetch());
+
+    const promise = apiClient("/query", { method: "GET" });
+    const assertion = expect(promise).rejects.toBeInstanceOf(ApiTimeoutError);
+
+    await vi.advanceTimersByTimeAsync(DEFAULT_TIMEOUT_MS);
+
+    await assertion;
+  });
+
+  it("test_explicit_timeout_ms_overrides_the_default", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", hangingFetch());
+
+    const promise = apiClient("/query", { method: "GET" }, 500);
+    const assertion = expect(promise).rejects.toBeInstanceOf(ApiTimeoutError);
+
+    await vi.advanceTimersByTimeAsync(500);
+
+    await assertion;
+  });
+
+  // Task 2.1(b): the dev-autologin retry site (client.ts:101) must also be
+  // bounded — a throttled background tab that takes the 401-retry path
+  // cannot escape the timeout guarantee.
+  it("test_dev_autologin_retry_site_also_rejects_with_ApiTimeoutError", async () => {
+    process.env.NEXT_PUBLIC_DEV_AUTOLOGIN = "true";
+    const { devRenew } = await import("@/lib/auth/oidc");
+    vi.mocked(devRenew).mockResolvedValueOnce(true);
+
+    vi.useFakeTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 401,
+          headers: { "Content-Type": "application/problem+json" },
+        })
+      )
+      .mockImplementationOnce((_url: string, options?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("The operation was aborted.", "AbortError"));
+          });
+        });
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const promise = apiClient("/query", { method: "GET" });
+    const assertion = expect(promise).rejects.toBeInstanceOf(ApiTimeoutError);
+
+    await vi.advanceTimersByTimeAsync(DEFAULT_TIMEOUT_MS);
+
+    await assertion;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // Task 2.1(c): the 401-retry MUST inherit the remaining budget of the
+  // original request, never a fresh one — sharing one AbortController.signal
+  // is how the implementation guarantees that (design.md D4).
+  it("test_both_fetch_calls_share_the_same_abort_signal", async () => {
+    process.env.NEXT_PUBLIC_DEV_AUTOLOGIN = "true";
+    const { devRenew } = await import("@/lib/auth/oidc");
+    vi.mocked(devRenew).mockResolvedValueOnce(true);
+
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 401,
+          headers: { "Content-Type": "application/problem+json" },
+        })
+      )
+      .mockResolvedValueOnce(makeFetchResponse(200, { ok: true }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await apiClient("/query", { method: "GET" });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [, firstOptions] = fetchMock.mock.calls[0] as [string, RequestInit];
+    const [, secondOptions] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(firstOptions.signal).toBeDefined();
+    expect(firstOptions.signal).toBe(secondOptions.signal);
+  });
+
+  // Task 2.1(d): a settled request must not leave a dangling timer behind —
+  // this is what lets D4 avoid any vitest.setup.ts polyfill.
+  it("test_settled_request_leaves_no_pending_timer", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(makeFetchResponse(200, { ok: true }))
+    );
+
+    await apiClient("/query", { method: "GET" });
+
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  // Task 2.1(f) — RESIL-102 regression guard: an offline TypeError (fetch
+  // rejects itself, before any timeout fires) must propagate UNWRAPPED, not
+  // be reinterpreted as a timeout.
+  it("test_offline_type_error_propagates_unwrapped", async () => {
+    const offlineError = new TypeError("Failed to fetch");
+    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(offlineError);
+
+    await expect(apiClient("/query", { method: "GET" })).rejects.toBe(offlineError);
+  });
+
+  // RESIL-002 + RISK-002 (review correction): the background timer is a real
+  // `setTimeout` that fires at wall-clock `timeoutMs` REGARDLESS of what the
+  // code is doing — including an unbounded `devRenew()`/`silentRenew()` call
+  // (neither is wrapped by `controller.signal`). If one of those calls is
+  // slow enough that the timer fires WHILE it is still pending, `timedOut`
+  // flips to true even though nothing was ever aborted. The OLD catch block
+  // (`if (timedOut) throw new ApiTimeoutError(...)`) would then discard a
+  // perfectly real, deliberately-thrown `ApiError(401)` and report a timeout
+  // instead — hiding a genuine auth failure. This test proves the 401
+  // survives that race.
+  it("test_a_slow_401_renewal_does_not_get_misreported_as_a_timeout", async () => {
+    const { silentRenew } = await import("@/lib/auth/oidc");
+    let resolveRenew: () => void = () => {};
+    vi.mocked(silentRenew).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRenew = resolve;
+        })
+    );
+
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValueOnce(
+        new Response(null, {
+          status: 401,
+          headers: { "Content-Type": "application/problem+json" },
+        })
+      )
+    );
+
+    const promise = apiClient("/query", { method: "GET" });
+    const assertion = expect(promise).rejects.toMatchObject({ status: 401 });
+
+    // Let the background timer fire WHILE silentRenew() is still pending —
+    // this is the race: `timedOut` becomes true for a reason that has
+    // nothing to do with the eventual, deliberately-thrown ApiError(401).
+    await vi.advanceTimersByTimeAsync(DEFAULT_TIMEOUT_MS);
+    resolveRenew();
+
+    await assertion;
+  });
+
+  // RELI-006 — spec `api-client-adjunta-bearer-y-maneja-errores-http`:
+  // "un reintento interno tras un 401 no reinicia el límite de tiempo ...
+  // nunca el doble". No prior test discriminates "remaining budget" from "a
+  // fresh budget per retry", because in every prior test the 401 response
+  // and the retry both start at effectively t=0 (mocked promises resolve
+  // instantly) — a fresh-budget bug and a remaining-budget-correct
+  // implementation are indistinguishable when zero time has elapsed. This
+  // test makes the first response take real (fake-clock) time so the two
+  // implementations diverge.
+  it("test_401_retry_consumes_the_remaining_budget_not_a_fresh_one", async () => {
+    process.env.NEXT_PUBLIC_DEV_AUTOLOGIN = "true";
+    const { devRenew } = await import("@/lib/auth/oidc");
+    vi.mocked(devRenew).mockResolvedValueOnce(true);
+
+    vi.useFakeTimers();
+
+    const fetchMock = vi
+      .fn()
+      // First call: the server takes 7s of the 10s DEFAULT_TIMEOUT_MS budget
+      // to answer with a 401 — a slow-but-real response, not an instant one.
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            setTimeout(
+              () =>
+                resolve(
+                  new Response(null, {
+                    status: 401,
+                    headers: { "Content-Type": "application/problem+json" },
+                  })
+                ),
+              7_000
+            );
+          })
+      )
+      // Retry: hangs — only settles once its shared signal is aborted.
+      .mockImplementationOnce((_url: string, options?: RequestInit) => {
+        return new Promise<Response>((_resolve, reject) => {
+          options?.signal?.addEventListener("abort", () => {
+            reject(new DOMException("The operation was aborted.", "AbortError"));
+          });
+        });
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const promise = apiClient("/query", { method: "GET" });
+    const assertion = expect(promise).rejects.toBeInstanceOf(ApiTimeoutError);
+
+    // Exactly DEFAULT_TIMEOUT_MS from the START must be enough: 7s for the
+    // slow 401 + only the REMAINING 3s. A "fresh budget per retry" bug would
+    // need 7s + 10s = 17s and would still be pending here, so this assertion
+    // would hang instead of settling.
+    await vi.advanceTimersByTimeAsync(DEFAULT_TIMEOUT_MS);
+
+    await assertion;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // R2-009 (review correction): `init: Omit<RequestInit, "signal">` only
+  // rejects a caller-supplied `signal` at compile time for an OBJECT
+  // LITERAL argument — TypeScript's excess-property check does not apply to
+  // a value already typed as the wider `RequestInit`. This test proves the
+  // RUNTIME contract holds either way: apiClient's own `controller.signal`
+  // always wins at the fetch call site, so even a caller that bypasses the
+  // compile-time check can never smuggle a signal through.
+  it("test_caller_supplied_signal_is_overridden_by_apiClients_own_signal_at_runtime", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(makeFetchResponse(200, {}));
+
+    const callerSignal = new AbortController().signal;
+    const callerInit = { method: "GET", signal: callerSignal } as Omit<
+      RequestInit,
+      "signal"
+    >;
+
+    await apiClient("/query", callerInit);
+
+    const [, options] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(options.signal).not.toBe(callerSignal);
   });
 });

@@ -64,6 +64,16 @@ _RAW_BUCKET = "mobeats-kb-raw"
 # NOT retry an abort that is not a failure.
 ABORTED_SOURCE_DELETED_STATUS = "aborted_source_deleted"
 
+# sources-debt-paydown (D7, task 3.6): prefix written onto `config->>'error'`
+# when a parser raises (ParseError/UnsupportedFormatError). This is what lets
+# `api/routers/sources.py::_failure_code` classify a corrupt/unreadable file as
+# `parse_failed` from the CLOSED sentinel set — without it, the single
+# highest-value failure class is unclassifiable, because the raw `str(exc)`
+# stored below is otherwise an arbitrary, unbounded string. `_failure_code` is
+# imported directly from here (api -> application, the allowed import-linter
+# direction) so the sentinel can never silently drift between the two sides.
+PARSE_FAILURE_PREFIX = "parse_failed: "
+
 _logger = logging.getLogger(__name__)
 
 
@@ -202,10 +212,29 @@ class IngestDocumentUseCase:
             text: str = parser.parse(raw)
         except Exception as exc:
             # ParseError or UnsupportedFormatError — mark failed, no crash.
-            await self._chunk_repo.update_source_status(source_id, "failed", error_message=str(exc))
+            # sources-debt-paydown (D7, task 3.6): prefix with PARSE_FAILURE_PREFIX
+            # so the raw diagnostic classifies as `parse_failed` (the closed-set
+            # code), not `unknown` — the highest-value failure class otherwise
+            # unclassifiable from an arbitrary str(exc).
+            # RESIL-003 (review correction): this early return never raises, so
+            # it never reaches infrastructure/workers/ingest.py's outer
+            # `except Exception` handler — the ONLY other worker log site that
+            # carries source_id. Without this line, the correlation id
+            # SourceList.tsx advertises ("an operator can use it to find the
+            # raw diagnostic") had NO matching log line for this failure class
+            # — one of the two most common real-world upload failures.
+            _logger.warning("ingest_document: parse_failed for source_id=%s: %s", source_id, exc)
+            await self._chunk_repo.update_source_status(
+                source_id, "failed", error_message=f"{PARSE_FAILURE_PREFIX}{exc}"
+            )
             return None
 
         if not text or not text.strip():
+            # RESIL-003 (review correction): same observability gap as
+            # parse_failed above — this early return is a plain `if`, not an
+            # exception, so it ALSO never raises and never reaches
+            # ingest.py's outer failure log.
+            _logger.warning("ingest_document: no_text_extracted for source_id=%s", source_id)
             await self._chunk_repo.update_source_status(
                 source_id,
                 "failed",

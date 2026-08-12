@@ -17,7 +17,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 // ---------------------------------------------------------------------------
@@ -54,7 +54,11 @@ vi.mock("@/stores/projectStore", () => ({
 // Import after mocks are declared
 // ---------------------------------------------------------------------------
 
-import { CreateSourceForm } from "@/components/organisms/CreateSourceForm";
+import {
+  CreateSourceForm,
+  deriveContentType,
+  deriveDisplayName,
+} from "@/components/organisms/CreateSourceForm";
 import { useCreateSource } from "@/lib/api/useCreateSource";
 import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
@@ -73,6 +77,12 @@ const mockUseActiveProjectId = vi.mocked(useActiveProjectId);
 
 const mockMutate = vi.fn();
 const mockUploadMutate = vi.fn();
+// Shared across tests (unlike an inline `vi.fn()`) so FCD-2 tests can wire a
+// `mockImplementation` that flips the mocked hook's return value back to
+// idle — the same way `mockUploadMutate`'s onSuccess implementation
+// simulates what the real mutation would do (design.md D11).
+const mockReset = vi.fn();
+const mockUploadReset = vi.fn();
 
 const MOCK_FORMATS = [
   { content_type: "application/pdf", label: "PDF", extensions: [".pdf"] },
@@ -101,7 +111,7 @@ function setupMocks(overrides?: {
     isIdle: !overrides?.isSuccess,
     data: overrides?.data as ReturnType<typeof useCreateSource>["data"],
     error: (overrides?.error ?? null) as ReturnType<typeof useCreateSource>["error"],
-    reset: vi.fn(),
+    reset: mockReset,
     mutateAsync: vi.fn(),
     status: overrides?.isSuccess ? "success" : "idle",
     variables: undefined,
@@ -120,7 +130,7 @@ function setupMocks(overrides?: {
     isIdle: !overrides?.uploadIsSuccess,
     data: overrides?.uploadData as ReturnType<typeof useUploadSource>["data"],
     error: (overrides?.uploadError ?? null) as ReturnType<typeof useUploadSource>["error"],
-    reset: vi.fn(),
+    reset: mockUploadReset,
     mutateAsync: vi.fn(),
     status: overrides?.uploadIsSuccess ? "success" : "idle",
     variables: undefined,
@@ -616,12 +626,49 @@ describe("CreateSourceForm — mutation error surfacing", () => {
     const user = userEvent.setup();
     // Simulates a network failure (TypeError from a rejected `fetch`) — no
     // HTTP status is available at all (RESIL-102's lesson applied here too).
-    setupMocks({ uploadIsError: true, uploadError: {} });
+    // `timeout: false` is EXPLICIT (SEV-UPLOAD-TIMEOUT-COMMITTAL review
+    // correction): this fixture must NOT be confusable with a real
+    // ApiTimeoutError, which is ALSO statusless but carries `timeout: true`
+    // and renders entirely different, non-committal copy (see the dedicated
+    // timeout test below). Before that correction this generic-copy test was
+    // the only coverage a real timeout's rendering ever got, and it asserted
+    // the WRONG (committal) copy for that case.
+    setupMocks({ uploadIsError: true, uploadError: { timeout: false } });
     render(<CreateSourceForm />);
 
     await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
 
     expect(screen.getByText(/no se pudo crear la fuente/i)).toBeInTheDocument();
+    // Narrowing assertion: this fixture must never render the timeout copy.
+    expect(screen.queryByText(/tardó demasiado/i)).not.toBeInTheDocument();
+  });
+
+  // SEV-UPLOAD-TIMEOUT-COMMITTAL (review correction, all 4 lenses): an upload
+  // that times out must NEVER render copy asserting the source was not
+  // created — per design.md D5, the S3 object, the `sources` row and the
+  // enqueued job may already exist server-side. This is the RED test for the
+  // exact non-committal string design.md:104 mandates.
+  it("test_create_source_form_shows_non_committal_timeout_copy_for_manual_upload", async () => {
+    const user = userEvent.setup();
+    setupMocks({
+      uploadIsError: true,
+      uploadError: { timeout: true, timeoutMs: 180_000 },
+    });
+    render(<CreateSourceForm />);
+
+    await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+
+    const message = screen.getByTestId("submit-error-message").textContent;
+    // The EXACT non-committal string from design.md:104 — not a paraphrase.
+    expect(message).toBe(
+      "La subida tardó demasiado y se canceló. Puede que el archivo se haya subido igual: revisá la lista de fuentes antes de volver a intentarlo."
+    );
+    // Must NEVER assert the upload failed/did not happen.
+    expect(message).not.toMatch(/no se pudo crear la fuente/i);
+    // Must be textContent-distinct from the 413/415/422 copies.
+    expect(message).not.toMatch(/supera el tamaño máximo/i);
+    expect(message).not.toMatch(/no está soportado/i);
+    expect(message).not.toMatch(/no es válida/i);
   });
 
   it("test_create_source_form_shows_no_error_message_when_not_errored", () => {
@@ -671,6 +718,367 @@ describe("CreateSourceForm — file input reset after successful upload", () => 
     // now-empty `selectedFile` state.
     const fileInputAfter = document.querySelector('input[type="file"]') as HTMLInputElement;
     expect(fileInputAfter.value).toBe("");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Slice C1 (design.md D13): the second-upload cycle. Nothing previously
+// exercised a SECOND submit after a successful first one — the reviews
+// caught the file input not resetting (RESIL-105) but never ran the full
+// second cycle. `SourceConfigFields.tsx:187`'s controlled select renders
+// `value=""` after a reset with no matching option, so the browser falls
+// back to the FIRST option while `validate()` correctly reports
+// `content_type es requerido` — both surfaces are "right", the state IS
+// empty. This is the RED test for that exact cycle.
+// ---------------------------------------------------------------------------
+
+describe("CreateSourceForm — second-upload cycle (content_type desync, D13)", () => {
+  it("test_second_manual_upload_after_success_derives_content_type_and_submits_without_required_error", async () => {
+    const user = userEvent.setup();
+
+    mockUploadMutate.mockImplementation(
+      (_payload: unknown, options?: { onSuccess?: () => void }) => {
+        options?.onSuccess?.();
+      }
+    );
+    setupMocks();
+    render(<CreateSourceForm />);
+
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    await user.type(nameInput, "Primer archivo");
+
+    const typeSelect = screen.getByRole("combobox");
+    await user.selectOptions(typeSelect, "manual");
+
+    const firstFile = new File(["hello"], "primero.pdf", { type: "application/pdf" });
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(fileInput, firstFile);
+
+    const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+    await user.click(submitBtn);
+
+    expect(mockUploadMutate).toHaveBeenCalledOnce();
+
+    // A successful first submit clears state AND remounts the molecule
+    // (`fileInputResetKey`). Selecting a SECOND file is the exact cycle
+    // nobody exercised before this slice.
+    const secondFileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const secondFile = new File(["world"], "segundo.txt", { type: "" });
+    await user.upload(secondFileInput, secondFile);
+
+    const contentTypeSelect = document.querySelector(
+      'select[name="content_type"]'
+    ) as HTMLSelectElement;
+    // The select's SELECTED VALUE must be the derived type — not merely
+    // "some option displayed". Today's bug renders the FIRST option
+    // ("PDF") with value="" selected underneath: this assertion fails for
+    // the right reason against unfixed code.
+    expect(contentTypeSelect.value).toBe("text/plain");
+
+    await user.click(submitBtn);
+
+    // Must succeed immediately — no stale "content_type es requerido" error
+    expect(screen.queryByText(/content_type.*requerido/i)).not.toBeInTheDocument();
+    expect(mockUploadMutate).toHaveBeenCalledTimes(2);
+    expect(mockUploadMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ content_type: "text/plain" }),
+      expect.anything()
+    );
+  });
+
+  // Discrimination case: a file whose type is empty AND whose extension is
+  // unknown to the registry must NOT derive a false type — the placeholder
+  // stays selected and the submit is honestly blocked (design.md D13: "no
+  // guessing, no default-to-PDF").
+  it("test_file_with_unmatched_type_and_extension_leaves_placeholder_selected_and_blocks_submit", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    render(<CreateSourceForm />);
+
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    await user.type(nameInput, "Archivo raro");
+
+    const typeSelect = screen.getByRole("combobox");
+    await user.selectOptions(typeSelect, "manual");
+
+    const unknownFile = new File(["x"], "misterioso.xyz", { type: "" });
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(fileInput, unknownFile);
+
+    const contentTypeSelect = document.querySelector(
+      'select[name="content_type"]'
+    ) as HTMLSelectElement;
+    expect(contentTypeSelect.value).toBe("");
+
+    const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+    await user.click(submitBtn);
+
+    expect(screen.getByText(/content_type.*requerido/i)).toBeInTheDocument();
+    expect(mockUploadMutate).not.toHaveBeenCalled();
+
+    // The override always wins and is never blocked (design.md D13) — the
+    // user can still pick any option to proceed.
+    await user.selectOptions(contentTypeSelect, "application/pdf");
+    expect(contentTypeSelect.value).toBe("application/pdf");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// handleFileChange edge branches — both are REAL reachable paths, not
+// merely defensive checks, so each needs its own coverage (the change's
+// branch-coverage margin is ~zero — see design.md's coverage arithmetic).
+// ---------------------------------------------------------------------------
+
+describe("CreateSourceForm — handleFileChange edge branches", () => {
+  it("test_clearing_the_native_file_input_does_not_crash", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    render(<CreateSourceForm />);
+
+    const typeSelect = screen.getByRole("combobox");
+    await user.selectOptions(typeSelect, "manual");
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["hello"], "algo.pdf", { type: "application/pdf" });
+    await user.upload(fileInput, file);
+    expect(fileInput.files?.length).toBe(1);
+
+    // Clearing the native input (e.g. cancelling a re-open of the file
+    // picker) fires `onFileChange(null)` — a real path, not defensive-only.
+    fireEvent.change(fileInput, { target: { files: [] } });
+
+    expect(fileInput.files?.length).toBe(0);
+  });
+
+  it("test_selecting_a_file_while_the_formats_registry_is_still_loading_derives_no_content_type", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    // `formatsData` is `undefined` while the query is loading — exercises
+    // the `formatsData?.formats ?? []` fallback rather than a populated list.
+    mockUseSupportedFormats.mockReturnValue({
+      data: undefined,
+      isLoading: true,
+      isSuccess: false,
+      isError: false,
+      error: null,
+    } as unknown as ReturnType<typeof useSupportedFormats>);
+    render(<CreateSourceForm />);
+
+    const typeSelect = screen.getByRole("combobox");
+    await user.selectOptions(typeSelect, "manual");
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["hello"], "algo.pdf", { type: "application/pdf" });
+    await user.upload(fileInput, file);
+
+    const contentTypeSelect = document.querySelector(
+      'select[name="content_type"]'
+    ) as HTMLSelectElement;
+    expect(contentTypeSelect.value).toBe("");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// deriveContentType — exported pure helper (design.md D13, Interfaces block).
+// Direct unit tests of the edge cases are cheaper than driving every
+// filename variant through the full form.
+// ---------------------------------------------------------------------------
+
+describe("deriveContentType", () => {
+  it("test_derive_content_type_matches_by_mime_type", () => {
+    const file = new File(["x"], "a.pdf", { type: "application/pdf" });
+    expect(deriveContentType(file, MOCK_FORMATS)).toBe("application/pdf");
+  });
+
+  it("test_derive_content_type_falls_back_to_extension_when_mime_is_unrecognized", () => {
+    const file = new File(["x"], "a.txt", { type: "" });
+    expect(deriveContentType(file, MOCK_FORMATS)).toBe("text/plain");
+  });
+
+  it("test_derive_content_type_returns_empty_string_when_neither_mime_nor_extension_match", () => {
+    const file = new File(["x"], "a.xyz", { type: "application/x-mystery" });
+    expect(deriveContentType(file, MOCK_FORMATS)).toBe("");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// deriveDisplayName — exported pure helper (design.md D14, Interfaces
+// block). The diacritics case is the anti-`sanitize_filename` guard: the
+// frontend MUST NOT mirror the backend's NFD-stripping sanitizer
+// (upload_policy.py:98), whose output must stay byte-identical to the
+// worker's canonical_key (invariant I-2 / SEV-002) — a different value with
+// a different purpose than this display name.
+// ---------------------------------------------------------------------------
+
+describe("deriveDisplayName", () => {
+  it("test_derive_display_name_strips_only_the_last_extension", () => {
+    expect(deriveDisplayName("a.b.c.pdf")).toBe("a.b.c");
+  });
+
+  it("test_derive_display_name_returns_filename_unchanged_when_no_dot", () => {
+    expect(deriveDisplayName("README")).toBe("README");
+  });
+
+  it("test_derive_display_name_keeps_a_dotfile_unchanged", () => {
+    expect(deriveDisplayName(".gitignore")).toBe(".gitignore");
+  });
+
+  it("test_derive_display_name_trims_a_trailing_dot", () => {
+    expect(deriveDisplayName("file.")).toBe("file");
+  });
+
+  it("test_derive_display_name_preserves_diacritics_anti_sanitize_filename_guard", () => {
+    expect(
+      deriveDisplayName(
+        "3ksys - Moova - BRD Implementación Localización Chile (BRD-PROY-020).pdf"
+      )
+    ).toBe("3ksys - Moova - BRD Implementación Localización Chile (BRD-PROY-020)");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Name auto-fill from the filename (design.md D14). Only fills an EMPTY
+// `name`; a typed name is never overwritten, including across a second file
+// selection.
+// ---------------------------------------------------------------------------
+
+describe("CreateSourceForm — name auto-fill from filename (D14)", () => {
+  it("test_selecting_a_file_fills_empty_name_with_derived_display_name", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    render(<CreateSourceForm />);
+
+    const typeSelect = screen.getByRole("combobox");
+    await user.selectOptions(typeSelect, "manual");
+
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    expect(nameInput).toHaveValue("");
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["hello"], "Informe Anual (2024).pdf", { type: "application/pdf" });
+    await user.upload(fileInput, file);
+
+    expect(nameInput).toHaveValue("Informe Anual (2024)");
+  });
+
+  it("test_selecting_a_file_never_overwrites_a_typed_name", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    render(<CreateSourceForm />);
+
+    const typeSelect = screen.getByRole("combobox");
+    await user.selectOptions(typeSelect, "manual");
+
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    await user.type(nameInput, "Nombre elegido por el usuario");
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const file = new File(["hello"], "otro-nombre.pdf", { type: "application/pdf" });
+    await user.upload(fileInput, file);
+
+    expect(nameInput).toHaveValue("Nombre elegido por el usuario");
+  });
+
+  it("test_a_second_file_does_not_clobber_a_name_typed_after_the_first_file", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    render(<CreateSourceForm />);
+
+    const typeSelect = screen.getByRole("combobox");
+    await user.selectOptions(typeSelect, "manual");
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    const firstFile = new File(["hello"], "primero.pdf", { type: "application/pdf" });
+    await user.upload(fileInput, firstFile);
+
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    expect(nameInput).toHaveValue("primero");
+
+    await user.clear(nameInput);
+    await user.type(nameInput, "Nombre final del usuario");
+
+    const secondFile = new File(["world"], "segundo.txt", { type: "text/plain" });
+    await user.upload(fileInput, secondFile);
+
+    expect(nameInput).toHaveValue("Nombre final del usuario");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// FCD-2 (design.md D11), both halves — an observed screenshot bug: the
+// success banner also carried a PRIOR source_id. `reset()` is destructured
+// from BOTH mutations and called in `handleTypeChange` because it clears
+// isError AND isSuccess.
+// ---------------------------------------------------------------------------
+
+describe("CreateSourceForm — clean state across submits (D11, FCD-2)", () => {
+  it("test_switching_type_after_a_failed_submit_clears_the_error_banner", async () => {
+    const user = userEvent.setup();
+    setupMocks({ isError: true, error: { status: 400 } });
+    // Simulate what the real mutation does once `reset()` fires: flip the
+    // hook's reactive state back to idle.
+    mockReset.mockImplementation(() => setupMocks({ isError: false, error: null }));
+
+    const { rerender } = render(<CreateSourceForm />);
+    expect(screen.getByTestId("submit-error-message")).toBeInTheDocument();
+
+    const typeSelect = screen.getByRole("combobox");
+    await user.selectOptions(typeSelect, "openproject");
+    rerender(<CreateSourceForm />);
+
+    expect(mockReset).toHaveBeenCalled();
+    expect(mockUploadReset).toHaveBeenCalled();
+    expect(screen.queryByTestId("submit-error-message")).not.toBeInTheDocument();
+  });
+
+  it("test_switching_type_after_a_successful_submit_clears_the_success_banner_with_the_prior_source_id", async () => {
+    const user = userEvent.setup();
+    setupMocks({
+      isSuccess: true,
+      data: { source_id: "src-viejo-999", job_id: "job-1", status: "queued" },
+    });
+    mockReset.mockImplementation(() => setupMocks({ isSuccess: false, data: undefined }));
+
+    const { rerender } = render(<CreateSourceForm />);
+    expect(screen.getByText(/src-viejo-999/)).toBeInTheDocument();
+
+    const typeSelect = screen.getByRole("combobox");
+    await user.selectOptions(typeSelect, "openproject");
+    rerender(<CreateSourceForm />);
+
+    expect(mockReset).toHaveBeenCalled();
+    expect(screen.queryByText(/src-viejo-999/)).not.toBeInTheDocument();
+  });
+
+  // RELI-005 (review correction): the spec's third clean-state trigger — "a
+  // new file selection" — was unimplemented. `handleTypeChange` cleared
+  // banners on a TYPE change, but selecting a NEW FILE (same type) left a
+  // stale error banner from a previous failed manual upload on screen.
+  it("test_selecting_a_new_file_after_a_failed_manual_upload_clears_the_error_banner", async () => {
+    const user = userEvent.setup();
+    // Start with no error and switch to "manual" first — switching type
+    // ALSO resets both mutations (D11, unrelated to this test), so the error
+    // must be introduced AFTER the switch to isolate the file-selection
+    // trigger this test targets.
+    setupMocks();
+    const { rerender } = render(<CreateSourceForm />);
+
+    const typeSelect = screen.getByRole("combobox");
+    await user.selectOptions(typeSelect, "manual");
+
+    // Simulate what a real failed manual upload leaves behind.
+    setupMocks({ uploadIsError: true, uploadError: { status: 422 } });
+    mockUploadReset.mockImplementation(() =>
+      setupMocks({ uploadIsError: false, uploadError: null })
+    );
+    rerender(<CreateSourceForm />);
+    expect(screen.getByTestId("submit-error-message")).toBeInTheDocument();
+
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(fileInput, new File(["x"], "nuevo.pdf", { type: "application/pdf" }));
+
+    expect(mockUploadReset).toHaveBeenCalled();
+    expect(screen.queryByTestId("submit-error-message")).not.toBeInTheDocument();
   });
 });
 

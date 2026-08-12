@@ -5,11 +5,13 @@
  * Components MUST NOT import apiClient directly — they use this hook.
  *
  * Design §3 (AD-B6-7): no streaming; /query responds complete; loading via isPending.
+ * Bound by QUERY_TIMEOUT_MS (design.md D1, sources-debt-paydown) — 15x the
+ * documented /query P95 SLA of 2000ms.
  * Spec: use-query-knowledge-mutation-solo-en-lib-api
  */
 
 import { useMutation } from "@tanstack/react-query";
-import { apiClient } from "@/lib/api/client";
+import { apiClient, QUERY_TIMEOUT_MS } from "@/lib/api/client";
 import type { QueryResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
@@ -42,14 +44,18 @@ interface UseQueryKnowledgeOptions {
 export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
   return useMutation<QueryResponse, Error, QueryInput>({
     mutationFn: async ({ project_id, question }) => {
-      return apiClient<QueryResponse>("/query", {
-        method: "POST",
-        body: JSON.stringify({
-          project_id,
-          question,
-          top_k: 10,
-        }),
-      });
+      return apiClient<QueryResponse>(
+        "/query",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            project_id,
+            question,
+            top_k: 10,
+          }),
+        },
+        QUERY_TIMEOUT_MS
+      );
     },
     onSuccess: options.onSuccess,
   });

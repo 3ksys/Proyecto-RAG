@@ -264,3 +264,108 @@ def test_worker_startup_uses_bedrock_embedding_when_provider_bedrock(
         f"got {type(ctx['embedding_port']).__name__}"
     )
     get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# RELI-004 (review correction, sources-debt-paydown C2): the single
+# production line wiring KB_BGE_TOKENIZER_PATH into BgeTokenCounter
+# (worker_settings.py) had ZERO automated coverage — the existing tests
+# patch BgeTokenCounter by class WITHOUT asserting constructor args, so a
+# regression that stopped passing the env var through (or reverted to a
+# hardcoded default) would go undetected. These tests assert the actual
+# value passed to the constructor.
+# ---------------------------------------------------------------------------
+
+
+def test_worker_startup_passes_kb_bge_tokenizer_path_env_var_to_bge_token_counter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """KB_BGE_TOKENIZER_PATH, when set, MUST reach BgeTokenCounter's constructor
+    verbatim — this is the property the production image's zero-outbound-network
+    guarantee (C2/D9) depends on end to end.
+    """
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-dummy")
+    monkeypatch.setenv("OTEL_ENABLED", "false")
+    monkeypatch.setenv("KB_BGE_TOKENIZER_PATH", "/opt/tokenizers/bge-m3/tokenizer.json")
+    from mobeats_kb.api.settings import get_settings
+
+    get_settings.cache_clear()
+
+    async def fake_arq_create_pool(*args, **kwargs):
+        m = AsyncMock()
+        m.aclose = AsyncMock()
+        return m
+
+    mock_bge_class = MagicMock()
+
+    with (
+        patch("mobeats_kb.api.telemetry.configure_otel"),
+        patch("arq.create_pool", side_effect=fake_arq_create_pool),
+        patch("mobeats_kb.infrastructure.adapters.storage.s3_adapter.S3StorageAdapter"),
+        patch("mobeats_kb.infrastructure.persistence.postgres.session.get_sessionmaker"),
+        patch(
+            "mobeats_kb.infrastructure.tokenizers.bge_token_counter.BgeTokenCounter",
+            mock_bge_class,
+        ),
+        patch("mobeats_kb.infrastructure.adapters.embedding.ollama_adapter.OllamaEmbeddingAdapter"),
+        patch(
+            "mobeats_kb.infrastructure.adapters.search.opensearch_adapter.OpenSearchSearchAdapter"
+        ),
+    ):
+        import asyncio
+        import importlib
+
+        from mobeats_kb.infrastructure.adapters.queue import worker_settings as ws_mod
+
+        importlib.reload(ws_mod)
+        asyncio.run(ws_mod._worker_startup({}))
+
+    mock_bge_class.assert_called_once_with("/opt/tokenizers/bge-m3/tokenizer.json")
+    get_settings.cache_clear()
+
+
+def test_worker_startup_falls_back_to_hub_id_default_when_kb_bge_tokenizer_path_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unset KB_BGE_TOKENIZER_PATH (local dev/tests) MUST fall back to the
+    unchanged hub-id default "BAAI/bge-m3" — regression gate for the dev/test
+    path C2 deliberately left untouched.
+    """
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-dummy")
+    monkeypatch.setenv("OTEL_ENABLED", "false")
+    monkeypatch.delenv("KB_BGE_TOKENIZER_PATH", raising=False)
+    from mobeats_kb.api.settings import get_settings
+
+    get_settings.cache_clear()
+
+    async def fake_arq_create_pool(*args, **kwargs):
+        m = AsyncMock()
+        m.aclose = AsyncMock()
+        return m
+
+    mock_bge_class = MagicMock()
+
+    with (
+        patch("mobeats_kb.api.telemetry.configure_otel"),
+        patch("arq.create_pool", side_effect=fake_arq_create_pool),
+        patch("mobeats_kb.infrastructure.adapters.storage.s3_adapter.S3StorageAdapter"),
+        patch("mobeats_kb.infrastructure.persistence.postgres.session.get_sessionmaker"),
+        patch(
+            "mobeats_kb.infrastructure.tokenizers.bge_token_counter.BgeTokenCounter",
+            mock_bge_class,
+        ),
+        patch("mobeats_kb.infrastructure.adapters.embedding.ollama_adapter.OllamaEmbeddingAdapter"),
+        patch(
+            "mobeats_kb.infrastructure.adapters.search.opensearch_adapter.OpenSearchSearchAdapter"
+        ),
+    ):
+        import asyncio
+        import importlib
+
+        from mobeats_kb.infrastructure.adapters.queue import worker_settings as ws_mod
+
+        importlib.reload(ws_mod)
+        asyncio.run(ws_mod._worker_startup({}))
+
+    mock_bge_class.assert_called_once_with("BAAI/bge-m3")
+    get_settings.cache_clear()

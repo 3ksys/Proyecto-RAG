@@ -267,9 +267,13 @@ describe("SourcesPanel — organism", () => {
     mockDeleteHook({ isError: true, error: { status: 409 } });
     rerender(<SourcesPanel projectId="proj-1" />);
 
-    // Dialog stays open and shows the 409-specific retry copy
+    // Dialog stays open and shows the 409-specific retry copy (RELI-003
+    // residual, design.md D12): assert the actual STRING, not just presence
+    // — presence alone would also pass for the generic fallback copy.
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(screen.getByTestId("delete-error-message")).toBeInTheDocument();
+    expect(screen.getByTestId("delete-error-message")).toHaveTextContent(
+      "Esta fuente está siendo procesada en este momento"
+    );
   });
 
   // RESIL-102: a network failure (offline/DNS/CORS) rejects `fetch` itself,
@@ -292,6 +296,46 @@ describe("SourcesPanel — organism", () => {
 
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     expect(screen.getByTestId("delete-error-message")).toBeInTheDocument();
+  });
+
+  // Task 2.6 (design.md D5/D6) — an ApiTimeoutError carries `{ timeout: true }`
+  // (a structural marker, read via the established cast pattern — never a
+  // real `client.ts` import). The dialog must render non-committal timeout
+  // copy, distinct from the 409/generic copy, AND must be dismissible once
+  // the mutation settles (isPending flips false) — the timeout bound IS
+  // DELETE_TIMEOUT_MS itself, owned by useDeleteSource; SourcesPanel adds no
+  // timer of its own.
+  it("test_delete_timeout_renders_timeout_copy_and_dialog_is_dismissible_afterward", async () => {
+    const user = userEvent.setup();
+    mockUseCan.mockReturnValue(true);
+    mockHook({
+      isLoading: false,
+      isPending: false,
+      isSuccess: true,
+      data: MOCK_SOURCES,
+    });
+    const { rerender } = render(<SourcesPanel projectId="proj-1" />);
+
+    const deleteButtons = screen.getAllByRole("button", { name: /eliminar|delete|borrar/i });
+    await user.click(deleteButtons[0]);
+    const confirmBtn = screen.getByRole("button", { name: /^eliminar$/i });
+    await user.click(confirmBtn);
+    expect(mockDeleteMutate).toHaveBeenCalledOnce();
+
+    // Reflect the timeout that just settled — isPending flips back to false.
+    mockDeleteHook({ isError: true, isPending: false, error: { timeout: true } });
+    rerender(<SourcesPanel projectId="proj-1" />);
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByTestId("delete-error-message")).toHaveTextContent(
+      "No pudimos confirmar si la fuente se eliminó"
+    );
+
+    // Dismissible afterwards — the settled (non-pending) state re-enables
+    // both Escape and the header X (RESIL-106's guard only blocks while
+    // isPending).
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   // RELI-002 + RISK-002: the frozen DELETE-not-WRITE tier gate (decision 8)

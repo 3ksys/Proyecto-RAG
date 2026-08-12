@@ -352,6 +352,47 @@ async def test_soft_delete_returns_ref_and_sets_deleted_at(
     assert row is not None and row._mapping["deleted_at"] is not None
 
 
+async def test_soft_delete_with_uppercase_alias_returns_row_derived_canonical_id(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """RES-1 (design.md D10) — ``ref.id`` is ROW-DERIVED, not an echo of the
+    caller's string.
+
+    asyncpg normalizes UUID text CLIENT-SIDE (it accepts upper-case hex with no
+    hyphens) before the value ever reaches Postgres, so a non-canonical alias
+    still matches the row. This is exactly why the fix-delta validator found
+    that an ENDPOINT-level test cannot discriminate between ``ref.id`` and a
+    value the caller merely re-canonicalized locally: ``str(uuid.UUID(x))`` and
+    Postgres ``id::text`` are byte-identical whenever the row matches. Only a
+    repository-level assertion — reading the RETURNING column of the exact
+    statement that matched the row — proves the id came FROM the row.
+
+    It fails if ``id::text`` is ever dropped from ``_SOFT_DELETE_SQL``'s
+    RETURNING (positional mapping shifts ``ref.id`` to ``storage_key``) and it
+    fails if the repository ever echoed the caller-supplied alias back instead
+    of reading column 0 of the actual row.
+    """
+    source = _make_source(ORG_A, proj_a_id)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    canonical_id = str(source.id.value)
+    alias = canonical_id.replace("-", "").upper()  # 32-char upper hex, no hyphens
+    assert alias != canonical_id, "the alias must actually be non-canonical to prove anything"
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref = await SQLASourceRepository(app_conn).soft_delete(alias, proj_a_id)
+
+    assert ref is not None
+    assert ref.id == canonical_id, (
+        f"Expected the ROW's canonical id {canonical_id!r}, got {ref.id!r} — "
+        "ref.id must be read back from RETURNING id::text, never echoed from "
+        "the caller-supplied alias."
+    )
+
+
 async def test_soft_delete_is_idempotent_preserves_timestamp(
     app_conn: AsyncConnection, proj_a_id: str
 ) -> None:

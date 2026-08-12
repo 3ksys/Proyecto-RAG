@@ -156,3 +156,87 @@ describe("SourceList — pure molecule", () => {
     expect(container).toBeTruthy();
   });
 });
+
+// ---------------------------------------------------------------------------
+// sources-debt-paydown, slice B (task 3.7): failure reason + correlation id.
+// One test per `failureReasonFor` branch (5 codes + null); the correlation id
+// renders as the first 8 chars with the full id in `title`; a non-`failed`
+// row renders neither (spec: failed-source-shows-reason-and-correlation-id).
+// ---------------------------------------------------------------------------
+
+describe("SourceList — failure reason + correlation id (sources-debt-paydown)", () => {
+  const FAILED_ID = "a1b2c3d4-e5f6-47a8-89ab-cdef01234567";
+
+  function failedSource(failure_code: string | null): SourceSummary {
+    return {
+      id: FAILED_ID,
+      name: "Broken Source",
+      type: "manual",
+      status: "failed",
+      chunk_count: 0,
+      failure_code,
+    };
+  }
+
+  it("test_failure_reason_parse_failed", () => {
+    render(<SourceList sources={[failedSource("parse_failed")]} />);
+    expect(screen.getByTestId("failure-reason")).toHaveTextContent(/leer el archivo/i);
+  });
+
+  it("test_failure_reason_no_text_extracted", () => {
+    render(<SourceList sources={[failedSource("no_text_extracted")]} />);
+    expect(screen.getByTestId("failure-reason")).toHaveTextContent(/texto/i);
+  });
+
+  it("test_failure_reason_enqueue_failed", () => {
+    render(<SourceList sources={[failedSource("enqueue_failed")]} />);
+    expect(screen.getByTestId("failure-reason")).toHaveTextContent(/cola/i);
+  });
+
+  it("test_failure_reason_invalid_job_payload", () => {
+    render(<SourceList sources={[failedSource("invalid_job_payload")]} />);
+    expect(screen.getByTestId("failure-reason")).toHaveTextContent(/problema interno/i);
+  });
+
+  it("test_failure_reason_unknown_degrades_to_generic", () => {
+    render(<SourceList sources={[failedSource("unknown")]} />);
+    expect(screen.getByTestId("failure-reason")).toHaveTextContent(/error inesperado/i);
+  });
+
+  it("test_failure_reason_null_degrades_to_generic_never_raw", () => {
+    // A legacy `failed` row with no failure_code MUST degrade to the SAME
+    // generic copy as "unknown" — never nothing, never raw internals.
+    render(<SourceList sources={[failedSource(null)]} />);
+    expect(screen.getByTestId("failure-reason")).toHaveTextContent(/error inesperado/i);
+  });
+
+  // RISK-003 (review correction): `failureReasonFor` is documented as TOTAL
+  // on ANY input, not merely the literal string "unknown" — this test uses a
+  // code the closed set has never heard of at all (not the server's own
+  // "unknown" sentinel) to prove the degradation is genuinely total, not
+  // special-cased to one recognized fallback string.
+  it("test_failure_reason_for_a_genuinely_unrecognized_future_code_degrades_to_generic", () => {
+    render(<SourceList sources={[failedSource("some_future_code_the_frontend_never_learned")]} />);
+    expect(screen.getByTestId("failure-reason")).toHaveTextContent(/error inesperado/i);
+  });
+
+  it("test_correlation_id_renders_first_8_chars_with_full_id_in_title", () => {
+    render(<SourceList sources={[failedSource("parse_failed")]} />);
+    const codeEl = screen.getByTitle(FAILED_ID);
+    expect(codeEl).toHaveTextContent(FAILED_ID.slice(0, 8));
+  });
+
+  it("test_non_failed_row_renders_neither_reason_nor_correlation_id", () => {
+    const completed: SourceSummary = {
+      id: "src-ok",
+      name: "Fine Source",
+      type: "manual",
+      status: "completed",
+      chunk_count: 3,
+      failure_code: null,
+    };
+    render(<SourceList sources={[completed]} />);
+    expect(screen.queryByTestId("failure-reason")).not.toBeInTheDocument();
+    expect(screen.queryByTitle("src-ok")).not.toBeInTheDocument();
+  });
+});

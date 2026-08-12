@@ -63,10 +63,22 @@ class SourceSummary(BaseModel):
         chunk_count: Count of non-deleted chunks (chunks.deleted_at IS NULL) for this source.
                      Sources with 0 active chunks appear with chunk_count=0 (LEFT JOIN).
         id: The source's unique identifier (web-source-upload-and-delete), so a
-            specific row can be targeted for deletion. Appended LAST to
-            `_LIST_SOURCES_SQL` in api/routers/sources.py so every existing
-            positional row mapping (name, type, status, chunk_count) shifts
-            by nothing.
+            specific row can be targeted for deletion. Appended to
+            `_LIST_SOURCES_SQL` in api/routers/sources.py right after the
+            original 4 columns (name, type, status, chunk_count), which keep
+            their exact prior positional mapping. No longer the LAST column —
+            see `failure_code` below (sources-debt-paydown).
+        failure_code: Closed-set classification of a `failed` source's raw
+            diagnostic (sources-debt-paydown, design.md D7), or `None` when the
+            source is not `failed` or its raw diagnostic predates this field.
+            One of: `parse_failed | no_text_extracted | enqueue_failed |
+            invalid_job_payload | unknown | None`. Computed by
+            `api/routers/sources.py::_failure_code` from
+            `s.config->>'error'` — appended LAST to `_LIST_SOURCES_SQL`,
+            selecting ONLY that JSONB key so a credential stored alongside it
+            in `config` (e.g. `api_key` for `openproject` sources, PRD §11.3)
+            never reaches the query result. The raw diagnostic string itself
+            is NEVER placed on this model — only its classification (U1).
 
     ALIAS RATIONALE (R-GS-02):
         The DB column is ``source_type`` (to avoid a reserved word collision) but the
@@ -84,6 +96,7 @@ class SourceSummary(BaseModel):
     status: str
     chunk_count: int
     id: str
+    failure_code: str | None = None
 
 
 class ListSourcesResponse(BaseModel):

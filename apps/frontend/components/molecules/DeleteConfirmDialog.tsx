@@ -8,11 +8,16 @@
  *
  * Purely controlled: the caller (SourcesPanel, organism) owns `open` state
  * and the useDeleteSource mutation. On a delete error (design.md D13, CF-2)
- * the caller MUST keep `open=true` and pass the error's HTTP status through
- * `errorStatus` — this component renders distinct copy for a 409 (a
- * concurrent ingest holds the row lock; retryable) vs. any other failure
- * (purge failure, generic 500). It never invalidates queries or calls the
- * mutation itself.
+ * the caller MUST keep `open=true` and pass `hasError` (whether ANY error
+ * occurred), `errorStatus` (its HTTP status, if any), and `isTimeout`
+ * (whether it was a client-side timeout rather than a confirmed server
+ * rejection — design.md D5) — R2-003/R2-004 review correction: this used to
+ * describe ONLY `errorStatus`, which went stale the moment `isTimeout` was
+ * added. This component renders distinct copy for a timeout (non-committal —
+ * the delete may already have committed server-side), a 409 (a concurrent
+ * ingest holds the row lock; retryable), or any other failure (purge
+ * failure, generic 500). It never invalidates queries or calls the mutation
+ * itself.
  *
  * PURE: no hooks beyond React's own, no store reads, no HTTP calls.
  *
@@ -41,7 +46,13 @@ export interface DeleteConfirmDialogProps {
   onConfirm: () => void;
   /** Called with `false` on cancel/dismiss; the caller applies it to `open`. */
   onOpenChange: (open: boolean) => void;
-  /** True while the delete mutation is in flight — disables the confirm button. */
+  /**
+   * True while the delete mutation is in flight — disables the confirm
+   * button AND the header's X (design.md D6/FCD-1): a control that looks
+   * enabled must BE enabled, so the dismissal block is visible, not a trap.
+   * The bound on this state is `DELETE_TIMEOUT_MS` itself, owned by
+   * useDeleteSource — this component gets no timer of its own.
+   */
   isPending?: boolean;
   /**
    * True when the delete mutation failed. RESIL-102: a network failure
@@ -61,20 +72,33 @@ export interface DeleteConfirmDialogProps {
    * error).
    */
   errorStatus?: number | null;
+  /**
+   * True when the failure was a client-side timeout (ApiTimeoutError), not a
+   * confirmed server rejection. Takes precedence over `errorStatus` — the
+   * copy MUST be non-committal: the delete may already have committed
+   * server-side (design.md D5); it is NEVER auto-retried (U2), the person
+   * decides.
+   */
+  isTimeout?: boolean;
 }
 
 // ---------------------------------------------------------------------------
-// Error copy — distinct wording per design.md D13 / CF-2
+// Error copy — distinct wording per design.md D5 (timeout) / D12 (FCD-3)
 // ---------------------------------------------------------------------------
+
+const TIMEOUT_COPY =
+  "No pudimos confirmar si la fuente se eliminó. Puede que la operación se haya completado. Actualizá la lista para verificar antes de volver a intentar.";
 
 function errorMessageFor(
   hasError: boolean,
-  status: number | null | undefined
+  status: number | null | undefined,
+  isTimeout: boolean
 ): string | null {
-  // `status != null` keeps backward compatibility for callers that pass
-  // `errorStatus` without an explicit `hasError` (e.g. existing 409/500
-  // fixtures) — either signal is enough to indicate a real failure.
-  if (!hasError && status == null) return null;
+  // FCD-3: total on `hasError` alone — the earlier `&& status == null`
+  // backward-compatibility clause is gone. Every real caller (SourcesPanel)
+  // always passes `hasError` alongside `errorStatus`/`isTimeout`.
+  if (!hasError) return null;
+  if (isTimeout) return TIMEOUT_COPY;
   if (status === 409) {
     return "Esta fuente está siendo procesada en este momento. Esperá un momento y probá de nuevo.";
   }
@@ -93,8 +117,9 @@ export function DeleteConfirmDialog({
   isPending = false,
   hasError = false,
   errorStatus = null,
+  isTimeout = false,
 }: DeleteConfirmDialogProps) {
-  const errorMessage = errorMessageFor(hasError, errorStatus);
+  const errorMessage = errorMessageFor(hasError, errorStatus, isTimeout);
 
   // RESIL-106: the footer buttons are disabled while `isPending` — signalling
   // "you cannot cancel now" — but Radix Dialog still fires `onOpenChange`
@@ -108,7 +133,7 @@ export function DeleteConfirmDialog({
 
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
-      <DialogContent>
+      <DialogContent closeDisabled={isPending}>
         <DialogHeader>
           <DialogTitle>{`¿Eliminar "${sourceName}"?`}</DialogTitle>
           <DialogDescription>

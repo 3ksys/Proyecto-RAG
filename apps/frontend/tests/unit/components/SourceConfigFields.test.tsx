@@ -144,11 +144,44 @@ describe("SourceConfigFields", () => {
 
     expect(screen.getByRole("option", { name: "PDF" })).toBeInTheDocument();
     expect(screen.getByRole("option", { name: "Texto plano" })).toBeInTheDocument();
-    // Exactly the two formats provided — no hardcoded extra MIME type
+    // The two formats provided, PLUS the always-present placeholder
+    // (design.md D13) — no hardcoded extra MIME type.
     const contentTypeSelect = document.querySelector(
       'select[name="content_type"]'
     ) as HTMLSelectElement;
-    expect(contentTypeSelect.options.length).toBe(MOCK_FORMATS.length);
+    expect(contentTypeSelect.options.length).toBe(MOCK_FORMATS.length + 1);
+  });
+
+  // Scenario: la opción vacía es SIEMPRE estructural, no condicional a un
+  // registro vacío (design.md D13 — safety net so an empty state can never
+  // render a lie again, even if the derivation logic changes later).
+  // _Verificación vitest:_ test_placeholder_option_is_always_present_even_when_formats_are_available
+  it("test_placeholder_option_is_always_present_even_when_formats_are_available", () => {
+    render(
+      <SourceConfigFields sourceType="manual" onChange={vi.fn()} formats={MOCK_FORMATS} />
+    );
+
+    const contentTypeSelect = document.querySelector(
+      'select[name="content_type"]'
+    ) as HTMLSelectElement;
+    const placeholderOption = Array.from(contentTypeSelect.options).find(
+      (opt) => opt.value === ""
+    );
+    expect(placeholderOption).toBeDefined();
+    expect(placeholderOption?.textContent).toMatch(/seleccioná un tipo/i);
+  });
+
+  // RESIL-103 preserved: the empty-registry label must stay distinct even
+  // though the placeholder option is now always rendered.
+  // _Verificación vitest:_ test_placeholder_label_stays_the_empty_registry_message_when_formats_is_empty
+  it("test_placeholder_label_stays_the_empty_registry_message_when_formats_is_empty", () => {
+    render(<SourceConfigFields sourceType="manual" onChange={vi.fn()} formats={[]} />);
+
+    const contentTypeSelect = document.querySelector(
+      'select[name="content_type"]'
+    ) as HTMLSelectElement;
+    expect(contentTypeSelect.options.length).toBe(1);
+    expect(contentTypeSelect.options[0]?.textContent).toBe("No hay formatos disponibles");
   });
 
   // Scenario: elegir un archivo llama a onFileChange con la instancia File,

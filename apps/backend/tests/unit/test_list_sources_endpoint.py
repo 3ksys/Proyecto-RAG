@@ -18,11 +18,14 @@ import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from mobeats_kb.api.dependencies import get_auth_port
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
+from mobeats_kb.api.routers.sources import _failure_code
 from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.application.use_cases.ingest_document import PARSE_FAILURE_PREFIX
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.ports.auth_port import AuthPort, Claims
@@ -80,14 +83,16 @@ def _make_mock_sessionmaker(rows: list[tuple[Any, ...]] | None = None) -> Any:
 
     Default rows (None): two source rows with different chunk_counts, mirroring
     the shape returned by the SQL query in list_sources. Row shape is
-    (name, source_type, status, chunk_count, id) — `id` is appended LAST
-    (web-source-upload-and-delete, design.md: "append s.id::text last ... so
-    every existing positional mapping shifts by nothing").
+    (name, source_type, status, chunk_count, id, error) — `id` is appended
+    after the original 4 columns (web-source-upload-and-delete), and
+    `error` (the raw `config->>'error'` diagnostic, classified into
+    `failure_code` by the endpoint, never serialized as-is — sources-debt-paydown
+    U1) is appended LAST after `id`, so `id`'s index (4) is unchanged.
     """
     if rows is None:
         rows = [
-            ("Source Alpha", "manual", "completed", 3, str(uuid.uuid4())),
-            ("Source Beta", "google_drive", "queued", 0, str(uuid.uuid4())),
+            ("Source Alpha", "manual", "completed", 3, str(uuid.uuid4()), None),
+            ("Source Beta", "google_drive", "queued", 0, str(uuid.uuid4()), None),
         ]
 
     mock_execute_result = MagicMock()
@@ -258,13 +263,15 @@ def test_get_sources_analyst_returns_200() -> None:
 
 
 def test_get_sources_200_response_shape() -> None:
-    """200 response MUST be {sources: [{name, type, status, chunk_count, id}]} (R-GS-02)."""
+    """200 response MUST be {sources: [{name, type, status, chunk_count, id,
+    failure_code}]} (R-GS-02; `failure_code` added by sources-debt-paydown 3.4/3.5).
+    """
     claims = _make_claims()
     alpha_id = str(uuid.uuid4())
     beta_id = str(uuid.uuid4())
     rows = [
-        ("Alpha Doc", "manual", "completed", 5, alpha_id),
-        ("Beta Drive", "google_drive", "queued", 0, beta_id),
+        ("Alpha Doc", "manual", "completed", 5, alpha_id, None),
+        ("Beta Drive", "google_drive", "queued", 0, beta_id, None),
     ]
     client = _make_client(claims, rows=rows)
     try:
@@ -279,7 +286,7 @@ def test_get_sources_200_response_shape() -> None:
         assert len(sources) == 2, f"Expected 2 sources, got {len(sources)}"
 
         # Verify shape of each item
-        required_keys = {"name", "type", "status", "chunk_count", "id"}
+        required_keys = {"name", "type", "status", "chunk_count", "id", "failure_code"}
         for item in sources:
             assert set(item.keys()) == required_keys, (
                 f"Source item keys mismatch. Expected {required_keys}, got {set(item.keys())!r}"
@@ -294,6 +301,10 @@ def test_get_sources_200_response_shape() -> None:
         assert alpha["id"] == alpha_id, (
             f"id must match the source's actual identifier, got {alpha['id']!r}"
         )
+        assert alpha["failure_code"] is None, (
+            "A non-failed source MUST carry no failure_code (scenario "
+            f"'a non-failed source carries no failure code'), got {alpha['failure_code']!r}"
+        )
 
         # Verify 0-chunk source appears with chunk_count=0
         beta = sources[1]
@@ -303,6 +314,7 @@ def test_get_sources_200_response_shape() -> None:
             f"Source with 0 chunks MUST appear with chunk_count=0, got {beta['chunk_count']}"
         )
         assert beta["id"] == beta_id
+        assert beta["failure_code"] is None
     finally:
         _cleanup()
 
@@ -327,7 +339,7 @@ def test_get_sources_type_field_uses_json_name_type() -> None:
     This test verifies the aliasing works end-to-end.
     """
     claims = _make_claims()
-    rows = [("My Source", "transcript", "processing", 2, str(uuid.uuid4()))]
+    rows = [("My Source", "transcript", "processing", 2, str(uuid.uuid4()), None)]
     client = _make_client(claims, rows=rows)
     try:
         resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
@@ -349,7 +361,7 @@ def test_get_sources_type_field_uses_json_name_type() -> None:
 def test_get_sources_chunk_count_is_integer() -> None:
     """chunk_count MUST be an integer in the JSON response (R-GS-02)."""
     claims = _make_claims()
-    rows = [("Doc", "manual", "completed", 7, str(uuid.uuid4()))]
+    rows = [("Doc", "manual", "completed", 7, str(uuid.uuid4()), None)]
     client = _make_client(claims, rows=rows)
     try:
         resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
@@ -396,3 +408,99 @@ def test_get_sources_guardrail_requires_project_id_in_path() -> None:
     assert "{project_id}" in sources_get.path, (
         "The route path MUST contain {project_id} so require() can resolve and authorize it"
     )
+
+
+# ---------------------------------------------------------------------------
+# sources-debt-paydown, slice B (task 3.1): `_failure_code` closed-set
+# classification — a total pure function, one case per sentinel (design.md D7).
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status", "raw", "expected"),
+    [
+        # One case per sentinel in the closed set (design.md D7 table).
+        (
+            "failed",
+            f"{PARSE_FAILURE_PREFIX}Invalid PDF header",
+            "parse_failed",
+        ),
+        ("failed", "No text extracted from document", "no_text_extracted"),
+        (
+            "failed",
+            "Failed to enqueue ingestion job after upload.",
+            "enqueue_failed",
+        ),
+        (
+            "failed",
+            "run_ingest_source: project_ids is empty for source_id=abc "
+            "org_id=def source_type=manual.",
+            "invalid_job_payload",
+        ),
+        # One `unknown` for an arbitrary str(exc) that matches no known class.
+        ("failed", "ConnectionResetError(104, 'Connection reset by peer')", "unknown"),
+        # `None` for every non-'failed' status, regardless of `raw`.
+        ("queued", None, None),
+        ("processing", None, None),
+        ("completed", None, None),
+        ("pending_transcription", None, None),
+        ("queued", "leftover raw text should never surface a code here", None),
+        # `None` for a 'failed' row with no `error` key at all (raw is None).
+        ("failed", None, None),
+    ],
+)
+def test_failure_code_classifies_the_closed_set(
+    status: str, raw: str | None, expected: str | None
+) -> None:
+    """`_failure_code(status, raw)` is total and never invents a passthrough (3.1, D7).
+
+    The raw exception string is read ONLY to classify it — the return value is
+    always one of the closed-set codes or None, never `raw` itself.
+    """
+    assert _failure_code(status, raw) == expected
+
+
+# ---------------------------------------------------------------------------
+# sources-debt-paydown, slice B (task 3.2): endpoint row-mapping — id from
+# index 4, failure_code from index 5; raw diagnostic and any credential
+# alongside it (U1: `sources.config` also holds `api_key` for `openproject`)
+# MUST NEVER appear in the response body.
+# ---------------------------------------------------------------------------
+
+
+def test_get_sources_maps_id_index4_and_failure_code_index5_never_leaking_raw_or_credential() -> (
+    None
+):
+    """A 6-tuple row maps `id` from index 4 and `failure_code` from index 5 (3.2).
+
+    The raw fixture error text (which stands in for a credential-adjacent
+    diagnostic per U1) MUST be absent from the serialized response, and no
+    `api_key` value MUST appear anywhere in the response JSON.
+    """
+    claims = _make_claims()
+    failed_id = str(uuid.uuid4())
+    raw_error = "Traceback: boom while calling https://openproject.example/api key=sk-do-not-leak"
+    rows = [
+        ("Failing Source", "openproject", "failed", 0, failed_id, raw_error),
+    ]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        item = resp.json()["sources"][0]
+        assert item["id"] == failed_id, f"id must be mapped from row index 4, got {item['id']!r}"
+        assert item["failure_code"] == "unknown", (
+            "An unrecognized raw diagnostic must classify as the generic fallback code, "
+            f"got {item['failure_code']!r}"
+        )
+        assert raw_error not in resp.text, (
+            "The raw diagnostic string MUST NEVER appear in the response body (U1)"
+        )
+        assert "sk-do-not-leak" not in resp.text, (
+            "A credential-shaped value embedded in the raw diagnostic MUST NEVER leak"
+        )
+        assert "api_key" not in resp.text, (
+            "The response MUST NOT expose the 'api_key' key that shares config's JSONB blob"
+        )
+    finally:
+        _cleanup()

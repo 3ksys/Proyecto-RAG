@@ -1,0 +1,173 @@
+{
+  "review": "implementation (code) — sources-debt-paydown",
+  "change": "sources-debt-paydown",
+  "lineage_id": "sources-debt-paydown-implementation",
+  "generation": 1,
+  "mode": "ordinary bounded implementation review (NOT Judgment Day)",
+  "state": "approved",
+  "terminal": true,
+
+  "store_authority_disclaimer": "AUTHORITATIVE-STORE CAVEAT — read before relying on this receipt at a lifecycle gate. The bounded-review contract names `<git-common-dir>/gentle-ai/review-transactions/v1/{lineage-id}/` as the sole authoritative append-only CAS state, and requires lifecycle gates (pre-commit, pre-push, pre-PR, release, SDD archive) to validate the receipt with the native `review-validate` tool. THAT TOOLING IS NOT AVAILABLE IN THIS SESSION: no CAS chain was written, no chain-bundle.json exists, and no content-addressed predecessor chain to a `review/start` genesis was produced. This file is therefore the OpenSpec MIRROR ONLY. Per the contract's own fallback clause ('If no artifact store exists, keep all artifacts inline for the current session and never claim durable receipt reuse'), NO durable receipt reuse may be claimed from this file. A future gate that needs a validated receipt must treat this as `missing` and start a fresh explicit `review/start(target)`, or the CAS tooling must be installed first. This disclaimer exists so the next reader is not misled into believing a validated chain exists.",
+
+  "target": {
+    "description": "the uncommitted working-tree diff of sources-debt-paydown: original implementation (slices C1, A, B, C2 + Phase 5) PLUS the single correction transaction, uncommitted together with no commit boundary between them",
+    "base_head": "03e847139c2c91d4b41a756277b524c15c42a267",
+    "branch": "feat/web-source-upload-and-delete",
+    "tracked_diff_sha256": "e9f0f41436c44104bfe4cd56cd797e7cf6f96105eefba377baa279dffe8ff80e",
+    "status_porcelain_sha256": "6d649886975959c56409c7edea8b2d033d14094df76d127268d36e4e8d1b90dc",
+    "tracked_diffstat": "34 files changed, 2985 insertions(+), 387 deletions(-)",
+    "intended_untracked": [
+      "apps/backend/tests/unit/test_ingest_document_use_case_logging.py",
+      "openspec/changes/sources-debt-paydown/** (proposal, design, tasks, delivery, 4 delta specs, reviews/)"
+    ],
+    "explicitly_out_of_target": {
+      "docs/architecture/estado-actual.md": "Phase 6. Its uncommitted +413/-113 is the USER'S OWN work, deliberately excluded from this review target because Phase 6 documents 'what runs today' and would be stale on arrival if written before the review settled. VERIFIED the correction did not add to it.",
+      "apps/backend/uv.lock": "generated golden — excluded from the authored-line scope, retained in snapshot identity",
+      ".atl/skill-registry.md, .atl/.skill-registry.cache.json": "unrelated tooling artifacts, not part of this change"
+    }
+  },
+
+  "policy": {
+    "tier": "High",
+    "tier_reasons": [
+      ">400 authored changed lines (~1840 authored, excluding generated goldens)",
+      "modifies the single `fetch` chokepoint every request passes through",
+      "data exposure: a JSONB extraction adjacent to a stored credential (`api_key` in the same `sources.config` blob)",
+      "supply chain: the Dockerfile now fetches from the network at build time"
+    ],
+    "lenses_selected": ["review-risk", "review-reliability", "review-resilience", "review-readability"],
+    "lens_sweeps_run": 4,
+    "refuter_consumed": false,
+    "refuter_reason": "all 4 severe findings classified `deterministic` — each corroborated by its own proof, so per the contract none was eligible for the refuter batch",
+    "correction_transactions_consumed": 1,
+    "correction_transactions_permitted": 1,
+    "scoped_fix_delta_validators_consumed": 1,
+    "scoped_fix_delta_validators_permitted": 1,
+    "budget_remaining": "NONE. Both the single correction and the single scoped validator are spent. No second correction round is permitted in this lineage. Any new severe finding requires a NEW lineage via explicit `review/start(target)`."
+  },
+
+  "ledger": {
+    "path": "openspec/changes/sources-debt-paydown/reviews/ledger.json",
+    "sha256": "02fd50d38d045a8a8c2b1b9cf26843e11ebbf8d703489047b7c83a90100dc9b0",
+    "frozen": true,
+    "counts": { "total": 24, "severe": 4, "severe_deterministic": 4, "severe_inferential": 0, "info": 20, "insufficient": 0 }
+  },
+
+  "resolution": {
+    "severe": {
+      "SEV-UPLOAD-TIMEOUT-COMMITTAL": {
+        "lens_ids": ["RISK-001", "RELI-001", "RESIL-001", "R2-001"],
+        "note": "ONE defect found independently by all FOUR lenses; counted once for correction",
+        "status": "verified",
+        "five_required_limbs_all_landed": [
+          "exact string — `CreateSourceForm.tsx:77-78`, verbatim match to `design.md:104`",
+          "highest-precedence branch — `CreateSourceForm.tsx:134-139`, before every status branch",
+          "structural cast reading the `timeout` marker — `CreateSourceForm.tsx:202`, identical shape to `SourcesPanel.tsx`",
+          "narrowed the test that had LOCKED IN the wrong behaviour — `test_create_source_form_shows_generic_error_for_unknown_or_missing_status` now pins `timeout: false` plus a negative assertion",
+          "corrected the stale guarantee at `useUploadSource.ts:15-17,25`"
+        ]
+      }
+    },
+    "info_fixed": [
+      "RESIL-002", "RISK-002", "RESIL-004", "RELI-005", "RISK-003",
+      "RELI-002", "RELI-003", "RELI-006", "RELI-004",
+      "RESIL-005", "RESIL-003",
+      "R2-002", "R2-003", "R2-004", "R2-005", "R2-006", "R2-007", "R2-008", "R2-009", "R2-010"
+    ],
+    "info_fixed_count": 20,
+    "out_of_scope": {
+      "PROC-1": "orchestrator process finding, no code line. ACTION TAKEN OUTSIDE THIS TRANSACTION: the tasks-phase inline gate now requires every delta-spec requirement to map to at least one task naming a concrete file path. Persisted to memory as `process/sdd-tasks-gate-requirement-coverage`."
+    },
+    "still_deferred": {
+      "task 4.5": "manual Docker verification (build image, run worker with outbound network blocked, confirm no HF warning) — STILL UN-RUN. RESIL-005's startup log at `bge_token_counter.py:110-120` is now its partial substitute: the branch actually taken is observable. Non-blocking, unchanged status.",
+      "RISK-002 compressed-bound deferral": "unchanged",
+      "RESIL-104, RESIL-107-adjacent, RES-1-adjacent": "unchanged"
+    }
+  },
+
+  "evidence": {
+    "provenance": "EVERY command below was re-run FIRST-HAND by the orchestrator, not taken from the correction agent's report. Three agent green-claims were false earlier in this change's history, so independent re-verification is the standard of proof here.",
+    "gate_source": ".gitlab/ci/lint.yml — commands run verbatim from the job `script:` blocks, not a self-chosen subset (this exact shortcut previously caused a `lint:backend` CI failure on `ruff format --check .`)",
+    "backend": {
+      "ruff check .": "All checks passed!",
+      "ruff format --check .": "243 files already formatted",
+      "mypy src": "Success: no issues found in 121 source files",
+      "lint-imports": "Contracts: 3 kept, 0 broken (hexagonal layers; domain/application/ports/rag purity; adapters-only SDK access)",
+      "pytest (KB_REQUIRE_INTEGRATION=1, -o addopts=\"\")": "1136 passed, 1 skipped, 0 failed, in 268.83s — baseline 1130, +6"
+    },
+    "frontend": {
+      "npm run typecheck": "clean (tsc --noEmit, no output)",
+      "npm run lint": "0 errors; 1 pre-existing warning in `app/(app)/chat/page.tsx` (react-hooks/exhaustive-deps), unrelated to this change and unchanged by it",
+      "npm run test:coverage": "45 files, 435 passed, 2 skipped — baseline 426, +9",
+      "coverage": "statements 86.22%, branches 82.11%, functions 86.25%, lines 87.60% — all four thresholds pass AND all four improved vs baseline 86.06/81.91/86.12/87.44"
+    },
+    "mutation_proof_of_the_critical": {
+      "why": "435 passing tests prove nothing on their own — this very defect was CEMENTED by a passing test (`CreateSourceForm.test.tsx:625-635` asserted the committal copy for a statusless error). So the fix's guard had to be broken deliberately to prove it discriminates.",
+      "mutation": "`submitErrorMessageFor`: `if (isTimeout)` -> `if (isTimeout && false)`",
+      "result": "EXACTLY ONE test failed — `test_create_source_form_shows_non_committal_timeout_copy_for_manual_upload`",
+      "assertion_output": "AssertionError: expected 'No se pudo crear la fuente. Intentá d…' to be 'La subida tardó demasiado y se cancel…'",
+      "interpretation": "the mutation reproduced the ORIGINAL defect verbatim, so the test is non-vacuous and targets the right mechanism rather than a side effect",
+      "reverted": true,
+      "revert_confirmed": "grep for `isTimeout && false` returns no match — tree clean of residue"
+    }
+  },
+
+  "scoped_fix_delta_validation": {
+    "verdict": "approve",
+    "read_only_enforcement": "run with an agent type carrying NO Edit/Write tools, so the contract's read-only requirement was enforced structurally rather than by instruction-following",
+    "checked_and_confirmed": [
+      "all 24 ledger ids dispositioned with file:line proof",
+      "the known doc-truth regression did NOT recur — all EIGHT remaining rewritten sites verified TRUE against the code (`useDeleteSource.ts:10-14`, `SourcesPanel.tsx:22-29`, `DeleteConfirmDialog.tsx:10-16`, `client.ts:267-274`, `client.ts:131-141`, `routers/sources.py:227-238` <-> `SourceList.tsx:82-98`, `worker_settings.py:375-385`); the ninth (`bge_token_counter.py:96-103`) was verified first-hand by the orchestrator",
+      "RESIL-004's recorded tradeoff cites REAL numbers, not invented ones: `api/settings.py:88` ollama_chat_timeout_seconds = 300, `adapters/llm/vertex_gemini_adapter.py:70` timeout_s = 120.0 — both match `client.ts:44-55`",
+      "RELI-003's credential assertion genuinely discriminates the whole-`config`-blob mutation: `assert not any(api_key_value in str(value) for value in row)` fails when `row[5]` stringifies a dict containing the secret",
+      "the four accused-of-not-testing tests now each discriminate their mutation, traced by hand",
+      "the narrowed generic-copy test was NOT hollowed out — `{timeout:false}` is behaviourally identical to the old `{}`, and a negative assertion was added",
+      "boundary: HEAD still 03e8471, branch still feat/web-source-upload-and-delete, nothing staged, no commit/branch/push"
+    ],
+    "declared_scope_limit": "For `client.ts`, `CreateSourceForm.tsx` and `SourceList.tsx` — heavily rewritten by the ORIGINAL implementation in the same uncommitted state — only the correction's self-labelled regions were validated (`client.ts:42-55,103-120,131-141,266-281`; `CreateSourceForm.tsx:69-78,129-139,194-202,325-332`). No unlabelled original-implementation line was treated as fix-caused. Stated openly rather than guessed at."
+  },
+
+  "fix_caused_findings": {
+    "note": "All four are non-blocking `info`. None reaches BLOCKER/CRITICAL, which is why the verdict is `approve` and not `escalate`. FIX-1 is the only behavioural one and is carried forward as a real follow-up, not dismissed.",
+    "FIX-1": {
+      "severity": "WARNING",
+      "status": "info",
+      "location": "apps/frontend/lib/api/client.ts:275",
+      "claim": "Requiring `isAbortError(e)` NARROWS the timeout class. If the timer fires while the RESPONSE BODY is being read (`await response.json()` at `:195`/`:219`, or the problem+json parse at `:249`), the rejection may not be named `AbortError` in every runtime — some undici versions surface `TypeError: terminated` with the AbortError as `cause`. In that window the user now gets generic copy where pre-fix they got `ApiTimeoutError`.",
+      "evidence_class": "inferential",
+      "honestly_marked": "UNVERIFIED experimentally — no body-read-abort case was executed; the repo's tests only cover abort during `fetch` itself, which the fix handles correctly",
+      "why_non_blocking": "the window is narrow (all bodies here are small JSON), the failure mode is DEGRADED COPY rather than wrong committal copy, and it is strictly less harmful than the 401-misreport it replaced — which IS closed and tested",
+      "carried_forward": true
+    },
+    "FIX-2": { "severity": "SUGGESTION", "status": "info", "location": "apps/frontend/lib/api/client.ts:146; apps/frontend/lib/api/useUploadSource.ts:63-64", "claim": "`@throws ApiTimeoutError when the request does not settle within timeoutMs` is now imprecise: after a 401 plus a slow unbounded `silentRenew()`, the RETURNED PROMISE can exceed timeoutMs and still reject with ApiError(401). Vague, not false — the HTTP request itself did settle in time, and the honest explanation is present at `:103-116`." },
+    "FIX-3": { "severity": "SUGGESTION", "status": "info", "location": "apps/frontend/components/molecules/SourceList.tsx:19-23", "claim": "The docstring attributes the `enqueue_failed` log to the WORKER, but it is emitted in the API process (`routers/sources.py:653-657`). The operator path is real and carries `source_id`; only the process attribution is loose. Vague, not false." },
+    "FIX-4": { "severity": "SUGGESTION", "status": "info", "location": "apps/frontend/components/organisms/CreateSourceForm.tsx:321-332", "claim": "`handleFileChange` returns at `:323` when `file === null`, so CLEARING the input does not call `uploadReset()`. Outside the requirement — the spec's trigger is 'a new file selection' (`specs/sources-management/spec.md:140`), not a clearing. Secondary: the success-banner half of that trigger is implemented by the same call but only asserted for the error banner — a test-coverage gap, not a behaviour gap." }
+  },
+
+  "scope_assessment": {
+    "question": "The correction added an `onError` timeout invalidation to `useUploadSource` (`:85-89`). The ledger's `required_fix` named only 'correct useUploadSource.ts:15-17,25'. Is this scope expansion?",
+    "finding": "Scope EXTENSION inside the ledger, not unauthorized new behaviour.",
+    "reasoning": [
+      "It is OUTSIDE `design.md:106`, which names only `useDeleteSource`.",
+      "But it is INSIDE the ledger: the CRITICAL's own `impact` paragraph states the defect as including '`useUploadSource` also has no `onError`/timeout invalidation … so nothing refetches to show the source that may in fact exist.' A remedy for a named half of a named defect is not a new requirement.",
+      "It contradicts NOTHING. `design.md:106`'s reasoning is explicitly general about timeouts, not delete-specific, and `design.md:96-99` applies exactly that unknown-outcome analysis to `POST /sources/upload`.",
+      "It does not weaken the previous change's D13 ('invalidate on success only', so an errored row stays visible for a targeted retry): the handler is gated on `isTimeoutError` alone, so a CONFIRMED `ApiError` still does not invalidate — asserted by `test_use_upload_source_does_not_invalidate_on_a_confirmed_api_error`. It issues no second POST, so it is not auto-retry.",
+      "It is what makes the MANDATED COPY ACTIONABLE: `design.md:104` tells the user 'revisá la lista de fuentes', and the invalidation is what refreshes that list. Query key verified to match the consumer — `useSources.ts:26` uses `[\"sources\", projectId]`.",
+      "Covered by two discriminating tests."
+    ],
+    "other_scope_expansion_found": "none. Every file the correction reported touching appears in `git status --porcelain`; no correction marker appears in any added line of `docs/architecture/estado-actual.md`; `ADR-025`'s single changed line belongs to the ORIGINAL implementation, not the correction."
+  },
+
+  "non_blocking_followups": [
+    "FIX-1 — decide whether `client.ts:275` should also treat a body-read abort as a timeout (e.g. inspect `e.cause` for an AbortError, or check the abort signal's state rather than the error name). Requires an actual body-read-abort reproduction first; do not 'fix' it on inference.",
+    "FIX-2, FIX-3, FIX-4 — three loose (not false) doc/coverage nits.",
+    "task 4.5 — the manual no-network Docker verification, still un-run.",
+    "PROC-1's gate change is done and persisted; nothing further owed."
+  ],
+
+  "what_this_receipt_does_NOT_authorize": [
+    "It does NOT authorize a commit, push, branch, or PR. Nothing has been committed; HEAD is still 03e8471 and the branch is unchanged. The user has instructed throughout this change that commits, pushes, branches and PRs happen only on explicit request.",
+    "It does NOT cover `docs/architecture/estado-actual.md` (Phase 6), which is deliberately outside the target and still pending.",
+    "It does NOT constitute a validated CAS receipt — see `store_authority_disclaimer` above. Downstream lifecycle gates cannot claim durable reuse from this file."
+  ]
+}

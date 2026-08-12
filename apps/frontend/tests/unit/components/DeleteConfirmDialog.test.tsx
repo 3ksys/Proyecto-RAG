@@ -84,6 +84,7 @@ describe("DeleteConfirmDialog", () => {
         sourceName="smoke-doc"
         onConfirm={vi.fn()}
         onOpenChange={vi.fn()}
+        hasError
         errorStatus={409}
       />
     );
@@ -99,6 +100,7 @@ describe("DeleteConfirmDialog", () => {
         sourceName="smoke-doc"
         onConfirm={vi.fn()}
         onOpenChange={vi.fn()}
+        hasError
         errorStatus={500}
       />
     );
@@ -113,6 +115,7 @@ describe("DeleteConfirmDialog", () => {
         sourceName="smoke-doc"
         onConfirm={vi.fn()}
         onOpenChange={vi.fn()}
+        hasError
         errorStatus={409}
       />
     );
@@ -130,6 +133,30 @@ describe("DeleteConfirmDialog", () => {
         sourceName="smoke-doc"
         onConfirm={vi.fn()}
         onOpenChange={vi.fn()}
+      />
+    );
+    expect(screen.queryByTestId("delete-error-message")).not.toBeInTheDocument();
+  });
+
+  // RELI-002 (review correction) — FCD-3 discrimination test. FCD-3 dropped
+  // the earlier `&& status == null` backward-compatibility clause from
+  // `errorMessageFor`, so it is now total on `hasError` ALONE. The test
+  // above (`hasError` defaults to false, `errorStatus` defaults to null)
+  // does NOT discriminate this: under the OLD clause
+  // `!hasError && status == null` is ALSO true for that fixture, so it
+  // would pass either way. This test supplies a STALE non-null status
+  // alongside `hasError=false` — the OLD guard would fall through and
+  // render copy anyway; only FCD-3's `if (!hasError) return null;` renders
+  // nothing here. This test FAILS if FCD-3 is reverted.
+  it("test_no_error_renders_nothing_even_with_a_stale_status_present", () => {
+    render(
+      <DeleteConfirmDialog
+        open
+        sourceName="smoke-doc"
+        onConfirm={vi.fn()}
+        onOpenChange={vi.fn()}
+        hasError={false}
+        errorStatus={500}
       />
     );
     expect(screen.queryByTestId("delete-error-message")).not.toBeInTheDocument();
@@ -154,6 +181,56 @@ describe("DeleteConfirmDialog", () => {
     expect(screen.getByTestId("delete-error-message")).toBeInTheDocument();
   });
 
+  // Task 2.5 (design.md D5/D6/D12) — a timeout is neither "confirmed
+  // deleted" nor "confirmed failed": the copy must say the outcome is
+  // UNKNOWN and never claim the delete did not happen, and it must be
+  // textContent-distinct from both the 409 and the generic 500 copy.
+  it("test_timeout_error_renders_non_committal_copy_distinct_from_409_and_generic", () => {
+    render(
+      <DeleteConfirmDialog
+        open
+        sourceName="smoke-doc"
+        onConfirm={vi.fn()}
+        onOpenChange={vi.fn()}
+        hasError
+        isTimeout
+      />
+    );
+    const timeoutMessage = screen.getByTestId("delete-error-message").textContent;
+    expect(timeoutMessage).toBeTruthy();
+    // Non-committal: never claims the delete did NOT happen.
+    expect(timeoutMessage).not.toMatch(/no se elimin[oó]/i);
+    cleanup();
+
+    const { getByTestId } = render(
+      <DeleteConfirmDialog
+        open
+        sourceName="smoke-doc"
+        onConfirm={vi.fn()}
+        onOpenChange={vi.fn()}
+        hasError
+        errorStatus={409}
+      />
+    );
+    const conflictMessage = getByTestId("delete-error-message").textContent;
+    cleanup();
+
+    const { getByTestId: getByTestId2 } = render(
+      <DeleteConfirmDialog
+        open
+        sourceName="smoke-doc"
+        onConfirm={vi.fn()}
+        onOpenChange={vi.fn()}
+        hasError
+        errorStatus={500}
+      />
+    );
+    const genericMessage = getByTestId2("delete-error-message").textContent;
+
+    expect(timeoutMessage).not.toBe(conflictMessage);
+    expect(timeoutMessage).not.toBe(genericMessage);
+  });
+
   it("test_confirm_button_disabled_while_pending", () => {
     render(
       <DeleteConfirmDialog
@@ -165,6 +242,34 @@ describe("DeleteConfirmDialog", () => {
       />
     );
     expect(screen.getByRole("button", { name: /eliminando|eliminar/i })).toBeDisabled();
+  });
+
+  // FCD-1 (design.md D6) — the header's X currently stays visually enabled
+  // while being functionally inert. Any control that LOOKS enabled must BE
+  // enabled: while pending it must appear (and be) disabled; once the
+  // mutation settles it must be both visibly and functionally enabled again.
+  it("test_header_close_control_disabled_while_pending_and_enabled_after_settle", () => {
+    const { rerender } = render(
+      <DeleteConfirmDialog
+        open
+        sourceName="smoke-doc"
+        onConfirm={vi.fn()}
+        onOpenChange={vi.fn()}
+        isPending
+      />
+    );
+    expect(screen.getByRole("button", { name: /close/i })).toBeDisabled();
+
+    rerender(
+      <DeleteConfirmDialog
+        open
+        sourceName="smoke-doc"
+        onConfirm={vi.fn()}
+        onOpenChange={vi.fn()}
+        isPending={false}
+      />
+    );
+    expect(screen.getByRole("button", { name: /close/i })).toBeEnabled();
   });
 
   // RESIL-106: both footer buttons are disabled while `isPending` — signalling

@@ -12,17 +12,25 @@ These tests exercise:
 - BPE subword tokenisation (technical terms, multilingual)
 - Tokenizer is loaded once in __init__ (not per call)
 - Multiple calls to count() do not reload the tokenizer
+- Local-path routing: an existing file path loads via from_file, a hub id
+  still loads via from_pretrained (sources-debt-paydown C2, design.md D9)
 
 Note on network: the tokenizer.json for BAAI/bge-m3 is downloaded from
 HuggingFace Hub on first use and cached in HF_HOME. If there is no network
 access in the environment these tests will fail with a network error — in that
 case mark them xfail/skip externally. The tests are written to run green when
-the cache is warm (normal CI with pre-pulled HF cache).
+the cache is warm (normal CI with pre-pulled HF cache). The local-path routing
+tests below use `huggingface_hub.hf_hub_download` to obtain the SAME cached
+file (not a separately vendored fixture) and so share this same dependency.
 """
 
 from __future__ import annotations
 
+import logging
+from pathlib import Path
 from unittest.mock import patch
+
+import pytest
 
 from mobeats_kb.application.services.chunking import CharTokenCounter, TokenCounter
 from mobeats_kb.infrastructure.tokenizers.bge_token_counter import BgeTokenCounter
@@ -172,4 +180,149 @@ class TestBgeTokenCounterSingleLoad:
 
         assert call_count[0] == 1, (
             f"Expected from_pretrained to be called exactly once, got {call_count[0]}"
+        )
+
+
+# ===========================================================================
+# 5. Local-path routing (sources-debt-paydown C2, design.md D9/D-latent) —
+#    the constructor's docstring has always claimed "local path to the
+#    tokenizer.json" is accepted, but until this fix only from_pretrained
+#    (hub-id-only) was ever called, so passing a real path failed at runtime.
+# ===========================================================================
+
+
+class TestBgeTokenCounterLocalPathRouting:
+    def test_bge_counter_with_existing_file_path_loads_via_from_file(self) -> None:
+        """A tokenizer_path_or_id that resolves to an existing file must load via
+        Tokenizer.from_file, not from_pretrained, and the resulting counter must
+        actually work (this is the production-image path: KB_BGE_TOKENIZER_PATH
+        baked in at build time, zero outbound network at load time).
+
+        Spec: chunking-bge-tokenizer-loads-without-outbound-network
+        """
+        from huggingface_hub import hf_hub_download
+
+        # Same file the hub-id default resolves to — obtained through the local
+        # HF cache (or downloaded once), never re-uploaded/vendored by this test.
+        local_path = hf_hub_download(repo_id="BAAI/bge-m3", filename="tokenizer.json")
+        assert Path(local_path).is_file()
+
+        counter = BgeTokenCounter(local_path)
+        result = counter.count("hello world")
+        assert isinstance(result, int)
+        assert result > 0
+
+    def test_bge_counter_with_existing_file_path_calls_from_file_not_from_pretrained(
+        self,
+    ) -> None:
+        """Spies on both classmethods to prove the ROUTING decision, not merely the
+        outcome — this is the test that fails today: :61 calls from_pretrained
+        unconditionally regardless of tokenizer_path_or_id.
+        """
+        import tokenizers as _tokenizers_mod
+        from huggingface_hub import hf_hub_download
+
+        local_path = hf_hub_download(repo_id="BAAI/bge-m3", filename="tokenizer.json")
+
+        original_from_file = _tokenizers_mod.Tokenizer.from_file
+        original_from_pretrained = _tokenizers_mod.Tokenizer.from_pretrained
+        from_file_calls: list[object] = []
+        from_pretrained_calls: list[object] = []
+
+        def spy_from_file(*args: object, **kwargs: object) -> object:
+            from_file_calls.append((args, kwargs))
+            return original_from_file(*args, **kwargs)
+
+        def spy_from_pretrained(*args: object, **kwargs: object) -> object:
+            from_pretrained_calls.append((args, kwargs))
+            return original_from_pretrained(*args, **kwargs)
+
+        with (
+            patch.object(_tokenizers_mod.Tokenizer, "from_file", side_effect=spy_from_file),
+            patch.object(
+                _tokenizers_mod.Tokenizer, "from_pretrained", side_effect=spy_from_pretrained
+            ),
+        ):
+            BgeTokenCounter(local_path)
+
+        assert len(from_file_calls) == 1, (
+            f"Expected from_file called exactly once, got {len(from_file_calls)}"
+        )
+        assert len(from_pretrained_calls) == 0, (
+            "from_pretrained must NOT be called when tokenizer_path_or_id is an existing local file"
+        )
+
+    def test_bge_counter_with_hub_id_still_calls_from_pretrained_not_from_file(self) -> None:
+        """A hub-id string (the dev/test default) must keep routing to
+        from_pretrained — the local-path fix must not regress the existing,
+        unchanged default behaviour.
+        """
+        import tokenizers as _tokenizers_mod
+
+        original_from_file = _tokenizers_mod.Tokenizer.from_file
+        original_from_pretrained = _tokenizers_mod.Tokenizer.from_pretrained
+        from_file_calls: list[object] = []
+        from_pretrained_calls: list[object] = []
+
+        def spy_from_file(*args: object, **kwargs: object) -> object:
+            from_file_calls.append((args, kwargs))
+            return original_from_file(*args, **kwargs)
+
+        def spy_from_pretrained(*args: object, **kwargs: object) -> object:
+            from_pretrained_calls.append((args, kwargs))
+            return original_from_pretrained(*args, **kwargs)
+
+        with (
+            patch.object(_tokenizers_mod.Tokenizer, "from_file", side_effect=spy_from_file),
+            patch.object(
+                _tokenizers_mod.Tokenizer, "from_pretrained", side_effect=spy_from_pretrained
+            ),
+        ):
+            BgeTokenCounter("BAAI/bge-m3")
+
+        assert len(from_pretrained_calls) == 1, (
+            f"Expected from_pretrained called exactly once, got {len(from_pretrained_calls)}"
+        )
+        assert len(from_file_calls) == 0, (
+            "from_file must NOT be called for a hub-id string that is not an existing local path"
+        )
+
+
+# ===========================================================================
+# 5. RESIL-005 (review correction): the branch actually taken (from_file vs
+#    from_pretrained) MUST be observable at runtime — otherwise a Dockerfile
+#    COPY that misses the baked-in tokenizer.json silently falls back to the
+#    network with no error and no log, defeating C2's whole point.
+# ===========================================================================
+
+
+class TestBgeTokenCounterBranchLogging:
+    def test_local_path_routing_logs_the_from_file_branch(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from huggingface_hub import hf_hub_download
+
+        local_path = hf_hub_download(repo_id="BAAI/bge-m3", filename="tokenizer.json")
+
+        with caplog.at_level(
+            logging.INFO, logger="mobeats_kb.infrastructure.tokenizers.bge_token_counter"
+        ):
+            BgeTokenCounter(local_path)
+
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("from_file" in m and "zero" in m.lower() for m in messages), (
+            f"Expected a from_file branch log line, got: {messages}"
+        )
+
+    def test_hub_id_routing_logs_the_from_pretrained_branch(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(
+            logging.INFO, logger="mobeats_kb.infrastructure.tokenizers.bge_token_counter"
+        ):
+            BgeTokenCounter("BAAI/bge-m3")
+
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("from_pretrained" in m for m in messages), (
+            f"Expected a from_pretrained branch log line, got: {messages}"
         )

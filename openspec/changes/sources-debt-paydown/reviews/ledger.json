@@ -1,0 +1,87 @@
+{
+  "review": "implementation (code) — new lineage; neither receipt of web-source-upload-and-delete covers this diff",
+  "change": "sources-debt-paydown",
+  "target": "the uncommitted diff: 31 files, ~1840 authored insertions (apps/backend, apps/frontend, docs/adr). `apps/backend/uv.lock` excluded from the authored-line scope as a generated golden. `docs/architecture/estado-actual.md` is NOT part of this target (Phase 6, runs after this review settles).",
+  "tier": "High",
+  "tier_reasons": [
+    ">400 authored changed lines (~1840)",
+    "modifies the single `fetch` chokepoint every request passes through",
+    "data exposure: a JSONB extraction adjacent to a stored credential (`api_key` in the same blob)",
+    "supply chain: the Dockerfile now fetches from the network at build time"
+  ],
+  "policy": {
+    "lenses_selected": ["review-risk", "review-reliability", "review-resilience", "review-readability"],
+    "refuter": "NOT consumed — all 4 severe findings were classified `deterministic`, so each is corroborated by its own proof and never sees a refuter",
+    "budget_remaining": "at most ONE correction transaction, then exactly ONE scoped fix-delta validator"
+  },
+  "evidence": {
+    "backend": "1130 passed, 1 skipped, 0 failed (KB_REQUIRE_INTEGRATION=1); ruff check, ruff format --check, mypy (121 files), lint-imports 3/3 — all clean",
+    "frontend": "45 files, 426 passed, 2 skipped; typecheck clean; eslint 0 errors; coverage statements 86.06%, branches 81.91% (444/542), functions 86.12%, lines 87.44% — all four thresholds pass"
+  },
+  "counts": { "total": 24, "severe": 4, "severe_deterministic": 4, "severe_inferential": 0, "info": 20, "insufficient": 0 },
+  "frozen": true,
+
+  "corroborated_severe": {
+    "note": "RISK-001, RELI-001, RESIL-001 and R2-001 are ONE defect found independently by all FOUR lenses. Counted once for correction. That convergence is the strongest corroboration available and no refuter was needed — every one was deterministic.",
+    "id": "SEV-UPLOAD-TIMEOUT-COMMITTAL",
+    "severity": "CRITICAL",
+    "location": "apps/frontend/components/organisms/CreateSourceForm.tsx:117-134, 172-174, 411-421; apps/frontend/lib/api/useUploadSource.ts:15-17,25; apps/frontend/tests/unit/components/CreateSourceForm.test.tsx:625-635",
+    "claim": "An upload that times out renders committal copy asserting the source was NOT created — textually identical to a confirmed server rejection — when per design D5 the S3 object, the `sources` row AND the enqueued ingestion job may all already exist.",
+    "chain": [
+      "`client.ts:227` throws `new ApiTimeoutError(timeoutMs)`; that class (`client.ts:71-78`) carries `timeout`/`timeoutMs` and deliberately NO `status` (to avoid reintroducing RESIL-102).",
+      "`CreateSourceForm.tsx:172-174` computes `activeErrorStatus = ((uploadError) as {status?: number}|null)?.status ?? null` — it reads ONLY `.status`, so a timeout resolves to `null`.",
+      "`submitErrorMessageFor` (`:117-134`) has branches for 413 (`:121`), 415 (`:124`), 422/400 (`:127`) and 403/401 (`:130`) but NONE for `null`, so it falls through to `:133` — \"No se pudo crear la fuente. Intentá de nuevo más tarde.\"",
+      "`CreateSourceForm.tsx:411-421` renders that string.",
+      "The form deliberately KEEPS the selected file (`:407-410`) so the retry is one click — which is what turns the wrong message into duplicate work."
+    ],
+    "impact": "After the 180s bound the user is told the source was not created and re-uploads, producing a duplicate S3 object, a duplicate `sources` row and a duplicate ingestion. `useUploadSource` also has no `onError`/timeout invalidation (unlike `useDeleteSource.onError` at `useDeleteSource.ts:79-83`), so nothing refetches to show the source that may in fact exist.",
+    "aggravating_factors": [
+      "**The spec requirement was ADDED BY THIS CHANGE and never implemented.** `specs/sources-management/spec.md:86-100` requires copy 'that does not assert the file was not uploaded' and 'states the outcome is unknown'. `design.md:104` gives the exact string: \"La subida tardó demasiado y se canceló. Puede que el archivo se haya subido igual: revisá la lista de fuentes antes de volver a intentarlo.\" That string exists NOWHERE in apps/frontend.",
+      "**`tasks.md:75` declares the requirement for Phase 2, but tasks 2.1–2.9 never name `CreateSourceForm.tsx`.** The apply agent executed the tasks faithfully; the gap was between spec and tasks.",
+      "**`useUploadSource.ts:15-17` asserts the opposite as fact** — \"CreateSourceForm surfaces non-committal copy, never a claim the upload did not happen\". This is the SIXTH stale-guarantee comment in this codebase's recent history, shipped by the very change that corrected eight of them.",
+      "**The test suite LOCKS IN the wrong behaviour.** `CreateSourceForm.test.tsx:625-635` (`test_create_source_form_shows_generic_error_for_unknown_or_missing_status`) asserts exactly this generic copy for a statusless error, so the 426 passing tests could not have caught it.",
+      "**The asymmetry recurred.** `SourcesPanel.tsx:82-83` DOES read the `timeout` marker, so the DELETE path is honest and the UPLOAD path is not — the same shape as the previous change's defect where delete surfaced errors and upload did not."
+    ],
+    "required_fix": "Add a highest-precedence timeout branch to `submitErrorMessageFor` (or an `isTimeout` input mirroring `DeleteConfirmDialog`'s total 3-input helper) carrying design.md:104's exact non-committal string; read the `timeout` marker in `CreateSourceForm` via the established structural cast (`(uploadError as {timeout?: boolean}|null)?.timeout === true`, exactly as `SourcesPanel.tsx:82-83` does); NARROW `test_create_source_form_shows_generic_error_for_unknown_or_missing_status` so it can no longer double as the timeout case; add a RED test asserting the timeout copy is textContent-distinct from the 413/415/422 copies and never claims the upload did not happen; and correct `useUploadSource.ts:15-17,25`."
+  },
+
+  "info_selected_for_the_correction": {
+    "correctness": [
+      { "id": "RESIL-002 + RISK-002", "item": "The per-call wall-clock bound does NOT cover the 401-renewal path: `await devRenew()` (`client.ts:164`) and `await silentRenew()` run OUTSIDE the bound, so the tier value is not the settle bound and a real 401 can be reported to the user as a timeout. Either bring the renewal inside the bound or correct every text that claims the tier IS the settle bound." },
+      { "id": "RESIL-004", "item": "`QUERY_TIMEOUT_MS = 30_000` is 4–10x TIGHTER than the server's own configured per-request budget for the same endpoint, so this change introduces a new client-side abort of work the server would have completed. Align the tier with the server budget, or record the tradeoff explicitly with the number it was chosen against." },
+      { "id": "RELI-005", "item": "`create-source-form-clean-state-across-submits` requires neither banner to remain visible once the user starts a new attempt (a NEW FILE SELECTION, not only a type change). That half is unimplemented/untested." },
+      { "id": "RISK-003", "item": "`failureReasonFor` is documented as TOTAL on any input (`:79-85`) and the spec requires an unknown reason to degrade to a generic message — verify it actually does for an unrecognised code, and that the claim matches." }
+    ],
+    "tests_that_do_not_test": [
+      { "id": "RELI-002", "item": "The FCD-3 behaviour change (dropping `errorMessageFor`'s `&& status == null` clause) ships with NO test that fails if it is reverted. The new contract is unprotected." },
+      { "id": "RELI-003", "item": "The real-Postgres assertion that a credential never reaches the query result does NOT discriminate the mutation it claims to guard. Make it fail if the query selected the whole `config` blob." },
+      { "id": "RELI-006", "item": "The spec scenario 'un reintento interno tras un 401 no reinicia el límite de tiempo … nunca el doble' has no discriminating test." },
+      { "id": "RELI-004", "item": "The single production line wiring slice C2's user-visible property (`KB_BGE_TOKENIZER_PATH`) has ZERO automated coverage, and its only other guard — the manual Docker verification, task 4.5 — was not run." }
+    ],
+    "observability": [
+      { "id": "RESIL-005", "item": "Nothing the running worker emits records WHICH tokenizer-loading branch was taken, so C2's own success property ('zero outbound HF requests') is unobservable in production. This is the silent-fallback risk: if the Dockerfile COPY ever misses the file, the path does not exist, the code falls back to `from_pretrained` — straight back to the network — with no error and no log. Emit the branch at startup." },
+      { "id": "RESIL-003", "item": "The advertised operator path for the new correlation id does not exist for the two failure classes this change surfaces most (`SourceList.tsx:17-19` claims it). Either make the path real or correct the claim." }
+    ],
+    "doc_truth": [
+      { "id": "R2-006", "item": "**The FIX introduced a NEW false claim.** The rewritten `__init__` docstring asserts 'an existing file always wins, so a caller cannot accidentally point this at a directory or a non-existent path' — verify and correct. This is precisely what the launch prompt warned against: replacing one false claim with another." },
+      { "id": "R2-002", "item": "`useDeleteSource`'s docstring opens with 'Invalidates [\"sources\", projectId] on SUCCESS ONLY' and is contradicted eight lines later by its own paragraph." },
+      { "id": "R2-003 + R2-004", "item": "`SourcesPanel`'s header docstring still describes the pre-slice-A delete-error contract and instructs the caller to pass the error's HTTP status through `errorStatus` — superseded by the `hasError`/`isTimeout` shape." },
+      { "id": "R2-005", "item": "The catch-block comment asserts that only a timeout-driven abort becomes `ApiTimeoutError` and any other rejection passes through — verify against the actual control flow." },
+      { "id": "R2-007", "item": "ADR-025's 'Key decisions' bullet still reads 'Loads the tokenizer ONCE in __init__ via Tokenizer.from_pretrained(\"BAAI/bge-m3\")', which describes pre-C2 behaviour. §Consecuencias was updated but this bullet was not." },
+      { "id": "R2-008", "item": "`_failure_code` (producer of the closed set) and `failureReasonFor` (its only consumer) are a matched pair split across the backend/frontend boundary with nothing telling the next engineer that adding a code requires touching both — nor where the second place is." },
+      { "id": "R2-009", "item": "The `@param init` doc claims a caller-supplied `signal` 'would be silently dropped; that is now a compile error instead' — verify the `Omit<RequestInit, \"signal\">` actually produces that, and correct the wording if not." },
+      { "id": "R2-010", "item": "The comment says `KB_BGE_TOKENIZER_PATH` is resolved 'at the composition root, alongside the sibling adapters' endpoints above', implying a mechanism it may not share." }
+    ]
+  },
+
+  "process_finding": {
+    "id": "PROC-1",
+    "owner": "the orchestrator (me), not the apply agent",
+    "item": "The root cause of the CRITICAL is that `tasks.md` declared the spec requirement for Phase 2 but no task in 2.1–2.9 named `CreateSourceForm.tsx`. The apply agent executed the checklist faithfully. My inline gate on the tasks phase checked contract conformance, artifact existence, hallucination and routing coherence — but NOT 'does every spec requirement map to at least one task that names a file'. That check would have caught this before a line was written.",
+    "action": "Add that check to the tasks-phase inline gate: enumerate the requirements in the delta specs and confirm each appears in at least one task with a concrete file path."
+  },
+
+  "info_deferred": [
+    { "id": "task 4.5", "item": "The manual Docker verification (build the image, run the worker with outbound network blocked, confirm no HF warning) remains un-run. It is the only end-to-end confirmation of C2's property. RESIL-005's startup log would make it partially self-evident, which is why that item is IN the correction." }
+  ]
+}

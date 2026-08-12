@@ -21,23 +21,38 @@ import type { ReactNode } from "react";
 // Mock lib/api/client.ts — MUST NOT let real fetch run
 // ---------------------------------------------------------------------------
 
-vi.mock("@/lib/api/client", () => ({
-  apiClient: vi.fn(),
-  ApiError: class ApiError extends Error {
-    status: number;
-    detail: string;
-    type: string;
-    title?: string;
-    constructor(status: number, detail: string, type = "about:blank", title?: string) {
-      super(`HTTP ${status}: ${detail}`);
-      this.name = "ApiError";
-      this.status = status;
-      this.detail = detail;
-      this.type = type;
-      this.title = title;
+vi.mock("@/lib/api/client", () => {
+  class ApiTimeoutError extends Error {
+    readonly timeout = true as const;
+    timeoutMs: number;
+    constructor(timeoutMs: number) {
+      super(`Request timed out after ${timeoutMs}ms`);
+      this.name = "ApiTimeoutError";
+      this.timeoutMs = timeoutMs;
     }
-  },
-}));
+  }
+  return {
+    apiClient: vi.fn(),
+    DELETE_TIMEOUT_MS: 30_000,
+    ApiError: class ApiError extends Error {
+      status: number;
+      detail: string;
+      type: string;
+      title?: string;
+      constructor(status: number, detail: string, type = "about:blank", title?: string) {
+        super(`HTTP ${status}: ${detail}`);
+        this.name = "ApiError";
+        this.status = status;
+        this.detail = detail;
+        this.type = type;
+        this.title = title;
+      }
+    },
+    ApiTimeoutError,
+    isTimeoutError: (e: unknown): e is InstanceType<typeof ApiTimeoutError> =>
+      e instanceof ApiTimeoutError,
+  };
+});
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -78,7 +93,8 @@ describe("useDeleteSource — HTTP contract", () => {
 
     expect(mockApiClient).toHaveBeenCalledWith(
       "/projects/proj-1/sources/src-1",
-      expect.objectContaining({ method: "DELETE" })
+      expect.objectContaining({ method: "DELETE" }),
+      expect.any(Number)
     );
   });
 
@@ -180,5 +196,89 @@ describe("useDeleteSource — HTTP contract", () => {
     const source = readFileSync(hookPath, "utf-8");
     expect(source).not.toMatch(/from\s+['"].*lib\/auth/);
     expect(source).not.toMatch(/sessionStorage/);
+  });
+
+  // Task 2.3 — the DELETE call must be bound by DELETE_TIMEOUT_MS, not the
+  // generic default (a 25 MiB upload and GET /projects cannot share a bound —
+  // design.md D1 — and neither can a fanned-out DELETE).
+  it("test_use_delete_source_passes_delete_timeout_ms_to_api_client", async () => {
+    const { apiClient, DELETE_TIMEOUT_MS } = await import("@/lib/api/client");
+    vi.mocked(apiClient).mockResolvedValueOnce(undefined);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+
+    const { useDeleteSource } = await import("@/lib/api/useDeleteSource");
+    const { result } = renderHook(() => useDeleteSource(), {
+      wrapper: makeWrapper(queryClient),
+    });
+
+    result.current.mutate({ project_id: "proj-1", source_id: "src-1" });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(apiClient).toHaveBeenCalledWith(
+      "/projects/proj-1/sources/src-1",
+      expect.objectContaining({ method: "DELETE" }),
+      DELETE_TIMEOUT_MS
+    );
+  });
+
+  // Task 2.3 / D5 — on a timeout the outcome is genuinely UNKNOWN (the
+  // transaction may have already committed server-side), so a targeted
+  // refetch is the honest remedy. This is NOT a retry: no second DELETE is
+  // ever issued (U2 — asserted by the next test).
+  it("test_use_delete_source_invalidates_sources_query_on_ApiTimeoutError", async () => {
+    const { apiClient, ApiTimeoutError } = await import("@/lib/api/client");
+    vi.mocked(apiClient).mockRejectedValueOnce(new ApiTimeoutError(30_000));
+
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    const { useDeleteSource } = await import("@/lib/api/useDeleteSource");
+    const { result } = renderHook(() => useDeleteSource(), {
+      wrapper: makeWrapper(queryClient),
+    });
+
+    result.current.mutate(
+      { project_id: "proj-1", source_id: "src-1" },
+      { onError: () => {} }
+    );
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["sources", "proj-1"] })
+    );
+  });
+
+  // U2 — an aborted/timed-out DELETE is NEVER auto-retried. The endpoint is
+  // idempotent server-side, but auto-retrying an irreversible action whose
+  // outcome the user cannot observe is the wrong default; the person decides.
+  it("test_use_delete_source_issues_exactly_one_delete_after_a_timeout", async () => {
+    const { apiClient, ApiTimeoutError } = await import("@/lib/api/client");
+    const mockApiClient = vi.mocked(apiClient);
+    mockApiClient.mockRejectedValueOnce(new ApiTimeoutError(30_000));
+
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+
+    const { useDeleteSource } = await import("@/lib/api/useDeleteSource");
+    const { result } = renderHook(() => useDeleteSource(), {
+      wrapper: makeWrapper(queryClient),
+    });
+
+    result.current.mutate(
+      { project_id: "proj-1", source_id: "src-1" },
+      { onError: () => {} }
+    );
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+
+    expect(mockApiClient).toHaveBeenCalledTimes(1);
   });
 });

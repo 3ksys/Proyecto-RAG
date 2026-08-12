@@ -195,12 +195,20 @@ export type SourceStatus =
 /**
  * SourceSummary — one source entry returned by GET /projects/{project_id}/sources.
  * Mirrors the SourceSummary Pydantic model in api/schemas/sources.py.
- * Spec R-GS-07: { name, type (SourceType), status (SourceStatus), chunk_count, id }
+ * Spec R-GS-07: { name, type (SourceType), status (SourceStatus), chunk_count, id,
+ * failure_code } — `failure_code` added by sources-debt-paydown (slice B).
  *
  * `id` (web-source-upload-and-delete): the source's unique identifier, required
- * so a specific row can be targeted for deletion. Declared LAST to mirror the
- * backend's `_LIST_SOURCES_SQL` column order (appended last, no existing
- * positional mapping shifts).
+ * so a specific row can be targeted for deletion. Declared after the original 4
+ * fields to mirror the backend's `_LIST_SOURCES_SQL` column order — no longer
+ * declared LAST now that `failure_code` follows it (sources-debt-paydown).
+ *
+ * `failure_code` (sources-debt-paydown, design.md D7): closed-set classification
+ * of a `failed` source's raw diagnostic — `parse_failed | no_text_extracted |
+ * enqueue_failed | invalid_job_payload | unknown | null`. `null`/absent on a
+ * non-`failed` source, or on a legacy `failed` row that predates this field
+ * (both degrade to generic copy in `SourceList.tsx`'s `failureReasonFor`). The
+ * raw server-side diagnostic string is NEVER part of this contract (U1).
  */
 export interface SourceSummary {
   name: string;
@@ -208,6 +216,7 @@ export interface SourceSummary {
   status: SourceStatus;
   chunk_count: number;
   id: string;
+  failure_code?: string | null;
 }
 
 /**
