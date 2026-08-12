@@ -60,7 +60,7 @@ Técnicamente la opción más limpia y la que mejor encaja con el patrón "un re
 
 ## Relación con otras decisiones
 
-- **Deroga** la estructura `infra/terraform/environments/{dev,prod}/` por carpeta descrita en `openspec/changes/bloque-0-fundacion/design.md` (§1.2 árbol, §1.3 rationale "Separar `modules` de `environments`"). Motivo: alinear con la convención autoritativa de workspaces de Tekiio. La separación por entorno se hace ahora con `terraform workspace` + `envs/<env>.tfvars`.
+- **Deroga** la estructura `infra/terraform/environments/{dev,prod}/` por carpeta descrita en `openspec/changes/archive/bloque-0-fundacion/design.md` (§1.2 árbol, §1.3 rationale "Separar `modules` de `environments`"). Motivo: alinear con la convención autoritativa de workspaces de Tekiio. La separación por entorno se hace ahora con `terraform workspace` + `envs/<env>.tfvars`.
 - **Revisa** el módulo `network/` del mismo scaffold B0: la red es externa; se reemplaza por `security/` (SGs propios) + consumo por `terraform_remote_state`.
 - **Respeta** ADR-014 (monorepo) y ADR-010 (CI GitLab self-hosted).
 - **Depende** del relevamiento de red en [b8-network-design.md](../architecture/b8-network-design.md).

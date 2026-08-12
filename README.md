@@ -114,7 +114,7 @@ los puertos definen contratos por protocolo (S3 API, OIDC, Redis protocol), y lo
 son el único lugar donde viven los SDKs de terceros.
 
 - Documentación: [`docs/architecture/mobeats-knowledgebase-architecture.md`](docs/architecture/mobeats-knowledgebase-architecture.md)
-- Diseño técnico de fundación: [`openspec/changes/bloque-0-fundacion/design.md`](openspec/changes/bloque-0-fundacion/design.md)
+- Diseño técnico de fundación: [`openspec/changes/archive/bloque-0-fundacion/design.md`](openspec/changes/archive/bloque-0-fundacion/design.md)
 
 ```
 api → application → ports ← infrastructure/adapters

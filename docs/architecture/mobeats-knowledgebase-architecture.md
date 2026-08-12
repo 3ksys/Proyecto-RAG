@@ -603,7 +603,7 @@ Stage 6: DEPLOY PROD (blue-green)
 |-----------|-----------|
 | PRD v1.0.0 | `docs/requirements/prd-knowledge-platform-v1.0.0.md` |
 | RFC-001 MCP Server | `docs/requirements/rfc-001-knowledge-mcp.md` |
-| Design Técnico B0 | `openspec/changes/bloque-0-fundacion/design.md` |
+| Design Técnico B0 | `openspec/changes/archive/bloque-0-fundacion/design.md` |
 | SDD Config | `openspec/config.yaml` |
 | ADR-001 — Python+FastAPI | `docs/adr/ADR-001-python-fastapi-backend.md` |
 | ADR-002 — JWT Redis blacklist | `docs/adr/ADR-002-jwt-revocation-redis-blacklist.md` |
