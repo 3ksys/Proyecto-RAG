@@ -36,6 +36,15 @@ dependencies = [
     "charset-normalizer",
     "tokenizers",
     "google-genai>=2.8.0",
+    # web-source-upload-and-delete: the upload endpoint (a later change) calls
+    # starlette.formparsers.MultiPartParser directly, which requires
+    # python-multipart at runtime. MUST stay in [project].dependencies (not the
+    # dev group): D7 removes File(...)/Form(...) from the route signature, so
+    # FastAPI's ensure_multipart_is_installed() no longer fires at route
+    # construction — a dev-group placement would pass CI (`uv sync`) AND boot
+    # cleanly in prod (`uv sync --frozen --no-dev`), then fail only on the
+    # first real upload request.
+    "python-multipart",
 ]
 
 [dependency-groups]

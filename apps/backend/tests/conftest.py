@@ -27,6 +27,7 @@ import json
 import os
 from collections.abc import Callable, Iterator
 from typing import Any, NamedTuple
+from unittest.mock import AsyncMock
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -37,6 +38,7 @@ from jose import jwt
 # definir la clase. Es seguro — ports/llm_port.py solo importa stdlib, no construye
 # Settings() ni toca env vars (que es lo que obliga al resto de los imports de
 # mobeats_kb en este archivo a ser lazy).
+from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.llm_port import LLMPort
 from tests.support.integration_gate import (
     format_skip_summary,
@@ -161,6 +163,66 @@ def fake_jwks(
     jwks = {"keys": [_public_jwk(rsa_keypair.public_key, DEFAULT_KID)]}
     httpx_mock.add_response(url=DEFAULT_JWKS_URI, json=jwks)
     return jwks
+
+
+# =============================================================================
+# web-source-upload-and-delete (MF-11) — shared Claims/AuthPort test factories.
+#
+# WHY: no Claims/TestClient factory lived in conftest.py before this — the
+# THREE in-file copies (tests/integration/test_api_endpoints.py:72/222,
+# tests/unit/test_list_sources_endpoint.py:49/67,
+# tests/integration/test_upload_source_endpoint.py:190/202) cover only
+# 401/403/415/422 shape cases, and none of them exercise a project_manager or
+# org_admin role over the wire against api/main.py (the only project_manager
+# coverage, tests/integration/test_auth_e2e.py, runs against a SYNTHETIC
+# FastAPI app). Promoted here as PLAIN FUNCTIONS (not fixtures — org_id/
+# project_ids are per-suite constants the existing in-file copies default
+# internally; a shared conftest fixture cannot guess those), additive: the
+# in-file copies stay unchanged, de-duplicating them is a separate refactor.
+# =============================================================================
+
+
+def make_claims(
+    org_id: str,
+    project_ids: tuple[str, ...],
+    *,
+    roles: dict[str, str] | None = None,
+    sub: str = "user-1",
+    jti: str = "jti-1",
+    exp: int = 9_999_999_999,
+) -> Claims:
+    """Build a verified ``Claims`` value object for tests (no JWT involved).
+
+    ``org_id``/``project_ids`` are REQUIRED (no module-level default) — unlike
+    the in-file ``_make_claims`` copies, this shared factory has no single
+    suite's constants to fall back to.
+    """
+    return Claims(
+        sub=sub,
+        org_id=org_id,
+        project_ids=project_ids,
+        roles=roles if roles is not None else {},
+        jti=jti,
+        exp=exp,
+    )
+
+
+def make_auth_override(claims: Claims | None) -> AsyncMock:
+    """Return an ``AsyncMock(spec=AuthPort)`` for ``app.dependency_overrides[get_auth_port]``.
+
+    ``claims=None`` -> ``verify_token`` raises ``AuthError`` (simulates no/invalid
+    token -> 401). Otherwise ``verify_token`` returns ``claims`` unconditionally
+    (the bearer token string itself is never inspected — same contract as every
+    in-file ``_make_auth_mock`` copy this promotes).
+    """
+    mock = AsyncMock(spec=AuthPort)
+    if claims is not None:
+        mock.verify_token.return_value = claims
+    else:
+        from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
+
+        mock.verify_token.side_effect = AuthError("no token")
+    return mock
 
 
 # =============================================================================

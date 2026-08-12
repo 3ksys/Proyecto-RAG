@@ -1,0 +1,460 @@
+"""Integration tests: POST /projects/{project_id}/sources/upload (web-source-upload-and-delete).
+
+Real Postgres (module-scoped pg_container, same pattern as
+test_source_repository.py) + recording fakes for storage/queue/parsers injected
+via app.dependency_overrides (MF-12 — the shared mock sessionmaker in
+test_api_endpoints.py cannot prove state/ordering; SEV-002's "exactly one S3
+key" proof and D12's compensation proof both need real assertions that a mock
+never yields).
+
+Covers design.md D4 (ordering: validate -> bounded read -> put_object -> INSERT
+-> enqueue), D7/I-1 (bounded read, via the small monkeypatched cap here — exact
+boundary cases live in tests/unit/test_upload_policy.py), D10/I-2 (sanitized
+filename identity), D12 (enqueue-failure compensation), CF-1 (malformed
+multipart -> 4xx, not 500).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+
+from mobeats_kb.api.dependencies import (
+    get_auth_port,
+    get_parser_factory,
+    get_queue_port,
+    get_storage_port,
+)
+from mobeats_kb.api.dependencies.rbac import get_rbac_service
+from mobeats_kb.api.settings import get_settings
+from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.ports.auth_port import AuthPort, Claims
+from mobeats_kb.ports.queue_port import QueuePort
+from mobeats_kb.ports.storage_port import StorageError, StoragePort
+from tests.support.postgres_endpoint import (
+    PostgresEndpoint,
+    postgres_endpoint,
+    run_alembic_upgrade,
+)
+
+pytestmark = pytest.mark.integration
+
+_PG_IMAGE = "pgvector/pgvector:pg16"
+_OWNER_USER = "postgres"
+_OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
+_DB_NAME = "mobeats_kb"
+_APP_USER = "mobeats_app"
+_APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container credential
+
+_ORG_ID = str(uuid.uuid4())
+_PROJECT_ID = str(uuid.uuid4())
+_RAW_BUCKET = get_settings().storage_bucket_raw  # SAME symbol the router imports (MF-05)
+
+
+async def _seed_tenant(owner_url: str) -> None:
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+            )
+            await conn.execute(
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+                {"id": _ORG_ID, "n": "Org Upload"},
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "ON CONFLICT (id) DO NOTHING"
+                ),
+                {"id": _PROJECT_ID, "org": _ORG_ID, "n": "Project Upload"},
+            )
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture(scope="module")
+def pg_container() -> Iterator[PostgresEndpoint]:
+    with postgres_endpoint(
+        image=_PG_IMAGE,
+        owner_user=_OWNER_USER,
+        owner_password=_OWNER_PASSWORD,
+        db_name=_DB_NAME,
+    ) as endpoint:
+        owner_url = endpoint.owner_url()
+        run_alembic_upgrade(owner_url)
+        asyncio.run(_seed_tenant(owner_url))
+        yield endpoint
+
+
+@pytest.fixture(scope="module")
+def app_engine_url(pg_container: PostgresEndpoint) -> str:
+    return pg_container.async_url(_APP_USER, _APP_PASSWORD)
+
+
+@pytest.fixture
+async def app_conn(app_engine_url: str) -> AsyncIterator[AsyncConnection]:
+    """Direct connection (mobeats_app role) for post-hoc assertions on the DB state."""
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    async with engine.connect() as conn:
+        yield conn
+    await engine.dispose()
+
+
+async def _set_org(conn: AsyncConnection, org_id: str) -> None:
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id})
+
+
+async def _fetch_source_row(conn: AsyncConnection, source_id: str) -> Any:
+    async with conn.begin():
+        await _set_org(conn, _ORG_ID)
+        return (
+            await conn.execute(
+                sa.text(
+                    "SELECT status, storage_key, config->>'filename' AS filename "
+                    "FROM sources WHERE id = :id"
+                ),
+                {"id": source_id},
+            )
+        ).fetchone()
+
+
+async def _count_sources(conn: AsyncConnection) -> int:
+    async with conn.begin():
+        await _set_org(conn, _ORG_ID)
+        return (await conn.execute(sa.text("SELECT count(*) FROM sources"))).scalar_one()
+
+
+# ---------------------------------------------------------------------------
+# Fakes — recording storage / queue, injected via dependency_overrides (MF-12)
+# ---------------------------------------------------------------------------
+
+
+class _RecordingStorage(StoragePort):
+    """Records every put_object call and LISTS keys — the I-2 key-identity proof
+    needs "exactly one key exists", not "a call happened".
+    """
+
+    def __init__(self, *, raise_on_put: bool = False) -> None:
+        self.objects: dict[tuple[str, str], bytes] = {}
+        self.put_calls: list[tuple[str, str]] = []
+        self._raise_on_put = raise_on_put
+
+    async def put_object(
+        self, bucket: str, key: str, data: bytes, content_type: str = "application/octet-stream"
+    ) -> None:
+        self.put_calls.append((bucket, key))
+        if self._raise_on_put:
+            raise StorageError("MinIO unreachable (simulated)")
+        self.objects[(bucket, key)] = data
+
+    async def get_object(self, bucket: str, key: str) -> bytes:
+        return self.objects[(bucket, key)]
+
+    async def delete_object(self, bucket: str, key: str) -> None:
+        self.objects.pop((bucket, key), None)
+
+    def keys_in(self, bucket: str) -> list[str]:
+        return [k for (b, k) in self.objects if b == bucket]
+
+
+class _RecordingQueue(QueuePort):
+    def __init__(self, *, raise_on_enqueue: bool = False) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self._raise_on_enqueue = raise_on_enqueue
+
+    async def enqueue(self, task_name: str, payload: dict[str, Any], queue: str = "default") -> str:
+        self.calls.append({"task_name": task_name, "payload": payload})
+        if self._raise_on_enqueue:
+            raise RuntimeError("queue backend unreachable (simulated)")
+        return f"test-job-{uuid.uuid4()}"
+
+    async def get_status(self, job_id: str) -> dict[str, Any]:
+        return {"status": "queued", "job_id": job_id}
+
+
+class _FakeParserFactory:
+    def list_supported_types(self) -> list[str]:
+        return ["text/plain", "application/pdf"]
+
+
+def _make_claims(*, roles: dict[str, str] | None = None) -> Claims:
+    r = roles if roles is not None else {_PROJECT_ID: "analyst"}
+    return Claims(
+        sub="user-1",
+        org_id=_ORG_ID,
+        project_ids=(_PROJECT_ID,),
+        roles=r,
+        jti="jti-1",
+        exp=9_999_999_999,
+    )
+
+
+def _make_auth_mock(claims: Claims | None) -> AsyncMock:
+    mock = AsyncMock(spec=AuthPort)
+    if claims is not None:
+        mock.verify_token.return_value = claims
+    else:
+        from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
+
+        mock.verify_token.side_effect = AuthError("no token")
+    return mock
+
+
+@pytest.fixture
+def upload_client(app_engine_url: str, monkeypatch: pytest.MonkeyPatch):
+    """Yields (TestClient, storage_fake, queue_fake) wired against a REAL sessionmaker.
+
+    Real Postgres (NullPool — one fresh connection per checkout, safe across the
+    TestClient's own event loop) + recording storage/queue fakes + a fake parser
+    registry (text/plain, application/pdf — no real pypdf/docx dependency needed).
+    """
+    from mobeats_kb.api.main import app
+
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+
+    storage = _RecordingStorage()
+    queue = _RecordingQueue()
+
+    app.dependency_overrides[get_auth_port] = lambda: _make_auth_mock(_make_claims())
+    app.dependency_overrides[get_rbac_service] = lambda: RbacService()
+    app.dependency_overrides[get_sessionmaker] = lambda: sm
+    app.dependency_overrides[get_storage_port] = lambda: storage
+    app.dependency_overrides[get_queue_port] = lambda: queue
+    app.dependency_overrides[get_parser_factory] = lambda: _FakeParserFactory()
+
+    monkeypatch.setenv("UPLOAD_MAX_BYTES", "512")
+    get_settings.cache_clear()
+
+    client = TestClient(app, raise_server_exceptions=False)
+    try:
+        yield client, storage, queue
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()
+        asyncio.run(engine.dispose())
+
+
+def _upload(
+    client: TestClient,
+    *,
+    name: str = "My Upload",
+    content_type: str = "text/plain",
+    filename: str = "note.txt",
+    content: bytes = b"hello world",
+    headers: dict[str, str] | None = None,
+    extra_data: dict[str, str] | None = None,
+) -> Any:
+    data = {"name": name, "content_type": content_type}
+    if extra_data is not None:
+        data = extra_data
+    return client.post(
+        f"/projects/{_PROJECT_ID}/sources/upload",
+        data=data,
+        files={"file": (filename, content, content_type)},
+        headers=headers or {"Authorization": "Bearer test-token"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 201 + exactly ONE key, storage_key == config->>'filename' derivation (I-2)
+# ---------------------------------------------------------------------------
+
+
+async def test_upload_success_returns_201_and_persists_exactly_one_key(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    client, storage, queue = upload_client
+    resp = _upload(client, filename="Técnico Report (v1).txt")
+
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["status"] == "queued"
+    assert "source_id" in body and "job_id" in body
+
+    keys = storage.keys_in(_RAW_BUCKET)
+    assert len(keys) == 1, f"Expected exactly one raw-bucket key, got {keys!r}"
+    key = keys[0]
+    assert key.startswith(f"{_ORG_ID}/{body['source_id']}/")
+
+    # NOTE: `app_conn` is opened on pytest-asyncio's fixture loop; this test
+    # MUST be `async def` and `await` directly (not `asyncio.run(...)`), which
+    # would spin up a SEPARATE loop and crash with "attached to a different
+    # loop" the moment it touches this connection.
+    row = await _fetch_source_row(app_conn, body["source_id"])
+    assert row is not None
+    assert row._mapping["status"] == "queued"
+    assert row._mapping["storage_key"] == key, "storage_key must equal the actual raw-bucket key"
+    # I-2: config->>'filename' MUST be the SANITIZED name, byte-identical to the
+    # tail of the storage key (both built from the same safe_name).
+    assert key.endswith(row._mapping["filename"])
+    assert " " not in row._mapping["filename"]
+    assert "é" not in row._mapping["filename"]
+
+    assert len(queue.calls) == 1
+    assert queue.calls[0]["payload"]["storage_key"] == key
+
+
+# ---------------------------------------------------------------------------
+# D4 ordering: storage raises -> zero rows (no partial source)
+# ---------------------------------------------------------------------------
+
+
+async def test_storage_failure_leaves_no_partial_source(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    client, storage, _queue = upload_client
+    storage._raise_on_put = True
+
+    before = await _count_sources(app_conn)
+    resp = _upload(client)
+    after = await _count_sources(app_conn)
+
+    assert resp.status_code == 500, resp.text
+    assert after == before, "storage failure must not leave a partial source row"
+
+
+# ---------------------------------------------------------------------------
+# D12: enqueue raises AFTER commit -> source marked failed, 500
+# ---------------------------------------------------------------------------
+
+
+async def test_enqueue_failure_after_commit_marks_source_failed(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    client, storage, queue = upload_client
+    queue._raise_on_enqueue = True
+
+    resp = _upload(client)
+    assert resp.status_code == 500, resp.text
+
+    # The row WAS committed (put_object + INSERT happened) — D12 compensates by
+    # marking it failed in a SECOND committed txn, rather than leaving 'queued'
+    # forever (source_repository.py hardcodes 'queued' on insert).
+    keys = storage.keys_in(_RAW_BUCKET)
+    assert len(keys) == 1
+
+    # Find the just-created row via its storage key suffix (job/source id is not
+    # in the 500 body by contract, so query by the recorded key's source_id segment).
+    source_id = keys[0].split("/")[1]
+    row = await _fetch_source_row(app_conn, source_id)
+    assert row is not None
+    assert row._mapping["status"] == "failed", (
+        f"D12: enqueue failure must compensate to 'failed', got {row._mapping['status']!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 415 — content_type not in the (fake) registry
+# ---------------------------------------------------------------------------
+
+
+def test_unsupported_content_type_returns_415(upload_client: Any) -> None:
+    client, _storage, _queue = upload_client
+    resp = _upload(client, content_type="audio/mpeg", filename="song.mp3")
+    assert resp.status_code == 415, resp.text
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+
+
+# ---------------------------------------------------------------------------
+# 413 — oversize body (cap monkeypatched to 512 bytes in the fixture)
+# ---------------------------------------------------------------------------
+
+
+def test_oversize_body_returns_413(upload_client: Any) -> None:
+    client, storage, queue = upload_client
+    resp = _upload(client, content=b"x" * 5000)
+    assert resp.status_code == 413, resp.text
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+    assert storage.put_calls == [], "must reject before ever calling put_object"
+    assert queue.calls == [], "must reject before ever enqueueing"
+
+
+# ---------------------------------------------------------------------------
+# 422 — missing/typo'd part
+# ---------------------------------------------------------------------------
+
+
+def test_missing_content_type_part_returns_422(upload_client: Any) -> None:
+    client, _storage, _queue = upload_client
+    resp = client.post(
+        f"/projects/{_PROJECT_ID}/sources/upload",
+        data={"name": "My Upload"},  # content_type field missing
+        files={"file": ("note.txt", b"hello", "text/plain")},
+        headers={"Authorization": "Bearer test-token"},
+    )
+    assert resp.status_code == 422, resp.text
+
+
+def test_missing_file_part_returns_422(upload_client: Any) -> None:
+    client, _storage, _queue = upload_client
+    resp = client.post(
+        f"/projects/{_PROJECT_ID}/sources/upload",
+        data={"name": "My Upload", "content_type": "text/plain"},
+        # httpx only encodes multipart/form-data when `files=` is present —
+        # with `data=` alone it would encode application/x-www-form-urlencoded
+        # instead (a DIFFERENT malformed-body case, CF-1, not this one). Force
+        # a genuinely valid multipart body that simply has NO 'file' part.
+        files={"unrelated": ("placeholder.txt", b"", "text/plain")},
+        headers={"Authorization": "Bearer test-token"},
+    )
+    assert resp.status_code == 422, resp.text
+
+
+# ---------------------------------------------------------------------------
+# CF-1 — malformed multipart body (no boundary=) must be 4xx, NEVER 500
+# ---------------------------------------------------------------------------
+
+
+def test_malformed_multipart_no_boundary_returns_4xx_not_500(upload_client: Any) -> None:
+    client, _storage, _queue = upload_client
+    resp = client.post(
+        f"/projects/{_PROJECT_ID}/sources/upload",
+        content=b"garbage-not-multipart-body",
+        headers={
+            "Authorization": "Bearer test-token",
+            "Content-Type": "multipart/form-data",  # NO boundary= param
+        },
+    )
+    assert 400 <= resp.status_code < 500, (
+        f"CF-1: malformed multipart (no boundary=) must be a 4xx, got {resp.status_code}: "
+        f"{resp.text}"
+    )
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+
+
+# ---------------------------------------------------------------------------
+# RBAC / auth
+# ---------------------------------------------------------------------------
+
+
+def test_viewer_returns_403(upload_client: Any) -> None:
+    from mobeats_kb.api.main import app
+
+    client, _storage, _queue = upload_client
+    app.dependency_overrides[get_auth_port] = lambda: _make_auth_mock(
+        _make_claims(roles={_PROJECT_ID: "viewer"})
+    )
+    resp = _upload(client)
+    assert resp.status_code == 403, resp.text
+
+
+def test_no_auth_returns_401(upload_client: Any) -> None:
+    from mobeats_kb.api.main import app
+
+    client, _storage, _queue = upload_client
+    app.dependency_overrides[get_auth_port] = lambda: _make_auth_mock(None)
+    resp = _upload(client)
+    assert resp.status_code == 401, resp.text

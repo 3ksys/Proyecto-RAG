@@ -60,9 +60,16 @@ _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
 # status code. The _http_exception_handler MUST use these instead of forwarding
 # exc.detail verbatim — any exc.detail may contain internal resource paths, table
 # names, org IDs, role names, or other oracle data. The real detail is logged.
-# Only 422 is intentionally absent: its handler (_validation_error_handler) already
-# uses Pydantic errors that are client-safe by design (they describe the request, not
-# the server's internals). See design §1.2 / spec §compatibilidad-handlers-b2.
+# Only 422 is intentionally absent — but READ-007 correction (web-source-
+# upload-and-delete): that premise now only holds for FastAPI/Pydantic's OWN
+# RequestValidationError -> _validation_error_handler path. The upload route
+# (api/routers/sources.py, POST .../sources/upload) raises HTTPException(422)
+# DIRECTLY for a missing/typo'd multipart part — that is a StarletteHTTPException,
+# so it is routed to THIS handler, not _validation_error_handler, and therefore
+# DOES fall through the whitelist to the `title`/generic-detail fallback below
+# (client-safe, just less specific than the router's own detail string) rather
+# than to Pydantic's client-safe-by-construction errors. See design §1.2 / spec
+# §compatibilidad-handlers-b2 for the ORIGINAL (still valid) 422 rationale.
 _GENERIC_HTTP_DETAIL: dict[int, str] = {
     400: "Bad Request",
     401: _GENERIC_401_DETAIL,
@@ -71,6 +78,10 @@ _GENERIC_HTTP_DETAIL: dict[int, str] = {
     405: "Method not allowed.",
     409: "Conflict.",
     410: "Gone.",
+    # 413 (web-source-upload-and-delete): the upload endpoint's bounded-read cap
+    # (design.md D7/I-1) raises HTTPException(413). Generic wording only — the
+    # exact byte limit lives in GET .../sources/formats' max_bytes field, not here.
+    413: "The request body exceeds the maximum allowed size.",
     415: "Unsupported Media Type.",
     429: "Too many requests. Please retry later.",
 }
@@ -186,6 +197,7 @@ async def _http_exception_handler(request: Request, exc: StarletteHTTPException)
         405: "Method Not Allowed",
         409: "Conflict",
         410: "Gone",
+        413: "Payload Too Large",
         415: "Unsupported Media Type",
         429: "Too Many Requests",
     }

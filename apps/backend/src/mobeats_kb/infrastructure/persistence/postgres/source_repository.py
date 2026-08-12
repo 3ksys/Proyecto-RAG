@@ -18,13 +18,43 @@ import json
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
+from sqlalchemy import exc as sa_exc
 
-from mobeats_kb.ports.source_repository_port import SourceRepositoryPort
+from mobeats_kb.api.settings import get_settings
+from mobeats_kb.ports.source_repository_port import (
+    DeletedSourceRef,
+    SourceLockTimeoutError,
+    SourceRepositoryPort,
+)
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection
 
     from mobeats_kb.domain.entities.source import Source
+
+# web-source-upload-and-delete (D6/MF-01): the RETURNING clause reads
+# config->>'filename' as `legacy_filename` — there is NO `sources.filename`
+# column (verified against the CREATE TABLE in
+# versions/20260605_0001_b3c4d5e6f7a8_create_sources_chunks.py).
+# RISK-001 correction: `id::text AS id` is RETURNING's first column — the
+# canonical row id, read back from the row this statement ITSELF matched
+# (never the raw, possibly non-canonical caller-supplied path string). The
+# router uses `DeletedSourceRef.id` (not the path parameter) for both the
+# OpenSearch purge term and the legacy S3 key derivation.
+_SOFT_DELETE_SQL = sa.text(
+    "UPDATE sources SET deleted_at = COALESCE(deleted_at, now()) "
+    "WHERE id = :source_id AND project_id = :project_id "
+    "RETURNING id::text AS id, storage_key, source_type, "
+    "config->>'filename' AS legacy_filename"
+)
+
+# 55P03 = lock_not_available — the SQLSTATE Postgres raises when a statement's
+# `lock_timeout` elapses while it waits for a row lock (CF-2).
+_LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
+
+
+def _is_lock_timeout(exc: sa_exc.DBAPIError) -> bool:
+    return getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE_SQLSTATE
 
 
 class SQLASourceRepository(SourceRepositoryPort):
@@ -45,13 +75,15 @@ class SQLASourceRepository(SourceRepositoryPort):
         ``created_at`` is left to the column default (``now()``). The GUC must be
         set by the caller for the same org_id, or RLS WITH CHECK rejects the row.
         ``config`` is the opaque domain dict, serialized to jsonb.
+        ``storage_key`` is written as-is (``None`` for the 4 legacy JSON source
+        types; the upload endpoint passes the raw bucket key — design.md D1/I-2).
         """
         await self._conn.execute(
             sa.text(
                 "INSERT INTO sources "
-                "(id, org_id, project_id, name, source_type, config, status) "
+                "(id, org_id, project_id, name, source_type, config, status, storage_key) "
                 "VALUES (:id, :org_id, :project_id, :name, :source_type, "
-                "CAST(:config AS jsonb), :status)"
+                "CAST(:config AS jsonb), :status, :storage_key)"
             ),
             {
                 "id": str(source.id.value),
@@ -61,5 +93,41 @@ class SQLASourceRepository(SourceRepositoryPort):
                 "source_type": str(source.source_type),
                 "config": json.dumps(source.config),
                 "status": "queued",
+                "storage_key": source.storage_key,
             },
+        )
+
+    async def soft_delete(self, source_id: str, project_id: str) -> DeletedSourceRef | None:
+        """UPDATE ... RETURNING (design.md D6) with a bounded row-lock wait (CF-2).
+
+        ``SET LOCAL lock_timeout`` is scoped to the CALLER's transaction only
+        (same ``is_local`` pattern as ``set_tenant_guc`` — never a
+        session-global ``SET``, which would leak onto a pooled connection's
+        NEXT transaction). Bounds how long this UPDATE waits for a row lock
+        held by a concurrent ingest job's Fence B before raising
+        ``SourceLockTimeoutError`` instead of hanging indefinitely.
+        """
+        settings = get_settings()
+        try:
+            await self._conn.execute(
+                sa.text("SELECT set_config('lock_timeout', :ms, true)"),
+                {"ms": str(settings.delete_lock_timeout_ms)},
+            )
+            result = await self._conn.execute(
+                _SOFT_DELETE_SQL,
+                {"source_id": source_id, "project_id": project_id},
+            )
+        except sa_exc.DBAPIError as exc:
+            if _is_lock_timeout(exc):
+                raise SourceLockTimeoutError(
+                    f"Timed out after {settings.delete_lock_timeout_ms}ms waiting for "
+                    f"the row lock on source {source_id} (CF-2)."
+                ) from exc
+            raise
+
+        row = result.fetchone()
+        if row is None:
+            return None
+        return DeletedSourceRef(
+            id=row[0], storage_key=row[1], source_type=row[2], legacy_filename=row[3]
         )

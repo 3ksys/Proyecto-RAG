@@ -95,6 +95,16 @@ def app(mock_auth: AsyncMock) -> FastAPI:
     async def boom() -> None:  # type: ignore[return]
         raise RuntimeError("Something went very wrong internally")
 
+    # web-source-upload-and-delete (413 whitelist + StorageError catch-all):
+    # a StorageError raised by the upload/delete endpoints must render the
+    # generic 500 RFC7807 problem via the Exception catch-all — never the
+    # StarletteHTTPException path's title="HTTP Error" fallback.
+    @test_app.get("/storage-boom")
+    async def storage_boom() -> None:  # type: ignore[return]
+        from mobeats_kb.ports.storage_port import StorageError
+
+        raise StorageError("MinIO connection refused at internal-host:9000")
+
     # Finding 6: dummy endpoint that raises HTTPException(403) with a sensitive detail
     # (ONLY in the test app — never in production).  Exercises _http_exception_handler
     # via the full HTTP stack so the oracle-closure is end-to-end, not just unit.
@@ -458,6 +468,64 @@ def test_http_exception_409_detail_is_generic(client: TestClient) -> None:
     assert "secret_column" not in body_text, (
         "Column name leaked in 409 response body — got: {body_text!r}"
     )
+
+
+def test_http_exception_413_is_whitelisted_with_generic_detail(client: TestClient) -> None:
+    """HTTPException(413) MUST use the RFC 7807 whitelist — not the "HTTP Error"
+    fallback title, and not the raw exc.detail (which may name the exact byte
+    count / limit, oracle data the client should not need).
+
+    web-source-upload-and-delete (design.md corrections table): the upload cap
+    is enforced by raising HTTPException(413, ...) from the router; before this
+    fix, api/error_handlers.py's whitelist jumped 410 -> 415 with no 413 entry,
+    so this rendered {"title": "HTTP Error", "detail": "HTTP Error"} instead of
+    a proper "Payload Too Large" problem.
+    """
+    from starlette.exceptions import HTTPException as StarletteHTTPException
+
+    from mobeats_kb.api.error_handlers import _http_exception_handler
+
+    class _FakeRequest:
+        url = type("URL", (), {"path": "/projects/proj-1/sources/upload"})()
+
+    exc = StarletteHTTPException(
+        413,
+        detail="body exceeded the configured 26214400-byte limit for org acme-corp",
+    )
+
+    import asyncio
+
+    response = asyncio.run(
+        _http_exception_handler(_FakeRequest(), exc)  # type: ignore[arg-type]
+    )
+    import json
+
+    body = json.loads(response.body.decode())
+    assert response.status_code == 413
+    assert body.get("title") != "HTTP Error", f"413 must have a real title, got: {body!r}"
+    assert body.get("detail") != "HTTP Error", f"413 must have a real detail, got: {body!r}"
+    # SECURITY: the internal byte limit / org name must not leak in the generic detail.
+    detail = body.get("detail", "")
+    assert "26214400" not in detail
+    assert "acme-corp" not in detail
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"413 body MUST have exactly {_RFC7807_KEYS}, got {set(body.keys())!r}"
+    )
+
+
+def test_storage_error_renders_generic_500_not_http_error_title(client: TestClient) -> None:
+    """A raised StorageError (Exception subclass, not HTTPException) MUST hit the
+    500 catch-all with the generic detail — never the StarletteHTTPException
+    path's "HTTP Error" fallback title (which only applies to HTTPException
+    instances with an unwhitelisted status code, a different code path).
+    """
+    response = client.get("/storage-boom")
+    body = _assert_problem_json(response, expected_status=500)
+    assert body.get("title") != "HTTP Error"
+    assert body.get("detail") != "HTTP Error"
+    assert "MinIO" not in str(body)
+    assert "internal-host" not in str(body)
 
 
 def test_http_exception_dict_detail_not_str_coerced(client: TestClient) -> None:

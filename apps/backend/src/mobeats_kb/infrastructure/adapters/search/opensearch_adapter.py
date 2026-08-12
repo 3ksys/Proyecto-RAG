@@ -31,10 +31,15 @@ from opensearchpy import (
     NotFoundError,
 )
 
+from mobeats_kb.ports.search_port import DEFAULT_INDEX as DEFAULT_INDEX  # explicit re-export
 from mobeats_kb.ports.search_port import SearchPort
 
-# The single shared index name used by the ingestion pipeline (D8 / design §3).
-DEFAULT_INDEX = "mobeats-kb-chunks"
+# web-source-upload-and-delete (READ-003 + RELIABILITY-002 correction): this
+# name is now IMPORTED from ports/search_port.py — the single shared authority
+# both this adapter and application/use_cases/ingest_document.py reference —
+# instead of being independently redefined here. Re-exported under the same
+# `opensearch_adapter.DEFAULT_INDEX` path design.md's Named Authorities table
+# names, so every existing caller (the DELETE route, tests) is unaffected.
 
 # Explicit mapping applied at index creation time (design §3).
 _MAPPING: dict[str, Any] = {

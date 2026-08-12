@@ -42,11 +42,13 @@ class UnsupportedFormatError(Exception):
 
     def __init__(self, content_type: str) -> None:
         self.content_type = content_type
+        # web-source-upload-and-delete (registry-enumeration-is-the-single-source-of-truth):
+        # the message is REBUILT from the registry's own keys (sorted) instead of a
+        # hardcoded 3-MIME prose list, so a new registered format (e.g. XLSX, frozen
+        # decision 10) never needs a second, independently-maintained copy here.
+        supported = ", ".join(sorted(_REGISTRY))
         super().__init__(
-            f"No parser registered for content type {content_type!r}. "
-            "Supported types: application/pdf, "
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document, "
-            "text/plain."
+            f"No parser registered for content type {content_type!r}. Supported types: {supported}."
         )
 
 
@@ -82,3 +84,22 @@ class ParserFactory:
         if parser is None:
             raise UnsupportedFormatError(content_type)
         return parser
+
+    def list_supported_types(self) -> list[str]:
+        """Return every registered content_type, sorted.
+
+        This is the SOLE authority for MEMBERSHIP — the formats endpoint
+        (GET .../sources/formats) and the upload endpoint's 415 check both
+        derive from it, never a hardcoded list (web-source-upload-and-delete,
+        spec text-parsers §registry-enumeration-is-the-single-source-of-truth).
+
+        READ-005 correction: ``api/schemas/formats.py``'s ``_FORMAT_META`` IS a
+        second, hand-maintained dict keyed by these SAME content_type strings —
+        it is not membership data, only display metadata (human label + file
+        extensions) for a UI, and it degrades gracefully (never blocks or
+        mismatches a registered type: an unlisted key falls back to
+        ``label=content_type, extensions=()``). ``tests/unit/
+        test_formats_contract.py`` is the drift gate that keeps that degrade
+        path from silently hiding a real metadata gap.
+        """
+        return sorted(_REGISTRY)

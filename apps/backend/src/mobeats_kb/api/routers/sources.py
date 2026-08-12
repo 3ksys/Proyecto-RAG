@@ -36,26 +36,50 @@ Queue adapter (ArqQueueAdapter) connects to Valkey (Fase 6 / B3.4).
 
 from __future__ import annotations
 
+import logging
 import uuid
+from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from starlette.datastructures import UploadFile
+from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.requests import ClientDisconnect
 
-from mobeats_kb.api.dependencies import get_queue_port
+from mobeats_kb.api.dependencies import (
+    get_parser_factory,
+    get_queue_port,
+    get_search_adapter,
+    get_storage_port,
+)
 from mobeats_kb.api.dependencies.rbac import require
+from mobeats_kb.api.schemas.formats import _FORMAT_META, SupportedFormat, SupportedFormatsResponse
 from mobeats_kb.api.schemas.problem import ProblemDetail
+from mobeats_kb.api.schemas.source_config import ManualConfig
 from mobeats_kb.api.schemas.sources import (
     CreateSourceRequest,
     CreateSourceResponse,
     ListSourcesResponse,
     SourceSummary,
 )
+from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.rbac import Action
+from mobeats_kb.application.services.upload_policy import (
+    UploadTooLargeError,
+    assert_within_limit,
+    build_raw_storage_key,
+    sanitize_filename,
+)
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
 from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
+from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import DEFAULT_INDEX
+from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+from mobeats_kb.infrastructure.persistence.postgres.chunk_repository import (
+    SQLAChunkRepository,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
     SQLASourceRepository,
@@ -63,6 +87,11 @@ from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.queue_port import QueuePort
+from mobeats_kb.ports.search_port import SearchPort
+from mobeats_kb.ports.source_repository_port import SourceLockTimeoutError
+from mobeats_kb.ports.storage_port import StoragePort
+
+logger = logging.getLogger("mobeats_kb.sources")
 
 router = APIRouter()
 
@@ -175,7 +204,8 @@ _LIST_SOURCES_SQL = text(
         s.name,
         s.source_type,
         s.status,
-        COUNT(c.id) FILTER (WHERE c.deleted_at IS NULL) AS chunk_count
+        COUNT(c.id) FILTER (WHERE c.deleted_at IS NULL) AS chunk_count,
+        s.id::text
     FROM sources s
     LEFT JOIN chunks c ON c.source_id = s.id AND c.org_id = s.org_id
     WHERE s.project_id = :pid
@@ -184,6 +214,10 @@ _LIST_SOURCES_SQL = text(
     ORDER BY s.created_at DESC
     """
 )
+"""The list-sources query (web-source-upload-and-delete: `s.id::text` appended
+LAST so row[0..3] keep their exact prior meaning). Imported directly by
+tests/integration/test_list_sources_rls.py instead of being re-declared there,
+so that real-Postgres suite always covers the SQL actually shipped."""
 
 
 @router.get(
@@ -218,9 +252,12 @@ async def list_sources(
       - WHERE s.deleted_at IS NULL excludes soft-deleted sources.
       - GROUP BY s.id so each source appears exactly once regardless of chunk count.
 
-    Response shape (R-GS-02):
-      {sources: [{name, type, status, chunk_count}]}
+    Response shape (web-source-upload-and-delete — 4 fields become 5):
+      {sources: [{name, type, status, chunk_count, id}]}
       Field 'type' is populated from the source_type DB column via Pydantic alias.
+      Field 'id' is the source's unique identifier, so a specific row can be
+      targeted for deletion (DELETE /projects/{project_id}/sources/{source_id},
+      below).
     """
     async with sm() as session:
         async with session.begin():
@@ -235,7 +272,530 @@ async def list_sources(
             type=row[1],  # field name 'type'; alias 'source_type' used for dict construction
             status=row[2],
             chunk_count=int(row[3]),
+            id=row[4],
         )
         for row in rows
     ]
     return ListSourcesResponse(sources=sources)
+
+
+# ---------------------------------------------------------------------------
+# GET /projects/{project_id}/sources/formats — web-source-upload-and-delete, D3
+# ---------------------------------------------------------------------------
+
+
+def _build_supported_formats(parsers: ParserFactory) -> list[SupportedFormat]:
+    """Derive the formats list from the INJECTED registry — never hardcoded.
+
+    Degrades gracefully for a registered content_type with no ``_FORMAT_META``
+    entry: ``label = content_type``, ``extensions = []`` (never a 500). The
+    drift gate that keeps a REAL gap from hiding behind this degrade is
+    ``tests/unit/test_formats_contract.py`` (runs over the live registry).
+    """
+    formats: list[SupportedFormat] = []
+    for content_type in parsers.list_supported_types():
+        label, extensions = _FORMAT_META.get(content_type, (content_type, ()))
+        formats.append(
+            SupportedFormat(content_type=content_type, label=label, extensions=list(extensions))
+        )
+    return formats
+
+
+@router.get(
+    "/projects/{project_id}/sources/formats",
+    response_model=SupportedFormatsResponse,
+    summary="List supported upload formats and the size cap",
+    tags=["sources"],
+    responses={
+        401: {"model": ProblemDetail, "description": "Not authenticated"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Forbidden — insufficient role or not a member",
+        },
+    },
+)
+async def get_supported_formats(
+    project_id: str,
+    claims: Claims = Depends(require(Action.READ)),
+    parsers: ParserFactory = Depends(get_parser_factory),
+) -> SupportedFormatsResponse:
+    """Return the currently supported upload formats plus the size cap (D3).
+
+    Security: require(Action.READ) — viewer and above. Project-scoped (rather
+    than a bare, unscoped route) so the guardrail
+    ``test_no_protected_endpoint_allows_optional_project_id`` covers it for
+    free — an unscoped route would either be public (leaking the ingestion
+    surface) or the app's first auth-without-RBAC route.
+
+    The ``formats`` list is DERIVED from the injected parser registry
+    (never hardcoded here or anywhere else — spec text-parsers
+    §registry-enumeration-is-the-single-source-of-truth). ``max_bytes``
+    single-sources the upload cap so the frontend never hardcodes it either.
+    """
+    settings = get_settings()
+    return SupportedFormatsResponse(
+        formats=_build_supported_formats(parsers),
+        max_bytes=settings.upload_max_bytes,
+    )
+
+
+# ---------------------------------------------------------------------------
+# POST /projects/{project_id}/sources/upload — web-source-upload-and-delete
+# design.md D4/D7/D9/D10/D12, invariants I-1/I-2, carry-forwards CF-1/CF-5.
+# ---------------------------------------------------------------------------
+
+
+async def _once(data: bytes) -> AsyncGenerator[bytes, None]:
+    """Single-chunk async generator handing MultiPartParser the ALREADY-BOUNDED
+    body (design.md D7). ``MultiPartParser.parse()`` does
+    ``async for chunk in self.stream: parser.write(chunk)`` then finalizes once
+    the generator is exhausted (starlette/formparsers.py) — one chunk suffices.
+    """
+    yield data
+
+
+@router.post(
+    "/projects/{project_id}/sources/upload",
+    status_code=201,
+    response_model=CreateSourceResponse,
+    summary="Upload a document file as a manual source",
+    tags=["sources"],
+    responses={
+        400: {"model": ProblemDetail, "description": "Malformed multipart body"},
+        401: {"model": ProblemDetail, "description": "Not authenticated"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Forbidden — insufficient role or not a member",
+        },
+        413: {"model": ProblemDetail, "description": "File exceeds the configured size limit"},
+        415: {"model": ProblemDetail, "description": "Unsupported content_type"},
+        422: {"model": ProblemDetail, "description": "Missing or invalid multipart part"},
+    },
+    # FastAPI cannot auto-generate the multipart body schema — the route
+    # declares NO File(...)/Form(...) params on purpose (D7/SEV-001, see the
+    # handler docstring). Supply it manually so the OpenAPI contract still
+    # documents the 3 expected parts.
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "content_type": {"type": "string"},
+                            "file": {"type": "string", "format": "binary"},
+                        },
+                        "required": ["name", "content_type", "file"],
+                    }
+                }
+            },
+        }
+    },
+)
+async def upload_source(
+    project_id: str,
+    request: Request,
+    claims: Claims = Depends(require(Action.WRITE)),
+    queue: QueuePort = Depends(get_queue_port),
+    storage: StoragePort = Depends(get_storage_port),
+    parsers: ParserFactory = Depends(get_parser_factory),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> CreateSourceResponse:
+    """Create a ``manual`` source from an uploaded file (additive to POST /sources).
+
+    MUST NOT declare ``File(...)``/``Form(...)`` anywhere on this signature
+    (D7/SEV-001): FastAPI only resolves ``request.form()`` when the route has a
+    declared body field (``fastapi/routing.py`` gates that behind
+    ``if body_field:``) — with none declared here, the body is NEVER touched by
+    FastAPI itself, and this handler is the ONLY code that ever reads it.
+
+    Ordering (D4, non-negotiable): validate -> bounded read -> parse ->
+    ``put_object`` -> INSERT -> enqueue. The accepted failure mode is an
+    ORPHANED S3 OBJECT (storage succeeds, a later step fails) — never an
+    orphaned row or a job for a missing object. Do NOT reorder to INSERT-first.
+
+    1. Pre-reject on a DECLARED Content-Length (non-authoritative — a lying
+       header must never bypass the bounded drain below).
+    2. Drain ``request.stream()`` into a ``bytearray``, asserting the cap
+       (``assert_within_limit``, I-1) after EVERY chunk -> 413 past the limit.
+    3. Parse the ALREADY-BOUNDED bytes via
+       ``starlette.formparsers.MultiPartParser`` directly (CF-5 — drop the
+       drain buffer, then the whole-body copy, before the file part is read
+       back, keeping peak RAM near ~2x the cap instead of ~3x: drain buffer,
+       the ``bytes(buf)`` copy handed to the parser, and the file part's own
+       ``read()`` result never all coexist).
+    4. CF-1: calling the parser directly BYPASSES Starlette's own
+       ``MultiPartException`` -> HTTP 400 translation (that conversion lives
+       ONLY in ``Request._get_form``) — wrap ``parse()`` and map it to 400
+       ourselves, or a missing ``boundary=`` / an oversize non-file text part
+       would otherwise hit the catch-all 500.
+    5. Missing/typo'd part -> 422. Unsupported ``content_type`` (checked
+       against the INJECTED parser registry, never a hardcoded list) -> 415.
+    6. D10/I-2: the SANITIZED basename (``sanitize_filename``) is the ONLY
+       filename that ever reaches ``config`` — via the SAME ``ManualConfig``
+       schema class the JSON route uses, byte-unchanged — so ``storage_key``
+       stays byte-identical to ``ingest_document.py``'s ``canonical_key`` and
+       ``workers/ingest.py``'s legacy derivation. A mismatch here would mean
+       DELETE purges one S3 object while the other survives.
+    7. ``put_object`` -> INSERT (via ``SourceRepositoryPort``, same composition
+       as ``create_source`` above) -> ``enqueue``.
+    8. D12/MF-07: if ``enqueue`` raises AFTER the INSERT already committed, the
+       row is stuck at ``status='queued'`` FOREVER
+       (``source_repository.py`` hardcodes that status) — indistinguishable
+       from a slow queue. Compensate by marking the row ``failed`` in a
+       SECOND, independently committed transaction, then re-raise (-> 500).
+
+    Security: ``org_id`` ALWAYS from claims (never the request body); the
+    storage key prefix is ``{org_id}/...`` and ``sanitize_filename`` rejects
+    path segments, so no cross-org key is reachable (threat matrix: path
+    traversal). RBAC: ``Action.WRITE`` (analyst and above).
+    """
+    settings = get_settings()
+    limit = settings.upload_max_bytes
+
+    # 1. Pre-reject on a DECLARED Content-Length — NEVER authoritative on its
+    # own (a client can lie); the bounded drain below is the real enforcement.
+    declared_length = request.headers.get("content-length")
+    if declared_length is not None:
+        try:
+            if int(declared_length) > limit:
+                raise HTTPException(413, detail="Upload exceeds the configured size limit.")
+        except ValueError:
+            pass  # malformed header — fall through to the bounded read
+
+    # 2. Bounded drain of the RAW ASGI stream (I-1). Asserting after EVERY
+    # chunk means a body far larger than the cap is rejected having consumed
+    # at most cap + one chunk — never the whole body (SEV-001 proof test).
+    buf = bytearray()
+    try:
+        async for chunk in request.stream():
+            buf += chunk
+            try:
+                assert_within_limit(len(buf), limit)
+            except UploadTooLargeError as exc:
+                raise HTTPException(
+                    413, detail="Upload exceeds the configured size limit."
+                ) from exc
+    except ClientDisconnect as exc:
+        # RESIL-001: the client disconnecting mid-drain raises starlette's
+        # ClientDisconnect out of `request.stream()`. A disconnect is not a
+        # server failure — map it to a 4xx instead of letting it reach the
+        # generic 500 catch-all (whose response the client cannot receive
+        # anyway, but which would otherwise log a scary, misleading stack
+        # trace for ordinary client behaviour).
+        raise HTTPException(
+            400, detail="Client disconnected before the upload finished."
+        ) from exc
+    body_bytes = bytes(buf)
+    del buf  # CF-5 — drop the mutable drain buffer once the immutable copy exists
+
+    try:
+        form = await MultiPartParser(request.headers, _once(body_bytes)).parse()
+    except (MultiPartException, KeyError) as exc:
+        # CF-1 — see handler docstring point 4. RESIL-002/RELIABILITY-001
+        # (CF-1's sibling): `MultiPartParser.parse()` FIRST does
+        # `self.headers["Content-Type"]` (starlette/formparsers.py) — a body
+        # with NO Content-Type header at all raises a bare KeyError there,
+        # before boundary parsing ever runs, so `MultiPartException` alone did
+        # not cover this path and it fell through to the 500 catch-all.
+        raise HTTPException(400, detail="Malformed multipart body.") from exc
+    finally:
+        del body_bytes  # CF-5 — drop the whole-body copy before the file read-back
+
+    try:
+        try:
+            name_value = form["name"]
+            content_type_value = form["content_type"]
+            file_value = form["file"]
+        except KeyError as exc:
+            raise HTTPException(
+                422, detail=f"Missing required multipart part: {exc.args[0]!r}."
+            ) from exc
+
+        if not isinstance(file_value, UploadFile):
+            raise HTTPException(422, detail="The 'file' part must be an uploaded file.")
+
+        name = str(name_value)
+        content_type = str(content_type_value)
+
+        # 5b. content_type validated against the INJECTED registry — the SOLE
+        # authority (spec text-parsers §registry-enumeration-is-the-single-
+        # source-of-truth), never a hardcoded list in this endpoint.
+        if content_type not in parsers.list_supported_types():
+            raise HTTPException(415, detail="Unsupported content_type.")
+
+        raw_bytes = await file_value.read()
+        safe_name = sanitize_filename(file_value.filename or "upload")
+        source_id = str(uuid.uuid4())
+        storage_key = build_raw_storage_key(claims.org_id, source_id, safe_name)
+
+        # D10/I-2 — see handler docstring point 6. ManualConfig is REUSED
+        # unmodified (frozen decision 2 / backward compatibility).
+        config_dict = ManualConfig(
+            type="manual", filename=safe_name, content_type=content_type
+        ).model_dump()
+
+        source = Source(
+            id=SourceId(source_id),
+            org_id=OrgId(claims.org_id),
+            project_id=ProjectId(project_id),
+            name=name,
+            source_type=SourceType.MANUAL,
+            config=config_dict,
+            created_at=datetime.now(UTC),
+            storage_key=storage_key,
+        )
+
+        # 7. D4 ordering: put_object BEFORE the row exists. A failure here
+        # propagates to the 500 catch-all with ZERO rows created (no cleanup
+        # needed — nothing was persisted yet). RESIL-003: this write has a real
+        # side effect (an S3 object) with no DB row to make it discoverable if
+        # it fails partway — log both branches (metadata only, never raw_bytes).
+        try:
+            await storage.put_object(
+                settings.storage_bucket_raw, storage_key, raw_bytes, content_type
+            )
+        except Exception:
+            logger.error(
+                "upload_source: put_object FAILED org_id=%s source_id=%s bucket=%s key=%s",
+                claims.org_id,
+                source_id,
+                settings.storage_bucket_raw,
+                storage_key,
+            )
+            raise
+        logger.info(
+            "upload_source: put_object OK org_id=%s source_id=%s bucket=%s key=%s",
+            claims.org_id,
+            source_id,
+            settings.storage_bucket_raw,
+            storage_key,
+        )
+
+        async with sm() as session:
+            async with session.begin():
+                conn = await session.connection()
+                await set_tenant_guc(conn, claims)
+                await SQLASourceRepository(conn).insert(source)
+            # session.begin() auto-commits here — the row is visible to other
+            # connections BEFORE enqueue runs (mirrors create_source above).
+
+        try:
+            job_id = await queue.enqueue(
+                "ingest_source",
+                {
+                    "org_id": claims.org_id,
+                    "project_ids": list(claims.project_ids),
+                    "source_id": source_id,
+                    "source_type": "manual",
+                    "config": config_dict,
+                    "storage_key": storage_key,
+                },
+            )
+        except Exception:
+            # 8. D12/MF-07 — see handler docstring point 8.
+            logger.exception(
+                "upload_source: enqueue failed after commit — marking source "
+                "failed (org_id=%s source_id=%s)",
+                claims.org_id,
+                source_id,
+            )
+            async with sm() as fail_session:
+                async with fail_session.begin():
+                    fail_conn = await fail_session.connection()
+                    await set_tenant_guc(fail_conn, claims)
+                    await SQLAChunkRepository(fail_conn).update_source_status(
+                        source_id,
+                        "failed",
+                        error_message="Failed to enqueue ingestion job after upload.",
+                    )
+            raise
+    finally:
+        await form.close()
+
+    return CreateSourceResponse(source_id=source_id, job_id=job_id, status="queued")
+
+
+# ---------------------------------------------------------------------------
+# DELETE /projects/{project_id}/sources/{source_id} — web-source-upload-and-delete
+# design.md D6/D8/D9/D13, invariants I-2/I-3, carry-forward CF-2.
+# ---------------------------------------------------------------------------
+
+
+@router.delete(
+    "/projects/{project_id}/sources/{source_id}",
+    status_code=204,
+    summary="Delete a source: soft-delete its chunks and purge the search index + raw object",
+    tags=["sources"],
+    responses={
+        401: {"model": ProblemDetail, "description": "Not authenticated"},
+        403: {
+            "model": ProblemDetail,
+            "description": "Forbidden — requires Action.DELETE (org_admin/project_manager)",
+        },
+        404: {"model": ProblemDetail, "description": "Source not found in this project"},
+        409: {
+            "model": ProblemDetail,
+            "description": "Timed out waiting for a concurrent ingest job's row lock",
+        },
+    },
+)
+async def delete_source(
+    project_id: str,
+    source_id: str,
+    claims: Claims = Depends(require(Action.DELETE)),
+    search: SearchPort = Depends(get_search_adapter),
+    storage: StoragePort = Depends(get_storage_port),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> Response:
+    """Soft-delete a source and purge every trace of its raw object (design.md D6).
+
+    RBAC: ``Action.DELETE`` — the FIRST router use of this tier (org_admin and
+    project_manager only; analyst/qa hold WRITE, not DELETE, and are refused).
+
+    Ordering is NON-NEGOTIABLE (D6): DB transaction (soft-delete the source row
+    + its chunks) -> OpenSearch purge -> S3 purge. DB-first keeps the purge
+    behind RLS + ``project_id`` (closes an IDOR on ``delete_by_term`` — a
+    caller can only ever purge an index/object that a row THEY own actually
+    referenced). Do NOT reorder.
+
+    Idempotency (D6): ``soft_delete()`` uses
+    ``deleted_at = COALESCE(deleted_at, now())`` — deliberately WITHOUT
+    ``AND deleted_at IS NULL`` — so a repeat DELETE on an already-deleted
+    source returns the SAME ref (the original timestamp is preserved) and
+    204 again, and BOTH purges re-run. This is also the recovery path for a
+    purge that failed after the first call's DB commit (D13): re-issuing the
+    same DELETE needs only the id the caller already holds, not a row that is
+    still listed (soft-deleted sources are hidden by
+    ``WHERE s.deleted_at IS NULL`` in ``list_sources`` above).
+
+    CF-2: Fence B (``ChunkRepositoryPort.is_source_deleted(lock=True)``, in
+    ``IngestDocumentUseCase.execute()``) holds a ``FOR UPDATE`` row lock
+    through the tail of a concurrent ingest transaction. ``soft_delete()``
+    bounds the wait via ``Settings.delete_lock_timeout_ms`` (``SET LOCAL
+    lock_timeout``) and raises ``SourceLockTimeoutError`` on expiry, mapped
+    here to 409 — distinguishable from D13's 500.
+
+    MF-06: a purge failure AFTER the DB commit propagates (never swallowed —
+    unlike the ingest pipeline's best-effort OpenSearch degrade). BM25 hits are
+    served straight from OpenSearch's ``_source`` (never re-hydrated from
+    Postgres), so a failed OpenSearch purge would otherwise leave retrievable
+    CONTENT behind a 204, not merely stale metadata.
+
+    MF-01: there is NO ``sources.filename`` column. The legacy (``storage_key``
+    IS NULL) fallback key is derived from ``config->>'filename'`` — the RAW,
+    never-sanitized value — so it stays byte-identical to
+    ``infrastructure/workers/ingest.py``'s derivation.
+
+    RISK-001: BOTH purges are anchored to the ROW's canonical id
+    (``ref.id``, read back by ``soft_delete()``'s own ``RETURNING``), never to
+    the raw ``source_id`` path parameter — asyncpg normalizes a UUID string
+    CLIENT-SIDE before the DB comparison (accepts upper-case hex, tolerates
+    missing hyphens), so a non-canonical alias of a real id would otherwise
+    still match the row while a purge built from that SAME raw string would
+    miss the canonical-lower-case OpenSearch term and derive a legacy S3 key
+    that never existed — a 204 that leaves content retrievable via BM25. In
+    ADDITION (defense in depth), the path parameter itself is parsed and
+    canonicalized via ``uuid.UUID(...)`` before it is used at all; anything
+    unparseable is a 404 (not 422 — indistinguishable from "no such source",
+    preserving the existing no-leak posture).
+    """
+    # RISK-001 (edge normalization): reject a source_id that does not even
+    # parse as a UUID BEFORE touching the database. `source_id` is typed
+    # `str` (not `UUID`) deliberately so FastAPI never 422s here — an
+    # unparseable id is treated exactly like an unknown one.
+    try:
+        canonical_source_id = str(uuid.UUID(source_id))
+    except ValueError as exc:
+        raise HTTPException(404, detail="Source not found.") from exc
+
+    settings = get_settings()
+    async with sm() as session:
+        async with session.begin():
+            conn = await session.connection()
+            await set_tenant_guc(conn, claims)
+            try:
+                ref = await SQLASourceRepository(conn).soft_delete(canonical_source_id, project_id)
+            except SourceLockTimeoutError as exc:
+                raise HTTPException(
+                    409, detail="Timed out waiting for a concurrent operation to finish."
+                ) from exc
+            if ref is None:
+                raise HTTPException(404, detail="Source not found.")
+            # RISK-001 (row-derived defense): ref.id — NOT canonical_source_id,
+            # and NEVER the raw path parameter — anchors every downstream
+            # operation from here on, so purges are keyed off what the
+            # database actually matched.
+            await SQLAChunkRepository(conn).soft_delete_active_chunks(ref.id)
+        # session.begin() commits here — the soft-delete is durable BEFORE
+        # either purge below runs (D6: DB txn first, behind RLS + project_id).
+
+    key = ref.storage_key
+    if key is None and ref.legacy_filename:
+        # MF-01: legacy (pre-storage_key) row — derive the fallback key from
+        # the RAW config->>'filename' via the SAME named function the upload
+        # endpoint uses (READ-004), byte-identical to
+        # infrastructure/workers/ingest.py's derivation (the sanitizer is NOT
+        # in that derivation path — build_raw_storage_key does not sanitize).
+        key = build_raw_storage_key(claims.org_id, ref.id, ref.legacy_filename)
+
+    # D6/MF-06: OpenSearch next. LEAK-CRITICAL — deliberately NOT wrapped in a
+    # try/except like the ingest pipeline's best-effort degrade
+    # (ingest_document.py). A raise here propagates to the 500 catch-all;
+    # re-issuing the same DELETE is the recovery path (D13, idempotent by D6).
+    # RESIL-003: this is the irreversible destructive path — log both branches
+    # (ids/counts only, never chunk content) so an operator has a signal.
+    # RISK-001 note: the term uses ref.id — the ROW's canonical id.
+    try:
+        purged_docs = await search.delete_by_term(DEFAULT_INDEX, "source_id", ref.id)
+    except Exception:
+        logger.error(
+            "delete_source: OpenSearch purge FAILED (leak risk) org_id=%s source_id=%s index=%s",
+            claims.org_id,
+            ref.id,
+            DEFAULT_INDEX,
+        )
+        raise
+    # Stop discarding the signal: delete_by_term's int return is the ONLY
+    # observable proof a purge actually matched documents — log it so a
+    # 0-document purge on a source that had chunks is visible, not silent.
+    logger.info(
+        "delete_source: OpenSearch purge OK org_id=%s source_id=%s index=%s docs_deleted=%d",
+        claims.org_id,
+        ref.id,
+        DEFAULT_INDEX,
+        purged_docs,
+    )
+
+    # D6: S3 last. delete_object is silently idempotent on a miss (ports/
+    # storage_port.py) — exactly why storage_key is persisted (D1): a
+    # key-derivation drift would otherwise orphan the object with no error.
+    if key is not None:
+        try:
+            await storage.delete_object(settings.storage_bucket_raw, key)
+        except Exception:
+            logger.error(
+                "delete_source: S3 purge FAILED org_id=%s source_id=%s bucket=%s key=%s",
+                claims.org_id,
+                ref.id,
+                settings.storage_bucket_raw,
+                key,
+            )
+            raise
+        logger.info(
+            "delete_source: S3 purge OK org_id=%s source_id=%s bucket=%s key=%s",
+            claims.org_id,
+            ref.id,
+            settings.storage_bucket_raw,
+            key,
+        )
+    else:
+        logger.warning(
+            "delete_source: no storage_key and no legacy filename for source_id=%s — "
+            "skipping the S3 purge (nothing to purge).",
+            ref.id,
+        )
+
+    return Response(status_code=204)

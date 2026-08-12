@@ -100,6 +100,7 @@ from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
     OpenSearchSearchAdapter,
 )
 from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
+from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import AuthPort, Claims
@@ -256,6 +257,32 @@ def get_storage_port() -> StoragePort:
         region=settings.storage_region,
         bucket_raw=settings.storage_bucket_raw,
     )
+
+
+# ---------------------------------------------------------------------------
+# Parser registry (web-source-upload-and-delete, design.md D3/MF-03)
+# ---------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def get_parser_factory() -> ParserFactory:
+    """Return the SINGLETON ``ParserFactory`` — ONE composition root for the
+    parser registry, mirroring ``get_storage_port`` (:238-239 above).
+
+    ``ParserFactory`` is stateless and thin (it wraps the module-level
+    ``_REGISTRY`` dict in infrastructure/parsers/parser_factory.py), so a
+    single shared instance is safe and avoids re-constructing it per request.
+
+    WHY this exists (MF-03): before this provider, ``ParserFactory()`` was
+    constructed inline wherever the registry was needed — NOT overridable via
+    ``app.dependency_overrides``. Both the formats endpoint's derivation and
+    the upload endpoint's 415 check depend on this SAME provider so a test can
+    inject a fake registry (tests/unit/test_formats_endpoint.py); the REAL
+    registry itself is covered by tests/unit/test_formats_contract.py.
+
+    Tests override this via ``app.dependency_overrides[get_parser_factory]``.
+    """
+    return ParserFactory()
 
 
 # ---------------------------------------------------------------------------

@@ -198,6 +198,25 @@ class Settings(BaseSettings):
     storage_region: str = "us-east-1"
     storage_bucket_raw: str = "mobeats-kb-raw"
 
+    # --- Upload cap (web-source-upload-and-delete, D7/I-1) ------------------- #
+    # Enforced by a BOUNDED READ of the raw ASGI stream in the upload router —
+    # never by trusting the client-declared Content-Length (design §D7). Default
+    # 25 MiB (26_214_400 bytes). Read INLINE via get_settings() in the router
+    # (MF-13) — tests/conftest.py already clears the get_settings lru_cache
+    # (autouse), so `monkeypatch.setenv("UPLOAD_MAX_BYTES", "512")` works with
+    # zero extra fixture plumbing.
+    upload_max_bytes: int = 26_214_400
+
+    # --- Delete row-lock wait bound (web-source-upload-and-delete, D6/CF-2) -- #
+    # Fence B (ChunkRepositoryPort.is_source_deleted(lock=True)) holds a
+    # FOR UPDATE row lock through the tail of a concurrent ingest transaction
+    # (embeddings + the OpenSearch index loop) — Postgres row locks block
+    # INDEFINITELY by default. SQLASourceRepository.soft_delete() sets this as
+    # a per-transaction `SET LOCAL lock_timeout` (never session-global) before
+    # its UPDATE; exceeding it raises SourceLockTimeoutError, which the DELETE
+    # router maps to 409 (distinct from D13's 500). Default 5s.
+    delete_lock_timeout_ms: int = 5000
+
     @field_validator("storage_endpoint_url", mode="before")
     @classmethod
     def _coerce_empty_endpoint_to_none(cls, v: Any) -> Any:

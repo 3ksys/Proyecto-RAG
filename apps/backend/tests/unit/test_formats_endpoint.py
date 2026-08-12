@@ -1,0 +1,144 @@
+"""Unit tests for GET /projects/{project_id}/sources/formats (web-source-upload-and-delete, D3).
+
+Contract + RBAC tests (no Docker, no testcontainers) — mirrors
+tests/unit/test_list_sources_endpoint.py's dependency-override pattern.
+
+The registry is supplied via app.dependency_overrides[get_parser_factory] with
+a FAKE that returns ONE bogus MIME type never in the real registry — the
+assertion here is DERIVATION (the response reflects whatever the injected
+registry says), not correctness of the real registry (that is
+tests/unit/test_formats_contract.py's job, over the REAL _REGISTRY).
+"""
+
+from __future__ import annotations
+
+import uuid
+from unittest.mock import AsyncMock
+
+from fastapi.testclient import TestClient
+
+from mobeats_kb.api.dependencies import get_parser_factory
+from mobeats_kb.api.dependencies.rbac import get_rbac_service
+from mobeats_kb.api.settings import get_settings
+from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.ports.auth_port import AuthPort, Claims
+
+_ORG_ID = str(uuid.uuid4())
+_PROJECT_ID = str(uuid.uuid4())
+_BEARER = {"Authorization": "Bearer some.valid.token"}
+_RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
+
+class _FakeParserFactory:
+    """Duck-typed ParserFactory returning ONE bogus MIME never in the real registry.
+
+    Proves the endpoint DERIVES its response from the injected registry rather
+    than hardcoding the 3 real types anywhere in the endpoint itself.
+    """
+
+    def list_supported_types(self) -> list[str]:
+        return ["application/x-bogus-fake-format"]
+
+
+def _make_claims(
+    *,
+    roles: dict[str, str] | None = None,
+) -> Claims:
+    r = roles if roles is not None else {_PROJECT_ID: "analyst"}
+    return Claims(
+        sub="user-1",
+        org_id=_ORG_ID,
+        project_ids=(_PROJECT_ID,),
+        roles=r,
+        jti="jti-1",
+        exp=9_999_999_999,
+    )
+
+
+def _make_auth_mock(claims: Claims | None) -> AsyncMock:
+    mock = AsyncMock(spec=AuthPort)
+    if claims is not None:
+        mock.verify_token.return_value = claims
+    else:
+        from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
+
+        mock.verify_token.side_effect = AuthError("no token")
+    return mock
+
+
+def _make_client(claims: Claims | None) -> TestClient:
+    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.main import app
+
+    app.dependency_overrides[get_auth_port] = lambda: _make_auth_mock(claims)
+    app.dependency_overrides[get_rbac_service] = lambda: RbacService()
+    app.dependency_overrides[get_parser_factory] = lambda: _FakeParserFactory()
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def _cleanup() -> None:
+    from mobeats_kb.api.main import app
+
+    app.dependency_overrides.clear()
+
+
+def test_get_formats_no_auth_returns_401() -> None:
+    client = _make_client(None)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        assert resp.status_code == 401
+        assert "application/problem+json" in resp.headers.get("content-type", "")
+        assert set(resp.json().keys()) == _RFC7807_KEYS
+    finally:
+        _cleanup()
+
+
+def test_get_formats_viewer_returns_200() -> None:
+    """READ (viewer) is sufficient — design.md D3: require(Action.READ)."""
+    claims = _make_claims(roles={_PROJECT_ID: "viewer"})
+    client = _make_client(claims)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+    finally:
+        _cleanup()
+
+
+def test_get_formats_response_shape_is_derived_from_the_injected_registry() -> None:
+    """The response reflects the FAKE (bogus) registry, not the real 3 MIME types —
+    proving derivation rather than a hardcoded list inside the endpoint.
+    """
+    claims = _make_claims()
+    client = _make_client(claims)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert set(body.keys()) == {"formats", "max_bytes"}
+        # RELIABILITY-004 non-vacuity fix: `isinstance(int) and > 0` alone
+        # would also pass for a hardcoded router constant that happened to
+        # diverge from Settings.upload_max_bytes. Pin the ACTUAL configured
+        # value so the endpoint is proven to DERIVE it, not hardcode it.
+        assert body["max_bytes"] == get_settings().upload_max_bytes
+
+        formats = body["formats"]
+        assert len(formats) == 1
+        entry = formats[0]
+        assert set(entry.keys()) == {"content_type", "label", "extensions"}
+        assert entry["content_type"] == "application/x-bogus-fake-format"
+        # Degrade path (no _FORMAT_META entry for a bogus type): label falls
+        # back to the content_type itself, extensions is empty — never a 500.
+        assert entry["label"] == "application/x-bogus-fake-format"
+        assert entry["extensions"] == []
+
+        # The REAL 3 registered types must NOT leak in when the registry is
+        # overridden — closes the "hardcoded list somewhere in the endpoint" gap.
+        real_types = {
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "text/plain",
+        }
+        response_types = {f["content_type"] for f in formats}
+        assert not (real_types & response_types)
+    finally:
+        _cleanup()

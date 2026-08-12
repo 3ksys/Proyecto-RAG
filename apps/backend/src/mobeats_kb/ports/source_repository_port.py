@@ -14,10 +14,61 @@ sources table schema. This restores the hexagonal boundary: the driving adapter
 from __future__ import annotations
 
 import abc
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from mobeats_kb.domain.entities.source import Source
+
+
+@dataclass(frozen=True)
+class DeletedSourceRef:
+    """Row data returned by a successful ``soft_delete()`` (web-source-upload-and-delete, D6).
+
+    ``id`` is the CANONICAL row id — ``id::text`` read back from the very row
+    ``soft_delete()`` just matched, NEVER the raw, possibly non-canonical
+    caller-supplied path string (RISK-001 correction). asyncpg normalizes a
+    UUID string CLIENT-SIDE before the ``WHERE id = :source_id`` comparison
+    (accepts any of 32-36 chars, skips hyphens, upper/lower-case hex), so a
+    non-canonical alias of a real id (upper-case, no hyphens) still matches
+    the row while a purge built from that SAME raw string would miss the
+    canonical-lower-case OpenSearch ``keyword`` term and derive a legacy S3 key
+    that never existed. The router MUST use ``ref.id`` — not the path
+    parameter — for both ``search.delete_by_term(...)`` and the legacy key
+    derivation below.
+
+    ``storage_key`` is the raw-bucket key the upload endpoint wrote (design.md
+    D1/I-2) — ``None`` for the 4 legacy JSON source types. ``legacy_filename``
+    is the RAW (never sanitized) ``config->>'filename'`` value, used ONLY to
+    derive the fallback key for those legacy rows — byte-identical to
+    ``infrastructure/workers/ingest.py``'s derivation (MF-01: there is
+    NO ``sources.filename`` column; this comes from the opaque ``config`` jsonb).
+    """
+
+    id: str
+    storage_key: str | None
+    source_type: str
+    legacy_filename: str | None
+
+
+class SourceLockTimeoutError(Exception):
+    """Raised by ``soft_delete()`` when the row lock is not acquired in time (CF-2).
+
+    Fence B (``ChunkRepositoryPort.is_source_deleted(lock=True)``) holds a
+    ``FOR UPDATE`` row lock through the tail of a concurrent ingest
+    transaction (embeddings + the OpenSearch index loop) — Postgres row locks
+    block INDEFINITELY by default. ``soft_delete()`` bounds the wait via
+    ``Settings.delete_lock_timeout_ms``; the router catches this and returns
+    409 — distinguishable from D13's 500 (a purge failure after commit) and
+    safe to retry (D6's idempotent repeat-DELETE re-runs both purges).
+    """
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
+
+    def __str__(self) -> str:
+        return self.message
 
 
 class SourceRepositoryPort(abc.ABC):
@@ -38,6 +89,10 @@ class SourceRepositoryPort(abc.ABC):
         caller MUST have set the tenant GUC for the same ``org_id`` as the
         source, or the policy WITH CHECK rejects the row.
 
+        ``source.storage_key`` is persisted as-is (``None`` for the 4 legacy
+        JSON source types; the upload endpoint passes the raw bucket key —
+        design.md D1/I-2).
+
         Args:
             source: The Source domain entity to persist. ``config`` is opaque
                     (``dict[str, object]``) and stored as ``jsonb``.
@@ -45,4 +100,39 @@ class SourceRepositoryPort(abc.ABC):
         Raises:
             Any database error (FK violation, RLS WITH CHECK) propagates to the
             caller, which owns error handling and the transaction.
+        """
+
+    @abc.abstractmethod
+    async def soft_delete(self, source_id: str, project_id: str) -> DeletedSourceRef | None:
+        """Soft-delete a source: ``deleted_at = COALESCE(deleted_at, now())``.
+
+        Deliberately NO ``AND deleted_at IS NULL`` guard (design.md D6): a
+        repeat call on an already-deleted source RETURNS the same ref (the
+        original timestamp is preserved by ``COALESCE``) instead of an empty
+        RETURNING — the caller (the router) treats that as the SAME 204 +
+        re-run-both-purges idempotent path, not a 404. The rejected
+        alternative (``AND deleted_at IS NULL`` → empty RETURNING → 404 on the
+        second call) is recorded in design.md and MUST NOT be substituted.
+
+        Implementations MUST run inside an already-open transaction with the
+        tenant GUC already set (same contract as ``insert()``) — the caller
+        owns the transaction lifecycle. ``project_id`` is part of the WHERE
+        clause (defense in depth alongside RLS) so the RETURNING clause only
+        ever exposes a row from the caller's own project.
+
+        Args:
+            source_id: UUID string of the source to soft-delete.
+            project_id: UUID string of the project the caller is scoped to.
+
+        Returns:
+            ``DeletedSourceRef`` if a row matched (id AND project_id), else
+            ``None`` — the caller maps that to 404 (unknown or foreign source).
+            ``DeletedSourceRef.id`` is the row's OWN canonical id (``id::text``,
+            RETURNING) — RISK-001 correction: the caller MUST use it, not the
+            raw path parameter, to derive/pass any purge target downstream.
+
+        Raises:
+            SourceLockTimeoutError: the row lock was not acquired within
+                ``Settings.delete_lock_timeout_ms`` (CF-2) — a concurrent
+                ingest job's Fence B holds it. The caller maps this to 409.
         """

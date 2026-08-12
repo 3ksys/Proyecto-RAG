@@ -662,3 +662,122 @@ def test_post_validate_no_auth_returns_401(no_auth_client: TestClient) -> None:
         headers=_BEARER,
     )
     _assert_problem_json(resp, 401)
+
+
+# ---------------------------------------------------------------------------
+# web-source-upload-and-delete — Phase 11: contract-only extension.
+#
+# Design §Testing Strategy #13: this suite's `_make_mock_sessionmaker` stubs
+# only `fetchall() -> []` and the `client`/`viewer_client`/`no_auth_client`
+# fixtures never configure `fetchone()`/`RETURNING` semantics, so it can serve
+# ONLY 401/403/415/422 shape cases — every state/ordering assertion for these
+# 3 routes already lives on real Postgres in
+# tests/unit/test_formats_endpoint.py, tests/integration/test_upload_source_endpoint.py,
+# tests/integration/test_delete_source_endpoint.py, and
+# tests/integration/test_ingest_delete_race.py (Suggested Work Units 1-3).
+# The existing create-source suite above stays untouched (the compat proof).
+# ---------------------------------------------------------------------------
+
+
+def _multipart_upload(
+    tc: TestClient,
+    *,
+    name: str = "Test Upload",
+    content_type: str = "application/pdf",
+    include_file: bool = True,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    data = {"name": name, "content_type": content_type}
+    files: dict[str, Any] = (
+        {"file": ("doc.pdf", b"%PDF-1.4 fake content", "application/pdf")}
+        if include_file
+        # A part that is NOT "file" still forces a genuine multipart body
+        # (Content-Type: multipart/form-data; boundary=...) without a "file"
+        # part — proving the 422 path, not an unrelated 415/400.
+        else {"unrelated": (None, "placeholder")}
+    )
+    return tc.post(
+        f"/projects/{_PROJECT_ID}/sources/upload",
+        data=data,
+        files=files,
+        headers=headers if headers is not None else _BEARER,
+    )
+
+
+def test_post_sources_upload_no_auth_returns_401(no_auth_client: TestClient) -> None:
+    """No valid JWT → POST .../sources/upload → 401 problem+json.
+
+    The auth dependency (``require(Action.WRITE)``) is declared before
+    ``queue``/``storage``/``parsers``/``sm`` in the handler signature, so a
+    401 short-circuits before any multipart body is ever read.
+    """
+    resp = _multipart_upload(no_auth_client)
+    _assert_problem_json(resp, 401)
+
+
+def test_post_sources_upload_viewer_returns_403(viewer_client: TestClient) -> None:
+    """Viewer role (READ only) → POST .../sources/upload (Action.WRITE) → 403."""
+    resp = _multipart_upload(viewer_client)
+    body = _assert_problem_json(resp, 403)
+    detail = str(body.get("detail", "")).lower()
+    title = str(body.get("title", "")).lower()
+    assert "viewer" not in detail, f"403 detail must not leak role: {detail}"
+    assert "write" not in detail, f"403 detail must not leak action: {detail}"
+    assert "viewer" not in title
+    assert "write" not in title
+
+
+def test_post_sources_upload_unsupported_content_type_returns_415(
+    client: TestClient,
+) -> None:
+    """A content_type not in the parser registry → 415, not the 500 catch-all.
+
+    Analyst role holds Action.WRITE — reaches the content_type check (5b in
+    the handler) against the REAL injected `get_parser_factory()` registry
+    (never overridden by this suite's `client` fixture).
+    """
+    resp = _multipart_upload(client, content_type="application/x-totally-bogus")
+    _assert_problem_json(resp, 415)
+
+
+def test_post_sources_upload_missing_file_part_returns_422(client: TestClient) -> None:
+    """A well-formed multipart body missing the 'file' part → 422, not 500."""
+    resp = _multipart_upload(client, include_file=False)
+    _assert_problem_json(resp, 422)
+
+
+def test_delete_source_no_auth_returns_401(no_auth_client: TestClient) -> None:
+    """No valid JWT → DELETE .../sources/{id} → 401 problem+json."""
+    resp = no_auth_client.delete(
+        f"/projects/{_PROJECT_ID}/sources/{uuid.uuid4()}",
+        headers=_BEARER,
+    )
+    _assert_problem_json(resp, 401)
+
+
+def test_delete_source_analyst_returns_403(client: TestClient) -> None:
+    """Analyst role (WRITE, not DELETE) → DELETE .../sources/{id} → 403.
+
+    Action.DELETE is org_admin/project_manager only (first router use of that
+    tier, design.md RBAC line) — analyst holding Action.WRITE must NOT pass.
+    """
+    resp = client.delete(
+        f"/projects/{_PROJECT_ID}/sources/{uuid.uuid4()}",
+        headers=_BEARER,
+    )
+    body = _assert_problem_json(resp, 403)
+    detail = str(body.get("detail", "")).lower()
+    title = str(body.get("title", "")).lower()
+    assert "analyst" not in detail
+    assert "delete" not in detail
+    assert "analyst" not in title
+    assert "delete" not in title
+
+
+def test_get_formats_no_auth_returns_401(no_auth_client: TestClient) -> None:
+    """No valid JWT → GET .../sources/formats → 401 problem+json."""
+    resp = no_auth_client.get(
+        f"/projects/{_PROJECT_ID}/sources/formats",
+        headers=_BEARER,
+    )
+    _assert_problem_json(resp, 401)
