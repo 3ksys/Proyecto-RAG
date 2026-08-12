@@ -2,17 +2,22 @@
 
 | Campo | Valor |
 |-------|-------|
-| Versión | **0.8.0** — liberada y taggeada `v0.8.0` (canónica: `apps/backend/pyproject.toml`) |
-| Fecha | 2026-06-11 |
-| Rama | `dev` (release `v0.8.0` mergeado y publicado) |
-| Bloques entregados | **B0 → B7** (releases `v0.1.0`–`v0.8.0`) |
-| Último release | **`v0.8.0`** — Observabilidad (Bloque 7) + **local-run / LLM multi-proveedor** |
-| Próximo | **B8 — AWS / producción** (🟡 iniciado — rama `8_DeployAWS`: `BedrockAdapter` + diseño de red staging) |
+| Versión | **0.11.0** — liberada y taggeada `v0.11.0` (canónica: `apps/backend/pyproject.toml`, espejada en `apps/frontend/package.json`). El trabajo posterior al tag **no bumpeó la versión** |
+| Fecha | 2026-07-29 (release) · doc revisado 2026-08-12 |
+| Rama | `dev` está **por delante** del tag: carga el merge `50b0dbfd` (4 commits de `feat/web-source-upload-and-delete` + el merge) sobre `fa8f843`, que es el commit de `v0.11.0` |
+| Bloques entregados | **B0 → B8** (releases `v0.1.0`–`v0.11.0`) |
+| Último release | **`v0.11.0`** — confiabilidad: integración real en CI, retrieval híbrido destrabado en AWS, logout server-side |
+| Trabajo posterior al tag | 2 cambios sobre gestión de fuentes, en **estados distintos** (ver §1.1): `web-source-upload-and-delete` ✅ mergeado y desplegado · `sources-debt-paydown` 🟡 implementado, **sin commitear ni desplegar** |
+| Entornos vivos | **AWS `dev`** (EKS privado, servicios managed, frontend público con Cognito) ✅ · **local** (Docker Desktop K8s — Path A y Path B) ✅ |
+| Próximo | Commitear y desplegar `sources-debt-paydown` · después, camino a **producción** (`main`): `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC |
 
 > Este documento describe **lo que existe y corre HOY**. La arquitectura objetivo (destino
 > final cloud-agnostic) vive en [`mobeats-knowledgebase-architecture.md`](mobeats-knowledgebase-architecture.md).
 > El detalle profundo del Bloque 3 (capas de defensa de un request) está en
 > [`estado-actual-b3.md`](estado-actual-b3.md) y sigue siendo válido para esa capa.
+> El detalle de la infra AWS está en [`aws-architecture-dev.md`](aws-architecture-dev.md)
+> (+ vista interactiva en [`docs/interactives/`](../interactives/)) y el diseño de red en
+> [`b8-network-design.md`](b8-network-design.md).
 >
 > **Leyenda de estado:** ✅ real y funcionando · 🟡 en progreso / parcial · ⏳ no iniciado.
 
@@ -25,29 +30,153 @@
 | **B0 — Fundación** | `v0.1.0` | ✅ | Monorepo, esqueleto hexagonal, `uv` + `ruff` + `mypy` + `import-linter`, scaffold Helm umbrella, ADRs, roadmap |
 | **B1 — Infra K8s** | `v0.2.0` | ✅ | Postgres 16 + pgvector (CloudNativePG), Valkey, OpenSearch single-node, MinIO + smoke test de conectividad |
 | **B2 — Auth & RBAC** | `v0.3.0` | ✅ | Keycloak (OIDC), validación JWT/JWKS, RBAC por proyecto (5 roles), revocación JWT (Valkey, fail-closed), RLS multi-tenant |
-| **B3 — API + Ingesta** | `v0.4.0` | ✅ | 4 endpoints REST con RFC 7807, cola **Arq** real, parsers PDF/DOCX/TXT, chunking, `StoragePort` (S3/MinIO), tablas `sources`/`chunks` con RLS, re-ingesta versionada |
+| **B3 — API + Ingesta** | `v0.4.0` | ✅ | Endpoints REST con RFC 7807, cola **Arq** real, parsers PDF/DOCX/TXT, chunking, `StoragePort` (S3/MinIO), tablas `sources`/`chunks` con RLS, re-ingesta versionada |
 | **B4 — Embeddings** | `v0.5.0` | ✅ | Embeddings **BGE-m3** vía Ollama (1024 dims) — provider **swappable** vía `EMBEDDING_PROVIDER` (Ollama local · Bedrock Cohere Embed Multilingual v3 en AWS, ambos 1024 dims), columna `vector(1024)` + índice HNSW, indexado **BM25** en OpenSearch (dual-write), `BgeTokenCounter` |
-| **B5 — RAG Engine** | `v0.6.0` | ✅ | Grafo **LangGraph** de 5 nodos, retrieval híbrido (pgvector cosine + BM25) fusionado con **RRF**, generación con grounding vía **Claude**, `/query` + `/validate` reales, eval RAGAS offline |
+| **B5 — RAG Engine** | `v0.6.0` | ✅ | Grafo **LangGraph** de 5 nodos, retrieval híbrido (pgvector cosine + BM25) fusionado con **RRF**, generación con grounding, `/query` + `/validate` reales, eval RAGAS offline |
 | **B6 — Frontend** | `v0.7.0` | ✅ | SPA **Next.js 14**, OIDC PKCE (token en memoria), chat sobre `/query` con citas + confidence badge, gestión de fuentes, RBAC doble defensa, i18n es/en, E2E Playwright |
-| **B7 — Observabilidad** | `v0.8.0` | ✅ | OTel Collector + **SigNoz** vía Helm, auto-instrumentación FastAPI/SQLAlchemy/Redis/httpx, spans custom en `ClaudeAdapter` y nodos RAG, gate de pureza OTel |
-| **Local-run / LLM multi-proveedor** | `v0.8.0` | ✅ | **3er adapter LLM (Gemini en Vertex AI)** + adapter Ollama local detrás de `LLMPort` (switch `LLM_PROVIDER`), `GET /projects`, UX de chat (historial/markdown/nuevo-chat), robustez de ingesta CPU y errores upstream (503+CORS), hardening de charts locales |
-| **B8 — AWS / prod** | — | 🟡 | **Iniciado** (rama `8_DeployAWS`): 4º adapter LLM **`BedrockAdapter`** (Claude en Bedrock, `LLM_PROVIDER=bedrock`, auth IAM/IRSA, sin API key) ✅ + **`BedrockEmbeddingAdapter`** (Cohere Embed Multilingual v3 a demanda vía boto3 `invoke_model`, switch `EMBEDDING_PROVIDER`=`ollama` local \| `bedrock` AWS, 1024 dims) ✅ — en AWS el node group Ollama se **eliminó** (embeddings por Bedrock, no self-hosted) ✅ + [diseño de red staging](b8-network-design.md) documentado 🟡. **Pendiente** ⏳: provisioning Terraform, External Secrets, build/push de imágenes, deploy de app-pods, dashboards/alertas |
+| **B7 — Observabilidad** | `v0.8.0` | 🟡 | OTel Collector + **SigNoz** vía Helm, auto-instrumentación FastAPI/SQLAlchemy/Redis/httpx, spans custom en adapters LLM y nodos RAG, gate de pureza OTel. **Hoy apagado en todos los entornos** (ver §9) |
+| **Local-run / LLM multi-proveedor** | `v0.8.0` | ✅ | 3er adapter LLM (Gemini en Vertex AI) + adapter Ollama local detrás de `LLMPort`, `GET /projects`, UX de chat, robustez de ingesta CPU y errores upstream (503+CORS) |
+| **B8 — AWS / dev** | `v0.9.0` | ✅ | RAG completo corriendo en **EKS privado** (Graviton arm64) sobre managed: RDS Postgres+pgvector, ElastiCache Valkey, OpenSearch Service, S3, **Bedrock** (LLM + embeddings), **Cognito** (reemplaza Keycloak). Frontend público HTTPS + DNS. Deploy **CI-driven** por túnel SSM. `BedrockAdapter` + `BedrockEmbeddingAdapter`, External Secrets, Job Alembic, badge de tokens/costo |
+| **Restyle Tekiio + LLM por-nodo** | `v0.10.0` | ✅ | Branding Tekiio sources-first, citas `[n]` inline, panel de Documentos + `GET /projects/{id}/sources`, indicador de usuario + logout, invitación Cognito branded, script de provisioning, **Haiku 4.5 en el hot path** / Sonnet 4.6 en el validator, frontend en el CI |
+| **Confiabilidad** | `v0.11.0` | ✅ | **Integración real en CI** (4 services + gate `KB_REQUIRE_INTEGRATION`), **retrieval híbrido destrabado en AWS** (fix de firma SigV4), **`POST /auth/logout`** con revocación de JTI, fixtures dual-mode, **backfill del índice BM25** (nuevo puerto + use case), fix del login en bucle |
+| **Producción (`main`)** | — | ⏳ | `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod) |
+
+### 1.1 Trabajo posterior a `v0.11.0`
+
+Dos cambios sobre la gestión de fuentes viven fuera del último tag. **Están en estados distintos y
+este documento no los trata como equivalentes**: uno corre hoy en AWS `dev`, el otro sólo existe en
+el working tree.
+
+| Cambio | Estado | Qué entrega | Artefactos |
+|--------|--------|-------------|------------|
+| **`web-source-upload-and-delete`** | ✅ **mergeado y desplegado** — merge `50b0dbfd` en `dev`, migración aplicada, desplegado en AWS `dev` y verificado en vivo (una subida que llegó a S3 y a OpenSearch; borrados que los limpiaron de ambos) | Subida multipart desde la UI, borrado con confirmación y purga, campo `id` en el listado, vallas borrado-vs-ingesta (ver §6.1) | [`openspec/changes/web-source-upload-and-delete/`](../../openspec/changes/web-source-upload-and-delete/) |
+| **`sources-debt-paydown`** | 🟡 **implementado y review-approved, pendiente de commit y despliegue** — existe sólo como working tree sin commitear; **ninguna imagen desplegada lo contiene** | Timeouts por tramo en el `apiClient`, campo `failure_code` en el listado, `content_type` y nombre derivados del archivo, tokenizer BGE horneado en la imagen (ver §9) | [`openspec/changes/sources-debt-paydown/`](../../openspec/changes/sources-debt-paydown/) · review: [`receipt.json`](../../openspec/changes/sources-debt-paydown/reviews/receipt.json) (**`approved`**) + [`ledger.json`](../../openspec/changes/sources-debt-paydown/reviews/ledger.json) |
+
+> **Cómo leer el 🟡 de `sources-debt-paydown`**: es código que existe y pasa sus gates, **no**
+> comportamiento observable en ningún entorno. Cada vez que este documento marca algo *pendiente de
+> commit y despliegue*, ese es el significado exacto.
+>
+> El `receipt.json` cierra en `approved`, pero trae su propia advertencia y no hay que contradecirla:
+> **no se escribió cadena CAS content-addressed** (esa herramienta no estaba disponible en la
+> sesión), así que es un **espejo OpenSpec** y **no habilita reuso durable de receipt** en ningún
+> gate de ciclo de vida.
+>
+> El *mecanismo* de cada cambio vive en su `design.md`. Acá está el mapa, no el plano.
 
 ---
 
-## 2. Qué corre hoy en local (Path A)
+## 2. Entorno AWS `dev` — el entorno real de demo ✅
 
-El camino de desarrollo actual es **Path A** ([`docs/setup/local-run-backend.md`](../setup/local-run-backend.md)):
-los **data-services corren en Kubernetes** (Docker Desktop) y el **backend corre con `uvicorn` en
-local** contra ellos vía `port-forward`.
+El RAG completo corre en **Amazon EKS** (cuenta `828876761290`, `us-east-1`, env `dev`) sobre
+servicios **managed**. El acceso es público por HTTPS y el gate es **Cognito**.
 
-> **Por qué Path A y no las app-pods del chart:** las deployments `api`/`worker`/`rag`/`frontend`
-> del chart hoy quedan en `ImagePullBackOff` — la imagen propia no está buildeada/publicada, así
-> que ni arrancan. (Problema latente adicional: `mobeats_kb.rag` no tiene `__main__.py`, necesario
-> para que el pod `rag` corra una vez exista la imagen.) Cerrar esto es el "local-run wiring" de
-> **Path B / B8** (build+push de imagen + inyección de env/secret).
+| Cosa | Valor |
+|------|-------|
+| Frontend | `https://rag-kb-dev.tekiio.mobeats.io` |
+| API | `https://api-rag-kb-dev.tekiio.mobeats.io` |
+| Gate de acceso | **Cognito (OIDC)** — el ALB **no** filtra por IP (`inbound-cidrs: 0.0.0.0/0`) |
+| Endpoint del API server de EKS | **privado** (sin acceso público) — se opera por túnel SSM |
 
-### 2.1 Diagrama de runtime — Path A
+### 2.1 Diagrama de runtime — AWS `dev`
+
+```mermaid
+graph TB
+    U["👤 Usuario Tekiio<br/>(browser)"]
+
+    subgraph aws["AWS · cuenta 828876761290 · us-east-1 · env dev"]
+        R53["Route53<br/>ALIAS A → ALB<br/>*.tekiio.mobeats.io"]
+        ALB["ALB compartido (IngressGroup)<br/>HTTPS · cert ACM wildcard<br/>host-based routing · 80→443"]
+        COG["Cognito User Pool<br/>+ Pre-Token Lambda (V2_0)<br/>claims: org_id · project_ids · roles_json"]
+
+        subgraph eks["EKS privado · node group Graviton arm64"]
+            FE["frontend<br/>Next.js standalone"]
+            API["api<br/>FastAPI"]
+            WK["worker<br/>Arq (ingesta)"]
+            ESO["External Secrets Operator"]
+            MIG["Job Alembic<br/>(pre-rollout)"]
+        end
+
+        RDS[("RDS Postgres 16<br/>+ pgvector")]
+        EC[("ElastiCache<br/>Valkey")]
+        OSS[("OpenSearch Service<br/>HTTPS + SigV4")]
+        S3[("S3<br/>mobeats-kb-raw")]
+        BR["Bedrock<br/>Haiku 4.5 · Sonnet 4.6<br/>Cohere Embed Multilingual v3"]
+        SM["Secrets Manager"]
+        ECR["ECR<br/>api · frontend"]
+    end
+
+    U --> R53 --> ALB
+    ALB -->|"rag-kb-dev.*"| FE
+    ALB -->|"api-rag-kb-dev.*"| API
+    U -.->|"login / hosted UI"| COG
+    FE -->|"HTTPS + Bearer ID token"| ALB
+    API -.->|"JWKS"| COG
+    API --> RDS & EC & OSS & S3
+    API -->|"IRSA · InvokeModel"| BR
+    WK --> RDS & OSS & S3
+    WK -->|"IRSA · embeddings"| BR
+    SM -.->|sync| ESO -.->|K8s Secrets| API & WK
+    MIG -.-> RDS
+    ECR -.->|"pull imagen"| FE & API & WK
+
+    classDef proc fill:#cfe2ff,stroke:#0d6efd,color:#000
+    classDef store fill:#d4edda,stroke:#28a745,color:#000
+    classDef ext fill:#fff3cd,stroke:#ffc107,color:#000
+    class FE,API,WK,ESO,MIG proc
+    class RDS,EC,OSS,S3,SM,ECR store
+    class BR,COG,ALB,R53 ext
+```
+
+### 2.2 Diferencias clave respecto de local
+
+| Concern | Local | AWS `dev` |
+|---------|-------|-----------|
+| IdP | Keycloak (in-cluster) | **Cognito** + Pre-Token Lambda (V2_0). El backend valida el **ID token** (el `aud` y los custom claims SOLO viven ahí) |
+| LLM | `vertex_gemini` \| `claude` \| `ollama` | **`bedrock`** — `us.anthropic.claude-sonnet-4-6` (validator) + `us.anthropic.claude-haiku-4-5-20251001-v1:0` (query_analyzer + generator) |
+| Embeddings | Ollama `bge-m3` | **Bedrock** `cohere.embed-multilingual-v3` (1024 dims, mismo `pgvector(1024)`) |
+| OpenSearch | HTTP sin auth (`OPENSEARCH_AUTH_MODE=none`) | HTTPS + **SigV4** (`OPENSEARCH_AUTH_MODE=sigv4`) por IRSA |
+| Secretos | `.env` / Secrets del chart | **Secrets Manager** → External Secrets Operator → K8s Secrets |
+| Credenciales de AWS | — | **IRSA**, cero claves estáticas |
+| Deploy | `helm upgrade` local | **CI-driven**: `deploy:dev` (manual) por **túnel SSM** contra el endpoint privado |
+
+> **`values-dev.yaml` apaga todas las deps in-cluster** (`cloudnative-pg`, `valkey`, `opensearch`,
+> `minio`, `keycloak`, `ollama`) y activa los cuatro bloques `external*` (Postgres, Redis,
+> OpenSearch, S3). El swap local↔AWS es un cambio de archivo de values: los nombres de Secret y
+> los puertos son idénticos, los workloads no cambian.
+
+### 2.3 Operación (sin bastion)
+
+- `apps/backend/scripts/kubectl-dev.sh` — túnel SSM efímero + passthrough de `kubectl`.
+- `apps/backend/scripts/scale-worker.sh` — escala el worker (apagarlo es prerequisito del backfill).
+- `apps/backend/scripts/ingest_aws.py` — ingesta batch contra S3/Cognito reales, con retry para
+  sobrevivir cortes del túnel.
+- `scripts/provision_cognito_users.sh` — alta idempotente de usuarios con
+  `custom:org_id`/`custom:project_ids`/`custom:roles_json`. Runbook: [`docs/setup/auth-access.md`](../setup/auth-access.md).
+
+---
+
+## 3. Qué corre hoy en local
+
+Hay **dos caminos**, los dos funcionando:
+
+- **Path A** — data-services en Kubernetes (Docker Desktop) y **backend con `uvicorn` en local**
+  contra ellos vía `port-forward`. Es el camino de desarrollo.
+  Guía: [`docs/setup/local-run-backend.md`](../setup/local-run-backend.md).
+- **Path B** — **app-pods `api`/`worker`/`frontend` DENTRO del cluster**, con imagen buildeada
+  localmente (`pullPolicy: Never`). Ciclo `up`/`down` vía `scripts/pathb.ps1`. Sobre este camino
+  está armada la **demo local** (`task demo:*`), que rebuildea el frontend con los `NEXT_PUBLIC_*`
+  apuntando a `localhost` (se hornean en build-time) y accede todo por port-forward.
+  Guías: [`local-demo-runbook.md`](../setup/local-demo-runbook.md) ·
+  [`local-k8s-demo-frontend.md`](../setup/local-k8s-demo-frontend.md).
+
+> **Corrección respecto de versiones anteriores de este documento:** el `ImagePullBackOff` de las
+> app-pods **ya no aplica**. Path B buildea la imagen local y el chart la consume con
+> `pullPolicy: Never`. El deployment `rag` sigue existiendo en el chart pero está **desactivado en
+> todos los values** (`rag.enabled: false`) — nunca se despliega, así que la falta de
+> `mobeats_kb/rag/__main__.py` no bloquea nada (sigue sin existir; es deuda solo si algún día se
+> quiere ese pod).
+
+### 3.1 Diagrama de runtime — Path A
 
 ```mermaid
 graph TB
@@ -67,7 +196,6 @@ graph TB
         MIN[("MinIO<br/>:9000/:9001 · S3 raw")]
         KC["Keycloak<br/>:8080 · OIDC IdP"]
         OL["Ollama<br/>:11434 · bge-m3 (embeddings)<br/>+ chat LLM (si LLM_PROVIDER=ollama)"]
-        OTC["OTel Collector :4317<br/>+ SigNoz (ClickHouse)"]
     end
 
     Dev --> API
@@ -79,7 +207,6 @@ graph TB
     API -.->|"9000"| MIN
     API -.->|"8080 (JWKS)"| KC
     API -.->|"11434 (embed)"| OL
-    API -.->|"4317 (OTLP)"| OTC
     Worker -.-> PG & VK & OS & MIN & OL
     API -->|"LLM HTTPS<br/>(según LLM_PROVIDER)"| LLMP["LLM provider externo<br/>Gemini en Vertex AI (default demo)<br/>· Anthropic Claude"]
 
@@ -87,21 +214,24 @@ graph TB
     classDef store fill:#d4edda,stroke:#28a745,color:#000
     classDef ext fill:#fff3cd,stroke:#ffc107,color:#000
     class API,Worker,FE proc
-    class PG,VK,OS,MIN,KC,OL,OTC store
+    class PG,VK,OS,MIN,KC,OL store
     class LLMP ext
 ```
 
 - **Servicio externo a la red local:** el **proveedor LLM**, seleccionable por `LLM_PROVIDER`:
-  - `vertex_gemini` → **Gemini en Vertex AI** (default actual de la demo; billing por GCP, sin cuenta Anthropic).
-  - `claude` → **Anthropic Claude** (requiere `ANTHROPIC_API_KEY`).
-  - `ollama` → **Ollama in-cluster** (cero servicios externos; lento en CPU, solo dev).
-  - `bedrock` → **Claude en Amazon Bedrock** (B8 / AWS; auth por cadena IAM/IRSA, sin API key; model id de Bedrock). No se usa en local.
-- **El worker NO llama al LLM** — la ingesta solo usa Ollama para *embeddings*. El LLM se invoca
-  exclusivamente en el path de `/query` y `/validate`.
+  - `claude` → **Anthropic Claude** (default del código; requiere `ANTHROPIC_API_KEY`).
+  - `vertex_gemini` → **Gemini en Vertex AI** (`gemini-2.5-flash`; billing por GCP, sin cuenta Anthropic).
+  - `ollama` → **Ollama in-cluster** (`qwen2.5`; cero servicios externos, lento en CPU, solo dev).
+  - `bedrock` → **Claude en Amazon Bedrock** (AWS; auth por cadena IAM/IRSA, sin API key). No se usa en local.
+- **El worker NO llama al LLM** — la ingesta solo usa embeddings. El LLM se invoca exclusivamente
+  en el path de `/query` y `/validate`.
 - **`task up`** levanta el perfil **full** (incluye Keycloak + Ollama + SigNoz). `task up:minimal`
   es el perfil RAM-restringido (sin Keycloak, sin Ollama, sin SigNoz) → no sirve para el flujo RAG.
+- **Observabilidad OFF en local**: `values-local.yaml` trae `observability.enabled: false` y
+  `otelCollector.enabled: false`. `signoz.enabled` está en `true` en ese archivo, pero `task demo:up`
+  lo fuerza a `false` con `--set` porque su migrator de ClickHouse cuelga el `helm upgrade`.
 
-### 2.2 Componentes del cluster local (perfil `full` — `values-local.yaml`)
+### 3.2 Componentes del cluster local (perfil `full` — `values-local.yaml`)
 
 | Servicio | Chart / imagen | Service in-cluster | Estado | Bloque |
 |----------|----------------|--------------------|--------|--------|
@@ -109,86 +239,99 @@ graph TB
 | Valkey (Redis-protocol) | `valkey-io/valkey-helm` | `mobeats-kb-valkey:6379` | ✅ | B1 |
 | OpenSearch (single-node) | chart oficial OpenSearch | `opensearch-cluster-master:9200` | ✅ | B1 |
 | MinIO (standalone) | chart oficial MinIO | `mobeats-kb-minio:9000/9001` | ✅ | B1 |
-| Keycloak (IdP) | imagen oficial `quay.io/keycloak/keycloak:26.5.0` | `mobeats-kb-keycloak:8080` | ✅ | B2 |
-| Ollama (embeddings) | `ollama/ollama:0.6.5` (bge-m3) | `mobeats-kb-ollama:11434` | ✅ | B4 |
-| OTel Collector | `otel/opentelemetry-collector-contrib:0.115.0` | `mobeats-kb-otel-collector:4317` | 🟡 B7 | B7 |
-| SigNoz (APM) | subchart SigNoz `v0.127.1` (ClickHouse) | UI vía port-forward | 🟡 B7 | B7 |
-| **app-pods** (`api`/`worker`/`rag`/`frontend`) | imagen propia (no buildeada) | — | ⏳ Path B/B8 | — |
-
-> **Swap local↔AWS:** se hace **solo cambiando el archivo de values de Helm**. `values-local.yaml`
-> usa servicios in-cluster; `values-aws.yaml` apunta a servicios gestionados (RDS, ElastiCache,
-> OpenSearch Service, S3, Cognito). Los nombres de Secret y los puertos son idénticos → los
-> workloads no cambian.
+| Keycloak (IdP) | imagen oficial `quay.io/keycloak/keycloak` | `mobeats-kb-keycloak:8080` | ✅ | B2 |
+| Ollama (embeddings) | `ollama/ollama` (bge-m3) | `mobeats-kb-ollama:11434` | ✅ | B4 |
+| **app-pods** `api`/`worker`/`frontend` | **imagen local** (`pullPolicy: Never`) | `:8000` / `:3000` vía port-forward | ✅ Path B | B8 |
+| app-pod `rag` | — | — | ⏳ `rag.enabled: false` en todos los values | — |
+| OTel Collector | `otel/opentelemetry-collector-contrib` | `mobeats-kb-otel-collector:4317` | ⏳ OFF (imagen migró a GHCR) | B7 |
+| SigNoz (APM) | subchart SigNoz (ClickHouse) | UI vía port-forward | ⏳ OFF (cuelga el upgrade) | B7 |
 
 ---
 
-## 3. Arquitectura hexagonal — capas reales
+## 4. Arquitectura hexagonal — capas reales
 
 ```mermaid
 flowchart LR
     subgraph driving["Driving (entrada)"]
         API["api/<br/>FastAPI · routers · middleware"]
         FE2["apps/frontend/<br/>Next.js 14 SPA"]
+        WKR["infrastructure/workers/<br/>arq worker · backfill BM25"]
     end
 
     subgraph core["Núcleo (puro — sin SDKs externos)"]
-        APP["application/<br/>use_cases · services (rbac, chunking)"]
+        APP["application/<br/>use_cases · services (rbac, chunking, pricing)"]
         RAG["rag/<br/>grafo LangGraph · 5 nodos"]
         PORTS["ports/<br/>11 interfaces ABC"]
         DOM["domain/<br/>entities · value_objects"]
     end
 
-    subgraph driven["Driven (salida) — infrastructure/adapters"]
+    subgraph driven["Driven (salida) — infrastructure/"]
         AUTH["OIDCAuthAdapter · ValkeyBlacklistAdapter"]
         QUEUE["ArqQueueAdapter"]
         STORE["S3Adapter (MinIO/S3)"]
-        EMB["OllamaEmbeddingAdapter"]
-        SRCH["OpenSearchSearchAdapter (BM25)"]
-        RET["PgVectorRetrievalAdapter (cosine)"]
+        EMB["EmbeddingPort: OllamaEmbeddingAdapter ·<br/>BedrockEmbeddingAdapter"]
+        SRCH["OpenSearchSearchAdapter (BM25 · SigV4)"]
         LLM["LLMPort: ClaudeAdapter · OllamaLLMAdapter ·<br/>VertexGeminiAdapter · BedrockAdapter"]
-        PERS["persistence/postgres · RLS · GUC"]
+        PERS["persistence/postgres · RLS · GUC<br/>(chunk · source · retrieval · chunk_index_reader)"]
     end
 
     FE2 -->|HTTPS + CORS| API
     API --> APP
     API --> RAG
+    WKR --> APP
     APP --> PORTS
     RAG --> PORTS
     APP --> DOM
-    AUTH & QUEUE & STORE & EMB & SRCH & RET & LLM & PERS -->|implementan| PORTS
+    AUTH & QUEUE & STORE & EMB & SRCH & LLM & PERS -->|implementan| PORTS
 
     classDef hot fill:#cfe2ff,stroke:#0d6efd,color:#000
     classDef pure fill:#e2e3e5,stroke:#6c757d,color:#000
-    class API,FE2,AUTH,QUEUE,STORE,EMB,SRCH,RET,LLM,PERS hot
+    class API,FE2,WKR,AUTH,QUEUE,STORE,EMB,SRCH,LLM,PERS hot
     class APP,RAG,PORTS,DOM pure
 ```
 
 Flecha clave: **`adapters --|implementan|--> ports`**. La infraestructura apunta HACIA ADENTRO.
 Es la **D** de SOLID (Inversión de Dependencias): el núcleo no sabe en qué nube corre, por eso
-`MinIO ↔ S3`, `Valkey ↔ ElastiCache`, `Keycloak ↔ Cognito` o `Ollama local ↔ Ollama gestionado`
-son un cambio de adapter/config, no una reescritura. **Caso de prueba real (v0.8.0):** agregar
-**Gemini en Vertex** como tercer proveedor LLM fue *un adapter nuevo* (`VertexGeminiAdapter`)
-detrás de `LLMPort` — **cero líneas** tocadas en `domain/`, `application/` ni `rag/`. El RAG habla
-el puerto, no el SDK. Tres contratos `import-linter` (KEPT — el SDK `google` quedó confinado a infra)
-y un test AST de pureza OTel custodian esta frontera.
+`MinIO ↔ S3`, `Valkey ↔ ElastiCache`, `Keycloak ↔ Cognito`, `Ollama ↔ Bedrock` son un cambio de
+adapter/config, no una reescritura.
 
-### Puertos y adapters (B0 → B7)
+**Dos casos de prueba reales del patrón:**
 
-| Puerto | Adapter real | SDK confinado | Bloque |
-|--------|--------------|---------------|--------|
-| `AuthPort` | `OIDCAuthAdapter` (JWKS, allowlist RS256) | `python-jose` | B2 |
-| `BlacklistPort` | `ValkeyBlacklistAdapter` (TTL, fail-closed) | `redis` | B2 |
+1. **`v0.8.0`** — agregar Gemini en Vertex como 3er proveedor LLM fue *un adapter nuevo*
+   (`VertexGeminiAdapter`) detrás de `LLMPort`: **cero líneas** en `domain/`, `application/` ni `rag/`.
+2. **`v0.9.0` (B8)** — mover el RAG entero a AWS fue **un adapter LLM** (`BedrockAdapter`) + **un
+   adapter de embeddings** (`BedrockEmbeddingAdapter`) + switches por env. El índice
+   `pgvector(1024)` no se tocó porque Cohere Embed Multilingual v3 devuelve las mismas 1024 dims
+   que bge-m3 (hay un guard defensivo que lo verifica). Esto **supersede** la promesa original de
+   B4 ("swap solo por Helm values"): la realidad es *segundo adaptador + switch por provider*.
+
+Tres contratos `import-linter` (KEPT) y un test AST de pureza OTel custodian esta frontera.
+
+### 4.1 Puertos y adapters (11 puertos)
+
+| Puerto | Adapter(s) real(es) | SDK confinado | Bloque |
+|--------|---------------------|---------------|--------|
+| `AuthPort` | `OIDCAuthAdapter` (JWKS, allowlist RS256, `revoke`) | `python-jose` | B2 |
+| `BlacklistPort` | `ValkeyBlacklistAdapter` (TTL = exp−now, fail-closed) | `redis` | B2 |
 | `QueuePort` | `ArqQueueAdapter` (retry, dead-letter, tenant en payload) | `arq` | B3 |
 | `StoragePort` | `S3Adapter` (`put/get/delete`) | `aioboto3` | B3 |
-| `EmbeddingPort` | `OllamaEmbeddingAdapter` (bge-m3, dim 1024) | `httpx` | B4 |
-| `SearchPort` | `OpenSearchSearchAdapter` (BM25, dual-write) | `opensearch-py` | B4 |
+| `EmbeddingPort` | `OllamaEmbeddingAdapter` (bge-m3) · `BedrockEmbeddingAdapter` (Cohere v3) — switch `EMBEDDING_PROVIDER` | `httpx` · `boto3` | B4 · B8 |
+| `SearchPort` | `OpenSearchSearchAdapter` (BM25, dual-write, SigV4 opcional) | `opensearch-py` | B4 |
 | `RetrievalPort` | `PgVectorRetrievalAdapter` (cosine `<=>`) | SQLAlchemy | B5 |
-| `LLMPort` | `ClaudeAdapter` · `OllamaLLMAdapter` · `VertexGeminiAdapter` · `BedrockAdapter` — switch por `LLM_PROVIDER` (`generate` + `generate_tool` + `stream`) | `anthropic` · `httpx` · `google-genai` · `boto3` | B5 · v0.8.0 · B8 |
+| `LLMPort` | `ClaudeAdapter` · `OllamaLLMAdapter` · `VertexGeminiAdapter` · `BedrockAdapter` — switch `LLM_PROVIDER` | `anthropic` · `httpx` · `google-genai` · `boto3` | B5 · v0.8.0 · B8 |
 | `ChunkRepositoryPort` / `SourceRepositoryPort` | adapters SQLAlchemy (RLS vía GUC) | SQLAlchemy | B3 |
+| `ChunkIndexReaderPort` | `PostgresChunkIndexReader` — lee chunks ya embebidos para reindexarlos en BM25 | SQLAlchemy | v0.11.0 |
+
+**Superficie de `LLMPort`** (4 métodos): `generate`, `generate_tool` y `stream` son abstractos;
+`generate_with_usage` es **concreto por default** en el puerto (devuelve `LLMResult` con modelo +
+`input_tokens`/`output_tokens`). Desde `v0.11.0` los **5 fakes del suite heredan del puerto** en vez
+de duck-typearlo: cuando el puerto ganó `generate_with_usage`, los fakes driftearon en silencio y
+rompieron 7 tests de integración que nadie veía porque la integración no corría en CI. Heredando,
+Python exige los abstractos al instanciar y los concretos llegan gratis — el bug deja de ser posible.
 
 ---
 
-## 4. Flujo RAG end-to-end — `POST /query` (B5, funcionando)
+## 5. Flujo RAG end-to-end — `POST /query` ✅
 
 ```mermaid
 sequenceDiagram
@@ -197,102 +340,334 @@ sequenceDiagram
     participant API as FastAPI router /query
     participant Auth as OIDC + RBAC (B2)
     participant Graph as Grafo LangGraph (rag/)
-    participant Emb as Ollama (bge-m3)
+    participant Emb as Embeddings (bge-m3 / Cohere)
     participant PG as pgvector (cosine)
     participant OS as OpenSearch (BM25)
-    participant LLM as LLM (Vertex/Claude/Ollama)
+    participant LLM as LLM (Bedrock/Vertex/Claude/Ollama)
 
     C->>API: POST /query {project_id, question, top_k} + Bearer JWT
-    API->>Auth: verify_token + authorize(READ, project_id)
-    Note over Auth: 401 sin token · 403 sin permiso · set_tenant_guc(org_id)
+    API->>Auth: verify_token + is_revoked + authorize(READ, project_id)
+    Note over Auth: 401 sin token o revocado · 403 sin permiso · set_tenant_guc(org_id)
     API->>Graph: build_graph(...).ainvoke(state)
-    Graph->>Graph: query_analyzer (intent + filtros, generate_tool)
+    Graph->>Graph: query_analyzer (intent + filtros, generate_tool) — modelo FAST
     Graph->>Emb: embed(question) → vector(1024)
     par Retrieval híbrido (asyncio.gather)
         Graph->>PG: cosine top_k (RLS por GUC)
-        Graph->>OS: BM25 top_k
+        Graph->>OS: BM25 top_k (best-effort)
     end
     Graph->>Graph: reranker RRF (k=60) + confidence
-    Graph->>LLM: generator (grounding estricto, citas)
-    LLM-->>Graph: answer + sources[]
-    Graph-->>API: {answer, sources, confidence, status:"ok"}
+    Graph->>LLM: generator (grounding estricto, citas) — modelo FAST
+    LLM-->>Graph: answer + sources[] + usage
+    Graph-->>API: {answer, sources, confidence, usage, status:"ok"}
     API-->>C: 200 OK
 ```
 
-- Con la **DB vacía** responde `200` con `confidence: 0.0` y `sources: []` (no-hits) — confirma que
-  auth + RBAC + grafo RAG + Ollama/OpenSearch/Postgres están cableados.
-- El `org_id`/`project_id` para RLS y spans **siempre sale de los Claims del JWT**, nunca del body.
-- **Structured output (`generate_tool`)** del `query_analyzer`/`validator` es agnóstico del proveedor:
-  Claude usa *tool use*; Vertex Gemini mapea el `input_schema` (JSON Schema) a
+- **LLM por-nodo** (`v0.10.0`): `build_graph` acepta `query_analyzer_llm` / `generator_llm` /
+  `validator_llm`; el que no se pasa cae al `llm` general. Con `BEDROCK_FAST_MODEL_ID` seteado, el
+  `query_analyzer` y el `generator` corren en **Haiku 4.5** (~3x más barato en el camino caliente)
+  y el `validator` se queda en **Sonnet 4.6** como safety-net. Sin esa variable, todos los nodos
+  usan el mismo modelo (cero cambio de costo/comportamiento).
+- **La búsqueda léxica es best-effort**: si OpenSearch falla, `_safe_lexical` marca el span con
+  `rag.lexical_degraded=true`, loguea un warning y el pipeline sigue **semantic-only** en vez de
+  romper. Esto se diseñó en B8 y **sigue vigente como red de seguridad** — pero ya no es el modo
+  normal en AWS: el bug que lo disparaba está corregido (abajo).
+- **Fix del híbrido en AWS (`v0.11.0`)**: el dominio OpenSearch managed devolvía
+  `403 signature does not match` y el RAG perdía BM25 **sin síntoma visible**. Cadena de causa:
+  `opensearch-py` hace `headers.setdefault("connection", "keep-alive")`, botocore **no** excluye
+  `connection` al firmar (su blacklist es solo `expect`/`transfer-encoding`/`user-agent`/
+  `x-amzn-trace-id`), y aiohttp manda `Connection: close` en el cable — se firmaba un valor y se
+  enviaba otro. El adapter ahora envuelve el signer para **excluir los headers hop-by-hop**
+  (RFC 9110 §7.6.1), que por definición no deben firmarse.
+- **Structured output (`generate_tool`)** es agnóstico del proveedor: Claude/Bedrock usan *tool use*;
+  Vertex Gemini mapea el `input_schema` (JSON Schema) a
   `FunctionDeclaration.parameters_json_schema` con *function calling* forzado; Ollama usa
-  `format=<schema>`. El puerto devuelve el mismo `dict` en los tres casos.
+  `format=<schema>`. El puerto devuelve el mismo `dict` en los cuatro casos.
 - **`confidence`** es el score del reranker **RRF** (no del LLM): `0.0` sin hits, `~0.5` cuando el
   top-1 aparece en una sola vía (semántica *o* léxica), `1.0` cuando aparece rank 1 en ambas. El
   frontend lo mapea a Alta/Media/Baja (umbrales 0.7 / 0.4).
+- El `org_id`/`project_id` para RLS y spans **siempre sale de los Claims del JWT**, nunca del body.
+- **Badge de tokens/costo**: el `usage` de la generación se propaga por el `RAGState` →
+  `QueryResponse` → badge inline en el chat (`N tokens (entrada · salida) · ~US$ · modelo`), con
+  rates por modelo en `application/services/pricing`. Solo generación, no embeddings.
+
+### 5.1 Backfill del índice BM25 (`v0.11.0`)
+
+Nuevo camino de entrada, fuera del path HTTP: `python -m mobeats_kb.infrastructure.workers.backfill_search_index`
+relee los chunks ya embebidos de Postgres (`ChunkIndexReaderPort`) y los reindexa en OpenSearch.
+Sirve para poblar BM25 en un corpus que se ingestó mientras el híbrido estaba degradado.
+
+Decisiones que están documentadas **en el propio entrypoint** y conviene no romper:
+
+- **Corre como Job de K8s, no con `kubectl exec`** — `kubectl-dev.sh` va por un túnel SSM contra un
+  nodo que rota; una corrida larga se corta a la mitad y el índice queda incompleto sin rastro.
+- **No corre dentro del pod del API** — ese contenedor comparte 1Gi con uvicorn; un backfill grande
+  puede provocar un OOMKill del contenedor productivo.
+- **Apagar el worker antes** (`scale-worker.sh 0`): si entra una re-ingesta en paralelo, el worker
+  soft-deletea los chunks viejos y el backfill resucitaría documentos ya borrados.
+- **Exit 0 solo si lo indexado coincide con lo esperado por org** — un backfill que "termina bien"
+  sin escribir nada es peor que uno que falla.
+
+⚠️ **Deuda detectada**: el manifiesto del Job (`infra/secrets/60-backfill-search-index.yaml`) fue
+**borrado en el commit de release `0.11.0`** (`37cfe99`), mientras el entrypoint sigue diciendo que
+se corre como Job. Hoy el código está pero el manifiesto para lanzarlo no. Ver §9.
 
 ---
 
-## 5. Endpoints disponibles
+## 6. Endpoints disponibles
 
 | Endpoint | Método | OK | RBAC | Estado |
 |----------|--------|----|------|--------|
 | `/health` | GET | 200 | público | ✅ |
-| `/projects` | GET | 200 | autenticado | ✅ (`id`+`name` de los proyectos del token, RLS por GUC — v0.8.0) |
-| `/projects/{id}/sources` | POST | 201 | `WRITE` | ✅ (persiste `Source` + encola ingesta Arq real) |
-| `/query` | POST | 200 | `READ` | ✅ (grafo RAG completo) |
-| `/validate/test-case` | POST | 200 | `WRITE` | ✅ (validación vía LLM) |
+| `/auth/logout` | POST | 204 | autenticado (sin gate de RBAC) | ✅ v0.11.0 — revoca el `jti` de los claims ya verificados |
+| `/projects` | GET | 200 | autenticado | ✅ `id`+`name` de los proyectos del token (RLS por GUC) |
+| `/projects/{id}/sources` | POST | 201 | `WRITE` | ✅ persiste `Source` + encola ingesta Arq real |
+| `/projects/{id}/sources` | GET | 200 | `READ` | ✅ v0.10.0 — lista fuentes embebidas con `chunk_count` (ver nota de campos abajo) |
+| `/projects/{id}/sources/upload` | POST | 201 | `WRITE` | ✅ multipart — lectura **acotada** del stream ASGI (nunca confía en el `Content-Length` declarado), cap de **25 MiB** (`UPLOAD_MAX_BYTES`, sin override en los values) → 413 · `content_type` fuera del registry → 415 · parte faltante o inválida → 422 · multipart malformado → 400 |
+| `/projects/{id}/sources/formats` | GET | 200 | `READ` | ✅ derivado del **registry de parsers inyectado**, nunca hardcodeado (hoy `application/pdf`, DOCX OOXML y `text/plain`) + `max_bytes`, para que el frontend no duplique el cap |
+| `/projects/{id}/sources/{source_id}` | DELETE | 204 | `DELETE` | ✅ primer uso de este tramo de RBAC (`org_admin` / `project_manager`; `analyst` y `qa` tienen WRITE, no DELETE). 204 **idempotente** · 404 si no existe o el id no parsea · 409 si expira la espera del row lock. Mecánica en §6.1 |
+| `/query` | POST | 200 | `READ` | ✅ grafo RAG completo |
+| `/validate/test-case` | POST | 200 | `WRITE` | ✅ validación vía LLM |
 | `/documents/generate` | POST | 202 | `WRITE` | 🟡 contrato OK (202 + `job_id`); generación diferida |
 
 Todos los errores en formato **RFC 7807** (`application/problem+json`) con whitelist anti-leak.
+Los errores de IA (`LLMError`/`EmbeddingAdapterError`) se mapean a **503 con headers CORS** —
+corren en el `ExceptionMiddleware`, debajo del CORS middleware, para que el browser no reporte un
+"CORS error" opaco.
+
+> **Sobre `/auth/logout`**: no tiene gate de RBAC a propósito. Cerrar tu propia sesión no es una
+> acción privilegiada, y gatearla dejaría sin salida al rol `viewer`, que es con el que accede
+> Tekiio. El frontend la llama **best-effort**: si el backend falla, el logout local sucede igual
+> (abortarlo dejaría al usuario atrapado con la sesión abierta — peor que el estado anterior).
+
+> **Campos del listado (`GET /projects/{id}/sources`)** — además de `name`/`type`/`status`/`chunk_count`:
+> - `id` — ✅ **desplegado**. Es lo que permite apuntar el DELETE a una fila concreta.
+> - `failure_code` — 🟡 **implementado, sin desplegar** (`sources-debt-paydown`, ver §1.1).
+>   Clasificación de conjunto cerrado: `parse_failed | no_text_extracted | enqueue_failed |
+>   invalid_job_payload | unknown | null`, derivada **en el server** desde `config->>'error'`. El
+>   string crudo de diagnóstico **nunca** cruza el borde de la API, y la query selecciona sólo esa
+>   clave del JSONB (no el blob `config`, que también guarda credenciales de algunos tipos de fuente).
+
+### 6.1 Almacenamiento, borrado y vallas de ingesta
+
+Todo lo de esta sección es de `web-source-upload-and-delete` — ✅ **desplegado y verificado en vivo**.
+El *por qué* de cada decisión está en su
+[`design.md`](../../openspec/changes/web-source-upload-and-delete/design.md); acá sólo qué existe hoy.
+
+- **`sources.storage_key`** (`text`, nullable) — migración **`d5e6f7a8b9c0`**, ya aplicada.
+  Puramente aditiva, sin backfill: las filas previas quedan en `NULL` y el borrado deriva la key
+  legacy desde `config->>'filename'`. **Rollback: primero la imagen de la app, después la base** —
+  el `insert()` del repositorio nombra la columna para los 5 tipos de fuente, así que "base vieja +
+  app nueva" rompe el alta de todos ellos, no sólo la subida.
+- **Invariante de identidad de key (I-2)** — `storage_key` es byte-a-byte igual a la key que deriva
+  el worker (`{org_id}/{source_id}/{filename saneado}`). Sin esa igualdad, subida e ingesta pueden
+  dejar **dos** objetos en S3 y la purga limpiar uno solo.
+- **Vallas borrado-vs-ingesta (D8)** — Valla A: chequeo sin lock antes de bajar el objeto crudo.
+  Valla B: re-chequeo con `SELECT … FOR UPDATE`. La **enmienda AM-1** movió la Valla B **por encima**
+  de la rama de re-ingesta (el `design.md` la ubicaba justo antes de `persist_chunks`): más abajo,
+  una re-ingesta que perdiera la carrera contra un borrado ya commiteado abortaba y **commiteaba
+  igual** sus dos escrituras. El comentario extenso en
+  [`ingest_document.py`](../../apps/backend/src/mobeats_kb/application/use_cases/ingest_document.py)
+  explica por qué no hay que bajarla de nuevo.
+- **Orden de purga, no negociable** — transacción en la DB (soft-delete de la fuente y sus chunks) →
+  purga de OpenSearch → purga de S3. La DB primero deja ambas purgas detrás de RLS y del
+  `project_id`; y las dos se anclan al id **canónico** que devuelve el `RETURNING`, nunca al path
+  param crudo.
+- **Semántica de la purga** — es **irreversible** (el objeto crudo se borra de S3 y los documentos
+  salen del índice BM25) pero **no es borrado de cumplimiento**: los chunks son *soft-delete*, así
+  que **el texto sobrevive en Postgres** bajo `deleted_at`. Ver §9.
 
 ---
 
-## 6. Calidad y testing
+## 7. Calidad y testing
 
 - **Strict TDD** en todos los bloques. Cobertura de módulos por bloque ≥ 90% (frontend Vitest ≥ 80%).
-- Tests de integración con **testcontainers** (Postgres+pgvector, OpenSearch, Ollama fake, MinIO).
+- **1113 tests backend** en `dev` (merge `50b0dbfd`) y **1136 + 1 skipped** en el árbol de trabajo
+  con `sources-debt-paydown` todavía sin commitear (🟡 §1.1). Medidos con
+  `KB_REQUIRE_INTEGRATION=1 uv run pytest` (unit + integración), no colectados. El release
+  `0.11.0` verificó 791 unit + el suite de integración en CI.
+- **La integración se ejercita de verdad en CI, y no puede volver a saltarse en silencio**
+  (`v0.11.0`): `test:backend` levanta Postgres (pgvector), Valkey, MinIO y OpenSearch como
+  `services:` del job, y `KB_REQUIRE_INTEGRATION=1` hace que un skip por falta de infraestructura
+  **falle el job**. Antes las ~23 suites de integración se colectaban, se skipeaban una por una y
+  `pytest` salía 0: el pipeline daba verde sin haber ejercitado RLS multi-tenant, pgvector, la cola
+  Arq ni la blacklist de JWT.
+- **Gate de cobertura de integración**: `tests/support/integration_gate.py` + hooks en `conftest.py`
+  imprimen **siempre** un resumen cuando hay integración skipeada. Dos exenciones explícitas:
+  `requires_docker_cluster` (tests que necesitan un *cluster* Postgres dedicado, no solo una base) y
+  los skips declarados por el autor.
+- **Fixtures de infra dual-mode**: `tests/support/{postgres,valkey,s3,opensearch}_endpoint.py`
+  unifican fixtures que estaban duplicadas en 14 módulos. En local usan **testcontainers**; con
+  `KB_TEST_*_HOST` se conectan a servicios provistos (los `services:` del CI). Cada uno trae un
+  guard **fail-closed** para que una variable mal apuntada a una instancia real se detenga en vez de
+  destruir datos: Valkey se niega a `FLUSHDB` una base con keys, MinIO a usar un bucket con objetos,
+  y OpenSearch a tocar un cluster que ya tenga índices bajo `mobeats-kb-chunks*` (el nombre de
+  índice de **producción**).
 - **E2E backend**: flujo HTTP real → RBAC → cola → worker → chunks bajo RLS, con aislamiento cross-tenant.
-- **E2E frontend**: 13 escenarios Playwright (prod build, OIDC mock).
-- **Gates de arquitectura**: `import-linter` (3 contratos KEPT — confinan `anthropic`, `google`,
-  `httpx`, etc. fuera de las capas puras) + `test_otel_purity.py` (AST-walk que confina el SDK de
-  OTel fuera de las capas puras).
-- **Tests v0.8.0**: `test_vertex_gemini_adapter.py` (mock del SDK google-genai), `test_cors.py`
-  (errores LLM/embedding → 503 **con** headers CORS), `test_ollama_llm_adapter.py` (pytest-httpx).
-- **31 ADRs** documentando cada decisión ([`docs/adr/`](../adr/)).
+- **E2E frontend**: 13 escenarios Playwright en 4 specs (prod build, OIDC mock).
+- **Frontend**: 45 archivos de test Vitest — 385 tests en `dev` (merge `50b0dbfd`) y **435 + 2
+  skipped** en el árbol de trabajo con `sources-debt-paydown` sin commitear (🟡 §1.1); los 2
+  skipped son los de cuarentena (ver §9). Cobertura medida: 86.22% statements / 82.11% branches /
+  86.25% functions / 87.60% lines — los cuatro umbrales pasan.
+- **Gates de arquitectura**: `import-linter` (**3 contratos KEPT** — capas hexagonales, pureza de
+  `domain`/`application`/`ports`/`rag`, y "solo los adapters tocan SDKs de infra") +
+  `test_otel_purity.py` (AST-walk que confina el SDK de OTel fuera de las capas puras) + guardrail
+  AST de `boto3` sobre `infrastructure/adapters/embedding/` + `test_fake_llm_contract.py` (deriva la
+  superficie de `LLMPort` con `inspect` para que el próximo método del puerto falle en un unit test
+  rápido en vez de romper en silencio un test de integración).
+- **`scripts/validate-ci-yaml.py`** (+ `task ci:validate`) — valida el contrato de GitLab CI antes
+  del push. Corre **local por necesidad**: cuando un archivo de pipeline es inválido GitLab no
+  ejecuta NINGÚN job, así que un job de CI que lo validara nunca llegaría a correr. Las dos clases
+  de error que cubre ya rompieron el pipeline una vez cada una.
+- **32 ADRs** documentando cada decisión ([`docs/adr/`](../adr/)) — hasta ADR-037.
 
 ---
 
-## 7. Qué NO funciona / pendiente
+## 8. CI/CD (GitLab)
 
-| Ítem | Estado | Dónde se cierra |
-|------|--------|-----------------|
-| App-pods del chart (`api`/`worker`/`rag`/`frontend`) en cluster | ⏳ `ImagePullBackOff` / `CrashLoop` | Path B / B8 (build+push de imagen, `rag/__main__.py`, inyección de env/secret) |
-| **Auto-login de demo** (`NEXT_PUBLIC_DEV_AUTOLOGIN`) | 🟡 deuda — bypass temporal | Revisar/remover antes de cualquier deploy no-local; bakea credenciales throwaway en el bundle cuando está ON (OFF por default) |
-| Generación de documentos (`/documents/generate` real + UI) | 🟡 solo contrato | B6.5 diferido |
-| `rag.faithfulness_score` en runtime | 🟡 null | RAGAS es offline-only; eval async en B8 |
-| OTel en el frontend + dashboards/alertas SigNoz | ⏳ | B7.4 / B7.5 diferido a B8 |
-| Upload del raw a storage (conectores google_drive/openproject) | ⏳ | asume raw ya en `mobeats-kb-raw` |
+| Job | Archivo | Trigger | Qué hace |
+|-----|---------|---------|----------|
+| `lint:backend` | `lint.yml` | auto | ruff + mypy + import-linter (cache de `uv` por `uv.lock`) |
+| `lint:frontend` | `lint.yml` | auto | ESLint + `tsc --noEmit` |
+| `test:backend` | `test.yml` | auto | pytest con 4 `services:` reales + `KB_REQUIRE_INTEGRATION=1` |
+| `test:frontend` | `test.yml` | auto | vitest |
+| `probe:runner` / `probe:services` | `probe.yml` | manual | diagnóstico del runner y de los services |
+| `infra:validate` · `plan:dev` · `apply:dev` · `plan:prod` · `apply:prod` | `infra.yml` | plan auto / apply manual | Terraform por OIDC (init con lock fijo, sin `-upgrade` → builds reproducibles) |
+| `build:api` | `build.yml` | auto en `dev` | imagen a ECR con **BuildKit rootless** + push por OIDC |
+| `build:frontend` | `build.yml` | manual | idem, con los `NEXT_PUBLIC_*` como build-args (Next.js los hornea en build-time) |
+| `addons:preflight` · `addons:runner-netinfo` | `addons.yml` | manual | valida `kubectl` contra el cluster privado / diagnostica la red del runner |
+| `deploy:dev` | `deploy.yml` | manual | `helm upgrade --install --atomic` a través de un **túnel SSM** al endpoint privado del EKS |
+| `qa-gate` · `deploy-prod` | `deploy.yml` | — | ⏳ **placeholders** |
+
+`kubectl` está pineado al minor del cluster (`stable-1.34.txt`, respeta la skew policy ±1).
+El deploy no usa bastion: descubre un jump host del cluster por tag `eks:cluster-name` + `SSM Online`
+y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
+
+> **Nota sobre el runner** (medida con un job probe): es **docker+machine PRIVILEGIADO con
+> `network_mode = "host"`**, no Kubernetes executor como dice **ADR-010** — ese ADR quedó
+> desactualizado. O sea que `docker:dind` era técnicamente viable; se eligió igual el camino de
+> servicios externos porque no depende de privilegios (revocables), evita Docker anidado y evita la
+> fricción de testcontainers+Ryuk dentro de dind.
+
+---
+
+## 9. Qué NO funciona / pendiente
+
+### Bloqueantes del camino a producción
+
+| Ítem | Estado | Detalle |
+|------|--------|---------|
+| `qa-gate` / `deploy-prod` | ⏳ placeholders | El camino a `main` no está cableado; `build` no corre en `main` → no hay imágenes prod |
+| Security scan | ⏳ | Falta trivy sobre las imágenes ECR + `pip-audit` / `npm audit` antes de prod |
+| WAF | ⏳ | Se sacó el filtro de IP del ALB (Cognito es el gate); sumar WAF como control de red flexible |
+| MFA en Cognito | ⏳ | El pool lo soporta; evaluar activarlo |
+| Rotar el secret master de RDS | ⏳ | Pendiente desde B8 |
+
+### Observabilidad (B7 apagado)
+
+| Ítem | Estado | Detalle |
+|------|--------|---------|
+| OTel apagado en **todos** los entornos | ⏳ | La imagen del collector migró a **GHCR** (`ErrImagePull` en Docker Hub) y no hay backend OTLP. `observability.enabled: false` en `values-dev` y `values-local`. Reactivar con la imagen de GHCR + endpoint OTLP externo |
+| SigNoz local | ⏳ | Su migrator de ClickHouse cuelga el `helm upgrade` (pre-upgrade hook timeout) → la demo lo fuerza a `false` |
+| Dashboards + alertas | ⏳ | B7.5 diferido |
+| OTel en el frontend | ⏳ | B7.4 diferido |
+| `rag.faithfulness_score` en runtime | 🟡 null | RAGAS es offline-only; poblarlo en el hot path exige una 2ª llamada LLM (viola el SLA P95 2000ms) |
+
+### RAG / datos
+
+| Ítem | Estado | Detalle |
+|------|--------|---------|
+| **Manifiesto del Job de backfill BM25 borrado** | ⚠️ inconsistencia | `infra/secrets/60-backfill-search-index.yaml` se eliminó en el commit de release `0.11.0` (`37cfe99`), pero el entrypoint sigue documentando que se corre **como Job**. El código del backfill (puerto, use case, reader, entrypoint) está completo. Falta recrear el manifiesto o documentar el reemplazo |
+| Connector de Google Drive | ⏳ | La ingesta en AWS fue por script batch (`ingest_aws.py`); el connector automático falta |
+| OCR de PDFs escaneados | ⏳ | Los PDFs sin capa de texto no se parsean |
 | Transcripción `transcript`/`video` (Whisper) | ⏳ `pending_transcription` | G7 |
-| Provisioning AWS (Terraform, External Secrets, EKS) | 🟡 | B8 — `BedrockAdapter` ✅ y [diseño de red staging](b8-network-design.md) listos; Terraform/EKS/secrets/deploy ⏳ |
+| Validar calidad de Haiku en español | 🟡 | El `generator` corre en Haiku 4.5; validar con más queries del corpus. Revertir = quitar `bedrockFastModelId` |
+| Generación de documentos (`/documents/generate` real + UI) | 🟡 solo contrato | B6.5 diferido |
+
+### Auth / seguridad
+
+| Ítem | Estado | Detalle |
+|------|--------|---------|
+| Relevamiento de roles finos | ⏳ | Tekiio accede con `viewer` genérico; el RBAC ya soporta los 5 roles, solo se actualiza `roles_json` |
+| Silent renew degradado con Cognito | 🟡 | `prompt=none` no refresca transparente; al expirar el token el usuario re-loguea |
+| **Auto-login de demo** (`NEXT_PUBLIC_DEV_AUTOLOGIN`) | 🟡 deuda | Bypass temporal; bakea credenciales throwaway en el bundle cuando está ON (OFF por default). Revisar/remover |
+| **`RISK-002`** — el cap de subida acota **bytes comprimidos** | ⏳ diferido | Los 25 MiB se validan sobre el stream que llega. Un archivo con forma de zip (OOXML) puede expandirse **sin límite** aguas abajo, ya en el parser, y esto es alcanzable por cualquier uploader autenticado con `WRITE`. Diferido al cambio de **XLSX/PPTX**, que ya toca la capa de parsers — ahí el bound de descompresión queda donde corresponde |
+| La purga de fuentes **no es borrado de cumplimiento** | 🟡 por diseño | `DELETE …/sources/{id}` borra el objeto crudo de S3 y saca los documentos de OpenSearch (irreversible), pero los chunks son *soft-delete*: **el texto sigue en Postgres** bajo `deleted_at` (ver §6.1). Si alguna vez hace falta erasure real (GDPR/DPA), es un cambio aparte |
+
+### Frontend / UX
+
+| Ítem | Estado | Detalle |
+|------|--------|---------|
+| **Grounding-scope (Phase 4)** | ⏳ **no empezado** | Ojo con redacciones anteriores que sugerían "UI existente sin cablear": **la afordancia nunca se construyó**. `DocumentsSidebar` es read-only y lo declara en su docstring, hay un test que asserta que NO se renderizan checkboxes, y `lib/citations.ts` deriva los títulos del basename de la URL sin leer `excerpt`/`page`. Construirlo es un feature de punta a punta: (a) selección en el panel de Fuentes; (b) filtro por documento en el retrieval — hoy `RetrievalPort.semantic_search(query_vector, project_id, top_k)` no acepta filtro por fuente, así que cambia el puerto, el adapter pgvector y el schema de `POST /query`; (c) servir el excerpt real del chunk para el hover |
+| **`RESIL-104`** — sin pre-chequeo de tamaño en el cliente | ⏳ | El form ya conoce `max_bytes` (lo usa sólo para redactar el mensaje del 413), pero no corta antes: un archivo sobre el cap **se sube completo** y recién ahí el server lo rechaza. Es mejora de UX, no defecto — el 413 se surfacea correctamente |
+| **`RESIL-107`** — cancelación de subida | 🟡 **parcialmente cerrado** | El tramo del **timeout** sí se cerró en `sources-debt-paydown` (`UPLOAD_TIMEOUT_MS = 180_000` vía el único chokepoint de `fetch`, con `AbortController`) — 🟡 sin desplegar, ver §1.1. Lo que **sigue faltando** es la cancelación iniciada por el usuario: no hay botón de cancelar |
+| **`FIX-1`** — clasificación del timeout durante la lectura del body | ⚠️ **NO VERIFICADO** | `apps/frontend/lib/api/client.ts:275` exige que el rechazo sea un `AbortError` para clasificarlo como timeout. Si el timer dispara mientras se lee el **body de la respuesta**, algunos runtimes emiten `TypeError: terminated` con el `AbortError` en `.cause`; en esa ventana el usuario vería copy genérico en vez del copy no-comprometido de timeout. **Razonado desde el control flow, nunca reproducido** — no tratarlo como bug confirmado ni "arreglarlo" sobre inferencia. Viene del review de `sources-debt-paydown` como follow-up no bloqueante |
+
+### Infra / CI
+
+| Ítem | Estado | Detalle |
+|------|--------|---------|
+| Build siempre-on | 🟡 | `build:api`/`build:frontend` rebuildean en cada push a `dev`, incluso commits de solo-docs. El filtro por `changes` quedó diferido: `rules:changes` es inconsistente en los merge commits de `dev` → riesgo de deploy stale silencioso |
+| Runner dedicado dentro de la VPC del EKS | ⏳ | `deploy:dev` usa un túnel SSM best-effort (el jump host rota). Un runner in-VPC elimina el túnel y habilita cache de registry + build selectivo seguro |
+| ADR-010 desactualizado | 🟡 | Describe un Kubernetes executor que nunca se implementó (ver §8) |
+| App-pod `rag` | ⏳ | `rag.enabled: false` en todos los values; falta `mobeats_kb/rag/__main__.py` si algún día se quiere ese pod |
+| **Tokenizer BGE-m3 horneado en la imagen** | 🟡 implementado, **sin desplegar** | El `Dockerfile` baja `tokenizer.json` en build-time con `ADD --checksum=sha256:…` desde una **revisión pineada** de `BAAI/bge-m3` (URL inmutable + verificación de los bytes que llegan), lo copia al stage runtime y setea `KB_BGE_TOKENIZER_PATH`; el worker resuelve esa variable en el composition root y rutea a `Tokenizer.from_file`, así que la ingesta **no** sale a Hugging Face en runtime. Esto movió **[ADR-025](../adr/ADR-025-bge-token-counter-infra.md)** de aspiración a **código implementado** — todavía **no** a comportamiento desplegado: vive en el working tree de `sources-debt-paydown` y ninguna imagen construida lo contiene |
+| **Tarea 4.5 de `sources-debt-paydown` NO corrida** | ⏳ | La verificación manual (construir la imagen, correr el worker con la red de salida bloqueada, confirmar que **no** aparece el warning de Hugging Face) **nunca se ejecutó**. Es la única confirmación end-to-end de la propiedad "cero requests salientes" del punto anterior. Sustituto parcial ya presente: `infrastructure/tokenizers/bge_token_counter.py` loguea al arrancar **qué rama** tomó (`from_file` vs `from_pretrained`), así que un fallback silencioso a la red queda al menos observable en logs |
+
+### Tests / calidad
+
+| Ítem | Estado | Detalle |
+|------|--------|---------|
+| 2 tests de `ChatPanel` en cuarentena (`it.skip`) | 🟡 | El mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod |
+| Flake de vitest en Windows | ✅ **descartado** (2026-07-28) | **No se pudo reproducir**: 11 corridas verdes seguidas con el pool default (294 passed / 2 skipped en todas). vitest nunca se actualizó (4.1.8 desde el scaffold), y los 2 tests en cuarentena lo están por otro motivo. Tampoco se cambió el pool a `threads`: medido, no es materialmente más rápido (35.0s vs 33.3s, con varianza intra-pool de hasta 10.4s). CI corre con el pool **default**, siempre en verde. Si reaparece: capturar el log del timeout ANTES de tocar config |
 
 ---
 
-## 8. Cómo levantarlo (resumen)
+## 10. Cómo levantarlo (resumen)
+
+### Local — Path A (backend en `uvicorn`)
 
 ```bash
 task context          # contexto docker-desktop
-task up               # perfil full: data-services + Keycloak + Ollama + SigNoz
+task up               # perfil full: data-services + Keycloak + Ollama
 task pf:postgres      # + pf:valkey pf:opensearch pf:minio pf:keycloak pf:ollama
 kubectl exec -it deploy/mobeats-kb-ollama -n mobeats-kb-local -- ollama pull bge-m3
 # crear apps/backend/.env (ver docs/setup/local-run-backend.md §5)
-#   LLM_PROVIDER=vertex_gemini  + GCP_PROJECT_ID / GCP_REGION / GCP_MODEL_ID / GCP_KEY_BASE64
+#   LLM_PROVIDER=vertex_gemini + GCP_PROJECT_ID / GCP_REGION / GCP_MODEL_ID / GCP_KEY_BASE64
 #   (o LLM_PROVIDER=claude + ANTHROPIC_API_KEY · o LLM_PROVIDER=ollama)
-task backend:migrate         # alembic upgrade head (B2 RLS + B3 sources/chunks + B4 HNSW)
-task backend:seed:tenant     # siembra org + project (tenant) — debe matchear el realm de Keycloak
+task backend:migrate         # alembic upgrade head
+task backend:seed:tenant     # siembra org + project — debe matchear el realm de Keycloak
 task backend:dev             # uvicorn :8000 — OpenAPI en /docs
 task backend:worker          # arq worker (ingesta async) — en otra terminal
 task backend:seed:source -- <archivo...>   # alta + upload de documentos a ingestar
 ```
 
-Guía completa: [`docs/setup/local-run-backend.md`](../setup/local-run-backend.md) ·
-cluster local: [`docs/setup/local-k8s.md`](../setup/local-k8s.md).
+### Local — Path B / demo (todo dentro del cluster, con frontend)
+
+```bash
+task demo:bootstrap   # instalación FRESCA de una sola vez: build + deploy two-phase
+                      # + migraciones + seed + port-forwards
+task demo:ingest -- ./apps/backend/sample-docs/*.docx   # worker OFF → upload → worker ON
+task demo:resume      # re-levantar tras prender Docker Desktop (NO re-ingesta)
+task demo:down        # port-forwards abajo + app-pods a 0 (datos intactos)
+
+task pathb:deploy | pathb:up | pathb:down | pathb:pf | pathb:status   # ciclo crudo de Path B
+```
+
+### AWS `dev`
+
+El deploy es **CI-driven**: `plan:dev`/`apply:dev` (Terraform) y `deploy:dev` (Helm por túnel SSM)
+desde GitLab CI, por OIDC. No hay `kubectl` manual contra el cluster en el flujo normal. Para
+operar puntualmente:
+
+```bash
+apps/backend/scripts/kubectl-dev.sh get pods -n mobeats-kb   # túnel SSM efímero + kubectl
+apps/backend/scripts/scale-worker.sh 0                       # apagar el worker (p.ej. antes de un backfill)
+scripts/provision_cognito_users.sh                           # alta de usuarios en Cognito
+task ci:validate                                             # validar el YAML del pipeline ANTES del push
+```
+
+Guías: [`local-run-backend.md`](../setup/local-run-backend.md) ·
+[`local-k8s.md`](../setup/local-k8s.md) ·
+[`local-demo-runbook.md`](../setup/local-demo-runbook.md) ·
+[`b8-deploy-runbook.md`](../setup/b8-deploy-runbook.md) ·
+[`auth-access.md`](../setup/auth-access.md).
