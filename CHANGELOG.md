@@ -46,6 +46,16 @@ artefactos en [`openspec/changes/archive/`](openspec/changes/archive/).
   La ingesta **ya no sale a Hugging Face en runtime**. Mueve [ADR-025](docs/adr/ADR-025-bge-token-counter-infra.md)
   de aspiración a comportamiento desplegado. Verificado en el worker desplegado: el archivo en la imagen
   tiene exactamente los 17098108 bytes de la revisión fijada.
+- **Relevamiento de casos de uso RAG con análisis técnico por grupo** (`docs/planning/use-cases/`) —
+  el relevamiento de mercado del equipo de análisis (`casos-de-uso-rag-empresas.md`, 30 casos en 6
+  grupos + 4 funcionalidades transversales, con complejidad y notas por caso) más un análisis
+  detallado por grupo (`01`-`06`) contrastado contra el código real de v0.11.0. Cada análisis
+  documenta qué cubre la plataforma hoy (con evidencia en archivos), los gaps, y un catálogo
+  acumulado de building blocks (BB1-BB35) con ranking de apalancamiento cruzado (doc `06`, §7).
+  Hallazgos verificados destacables: el RLS solo aísla por `org_id` (el aislamiento por proyecto es
+  100% capa de aplicación), el historial de versiones de ADR-021 es inalcanzable vía puertos (MinIO
+  sobrescribe el RAW, OpenSearch borra físicamente), el campo `author` del PRD nunca se implementó,
+  el conector OpenProject es solo schema, y `filters` del `query_analyzer` es código muerto.
 
 ### Changed
 
