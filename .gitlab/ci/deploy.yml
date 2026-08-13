@@ -205,6 +205,15 @@ rotate:valkey-dev:
     entrypoint: [""]
   tags:
     - arm64
+  # `needs: []` — sin esto el job hereda las dependencias de los stages anteriores y GitLab
+  # lo muestra BLOQUEADO (⊘, no ▶) hasta que corran los manuales de infra-apply y
+  # cluster-addons, que en un pipeline normal nunca se disparan. deploy:dev evita lo mismo
+  # declarando `needs` a los builds.
+  #
+  # Vacío y no una lista: rotar un token NO depende de ninguna imagen ni de ningún deploy.
+  # Sólo necesita el repo (el módulo de terraform y los scripts), que ya viene en el clone.
+  # Es un job de operación, disparable en cualquier momento sobre el cluster que ya corre.
+  needs: []
   variables:
     AWS_REGION: us-east-1
     AWS_DEFAULT_REGION: us-east-1
