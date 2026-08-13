@@ -11,6 +11,9 @@ as the SINGLE error format end-to-end (design §1.2, G5).
 | ``ForbiddenError`` (RBAC: no role/membership)| 403 | plain {"detail"}| RFC 7807 problem |
 | ``RequestValidationError`` (Pydantic/422)   | 422  | (FastAPI default)| RFC 7807 problem |
 | ``HTTPException`` (Starlette 404/etc.)      | 4xx  | (FastAPI default)| RFC 7807 problem |
+| ``DuplicateSourceNameError`` (source-dup.)   | 409  | n/a             | RFC 7807 problem |
+|   detection — dedicated handler, NOT via     |      |                 | +extension members|
+|   ``HTTPException(409)`` (D3)                |      |                 |                  |
 | ``LLMError`` / ``EmbeddingAdapterError``     | 503  | (raw 500)       | RFC 7807 +CORS   |
 | ``Exception`` (catch-all)                   | 500  | (raw 500)       | RFC 7807 problem |
 
@@ -36,6 +39,8 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from mobeats_kb.api.schemas.problem import ProblemDetail
+from mobeats_kb.api.schemas.sources import DuplicateSourceNameProblem
+from mobeats_kb.application.services.source_naming import DuplicateSourceNameError
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
 from mobeats_kb.infrastructure.adapters.embedding.exceptions import EmbeddingAdapterError
@@ -229,6 +234,43 @@ async def _http_exception_handler(request: Request, exc: StarletteHTTPException)
 
 
 # ---------------------------------------------------------------------------
+# 409 — duplicate source name conflict (source-duplicate-detection, D3)
+# ---------------------------------------------------------------------------
+
+
+async def _duplicate_source_name_error_handler(
+    request: Request, exc: DuplicateSourceNameError
+) -> JSONResponse:
+    """409 for a duplicate source name — a DEDICATED handler, deliberately NOT
+    routed through ``_http_exception_handler`` (design.md D3).
+
+    ``_http_exception_handler`` REPLACES ``exc.detail`` with the generic 409
+    whitelist string (``_GENERIC_HTTP_DETAIL[409] == "Conflict."``) and forces
+    ``type="about:blank"`` — an ``HTTPException(409, detail={...})`` cannot
+    carry the extension members the client needs (``existing_source_id``,
+    ``existing_source_type``, ``overwrite_available``, ``suggested_name``) by
+    construction. This handler builds the full
+    ``DuplicateSourceNameProblem`` directly instead.
+
+    SECURITY (design.md D3 "Fuga"): the extension members are a closed,
+    non-sensitive set — ``existing_source_id``/``existing_source_type`` are
+    already visible to the SAME caller via ``GET .../sources``, which
+    requires the same RBAC tier. No new oracle.
+    """
+    problem = DuplicateSourceNameProblem(
+        title="Duplicate source name",
+        status=status.HTTP_409_CONFLICT,
+        detail="Ya existe una fuente activa con ese nombre en el proyecto.",
+        instance=request.url.path,
+        existing_source_id=exc.existing_source_id,
+        existing_source_type=exc.existing_source_type,
+        overwrite_available=exc.overwrite_available,
+        suggested_name=exc.suggested_name,
+    )
+    return _problem_response(problem)
+
+
+# ---------------------------------------------------------------------------
 # 503 — upstream AI service failures (LLM generation / embedding)
 # ---------------------------------------------------------------------------
 
@@ -293,12 +335,16 @@ def register_exception_handlers(app: FastAPI) -> None:
     2. ``ForbiddenError`` → 403
     3. ``RequestValidationError`` → 422 (with validation details)
     4. ``StarletteHTTPException`` → 4xx RFC 7807 (covers 404, 405, …)
-    5. ``Exception`` catch-all → 500 (generic, no stack trace to client)
+    5. ``DuplicateSourceNameError`` → 409 with the duplicate-conflict contract
+       (source-duplicate-detection, D3) — registered BEFORE the catch-all so
+       this specific exception wins by MRO.
+    6. ``Exception`` catch-all → 500 (generic, no stack trace to client)
     """
     app.add_exception_handler(AuthError, _auth_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(ForbiddenError, _forbidden_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(DuplicateSourceNameError, _duplicate_source_name_error_handler)  # type: ignore[arg-type]
     # AI-service failures → 503 WITH CORS headers (run in ExceptionMiddleware, below CORS).
     # Registered BEFORE the Exception catch-all so the specific bases win by MRO.
     app.add_exception_handler(LLMError, _service_unavailable_handler)

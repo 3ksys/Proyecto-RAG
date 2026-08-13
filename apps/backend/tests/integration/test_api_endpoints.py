@@ -29,12 +29,17 @@ Traces to:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import sqlalchemy as sa
 from fastapi.testclient import TestClient
+from sqlalchemy.ext.asyncio import AsyncConnection, async_sessionmaker, create_async_engine
 
 from mobeats_kb.api.dependencies import (
     get_auth_port,
@@ -44,10 +49,21 @@ from mobeats_kb.api.dependencies import (
     get_queue_port,
     get_search_adapter,
 )
+from mobeats_kb.domain.entities.source import Source
+from mobeats_kb.domain.value_objects.enums import SourceType
+from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
+    SQLASourceRepository,
+)
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.queue_port import QueuePort
+from tests.support.postgres_endpoint import (
+    PostgresEndpoint,
+    postgres_endpoint,
+    run_alembic_upgrade,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -241,15 +257,27 @@ def _make_mock_sessionmaker() -> Any:
     row before enqueueing. The mock accepts INSERT without opening a real Postgres
     connection.
 
+    source-duplicate-detection update: ``create_source``/``upload_source`` now run
+    ``find_active_by_name`` (``SQLASourceRepository``), which calls
+    ``result.fetchone()`` — a bare ``MagicMock()`` would return a truthy,
+    non-``None`` value there, making EVERY mocked create look like a duplicate
+    conflict. ``fetchone()`` is stubbed to return ``None`` (no conflict) so the
+    existing create-success assertions in this suite keep meaning what they always
+    meant; tests that need a REAL conflict use the real-Postgres fixtures below
+    instead (Design §Testing Strategy #13 — this mock cannot express "a row
+    already exists").
+
     The mock mimics the async context-manager protocol used in sources.py:
         async with sm() as session:
             async with session.begin():
                 conn = await session.connection()
                 await conn.execute(...)
     """
-    # execute result: fetchall() returns [] (empty chunk set for all SQL queries)
+    # execute result: fetchall() returns [] (empty chunk set for all SQL queries);
+    # fetchone() returns None (no pre-existing duplicate under this mock).
     mock_execute_result = MagicMock()
     mock_execute_result.fetchall = MagicMock(return_value=[])
+    mock_execute_result.fetchone = MagicMock(return_value=None)
 
     mock_conn = AsyncMock()
     mock_conn.execute = AsyncMock(return_value=mock_execute_result)
@@ -781,3 +809,251 @@ def test_get_formats_no_auth_returns_401(no_auth_client: TestClient) -> None:
         headers=_BEARER,
     )
     _assert_problem_json(resp, 401)
+
+
+# ---------------------------------------------------------------------------
+# source-duplicate-detection — Commit B: POST /projects/{id}/sources 409 conflict
+# (real Postgres).
+#
+# `_make_mock_sessionmaker`'s `client`/`viewer_client`/`no_auth_client` fixtures
+# above (Design §Testing Strategy #13) cannot express "an existing source
+# already occupies this name" — there is nothing to seed. These tests need a
+# REAL row to conflict against, so they get their own real-Postgres fixture,
+# following the exact pattern of `upload_client` in
+# tests/integration/test_upload_source_endpoint.py.
+# ---------------------------------------------------------------------------
+
+_DUP_PG_IMAGE = "pgvector/pgvector:pg16"
+_DUP_OWNER_USER = "postgres"
+_DUP_OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
+_DUP_DB_NAME = "mobeats_kb"
+_DUP_APP_USER = "mobeats_app"
+_DUP_APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container credential
+
+_DUP_ORG_ID = str(uuid.uuid4())
+_DUP_PROJECT_ID = str(uuid.uuid4())
+
+
+async def _seed_dup_tenant(owner_url: str) -> None:
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _DUP_ORG_ID}
+            )
+            await conn.execute(
+                sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+                {"id": _DUP_ORG_ID, "n": "Org Dup"},
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "ON CONFLICT (id) DO NOTHING"
+                ),
+                {"id": _DUP_PROJECT_ID, "org": _DUP_ORG_ID, "n": "Project Dup"},
+            )
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture(scope="module")
+def dup_pg_container() -> Iterator[PostgresEndpoint]:
+    with postgres_endpoint(
+        image=_DUP_PG_IMAGE,
+        owner_user=_DUP_OWNER_USER,
+        owner_password=_DUP_OWNER_PASSWORD,
+        db_name=_DUP_DB_NAME,
+    ) as endpoint:
+        owner_url = endpoint.owner_url()
+        run_alembic_upgrade(owner_url)
+        asyncio.run(_seed_dup_tenant(owner_url))
+        yield endpoint
+
+
+@pytest.fixture(scope="module")
+def dup_app_engine_url(dup_pg_container: PostgresEndpoint) -> str:
+    return dup_pg_container.async_url(_DUP_APP_USER, _DUP_APP_PASSWORD)
+
+
+@pytest.fixture
+async def dup_app_conn(dup_app_engine_url: str) -> AsyncIterator[AsyncConnection]:
+    engine = create_async_engine(dup_app_engine_url, poolclass=sa.pool.NullPool)
+    async with engine.connect() as conn:
+        yield conn
+    await engine.dispose()
+
+
+async def _dup_set_org(conn: AsyncConnection, org_id: str) -> None:
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id})
+
+
+async def _seed_dup_source(conn: AsyncConnection, *, name: str) -> str:
+    """Insert an active `manual` source directly and return its canonical id."""
+    source_id = str(uuid.uuid4())
+    source = Source(
+        id=SourceId(source_id),
+        org_id=OrgId(_DUP_ORG_ID),
+        project_id=ProjectId(_DUP_PROJECT_ID),
+        name=name,
+        source_type=SourceType.MANUAL,
+        config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
+        created_at=datetime.now(UTC),
+    )
+    async with conn.begin():
+        await _dup_set_org(conn, _DUP_ORG_ID)
+        await SQLASourceRepository(conn).insert(source)
+    return source_id
+
+
+async def _count_dup_sources_named(conn: AsyncConnection, name: str) -> int:
+    async with conn.begin():
+        await _dup_set_org(conn, _DUP_ORG_ID)
+        return (
+            await conn.execute(
+                sa.text(
+                    "SELECT count(*) FROM sources WHERE project_id = :pid "
+                    "AND lower(btrim(name)) = lower(btrim(:name)) AND deleted_at IS NULL"
+                ),
+                {"pid": _DUP_PROJECT_ID, "name": name},
+            )
+        ).scalar_one()
+
+
+async def _fetch_dup_source_name(conn: AsyncConnection, source_id: str) -> str:
+    async with conn.begin():
+        await _dup_set_org(conn, _DUP_ORG_ID)
+        return (
+            await conn.execute(
+                sa.text("SELECT name FROM sources WHERE id = :id"), {"id": source_id}
+            )
+        ).scalar_one()
+
+
+@pytest.fixture
+def dup_client(dup_app_engine_url: str) -> Iterator[tuple[TestClient, _MockQueuePort]]:
+    """TestClient wired to a REAL sessionmaker + analyst claims scoped to `_DUP_PROJECT_ID`."""
+    from mobeats_kb.api.main import app
+
+    engine = create_async_engine(dup_app_engine_url, poolclass=sa.pool.NullPool)
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+
+    queue = _MockQueuePort()
+    claims = _make_claims(
+        project_ids=(_DUP_PROJECT_ID,), roles={_DUP_PROJECT_ID: "analyst"}, org_id=_DUP_ORG_ID
+    )
+    mock_auth = _make_auth_mock(claims)
+
+    app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    app.dependency_overrides[get_queue_port] = lambda: queue
+    app.dependency_overrides[get_sessionmaker] = lambda: sm
+
+    tc = TestClient(app, raise_server_exceptions=False)
+    try:
+        yield tc, queue
+    finally:
+        app.dependency_overrides.clear()
+        asyncio.run(engine.dispose())
+
+
+def _dup_manual_config(filename: str = "b.pdf") -> dict[str, Any]:
+    return {"type": "manual", "filename": filename, "content_type": "application/pdf"}
+
+
+async def test_post_sources_duplicate_name_returns_409_conflict_contract(
+    dup_client: tuple[TestClient, _MockQueuePort], dup_app_conn: AsyncConnection
+) -> None:
+    """An active "Informe" exists; POST with "informe" (same normalized name) and no
+    resolution confirmation -> 409 with the full conflict contract, no new row.
+    """
+    client, queue = dup_client
+    existing_id = await _seed_dup_source(dup_app_conn, name="Informe")
+
+    resp = client.post(
+        f"/projects/{_DUP_PROJECT_ID}/sources",
+        json={"name": "informe", "config": _dup_manual_config()},
+        headers=_BEARER,
+    )
+    assert resp.status_code == 409, resp.text
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+    body = resp.json()
+    assert body["type"] == "https://mobeats.io/problems/duplicate-source-name"
+    assert body["status"] == 409
+    assert body["existing_source_id"] == existing_id
+    assert body["existing_source_type"] == "manual"
+    assert body["overwrite_available"] is False, "JSON path MUST NEVER offer overwrite (D6)"
+    # The suggestion echoes the CALLER's typed casing/spacing ("informe", not
+    # the stored row's "Informe") — the user is naming THEIR new source, so
+    # the candidate is built from their own input, re-validated by the same
+    # find_active_by_name (design.md D5).
+    assert body["suggested_name"] == "informe (2)"
+    assert queue.calls == [], "a conflict must never enqueue a job"
+    assert await _count_dup_sources_named(dup_app_conn, "Informe") == 1, (
+        "a conflict must not persist a new row"
+    )
+
+
+async def test_post_sources_suffix_confirmation_creates_with_transformed_name(
+    dup_client: tuple[TestClient, _MockQueuePort], dup_app_conn: AsyncConnection
+) -> None:
+    """Confirming the suggested suffix is just a normal create with `name = suggested_name`."""
+    client, queue = dup_client
+    await _seed_dup_source(dup_app_conn, name="Reporte Suffix")
+
+    conflict = client.post(
+        f"/projects/{_DUP_PROJECT_ID}/sources",
+        json={"name": "Reporte Suffix", "config": _dup_manual_config()},
+        headers=_BEARER,
+    )
+    assert conflict.status_code == 409, conflict.text
+    suggested = conflict.json()["suggested_name"]
+    assert suggested == "Reporte Suffix (2)"
+
+    resubmit = client.post(
+        f"/projects/{_DUP_PROJECT_ID}/sources",
+        json={"name": suggested, "config": _dup_manual_config()},
+        headers=_BEARER,
+    )
+    assert resubmit.status_code == 201, resubmit.text
+    body = resubmit.json()
+    assert body["status"] == "queued"
+    assert len(queue.calls) == 1
+    assert queue.calls[0]["payload"]["source_id"] == body["source_id"]
+
+    persisted_name = await _fetch_dup_source_name(dup_app_conn, body["source_id"])
+    assert persisted_name == suggested
+
+
+async def test_post_sources_conflict_never_offers_overwrite(
+    dup_client: tuple[TestClient, _MockQueuePort], dup_app_conn: AsyncConnection
+) -> None:
+    """A JSON-path conflict MUST report `overwrite_available: false`, and an
+    overwrite confirmation smuggled into the JSON body MUST be rejected —
+    never reusing the existing `source_id`, never enqueuing against it
+    (spec api-endpoints post-projects-sources, task 2.4b).
+    """
+    client, queue = dup_client
+    existing_id = await _seed_dup_source(dup_app_conn, name="Never Overwrite")
+
+    resp = client.post(
+        f"/projects/{_DUP_PROJECT_ID}/sources",
+        json={
+            "name": "Never Overwrite",
+            "config": _dup_manual_config(),
+            # CreateSourceRequest declares NO overwrite field — pydantic's
+            # default extra="ignore" silently drops this. The point of this
+            # test is to LOCK IN that silent drop as a verified guarantee,
+            # not an accident a future change could undo unnoticed.
+            "overwrite_source_id": existing_id,
+            "confirm_overwrite": True,
+        },
+        headers=_BEARER,
+    )
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["overwrite_available"] is False
+    assert body["existing_source_id"] == existing_id
+
+    assert queue.calls == [], "an overwrite confirmation via JSON must never enqueue a job"
+    assert await _count_dup_sources_named(dup_app_conn, "Never Overwrite") == 1, (
+        "no new row must be created and the existing row must remain the only match"
+    )

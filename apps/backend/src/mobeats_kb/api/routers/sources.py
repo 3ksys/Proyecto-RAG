@@ -66,6 +66,10 @@ from mobeats_kb.api.schemas.sources import (
 )
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.rbac import Action
+from mobeats_kb.application.services.source_naming import (
+    DuplicateSourceNameError,
+    suggest_available_name,
+)
 from mobeats_kb.application.services.upload_policy import (
     UploadTooLargeError,
     assert_within_limit,
@@ -108,6 +112,13 @@ router = APIRouter()
             "model": ProblemDetail,
             "description": "Forbidden — insufficient role or not a member",
         },
+        409: {
+            "model": ProblemDetail,
+            "description": "Duplicate source name — see the conflict contract "
+            "(existing_source_id, existing_source_type, overwrite_available, "
+            "suggested_name). overwrite_available is ALWAYS false on this "
+            "JSON endpoint (design.md D6).",
+        },
         422: {"model": ProblemDetail, "description": "Invalid request body"},
     },
 )
@@ -144,6 +155,16 @@ async def create_source(
       synchronously during the request — if the INSERT were still open
       (uncommitted), the worker's READ COMMITTED session would not see it. In
       production, Arq picks up the job AFTER the request transaction commits.
+
+    Duplicate name (source-duplicate-detection, D3/D6): before INSERT, the
+    SAME transaction runs ``find_active_by_name``. A conflict raises
+    ``DuplicateSourceNameError`` — caught by a dedicated handler
+    (``api/error_handlers.py``), never persisted, transaction rolls back.
+    ``overwrite_available`` is HARDCODED ``False`` here — this JSON endpoint
+    never transports bytes, so there is no new content to overwrite with
+    (design.md D6, decision 4). A resolution is a normal re-submit with
+    ``name`` already set to the server-suggested free name; there is no
+    request-level "confirm overwrite" field for this endpoint to honor.
     """
     source_id = str(uuid.uuid4())
 
@@ -173,6 +194,24 @@ async def create_source(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)
             repo = SQLASourceRepository(conn)
+
+            # source-duplicate-detection (D1/D3): duplicate check BEFORE
+            # insert, same transaction. A hit raises — nothing is persisted,
+            # the transaction rolls back (the `async with session.begin()`
+            # block exits via exception).
+            conflicting = await repo.find_active_by_name(project_id, body.name)
+            if conflicting is not None:
+                suggested_name = await suggest_available_name(repo, project_id, body.name)
+                raise DuplicateSourceNameError(
+                    existing_source_id=conflicting.id,
+                    existing_source_type=conflicting.source_type,
+                    # ALWAYS false on this JSON endpoint — no bytes transported,
+                    # so there is no new content to overwrite with, EVEN for a
+                    # manual/manual conflict (design.md D6, decision 4).
+                    overwrite_available=False,
+                    suggested_name=suggested_name,
+                )
+
             await repo.insert(source)
         # session.begin() auto-commits here — the row is visible to other connections
 
@@ -419,6 +458,14 @@ async def _once(data: bytes) -> AsyncGenerator[bytes, None]:
             "model": ProblemDetail,
             "description": "Forbidden — insufficient role or not a member",
         },
+        409: {
+            "model": ProblemDetail,
+            "description": "Duplicate source name — see the conflict contract "
+            "(existing_source_id, existing_source_type, overwrite_available, "
+            "suggested_name). overwrite_available is ALWAYS false in this batch "
+            "(source-duplicate-detection Commit B) — becomes conditional once "
+            "overwrite ships.",
+        },
         413: {"model": ProblemDetail, "description": "File exceeds the configured size limit"},
         415: {"model": ProblemDetail, "description": "Unsupported content_type"},
         422: {"model": ProblemDetail, "description": "Missing or invalid multipart part"},
@@ -467,6 +514,12 @@ async def upload_source(
     ``put_object`` -> INSERT -> enqueue. The accepted failure mode is an
     ORPHANED S3 OBJECT (storage succeeds, a later step fails) — never an
     orphaned row or a job for a missing object. Do NOT reorder to INSERT-first.
+
+    Duplicate name (source-duplicate-detection, I-DUP-2): the check runs in
+    its OWN short read-only transaction between reading ``name`` and calling
+    ``file_value.read()`` — a conflict is detected having read ZERO bytes of
+    the file, so the response costs no storage I/O. ``DuplicateSourceNameError``
+    propagates to the dedicated 409 handler (``api/error_handlers.py``).
 
     1. Pre-reject on a DECLARED Content-Length (non-authoritative — a lying
        header must never bypass the bounded drain below).
@@ -575,6 +628,28 @@ async def upload_source(
         # source-of-truth), never a hardcoded list in this endpoint.
         if content_type not in parsers.list_supported_types():
             raise HTTPException(415, detail="Unsupported content_type.")
+
+        # source-duplicate-detection (I-DUP-2): duplicate check BEFORE any
+        # byte of the file is read — a short, own read-only transaction so a
+        # conflict costs zero storage I/O. `overwrite_available` is HARDCODED
+        # False in this batch (Commit B) on BOTH call sites — becomes
+        # conditional on `conflicting.source_type == "manual"` once overwrite
+        # ships (a later change); this endpoint does not accept or honor an
+        # `overwrite_source_id` yet.
+        async with sm() as dup_session:
+            async with dup_session.begin():
+                dup_conn = await dup_session.connection()
+                await set_tenant_guc(dup_conn, claims)
+                dup_repo = SQLASourceRepository(dup_conn)
+                conflicting = await dup_repo.find_active_by_name(project_id, name)
+                if conflicting is not None:
+                    suggested_name = await suggest_available_name(dup_repo, project_id, name)
+                    raise DuplicateSourceNameError(
+                        existing_source_id=conflicting.id,
+                        existing_source_type=conflicting.source_type,
+                        overwrite_available=False,
+                        suggested_name=suggested_name,
+                    )
 
         raw_bytes = await file_value.read()
         safe_name = sanitize_filename(file_value.filename or "upload")

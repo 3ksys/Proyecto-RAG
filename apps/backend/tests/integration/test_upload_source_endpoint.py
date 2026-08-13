@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -36,7 +37,13 @@ from mobeats_kb.api.dependencies import (
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.domain.entities.source import Source
+from mobeats_kb.domain.value_objects.enums import SourceType
+from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
+    SQLASourceRepository,
+)
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.queue_port import QueuePort
 from mobeats_kb.ports.storage_port import StorageError, StoragePort
@@ -126,6 +133,16 @@ async def _fetch_source_row(conn: AsyncConnection, source_id: str) -> Any:
                 {"id": source_id},
             )
         ).fetchone()
+
+
+async def _fetch_source_name(conn: AsyncConnection, source_id: str) -> str:
+    async with conn.begin():
+        await _set_org(conn, _ORG_ID)
+        return (
+            await conn.execute(
+                sa.text("SELECT name FROM sources WHERE id = :id"), {"id": source_id}
+            )
+        ).scalar_one()
 
 
 async def _count_sources(conn: AsyncConnection) -> int:
@@ -250,14 +267,23 @@ def upload_client(app_engine_url: str, monkeypatch: pytest.MonkeyPatch):
 def _upload(
     client: TestClient,
     *,
-    name: str = "My Upload",
+    name: str | None = None,
     content_type: str = "text/plain",
     filename: str = "note.txt",
     content: bytes = b"hello world",
     headers: dict[str, str] | None = None,
     extra_data: dict[str, str] | None = None,
 ) -> Any:
-    data = {"name": name, "content_type": content_type}
+    # source-duplicate-detection: `_PROJECT_ID` and `pg_container` are BOTH
+    # module-scoped — every test in this module shares the SAME Postgres
+    # project. A fixed literal default name would now collide with whatever
+    # an EARLIER test in this module already created (the duplicate check
+    # did not exist when this default was written). `name=None` (the new
+    # default) generates a fresh, collision-free name per call; tests that
+    # deliberately want the SAME name across two calls (to exercise a
+    # conflict) still pass `name=` explicitly.
+    resolved_name = name if name is not None else f"My Upload {uuid.uuid4().hex[:8]}"
+    data = {"name": resolved_name, "content_type": content_type}
     if extra_data is not None:
         data = extra_data
     return client.post(
@@ -458,3 +484,81 @@ def test_no_auth_returns_401(upload_client: Any) -> None:
     app.dependency_overrides[get_auth_port] = lambda: _make_auth_mock(None)
     resp = _upload(client)
     assert resp.status_code == 401, resp.text
+
+
+# ---------------------------------------------------------------------------
+# source-duplicate-detection — Commit B: duplicate check before any byte read
+# (I-DUP-2), suffix confirmation (design.md D5).
+# ---------------------------------------------------------------------------
+
+
+async def _seed_manual_source(conn: AsyncConnection, *, name: str) -> str:
+    """Insert an active `manual` source directly and return its canonical id."""
+    source_id = str(uuid.uuid4())
+    source = Source(
+        id=SourceId(source_id),
+        org_id=OrgId(_ORG_ID),
+        project_id=ProjectId(_PROJECT_ID),
+        name=name,
+        source_type=SourceType.MANUAL,
+        config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
+        created_at=datetime.now(UTC),
+    )
+    async with conn.begin():
+        await _set_org(conn, _ORG_ID)
+        await SQLASourceRepository(conn).insert(source)
+    return source_id
+
+
+async def test_upload_source_duplicate_conflict_detected_before_reading_bytes(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    """A conflict is detected between reading `name` and reading the file's bytes
+    (I-DUP-2) — the spy `put_object` MUST see ZERO calls.
+    """
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="Informe.pdf")
+
+    resp = _upload(client, name="informe.pdf")
+
+    assert resp.status_code == 409, resp.text
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+    body = resp.json()
+    assert body["type"] == "https://mobeats.io/problems/duplicate-source-name"
+    assert body["existing_source_id"] == existing_id
+    assert body["existing_source_type"] == "manual"
+    assert body["overwrite_available"] is False, (
+        "Commit B hardcodes overwrite_available=False on BOTH call sites; D1b makes it real"
+    )
+    assert body["suggested_name"] == "informe.pdf (2)"
+
+    assert storage.put_calls == [], "I-DUP-2: zero bytes may be read/written before detection"
+    assert queue.calls == [], "a conflict must never enqueue a job"
+
+
+async def test_upload_source_suffix_confirmation_creates_with_transformed_name(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    """Confirming the suggested suffix is a normal re-upload with the new name —
+    no special server-side flag, same path as any other multipart create.
+    """
+    client, storage, queue = upload_client
+    await _seed_manual_source(app_conn, name="Reporte Suffix")
+
+    conflict = _upload(client, name="Reporte Suffix")
+    assert conflict.status_code == 409, conflict.text
+    suggested = conflict.json()["suggested_name"]
+    assert suggested == "Reporte Suffix (2)"
+
+    resubmit = _upload(client, name=suggested)
+    assert resubmit.status_code == 201, resubmit.text
+    body = resubmit.json()
+    assert body["status"] == "queued"
+
+    row = await _fetch_source_row(app_conn, body["source_id"])
+    assert row is not None
+    persisted_name = await _fetch_source_name(app_conn, body["source_id"])
+    assert persisted_name == suggested
+    keys = storage.keys_in(_RAW_BUCKET)
+    assert any(body["source_id"] in k for k in keys)
+    assert len(queue.calls) == 1

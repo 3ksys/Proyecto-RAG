@@ -126,16 +126,31 @@ export function deriveDisplayName(filename: string): string {
   return filename.slice(0, lastDot);
 }
 
+// source-duplicate-detection (design.md D3): the SAME stable `type` URI the
+// backend's dedicated 409 handler returns (api/error_handlers.py). The
+// discriminant is `type`, NEVER the bare 409 status — DELETE already uses
+// 409 for an unrelated lock-timeout conflict (design.md D3's own note).
+// INTERIM copy: replaced by `DuplicateNameDialog` in Commit C.
+const DUPLICATE_SOURCE_NAME_PROBLEM_TYPE =
+  "https://mobeats.io/problems/duplicate-source-name";
+
 function submitErrorMessageFor(
   status: number | null | undefined,
   maxBytes: number | undefined,
-  isTimeout: boolean
+  isTimeout: boolean,
+  errorType: string | null | undefined
 ): string {
   // Highest precedence — mirrors DeleteConfirmDialog's errorMessageFor, which
   // also checks `isTimeout` before any status branch. A timeout is NEVER a
   // confirmed rejection, so it must never fall through to committal copy.
   if (isTimeout) {
     return UPLOAD_TIMEOUT_COPY;
+  }
+  // Keyed on `type`, not `status === 409` alone (design.md D3) — an
+  // unrelated 409 (e.g. DELETE's lock timeout) carries no `type` extension
+  // and must NOT render this copy.
+  if (errorType === DUPLICATE_SOURCE_NAME_PROBLEM_TYPE) {
+    return "Ya existe una fuente activa con ese nombre en este proyecto. Elegí otro nombre e intentá de nuevo.";
   }
   if (status === 413) {
     return `El archivo supera el tamaño máximo permitido (${formatMaxBytesLabel(maxBytes)}). Elegí un archivo más chico y volvé a intentar.`;
@@ -190,6 +205,13 @@ export function CreateSourceForm() {
   // that forces this cast). The shape is the same either way.
   const activeErrorStatus = activeIsError
     ? (((isManual ? uploadError : error) as { status?: number } | null)?.status ?? null)
+    : null;
+  // Same structural cast, reading `.type` — the RFC 7807 discriminant
+  // (design.md D3) `ApiError` already carries even without importing
+  // `lib/api/client.ts` (components MUST NOT import that module, same
+  // boundary constraint as `.status` above).
+  const activeErrorType = activeIsError
+    ? (((isManual ? uploadError : error) as { type?: string } | null)?.type ?? null)
     : null;
   // Read the `timeout` marker via the SAME established structural cast
   // SourcesPanel.tsx uses for the delete mutation (design.md D3) — do NOT
@@ -452,7 +474,12 @@ export function CreateSourceForm() {
             data-testid="submit-error-message"
           >
             <p className="text-sm text-danger">
-              {submitErrorMessageFor(activeErrorStatus, formatsData?.max_bytes, activeIsTimeout)}
+              {submitErrorMessageFor(
+                activeErrorStatus,
+                formatsData?.max_bytes,
+                activeIsTimeout,
+                activeErrorType
+              )}
             </p>
           </div>
         )}

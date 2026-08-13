@@ -25,6 +25,54 @@ _FIRST_SUFFIX = 2
 _LAST_SUFFIX = 100
 
 
+class DuplicateSourceNameError(Exception):
+    """Raised when a create/upload request's name conflicts with an active source.
+
+    APPLICATION-level exception (source-duplicate-detection design.md D3) — NOT
+    a domain error and NOT an ``HTTPException``. It is caught by a DEDICATED
+    handler registered in ``api/error_handlers.py``, never by
+    ``_http_exception_handler``: that handler REPLACES any ``HTTPException``
+    detail with a generic whitelist string and forces ``type="about:blank"``
+    (`error_handlers.py`'s ``_GENERIC_HTTP_DETAIL``/``_http_exception_handler``)
+    — an ``HTTPException(409, detail={...})`` CANNOT carry this payload to the
+    client by construction. The dedicated handler builds a
+    ``DuplicateSourceNameProblem`` from the fields below and serializes it
+    directly as ``application/problem+json``.
+
+    Attributes:
+        existing_source_id: Canonical ``id`` of the conflicting row, read from
+            ``ActiveSourceRef`` (never echoed from client input — I-DUP-4-style
+            row-derived identity).
+        existing_source_type: The conflicting row's ``source_type`` — the
+            router/UI uses it to decide whether overwrite is EVER a candidate
+            (only ``manual`` vs ``manual`` via multipart, design.md D6; this
+            batch hardcodes ``overwrite_available=False`` on both call sites
+            regardless — D1b makes it conditional).
+        overwrite_available: Whether the resolving client MAY confirm
+            overwrite. Hardcoded ``False`` in this batch (Commit B) on BOTH
+            call sites — the seam design.md documents becoming real in D1b.
+        suggested_name: The first free ``"<name> (N)"`` candidate (design.md
+            D5), or ``None`` when all 99 candidates (2..100) are taken.
+    """
+
+    def __init__(
+        self,
+        *,
+        existing_source_id: str,
+        existing_source_type: str,
+        overwrite_available: bool,
+        suggested_name: str | None,
+    ) -> None:
+        self.existing_source_id = existing_source_id
+        self.existing_source_type = existing_source_type
+        self.overwrite_available = overwrite_available
+        self.suggested_name = suggested_name
+        super().__init__(
+            f"Duplicate source name conflicts with existing source "
+            f"{existing_source_id!r} (source_type={existing_source_type!r})"
+        )
+
+
 async def suggest_available_name(
     repo: SourceRepositoryPort, project_id: str, base: str
 ) -> str | None:

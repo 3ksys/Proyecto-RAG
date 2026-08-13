@@ -622,6 +622,67 @@ describe("CreateSourceForm — mutation error surfacing", () => {
     expect(screen.getByText(/no tenés permisos/i)).toBeInTheDocument();
   });
 
+  // source-duplicate-detection (Commit B, task 2.10) — INTERIM branch: a 409
+  // duplicate-name conflict must render distinct copy, keyed on `error.type`
+  // (the RFC 7807 discriminant, NOT the 409 status alone — DELETE already
+  // uses 409 for a lock timeout, design.md D3). Replaced by
+  // `DuplicateNameDialog` in Commit C — this branch is deliberately temporary.
+  it("test_create_source_form_shows_duplicate_name_error_copy_on_409_conflict_for_manual_upload", async () => {
+    const user = userEvent.setup();
+    setupMocks({
+      uploadIsError: true,
+      uploadError: {
+        status: 409,
+        type: "https://mobeats.io/problems/duplicate-source-name",
+      },
+    });
+    render(<CreateSourceForm />);
+
+    await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+
+    const message = screen.getByTestId("submit-error-message").textContent;
+    expect(message).toMatch(/ya existe una fuente|nombre duplicado|duplicad/i);
+    // Must be textContent-distinct from the generic fallback copy.
+    expect(message).not.toMatch(/no se pudo crear la fuente/i);
+  });
+
+  it("test_create_source_form_shows_duplicate_name_error_copy_on_409_conflict_for_non_manual_submit", async () => {
+    const user = userEvent.setup();
+    setupMocks({
+      isError: true,
+      error: {
+        status: 409,
+        type: "https://mobeats.io/problems/duplicate-source-name",
+      },
+    });
+    render(<CreateSourceForm />);
+
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    await user.type(nameInput, "Carpeta");
+    const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+    await user.type(folderIdInput, "folder-1");
+
+    const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+    await user.click(submitBtn);
+
+    const message = screen.getByTestId("submit-error-message").textContent;
+    expect(message).toMatch(/ya existe una fuente|nombre duplicado|duplicad/i);
+  });
+
+  it("test_create_source_form_409_lock_timeout_does_not_show_duplicate_copy", async () => {
+    // DELETE's 409 (lock timeout, design.md D3) has NO `type` extension —
+    // the discriminant must be `error.type`, never the bare 409 status, or
+    // an unrelated 409 would wrongly render duplicate-name copy.
+    const user = userEvent.setup();
+    setupMocks({ uploadIsError: true, uploadError: { status: 409 } });
+    render(<CreateSourceForm />);
+
+    await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+
+    const message = screen.getByTestId("submit-error-message").textContent;
+    expect(message).not.toMatch(/ya existe una fuente|nombre duplicado|duplicad/i);
+  });
+
   it("test_create_source_form_shows_generic_error_for_unknown_or_missing_status", async () => {
     const user = userEvent.setup();
     // Simulates a network failure (TypeError from a rejected `fetch`) — no
