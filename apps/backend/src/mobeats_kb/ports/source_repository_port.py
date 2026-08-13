@@ -211,3 +211,72 @@ class SourceRepositoryPort(abc.ABC):
             ``ActiveSourceRef`` for the matched row, or ``None`` when no
             active source in this project matches.
         """
+
+    @abc.abstractmethod
+    async def repoint_manual_payload(
+        self,
+        source_id: str,
+        project_id: str,
+        storage_key: str,
+        config: dict[str, object],
+    ) -> str | None:
+        """Repoint an existing ``manual`` source's payload for an overwrite (design.md D8).
+
+        ``UPDATE sources SET storage_key = ..., config = ..., status = 'queued'
+        WHERE id = :id AND project_id = :pid AND deleted_at IS NULL AND
+        source_type = 'manual' RETURNING id::text`` — the SECOND, commit-time
+        validation of an overwrite (design.md D7's caller-supplied-id check is
+        the FIRST, pre-upload one). This is the ONLY router-owned write to
+        ``sources`` for the overwrite path (I-DUP-1): it never touches
+        ``chunks`` or bumps ``sources.version`` — that stays exclusively the
+        worker's job, behind Fence B (``IngestDocumentUseCase.execute()``,
+        ``ingest_document.py`` re-ingestion branch).
+
+        WHY the router writes ``sources`` at all here (design.md "Preguntas
+        abiertas"): ``DELETE`` purges S3 by ``sources.storage_key``
+        (``api/routers/sources.py``'s ``delete_source``). Without this
+        repoint, an overwrite that changes the filename would leave
+        ``storage_key``/``config`` pointing at the OLD object — a later
+        ``get_object`` during re-ingestion would read the wrong bytes, and a
+        later DELETE would purge the wrong S3 key while orphaning the new one.
+
+        The ``deleted_at IS NULL`` guard makes this write safe against a
+        concurrent DELETE: if the target row was soft-deleted between the
+        router's D7 validation and this UPDATE, the WHERE clause excludes it
+        and 0 rows are returned — the caller (the router) MUST treat that as
+        a 409 stale conflict and MUST NOT enqueue ``ingest_source``.
+        ``source_type = 'manual'`` is defense in depth (D7 already checked it
+        against the ``find_active_by_name`` row) against a TOCTOU where the
+        row's type changed between the two checks — there is no UPDATE path
+        that changes ``source_type`` today, so this can only ever be a
+        redundant guard, never observed to trip.
+
+        Latency (accepted, NOT a correctness issue): two concurrent overwrites
+        of the SAME ``source_id`` both reach this UPDATE, and Postgres row
+        locking means the second one BLOCKS until the first commits or rolls
+        back — there is no ``lock_timeout`` on this statement (unlike
+        ``soft_delete()``'s ``SET LOCAL lock_timeout``, CF-2,
+        ``source_repository.py:112-115``). The second overwrite waits, it does
+        not fail; this is a deliberate, documented, untouched trade-off for
+        this change (design.md "Latencia (aceptado)").
+
+        Args:
+            source_id: Canonical id of the row to repoint — ALWAYS the id read
+                back from ``ActiveSourceRef``/D7's validated match, NEVER the
+                raw client-supplied ``overwrite_source_id`` string (I-DUP-4).
+            project_id: UUID string of the project to scope the WHERE to
+                (defense in depth alongside RLS).
+            storage_key: The NEW raw-bucket key the fresh bytes were just
+                written to (``put_object`` already succeeded when this runs —
+                D4 ordering).
+            config: The NEW ``ManualConfig`` dict (opaque, ``jsonb``) —
+                REPLACES the old ``config`` wholesale, which also clears any
+                stale ``config->>'error'`` from a prior failed attempt.
+
+        Returns:
+            The row's own ``id::text`` (always equal to ``source_id`` when a
+            row matched — RETURNING, never echoed) if exactly one row was
+            repointed, or ``None`` when the WHERE clause matched zero rows
+            (the row died in between: soft-deleted, moved project, or its
+            ``source_type`` changed).
+        """

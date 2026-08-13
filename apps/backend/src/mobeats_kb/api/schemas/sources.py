@@ -131,6 +131,27 @@ class DuplicateSourceNameProblem(ProblemDetail):
     suggested_name: str | None = None
 
 
+class StaleOverwriteConflictProblem(ProblemDetail):
+    """409 conflict body for a fail-closed overwrite validation failure
+    (source-duplicate-detection design.md D7/D8).
+
+    Deliberately NARROWER than ``DuplicateSourceNameProblem``: no
+    ``existing_source_id``/``existing_source_type`` (the client's supplied id
+    failed validation — echoing an ``existing_source_id`` here could either
+    leak a row from another tenant/project when the id happened to parse, or
+    be misleading when it did not parse at all) and no ``suggested_name`` (a
+    stale conflict is not a "pick a free name" situation — the client asked
+    to replace a SPECIFIC row and that intention can no longer be honored,
+    not "this name is taken").
+
+    ``overwrite_available`` is ALWAYS ``false`` here — by construction, this
+    problem is raised exactly because overwrite could not be honored.
+    """
+
+    type: str = "https://mobeats.io/problems/duplicate-source-conflict-stale"
+    overwrite_available: bool = False
+
+
 class ListSourcesResponse(BaseModel):
     """Response body for GET /projects/{project_id}/sources (Phase 2, R-GS-02/R-GS-06).
 

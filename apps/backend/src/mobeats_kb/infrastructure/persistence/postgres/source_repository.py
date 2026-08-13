@@ -69,6 +69,21 @@ _FIND_ACTIVE_BY_NAME_SQL = sa.text(
     "LIMIT 1"
 )
 
+# source-duplicate-detection (design.md D7/D8, I-DUP-1): the ONLY router-owned
+# write to `sources` on the overwrite path — never `chunks`, never `version`.
+# `deleted_at IS NULL` + `source_type = 'manual'` are the SECOND, commit-time
+# validation (D7's find_active_by_name check is the first, pre-upload one):
+# a concurrent DELETE that soft-deletes the row between the two checks makes
+# this UPDATE match zero rows, which the caller MUST map to a 409 stale
+# conflict WITHOUT enqueueing `ingest_source`.
+_REPOINT_MANUAL_PAYLOAD_SQL = sa.text(
+    "UPDATE sources SET storage_key = :storage_key, config = CAST(:config AS jsonb), "
+    "status = 'queued' "
+    "WHERE id = :id AND project_id = :project_id AND deleted_at IS NULL "
+    "AND source_type = 'manual' "
+    "RETURNING id::text"
+)
+
 
 def _is_lock_timeout(exc: sa_exc.DBAPIError) -> bool:
     return getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE_SQLSTATE
@@ -178,3 +193,29 @@ class SQLASourceRepository(SourceRepositoryPort):
         if row is None:
             return None
         return ActiveSourceRef(id=row[0], name=row[1], source_type=row[2], status=row[3])
+
+    async def repoint_manual_payload(
+        self,
+        source_id: str,
+        project_id: str,
+        storage_key: str,
+        config: dict[str, object],
+    ) -> str | None:
+        """UPDATE the row's payload in place for an overwrite (design.md D8).
+
+        See ``SourceRepositoryPort.repoint_manual_payload`` for the full
+        contract, the I-DUP-1 write-boundary reasoning, and the accepted
+        blocking-latency trade-off (no ``lock_timeout`` on this UPDATE,
+        unlike ``soft_delete()``).
+        """
+        result = await self._conn.execute(
+            _REPOINT_MANUAL_PAYLOAD_SQL,
+            {
+                "id": source_id,
+                "project_id": project_id,
+                "storage_key": storage_key,
+                "config": json.dumps(config),
+            },
+        )
+        row = result.fetchone()
+        return row[0] if row is not None else None

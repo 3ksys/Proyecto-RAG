@@ -670,6 +670,142 @@ async def test_duplicate_lookup_orders_by_created_at_then_id_when_multiple_match
 
 
 # ============================================================================
+# repoint_manual_payload() — source-duplicate-detection, design.md D7/D8, I-DUP-1
+# ============================================================================
+
+
+async def test_repoint_manual_payload_updates_storage_key_config_and_status(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """A successful repoint UPDATEs storage_key/config/status and returns id::text.
+
+    design.md D8: this is the ONLY router-owned write to `sources` on the
+    overwrite path — it must never touch `chunks` or `sources.version`
+    (I-DUP-1), which this test proves by construction (the SQL under test has
+    no such side effect) rather than by a negative assertion.
+    """
+    old_key = f"{ORG_A}/some-source-id/old.pdf"
+    source = _make_source(
+        ORG_A, proj_a_id, storage_key=old_key, name=f"Repoint Success {uuid.uuid4().hex[:8]}"
+    )
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+        # Simulate a prior failed attempt leaving a stale 'error' key in config —
+        # the repoint's wholesale config replacement must clear it (design.md D8).
+        await app_conn.execute(
+            sa.text(
+                "UPDATE sources SET status = 'failed', config = config || '{\"error\": \"boom\"}' "
+                "WHERE id = :id"
+            ),
+            {"id": str(source.id.value)},
+        )
+
+    new_key = f"{ORG_A}/{source.id.value}/new.pdf"
+    new_config = {"type": "manual", "filename": "new.pdf", "content_type": "application/pdf"}
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        repointed_id = await SQLASourceRepository(app_conn).repoint_manual_payload(
+            str(source.id.value), proj_a_id, new_key, new_config
+        )
+    assert repointed_id == str(source.id.value)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        row = (
+            await app_conn.execute(
+                sa.text("SELECT storage_key, config, status FROM sources WHERE id = :id"),
+                {"id": str(source.id.value)},
+            )
+        ).fetchone()
+    assert row is not None
+    m = row._mapping
+    assert m["storage_key"] == new_key
+    cfg = m["config"] if isinstance(m["config"], dict) else json.loads(m["config"])
+    assert cfg == new_config, "config must be REPLACED wholesale, clearing the stale 'error' key"
+    assert m["status"] == "queued", "repoint gives honest 'queued' feedback (design.md D8)"
+
+
+async def test_repoint_manual_payload_returns_none_for_soft_deleted_target(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """A soft-deleted target row returns 0 rows / None — the SECOND, commit-time
+    D7/D8 validation. The caller MUST map this to a 409 stale conflict WITHOUT
+    enqueueing `ingest_source` (design.md I-DUP-1 second interleaving).
+    """
+    source = _make_source(ORG_A, proj_a_id, name=f"Repoint Deleted {uuid.uuid4().hex[:8]}")
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+        await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        repointed_id = await SQLASourceRepository(app_conn).repoint_manual_payload(
+            str(source.id.value),
+            proj_a_id,
+            "irrelevant-key",
+            {"type": "manual", "filename": "x.pdf", "content_type": "application/pdf"},
+        )
+    assert repointed_id is None
+
+
+async def test_repoint_manual_payload_returns_none_for_other_project(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """A `project_id` mismatch returns None (defense in depth alongside RLS)."""
+    source = _make_source(ORG_A, proj_a_id, name=f"Repoint Other Project {uuid.uuid4().hex[:8]}")
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        repointed_id = await SQLASourceRepository(app_conn).repoint_manual_payload(
+            str(source.id.value),
+            str(uuid.uuid4()),
+            "irrelevant-key",
+            {"type": "manual", "filename": "x.pdf", "content_type": "application/pdf"},
+        )
+    assert repointed_id is None
+
+
+async def test_repoint_manual_payload_returns_none_for_non_manual_type(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """A non-`manual` target (e.g. `google_drive`) returns None — overwrite is
+    scoped exclusively to `manual` sources (design.md D6/D7).
+    """
+    source = Source(
+        id=SourceId(str(uuid.uuid4())),
+        org_id=OrgId(ORG_A),
+        project_id=ProjectId(proj_a_id),
+        name=f"Repoint Non Manual {uuid.uuid4().hex[:8]}",
+        source_type=SourceType.OPENPROJECT,
+        config={
+            "type": "openproject",
+            "project_identifier": "proj-x",
+            "api_url": "https://openproject.example.com",
+            "api_key": "secret",
+        },
+        created_at=datetime.now(UTC),
+    )
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        repointed_id = await SQLASourceRepository(app_conn).repoint_manual_payload(
+            str(source.id.value),
+            proj_a_id,
+            "irrelevant-key",
+            {"type": "manual", "filename": "x.pdf", "content_type": "application/pdf"},
+        )
+    assert repointed_id is None
+
+
+# ============================================================================
 # is_source_deleted() — web-source-upload-and-delete, design.md D8/9.6
 # ============================================================================
 

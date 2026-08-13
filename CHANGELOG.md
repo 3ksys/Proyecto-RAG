@@ -83,6 +83,13 @@ Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B
   del archivo, I-DUP-2) que en el JSON (`POST .../sources` — chequeo y `INSERT` en la misma
   transacción). Limitación aceptada y documentada, no un defecto a resolver acá — probada
   directamente en `tests/integration/test_duplicate_name_race.py::test_concurrent_same_name_creates_can_both_succeed`.
+- **Dos overwrites simultáneos del mismo `source_id` bloquean, no fallan** (`source-duplicate-detection`) —
+  `repoint_manual_payload` (design.md D8) no tiene `lock_timeout`, a diferencia del `DELETE`
+  (`source_repository.py`, `SET LOCAL lock_timeout` vía `Settings.delete_lock_timeout_ms`, CF-2).
+  El segundo request de overwrite espera a que el primero commitee o haga rollback en vez de
+  recibir un 409 por timeout. Riesgo de latencia aceptado y documentado, no de corrección — la
+  UPDATE guardada (`WHERE ... AND deleted_at IS NULL AND source_type = 'manual'`) sigue siendo
+  segura bajo esa espera.
 
 **CI/CD**
 - **Build siempre-on** — `build:api`/`build:frontend` rebuildean en cada push a `dev`, incluso commits de solo-docs. El filtro por `changes` quedó DIFERIDO: `rules:changes` es inconsistente en los merge commits de `dev` (ver `infra.yml`) → riesgo de deploy stale silencioso. El fix robusto depende del runner in-VPC (abajo).

@@ -36,6 +36,15 @@ class _FakeSourceRepository(SourceRepositoryPort):
     ) -> object | None:  # pragma: no cover
         raise NotImplementedError
 
+    async def repoint_manual_payload(
+        self,
+        source_id: str,
+        project_id: str,
+        storage_key: str,
+        config: dict[str, object],
+    ) -> str | None:  # pragma: no cover - unused here, only find_active_by_name is exercised
+        raise NotImplementedError
+
     async def find_active_by_name(self, project_id: str, name: str) -> ActiveSourceRef | None:
         self.calls.append(name)
         normalized = name.strip().lower()

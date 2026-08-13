@@ -14,6 +14,9 @@ as the SINGLE error format end-to-end (design §1.2, G5).
 | ``DuplicateSourceNameError`` (source-dup.)   | 409  | n/a             | RFC 7807 problem |
 |   detection — dedicated handler, NOT via     |      |                 | +extension members|
 |   ``HTTPException(409)`` (D3)                |      |                 |                  |
+| ``StaleOverwriteConflictError`` (source-dup. | 409  | n/a             | RFC 7807 problem |
+|   detection — fail-closed overwrite id       |      |                 | (D7/D8)          |
+|   validation, D7/D8)                         |      |                 |                  |
 | ``LLMError`` / ``EmbeddingAdapterError``     | 503  | (raw 500)       | RFC 7807 +CORS   |
 | ``Exception`` (catch-all)                   | 500  | (raw 500)       | RFC 7807 problem |
 
@@ -39,8 +42,14 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from mobeats_kb.api.schemas.problem import ProblemDetail
-from mobeats_kb.api.schemas.sources import DuplicateSourceNameProblem
-from mobeats_kb.application.services.source_naming import DuplicateSourceNameError
+from mobeats_kb.api.schemas.sources import (
+    DuplicateSourceNameProblem,
+    StaleOverwriteConflictProblem,
+)
+from mobeats_kb.application.services.source_naming import (
+    DuplicateSourceNameError,
+    StaleOverwriteConflictError,
+)
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
 from mobeats_kb.infrastructure.adapters.embedding.exceptions import EmbeddingAdapterError
@@ -271,6 +280,38 @@ async def _duplicate_source_name_error_handler(
 
 
 # ---------------------------------------------------------------------------
+# 409 — stale/invalid overwrite target (source-duplicate-detection, D7/D8)
+# ---------------------------------------------------------------------------
+
+
+async def _stale_overwrite_conflict_error_handler(
+    request: Request, exc: StaleOverwriteConflictError
+) -> JSONResponse:
+    """409 for a fail-closed overwrite validation failure — a DEDICATED handler,
+    same reasoning as ``_duplicate_source_name_error_handler`` above (design.md
+    D3): an ``HTTPException(409)`` cannot carry the stable ``type`` URI the
+    client discriminates on.
+
+    SECURITY (design.md D7/I-DUP-4): the body carries NO echo of the client's
+    supplied ``overwrite_source_id`` and no ``existing_source_id`` — this
+    branch runs precisely because that id failed independent verification, so
+    nothing about it is safe to affirm back to the caller. The body is
+    uniform regardless of WHICH of ``resolve_overwrite_target``'s four checks
+    failed (malformed UUID, wrong project, wrong type, or no active row at
+    all) — a stale conflict is not an oracle for probing which one it was.
+    """
+    problem = StaleOverwriteConflictProblem(
+        title="Stale overwrite conflict",
+        status=status.HTTP_409_CONFLICT,
+        detail=(
+            "The source you asked to overwrite could no longer be verified. Refresh and try again."
+        ),
+        instance=request.url.path,
+    )
+    return _problem_response(problem)
+
+
+# ---------------------------------------------------------------------------
 # 503 — upstream AI service failures (LLM generation / embedding)
 # ---------------------------------------------------------------------------
 
@@ -338,13 +379,17 @@ def register_exception_handlers(app: FastAPI) -> None:
     5. ``DuplicateSourceNameError`` → 409 with the duplicate-conflict contract
        (source-duplicate-detection, D3) — registered BEFORE the catch-all so
        this specific exception wins by MRO.
-    6. ``Exception`` catch-all → 500 (generic, no stack trace to client)
+    6. ``StaleOverwriteConflictError`` → 409 with the stale-conflict contract
+       (source-duplicate-detection, D7/D8) — also registered BEFORE the
+       catch-all.
+    7. ``Exception`` catch-all → 500 (generic, no stack trace to client)
     """
     app.add_exception_handler(AuthError, _auth_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(ForbiddenError, _forbidden_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)  # type: ignore[arg-type]
     app.add_exception_handler(DuplicateSourceNameError, _duplicate_source_name_error_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(StaleOverwriteConflictError, _stale_overwrite_conflict_error_handler)  # type: ignore[arg-type]
     # AI-service failures → 503 WITH CORS headers (run in ExceptionMiddleware, below CORS).
     # Registered BEFORE the Exception catch-all so the specific bases win by MRO.
     app.add_exception_handler(LLMError, _service_unavailable_handler)

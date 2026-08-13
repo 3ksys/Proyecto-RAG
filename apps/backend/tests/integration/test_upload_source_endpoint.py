@@ -562,3 +562,103 @@ async def test_upload_source_suffix_confirmation_creates_with_transformed_name(
     keys = storage.keys_in(_RAW_BUCKET)
     assert any(body["source_id"] in k for k in keys)
     assert len(queue.calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# source-duplicate-detection — Commit D1a: resolve_overwrite_target fail-closed
+# validation (design.md D7). Pure function — no I/O, no HTTP call, no fixture.
+# D1b (the next commit in this same PR) wires this into the router; NOTHING
+# calls it yet (this file's rollback boundary: reverting D1a removes this
+# primitive and these tests with zero impact on the router above).
+# ---------------------------------------------------------------------------
+
+
+def test_overwrite_stale_conflict_when_id_not_canonical_uuid() -> None:
+    """A non-UUID `overwrite_source_id` fails closed — never silently ignored
+    or treated as "no overwrite requested" (I-DUP-4: never trust the raw
+    client-supplied id).
+    """
+    from mobeats_kb.application.services.source_naming import (
+        StaleOverwriteConflictError,
+        resolve_overwrite_target,
+    )
+    from mobeats_kb.ports.source_repository_port import ActiveSourceRef
+
+    conflicting = ActiveSourceRef(
+        id=str(uuid.uuid4()), name="Informe", source_type="manual", status="completed"
+    )
+    with pytest.raises(StaleOverwriteConflictError):
+        resolve_overwrite_target(conflicting, "not-a-uuid-at-all")
+
+
+def test_overwrite_stale_conflict_when_source_id_from_other_project() -> None:
+    """A syntactically valid UUID that does NOT match the authoritative row's
+    id (e.g. it names a source in a different project) fails closed — the
+    comparison is against the ROW `find_active_by_name` returned, scoped to
+    THIS project, never against an independently-parsed id alone.
+    """
+    from mobeats_kb.application.services.source_naming import (
+        StaleOverwriteConflictError,
+        resolve_overwrite_target,
+    )
+    from mobeats_kb.ports.source_repository_port import ActiveSourceRef
+
+    conflicting = ActiveSourceRef(
+        id=str(uuid.uuid4()), name="Informe", source_type="manual", status="completed"
+    )
+    other_project_source_id = str(uuid.uuid4())  # syntactically valid, but the WRONG row
+    with pytest.raises(StaleOverwriteConflictError):
+        resolve_overwrite_target(conflicting, other_project_source_id)
+
+
+def test_overwrite_stale_conflict_when_target_not_manual_type() -> None:
+    """The authoritative row exists and the id matches, but its `source_type`
+    is not `manual` — overwrite is scoped exclusively to manual/manual
+    (design.md D6/D7), so this fails closed even on an id match.
+    """
+    from mobeats_kb.application.services.source_naming import (
+        StaleOverwriteConflictError,
+        resolve_overwrite_target,
+    )
+    from mobeats_kb.ports.source_repository_port import ActiveSourceRef
+
+    matching_id = str(uuid.uuid4())
+    conflicting = ActiveSourceRef(
+        id=matching_id, name="Informe", source_type="google_drive", status="completed"
+    )
+    with pytest.raises(StaleOverwriteConflictError):
+        resolve_overwrite_target(conflicting, matching_id)
+
+
+def test_overwrite_stale_conflict_when_target_row_missing() -> None:
+    """No active row matches the name at all (`conflicting is None`) — the
+    client's overwrite intention has nothing left to target. MUST fail closed,
+    never silently fall back to a normal create (the prompt's explicit
+    invariant: no silent proceed on any D7 check failure).
+    """
+    from mobeats_kb.application.services.source_naming import (
+        StaleOverwriteConflictError,
+        resolve_overwrite_target,
+    )
+
+    with pytest.raises(StaleOverwriteConflictError):
+        resolve_overwrite_target(None, str(uuid.uuid4()))
+
+
+def test_overwrite_resolves_to_the_rows_canonical_id_on_success() -> None:
+    """A valid match returns the ROW's id (never re-derived from the client
+    string) — I-DUP-4: everything downstream must anchor on the row's id.
+    """
+    from mobeats_kb.application.services.source_naming import resolve_overwrite_target
+    from mobeats_kb.ports.source_repository_port import ActiveSourceRef
+
+    canonical_id = str(uuid.uuid4())
+    conflicting = ActiveSourceRef(
+        id=canonical_id, name="Informe", source_type="manual", status="completed"
+    )
+    # A non-canonical alias of the SAME id (upper-case, no hyphens) must still
+    # resolve — uuid.UUID() canonicalizes it before comparison — but the
+    # RETURNED value is always the row's own canonical string, never the alias.
+    alias = canonical_id.replace("-", "").upper()
+    resolved = resolve_overwrite_target(conflicting, alias)
+    assert resolved == canonical_id
