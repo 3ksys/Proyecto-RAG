@@ -403,6 +403,16 @@ def register_exception_handlers(app: FastAPI) -> None:
     app.add_exception_handler(ForbiddenError, _forbidden_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)  # type: ignore[arg-type]
+    # The two 409 registrations below carry `# type: ignore[arg-type]`, so mypy
+    # verifies NEITHER. Deleting one, or reordering it behind the `Exception`
+    # catch-all, silently turns its contract into a 500 with
+    # `type="about:blank"` — which the frontend cannot discriminate, so the user
+    # would get committal copy for a request that changed nothing. Both are
+    # therefore pinned by HTTP-level tests that assert the status AND the `type`
+    # URI: `test_upload_source_endpoint.py`'s
+    # `test_upload_source_duplicate_conflict_detected_before_reading_bytes` and
+    # its `test_stale_overwrite_over_http_*` block
+    # (SEV-STALE-409-CONTRACT-UNTESTED). Do not remove those tests.
     app.add_exception_handler(DuplicateSourceNameError, _duplicate_source_name_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StaleOverwriteConflictError, _stale_overwrite_conflict_error_handler)  # type: ignore[arg-type]
     # AI-service failures → 503 WITH CORS headers (run in ExceptionMiddleware, below CORS).

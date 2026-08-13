@@ -17,6 +17,7 @@ multipart -> 4xx, not 500).
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -820,11 +821,333 @@ async def test_overwrite_filename_change_retains_previous_raw_object(
 
 
 # ---------------------------------------------------------------------------
+# SEV-STALE-409-CONTRACT-UNTESTED (review lens `review-reliability`, RELI-001)
+#
+# THE GAP THESE TESTS CLOSE: every one of D7's four fail-closed checks, and the
+# D8 commit-time check, were exercised ONLY as `pytest.raises` around a direct
+# call to the pure `resolve_overwrite_target` (see the block below). NOTHING
+# drove a failing `overwrite_source_id` through the REAL endpoint, so the
+# `StaleOverwriteConflictError` -> HTTP 409 half of the contract — the status
+# code, the stable `type` URI, and the absence of an enqueue — was pinned by no
+# test at all. `grep -rn "duplicate-source-conflict-stale" tests/` returned zero
+# hits.
+#
+# WHY THAT MATTERS MORE THAN ORDINARY COVERAGE DEBT: the handler registration
+# (`error_handlers.py`'s `add_exception_handler(StaleOverwriteConflictError,
+# ...)`) carries `# type: ignore[arg-type]`, so mypy cannot verify it. Delete
+# that line, reorder it behind the `Exception` catch-all, or rename/move the
+# class, and every stale overwrite silently becomes a 500 via
+# `_internal_error_handler`. The frontend discriminates strictly on the `type`
+# URI, and a 500 carries `type="about:blank"` — so the user would get the
+# committal "No se pudo crear la fuente" copy instead of the actionable
+# refresh-and-retry copy. THE FULL BACKEND SUITE WOULD HAVE STAYED GREEN.
+#
+# The asymmetry is the evidence: the SIBLING handler, registered on the line
+# immediately above with the same `# type: ignore`, IS covered over HTTP (see
+# `test_upload_source_duplicate_conflict_detected_before_reading_bytes` above
+# and `test_api_endpoints.py`'s own assertion on the duplicate-name `type`).
+#
+# THE `type` URI IS READ FROM THE PRODUCTION SCHEMA, never retyped here — a
+# literal copy in the test would drift silently the moment the constant moves,
+# which is the very failure mode being pinned.
+# ---------------------------------------------------------------------------
+
+
+def _stale_conflict_type() -> str:
+    """The stable `type` URI, read from the PRODUCTION schema's own default."""
+    from mobeats_kb.api.schemas.sources import StaleOverwriteConflictProblem
+
+    default = StaleOverwriteConflictProblem.model_fields["type"].default
+    assert isinstance(default, str)
+    return default
+
+
+async def test_stale_overwrite_over_http_returns_409_when_target_row_missing(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D7 check 2 over HTTP: no active row matches the name at all, so the
+    client's overwrite intention has nothing left to target.
+
+    This is also the MOST LIKELY real-world stale case (RELI-002): the user
+    confirmed overwrite against a name that has since become FREE. Fails
+    closed — never a silent fall-through to a normal create, which would
+    surprise the user with a brand-new row under the name they meant to
+    replace.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    before = await _count_sources(app_conn)
+
+    # No source with this name exists — nothing to overwrite.
+    resp = _upload(
+        client,
+        name=f"Never Existed {uuid.uuid4().hex[:8]}",
+        overwrite_source_id=str(uuid.uuid4()),
+        content=b"bytes that must never be written",
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+    body = resp.json()
+    assert body["type"] == _stale_conflict_type(), (
+        "a stale overwrite MUST carry the dedicated stable type URI — the "
+        "frontend discriminates on it, and a 500's about:blank would render "
+        "committal copy for a request that wrote nothing"
+    )
+    assert body["status"] == 409
+    assert body["overwrite_available"] is False
+
+    # SECURITY (D7/I-DUP-4): the body must NOT echo the client's supplied id
+    # back, nor affirm any existing_source_id — this branch runs precisely
+    # because that id failed independent verification.
+    assert "existing_source_id" not in body
+    assert "suggested_name" not in body
+
+    assert queue.calls == [], "a stale overwrite must NEVER enqueue an ingestion job"
+    assert await _count_sources(app_conn) == before, (
+        "a stale overwrite must never insert a new source row (I-DUP-4: never "
+        "silently downgrade to a create)"
+    )
+    assert storage.put_calls == [], (
+        "D7 fails closed BEFORE the row is repointed, so no byte may be written"
+    )
+
+
+async def test_stale_overwrite_over_http_returns_409_when_id_does_not_match_row(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D7 check 4 over HTTP: the name DOES resolve to an active manual row, but
+    the client-supplied id names a different one (e.g. a source the user was
+    looking at in another project, or a stale id from a cached list).
+
+    Mechanism-distinct from the test above: there `conflicting is None`, here
+    `conflicting` is a real row and the ID COMPARISON is what rejects.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Wrong Id {uuid.uuid4().hex[:8]}"
+    real_id = await _seed_manual_source(app_conn, name=name)
+    before = await _count_sources(app_conn)
+
+    wrong_id = str(uuid.uuid4())
+    assert wrong_id != real_id
+    resp = _upload(client, name=name, overwrite_source_id=wrong_id, content=b"never written")
+
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["type"] == _stale_conflict_type()
+    # The response is UNIFORM across all four D7 checks by design — it is not an
+    # oracle for WHICH check tripped. Same body as the missing-row case above.
+    assert body["overwrite_available"] is False
+    assert "existing_source_id" not in body
+
+    assert queue.calls == []
+    assert storage.put_calls == []
+    assert await _count_sources(app_conn) == before
+
+
+async def test_stale_overwrite_over_http_returns_409_when_target_is_not_manual(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D7 check 3 over HTTP: the id matches the authoritative row exactly, but
+    that row is not `manual` — overwrite is scoped to manual/manual (D6/D7).
+
+    A caller who forged `overwrite_source_id` from a `google_drive` row's id
+    (both are visible via `GET .../sources` at the same RBAC tier) must not be
+    able to repoint it through the multipart endpoint.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Not Manual {uuid.uuid4().hex[:8]}"
+    existing_id = str(uuid.uuid4())
+    drive_source = Source(
+        id=SourceId(existing_id),
+        org_id=OrgId(_ORG_ID),
+        project_id=ProjectId(_PROJECT_ID),
+        name=name,
+        source_type=SourceType.GOOGLE_DRIVE,
+        config={"type": "google_drive", "folder_id": "abc123"},
+        created_at=datetime.now(UTC),
+    )
+    async with app_conn.begin():
+        await _set_org(app_conn, _ORG_ID)
+        await SQLASourceRepository(app_conn).insert(drive_source)
+    before = await _count_sources(app_conn)
+
+    # The id is CORRECT — it names exactly the row `find_active_by_name`
+    # resolved. Only the `source_type` check rejects it.
+    resp = _upload(client, name=name, overwrite_source_id=existing_id, content=b"never written")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["type"] == _stale_conflict_type()
+    assert queue.calls == []
+    assert storage.put_calls == []
+    assert await _count_sources(app_conn) == before
+
+
+async def test_stale_overwrite_over_http_returns_409_when_id_is_not_a_uuid(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D7 check 1 over HTTP: an unparseable `overwrite_source_id`.
+
+    MUST be a 409 stale conflict, NOT a 422 — the part is read with
+    `form.get(...)`, never a declared `Form(...)` field, so FastAPI's own
+    validation never sees it (D7/SEV-001: this handler must be the ONLY code
+    that ever resolves `request.form()`). It must also not be silently ignored
+    as "no overwrite requested", which would create a second row under a name
+    the client meant to replace.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Bad Uuid {uuid.uuid4().hex[:8]}"
+    await _seed_manual_source(app_conn, name=name)
+    before = await _count_sources(app_conn)
+
+    resp = _upload(
+        client, name=name, overwrite_source_id="not-a-uuid-at-all", content=b"never written"
+    )
+
+    assert resp.status_code == 409, (
+        f"an unparseable overwrite id must fail closed as a stale conflict, "
+        f"never 422 and never a silent create — got {resp.status_code}: {resp.text}"
+    )
+    assert resp.json()["type"] == _stale_conflict_type()
+    assert queue.calls == []
+    assert storage.put_calls == []
+    assert await _count_sources(app_conn) == before
+
+
+async def test_stale_overwrite_over_http_logs_a_warning_with_the_storage_key(
+    upload_client: Any,
+    app_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """SEV-OVERWRITE-UNOBSERVABLE: a failed overwrite MUST leave a record at
+    WARNING or above, carrying the `storage_key`.
+
+    Before this, the handler logged NOTHING (unlike every other non-trivial
+    handler in `error_handlers.py`) and the only record of the S3 write was
+    `logger.info` — and `mobeats_kb.*` INFO records are DROPPED in this process,
+    since nothing under `apps/backend/src` configures a handler. So a
+    five-step overwrite could fail after touching S3 and produce zero
+    observable output: an operator could not answer "did this ever happen",
+    could not count occurrences, and could not enumerate which keys were
+    affected. `caplog` is pinned at WARNING deliberately — an INFO-level
+    assertion would pass while production stayed blind.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, _storage, _queue = upload_client
+    name = f"Warn Log {uuid.uuid4().hex[:8]}"
+    await _seed_manual_source(app_conn, name=name)
+
+    with caplog.at_level("WARNING"):
+        resp = _upload(
+            client, name=name, overwrite_source_id=str(uuid.uuid4()), content=b"never written"
+        )
+
+    assert resp.status_code == 409, resp.text
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings, (
+        "a stale overwrite conflict emitted NOTHING at WARNING or above — it is "
+        "invisible in production, since mobeats_kb.* INFO is dropped in this process"
+    )
+    rendered = " | ".join(r.getMessage() for r in warnings)
+    assert "stale overwrite" in rendered.lower(), rendered
+
+
+async def test_stale_overwrite_at_d8_commit_check_returns_409_over_http(
+    upload_client: Any,
+    app_conn: AsyncConnection,
+    app_engine_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The D8 commit-time branch over HTTP: `repoint_manual_payload` matches
+    ZERO rows (a DELETE won the race after D7 validated the row).
+
+    Mechanism-distinct from the four D7 tests above: those all reject BEFORE
+    the router's second transaction opens. This one passes D7 and is rejected
+    by the repoint's own `WHERE ... AND deleted_at IS NULL`. It reaches the
+    SAME handler and MUST produce the same uniform 409 contract.
+
+    The DELETE is simulated by soft-deleting the row through the production
+    repository between the two checks, via a sessionmaker whose SECOND checkout
+    (the repoint transaction) is preceded by that soft-delete — the same
+    window scenario (g) in `test_ingest_delete_race.py` pins, asserted here for
+    its HTTP-visible contract rather than its S3 side effects.
+    """
+    _raise_upload_cap(monkeypatch)
+    from mobeats_kb.api.main import app
+
+    client, storage, queue = upload_client
+    name = f"D8 Zero Rows {uuid.uuid4().hex[:8]}"
+    existing_id = await _seed_manual_source(app_conn, name=name)
+
+    inner_sm = app.dependency_overrides[get_sessionmaker]()
+    state = {"calls": 0, "fired": False}
+
+    class _SoftDeleteBetweenChecks:
+        """Soft-deletes the target as the router's FIRST (D7) transaction exits,
+        so the SECOND (repoint) transaction sees zero matching rows."""
+
+        def __call__(self) -> Any:
+            state["calls"] += 1
+            fire = state["calls"] == 1 and not state["fired"]
+            inner = inner_sm()
+
+            class _Ctx:
+                async def __aenter__(self) -> Any:
+                    return await inner.__aenter__()
+
+                async def __aexit__(self, *exc: Any) -> Any:
+                    result = await inner.__aexit__(*exc)
+                    if fire:
+                        state["fired"] = True
+                        # A FRESH engine/connection: this runs inside the
+                        # TestClient's OWN event loop (its portal thread), so
+                        # touching `app_conn` here would raise "attached to a
+                        # different loop".
+                        eng = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+                        try:
+                            async with eng.connect() as conn:
+                                async with conn.begin():
+                                    await _set_org(conn, _ORG_ID)
+                                    await SQLASourceRepository(conn).soft_delete(
+                                        existing_id, _PROJECT_ID
+                                    )
+                        finally:
+                            await eng.dispose()
+                    return result
+
+            return _Ctx()
+
+    # `get_sessionmaker` is a dependency that RETURNS the sessionmaker, so the
+    # override must hand back the wrapper itself — not call it.
+    wrapper = _SoftDeleteBetweenChecks()
+    app.dependency_overrides[get_sessionmaker] = lambda: wrapper
+    resp = _upload(client, name=name, overwrite_source_id=existing_id, content=b"v2 bytes")
+
+    assert state["fired"], "the soft-delete never fired — the D8 window was not exercised"
+    assert resp.status_code == 409, (
+        f"the D8 zero-rows branch MUST reach the stale-conflict handler over "
+        f"HTTP, not the 500 catch-all — got {resp.status_code}: {resp.text}"
+    )
+    body = resp.json()
+    assert body["type"] == _stale_conflict_type()
+    assert body["overwrite_available"] is False
+    assert queue.calls == [], "the D8 branch must NOT enqueue (design.md D8)"
+    assert storage.put_calls == [], (
+        "repoint-first (SEV-S3-RESURRECTION): a repoint that matched zero rows "
+        "must not have written any byte"
+    )
+
+
+# ---------------------------------------------------------------------------
 # source-duplicate-detection — Commit D1a: resolve_overwrite_target fail-closed
 # validation (design.md D7). Pure function — no I/O, no HTTP call, no fixture.
-# D1b (the next commit in this same PR) wires this into the router; NOTHING
-# calls it yet (this file's rollback boundary: reverting D1a removes this
-# primitive and these tests with zero impact on the router above).
+# The HTTP-level half of this same contract is pinned by the
+# `test_stale_overwrite_over_http_*` block above (SEV-STALE-409-CONTRACT-
+# UNTESTED): these prove the CHECKS, those prove the RESPONSE.
 # ---------------------------------------------------------------------------
 
 
