@@ -636,6 +636,12 @@ async def upload_source(
        (``source_repository.py`` hardcodes that status) — indistinguishable
        from a slow queue. Compensate by marking the row ``failed`` in a
        SECOND, independently committed transaction, then re-raise (-> 500).
+       FIXD-1: the SAME compensation applies to a ``put_object`` that fails
+       after the overwrite branch's ``repoint_manual_payload`` committed —
+       that UPDATE also sets ``status = 'queued'``, so the row would be just
+       as permanently stuck, pointing at an object that never landed. Both
+       committed-then-failed paths compensate; the create branch's
+       ``put_object`` does NOT, because no row exists yet to compensate.
 
     Security: ``org_id`` ALWAYS from claims (never the request body); the
     storage key prefix is ``{org_id}/...`` and ``sanitize_filename`` rejects
@@ -815,17 +821,30 @@ async def upload_source(
             # already documents for concurrent overwrites.
             #
             # D4's S3-first ordering exists to avoid an orphaned ROW (a `sources`
-            # row whose bytes never landed, permanently stuck 'queued'). This
-            # branch INSERTS NO ROW, so that rationale does not bind it. The
+            # row whose bytes never landed, permanently stuck 'queued'). An
+            # earlier version of this comment argued that "this branch INSERTS NO
+            # ROW, so that rationale does not bind it" — that was a CATEGORY
+            # ERROR (FIXD-1). D4 guards against a row whose bytes never landed,
+            # and a REPOINTED row whose bytes never landed is the SAME hazard on
+            # an UPDATE instead of an INSERT: `repoint_manual_payload` sets
+            # `status = 'queued'` and COMMITS, so the row is left exactly as
+            # stuck as D4's orphan would be — and worse in one respect, since the
+            # committed repoint has already discarded the pointer to the PREVIOUS
+            # payload, making the old version unreachable through the row. The
             # create path below keeps D4 unchanged.
             #
-            # The accepted failure mode inverts accordingly: a put_object that
-            # fails AFTER a successful repoint leaves the row pointing at a key
-            # whose object is missing, with `status='queued'`. The 500 that
-            # propagates is the operator's signal, the enqueue never runs (so
-            # the worker never reads the missing key), and a re-upload repoints
-            # it again. That is strictly preferable to silently defeating a
-            # completed purge, which produced NO signal at all.
+            # The failure mode is therefore COMPENSATED, not accepted: a
+            # put_object that fails after a successful repoint marks the row
+            # `failed` in a SECOND, independently committed transaction and
+            # re-raises (-> 500), exactly as the enqueue path does below
+            # (D12/MF-07, handler docstring point 8). Leaving it at 'queued'
+            # would be indistinguishable from a slow queue forever
+            # (`SourceList.tsx` paints `queued` as ordinary processing), which
+            # this very handler already declares unacceptable. The enqueue never
+            # runs, so the worker never reads the missing key, and a re-upload
+            # repoints it again. What repoint-first buys remains intact: no byte
+            # is ever written for an overwrite whose target a concurrent DELETE
+            # already purged.
             async with sm() as session:
                 async with session.begin():
                     conn = await session.connection()
@@ -850,15 +869,50 @@ async def upload_source(
                     storage_key,
                 )
                 raise StaleOverwriteConflictError(stage="d8-repoint", storage_key=storage_key)
-            await _put_raw_object(
-                storage,
-                bucket=settings.storage_bucket_raw,
-                key=storage_key,
-                data=raw_bytes,
-                content_type=content_type,
-                org_id=claims.org_id,
-                source_id=source_id,
-            )
+            try:
+                await _put_raw_object(
+                    storage,
+                    bucket=settings.storage_bucket_raw,
+                    key=storage_key,
+                    data=raw_bytes,
+                    content_type=content_type,
+                    org_id=claims.org_id,
+                    source_id=source_id,
+                )
+            except Exception:
+                # FIXD-1 — the repoint above ALREADY COMMITTED `storage_key`,
+                # `config` and `status = 'queued'`. Without this branch the row
+                # would stay 'queued' forever while pointing at an object that
+                # does not exist: indistinguishable from a slow queue, and with
+                # the previous payload's pointer already discarded. Same
+                # compensation shape as the enqueue path below (D12/MF-07): a
+                # SECOND, independently committed transaction, then re-raise.
+                # `storage_key` is logged on purpose — it is what an operator
+                # needs to locate the inconsistency (`_put_raw_object` already
+                # logs at ERROR, but this line records the DB-side consequence).
+                logger.exception(
+                    "upload_source: put_object failed after the overwrite repoint "
+                    "committed — marking source failed (org_id=%s source_id=%s "
+                    "bucket=%s key=%s)",
+                    claims.org_id,
+                    source_id,
+                    settings.storage_bucket_raw,
+                    storage_key,
+                )
+                async with sm() as put_fail_session:
+                    async with put_fail_session.begin():
+                        put_fail_conn = await put_fail_session.connection()
+                        await set_tenant_guc(put_fail_conn, claims)
+                        await SQLAChunkRepository(put_fail_conn).update_source_status(
+                            source_id,
+                            "failed",
+                            error_message=(
+                                "Failed to upload the raw object after the source was "
+                                "repointed to the new payload; the stored storage_key "
+                                "has no object behind it. Re-upload to repoint it again."
+                            ),
+                        )
+                raise
         else:
             # CREATE: D4 ordering — put_object BEFORE the row exists. A failure
             # here propagates to the 500 catch-all with ZERO rows created, so

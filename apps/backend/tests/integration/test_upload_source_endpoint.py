@@ -1143,6 +1143,89 @@ async def test_stale_overwrite_at_d8_commit_check_returns_409_over_http(
 
 
 # ---------------------------------------------------------------------------
+# FIXD-1: the overwrite branch's put_object failure MUST compensate the
+# already-committed repoint. Same shape as D12's enqueue compensation above.
+# ---------------------------------------------------------------------------
+
+
+async def test_overwrite_put_object_failure_after_repoint_marks_source_failed(
+    upload_client: Any,
+    app_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FIXD-1: `put_object` failing AFTER the repoint committed must compensate.
+
+    THE DEFECT THIS PINS. `repoint_manual_payload` sets `storage_key`, `config`
+    AND `status = 'queued'` (`source_repository.py`'s
+    `_REPOINT_MANUAL_PAYLOAD_SQL`) and its transaction COMMITS. Since the
+    overwrite branch was reordered to repoint -> put_object
+    (SEV-S3-RESURRECTION), a `put_object` that raises leaves that committed row
+    at `status='queued'` pointing at a `storage_key` whose object does not
+    exist — and the enqueue-time compensation at the bottom of the handler is
+    never reached, because the exception propagates before it.
+
+    WHY THAT IS UNACCEPTABLE, in this file's OWN words: the handler docstring's
+    point 8 (D12/MF-07) already states that a row stuck at `status='queued'` is
+    "indistinguishable from a slow queue" and MUST be compensated in a second,
+    independently committed transaction. The reordering produced exactly that
+    state one statement earlier. It is worse here than on the create path in
+    one specific respect: the committed repoint has ALREADY discarded the
+    pointer to the previous payload, so the old version is unreachable through
+    the row — and `SourceList.tsx` paints `queued` as muted/gray, i.e.
+    indistinguishable from ordinary processing, forever.
+
+    NOT the same hazard as the create path's D4 ordering, and NOT excused by
+    "this branch inserts no row": D4 guards against a row whose bytes never
+    landed, and a REPOINTED row whose bytes never landed is that same hazard on
+    an UPDATE instead of an INSERT.
+
+    The WARNING record must carry the `storage_key` so an operator can locate
+    the inconsistency (`mobeats_kb.*` INFO is dropped in this process).
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Put Fail After Repoint {uuid.uuid4().hex[:8]}"
+    existing_id = await _seed_manual_source(app_conn, name=name)
+
+    before = await _count_sources(app_conn)
+    storage._raise_on_put = True
+
+    with caplog.at_level("WARNING"):
+        resp = _upload(
+            client,
+            name=name,
+            overwrite_source_id=existing_id,
+            filename="v2.txt",
+            content=b"v2 bytes that never land",
+        )
+
+    assert resp.status_code == 500, resp.text
+    assert await _count_sources(app_conn) == before, "overwrite must never INSERT a row"
+    assert queue.calls == [], "a failed put_object must never enqueue an ingestion job"
+
+    row = await _fetch_source_row(app_conn, existing_id)
+    assert row is not None
+    assert row._mapping["status"] == "failed", (
+        f"FIXD-1: the repoint committed `status='queued'` and then put_object "
+        f"failed, so the row points at a storage_key whose object does not "
+        f"exist. It MUST be compensated to 'failed' in a second, independently "
+        f"committed transaction (the same remedy the handler docstring's point 8 "
+        f"already prescribes for the enqueue path) — got "
+        f"{row._mapping['status']!r}, which is indistinguishable from a slow "
+        f"queue and stays that way forever"
+    )
+
+    records = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert records, "a repointed row whose bytes never landed emitted nothing at WARNING+"
+    rendered = " | ".join(r.getMessage() for r in records)
+    assert row._mapping["storage_key"] in rendered, (
+        f"the WARNING/ERROR record must carry the storage_key so an operator can "
+        f"find the inconsistent object; got: {rendered}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # source-duplicate-detection — Commit D1a: resolve_overwrite_target fail-closed
 # validation (design.md D7). Pure function — no I/O, no HTTP call, no fixture.
 # The HTTP-level half of this same contract is pinned by the
