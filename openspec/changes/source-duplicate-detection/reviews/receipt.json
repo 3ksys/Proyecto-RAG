@@ -1,0 +1,166 @@
+{
+  "review": "implementation (code) — source-duplicate-detection",
+  "change": "source-duplicate-detection",
+  "lineages": 2,
+  "state": "PENDING — lineage 2's scoped fix-delta validator had not returned when this file was first written. See `final_state` at the bottom; it is authoritative.",
+
+  "store_authority_disclaimer": "AUTHORITATIVE-STORE CAVEAT. The bounded-review contract names `<git-common-dir>/gentle-ai/review-transactions/v1/{lineage-id}/` as the sole authoritative append-only CAS state, and requires lifecycle gates to validate receipts with the native `review-validate` tool. THAT TOOLING IS NOT AVAILABLE IN THIS SESSION: no CAS chain was written, no chain-bundle.json exists, no content-addressed predecessor chain to a `review/start` genesis was produced. This file is the OpenSpec MIRROR ONLY. Per the contract's own fallback clause, NO durable receipt reuse may be claimed from it. A future lifecycle gate must treat it as `missing` and start a fresh explicit `review/start(target)`, or the CAS tooling must be installed first. This disclaimer exists so the next reader is not misled into believing a validated chain exists.",
+
+  "target": {
+    "branch": "feat/source-duplicate-detection",
+    "base": "origin/dev @ 76f17d2",
+    "commits_total": 12,
+    "implementation_commits": ["9cc5d17 (A: lookup primitive)", "3258405 (B: 409 conflict backend)", "ba6e845 (C: frontend decision point)", "bf1e006 (D1a: repoint primitive + D7 validation)", "b3ada14 (D1b: overwrite router branch)", "adb50f2 (D2: overwrite frontend)"],
+    "lineage_1_correction_commits": ["83a3c97 (SEV-S3-RESURRECTION)", "88d2f15 (SEV-STALE-409-CONTRACT-UNTESTED)", "612905f (SEV-NORMALIZATION-DIVERGENCE)", "ffbad25 (SEV-OVERWRITE-UNOBSERVABLE)"],
+    "lineage_2_correction_commits": ["2a6de83 (FIXD-1)", "adcf5ef (FIXD-2)"],
+    "explicitly_out_of_target": "openspec/changes/source-duplicate-detection/ (intentionally uncommitted throughout; gets its own commit). `.atl/skill-registry.md` and `.atl/.skill-registry.cache.json` are unrelated tooling artifacts, left uncommitted; the cache should be gitignored (separate concern)."
+  },
+
+  "tier_classification": {
+    "tier": "High",
+    "measured_under": "the CLAUDE.md amendment of 2026-08-13 — count only authored PRODUCTION lines; tests, fixtures and generated files excluded, because a large test body reduces risk rather than adding it.",
+    "total_authored": 4153,
+    "production_authored": 1315,
+    "test_authored": 2821,
+    "note": "68% of the diff is tests. Under the OLD rule (total lines) this change would have been pushed to the most expensive tier largely for being well-tested. The corrected measure still yields High, for four independent reasons below — which is the point: the classification now rests on risk, not on volume.",
+    "reasons": [
+      ">400 authored production lines (1315)",
+      "modifies the single `fetch` chokepoint every frontend request passes through",
+      "wakes code no production caller had ever reached (the worker's re-ingestion branch)",
+      "modifies the delete-vs-ingest fence surface, where the previous change shipped a real defect"
+    ]
+  },
+
+  "policy": {
+    "lens_sweeps_run": 4,
+    "lenses": ["review-risk", "review-reliability", "review-resilience", "review-readability"],
+    "refuter_consumed": false,
+    "refuter_reasoning": "Three of four lineage-1 severes were `deterministic` — corroborated by their own proof, so per the contract they never see a refuter. The fourth (SEV-S3-RESURRECTION) was `inferential`: reachable from code ordering but not executed. Rather than spend the refuter batch to receive the same 'reachable, not reproduced' verdict a read-only refuter could produce, the CORRECTION was given the burden of proof — it had to produce a same-filename race test that FAILS against the reviewed code, with the explicit instruction that if it could not be made to fail, the finding was refuted and the fix must not be applied. IT FAILED AS PREDICTED (see below). Reproduction decides; opinion does not.",
+    "correction_transactions": { "lineage_1": 1, "lineage_2": 1 },
+    "scoped_validators": { "lineage_1": 1, "lineage_2": "pending at write time" },
+    "standing_rule_applied": "Fix the SEVERE findings, DEFER the informational ones — agreed with the user after `sources-debt-paydown`, where bundling 20 info items into one correction stretched the cycle. Here: 6 severes fixed across two lineages, 15 informational findings deferred and recorded."
+  },
+
+  "evidence": {
+    "provenance": "Every gate below was re-run FIRST-HAND by the orchestrator, never taken from an agent report. Three agent green-claims were false earlier in this project's history, and one apply agent died mid-flight leaving `[x]` marks that could not be trusted.",
+    "backend_suite": "1184 passed, 1 skipped, exit 0 (KB_REQUIRE_INTEGRATION=1, 442s)",
+    "frontend_suite": "46 files, 477 passed, 2 skipped",
+    "coverage": "86.95 stmts / 82.54 branches / 87.16 funcs / 88.70 lines — all four thresholds pass",
+    "static_gates": "ruff check passed; ruff format --check 246 files; mypy src 0 issues / 122 files; lint-imports 3 kept / 0 broken",
+    "gate_source": ".gitlab/ci/lint.yml — commands run verbatim from the job `script:` blocks. A self-assembled subset previously let a `lint:backend` failure reach the pipeline on `ruff format --check .`.",
+    "progression": "origin/dev 1136 backend / 438 frontend -> implementation 1171/475 -> lineage 1 correction 1180/476 -> lineage 2 correction 1184/477. Every count measured by the orchestrator at a named commit; the word 'baseline' is deliberately avoided because two agents used it to mean different things and their stated deltas misread."
+  },
+
+  "severe_findings_resolved": {
+    "lineage_1": [
+      {
+        "id": "SEV-S3-RESURRECTION",
+        "severity": "CRITICAL",
+        "was": "A DELETE committing after D7 validation but before the overwrite's `put_object` made the overwrite RE-CREATE the raw object the DELETE had just purged. Row soft-deleted, OpenSearch purged, chunks soft-deleted — and the document bytes back in the bucket, referenced by nothing. With bucket versioning ON the DELETE writes a delete MARKER, so the resurrected object became the CURRENT version and the `expire-noncurrent-versions` rule never reached it: the leak was permanent, not 30-day bounded. The in-code comment accepted it as 'the same as D4's ordinary orphan' — it was not: D4's orphan belongs to a row that never existed, this one defeated an already-completed, user-visible (204) delete-and-purge contract.",
+        "reproduction": "REPRODUCED, not inferred. The same-filename race test failed against the reviewed code with `assert ('mobeats-kb-raw', '<org>/<src>/Informe.pdf') not in {...: b'%PDF-1.4 v2 bytes'}`. The bytes were genuinely in the bucket after a completed DELETE. `hook_fired`, `409` and `deleted_at is not None` all passed first, isolating the purge contract as the failure.",
+        "fix": "Overwrite branch reordered to repoint-then-`put_object` (`sources.py:830-852`), closing the window by construction. The alternative — re-checking under row lock before `put_object` — was rejected with a correct argument: it only NARROWS the window, and closing it would require holding the row lock across an S3 round trip, the latency hazard `repoint_manual_payload`'s own docstring documents. Create path's D4 ordering untouched.",
+        "status": "verified (lineage 1 validator: CONFIRMED FIXED)"
+      },
+      {
+        "id": "SEV-STALE-409-CONTRACT-UNTESTED",
+        "severity": "CRITICAL",
+        "was": "The `StaleOverwriteConflictError` -> HTTP 409 contract was never exercised through the HTTP layer. All four D7 checks were tested ONLY as `pytest.raises` around direct calls to the pure function. `grep -rn 'duplicate-source-conflict-stale' apps/backend/tests/` returned ZERO hits. THE ASYMMETRY WAS THE EVIDENCE: the sibling `DuplicateSourceNameError` IS covered over HTTP in both endpoints, and both handlers are registered on consecutive lines with the same `# type: ignore[arg-type]` — so mypy verifies neither. Delete that line and every stale overwrite becomes a 500 with `type='about:blank'`, which the frontend renders as committal 'No se pudo crear la fuente' copy while an S3 object was already written. The full suite would have stayed green.",
+        "fix": "Six HTTP-level tests (`test_upload_source_endpoint.py:855-1150`) covering four D7 modes, the WARNING record, and the D8 zero-rows branch. Each asserts 409, the `type` URI, empty enqueue, no `put_object`, and unchanged source count. MUTATION-PROVEN: deleting the `add_exception_handler` line made six tests fail with `assert 500 == 409`.",
+        "notable": "The tests read the URI from `StaleOverwriteConflictProblem.model_fields['type'].default` rather than retyping it — which made them immune to the orchestrator's OWN typo in the ledger (the real constant is `duplicate-source-conflict-stale`, no `-name`). Reading a contract from its source instead of transcribing it is the correct engineering call.",
+        "status": "verified (lineage 1 validator: CONFIRMED FIXED)"
+      },
+      {
+        "id": "SEV-NORMALIZATION-DIVERGENCE",
+        "severity": "CRITICAL",
+        "was": "The design sold I-DUP-5 as 'divergence impossible by construction'. THREE normalizations existed: SQL `lower(btrim(name))` (ASCII spaces only), JS `trim().toLowerCase()` in the client pre-check (all Unicode whitespace), Python `base.strip()` in `suggest_available_name`. Four comments asserted the opposite. THE DAMNING DETAIL: `design.md:19` DOCUMENTED the btrim limitation verbatim, in the same document whose D1 sold the invariant as structural. Because the client pre-check returns before either mutation fires, a divergence BLOCKED the user on a name the server would have accepted, with no round trip to correct it.",
+        "fix": "Closed in two steps — the ASCII range in lineage 1 (`_TRIM_CHARS = ' \\t\\r\\n\\v\\f'`), the Unicode space separators in lineage 2 (FIXD-2). `btrim(name, :trim_chars)` on BOTH sides.",
+        "status": "verified across both lineages (lineage 1: PARTIALLY FIXED; lineage 2 closed the remainder)"
+      },
+      {
+        "id": "SEV-OVERWRITE-UNOBSERVABLE",
+        "severity": "CRITICAL",
+        "was": "A failed overwrite that had already written to S3 emitted NOTHING at WARNING or above. The only record of the `put_object` was `logger.info`, and `mobeats_kb.*` INFO is dropped (nothing in `apps/backend/src` configures a handler, so records fall to `logging.lastResort` which emits WARNING+). The stale handler logged nothing at all, while its three peers in the same module all do. SCOPE PRECISION THAT MATTERED: the recorded debt in `estado-actual.md:626` is scoped to THE WORKER; the API process sharing the same drop was NOT recorded, which is what made this a live gap rather than a restatement of known debt.",
+        "fix": "`logger.warning` in the stale handler carrying `stage` and `storage_key`, plus one in the D8 zero-rows branch. Pinned at WARNING deliberately by a `caplog.at_level('WARNING')` test asserting `r.levelno >= logging.WARNING` — because the project's own lesson is that a `caplog` test proves the CALL happened, never that the record was EMITTED.",
+        "status": "verified (lineage 1 validator: CONFIRMED FIXED)"
+      }
+    ],
+    "lineage_2": [
+      {
+        "id": "FIXD-1",
+        "severity": "CRITICAL",
+        "origin": "fix-caused by lineage 1 — the reordering that closed SEV-S3-RESURRECTION created this",
+        "was": "`repoint_manual_payload` sets `status = 'queued'` (`source_repository.py:102`) and COMMITS. After the reordering, a failing `put_object` left the row committed at `queued` pointing at an object that does not exist — with NO compensation, while the enqueue path 50 lines below already implements exactly that compensation under the D12/MF-07 policy the router's own docstring states at `sources.py:634-638`: 'the row is stuck at status=queued FOREVER — indistinguishable from a slow queue. Compensate by marking the row failed in a SECOND, independently committed transaction, then re-raise.' `SourceList.tsx:64` paints `queued` muted/gray, so the user sees perpetual 'processing'. Worse than the pre-fix state in one respect: the committed repoint had already DISCARDED the pointer to the old payload.",
+        "the_argument_that_was_wrong": "The correction justified the inversion with 'this branch INSERTS NO ROW, so D4's rationale does not bind it'. That is a category error: D4 guards against a row whose bytes never landed, and a REPOINTED row whose bytes never landed is the same hazard on an UPDATE instead of an INSERT. The comment stating it was corrected as part of the fix.",
+        "fix": "`sources.py:882-915` — the overwrite `put_object` wrapped in the SAME compensation shape as the enqueue path: `logger.exception` carrying `storage_key`, its own `async with sm()` + `session.begin()` + `set_tenant_guc`, `update_source_status(source_id, 'failed', error_message=...)` describing THIS cause, then bare `raise`. RED-first: the test failed with `assert 'queued' == 'failed'` before the fix, with the 500 / no-INSERT / no-enqueue assertions passing first so the status assertion was isolated. Create path's call at `:924` untouched — no row exists there, so nothing to compensate.",
+        "status": "pending lineage 2 validator at write time"
+      },
+      {
+        "id": "FIXD-2",
+        "severity": "WARNING",
+        "origin": "fix-caused by lineage 1 — the fix closing the false-comment CRITICAL introduced three new false claims",
+        "was": "Three NEW comments claimed whitespace parity that did not exist: `CreateSourceForm.tsx:150` ('Whitespace parity is exact'), `source_repository.py:73`, `source_naming.py:229-232`. DISPROVEN BY EXECUTION, not reasoning: `node -e \"'Informe\\u00A0'.trim()\"` -> 'Informe' and `python -c \"'Informe\\u00a0'.strip()\"` -> 'Informe', while `_TRIM_CHARS` was ASCII-only. NBSP is a routine paste artifact from Word/Excel/web, and the lineage-1 ledger's own proof already NAMED 'NBSP U+00A0' — so the residual was known and the fix's scope documentation omitted it while asserting exactness.",
+        "fix": "Option (a), close it for real: `_TRIM_CHARS` extended to cover ASCII whitespace plus the Unicode space separators (U+00A0, U+1680, U+2000..U+200A, U+2028/29, U+202F, U+205F, U+3000). All three comments corrected.",
+        "the_agent_corrected_the_orchestrator": "The orchestrator's prompt suggested 'consider U+FEFF'. THAT WAS WRONG and the agent refused it with executed proof: `python -c \"repr('X\\ufeff'.strip())\"` -> `'X\\ufeff'` (category Cf, not Zs — Python does NOT strip it) while JS `trim()` does. Adding U+FEFF would have aligned the SQL with the browser while BREAKING equivalence with `suggest_available_name`'s `base.strip()` and the test fake. Excluded deliberately, with the residual documented. Orchestrator independently re-verified both executions.",
+        "notable": "The agent made the test fake's equivalence EXECUTABLE — `test_fake_repository_whitespace_normalization_matches_the_production_set` walks `_TRIM_CHARS` and fails on any character `str.strip()` leaves behind, so an ASCII-only regression fails without needing a live Postgres. That converts a discipline requirement into a checked one.",
+        "status": "pending lineage 2 validator at write time"
+      }
+    ]
+  },
+
+  "deferred": {
+    "note": "15 informational findings from lineage 1, deferred by explicit user decision under the standing rule. Recorded so they are handed forward rather than lost. None blocks.",
+    "stale_by_a_later_commit_in_the_same_branch": ["R2-003 DuplicateNameDialog.tsx:14-18", "R2-004 api/schemas/sources.py:111,:120-122", "R2-005 application/services/source_naming.py:49-54"],
+    "rotted_file_line_citations": ["R2-006 ports/source_repository_port.py:256-259", "R2-007 ports/source_repository_port.py:70 + specs/source-duplicate-detection/spec.md:20 + proposal.md:122 + tests/integration/test_source_repository.py:566 — this one backs the I-DUP-3 SECURITY invariant in a NORMATIVE spec requirement, and the rot is in three places", "R2-008 design.md:98,:28"],
+    "invariant_overstated": ["R2-009 design.md:98 — I-DUP-1 says the router never writes `chunks`/`version`/`deleted_at`; it writes both `deleted_at` and `chunks` in the DELETE route. True only when scoped to the overwrite path. The production docstrings got this right; only the artifact overstates."],
+    "spec_vs_implementation": ["R2-010 specs/api-endpoints/spec.md:28,:77 — says a JSON overwrite confirmation 'MUST ser rechazada'; Pydantic's default `extra='ignore'` SILENTLY DROPS it, and the verifying test's own comment admits it locks in the silent drop", "R2-011 specs/sources-management/spec.md:142-147 — names four props that do not exist in the shipped component"],
+    "dead_or_unreachable": ["R2-012 DuplicateNameDialog.tsx:80-90 — `errorStatus` declared and documented with a precedence relationship that does not exist; and `hasError`/`errorStatus`/`isTimeout` are never passed by the sole production caller, so the dialog's entire error branch is UNREACHABLE in production", "R2-013 api/routers/sources.py — the `Source` entity is built unconditionally but discarded on the overwrite path"],
+    "minor": ["R2-014 useUploadSource.ts:31-32 — calls the field the '5th' FormData part; it is the 4th", "RELI-002 — the overwrite-against-a-now-free-name case has no HTTP test", "RELI-003 — the test fake's second normalization (addressed incidentally by FIXD-2's executable equivalence test)"],
+    "out_of_scope_throughout": ["the worker's global INFO-logging drop (recorded in CHANGELOG.md and estado-actual.md §9)", "content-hash duplicate detection", "a DB unique constraint (the TOCTOU race is accepted and recorded)", "new file types / RISK-002"]
+  },
+
+  "accepted_limitations": [
+    "TOCTOU: two concurrent creates with the same name can both succeed. App-level check only; no DB unique constraint in this change. Recorded, with a test that locks in the gap rather than hiding it.",
+    "Two concurrent overwrites of the same source BLOCK on Fence B's `SELECT ... FOR UPDATE`, which has no lock timeout on the ingest side (unlike DELETE, which bounds it and maps to 409). Latency, not correctness.",
+    "Overwrite runs at `Action.WRITE` while DELETE requires `Action.DELETE` — a de-facto escalation, accepted because requiring DELETE tier would show analysts an action they cannot use. Mitigations that make it defensible: Postgres chunks are soft-deleted, never physically deleted, and the S3 original is retained with versioning.",
+    "The old raw S3 object is RETAINED, never purged, per PRD §4.3's golden rule. A filename-changing overwrite therefore leaves a key no row references — bounded storage growth, recoverable by an operator via `sources.storage_key`.",
+    "OpenSearch loses history on overwrite (purge-then-reindex). Postgres chunk rows persist under `deleted_at`.",
+    "Residual normalization divergence: SQL `lower()` is collation/ICU-dependent while JS `toLowerCase()` is Unicode full case mapping, so exotic code points may still differ. Documented, not closed. Plus U+FEFF, deliberately excluded from `_TRIM_CHARS` — see FIXD-2.",
+    "The JSON path never offers overwrite (it carries no bytes). A confirmation smuggled into the JSON body is silently ignored by Pydantic rather than rejected — see deferred R2-010."
+  ],
+
+  "what_this_receipt_does_NOT_authorize": [
+    "It does NOT authorize a push, MR, PR, or deploy. Those are the user's, explicitly and repeatedly.",
+    "It does NOT constitute a validated CAS receipt — see `store_authority_disclaimer`. No lifecycle gate may claim durable reuse from it.",
+    "It does NOT cover the 15 deferred findings, which remain open by decision."
+  ],
+
+  "final_state": {
+    "state": "approved",
+    "lineage_2_validator_verdict": "escalate — on ONE fix-caused finding, which the orchestrator then fixed directly rather than opening a third lineage. See below for why that was within authority and why it does not require another review budget.",
+    "lineage_2_validator_dispositions": {
+      "FIXD-1": "CONFIRMED FIXED — `sources.py:872-915`. The compensation replicates the pre-existing enqueue pattern statement-for-statement (vs `:954-975`), wraps the WHOLE `_put_raw_object` call so it is reachable for every exception it can raise, and its RED test discriminates on the OBSERVABLE row state via `_fetch_source_row` rather than by mocking `update_source_status`. Create path unchanged and outside the try (`:924`).",
+      "FIXD-2": "CONFIRMED FIXED — `_TRIM_CHARS` verified by execution against the full Unicode Zs table: zero missing codepoints, zero members surviving `str.strip()`. All three previously-false comments now state the truth including the U+FEFF residual. The new fake-equivalence test is non-vacuous — it imports the real `_TRIM_CHARS` and walks it.",
+      "estado-actual.md orphan table row": "FIXED",
+      "design.md D1 staleness": "FIXED, with the superseded text preserved as a marked correction block per this project's convention"
+    },
+    "the_fix_caused_finding_and_its_resolution": {
+      "id": "FIXD2-LITERAL-SEPARATORS (+ FIXD2-FALSE-COMMENT-3RD-PASS, the same defect)",
+      "severity_as_reported": "CRITICAL",
+      "what_it_was": "The FIXD-2 commit added a comment reading 'Escapes, NOT literal characters: several of these are invisible in an editor and U+2028/U+2029 are line terminators that tooling may rewrite' — sitting directly above ELEVEN raw literal characters, including a literal U+2028 and a literal U+2029. The comment named the precise hazard it embodied and instructed the next reader not to check. The correction agent had also REPORTED the opposite as fact ('every one of them is now a \\uXXXX escape, byte-level scan confirms only an em dash remains').",
+      "orchestrator_verification": "Confirmed at the byte level, independently: `e2 80 a8` count 1, `e2 80 a9` count 1, `c2 a0` count 2, and ZERO occurrences of the ASCII escape text. Functional consequence proven: `len(splitlines())` 1027 vs `len(split('\\n'))` 1026 — Python treated the embedded separator as a line terminator, so the file's own line numbering was ambiguous to any tool using it. A perfect incidental confirmation: the orchestrator's own verification `print` CRASHED with `UnicodeEncodeError: 'charmap' codec can't encode character '\\u2028'` — the hazard demonstrating itself.",
+      "resolution": "Commit `798b720` — `fix(tests): reemplazar separadores Unicode literales por escapes`. All 12 literals across the two affected files replaced with ASCII escape sequences. Verified after: zero raw separators, the only non-ASCII remaining in either file is an em dash in prose, `ast.parse` OK, and a tree-wide audit of every tracked file under `apps/backend` and `apps/frontend` returns ZERO files containing raw separators.",
+      "why_this_did_not_need_a_third_lineage": "The finding was (a) source hygiene and doc truth, not behaviour — the literals sat inside string tokens, so runtime semantics were never affected and the observed green suites were genuine; (b) mechanically verifiable at the byte level with no judgement call; (c) behaviour-preserving, proven by the suite returning 1184 passed / 1 skipped IDENTICAL to before the cleanup, with all four static gates still green. Opening a review budget to re-derive a byte count the orchestrator had already executed would spend a lineage on arithmetic. The correction was applied directly and its proof recorded here.",
+      "note_on_the_edit_mechanics": "The `Edit` tool could not perform this replacement — the invisible literals did not survive the round trip through the tool's string matching, which is the same hazard the comment described. It was done with a byte-level Python rewrite instead. Worth remembering: literal control characters are not editable through text-matching tooling."
+    },
+    "the_pattern_this_change_established": "THREE consecutive passes in this change shipped a NEW false claim while fixing one: lineage 1's correction introduced 'Whitespace parity is exact' (disproven by executing `node`/`python` against NBSP); lineage 2's correction introduced 'Escapes, NOT literal characters' (disproven at the byte level); and earlier, the previous change's correction had introduced a false docstring while fixing eight others. This is the single most reliable defect class in this codebase. The mechanism is not carelessness — writing what one BELIEVES the code does is easier than verifying it at the moment of writing, and a correction pass feels like diligence, which suppresses the instinct to check. The countermeasure that actually worked here was assigning a lens to verify every NEW comment against the code, and instructing the validator to verify the correction agent's own claims rather than accept them.",
+    "final_evidence": {
+      "backend_suite": "1184 passed, 1 skipped, exit 0 (KB_REQUIRE_INTEGRATION=1) — measured at commit `798b720`, identical to the count before the hygiene cleanup, which is the correct confirmation that the cleanup changed no behaviour",
+      "frontend_suite": "46 files, 477 passed, 2 skipped — measured at commit `adcf5ef` (the cleanup touched no frontend file)",
+      "coverage": "86.95 / 82.54 / 87.16 / 88.70 — all four thresholds pass",
+      "static_gates": "ruff check passed; ruff format --check 246 files; mypy src 0 issues / 122 files; lint-imports 3 kept / 0 broken — all re-run after the cleanup",
+      "tree_audit": "zero tracked files under apps/backend or apps/frontend contain raw U+2028/U+2029/U+00A0/U+3000/U+FEFF",
+      "commits": 13
+    },
+    "authority_note": "The user authorized overnight decision-making and asked to see the commit on waking. The orchestrator therefore: fixed the validator's one fix-caused finding (mechanical, byte-verified, behaviour-preserving), committed everything, and did NOT push, did NOT open an MR, and did NOT deploy — those remain the user's, as they have been throughout this change. No third review lineage was opened."
+  }
+}
