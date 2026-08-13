@@ -92,6 +92,27 @@ PARSE_FAILURE_PREFIX = "parse_failed: "
 # PARSE_FAILURE_PREFIX above.
 PERSISTENCE_FAILURE_PREFIX = "persistence_failed: "
 
+# ingest-nul-sanitization-and-worker-logging, RELI-001 correction: prefix
+# written onto `config->>'error'` when the pipeline fails while RETRIEVING the
+# raw object — i.e. any `StorageError` (see ports/storage_port.py: AccessDenied,
+# NoSuchKey, NoSuchBucket, endpoint unreachable) escaping the use case.
+#
+# WHY THIS EXISTS AS A SEPARATE CODE: the `try` in
+# infrastructure/workers/ingest.py opens BEFORE parsing — it wraps
+# `set_tenant_guc`, the S3 `get_object` (`ingest_document.py:200`) and the
+# canonical `put_object`, while `parse` runs at `:230`. So the single
+# PERSISTENCE_FAILURE_PREFIX applied to that whole block labelled a download
+# failure as a persistence failure, and the copy paired with
+# `persistence_failed` asserts "Leímos el archivo" and instructs a re-upload.
+# For an `AccessDenied` that claim is FALSE (nothing was read) and the
+# instruction is FUTILE (the re-upload fails on the same bucket permission).
+#
+# `StorageError` is a distinct exception type, so ingest.py classifies it in a
+# dedicated `except StorageError` branch ABOVE the generic one — no
+# "how far did the pipeline get" marker is needed. `persistence_failed` keeps
+# its original, narrower meaning: the pipeline broke AFTER a successful parse.
+STORAGE_FAILURE_PREFIX = "storage_failed: "
+
 _logger = logging.getLogger(__name__)
 
 

@@ -103,6 +103,7 @@ async def run_ingest_source(
     from mobeats_kb.application.use_cases.ingest_document import (
         ABORTED_SOURCE_DELETED_STATUS,
         PERSISTENCE_FAILURE_PREFIX,
+        STORAGE_FAILURE_PREFIX,
         IngestDocumentUseCase,
     )
     from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
@@ -111,6 +112,7 @@ async def run_ingest_source(
     )
     from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
     from mobeats_kb.ports.auth_port import Claims
+    from mobeats_kb.ports.storage_port import StorageError
 
     # Extract content_type and filename from config
     content_type: str = str(config.get("content_type", "application/octet-stream"))
@@ -193,6 +195,37 @@ async def run_ingest_source(
     # ParseError/UnsupportedFormatError are already caught INSIDE the use case
     # (it marks failed and returns normally) — they never reach here.
     pipeline_error: Exception | None = None
+
+    async def _mark_failed(diagnostic: str) -> None:
+        """Mark the source 'failed' in a NEW, independent transaction.
+
+        The data transaction has already been rolled back by asyncpg when this
+        runs, so the session that opened it cannot be reused — a fresh
+        `sessionmaker()` call gives a clean connection. Shared by both `except`
+        branches below so the two failure classes can differ ONLY in the
+        diagnostic they write, never in the transaction handling.
+        """
+        try:
+            async with sessionmaker() as fail_session:
+                async with fail_session.begin():
+                    fail_conn = await fail_session.connection()
+                    await set_tenant_guc(fail_conn, claims)
+                    fail_repo = SQLAChunkRepository(fail_conn)
+                    await fail_repo.update_source_status(
+                        source_id,
+                        "failed",
+                        error_message=diagnostic,
+                    )
+        except Exception as mark_exc:  # noqa: BLE001
+            # Marking failed itself failed (e.g., DB is completely down).
+            # Log but do not suppress — the caller re-raises the original
+            # exception so the dead-letter wrapper in worker_settings.py sees
+            # the real failure, not this secondary one.
+            logger.error(
+                "ingest_source: could not mark source failed after pipeline error: %r",
+                mark_exc,
+            )
+
     try:
         async with sessionmaker() as session:
             async with session.begin():
@@ -258,7 +291,45 @@ async def run_ingest_source(
                 # aborted via a fence (D8) — that abort wrote nothing (Fence A)
                 # or nothing beyond what D9 already made a no-op (Fence B), so
                 # committing is a no-op, never a partial write.
+    except StorageError as exc:
+        # RELI-001 correction: this branch MUST stay ABOVE the generic one.
+        #
+        # The `try` above opens BEFORE parsing — it wraps set_tenant_guc (:201),
+        # the S3 download `get_object` (ingest_document.py:200) and the canonical
+        # `put_object`, while `parse` runs at ingest_document.py:230. A single
+        # PERSISTENCE_FAILURE_PREFIX over that whole block labelled a DOWNLOAD
+        # failure as a persistence failure, and the copy paired with
+        # `persistence_failed` in SourceList.tsx asserts "Leímos el archivo" and
+        # instructs a re-upload with «Sobrescribir». For an AccessDenied that
+        # claim is FALSE (nothing was read) and the instruction is FUTILE (the
+        # re-upload hits the same bucket permission every time).
+        #
+        # `StorageError` (ports/storage_port.py) is a distinct exception type, so
+        # splitting it out needs NO "how far did the pipeline get" marker: the
+        # type itself is the evidence that the failure was in retrieval. Its copy
+        # points at an operator/infra cause instead of a user retry.
+        #
+        # Every other detail is IDENTICAL to the generic branch below (log,
+        # independent fail transaction, re-raise to the dead-letter wrapper) —
+        # only the diagnostic prefix differs.
+        pipeline_error = exc
+        logger.error(
+            "ingest_source FAILED (storage retrieval): org_id=%s source_id=%s "
+            "storage_key=%s error=%r",
+            org_id,
+            source_id,
+            effective_storage_key,
+            exc,
+        )
+        await _mark_failed(f"{STORAGE_FAILURE_PREFIX}{exc}")
+        raise  # re-raise the original exception to the dead-letter wrapper
     except Exception as exc:  # noqa: BLE001
+        # Reached only when the parse ALREADY succeeded (a parser exception is
+        # caught inside the use case, which marks `parse_failed` and returns) and
+        # the failure is not a StorageError handled above — i.e. persist_chunks,
+        # embeddings, or the best-effort OpenSearch index call. That is the class
+        # `persistence_failed` names, and the only class whose copy may claim the
+        # file was read.
         pipeline_error = exc
         logger.error(
             "ingest_source FAILED: org_id=%s source_id=%s error=%r",
@@ -266,28 +337,7 @@ async def run_ingest_source(
             source_id,
             exc,
         )
-        # Open a new, independent transaction to mark the source 'failed'.
-        # The previous transaction was already rolled back by asyncpg — we cannot
-        # reuse that session.  A fresh sessionmaker() call gives us a clean connection.
-        try:
-            async with sessionmaker() as fail_session:
-                async with fail_session.begin():
-                    fail_conn = await fail_session.connection()
-                    await set_tenant_guc(fail_conn, claims)
-                    fail_repo = SQLAChunkRepository(fail_conn)
-                    await fail_repo.update_source_status(
-                        source_id,
-                        "failed",
-                        error_message=f"{PERSISTENCE_FAILURE_PREFIX}{exc}",
-                    )
-        except Exception as mark_exc:  # noqa: BLE001
-            # Marking failed itself failed (e.g., DB is completely down).
-            # Log but do not suppress — let the outer exception propagate so the
-            # dead-letter wrapper in worker_settings.py sees the original failure.
-            logger.error(
-                "ingest_source: could not mark source failed after pipeline error: %r",
-                mark_exc,
-            )
+        await _mark_failed(f"{PERSISTENCE_FAILURE_PREFIX}{exc}")
         raise  # re-raise the original exception to the dead-letter wrapper
 
     if pipeline_error is None:

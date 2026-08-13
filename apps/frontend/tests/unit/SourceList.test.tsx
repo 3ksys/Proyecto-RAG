@@ -218,6 +218,24 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
     expect(reason).not.toHaveTextContent(/error inesperado/i);
   });
 
+  // RELI-001 — the consumer half of the `storage_failed` pair. A pre-parse
+  // download failure must NOT be told the story `persistence_failed` tells: its
+  // copy asserts "Leímos el archivo" and instructs a re-upload with
+  // «Sobrescribir», which for an S3 AccessDenied is a false claim plus a futile
+  // instruction. This test pins both properties of the new copy.
+  it("test_failure_reason_storage_failed_does_not_claim_the_file_was_read", () => {
+    render(<SourceList sources={[failedSource("storage_failed")]} />);
+    const reason = screen.getByTestId("failure-reason");
+    // Names what actually happened: retrieval, not persistence.
+    expect(reason).toHaveTextContent(/recuperar el archivo/i);
+    // Must NOT assert the file was read...
+    expect(reason).not.toHaveTextContent(/leímos el archivo/i);
+    // ...nor instruct the overwrite retry that cannot fix a bucket permission.
+    expect(reason).not.toHaveTextContent(/sobrescribir/i);
+    // And is NOT the generic fallback this change exists to eliminate.
+    expect(reason).not.toHaveTextContent(/error inesperado/i);
+  });
+
   it("test_failure_reason_null_degrades_to_generic_never_raw", () => {
     // A legacy `failed` row with no failure_code MUST degrade to the SAME
     // generic copy as "unknown" — never nothing, never raw internals.

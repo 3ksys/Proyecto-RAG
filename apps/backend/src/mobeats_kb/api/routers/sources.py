@@ -81,6 +81,7 @@ from mobeats_kb.application.services.upload_policy import (
 from mobeats_kb.application.use_cases.ingest_document import (
     PARSE_FAILURE_PREFIX,
     PERSISTENCE_FAILURE_PREFIX,
+    STORAGE_FAILURE_PREFIX,
 )
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
@@ -318,6 +319,18 @@ def _failure_code(status: str, raw: str | None) -> str | None:
     # that pairing, so adding a code here REQUIRES adding its copy there.
     if raw.startswith(PERSISTENCE_FAILURE_PREFIX):
         return "persistence_failed"
+    # RELI-001 correction: a failure raised while RETRIEVING the raw object
+    # (any `StorageError` — AccessDenied, NoSuchKey, NoSuchBucket, endpoint
+    # unreachable) happens BEFORE parsing, so it MUST NOT reuse
+    # `persistence_failed`, whose copy asserts the file was read and instructs a
+    # re-upload that cannot fix a bucket-permission defect. Produced by the
+    # dedicated `except StorageError` branch in
+    # `infrastructure/workers/ingest.py`, which sits ABOVE the generic handler.
+    #
+    # PAIRED WITH `FAILURE_REASON_COPY` in SourceList.tsx — same manual pairing
+    # warning as above applies to this code too.
+    if raw.startswith(STORAGE_FAILURE_PREFIX):
+        return "storage_failed"
     if raw == "No text extracted from document":
         return "no_text_extracted"
     if raw == "Failed to enqueue ingestion job after upload.":

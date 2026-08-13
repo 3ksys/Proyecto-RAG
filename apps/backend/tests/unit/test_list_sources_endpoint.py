@@ -28,6 +28,7 @@ from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.application.use_cases.ingest_document import (
     PARSE_FAILURE_PREFIX,
     PERSISTENCE_FAILURE_PREFIX,
+    STORAGE_FAILURE_PREFIX,
 )
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
@@ -482,6 +483,23 @@ def test_failure_code_classifies_persist_chunks_failure_as_dedicated_sentinel() 
     """
     raw = f"{PERSISTENCE_FAILURE_PREFIX}some db error"
     assert _failure_code("failed", raw) == "persistence_failed"
+
+
+def test_failure_code_classifies_storage_retrieval_failure_as_its_own_sentinel() -> None:
+    """RELI-001: a PRE-PARSE storage failure gets its OWN code, not `persistence_failed`.
+
+    The download (`ingest_document.py:200`) runs before `parse` (`:230`), so
+    reusing `persistence_failed` here would render copy asserting "Leímos el
+    archivo" for a file that was never read, plus a re-upload instruction that
+    cannot fix a bucket-permission defect.
+
+    The end-to-end producer→classifier proof lives in
+    `test_run_ingest_source_failure_classification.py`; this case pins the pure
+    classifier branch.
+    """
+    raw = f"{STORAGE_FAILURE_PREFIX}AccessDenied when calling GetObject"
+    assert _failure_code("failed", raw) == "storage_failed"
+    assert _failure_code("failed", raw) != "persistence_failed"
 
 
 # ---------------------------------------------------------------------------

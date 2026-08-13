@@ -118,6 +118,21 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // saberlo. Es la diferencia entre un mensaje y una instrucción.
   persistence_failed:
     "Leímos el archivo pero no pudimos guardar su contenido. Volvé a subir el mismo archivo y elegí «Sobrescribir» para reintentar.",
+  // RELI-001: producido por la rama `except StorageError` de
+  // `infrastructure/workers/ingest.py`, que va ARRIBA del handler genérico.
+  //
+  // Por qué NO reusa la copy de `persistence_failed`: la descarga del objeto
+  // crudo (`ingest_document.py:200`) corre ANTES del parseo (`:230`). Con un
+  // solo centinela sobre todo el bloque, un `AccessDenied` de S3 mostraba
+  // "Leímos el archivo" — falso, no se leyó nada — e instruía un re-upload que
+  // falla igual siempre, porque el defecto son los permisos del bucket. Un
+  // mensaje falso con una instrucción inútil es peor que el genérico.
+  //
+  // Esta copy es honesta sobre qué pasó (no se pudo RECUPERAR el archivo) y
+  // apunta a una causa de infraestructura/operación, no a un reintento del
+  // usuario: reintentar no es el camino de recuperación de esta clase de fallo.
+  storage_failed:
+    "No pudimos recuperar el archivo almacenado, así que no llegamos a leerlo. Es un problema del almacenamiento, no del archivo: avisale al equipo con el identificador de abajo.",
 };
 
 const GENERIC_FAILURE_REASON =
