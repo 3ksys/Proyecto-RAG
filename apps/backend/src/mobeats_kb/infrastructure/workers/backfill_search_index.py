@@ -32,6 +32,7 @@ import logging
 import os
 import sys
 
+from mobeats_kb.api.logging_config import redact_dsn
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.use_cases.backfill_search_index import (
     BackfillSearchIndexUseCase,
@@ -70,7 +71,17 @@ async def _run() -> int:
     settings = get_settings()
 
     _logger.info("orgs=%s", ", ".join(org_ids))
-    _logger.info("opensearch=%s auth=%s", settings.opensearch_url, settings.opensearch_auth_mode)
+    # `redact_dsn` es defensivo acá, no correctivo: `opensearch_url` NO lleva
+    # credenciales hoy (la auth va aparte, en `opensearch_auth_mode`). Se aplica
+    # porque el helper es idempotente sobre un URL sin credenciales — lo devuelve
+    # intacto — y porque el guard de `test_dsn_redaction.py` barre TODO logger que
+    # toque un `settings.*url`: si alguien embute credenciales en este valor, el
+    # log no las filtra y nadie tiene que acordarse de volver acá.
+    _logger.info(
+        "opensearch=%s auth=%s",
+        redact_dsn(settings.opensearch_url),
+        settings.opensearch_auth_mode,
+    )
 
     search = OpenSearchSearchAdapter(
         base_url=settings.opensearch_url,

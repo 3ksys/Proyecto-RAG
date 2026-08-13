@@ -347,7 +347,7 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     """
     # Fase 1 — bootstrap de logging PRIMERO, antes que configure_otel y antes de
     # cualquier adapter. Import local, mismo patrón que configure_otel abajo.
-    from mobeats_kb.api.logging_config import configure_logging
+    from mobeats_kb.api.logging_config import configure_logging, redact_dsn
 
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -433,7 +433,13 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
         aws_region=settings.opensearch_aws_region,
     )
 
-    logger.info("arq worker startup — redis_url=%s", settings.redis_url)
+    # `redact_dsn` NO es cosmético: este `settings.redis_url` incluye la
+    # contraseña de Valkey, y esta línea estuvo filtrándola en texto plano —
+    # inerte mientras todo `INFO` de `mobeats_kb.*` se descartaba, y visible en
+    # cada arranque desde que I-LOG-1 hizo que los records se emitieran. Fue
+    # observado en AWS dev el 2026-08-13, en el primer boot tras el deploy.
+    # Nunca loguear un DSN crudo acá.
+    logger.info("arq worker startup — redis_url=%s", redact_dsn(settings.redis_url))
 
 
 async def _worker_shutdown(ctx: dict[str, Any]) -> None:

@@ -79,3 +79,41 @@ def _reset_log_configured_for_tests() -> None:
     """
     global _LOG_CONFIGURED
     _LOG_CONFIGURED = False
+
+
+def redact_dsn(dsn: str | None) -> str | None:
+    """Devuelve ``dsn`` con la contraseña reemplazada por ``***``.
+
+    POR QUÉ ESTO VIVE ACÁ. Observado en AWS dev el 2026-08-13, en el primer
+    arranque del worker DESPUÉS de que I-LOG-1 hiciera que los records ``INFO``
+    se emitieran de verdad::
+
+        INFO mobeats_kb.worker arq worker startup —
+        redis_url=rediss://:<PASSWORD REAL>@master.mobeats-kb-dev-valkey...
+
+    La línea que filtra (``worker_settings.py``) es ANTERIOR a este cambio, pero
+    estaba **inerte** mientras todo ``INFO`` de ``mobeats_kb.*`` se descartaba.
+    Arreglar el logging convirtió una línea dormida en una fuga de credenciales
+    en cada arranque — así que es consecuencia de este cambio y le toca cerrarla.
+
+    QUÉ CONSERVA Y POR QUÉ. Esquema, usuario, host, puerto y path sobreviven: sin
+    ellos el log no dice nada y una redacción que devuelve una constante es
+    trivialmente "segura" e inútil. El usuario es diagnóstico (qué rol conectó);
+    la contraseña no lo es nunca.
+
+    Nunca levanta: se invoca en el arranque, y no puede ser el motivo por el que
+    un worker no bootea. Un valor sin credenciales pasa intacto.
+    """
+    if not dsn:
+        return dsn
+    # Sólo el netloc puede llevar credenciales, y sólo antes del último `@`
+    # (una contraseña puede contener `@` codificado, el host no).
+    scheme, sep, rest = dsn.partition("://")
+    if not sep or "@" not in rest:
+        return dsn
+    userinfo, _, hostpart = rest.rpartition("@")
+    if ":" not in userinfo:
+        # `usuario@host` sin contraseña — nada que ocultar.
+        return dsn
+    user, _, _password = userinfo.partition(":")
+    return f"{scheme}://{user}:***@{hostpart}"
