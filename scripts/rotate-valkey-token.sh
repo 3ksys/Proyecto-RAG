@@ -70,9 +70,45 @@ die()  { printf '\n\033[31mABORTA: %s\033[0m\n' "$*" >&2; exit 1; }
 # ── Precondiciones ────────────────────────────────────────────────────────────────────
 log "0/5 · precondiciones"
 
-for bin in terraform kubectl aws python3; do
+for bin in kubectl aws python3; do
   command -v "$bin" >/dev/null || die "falta '$bin' en el PATH."
 done
+
+# CloudShell NO trae terraform preinstalado (sí trae aws, kubectl y python3), así que este
+# chequeo falla en el primer uso de cada sesión nueva. Se da la receta en vez de sólo el
+# nombre del binario que falta: la versión importa (el stack exige >= 1.14.0 en
+# versions.tf y CI usa hashicorp/terraform:1.15) y la arquitectura también, porque
+# CloudShell puede ser arm64.
+if ! command -v terraform >/dev/null; then
+  case "$(uname -m)" in
+    aarch64|arm64) TF_ARCH=arm64 ;;
+    *)             TF_ARCH=amd64 ;;
+  esac
+  die "falta 'terraform' en el PATH (CloudShell no lo trae preinstalado).
+
+   Instalarlo en la sesión — el stack exige >= 1.14.0 (infra/terraform/versions.tf),
+   CI usa 1.15, y esta máquina es ${TF_ARCH}:
+
+     TF_VER=1.15.0
+     curl -sLo /tmp/tf.zip \"https://releases.hashicorp.com/terraform/\${TF_VER}/terraform_\${TF_VER}_linux_${TF_ARCH}.zip\"
+     unzip -o /tmp/tf.zip -d ~/bin && export PATH=\"\$HOME/bin:\$PATH\"
+     terraform version
+
+   ~/bin persiste entre sesiones de CloudShell; el export del PATH no."
+fi
+
+# El stack declara required_version >= 1.14.0: avisar ACÁ es más claro que un error de
+# `terraform init` a mitad del paso 1, cuando ya se mostró el plan.
+TF_VERSION="$(terraform version -json 2>/dev/null \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["terraform_version"])' 2>/dev/null || echo "")"
+if [ -n "$TF_VERSION" ]; then
+  python3 - "$TF_VERSION" <<'PY' || die "terraform $TF_VERSION es menor que el 1.14.0 que exige el stack (infra/terraform/versions.tf)."
+import sys
+def parts(v): return tuple(int(x) for x in v.split(".")[:3])
+sys.exit(0 if parts(sys.argv[1]) >= (1, 14, 0) else 1)
+PY
+  info "terraform $TF_VERSION"
+fi
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TF_DIR="$REPO_ROOT/infra/terraform"
