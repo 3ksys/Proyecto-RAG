@@ -324,12 +324,29 @@ async def run_ingest_source(
         await _mark_failed(f"{STORAGE_FAILURE_PREFIX}{exc}")
         raise  # re-raise the original exception to the dead-letter wrapper
     except Exception as exc:  # noqa: BLE001
-        # Reached only when the parse ALREADY succeeded (a parser exception is
-        # caught inside the use case, which marks `parse_failed` and returns) and
-        # the failure is not a StorageError handled above — i.e. persist_chunks,
-        # embeddings, or the best-effort OpenSearch index call. That is the class
-        # `persistence_failed` names, and the only class whose copy may claim the
-        # file was read.
+        # The generic branch. `persistence_failed` is the RIGHT name for its
+        # DOMINANT class — a failure after a successful parse: `persist_chunks`
+        # or embedding generation. (The best-effort OpenSearch index call cannot
+        # reach here: it is swallowed inside the use case.)
+        #
+        # BUT THE CLAIM "only after a successful parse" WOULD BE FALSE, so it is
+        # not made (FIXVAL-001, scoped fix-delta validator). A residual PRE-parse
+        # class still lands here: `session.connection()` / `set_tenant_guc` above,
+        # Fence A's `is_source_deleted`, and the `pending_transcription` status
+        # write all run before `parse` and raise `DBAPIError` / `OperationalError`
+        # / `InFailedSQLTransaction` — none of which is a `StorageError`, so none
+        # is caught by the branch above. For those, the copy mapped to
+        # `persistence_failed` ("Leímos el archivo … elegí «Sobrescribir»") is
+        # inaccurate in the same way RELI-001 described for storage errors.
+        #
+        # RELI-001 named and closed the `StorageError` path, which was the one
+        # reachable from ordinary infra drift (an IRSA/bucket-permission
+        # regression). This DB-error residue is a narrower class — it needs the
+        # database to fail mid-transaction after the job started — and closing it
+        # needs a different mechanism than an exception-type split, since the same
+        # `DBAPIError` can be raised before OR after the parse. Recorded here
+        # rather than papered over, so the next reader does not trust a
+        # guarantee the code does not give.
         pipeline_error = exc
         logger.error(
             "ingest_source FAILED: org_id=%s source_id=%s error=%r",

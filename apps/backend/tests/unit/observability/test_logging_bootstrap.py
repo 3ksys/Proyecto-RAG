@@ -193,8 +193,8 @@ def test_regression_gate_asserts_logging_tree_not_caplog(
 # en el deploy, moverla debajo de un `logger.info`, o envolverla en un
 # `try/except` que se coma la excepción — el nodo `ast.Call` sigue presente, su
 # `lineno` sigue precediendo a `configure_otel`, y sigue fuera de `lifespan`.
-# La API embarca muda otra vez (se apagan `sources.py:479`, la única
-# confirmación positiva de que un upload llegó a S3, y `:1121,1144`, la mitad
+# La API embarca muda otra vez (se apagan `sources.py:510`, la única
+# confirmación positiva de que un upload llegó a S3, y `:1152`/`:1175`, la mitad
 # exitosa del rastro de auditoría del delete) con la suite en verde. Ese es
 # exactamente el modo de falla RESIL-005 que este cambio existe para prevenir,
 # sobre el composition root con el gate más débil.
@@ -250,8 +250,8 @@ def test_regression_gate_api_main_configures_logging_tree_at_import(
         assert lg.getEffectiveLevel() <= logging.INFO, (
             "Importar api.main debe dejar el árbol de logging en <= INFO. "
             f"getEffectiveLevel()={lg.getEffectiveLevel()}. Si esto falla, los "
-            "logger.info de la API (sources.py:479 confirmación de upload a S3, "
-            ":1121/:1144 rastro de auditoría del delete) se descartan en producción."
+            "logger.info de la API (sources.py:510 confirmación de upload a S3, "
+            ":1152/:1175 rastro de auditoría del delete) se descartan en producción."
         )
         assert _has_handler_in_chain(lg), (
             "Importar api.main debe dejar un handler en la cadena de ancestros. "
