@@ -28,6 +28,17 @@
  * this file's sibling client.ts directly — they use this hook via its React
  * interface.
  *
+ * source-duplicate-detection (design.md D2/D7, task 6.1): an optional 5th
+ * FormData part, `overwrite_source_id`, carries the confirmed target's id
+ * when the caller (CreateSourceForm) resubmits after the user picked
+ * "Sobrescribir" in DuplicateNameDialog. Appended ONLY when present — its
+ * ABSENCE, not an empty string, is what tells the router "this is a normal
+ * create/suffix resubmit" (the router reads it with `form.get(...)`, never
+ * `Form(...)`, design.md D7/SEV-001). On success this hook invalidates
+ * `["sources", project_id]` (mirrors useDeleteSource's own success
+ * invalidation) — an overwrite reuses the existing source_id and triggers
+ * re-ingestion, so the cached list must reflect the new state either way.
+ *
  * Spec requirement: use-upload-source-mutation-multipart,
  * upload-timeout-surfaces-distinct-non-committal-copy
  */
@@ -46,6 +57,13 @@ export interface UploadSourceVariables {
   name: string;
   content_type: string;
   file: File;
+  /**
+   * The existing source's id to overwrite (source-duplicate-detection,
+   * design.md D7) — set ONLY when the user confirmed "Sobrescribir" on
+   * DuplicateNameDialog. Omit entirely for a normal create or a suffix
+   * resubmit; do not pass an empty string.
+   */
+  overwrite_source_id?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -67,11 +85,14 @@ export function useUploadSource() {
   const queryClient = useQueryClient();
 
   return useMutation<CreateSourceResponse, ApiRequestError, UploadSourceVariables>({
-    mutationFn: async ({ project_id, name, content_type, file }) => {
+    mutationFn: async ({ project_id, name, content_type, file, overwrite_source_id }) => {
       const body = new FormData();
       body.append("name", name);
       body.append("content_type", content_type);
       body.append("file", file);
+      if (overwrite_source_id) {
+        body.append("overwrite_source_id", overwrite_source_id);
+      }
 
       return apiClient<CreateSourceResponse>(
         `/projects/${project_id}/sources/upload`,
@@ -81,6 +102,9 @@ export function useUploadSource() {
         },
         UPLOAD_TIMEOUT_MS
       );
+    },
+    onSuccess: (_data, { project_id }) => {
+      queryClient.invalidateQueries({ queryKey: ["sources", project_id] });
     },
     onError: (error, { project_id }) => {
       if (isTimeoutError(error)) {

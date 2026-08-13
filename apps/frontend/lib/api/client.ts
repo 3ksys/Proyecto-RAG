@@ -69,7 +69,20 @@ export class ApiError extends Error {
     public readonly status: number,
     public readonly detail: string,
     public readonly type: string = "about:blank",
-    public readonly title?: string
+    public readonly title?: string,
+    /**
+     * The full parsed RFC 7807 body, when one existed (source-duplicate-
+     * detection, design.md D4). Additive 5th param — every pre-existing
+     * 4-arg call site keeps working untouched. Populated ONLY in the
+     * generic `application/problem+json` branch below; the 401/403
+     * branches and the non-problem+json fallback leave it `undefined`
+     * (there is no parsed body to carry, or the caller doesn't need it
+     * yet). Components read extension members (e.g.
+     * `existing_source_id`/`overwrite_available`/`suggested_name`) off
+     * this via the same structural cast pattern already used for
+     * `.status`/`.type` — they MUST NOT import this class.
+     */
+    public readonly problem?: Record<string, unknown>
   ) {
     super(`HTTP ${status}: ${detail}`);
     this.name = "ApiError";
@@ -251,7 +264,8 @@ export async function apiClient<T = unknown>(
           response.status,
           problem.detail ?? response.statusText,
           problem.type ?? "about:blank",
-          problem.title
+          problem.title,
+          problem as Record<string, unknown>
         );
       } catch (e) {
         if (e instanceof ApiError) throw e;

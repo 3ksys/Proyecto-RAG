@@ -1,0 +1,149 @@
+{
+  "review": "implementation (code) — source-duplicate-detection, new lineage",
+  "change": "source-duplicate-detection",
+  "target": {
+    "branch": "feat/source-duplicate-detection",
+    "commits": ["9cc5d17 (A)", "3258405 (B)", "ba6e845 (C)", "bf1e006 (D1a)", "b3ada14 (D1b)", "adb50f2 (D2)"],
+    "base": "origin/dev @ 76f17d2",
+    "diffstat": "23 files, +4153/-29 tracked",
+    "authored_production_lines": 1315,
+    "authored_test_lines": 2821,
+    "note": "openspec/changes/source-duplicate-detection/ is intentionally uncommitted and NOT part of this target; it gets its own commit."
+  },
+
+  "tier": "High",
+  "tier_reasons": [
+    ">400 authored PRODUCTION lines (1315). Measured under the CLAUDE.md amendment of 2026-08-13: tests/fixtures/generated files excluded, because a large test body reduces risk. Total was 4153 (68% tests) — under the OLD rule this diff would have been classified High largely for being well-tested.",
+    "modifies the single `fetch` chokepoint every frontend request passes through (`client.ts`)",
+    "wakes code no production caller had ever reached: the worker's re-ingestion branch",
+    "modifies the delete-vs-ingest fence surface, where the previous change shipped a real defect"
+  ],
+
+  "policy": {
+    "lenses_selected": ["review-risk", "review-reliability", "review-resilience", "review-readability"],
+    "lens_sweeps_run": 3,
+    "lens_sweeps_pending": ["review-resilience — still running at freeze time; see `pending_lens` below"],
+    "refuter": "NOT consumed — both severe findings are `deterministic`, corroborated by their own proof. Per the contract, deterministic severes never see a refuter.",
+    "budget": "at most ONE correction transaction, then exactly ONE scoped fix-delta validator",
+    "standing_rule_from_previous_change": "Fix the SEVERE findings; DEFER the informational ones. Bundling 20 info items into the single correction is what stretched `sources-debt-paydown`."
+  },
+
+  "evidence": {
+    "provenance": "Every gate below was re-run FIRST-HAND by the orchestrator, not taken from an agent report.",
+    "backend_suite": "1171 passed, 1 skipped, exit 0 (KB_REQUIRE_INTEGRATION=1, 651s)",
+    "frontend_suite": "46 files, 475 passed, 2 skipped",
+    "coverage": "86.95 stmts / 82.54 branches / 87.16 funcs / 88.70 lines — all four thresholds pass",
+    "static": "ruff check passed; ruff format --check 246 files; mypy 0 issues / 122 files; lint-imports 3 kept / 0 broken",
+    "delta_vs_base": "backend 1136 -> 1171 (+35); frontend 438 -> 475 (+37)"
+  },
+
+  "counts": { "severe": 4, "severe_deterministic": 3, "severe_inferential": 1, "info": 15, "insufficient": 0 },
+  "frozen": true,
+  "freeze_note": "Frozen after ALL FOUR selected lens sweeps returned. An earlier draft of this file was written with 3 lenses in and `review-resilience` still running; it has been superseded — resilience returned two additional CRITICALs (SEV-S3-RESURRECTION and SEV-OVERWRITE-UNOBSERVABLE) plus two WARNINGs, and the correction had NOT been launched, so they join this lineage rather than requiring a new one. Findings freeze HERE.",
+
+  "refuter_decision": {
+    "consumed": false,
+    "reasoning": "Three of four severes are `deterministic` — corroborated by their own code proof, so per the contract they never see a refuter. SEV-S3-RESURRECTION is `inferential`: the interleaving is proven REACHABLE from code ordering (DELETE commits then purges; overwrite writes S3 then repoints) but was not executed. The contract says all inferential severes merge into exactly ONE refuter batch. Here the orchestrator independently verified all three load-bearing links first-hand (`sources.py:930-936` DB-commit-before-purge, `:739` put_object before `:773` repoint, and `test_ingest_delete_race.py:833` using a DIFFERENT filename so the same-key variant is untested), which is what a refuter would have been asked to attack. The remaining uncertainty is not WHETHER the ordering permits it but the window width — a question a read-only refuter cannot settle either. Sending it to a refuter would spend the batch to receive the same 'reachable, not reproduced' verdict already recorded. Decision: treat as corroborated-by-orchestrator-verification, carry the `inferential` class forward honestly, and require the CORRECTION to produce the reproduction (a same-filename race test) as its proof. If that test cannot be made to fail against the current code, the finding is refuted at that point and the fix is reverted."
+  },
+
+  "corroborated_severe": [
+    {
+      "id": "SEV-NORMALIZATION-DIVERGENCE",
+      "lens_id": "R2-001 (+ R2-002 as the same root cause on the backend side)",
+      "severity": "CRITICAL",
+      "evidence_class": "deterministic",
+      "location": "apps/frontend/components/organisms/CreateSourceForm.tsx:136-140 (false claim) and :147-149 (actual code); apps/backend/src/mobeats_kb/application/services/source_naming.py:208; apps/backend/src/mobeats_kb/ports/source_repository_port.py:179; apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/source_repository.py:56-58, :170-174",
+      "claim": "The design sells I-DUP-5 as 'divergence impossible by construction'. It is not. THREE normalizations exist, not one: SQL `lower(btrim(name))` (ASCII spaces only), JavaScript `trim().toLowerCase()` in the client pre-check (all Unicode whitespace + full Unicode case mapping), and Python `base.strip()` in `suggest_available_name`. Comments in four separate places assert the opposite.",
+      "the_false_claims": [
+        "`CreateSourceForm.tsx:136-140` — 'The SAME trim/case-insensitive comparison as the backend ... so a local match and the server's own match never disagree about WHETHER two names collide (only about freshness).' Both halves are false.",
+        "`source_repository_port.py:179` and `source_repository.py:56-58` — 'the ONLY normalization in the whole backend, I-DUP-5 — never re-implement this comparison in Python.'",
+        "`source_repository.py:170-174` — 'there is no Python-side `.strip().lower()` equivalent.'",
+        "`source_naming.py:7-11` (module docstring) — 'never re-implement or approximate the comparison in Python.'"
+      ],
+      "proof": "`btrim(x)` with no second argument strips ASCII spaces ONLY. `String.prototype.trim()` strips all Unicode whitespace (tab, newline, NBSP U+00A0). `str.strip()` likewise. So `\"Informe\\t\"` collides in the client pre-check and does NOT collide server-side. `toLowerCase()` is Unicode full case mapping; SQL `lower()` is collation/ICU-dependent — `design.md:17` records that a Python variant was REJECTED specifically to avoid this class of divergence.",
+      "the_damning_detail": "`design.md:19` DOCUMENTS the btrim limitation verbatim — 'btrim sin argumentos recorta sólo espacios; tabs/newlines en name quedan fuera' — in the same document whose D1/I-DUP-5 sells the invariant as structural. The design knew, and the comments claim otherwise.",
+      "failure_scenario": "A user types or pastes a name with a trailing tab (common from spreadsheet/console copy-paste). The client pre-check finds a local 'match' and opens the conflict dialog, returning at `CreateSourceForm.tsx:430` BEFORE either mutation fires — so no server round trip ever corrects it. The user is blocked from creating a source the server would have accepted, with no way to discover why. Conversely, `suggest_available_name` can offer a `suggested_name` built from a Python-trimmed base whose SQL-normalized form differs, so the 'free' suffix re-collides on resubmit.",
+      "why_it_is_severe_beyond_the_bug": "This is the exact defect class the change was designed to prevent, and the class this codebase has shipped SIX times. A maintainer reading 'never disagree ... only about freshness' will not write a divergence test. The comment actively suppresses the discovery of its own falsehood.",
+      "required_fix": "Pick ONE of: (a) make the invariant real — `btrim(name, E' \\t\\r\\n')` (or an explicit whitespace class) on both sides of the SQL, drop the Python `base.strip()` in favour of passing the raw base, and align the client to the same rule; or (b) keep the implementations divergent and CORRECT ALL FOUR COMMENTS to state precisely what each normalization does and that the client pre-check may produce a false positive the server would accept. Option (a) is preferred because the design already promised (a). Whichever is chosen, add a test with a tab-padded name that would FAIL under the other option."
+    },
+    {
+      "id": "SEV-STALE-409-CONTRACT-UNTESTED",
+      "lens_id": "RELI-001",
+      "severity": "CRITICAL",
+      "evidence_class": "deterministic",
+      "location": "apps/backend/tests/integration/test_upload_source_endpoint.py:823-900 (the absence); production path apps/backend/src/mobeats_kb/api/routers/sources.py:689-696, :776-777; handler apps/backend/src/mobeats_kb/api/error_handlers.py:287-311, :392",
+      "claim": "The `StaleOverwriteConflictError` -> HTTP 409 contract is never exercised through the HTTP layer. All four D7 fail-closed checks are tested ONLY as direct calls to the pure function `resolve_overwrite_target` with `pytest.raises`. No test issues a failing `overwrite_source_id` against the real endpoint and asserts status 409, the `type` URI, or the absence of an enqueue. The D8 commit-time branch (`repoint_manual_payload` returning `None`) has the same gap at the router level.",
+      "proof": "`grep -rn \"duplicate-source-conflict-stale\" apps/backend/tests/` returns ZERO hits. The four `StaleOverwriteConflictError` references in tests (`test_upload_source_endpoint.py:837,845,856,865,875,884,895,899`) are all `pytest.raises` around direct function calls, no `client.post`. Meanwhile the SIBLING handler IS covered over HTTP: `assert body[\"type\"] == \"https://mobeats.io/problems/duplicate-source-name\"` appears at `test_api_endpoints.py:979` AND `test_upload_source_endpoint.py:536`.",
+      "the_asymmetry_is_the_evidence": "Both handlers are registered on consecutive lines (`error_handlers.py:391` and `:392`) with the same `# type: ignore[arg-type]`. The author of the first knew the HTTP contract had to be pinned. The second was tested only at the pure-function level. This is not a project that skips handler HTTP coverage — THIS handler was skipped.",
+      "failure_scenario": "The registration at `error_handlers.py:392` carries `# type: ignore[arg-type]`, so mypy cannot verify it. If that line is deleted, reordered behind the `Exception` catch-all, or the class is renamed/moved, every stale overwrite becomes a 500 via `_internal_error_handler` instead of a 409. The frontend discriminates strictly on `activeErrorType === STALE_OVERWRITE_CONFLICT_PROBLEM_TYPE` (`CreateSourceForm.tsx:312-315`); a 500 carries `type=\"about:blank\"`, so the user gets the generic committal copy 'No se pudo crear la fuente' — while an S3 object was already written at `sources.py:739`. THE FULL BACKEND SUITE WOULD STAY GREEN: no test asserts this path's status code.",
+      "why_it_is_severe": "Structurally identical to the previous change's CRITICAL — a behaviour reachable in production whose externally visible contract no test pins, protected only by a line mypy is explicitly told to ignore.",
+      "required_fix": "Add integration tests that drive the REAL endpoint with a failing `overwrite_source_id` and assert 409, `type == \"https://mobeats.io/problems/duplicate-source-name-conflict-stale\"` (use the actual constant), an empty enqueue list, and no new `sources` row. Cover at least two of the four D7 modes over HTTP plus the D8 zero-rows branch. Mutation-test it: remove the `add_exception_handler` line and confirm the new test fails."
+    }
+  ],
+
+  "corroborated_severe_from_resilience": [
+    {
+      "id": "SEV-S3-RESURRECTION",
+      "lens_id": "RESIL-001",
+      "severity": "CRITICAL",
+      "evidence_class": "inferential (reachability verified first-hand by the orchestrator; interleaving not executed)",
+      "location": "apps/backend/src/mobeats_kb/api/routers/sources.py:739 (put_object) vs :773 (repoint) vs :930-936/:955/:980 (DELETE's commit-then-purge ordering); accepted-mode comment at :767-768",
+      "claim": "A DELETE that commits after D7 validation but before the overwrite's `put_object` causes the overwrite to RE-CREATE the raw object at the exact key the DELETE just purged. The repoint then returns 0 rows -> 409 stale, correctly. Net state: row soft-deleted, OpenSearch purged, chunks soft-deleted — but the user's document bytes are back in the raw bucket, referenced by no row.",
+      "orchestrator_verified": [
+        "`sources.py:930-936` — DELETE's DB transaction commits BEFORE either purge, stated in its own comment: 'the soft-delete is durable BEFORE either purge below runs'.",
+        "`sources.py:955` OpenSearch purge and `:980` `storage.delete_object` both run post-commit.",
+        "`sources.py:739` `put_object` precedes `:773` `repoint_manual_payload` — the D4 ordering, deliberate for the create path.",
+        "`test_ingest_delete_race.py:833` uses `new-note.txt` — a DIFFERENT filename. The same-key variant, which `design.md:90` calls the COMMON case, is untested."
+      ],
+      "why_the_accepted_mode_is_mischaracterized": "The comment at `sources.py:767-768` calls this 'an orphaned NEW S3 object … the accepted failure mode here, same as D4's ordinary orphan'. It is not the same. D4's create-path orphan belongs to a row that never existed and against which no purge contract was ever made. THIS object defeats an already-completed, user-visible (204) delete-and-purge contract. Accepting it under a wrong characterization is how it got past review.",
+      "the_leak_is_permanent_not_30_day_bounded": "With bucket versioning ON (`infra/terraform/modules/data/s3.tf:26-28`), the DELETE's `delete_object` (no version id) writes a DELETE MARKER rather than removing bytes. The resurrected object therefore becomes the CURRENT version, sitting on top of that marker. The `expire-noncurrent-versions` lifecycle rule (`:44-50`) applies only to NONCURRENT versions, so it never reaches it. This interacts with the change's own decision 9 (retain old objects per PRD §4.3) in a way neither considered.",
+      "failure_scenario": "User A confirms overwrite on `Informe.pdf`. Concurrently a project manager DELETEs it and gets 204; it vanishes from the list and the raw object is purged. Milliseconds later A's `put_object` lands on the same key, resurrecting the bytes. A correctly receives 409 stale and re-uploads elsewhere. Nobody knows the deleted document's bytes are still in the bucket. Re-issuing DELETE would purge it (`_SOFT_DELETE_SQL` is idempotent) but nothing triggers a re-issue — the delete already reported success.",
+      "required_fix": "Close the window before the router's S3 write, not after. Options: re-check `deleted_at IS NULL` under row lock immediately before `put_object` (mirroring Fence B's placement rationale from the previous change), or move `put_object` after a successful repoint for the overwrite branch only (the create path's D4 ordering exists to avoid orphaned ROWS, which the overwrite branch cannot produce since it inserts none). **The fix MUST be proven by a same-filename race test that fails against the current code** — that reproduction is also what settles this finding's `inferential` class. If it cannot be made to fail, the finding is refuted and the fix reverts."
+    },
+    {
+      "id": "SEV-OVERWRITE-UNOBSERVABLE",
+      "lens_id": "RESIL-002",
+      "severity": "CRITICAL",
+      "evidence_class": "deterministic (for the code facts) / inferential (for uvicorn's LOGGING_CONFIG behaviour, not executed)",
+      "location": "apps/backend/src/mobeats_kb/api/error_handlers.py:287-311 (handler logs nothing); apps/backend/src/mobeats_kb/api/routers/sources.py:751-757 (only record of the S3 write is INFO)",
+      "claim": "A failed overwrite that has ALREADY written to S3 produces zero log records at WARNING or above, so it is unobservable in production. The only record of the successful `put_object` is `logger.info` (`sources.py:751`), and `mobeats_kb.*` INFO records are dropped because nothing in `apps/backend/src` configures a handler. `_stale_overwrite_conflict_error_handler` then logs nothing at all — unlike every other non-trivial handler in the same module (`:131`, `:333`, `:355` all log).",
+      "the_part_that_is_NOT_already_recorded_debt": "The recorded item in `docs/architecture/estado-actual.md:626` is scoped explicitly to **the worker** ('Todo el logging INFO **del worker**'). The API process shares the same drop and that is NOT what is recorded. So this is a live gap on a new surface, not a restatement of known debt. The orchestrator independently confirmed the change adds ZERO new logging calls to backend production code (`git diff origin/dev..HEAD -- 'apps/backend/src/*'` filtered for logger calls returns nothing) — so this change avoided the previous change's RESIL-005 trap of adding an INFO probe, but also added no observability at all over a five-step failure surface that did not previously exist.",
+      "failure_scenario": "SEV-S3-RESURRECTION occurs in production. The client sees a 409 with a stable `type`. Server-side there is no WARNING, no ERROR, no metric. The operator cannot answer 'did this ever happen', cannot count occurrences, and cannot enumerate which keys were orphaned. Combined with SEV-S3-RESURRECTION, a purge-contract violation is both reachable AND invisible.",
+      "required_fix": "Log at WARNING (not INFO) in `_stale_overwrite_conflict_error_handler`, including the `source_id` and the `storage_key` already written, so an operator can enumerate orphaned keys. Same for the D8 zero-rows branch at `sources.py:776-777`. Do NOT rely on INFO for anything diagnostic in this process until the handler-configuration debt is closed."
+    }
+  ],
+
+  "info_deferred": {
+    "note": "13 informational findings. DEFERRED by the standing rule agreed with the user after `sources-debt-paydown`: fix the severe, defer the informational. None blocks. Recorded here so they are handed forward rather than lost.",
+    "stale_by_a_later_commit_in_the_same_branch": [
+      { "id": "R2-003", "location": "DuplicateNameDialog.tsx:14-18", "item": "Says `canOverwrite` mirrors a server value 'hardcoded false today (Commit B), wired conditionally in a later slice (D1b)'. D1b is IN this branch and made it real at `sources.py:702`. A reader may conclude the overwrite button is dead code and delete it." },
+      { "id": "R2-004", "location": "api/schemas/sources.py:111, :120-122", "item": "Two false statements on the wire contract: `overwrite_available` 'hardcoded False on every call site in this batch', and the 4 extension members 'NOT yet read by the frontend'. Both invalidated by D1b/C in this same branch. Contradicts the router's own comment at `sources.py:678-680`." },
+      { "id": "R2-005", "location": "application/services/source_naming.py:49-54", "item": "Says `overwrite_available=False` is hardcoded on 'BOTH' call sites. Only `create_source` (`sources.py:213`) hardcodes it; `upload_source` (`:702`) is conditional. Third instance of the same stale-by-D1b class, in a third file." }
+    ],
+    "rotted_file_line_citations": [
+      { "id": "R2-006", "location": "ports/source_repository_port.py:256-259", "item": "Cites `source_repository.py:112-115` for `soft_delete()`'s `SET LOCAL lock_timeout`; that range is the `insert()` docstring + INSERT statement. The real code is at `:142-147`. A production docstring pointing at unrelated code." },
+      { "id": "R2-007", "location": "ports/source_repository_port.py:70; specs/source-duplicate-detection/spec.md:20; proposal.md:122; and propagated into tests/integration/test_source_repository.py:566", "item": "Cites `sources.py:219-229` as proof that `config` can hold `api_key`; that range is the enqueue payload. The real invariant is at `sources.py:243-270` with the rationale at `:261-266`. This citation backs the I-DUP-3 SECURITY invariant in a NORMATIVE spec requirement, and the rot is now in three places." },
+      { "id": "R2-008", "location": "design.md:98, :28", "item": "Cites `sources.py:466-469` for the orphaned-S3 failure mode (actual `:516-520`); `error_handlers.py:79` for 'Conflict.' (actual `:93`); `:219` for `type=about:blank` (actual `:234`)." }
+    ],
+    "invariant_overstated": [
+      { "id": "R2-009", "location": "design.md:98", "item": "I-DUP-1 says 'El router nunca escribe `chunks`, `sources.version` ni `sources.deleted_at`'. The router DOES write both `deleted_at` (`sources.py:923` -> `soft_delete()`) and `chunks` (`:934`) — in the DELETE route. True only when scoped to the overwrite path, which the sentence does not say. NOTE: the production docstrings got this right (`source_repository_port.py:230-233`, `sources.py:760-763`); only the artifact overstates." }
+    ],
+    "spec_vs_implementation": [
+      { "id": "R2-010", "location": "specs/api-endpoints/spec.md:28, :77", "item": "Says an overwrite confirmation on the JSON endpoint 'MUST ser rechazada'. The code does not reject it — `CreateSourceRequest` sets no `model_config`, so Pydantic's default `extra=\"ignore\"` SILENTLY DROPS it, and the verifying test's own comment admits 'the point of this test is to LOCK IN that silent drop'. Silent ignoring satisfies 'never reuse / never enqueue' but not 'rejected'. Second overstatement of the very requirement that `tasks.md:149-169` rewrote to close a hole." },
+      { "id": "R2-011", "location": "specs/sources-management/spec.md:142-147", "item": "The ADDED requirement names four props that do not exist: `existingName`->`attemptedName`, `overwriteAvailable`->`canOverwrite`, `onConfirmOverwrite`->`onOverwrite`, `onConfirmSuffix`->`onSaveAsNewVersion`. `design.md:166` has the correct set, so the two artifacts disagree. `spec.md:151`'s scenario would silently pass with the prop absent and `canOverwrite` defaulting falsy." }
+    ],
+    "dead_code_and_unreachable_paths": [
+      { "id": "R2-012", "location": "DuplicateNameDialog.tsx:80-90", "item": "`errorStatus` is declared and documented (including a precedence relationship with `isTimeout`) but never destructured and never read by `errorMessageFor`. Worse: `hasError`/`errorStatus`/`isTimeout` are never passed by the sole production caller (`CreateSourceForm.tsx:749-759`), so the dialog's entire error branch (`:149-157`) is UNREACHABLE in production. A resubmit that fails while the dialog is open renders no error inside it." },
+      { "id": "R2-013", "location": "api/routers/sources.py:720-729", "item": "The `Source` domain entity is built unconditionally but consumed only by `repo.insert(source)` at `:783` in the create branch. On the overwrite path it is discarded, unmarked — and it reads as if the row were being replaced wholesale, which is precisely what D8 forbids." }
+    ],
+    "minor": [
+      { "id": "R2-014", "location": "lib/api/useUploadSource.ts:31-32", "item": "Calls `overwrite_source_id` 'an optional 5th FormData part'; it is the 4th (base parts are `name`, `content_type`, `file`). The same file says so correctly at `:76`. Likely carried over from `ApiError`'s genuinely-5th constructor parameter." },
+      { "id": "RELI-002", "location": "api/routers/sources.py:689-696", "item": "The most likely real-world stale case — overwrite confirmed against a name that has since become FREE — is covered only by a pure-function call passing literal `None`. No HTTP-level test. Code is correct today; this is coverage allocation, and it overlaps SEV-STALE-409-CONTRACT-UNTESTED's fix." },
+      { "id": "RELI-003", "location": "tests/unit/test_source_naming.py:17-53", "item": "`_FakeSourceRepository` implements `name.strip().lower()` in Python — a SECOND normalization, in the test double, for the very invariant I-DUP-5 forbids duplicating. Its own docstring admits it. Subsumed by SEV-NORMALIZATION-DIVERGENCE's fix; whichever option is chosen, this fake must follow it." }
+    ]
+  },
+
+  "pending_lens": {
+    "review-resilience": "Still running when the ledger was frozen. Its scope: partial-failure enumeration across the new 5-step overwrite path (validate -> read bytes -> put_object -> repoint -> enqueue), observability of a failed overwrite, idempotency of waking the re-ingestion branch, rollback boundaries for D1b/D2, and degradation when the client cache is stale. The orchestrator independently established one input for it: `git diff origin/dev..HEAD` on `apps/backend/src` adds ZERO new logging calls, so this change adds no new INFO-level probe (avoiding the previous change's RESIL-005 trap) but also adds no observability over a failure surface that did not previously exist. If it returns severe findings, they join this lineage BEFORE the correction is launched; the correction has not started."
+  }
+}

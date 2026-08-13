@@ -771,3 +771,410 @@ async def test_delete_locks_first_fence_b_blocks_then_aborts(
     assert row is not None
     assert row._mapping["status"] == "queued", "no status write must happen on a Fence B abort"
     assert row._mapping["deleted_at"] is not None
+
+
+# ---------------------------------------------------------------------------
+# (f) overwrite racing a COMMITTED delete — source-duplicate-detection D8's
+# repoint_manual_payload vs a DELETE that wins the race on the SAME source_id.
+#
+# MECHANISM-DISTINCT from (a)-(e): those all exercise the WORKER's two fences
+# (is_source_deleted, lock-free / FOR UPDATE) inside IngestDocumentUseCase.
+# This one exercises the ROUTER-OWNED repoint UPDATE itself (design.md D8),
+# which is a PLAIN guarded UPDATE, not a SELECT ... FOR UPDATE re-check — its
+# WHERE clause is what re-evaluates against the delete's committed tuple.
+# Real cross-connection lock blocking (no mock): the delete's soft_delete()
+# UPDATE and the overwrite's repoint_manual_payload() UPDATE both target the
+# SAME row, so Postgres row-locking forces the second to genuinely wait.
+# ---------------------------------------------------------------------------
+
+
+async def test_overwrite_racing_committed_delete_aborts_via_fences(
+    two_conns: tuple[AsyncConnection, AsyncConnection],
+    assert_conn: AsyncConnection,
+) -> None:
+    """The overwrite's repoint UPDATE blocks on the DELETE's row lock, then
+    LOSES the race (design.md I-DUP-1's first interleaving: "DELETE commitea
+    antes -> 0 filas -> 409 sin encolar"): once the DELETE commits,
+    ``repoint_manual_payload``'s ``WHERE ... AND deleted_at IS NULL`` re-checks
+    against the now-deleted row and returns ZERO rows. The caller (the router)
+    maps that to a 409 stale conflict WITHOUT enqueueing `ingest_source` — the
+    worker's fences never even run for this attempt.
+    """
+    overwrite_conn, delete_conn = two_conns
+    source_id = str(uuid.uuid4())
+    storage_key = f"{_ORG_ID}/{source_id}/note.txt"
+    storage = _FakeStorage()
+    storage.objects[(_RAW_BUCKET, storage_key)] = b"hello world"
+    search = _FakeSearch()
+
+    await _seed_source(delete_conn, source_id=source_id, storage_key=storage_key)
+
+    delete_locked = asyncio.Event()
+    proceed_delete = asyncio.Event()
+
+    async def _on_locked() -> None:
+        delete_locked.set()
+        await proceed_delete.wait()
+
+    signaling_source_repo = _SignalingSourceRepo(delete_conn, on_locked=_on_locked)
+
+    delete_task = asyncio.create_task(
+        _run_delete(
+            delete_conn,
+            source_id=source_id,
+            storage=storage,
+            search=search,
+            source_repo=signaling_source_repo,
+        )
+    )
+    try:
+        await asyncio.wait_for(delete_locked.wait(), timeout=5)
+
+        new_storage_key = f"{_ORG_ID}/{source_id}/new-note.txt"
+        new_config = {
+            "type": "manual",
+            "filename": "new-note.txt",
+            "content_type": "text/plain",
+        }
+
+        async def _run_repoint() -> str | None:
+            async with overwrite_conn.begin():
+                await _set_org(overwrite_conn, _ORG_ID)
+                return await SQLASourceRepository(overwrite_conn).repoint_manual_payload(
+                    source_id, _PROJECT_ID, new_storage_key, new_config
+                )
+
+        repoint_task = asyncio.create_task(_run_repoint())
+        try:
+            # The repoint UPDATE must genuinely BLOCK on the delete's still-
+            # uncommitted row lock — same real cross-connection contention as
+            # scenario (d) above, applied to the overwrite's own UPDATE.
+            await asyncio.wait_for(asyncio.shield(repoint_task), timeout=0.5)
+        except TimeoutError:
+            pass
+        else:
+            pytest.fail(
+                "repoint_manual_payload completed WITHOUT waiting for the "
+                "delete txn's row lock to be released — the row lock is not "
+                "actually held"
+            )
+
+        proceed_delete.set()
+        delete_ref = await asyncio.wait_for(delete_task, timeout=5)
+        repointed_id = await asyncio.wait_for(repoint_task, timeout=5)
+    finally:
+        proceed_delete.set()
+        for t in (delete_task, repoint_task):
+            if not t.done():
+                t.cancel()
+
+    assert delete_ref is not None
+    assert repointed_id is None, (
+        "the DELETE committed first — repoint's WHERE deleted_at IS NULL must "
+        "re-evaluate against the deleted row and return zero rows (409 stale, "
+        "no enqueue), never repoint a row the DELETE already claimed"
+    )
+
+    row = await _fetch_source(assert_conn, source_id)
+    assert row is not None
+    assert row._mapping["deleted_at"] is not None
+    assert row._mapping["status"] == "queued", (
+        "repoint's UPDATE must not have applied — status stays whatever the DELETE left it"
+    )
+    assert await _count_active_chunks(assert_conn, source_id) == 0, (
+        "the DELETE's own chunk soft-delete must have completed untouched by the repoint"
+    )
+
+
+# ---------------------------------------------------------------------------
+# (g) SEV-S3-RESURRECTION — the SAME-KEY variant of (f), driven through the
+# REAL router so the router's own `put_object` participates.
+#
+# WHY (f) DOES NOT COVER THIS: (f) calls `repoint_manual_payload` directly and
+# uses a DIFFERENT filename (`new-note.txt`), so the router's S3 write never
+# runs and the key it would have written is not the key the DELETE purged.
+# `design.md` calls the same-filename case the COMMON one (a user re-uploads a
+# corrected `Informe.pdf`), and for that case the overwrite's `storage_key` is
+# BYTE-IDENTICAL to the row's existing one (`build_raw_storage_key` =
+# `{org_id}/{source_id}/{filename}`, D9).
+#
+# THE WINDOW THIS TEST PINS is the one the finding names: D7's pre-upload
+# validation has ALREADY passed (the row was active), and a DELETE then commits
+# AND purges (D6: the DB txn commits BEFORE the OpenSearch purge and the S3
+# purge) before the router performs its own next side-effecting step.
+#
+# WHERE THE HOOK IS ANCHORED, AND WHY IT IS ORDERING-AGNOSTIC: the DELETE is
+# fired as the router's FIRST sessionmaker checkout EXITS — i.e. the instant its
+# short read-only D7 transaction has finished, before the router performs any
+# side effect of its own. That point sits after D7 and before BOTH candidate
+# side effects, so this test does not encode which of the repoint and the S3
+# write comes first:
+#   - repoint-first (current, the fix): the DELETE has committed by the time the
+#     repoint's UPDATE evaluates -> `deleted_at IS NULL` matches 0 rows -> 409
+#     and NO byte is ever written. The purge holds.
+#   - put_object-first (the code as reviewed): the DELETE has already committed
+#     AND purged the key, then the overwrite's put_object lands on that very
+#     key. 409 is still returned — correctly — but the bytes are back in the
+#     bucket. THAT is the failure this test caught.
+#
+# NET STATE under the old ordering: row soft-deleted, index purged, chunks
+# soft-deleted, 409 returned to the user — AND the deleted document's bytes back
+# in the raw bucket, referenced by no row. That defeats an ALREADY COMPLETED,
+# user-visible (204) delete-and-purge contract, which is what makes it different
+# in kind from D4's create-path orphan (a row that never existed and against
+# which no purge contract was ever made). With bucket versioning ON
+# (`infra/terraform/modules/data/s3.tf`) the DELETE writes a delete MARKER, so
+# the resurrected object becomes the CURRENT version and the
+# `expire-noncurrent-versions` rule never reaches it: the leak is permanent, not
+# 30-day bounded.
+#
+# THE ASSERTION IS THE PURGE CONTRACT, NOT THE STATUS CODE: 409 was already
+# correct before the fix. What must hold is that the raw bucket contains NO
+# object at the purged key once the dust settles.
+# ---------------------------------------------------------------------------
+
+
+class _StubAuth:
+    """Minimal AuthPort stub — avoids importing unittest.mock into this module."""
+
+    def __init__(self, claims: Any) -> None:
+        self._claims = claims
+
+    async def verify_token(self, token: str) -> Any:
+        return self._claims
+
+
+class _HookAfterNthSessionmaker:
+    """Wraps an ``async_sessionmaker``, firing an async hook as the Nth session
+    checkout EXITS.
+
+    ANCHORED AT THE EARLIEST POINT IN THE WINDOW, ON PURPOSE. The router's
+    overwrite path checks out sessions in a FIXED order: #1 is the short
+    read-only D7 duplicate/validation transaction, #2 is the overwrite branch's
+    own `repoint_manual_payload` transaction. Firing as #1 EXITS means the
+    DELETE commits and purges the moment D7 has finished validating the row as
+    active and BEFORE the router performs ANY side effect of its own — so this
+    test is agnostic to whether the S3 write or the repoint comes first, and
+    covers the interleaving where the DELETE's S3 purge genuinely precedes the
+    overwrite's `put_object` (the one where bytes actually survive, which is
+    what SEV-S3-RESURRECTION describes).
+
+    Hooking checkout #2's ENTRY instead would be strictly weaker: under the
+    reviewed put-first ordering the DELETE's purge would then run AFTER the
+    resurrecting write and would incidentally clean it up, hiding the leak
+    behind a lucky ordering.
+    """
+
+    def __init__(self, inner: Any, *, nth: int, hook: Callable[[], Awaitable[None]]) -> None:
+        self._inner = inner
+        self._nth = nth
+        self._hook = hook
+        self.calls = 0
+        self.hook_fired = False
+
+    def __call__(self) -> Any:
+        self.calls += 1
+        should_fire = self.calls == self._nth and not self.hook_fired
+        inner_cm = self._inner()
+        hook = self._hook
+        outer = self
+
+        class _Ctx:
+            async def __aenter__(self) -> Any:
+                return await inner_cm.__aenter__()
+
+            async def __aexit__(self, *exc_info: Any) -> Any:
+                result = await inner_cm.__aexit__(*exc_info)
+                if should_fire:
+                    outer.hook_fired = True
+                    await hook()
+                return result
+
+        return _Ctx()
+
+
+async def test_overwrite_same_key_racing_committed_delete_does_not_resurrect_object(
+    app_engine_url: str,
+    assert_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A DELETE that commits and purges after D7 validated the row must NOT end
+    with the purged object back in the bucket.
+
+    Drives the REAL `POST .../sources/upload` endpoint (so the router's own
+    `put_object` participates, unlike scenario (f) which calls the repository
+    directly) with the SAME filename as the seeded row, so the overwrite's
+    `storage_key` is byte-identical to the key the DELETE purges.
+    """
+    from fastapi.testclient import TestClient
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from mobeats_kb.api.dependencies import (
+        get_auth_port,
+        get_parser_factory,
+        get_queue_port,
+        get_storage_port,
+    )
+    from mobeats_kb.api.dependencies.rbac import get_rbac_service
+    from mobeats_kb.api.main import app
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.application.services.rbac import RbacService
+    from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from mobeats_kb.ports.auth_port import Claims
+    from mobeats_kb.ports.queue_port import QueuePort
+
+    source_id = str(uuid.uuid4())
+    filename = "Informe.pdf"  # SAME filename on both sides -> byte-identical key
+    storage_key = f"{_ORG_ID}/{source_id}/{filename}"
+    name = f"Resurrection {uuid.uuid4().hex[:8]}"
+
+    search = _FakeSearch()
+
+    storage = _FakeStorage()
+    # The OLD object exists, exactly as it would after the original upload.
+    storage.objects[(_RAW_BUCKET, storage_key)] = b"v1 bytes"
+
+    async def _delete_now() -> None:
+        # The DELETE runs to COMPLETION here — commit + OpenSearch purge + S3
+        # purge (D6 ordering, mirrored by `_run_delete`) — inside the window
+        # after D7 validated the row as active.
+        #
+        # A FRESH engine/connection is opened here on purpose: this hook runs
+        # inside the TestClient's OWN event loop (its portal thread), not
+        # pytest-asyncio's fixture loop, so touching a fixture-owned connection
+        # here would raise "attached to a different loop".
+        hook_engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+        try:
+            async with hook_engine.connect() as hook_conn:
+                ref = await _run_delete(
+                    hook_conn, source_id=source_id, storage=storage, search=search
+                )
+        finally:
+            await hook_engine.dispose()
+        assert ref is not None, (
+            "the DELETE must win the race for this to be the scenario under test"
+        )
+        assert (_RAW_BUCKET, storage_key) not in storage.objects, (
+            "precondition: the DELETE's own S3 purge must have removed the old object"
+        )
+
+    # Seed the row the way the upload endpoint would have: manual, active, with
+    # `config->>'filename'` matching, so the D7 lookup finds it by name.
+    async with assert_conn.begin():
+        await _set_org(assert_conn, _ORG_ID)
+        await assert_conn.execute(
+            sa.text(
+                "INSERT INTO sources "
+                "(id, org_id, project_id, name, source_type, config, status, storage_key) "
+                "VALUES (:id, :org, :proj, :name, 'manual', "
+                "CAST(:config AS jsonb), 'completed', :sk)"
+            ),
+            {
+                "id": source_id,
+                "org": _ORG_ID,
+                "proj": _PROJECT_ID,
+                "name": name,
+                "config": (
+                    '{"type":"manual","filename":"Informe.pdf","content_type":"application/pdf"}'
+                ),
+                "sk": storage_key,
+            },
+        )
+
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    # nth=1: fire as the router's short read-only D7 transaction EXITS — the
+    # earliest point inside the window, before ANY side effect of the router's.
+    sm = _HookAfterNthSessionmaker(
+        async_sessionmaker(engine, expire_on_commit=False), nth=1, hook=_delete_now
+    )
+
+    class _RecordingQueue(QueuePort):
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        async def enqueue(
+            self, task_name: str, payload: dict[str, Any], queue: str = "default"
+        ) -> str:
+            self.calls.append({"task_name": task_name, "payload": payload})
+            return "job-1"
+
+        async def get_status(self, job_id: str) -> dict[str, Any]:
+            return {"status": "queued", "job_id": job_id}
+
+    class _FakeParsers:
+        def list_supported_types(self) -> list[str]:
+            return ["text/plain", "application/pdf"]
+
+    queue = _RecordingQueue()
+    claims = Claims(
+        sub="user-1",
+        org_id=_ORG_ID,
+        project_ids=(_PROJECT_ID,),
+        roles={_PROJECT_ID: "analyst"},
+        jti="jti-1",
+        exp=9_999_999_999,
+    )
+    auth_stub: Any = _StubAuth(claims)
+
+    app.dependency_overrides[get_auth_port] = lambda: auth_stub
+    app.dependency_overrides[get_rbac_service] = lambda: RbacService()
+    app.dependency_overrides[get_sessionmaker] = lambda: sm
+    app.dependency_overrides[get_storage_port] = lambda: storage
+    app.dependency_overrides[get_queue_port] = lambda: queue
+    app.dependency_overrides[get_parser_factory] = lambda: _FakeParsers()
+    monkeypatch.setenv("UPLOAD_MAX_BYTES", "8192")
+    get_settings.cache_clear()
+
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            f"/projects/{_PROJECT_ID}/sources/upload",
+            data={
+                "name": name,
+                "content_type": "application/pdf",
+                "overwrite_source_id": source_id,
+            },
+            files={"file": (filename, b"%PDF-1.4 v2 bytes", "application/pdf")},
+            headers={"Authorization": "Bearer test-token"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+        get_settings.cache_clear()
+        await engine.dispose()
+
+    assert sm.hook_fired, (
+        "the DELETE hook never fired — the router never completed its D7 "
+        "transaction, so this test is not exercising the window under test"
+    )
+
+    # 409 was already correct BEFORE the fix — the repoint's
+    # `deleted_at IS NULL` re-check does its job either way. Asserted so a
+    # regression that turns this into a 201 (enqueueing against a row a DELETE
+    # already claimed) is caught too.
+    assert resp.status_code == 409, resp.text
+    assert queue.calls == [], "a stale overwrite must never enqueue"
+
+    row = await _fetch_source(assert_conn, source_id)
+    assert row is not None
+    assert row._mapping["deleted_at"] is not None, "the DELETE must have won"
+
+    # THE PURGE CONTRACT — this is what failed under put_object-first. The
+    # DELETE reported 204 and purged this exact key; nothing may put it back.
+    assert (_RAW_BUCKET, storage_key) not in storage.objects, (
+        "SEV-S3-RESURRECTION: the overwrite's put_object re-created the raw "
+        "object at the key the DELETE had already purged. The row is "
+        "soft-deleted, the index is purged and the chunks are soft-deleted, but "
+        "the document's bytes are back in the bucket referenced by NOTHING — a "
+        "completed, user-visible delete-and-purge contract silently defeated, "
+        "and permanently (versioning makes the resurrected object the CURRENT "
+        "version, above the delete marker, so expire-noncurrent-versions never "
+        "reaches it)."
+    )
+    assert storage.keys_in(_RAW_BUCKET) == [], (
+        "no raw object whatsoever may survive for a source whose DELETE completed"
+    )
+    assert storage.put_calls == [], (
+        "repoint-first means the overwrite must not even ATTEMPT the S3 write "
+        "once its target is gone — the window is closed by construction, not "
+        "merely narrowed"
+    )

@@ -315,4 +315,110 @@ describe("useUploadSource — HTTP contract", () => {
     expect(source).not.toMatch(/from\s+['"].*lib\/auth/);
     expect(source).not.toMatch(/sessionStorage/);
   });
+
+  // ---------------------------------------------------------------------------
+  // source-duplicate-detection (task 6.1, D2) — overwrite confirmation carries
+  // the target's id as an optional 4th FormData part, read by the router with
+  // `form.get(...)` (design.md D7/SEV-001, never `Form(...)`). Omitted
+  // entirely for a normal create/suffix resubmit — the backend distinguishes
+  // "no confirmation" from "confirmation with an empty value" by the part's
+  // ABSENCE, so this hook must never append an empty string.
+  // ---------------------------------------------------------------------------
+
+  it("test_use_upload_source_appends_overwrite_source_id_when_present", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    const mockApiClient = vi.mocked(apiClient);
+    mockApiClient.mockResolvedValueOnce({
+      source_id: "src-1",
+      job_id: "j-1",
+      status: "queued",
+    });
+
+    const { useUploadSource } = await import("@/lib/api/useUploadSource");
+    const { result } = renderHook(() => useUploadSource(), {
+      wrapper: makeWrapper(),
+    });
+
+    result.current.mutate({
+      project_id: "proj-1",
+      name: "My Doc",
+      content_type: "application/pdf",
+      file: makeFile(),
+      overwrite_source_id: "src-1",
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const [, options] = mockApiClient.mock.calls[0] as [string, RequestInit];
+    const body = options.body as FormData;
+    expect(body.get("overwrite_source_id")).toBe("src-1");
+  });
+
+  it("test_use_upload_source_omits_overwrite_source_id_part_when_absent", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    const mockApiClient = vi.mocked(apiClient);
+    mockApiClient.mockResolvedValueOnce({
+      source_id: "src-2",
+      job_id: "j-2",
+      status: "queued",
+    });
+
+    const { useUploadSource } = await import("@/lib/api/useUploadSource");
+    const { result } = renderHook(() => useUploadSource(), {
+      wrapper: makeWrapper(),
+    });
+
+    result.current.mutate({
+      project_id: "proj-1",
+      name: "My Doc",
+      content_type: "application/pdf",
+      file: makeFile(),
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const [, options] = mockApiClient.mock.calls[0] as [string, RequestInit];
+    const body = options.body as FormData;
+    expect(body.has("overwrite_source_id")).toBe(false);
+  });
+
+  // Success invalidation (prompt requirement — mirror useDeleteSource): an
+  // overwrite reuses the existing source_id and reingests it, so the cached
+  // list must reflect reality afterward (e.g. an updated chunk_count or
+  // status). A normal create ALSO invalidates — there is no cheap way from
+  // this hook alone to tell "was this an overwrite" apart from "was this a
+  // create" after the fact other than the variables it was called with, and
+  // both leave the cached list stale in exactly the same way.
+  it("test_use_upload_source_invalidates_sources_query_on_success", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    vi.mocked(apiClient).mockResolvedValueOnce({
+      source_id: "src-1",
+      job_id: "j-1",
+      status: "queued",
+    });
+
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    const { useUploadSource } = await import("@/lib/api/useUploadSource");
+    const { result } = renderHook(() => useUploadSource(), {
+      wrapper: makeWrapper(queryClient),
+    });
+
+    result.current.mutate({
+      project_id: "proj-1",
+      name: "My Doc",
+      content_type: "application/pdf",
+      file: makeFile(),
+      overwrite_source_id: "src-1",
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["sources", "proj-1"] })
+    );
+  });
 });

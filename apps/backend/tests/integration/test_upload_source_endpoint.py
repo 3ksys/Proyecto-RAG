@@ -17,8 +17,10 @@ multipart -> 4xx, not 500).
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -36,7 +38,13 @@ from mobeats_kb.api.dependencies import (
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.domain.entities.source import Source
+from mobeats_kb.domain.value_objects.enums import SourceType
+from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.infrastructure.persistence.postgres.source_repository import (
+    SQLASourceRepository,
+)
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.queue_port import QueuePort
 from mobeats_kb.ports.storage_port import StorageError, StoragePort
@@ -128,6 +136,16 @@ async def _fetch_source_row(conn: AsyncConnection, source_id: str) -> Any:
         ).fetchone()
 
 
+async def _fetch_source_name(conn: AsyncConnection, source_id: str) -> str:
+    async with conn.begin():
+        await _set_org(conn, _ORG_ID)
+        return (
+            await conn.execute(
+                sa.text("SELECT name FROM sources WHERE id = :id"), {"id": source_id}
+            )
+        ).scalar_one()
+
+
 async def _count_sources(conn: AsyncConnection) -> int:
     async with conn.begin():
         await _set_org(conn, _ORG_ID)
@@ -147,6 +165,11 @@ class _RecordingStorage(StoragePort):
     def __init__(self, *, raise_on_put: bool = False) -> None:
         self.objects: dict[tuple[str, str], bytes] = {}
         self.put_calls: list[tuple[str, str]] = []
+        # source-duplicate-detection (D9): retention proof needs "zero delete
+        # calls happened", not merely "the object is still there" — a
+        # delete-then-recreate-with-the-same-key would look identical to "never
+        # deleted" if we only inspected `.objects` afterwards.
+        self.delete_calls: list[tuple[str, str]] = []
         self._raise_on_put = raise_on_put
 
     async def put_object(
@@ -161,6 +184,7 @@ class _RecordingStorage(StoragePort):
         return self.objects[(bucket, key)]
 
     async def delete_object(self, bucket: str, key: str) -> None:
+        self.delete_calls.append((bucket, key))
         self.objects.pop((bucket, key), None)
 
     def keys_in(self, bucket: str) -> list[str]:
@@ -250,14 +274,26 @@ def upload_client(app_engine_url: str, monkeypatch: pytest.MonkeyPatch):
 def _upload(
     client: TestClient,
     *,
-    name: str = "My Upload",
+    name: str | None = None,
     content_type: str = "text/plain",
     filename: str = "note.txt",
     content: bytes = b"hello world",
     headers: dict[str, str] | None = None,
     extra_data: dict[str, str] | None = None,
+    overwrite_source_id: str | None = None,
 ) -> Any:
-    data = {"name": name, "content_type": content_type}
+    # source-duplicate-detection: `_PROJECT_ID` and `pg_container` are BOTH
+    # module-scoped — every test in this module shares the SAME Postgres
+    # project. A fixed literal default name would now collide with whatever
+    # an EARLIER test in this module already created (the duplicate check
+    # did not exist when this default was written). `name=None` (the new
+    # default) generates a fresh, collision-free name per call; tests that
+    # deliberately want the SAME name across two calls (to exercise a
+    # conflict) still pass `name=` explicitly.
+    resolved_name = name if name is not None else f"My Upload {uuid.uuid4().hex[:8]}"
+    data = {"name": resolved_name, "content_type": content_type}
+    if overwrite_source_id is not None:
+        data["overwrite_source_id"] = overwrite_source_id
     if extra_data is not None:
         data = extra_data
     return client.post(
@@ -458,3 +494,832 @@ def test_no_auth_returns_401(upload_client: Any) -> None:
     app.dependency_overrides[get_auth_port] = lambda: _make_auth_mock(None)
     resp = _upload(client)
     assert resp.status_code == 401, resp.text
+
+
+# ---------------------------------------------------------------------------
+# source-duplicate-detection — Commit B: duplicate check before any byte read
+# (I-DUP-2), suffix confirmation (design.md D5).
+# ---------------------------------------------------------------------------
+
+
+async def _seed_manual_source(conn: AsyncConnection, *, name: str) -> str:
+    """Insert an active `manual` source directly and return its canonical id."""
+    source_id = str(uuid.uuid4())
+    source = Source(
+        id=SourceId(source_id),
+        org_id=OrgId(_ORG_ID),
+        project_id=ProjectId(_PROJECT_ID),
+        name=name,
+        source_type=SourceType.MANUAL,
+        config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
+        created_at=datetime.now(UTC),
+    )
+    async with conn.begin():
+        await _set_org(conn, _ORG_ID)
+        await SQLASourceRepository(conn).insert(source)
+    return source_id
+
+
+async def test_upload_source_duplicate_conflict_detected_before_reading_bytes(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    """A conflict is detected between reading `name` and reading the file's bytes
+    (I-DUP-2) — the spy `put_object` MUST see ZERO calls.
+    """
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="Informe.pdf")
+
+    resp = _upload(client, name="informe.pdf")
+
+    assert resp.status_code == 409, resp.text
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+    body = resp.json()
+    assert body["type"] == "https://mobeats.io/problems/duplicate-source-name"
+    assert body["existing_source_id"] == existing_id
+    assert body["existing_source_type"] == "manual"
+    assert body["overwrite_available"] is True, (
+        "D1b makes this real: the conflicting source is `manual` and this is the "
+        "multipart endpoint, so overwrite becomes a real option here (design.md D6). "
+        "Commit B hardcoded False on both call sites; this assertion tracks the "
+        "documented seam becoming conditional, not a regression."
+    )
+    assert body["suggested_name"] == "informe.pdf (2)"
+
+    assert storage.put_calls == [], "I-DUP-2: zero bytes may be read/written before detection"
+    assert queue.calls == [], "a conflict must never enqueue a job"
+
+
+async def test_upload_source_suffix_confirmation_creates_with_transformed_name(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    """Confirming the suggested suffix is a normal re-upload with the new name —
+    no special server-side flag, same path as any other multipart create.
+    """
+    client, storage, queue = upload_client
+    await _seed_manual_source(app_conn, name="Reporte Suffix")
+
+    conflict = _upload(client, name="Reporte Suffix")
+    assert conflict.status_code == 409, conflict.text
+    suggested = conflict.json()["suggested_name"]
+    assert suggested == "Reporte Suffix (2)"
+
+    resubmit = _upload(client, name=suggested)
+    assert resubmit.status_code == 201, resubmit.text
+    body = resubmit.json()
+    assert body["status"] == "queued"
+
+    row = await _fetch_source_row(app_conn, body["source_id"])
+    assert row is not None
+    persisted_name = await _fetch_source_name(app_conn, body["source_id"])
+    assert persisted_name == suggested
+    keys = storage.keys_in(_RAW_BUCKET)
+    assert any(body["source_id"] in k for k in keys)
+    assert len(queue.calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# source-duplicate-detection — Commit D1b: overwrite branch (design.md D6/D7/
+# D8/D9/D10, I-DUP-1). overwrite_available becomes REAL (Commit B hardcoded it
+# False on both call sites).
+# ---------------------------------------------------------------------------
+
+
+def _raise_upload_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bump `UPLOAD_MAX_BYTES` back up for overwrite tests.
+
+    The `upload_client` fixture sets it to 512 bytes so `test_oversize_body_
+    returns_413` (elsewhere in this file) has a small, fast-to-exceed cap. An
+    overwrite request adds a 4th multipart part (`overwrite_source_id`, a
+    36-char UUID) on top of `name`/`content_type`/`file` — with realistic test
+    names and httpx's boundary overhead, that pushes several of these tests'
+    otherwise-tiny bodies past 512 bytes for a reason that has NOTHING to do
+    with what they test. Bumping the cap here isolates that from the actual
+    behavior under test.
+    """
+    monkeypatch.setenv("UPLOAD_MAX_BYTES", "8192")
+    get_settings.cache_clear()
+
+
+async def test_manual_multipart_conflict_offers_overwrite_and_suffix(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    """A manual/manual conflict via multipart offers BOTH actions (design.md D6):
+    overwrite (this endpoint, this type) AND suffix.
+    """
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="Both Actions")
+
+    resp = _upload(client, name="Both Actions")
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["existing_source_id"] == existing_id
+    assert body["overwrite_available"] is True
+    assert body["suggested_name"] == "Both Actions (2)"
+    assert storage.put_calls == [], "I-DUP-2: still zero bytes read before detection"
+    assert queue.calls == []
+
+
+async def test_cross_source_type_conflict_offers_suffix_only(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    """The EXISTING conflicting source is NOT `manual` (e.g. `google_drive`) —
+    overwrite is never offered, even though this is the multipart endpoint
+    (design.md D6/D7: overwrite is scoped to manual/manual, never cross-type;
+    covers the rejection side of `overwrite-mismo-tipo-y-tier-write`).
+    """
+    client, storage, queue = upload_client
+    name = f"Cross Type {uuid.uuid4().hex[:8]}"
+    existing_id = str(uuid.uuid4())
+    other_source = Source(
+        id=SourceId(existing_id),
+        org_id=OrgId(_ORG_ID),
+        project_id=ProjectId(_PROJECT_ID),
+        name=name,
+        source_type=SourceType.GOOGLE_DRIVE,
+        config={"type": "google_drive", "folder_id": "abc123"},
+        created_at=datetime.now(UTC),
+    )
+    async with app_conn.begin():
+        await _set_org(app_conn, _ORG_ID)
+        await SQLASourceRepository(app_conn).insert(other_source)
+
+    resp = _upload(client, name=name)
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["existing_source_id"] == existing_id
+    assert body["existing_source_type"] == "google_drive"
+    assert body["overwrite_available"] is False, (
+        "the conflicting row is google_drive, not manual — overwrite must never be offered"
+    )
+    assert body["suggested_name"] == f"{name} (2)"
+    assert storage.put_calls == []
+    assert queue.calls == []
+
+
+async def test_analyst_write_tier_can_confirm_overwrite(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An analyst (Action.WRITE, not Action.DELETE) CAN complete an overwrite —
+    design.md D10/decision 8: overwrite is WRITE-tier, same as create/upload,
+    NOT escalated to the DELETE tier despite retiring old chunk content.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client  # upload_client's claims are analyst-tier
+    existing_id = await _seed_manual_source(app_conn, name="Analyst Overwrite")
+
+    resp = _upload(
+        client,
+        name="Analyst Overwrite",
+        overwrite_source_id=existing_id,
+        content=b"brand new bytes",
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["source_id"] == existing_id
+    assert len(queue.calls) == 1
+
+
+async def test_overwrite_does_not_insert_new_source_row(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Overwrite reuses the existing row — the sources table row count for
+    this name is unchanged (design.md D8, I-DUP-1: no new INSERT).
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="No New Row")
+
+    before = await _count_sources(app_conn)
+    resp = _upload(client, name="No New Row", overwrite_source_id=existing_id, content=b"v2 bytes")
+    after = await _count_sources(app_conn)
+
+    assert resp.status_code == 201, resp.text
+    assert after == before, "overwrite must not insert a new source row"
+    assert resp.json()["source_id"] == existing_id
+
+
+async def test_overwrite_enqueues_with_existing_source_id(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The enqueued `ingest_source` payload carries the EXISTING source_id —
+    the worker's re-ingestion branch keys ONLY on source_id (design.md flow)."""
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="Enqueue Existing Id")
+
+    resp = _upload(
+        client, name="Enqueue Existing Id", overwrite_source_id=existing_id, content=b"v2 bytes"
+    )
+    assert resp.status_code == 201, resp.text
+    assert len(queue.calls) == 1
+    assert queue.calls[0]["payload"]["source_id"] == existing_id
+    assert queue.calls[0]["payload"]["source_type"] == "manual"
+
+
+async def test_upload_source_overwrite_confirmation_reuses_existing_source_id(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Contract test (spec multipart-upload-manual-source): confirming overwrite
+    with a NEW file uploads the bytes, enqueues `ingest_source` reusing
+    `source_id = S`, and inserts no new row.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="Contract Overwrite")
+    before = await _count_sources(app_conn)
+
+    resp = _upload(
+        client,
+        name="Contract Overwrite",
+        overwrite_source_id=existing_id,
+        filename="v2.pdf",
+        content_type="application/pdf",
+        content=b"%PDF-1.4 new bytes",
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["source_id"] == existing_id
+    assert body["status"] == "queued"
+
+    after = await _count_sources(app_conn)
+    assert after == before
+
+    assert len(queue.calls) == 1
+    assert queue.calls[0]["payload"]["source_id"] == existing_id
+    assert storage.put_calls, "the new bytes must actually be uploaded"
+
+
+async def test_overwrite_same_filename_issues_no_delete_call(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same filename -> the new storage_key is byte-identical to the old one
+    (`build_raw_storage_key` = `{org_id}/{source_id}/{filename}`) — S3
+    versioning handles the overwrite. No `delete_object` call is ever issued
+    (design.md D9 — retention, no cleanup code). Uses a REAL initial upload
+    (not `_seed_manual_source`, which writes no storage object) so there is an
+    actual OLD object in the fake storage to prove untouched.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Same Filename {uuid.uuid4().hex[:8]}"
+    first = _upload(client, name=name, filename="report.txt", content=b"v1 bytes")
+    assert first.status_code == 201, first.text
+    source_id = first.json()["source_id"]
+    old_keys = set(storage.keys_in(_RAW_BUCKET))
+    assert len(old_keys) == 1
+    old_key = next(iter(old_keys))
+
+    resp = _upload(
+        client,
+        name=name,
+        overwrite_source_id=source_id,
+        filename="report.txt",  # SAME filename -> byte-identical key (D9)
+        content=b"v2 bytes replacing v1",
+    )
+    assert resp.status_code == 201, resp.text
+    assert storage.delete_calls == [], "D9: overwrite must NEVER call delete_object"
+    new_keys = set(storage.keys_in(_RAW_BUCKET))
+    assert new_keys == old_keys, "same filename -> byte-identical key, S3 just versions it"
+    assert storage.objects[(_RAW_BUCKET, old_key)] == b"v2 bytes replacing v1"
+
+
+async def test_overwrite_filename_change_retains_previous_raw_object(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filename change means a NEW storage_key — the OLD key's object is
+    retained in the fake storage (never purged), matching design.md D9's
+    "no cleanup code" decision and the PRD §4.3 golden rule. Uses a REAL
+    initial upload so there is an actual OLD object to prove retained.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Filename Change {uuid.uuid4().hex[:8]}"
+    first = _upload(client, name=name, filename="original.txt", content=b"v1 bytes")
+    assert first.status_code == 201, first.text
+    source_id = first.json()["source_id"]
+    old_keys = set(storage.keys_in(_RAW_BUCKET))
+    assert len(old_keys) == 1
+    old_key = next(iter(old_keys))
+
+    resp = _upload(
+        client,
+        name=name,
+        overwrite_source_id=source_id,
+        filename="brand-new-name.txt",
+        content=b"v2 bytes",
+    )
+    assert resp.status_code == 201, resp.text
+    assert storage.delete_calls == [], "D9: overwrite must NEVER call delete_object"
+
+    keys = storage.keys_in(_RAW_BUCKET)
+    assert old_key in keys, "the OLD raw object must still exist — D9 retains it, no cleanup"
+    new_row = await _fetch_source_row(app_conn, source_id)
+    new_key = new_row._mapping["storage_key"]
+    assert new_key != old_key
+    assert new_key in keys
+    assert len(keys) == 2, "both the orphaned old object and the new one must exist"
+
+
+# ---------------------------------------------------------------------------
+# SEV-STALE-409-CONTRACT-UNTESTED (review lens `review-reliability`, RELI-001)
+#
+# THE GAP THESE TESTS CLOSE: every one of D7's four fail-closed checks, and the
+# D8 commit-time check, were exercised ONLY as `pytest.raises` around a direct
+# call to the pure `resolve_overwrite_target` (see the block below). NOTHING
+# drove a failing `overwrite_source_id` through the REAL endpoint, so the
+# `StaleOverwriteConflictError` -> HTTP 409 half of the contract — the status
+# code, the stable `type` URI, and the absence of an enqueue — was pinned by no
+# test at all. `grep -rn "duplicate-source-conflict-stale" tests/` returned zero
+# hits.
+#
+# WHY THAT MATTERS MORE THAN ORDINARY COVERAGE DEBT: the handler registration
+# (`error_handlers.py`'s `add_exception_handler(StaleOverwriteConflictError,
+# ...)`) carries `# type: ignore[arg-type]`, so mypy cannot verify it. Delete
+# that line, reorder it behind the `Exception` catch-all, or rename/move the
+# class, and every stale overwrite silently becomes a 500 via
+# `_internal_error_handler`. The frontend discriminates strictly on the `type`
+# URI, and a 500 carries `type="about:blank"` — so the user would get the
+# committal "No se pudo crear la fuente" copy instead of the actionable
+# refresh-and-retry copy. THE FULL BACKEND SUITE WOULD HAVE STAYED GREEN.
+#
+# The asymmetry is the evidence: the SIBLING handler, registered on the line
+# immediately above with the same `# type: ignore`, IS covered over HTTP (see
+# `test_upload_source_duplicate_conflict_detected_before_reading_bytes` above
+# and `test_api_endpoints.py`'s own assertion on the duplicate-name `type`).
+#
+# THE `type` URI IS READ FROM THE PRODUCTION SCHEMA, never retyped here — a
+# literal copy in the test would drift silently the moment the constant moves,
+# which is the very failure mode being pinned.
+# ---------------------------------------------------------------------------
+
+
+def _stale_conflict_type() -> str:
+    """The stable `type` URI, read from the PRODUCTION schema's own default."""
+    from mobeats_kb.api.schemas.sources import StaleOverwriteConflictProblem
+
+    default = StaleOverwriteConflictProblem.model_fields["type"].default
+    assert isinstance(default, str)
+    return default
+
+
+async def test_stale_overwrite_over_http_returns_409_when_target_row_missing(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D7 check 2 over HTTP: no active row matches the name at all, so the
+    client's overwrite intention has nothing left to target.
+
+    This is also the MOST LIKELY real-world stale case (RELI-002): the user
+    confirmed overwrite against a name that has since become FREE. Fails
+    closed — never a silent fall-through to a normal create, which would
+    surprise the user with a brand-new row under the name they meant to
+    replace.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    before = await _count_sources(app_conn)
+
+    # No source with this name exists — nothing to overwrite.
+    resp = _upload(
+        client,
+        name=f"Never Existed {uuid.uuid4().hex[:8]}",
+        overwrite_source_id=str(uuid.uuid4()),
+        content=b"bytes that must never be written",
+    )
+
+    assert resp.status_code == 409, resp.text
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+    body = resp.json()
+    assert body["type"] == _stale_conflict_type(), (
+        "a stale overwrite MUST carry the dedicated stable type URI — the "
+        "frontend discriminates on it, and a 500's about:blank would render "
+        "committal copy for a request that wrote nothing"
+    )
+    assert body["status"] == 409
+    assert body["overwrite_available"] is False
+
+    # SECURITY (D7/I-DUP-4): the body must NOT echo the client's supplied id
+    # back, nor affirm any existing_source_id — this branch runs precisely
+    # because that id failed independent verification.
+    assert "existing_source_id" not in body
+    assert "suggested_name" not in body
+
+    assert queue.calls == [], "a stale overwrite must NEVER enqueue an ingestion job"
+    assert await _count_sources(app_conn) == before, (
+        "a stale overwrite must never insert a new source row (I-DUP-4: never "
+        "silently downgrade to a create)"
+    )
+    assert storage.put_calls == [], (
+        "D7 fails closed BEFORE the row is repointed, so no byte may be written"
+    )
+
+
+async def test_stale_overwrite_over_http_returns_409_when_id_does_not_match_row(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D7 check 4 over HTTP: the name DOES resolve to an active manual row, but
+    the client-supplied id names a different one (e.g. a source the user was
+    looking at in another project, or a stale id from a cached list).
+
+    Mechanism-distinct from the test above: there `conflicting is None`, here
+    `conflicting` is a real row and the ID COMPARISON is what rejects.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Wrong Id {uuid.uuid4().hex[:8]}"
+    real_id = await _seed_manual_source(app_conn, name=name)
+    before = await _count_sources(app_conn)
+
+    wrong_id = str(uuid.uuid4())
+    assert wrong_id != real_id
+    resp = _upload(client, name=name, overwrite_source_id=wrong_id, content=b"never written")
+
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["type"] == _stale_conflict_type()
+    # The response is UNIFORM across all four D7 checks by design — it is not an
+    # oracle for WHICH check tripped. Same body as the missing-row case above.
+    assert body["overwrite_available"] is False
+    assert "existing_source_id" not in body
+
+    assert queue.calls == []
+    assert storage.put_calls == []
+    assert await _count_sources(app_conn) == before
+
+
+async def test_stale_overwrite_over_http_returns_409_when_target_is_not_manual(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D7 check 3 over HTTP: the id matches the authoritative row exactly, but
+    that row is not `manual` — overwrite is scoped to manual/manual (D6/D7).
+
+    A caller who forged `overwrite_source_id` from a `google_drive` row's id
+    (both are visible via `GET .../sources` at the same RBAC tier) must not be
+    able to repoint it through the multipart endpoint.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Not Manual {uuid.uuid4().hex[:8]}"
+    existing_id = str(uuid.uuid4())
+    drive_source = Source(
+        id=SourceId(existing_id),
+        org_id=OrgId(_ORG_ID),
+        project_id=ProjectId(_PROJECT_ID),
+        name=name,
+        source_type=SourceType.GOOGLE_DRIVE,
+        config={"type": "google_drive", "folder_id": "abc123"},
+        created_at=datetime.now(UTC),
+    )
+    async with app_conn.begin():
+        await _set_org(app_conn, _ORG_ID)
+        await SQLASourceRepository(app_conn).insert(drive_source)
+    before = await _count_sources(app_conn)
+
+    # The id is CORRECT — it names exactly the row `find_active_by_name`
+    # resolved. Only the `source_type` check rejects it.
+    resp = _upload(client, name=name, overwrite_source_id=existing_id, content=b"never written")
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["type"] == _stale_conflict_type()
+    assert queue.calls == []
+    assert storage.put_calls == []
+    assert await _count_sources(app_conn) == before
+
+
+async def test_stale_overwrite_over_http_returns_409_when_id_is_not_a_uuid(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """D7 check 1 over HTTP: an unparseable `overwrite_source_id`.
+
+    MUST be a 409 stale conflict, NOT a 422 — the part is read with
+    `form.get(...)`, never a declared `Form(...)` field, so FastAPI's own
+    validation never sees it (D7/SEV-001: this handler must be the ONLY code
+    that ever resolves `request.form()`). It must also not be silently ignored
+    as "no overwrite requested", which would create a second row under a name
+    the client meant to replace.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Bad Uuid {uuid.uuid4().hex[:8]}"
+    await _seed_manual_source(app_conn, name=name)
+    before = await _count_sources(app_conn)
+
+    resp = _upload(
+        client, name=name, overwrite_source_id="not-a-uuid-at-all", content=b"never written"
+    )
+
+    assert resp.status_code == 409, (
+        f"an unparseable overwrite id must fail closed as a stale conflict, "
+        f"never 422 and never a silent create — got {resp.status_code}: {resp.text}"
+    )
+    assert resp.json()["type"] == _stale_conflict_type()
+    assert queue.calls == []
+    assert storage.put_calls == []
+    assert await _count_sources(app_conn) == before
+
+
+async def test_stale_overwrite_over_http_logs_a_warning_with_the_storage_key(
+    upload_client: Any,
+    app_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """SEV-OVERWRITE-UNOBSERVABLE: a failed overwrite MUST leave a record at
+    WARNING or above, carrying the `storage_key`.
+
+    Before this, the handler logged NOTHING (unlike every other non-trivial
+    handler in `error_handlers.py`) and the only record of the S3 write was
+    `logger.info` — and `mobeats_kb.*` INFO records are DROPPED in this process,
+    since nothing under `apps/backend/src` configures a handler. So a
+    five-step overwrite could fail after touching S3 and produce zero
+    observable output: an operator could not answer "did this ever happen",
+    could not count occurrences, and could not enumerate which keys were
+    affected. `caplog` is pinned at WARNING deliberately — an INFO-level
+    assertion would pass while production stayed blind.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, _storage, _queue = upload_client
+    name = f"Warn Log {uuid.uuid4().hex[:8]}"
+    await _seed_manual_source(app_conn, name=name)
+
+    with caplog.at_level("WARNING"):
+        resp = _upload(
+            client, name=name, overwrite_source_id=str(uuid.uuid4()), content=b"never written"
+        )
+
+    assert resp.status_code == 409, resp.text
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert warnings, (
+        "a stale overwrite conflict emitted NOTHING at WARNING or above — it is "
+        "invisible in production, since mobeats_kb.* INFO is dropped in this process"
+    )
+    rendered = " | ".join(r.getMessage() for r in warnings)
+    assert "stale overwrite" in rendered.lower(), rendered
+
+
+async def test_stale_overwrite_at_d8_commit_check_returns_409_over_http(
+    upload_client: Any,
+    app_conn: AsyncConnection,
+    app_engine_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The D8 commit-time branch over HTTP: `repoint_manual_payload` matches
+    ZERO rows (a DELETE won the race after D7 validated the row).
+
+    Mechanism-distinct from the four D7 tests above: those all reject BEFORE
+    the router's second transaction opens. This one passes D7 and is rejected
+    by the repoint's own `WHERE ... AND deleted_at IS NULL`. It reaches the
+    SAME handler and MUST produce the same uniform 409 contract.
+
+    The DELETE is simulated by soft-deleting the row through the production
+    repository between the two checks, via a sessionmaker whose SECOND checkout
+    (the repoint transaction) is preceded by that soft-delete — the same
+    window scenario (g) in `test_ingest_delete_race.py` pins, asserted here for
+    its HTTP-visible contract rather than its S3 side effects.
+    """
+    _raise_upload_cap(monkeypatch)
+    from mobeats_kb.api.main import app
+
+    client, storage, queue = upload_client
+    name = f"D8 Zero Rows {uuid.uuid4().hex[:8]}"
+    existing_id = await _seed_manual_source(app_conn, name=name)
+
+    inner_sm = app.dependency_overrides[get_sessionmaker]()
+    state = {"calls": 0, "fired": False}
+
+    class _SoftDeleteBetweenChecks:
+        """Soft-deletes the target as the router's FIRST (D7) transaction exits,
+        so the SECOND (repoint) transaction sees zero matching rows."""
+
+        def __call__(self) -> Any:
+            state["calls"] += 1
+            fire = state["calls"] == 1 and not state["fired"]
+            inner = inner_sm()
+
+            class _Ctx:
+                async def __aenter__(self) -> Any:
+                    return await inner.__aenter__()
+
+                async def __aexit__(self, *exc: Any) -> Any:
+                    result = await inner.__aexit__(*exc)
+                    if fire:
+                        state["fired"] = True
+                        # A FRESH engine/connection: this runs inside the
+                        # TestClient's OWN event loop (its portal thread), so
+                        # touching `app_conn` here would raise "attached to a
+                        # different loop".
+                        eng = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+                        try:
+                            async with eng.connect() as conn:
+                                async with conn.begin():
+                                    await _set_org(conn, _ORG_ID)
+                                    await SQLASourceRepository(conn).soft_delete(
+                                        existing_id, _PROJECT_ID
+                                    )
+                        finally:
+                            await eng.dispose()
+                    return result
+
+            return _Ctx()
+
+    # `get_sessionmaker` is a dependency that RETURNS the sessionmaker, so the
+    # override must hand back the wrapper itself — not call it.
+    wrapper = _SoftDeleteBetweenChecks()
+    app.dependency_overrides[get_sessionmaker] = lambda: wrapper
+    resp = _upload(client, name=name, overwrite_source_id=existing_id, content=b"v2 bytes")
+
+    assert state["fired"], "the soft-delete never fired — the D8 window was not exercised"
+    assert resp.status_code == 409, (
+        f"the D8 zero-rows branch MUST reach the stale-conflict handler over "
+        f"HTTP, not the 500 catch-all — got {resp.status_code}: {resp.text}"
+    )
+    body = resp.json()
+    assert body["type"] == _stale_conflict_type()
+    assert body["overwrite_available"] is False
+    assert queue.calls == [], "the D8 branch must NOT enqueue (design.md D8)"
+    assert storage.put_calls == [], (
+        "repoint-first (SEV-S3-RESURRECTION): a repoint that matched zero rows "
+        "must not have written any byte"
+    )
+
+
+# ---------------------------------------------------------------------------
+# FIXD-1: the overwrite branch's put_object failure MUST compensate the
+# already-committed repoint. Same shape as D12's enqueue compensation above.
+# ---------------------------------------------------------------------------
+
+
+async def test_overwrite_put_object_failure_after_repoint_marks_source_failed(
+    upload_client: Any,
+    app_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """FIXD-1: `put_object` failing AFTER the repoint committed must compensate.
+
+    THE DEFECT THIS PINS. `repoint_manual_payload` sets `storage_key`, `config`
+    AND `status = 'queued'` (`source_repository.py`'s
+    `_REPOINT_MANUAL_PAYLOAD_SQL`) and its transaction COMMITS. Since the
+    overwrite branch was reordered to repoint -> put_object
+    (SEV-S3-RESURRECTION), a `put_object` that raises leaves that committed row
+    at `status='queued'` pointing at a `storage_key` whose object does not
+    exist — and the enqueue-time compensation at the bottom of the handler is
+    never reached, because the exception propagates before it.
+
+    WHY THAT IS UNACCEPTABLE, in this file's OWN words: the handler docstring's
+    point 8 (D12/MF-07) already states that a row stuck at `status='queued'` is
+    "indistinguishable from a slow queue" and MUST be compensated in a second,
+    independently committed transaction. The reordering produced exactly that
+    state one statement earlier. It is worse here than on the create path in
+    one specific respect: the committed repoint has ALREADY discarded the
+    pointer to the previous payload, so the old version is unreachable through
+    the row — and `SourceList.tsx` paints `queued` as muted/gray, i.e.
+    indistinguishable from ordinary processing, forever.
+
+    NOT the same hazard as the create path's D4 ordering, and NOT excused by
+    "this branch inserts no row": D4 guards against a row whose bytes never
+    landed, and a REPOINTED row whose bytes never landed is that same hazard on
+    an UPDATE instead of an INSERT.
+
+    The WARNING record must carry the `storage_key` so an operator can locate
+    the inconsistency (`mobeats_kb.*` INFO is dropped in this process).
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Put Fail After Repoint {uuid.uuid4().hex[:8]}"
+    existing_id = await _seed_manual_source(app_conn, name=name)
+
+    before = await _count_sources(app_conn)
+    storage._raise_on_put = True
+
+    with caplog.at_level("WARNING"):
+        resp = _upload(
+            client,
+            name=name,
+            overwrite_source_id=existing_id,
+            filename="v2.txt",
+            content=b"v2 bytes that never land",
+        )
+
+    assert resp.status_code == 500, resp.text
+    assert await _count_sources(app_conn) == before, "overwrite must never INSERT a row"
+    assert queue.calls == [], "a failed put_object must never enqueue an ingestion job"
+
+    row = await _fetch_source_row(app_conn, existing_id)
+    assert row is not None
+    assert row._mapping["status"] == "failed", (
+        f"FIXD-1: the repoint committed `status='queued'` and then put_object "
+        f"failed, so the row points at a storage_key whose object does not "
+        f"exist. It MUST be compensated to 'failed' in a second, independently "
+        f"committed transaction (the same remedy the handler docstring's point 8 "
+        f"already prescribes for the enqueue path) — got "
+        f"{row._mapping['status']!r}, which is indistinguishable from a slow "
+        f"queue and stays that way forever"
+    )
+
+    records = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert records, "a repointed row whose bytes never landed emitted nothing at WARNING+"
+    rendered = " | ".join(r.getMessage() for r in records)
+    assert row._mapping["storage_key"] in rendered, (
+        f"the WARNING/ERROR record must carry the storage_key so an operator can "
+        f"find the inconsistent object; got: {rendered}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# source-duplicate-detection — Commit D1a: resolve_overwrite_target fail-closed
+# validation (design.md D7). Pure function — no I/O, no HTTP call, no fixture.
+# The HTTP-level half of this same contract is pinned by the
+# `test_stale_overwrite_over_http_*` block above (SEV-STALE-409-CONTRACT-
+# UNTESTED): these prove the CHECKS, those prove the RESPONSE.
+# ---------------------------------------------------------------------------
+
+
+def test_overwrite_stale_conflict_when_id_not_canonical_uuid() -> None:
+    """A non-UUID `overwrite_source_id` fails closed — never silently ignored
+    or treated as "no overwrite requested" (I-DUP-4: never trust the raw
+    client-supplied id).
+    """
+    from mobeats_kb.application.services.source_naming import (
+        StaleOverwriteConflictError,
+        resolve_overwrite_target,
+    )
+    from mobeats_kb.ports.source_repository_port import ActiveSourceRef
+
+    conflicting = ActiveSourceRef(
+        id=str(uuid.uuid4()), name="Informe", source_type="manual", status="completed"
+    )
+    with pytest.raises(StaleOverwriteConflictError):
+        resolve_overwrite_target(conflicting, "not-a-uuid-at-all")
+
+
+def test_overwrite_stale_conflict_when_source_id_from_other_project() -> None:
+    """A syntactically valid UUID that does NOT match the authoritative row's
+    id (e.g. it names a source in a different project) fails closed — the
+    comparison is against the ROW `find_active_by_name` returned, scoped to
+    THIS project, never against an independently-parsed id alone.
+    """
+    from mobeats_kb.application.services.source_naming import (
+        StaleOverwriteConflictError,
+        resolve_overwrite_target,
+    )
+    from mobeats_kb.ports.source_repository_port import ActiveSourceRef
+
+    conflicting = ActiveSourceRef(
+        id=str(uuid.uuid4()), name="Informe", source_type="manual", status="completed"
+    )
+    other_project_source_id = str(uuid.uuid4())  # syntactically valid, but the WRONG row
+    with pytest.raises(StaleOverwriteConflictError):
+        resolve_overwrite_target(conflicting, other_project_source_id)
+
+
+def test_overwrite_stale_conflict_when_target_not_manual_type() -> None:
+    """The authoritative row exists and the id matches, but its `source_type`
+    is not `manual` — overwrite is scoped exclusively to manual/manual
+    (design.md D6/D7), so this fails closed even on an id match.
+    """
+    from mobeats_kb.application.services.source_naming import (
+        StaleOverwriteConflictError,
+        resolve_overwrite_target,
+    )
+    from mobeats_kb.ports.source_repository_port import ActiveSourceRef
+
+    matching_id = str(uuid.uuid4())
+    conflicting = ActiveSourceRef(
+        id=matching_id, name="Informe", source_type="google_drive", status="completed"
+    )
+    with pytest.raises(StaleOverwriteConflictError):
+        resolve_overwrite_target(conflicting, matching_id)
+
+
+def test_overwrite_stale_conflict_when_target_row_missing() -> None:
+    """No active row matches the name at all (`conflicting is None`) — the
+    client's overwrite intention has nothing left to target. MUST fail closed,
+    never silently fall back to a normal create (the prompt's explicit
+    invariant: no silent proceed on any D7 check failure).
+    """
+    from mobeats_kb.application.services.source_naming import (
+        StaleOverwriteConflictError,
+        resolve_overwrite_target,
+    )
+
+    with pytest.raises(StaleOverwriteConflictError):
+        resolve_overwrite_target(None, str(uuid.uuid4()))
+
+
+def test_overwrite_resolves_to_the_rows_canonical_id_on_success() -> None:
+    """A valid match returns the ROW's id (never re-derived from the client
+    string) — I-DUP-4: everything downstream must anchor on the row's id.
+    """
+    from mobeats_kb.application.services.source_naming import resolve_overwrite_target
+    from mobeats_kb.ports.source_repository_port import ActiveSourceRef
+
+    canonical_id = str(uuid.uuid4())
+    conflicting = ActiveSourceRef(
+        id=canonical_id, name="Informe", source_type="manual", status="completed"
+    )
+    # A non-canonical alias of the SAME id (upper-case, no hyphens) must still
+    # resolve — uuid.UUID() canonicalizes it before comparison — but the
+    # RETURNED value is always the row's own canonical string, never the alias.
+    alias = canonical_id.replace("-", "").upper()
+    resolved = resolve_overwrite_target(conflicting, alias)
+    assert resolved == canonical_id

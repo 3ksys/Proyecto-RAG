@@ -19,6 +19,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.source_config import SourceConfig
 
 
@@ -97,6 +98,58 @@ class SourceSummary(BaseModel):
     chunk_count: int
     id: str
     failure_code: str | None = None
+
+
+class DuplicateSourceNameProblem(ProblemDetail):
+    """409 conflict body for a duplicate source name (source-duplicate-detection).
+
+    Extends the base RFC 7807 ``ProblemDetail`` with 4 extension members the
+    UI needs to render the two possible resolutions (design.md D3/D4).
+    ``type`` is a STABLE URI the frontend keys on directly (`ApiError.type`
+    already survives the client's problem+json parsing —
+    ``apps/frontend/lib/api/client.ts``); the 4 extension members below are
+    NOT yet read by the frontend in this batch (that wiring is Commit C).
+
+    Fields:
+        existing_source_id: Canonical ``id`` of the conflicting row
+            (row-derived — never the client's raw input).
+        existing_source_type: The conflicting row's ``source_type``. Not a new
+            oracle: already visible to the same caller via
+            ``GET .../sources`` (``SourceSummary.id``/``.type``), which
+            requires the same tier (design.md D3 "Fuga").
+        overwrite_available: Whether the client MAY confirm overwrite for this
+            conflict. Hardcoded ``False`` on every call site in this batch —
+            becomes conditional in a later change (D1b).
+        suggested_name: First free ``"<name> (N)"`` candidate, or ``None``
+            when all 99 candidates (2..100) are taken (design.md D5).
+    """
+
+    type: str = "https://mobeats.io/problems/duplicate-source-name"
+    existing_source_id: str
+    existing_source_type: str
+    overwrite_available: bool
+    suggested_name: str | None = None
+
+
+class StaleOverwriteConflictProblem(ProblemDetail):
+    """409 conflict body for a fail-closed overwrite validation failure
+    (source-duplicate-detection design.md D7/D8).
+
+    Deliberately NARROWER than ``DuplicateSourceNameProblem``: no
+    ``existing_source_id``/``existing_source_type`` (the client's supplied id
+    failed validation — echoing an ``existing_source_id`` here could either
+    leak a row from another tenant/project when the id happened to parse, or
+    be misleading when it did not parse at all) and no ``suggested_name`` (a
+    stale conflict is not a "pick a free name" situation — the client asked
+    to replace a SPECIFIC row and that intention can no longer be honored,
+    not "this name is taken").
+
+    ``overwrite_available`` is ALWAYS ``false`` here — by construction, this
+    problem is raised exactly because overwrite could not be honored.
+    """
+
+    type: str = "https://mobeats.io/problems/duplicate-source-conflict-stale"
+    overwrite_available: bool = False
 
 
 class ListSourcesResponse(BaseModel):

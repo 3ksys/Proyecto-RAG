@@ -287,3 +287,28 @@ export interface ProblemDetail {
   /** Additional fields specific to the error type. */
   [key: string]: unknown;
 }
+
+// ---------------------------------------------------------------------------
+// 409 duplicate-name conflict — source-duplicate-detection
+// ---------------------------------------------------------------------------
+
+/**
+ * DuplicateSourceNameProblem — the 4 extension members carried by the 409
+ * `application/problem+json` response for an active duplicate source name
+ * within a project (`type: "https://mobeats.io/problems/duplicate-source-name"`).
+ * Mirrors `DuplicateSourceNameProblem(ProblemDetail)` in
+ * `api/schemas/sources.py` (design.md D3/D4). Reaches the frontend via
+ * `ApiError.problem` (`lib/api/client.ts`).
+ *
+ * `overwrite_available` is `false` for every JSON `create_source` call and
+ * for a non-`manual` multipart conflict (design.md D6) — it becomes
+ * conditionally `true` only for a `manual`-vs-`manual` multipart conflict,
+ * wired in a later slice (D1b). `suggested_name` is `null` when the bounded
+ * `" (2)".." (100)"` search (design.md D5) is exhausted.
+ */
+export interface DuplicateSourceNameProblem extends ProblemDetail {
+  existing_source_id: string;
+  existing_source_type: SourceType;
+  overwrite_available: boolean;
+  suggested_name: string | null;
+}

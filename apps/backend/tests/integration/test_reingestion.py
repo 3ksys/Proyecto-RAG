@@ -25,6 +25,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC
+from unittest.mock import AsyncMock
 
 import pytest
 import sqlalchemy as sa
@@ -838,3 +839,174 @@ async def test_reingestion_does_not_execute_delete(
     assert delete_on_chunks == [], (
         f"Re-ingestion MUST NOT execute DELETE on chunks. Found: {delete_on_chunks}"
     )
+
+
+# ===========================================================================
+# Test 9 — overwrite via the REAL HTTP router triggers re-ingestion via the
+# REAL worker entrypoint (source-duplicate-detection, spec reingestion
+# overwrite-es-primer-disparador-de-produccion)
+#
+# Before this change, EVERY test above drove the re-ingestion branch through
+# a local harness (_run_reingestion) that calls SQLAChunkRepository directly —
+# no production caller ever reused a source_id (both create paths always
+# minted a fresh uuid.uuid4()). This test is the first one that goes through
+# the ACTUAL POST .../sources/upload endpoint AND the ACTUAL run_ingest_source
+# worker entrypoint, proving the wiring end to end, not just the primitives.
+# ===========================================================================
+
+
+class _E2EOverwriteStorage:
+    """Minimal in-memory StoragePort shared between the router (writes the new
+    bytes at overwrite time) and `run_ingest_source` (reads them back) — the
+    SAME storage_key must round-trip end to end.
+    """
+
+    def __init__(self) -> None:
+        self.objects: dict[tuple[str, str], bytes] = {}
+
+    async def put_object(
+        self, bucket: str, key: str, data: bytes, content_type: str = "application/octet-stream"
+    ) -> None:
+        self.objects[(bucket, key)] = data
+
+    async def get_object(self, bucket: str, key: str) -> bytes:
+        return self.objects[(bucket, key)]
+
+    async def delete_object(self, bucket: str, key: str) -> None:
+        self.objects.pop((bucket, key), None)
+
+
+class _E2ERecordingQueue:
+    """Records the enqueue call WITHOUT executing it — the test runs
+    `run_ingest_source` itself afterward, exactly as the real arq worker
+    would when it later dequeues the job.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, object]] = []
+
+    async def enqueue(
+        self, task_name: str, payload: dict[str, object], queue: str = "default"
+    ) -> str:
+        self.calls.append({"task_name": task_name, "payload": payload})
+        return f"test-job-{uuid.uuid4()}"
+
+    async def get_status(self, job_id: str) -> dict[str, object]:
+        return {"status": "queued", "job_id": job_id}
+
+
+class _E2EFakeParserFactory:
+    def list_supported_types(self) -> list[str]:
+        return ["text/plain"]
+
+
+@pytest.mark.asyncio
+async def test_upload_overwrite_end_to_end_triggers_reingestion_soft_delete(
+    pg_container: PostgresEndpoint,
+    owner_engine_url: str,
+    app_engine_url: str,
+) -> None:
+    """spec reingestion `overwrite-es-primer-disparador-de-produccion`:
+
+    GIVEN a `manual` source with 5 active chunks and source_id = S
+    WHEN overwrite is confirmed via the REAL `POST .../sources/upload` router
+         and the REAL `run_ingest_source` worker entrypoint then runs for S
+    THEN the 5 old chunks end up with deleted_at NOT NULL, new active chunks
+         exist, and sources.version is bumped — through production code, not
+         a hand-rolled re-ingestion helper.
+    """
+    from fastapi.testclient import TestClient
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from mobeats_kb.api.dependencies import (
+        get_auth_port,
+        get_parser_factory,
+        get_queue_port,
+        get_storage_port,
+    )
+    from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+    from mobeats_kb.ports.auth_port import AuthPort, Claims
+
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+
+    # _seed_tenant hardcodes name="Test Source" — the upload below must match
+    # it (case-insensitively) to be detected as a conflict against source_id.
+    await _seed_tenant(
+        owner_engine_url, org_id, project_id, source_id, source_type="manual", version=1
+    )
+    await _insert_chunks(owner_engine_url, org_id, project_id, source_id, count=5, version=1)
+
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+    storage = _E2EOverwriteStorage()
+    queue = _E2ERecordingQueue()
+    claims = Claims(
+        sub="user-1",
+        org_id=org_id,
+        project_ids=(project_id,),
+        roles={project_id: "analyst"},
+        jti="jti-1",
+        exp=9_999_999_999,
+    )
+    auth_mock = AsyncMock(spec=AuthPort)
+    auth_mock.verify_token.return_value = claims
+
+    app.dependency_overrides[get_auth_port] = lambda: auth_mock
+    app.dependency_overrides[get_sessionmaker] = lambda: sm
+    app.dependency_overrides[get_storage_port] = lambda: storage
+    app.dependency_overrides[get_queue_port] = lambda: queue
+    app.dependency_overrides[get_parser_factory] = lambda: _E2EFakeParserFactory()
+
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            f"/projects/{project_id}/sources/upload",
+            data={
+                "name": "Test Source",
+                "content_type": "text/plain",
+                "overwrite_source_id": source_id,
+            },
+            files={
+                "file": (
+                    "note.txt",
+                    b"Overwrite integration content, real HTTP router path. " * 5,
+                    "text/plain",
+                )
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+        assert resp.status_code == 201, resp.text
+        body = resp.json()
+        assert body["source_id"] == source_id, "overwrite must reuse the EXISTING source_id"
+        assert len(queue.calls) == 1
+        payload = queue.calls[0]["payload"]
+        assert payload["source_id"] == source_id
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+    # "y el job ingest_source corre para S" — the REAL worker entrypoint, with
+    # the SAME ctx shape production wiring builds (sessionmaker + storage).
+    ctx = {"sessionmaker": sm, "storage": storage}
+    result = await run_ingest_source(
+        ctx,
+        org_id=payload["org_id"],
+        project_ids=payload["project_ids"],
+        source_id=payload["source_id"],
+        source_type=payload["source_type"],
+        config=payload["config"],
+        storage_key=payload["storage_key"],
+    )
+    assert result["status"] == "ok", f"expected the re-ingestion job to succeed, got {result!r}"
+
+    deleted = await _count_chunks_deleted(owner_engine_url, org_id, source_id)
+    active = await _count_chunks_active(owner_engine_url, org_id, source_id)
+    version = await _get_source_version(owner_engine_url, org_id, source_id)
+
+    assert deleted == 5, f"the 5 OLD chunks must be soft-deleted, got {deleted}"
+    assert active > 0, "new active chunks must exist after re-ingestion"
+    assert version == 2, f"sources.version must be bumped to 2, got {version}"

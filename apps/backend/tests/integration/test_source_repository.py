@@ -152,13 +152,14 @@ def _make_source(
     *,
     source_id: str | None = None,
     storage_key: str | None = None,
+    name: str = "Repo Test Source",
 ) -> Source:
     """Build a manual Source domain entity for the repo to persist."""
     return Source(
         id=SourceId(source_id or str(uuid.uuid4())),
         org_id=OrgId(org_id),
         project_id=ProjectId(project_id),
-        name="Repo Test Source",
+        name=name,
         source_type=SourceType.MANUAL,
         config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
         created_at=datetime.now(UTC),
@@ -496,6 +497,442 @@ async def test_soft_delete_returns_legacy_filename_when_storage_key_is_null(
     assert ref.legacy_filename == "a.pdf", (
         f"legacy_filename must come from config->>'filename', got {ref.legacy_filename!r}"
     )
+
+
+# ============================================================================
+# find_active_by_name() — source-duplicate-detection, design.md D1/D2, I-DUP-3
+# ============================================================================
+
+
+async def test_duplicate_lookup_trims_and_lowercases_before_matching(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """The lookup matches after trimming spaces and ignoring case (design.md D1).
+
+    A genuinely different name must NOT match — the normalization must not be
+    overbroad.
+
+    Uses a UNIQUE name (not the shared `_make_source` default) — this module's
+    other tests share ``proj_a_id`` and freely insert "Repo Test Source" rows
+    that never get cleaned up, and a name-scoped lookup (unlike an id-scoped
+    one) would otherwise pick up an unrelated row from a different test.
+    """
+    unique_name = f"Dup Lookup Trim {uuid.uuid4().hex[:8]}"
+    source = _make_source(ORG_A, proj_a_id, name=unique_name)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref = await SQLASourceRepository(app_conn).find_active_by_name(
+            proj_a_id, f"  {unique_name.upper()}  "
+        )
+    assert ref is not None, "trim+case-insensitive match must be found"
+    assert ref.id == str(source.id.value)
+    assert ref.name == unique_name, "ref.name is the STORED byte-exact name"
+    assert ref.source_type == "manual"
+    assert ref.status == "queued"
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        miss = await SQLASourceRepository(app_conn).find_active_by_name(
+            proj_a_id, "Completely Different Name"
+        )
+    assert miss is None, "a genuinely different name must not be reported as a duplicate"
+
+
+async def test_duplicate_lookup_trims_tabs_and_newlines_not_only_ascii_spaces(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """SEV-NORMALIZATION-DIVERGENCE: the trim MUST cover tab/CR/LF, not just
+    ASCII spaces (design.md D1's I-DUP-5 sells the invariant as structural).
+
+    WHY THIS TEST EXISTS. `btrim(x)` with NO second argument strips ASCII
+    SPACES ONLY. `String.prototype.trim()` (the client pre-check in
+    `CreateSourceForm.tsx`) and Python's `str.strip()` both strip tab, CR, LF
+    and more. So before this was fixed, `"Informe\\t"` collided in the client
+    pre-check and did NOT collide server-side — three normalizations for one
+    comparison, while comments in four separate files asserted there was one.
+
+    THE USER-FACING DEFECT that made this severe rather than cosmetic: a
+    trailing tab is ordinary spreadsheet/console copy-paste. The client
+    pre-check would find a local "match", open the conflict dialog and RETURN
+    BEFORE either mutation fired — so no server round trip ever corrected it.
+    The user was blocked from creating a source the server would have accepted,
+    with no way to discover why.
+
+    Tab, CR and LF are each asserted separately: a fix that handled only `\\t`
+    would leave the other two diverging from the client's `trim()`.
+    """
+    unique_name = f"Dup Lookup Whitespace {uuid.uuid4().hex[:8]}"
+    source = _make_source(ORG_A, proj_a_id, name=unique_name)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    for label, padded in (
+        ("tab", f"\t{unique_name}\t"),
+        ("newline", f"\n{unique_name}\n"),
+        ("carriage return", f"\r{unique_name}\r"),
+        ("mixed whitespace", f" \t\r\n{unique_name}\n\r\t "),
+    ):
+        async with app_conn.begin():
+            await _set_org(app_conn, ORG_A)
+            ref = await SQLASourceRepository(app_conn).find_active_by_name(proj_a_id, padded)
+        assert ref is not None, (
+            f"a name padded with {label} must be recognized as the SAME name — "
+            f"the client's trim() strips it, so a server that does not diverges "
+            f"from the client pre-check and blocks the user on a name the "
+            f"server would otherwise accept (SEV-NORMALIZATION-DIVERGENCE)"
+        )
+        assert ref.id == str(source.id.value)
+
+    # The normalization must not become OVERBROAD in the process: interior
+    # whitespace is part of the name and must still distinguish two names.
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        interior = await SQLASourceRepository(app_conn).find_active_by_name(
+            proj_a_id, unique_name.replace(" ", "\t", 1)
+        )
+    assert interior is None, (
+        "trimming is an EDGE operation — replacing an interior space with a tab "
+        "makes it a genuinely different name and must not match"
+    )
+
+
+async def test_duplicate_lookup_trims_unicode_whitespace_like_the_client_trim(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """FIXD-2: the trim set must cover the UNICODE whitespace that `trim()` strips.
+
+    WHY THIS TEST EXISTS. The previous fix extended the SQL trim set to
+    `" \\t\\r\\n\\v\\f"` and three comments then claimed "whitespace parity is
+    exact". It was not: `String.prototype.trim()` (the client pre-check) and
+    Python's `str.strip()` BOTH strip U+00A0 NBSP and the other Unicode space
+    separators, while an ASCII-only `btrim` set strips NONE of them. Proven by
+    execution before this test was written:
+
+        node -e "'Informe\\u00A0'.trim()"     -> "Informe"
+        python -c "'Informe\\u00a0'.strip()"  -> 'Informe'
+
+    So `"Informe\\u00A0"` matched in the browser and NOT here — the SAME
+    user-facing defect the tab/CR/LF test above describes, on a character that
+    is a ROUTINE paste artifact from Word, Excel and web pages, not an exotic
+    code point. And because the client pre-check returns before either mutation
+    fires, no server round trip ever corrected it.
+
+    Each separator is asserted individually: a fix that only added NBSP would
+    leave the rest of the U+2000..U+200A block diverging from `trim()`.
+    """
+    unique_name = f"Dup Lookup Unicode WS {uuid.uuid4().hex[:8]}"
+    source = _make_source(ORG_A, proj_a_id, name=unique_name)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    # Escapes, NOT literal characters: several of these are invisible in an
+    # editor and U+2028/U+2029 are line terminators that tooling may rewrite.
+    for label, pad in (
+        ("U+00A0 no-break space", "\u00a0"),
+        ("U+1680 ogham space mark", "\u1680"),
+        ("U+2000 en quad", "\u2000"),
+        ("U+2003 em space", "\u2003"),
+        ("U+2009 thin space", "\u2009"),
+        ("U+200A hair space", "\u200a"),
+        ("U+2028 line separator", "\u2028"),
+        ("U+2029 paragraph separator", "\u2029"),
+        ("U+202F narrow no-break space", "\u202f"),
+        ("U+205F medium mathematical space", "\u205f"),
+        ("U+3000 ideographic space", "\u3000"),
+    ):
+        async with app_conn.begin():
+            await _set_org(app_conn, ORG_A)
+            ref = await SQLASourceRepository(app_conn).find_active_by_name(
+                proj_a_id, f"{pad}{unique_name}{pad}"
+            )
+        assert ref is not None, (
+            f"a name padded with {label} must be recognized as the SAME name — "
+            f"both the client's trim() and Python's strip() remove it, so a "
+            f"server that does not diverges from the client pre-check and blocks "
+            f"the user on a name the server would otherwise accept (FIXD-2)"
+        )
+        assert ref.id == str(source.id.value)
+
+    # Same overbroadness guard as the ASCII test: trimming is an EDGE operation.
+    # An interior NBSP makes it a genuinely different name.
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        interior = await SQLASourceRepository(app_conn).find_active_by_name(
+            proj_a_id, unique_name.replace(" ", "\u00a0", 1)
+        )
+    assert interior is None, (
+        "replacing an INTERIOR space with a no-break space makes it a different "
+        "name and must not match — the trim set must not leak into the middle"
+    )
+
+
+async def test_soft_deleted_source_does_not_count_as_duplicate(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """A source with `deleted_at IS NOT NULL` must never be reported as a duplicate."""
+    source = _make_source(ORG_A, proj_a_id, name=f"Dup Lookup Deleted {uuid.uuid4().hex[:8]}")
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+        await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref = await SQLASourceRepository(app_conn).find_active_by_name(proj_a_id, source.name)
+    assert ref is None, "a soft-deleted source must not count as a duplicate"
+
+
+async def test_duplicate_lookup_query_never_selects_config_column(
+    app_conn: AsyncConnection, proj_a_id: str, app_engine_url: str
+) -> None:
+    """The SELECT issued by find_active_by_name() never references `config` (I-DUP-3).
+
+    `config` can hold `api_key` for an `openproject` source (sources.py:219-229) —
+    this proves the actual SQL text executed never touches that column, not
+    merely that the returned dataclass happens to omit it.
+    """
+    from sqlalchemy import event
+
+    secret_source = Source(
+        id=SourceId(str(uuid.uuid4())),
+        org_id=OrgId(ORG_A),
+        project_id=ProjectId(proj_a_id),
+        name=f"Secret OpenProject Source {uuid.uuid4().hex[:8]}",
+        source_type=SourceType.OPENPROJECT,
+        config={
+            "type": "openproject",
+            "project_identifier": "proj-x",
+            "api_url": "https://openproject.example.com",
+            "api_key": "super-secret-token",
+        },
+        created_at=datetime.now(UTC),
+    )
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(secret_source)
+
+    captured: list[str] = []
+    capture_engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+
+    @event.listens_for(capture_engine.sync_engine, "before_cursor_execute")
+    def _capture_sql(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+        captured.append(statement)
+
+    try:
+        async with capture_engine.connect() as capture_conn:
+            async with capture_conn.begin():
+                await _set_org(capture_conn, ORG_A)
+                ref = await SQLASourceRepository(capture_conn).find_active_by_name(
+                    proj_a_id, secret_source.name
+                )
+    finally:
+        await capture_engine.dispose()
+
+    assert ref is not None
+    assert not hasattr(ref, "config"), "ActiveSourceRef must not carry a config field at all"
+
+    select_statements = [s for s in captured if "sources" in s.lower() and "select" in s.lower()]
+    assert select_statements, "expected at least one SELECT against sources to be captured"
+    assert not any("config" in s.lower() for s in select_statements), (
+        f"find_active_by_name() must NEVER select the config column, captured: {select_statements!r}"
+    )
+
+
+async def test_duplicate_lookup_orders_by_created_at_then_id_when_multiple_matches(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """Multiple active matches: ORDER BY created_at ASC, id ASC LIMIT 1 (design.md D2).
+
+    There is NO unique constraint on `(project_id, name)` (accepted limitation,
+    rule 7) — duplicate rows already exist without this change. The lookup must
+    still return a DETERMINISTIC row, or the row a caller detects a conflict
+    against could differ from the row they later confirm resolving.
+    """
+    unique_name = f"Dup Lookup Order {uuid.uuid4().hex[:8]}"
+    earlier = _make_source(ORG_A, proj_a_id, name=unique_name)
+    later = _make_source(ORG_A, proj_a_id, name=unique_name)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(earlier)
+        await SQLASourceRepository(app_conn).insert(later)
+        # Force KNOWN, distinct created_at values — DB-generated now() could
+        # tie under CI load, and the ordering guarantee (not wall-clock
+        # timing) is what's under test.
+        await app_conn.execute(
+            sa.text("UPDATE sources SET created_at = :ts WHERE id = :id"),
+            {"ts": datetime(2024, 1, 1, tzinfo=UTC), "id": str(earlier.id.value)},
+        )
+        await app_conn.execute(
+            sa.text("UPDATE sources SET created_at = :ts WHERE id = :id"),
+            {"ts": datetime(2024, 1, 2, tzinfo=UTC), "id": str(later.id.value)},
+        )
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref = await SQLASourceRepository(app_conn).find_active_by_name(proj_a_id, earlier.name)
+    assert ref is not None
+    assert ref.id == str(earlier.id.value), (
+        "must return the row with the EARLIEST created_at, not an arbitrary match"
+    )
+
+    # Tie-break: equal created_at -> lowest id ASC wins.
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await app_conn.execute(
+            sa.text("UPDATE sources SET created_at = :ts WHERE id = ANY(:ids)"),
+            {
+                "ts": datetime(2024, 1, 1, tzinfo=UTC),
+                "ids": [str(earlier.id.value), str(later.id.value)],
+            },
+        )
+    expected_id = min(str(earlier.id.value), str(later.id.value))
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref2 = await SQLASourceRepository(app_conn).find_active_by_name(proj_a_id, earlier.name)
+    assert ref2 is not None
+    assert ref2.id == expected_id, "equal created_at must tie-break on id ASC"
+
+
+# ============================================================================
+# repoint_manual_payload() — source-duplicate-detection, design.md D7/D8, I-DUP-1
+# ============================================================================
+
+
+async def test_repoint_manual_payload_updates_storage_key_config_and_status(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """A successful repoint UPDATEs storage_key/config/status and returns id::text.
+
+    design.md D8: this is the ONLY router-owned write to `sources` on the
+    overwrite path — it must never touch `chunks` or `sources.version`
+    (I-DUP-1), which this test proves by construction (the SQL under test has
+    no such side effect) rather than by a negative assertion.
+    """
+    old_key = f"{ORG_A}/some-source-id/old.pdf"
+    source = _make_source(
+        ORG_A, proj_a_id, storage_key=old_key, name=f"Repoint Success {uuid.uuid4().hex[:8]}"
+    )
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+        # Simulate a prior failed attempt leaving a stale 'error' key in config —
+        # the repoint's wholesale config replacement must clear it (design.md D8).
+        await app_conn.execute(
+            sa.text(
+                "UPDATE sources SET status = 'failed', config = config || '{\"error\": \"boom\"}' "
+                "WHERE id = :id"
+            ),
+            {"id": str(source.id.value)},
+        )
+
+    new_key = f"{ORG_A}/{source.id.value}/new.pdf"
+    new_config = {"type": "manual", "filename": "new.pdf", "content_type": "application/pdf"}
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        repointed_id = await SQLASourceRepository(app_conn).repoint_manual_payload(
+            str(source.id.value), proj_a_id, new_key, new_config
+        )
+    assert repointed_id == str(source.id.value)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        row = (
+            await app_conn.execute(
+                sa.text("SELECT storage_key, config, status FROM sources WHERE id = :id"),
+                {"id": str(source.id.value)},
+            )
+        ).fetchone()
+    assert row is not None
+    m = row._mapping
+    assert m["storage_key"] == new_key
+    cfg = m["config"] if isinstance(m["config"], dict) else json.loads(m["config"])
+    assert cfg == new_config, "config must be REPLACED wholesale, clearing the stale 'error' key"
+    assert m["status"] == "queued", "repoint gives honest 'queued' feedback (design.md D8)"
+
+
+async def test_repoint_manual_payload_returns_none_for_soft_deleted_target(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """A soft-deleted target row returns 0 rows / None — the SECOND, commit-time
+    D7/D8 validation. The caller MUST map this to a 409 stale conflict WITHOUT
+    enqueueing `ingest_source` (design.md I-DUP-1 second interleaving).
+    """
+    source = _make_source(ORG_A, proj_a_id, name=f"Repoint Deleted {uuid.uuid4().hex[:8]}")
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+        await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        repointed_id = await SQLASourceRepository(app_conn).repoint_manual_payload(
+            str(source.id.value),
+            proj_a_id,
+            "irrelevant-key",
+            {"type": "manual", "filename": "x.pdf", "content_type": "application/pdf"},
+        )
+    assert repointed_id is None
+
+
+async def test_repoint_manual_payload_returns_none_for_other_project(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """A `project_id` mismatch returns None (defense in depth alongside RLS)."""
+    source = _make_source(ORG_A, proj_a_id, name=f"Repoint Other Project {uuid.uuid4().hex[:8]}")
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        repointed_id = await SQLASourceRepository(app_conn).repoint_manual_payload(
+            str(source.id.value),
+            str(uuid.uuid4()),
+            "irrelevant-key",
+            {"type": "manual", "filename": "x.pdf", "content_type": "application/pdf"},
+        )
+    assert repointed_id is None
+
+
+async def test_repoint_manual_payload_returns_none_for_non_manual_type(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """A non-`manual` target (e.g. `google_drive`) returns None — overwrite is
+    scoped exclusively to `manual` sources (design.md D6/D7).
+    """
+    source = Source(
+        id=SourceId(str(uuid.uuid4())),
+        org_id=OrgId(ORG_A),
+        project_id=ProjectId(proj_a_id),
+        name=f"Repoint Non Manual {uuid.uuid4().hex[:8]}",
+        source_type=SourceType.OPENPROJECT,
+        config={
+            "type": "openproject",
+            "project_identifier": "proj-x",
+            "api_url": "https://openproject.example.com",
+            "api_key": "secret",
+        },
+        created_at=datetime.now(UTC),
+    )
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        repointed_id = await SQLASourceRepository(app_conn).repoint_manual_payload(
+            str(source.id.value),
+            proj_a_id,
+            "irrelevant-key",
+            {"type": "manual", "filename": "x.pdf", "content_type": "application/pdf"},
+        )
+    assert repointed_id is None
 
 
 # ============================================================================

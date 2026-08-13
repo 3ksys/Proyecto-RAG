@@ -39,6 +39,15 @@ vi.mock("@/lib/api/useSupportedFormats", () => ({
   useSupportedFormats: vi.fn(),
 }));
 
+// useSources mock (source-duplicate-detection, task 3.8 client precheck) —
+// CreateSourceForm reads the cached source list to open DuplicateNameDialog
+// instantly for the common case. MUST be mocked: without it, the real
+// useQuery hook would run against no QueryClientProvider and every existing
+// test in this file (none of which render one) would throw.
+vi.mock("@/lib/api/useSources", () => ({
+  useSources: vi.fn(),
+}));
+
 // useCan mock
 vi.mock("@/lib/auth/useCan", () => ({
   useCan: vi.fn(),
@@ -62,14 +71,31 @@ import {
 import { useCreateSource } from "@/lib/api/useCreateSource";
 import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
+import { useSources } from "@/lib/api/useSources";
 import { useCan } from "@/lib/auth/useCan";
 import { useActiveProjectId } from "@/stores/projectStore";
 
 const mockUseCreateSource = vi.mocked(useCreateSource);
 const mockUseUploadSource = vi.mocked(useUploadSource);
 const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
+const mockUseSources = vi.mocked(useSources);
 const mockUseCan = vi.mocked(useCan);
 const mockUseActiveProjectId = vi.mocked(useActiveProjectId);
+
+// source-duplicate-detection (design.md D3) — the SAME stable `type` URI the
+// backend's dedicated 409 handler returns. Duplicated here (not imported)
+// because tests must assert against the same literal the component uses,
+// the same way DELETE-side tests assert literal strings elsewhere.
+const DUPLICATE_SOURCE_NAME_PROBLEM_TYPE =
+  "https://mobeats.io/problems/duplicate-source-name";
+
+// source-duplicate-detection (design.md D7/D8, task 6.3) — the stale-conflict
+// contract: a DIFFERENT `type` from the ordinary duplicate conflict, raised
+// uniformly for all four D7 fail-closed checks. Never carries
+// `existing_source_id`/`suggested_name`, and `overwrite_available` is always
+// `false` (it must never be an oracle for which check tripped).
+const STALE_OVERWRITE_CONFLICT_PROBLEM_TYPE =
+  "https://mobeats.io/problems/duplicate-source-conflict-stale";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -101,6 +127,13 @@ function setupMocks(overrides?: {
   error?: unknown;
   uploadIsError?: boolean;
   uploadError?: unknown;
+  /**
+   * useSources cache fixture for the non-authoritative client precheck
+   * (task 3.8). Defaults to an empty list (cache miss) so every
+   * pre-existing test in this file — none of which know about this hook —
+   * keeps exercising the "no local match" path unchanged.
+   */
+  sourcesData?: unknown[];
 }) {
   mockUseCan.mockReturnValue(overrides?.canWrite ?? true);
   mockUseCreateSource.mockReturnValue({
@@ -148,6 +181,14 @@ function setupMocks(overrides?: {
     isError: false,
     error: null,
   } as unknown as ReturnType<typeof useSupportedFormats>);
+
+  mockUseSources.mockReturnValue({
+    data: overrides?.sourcesData ?? [],
+    isLoading: false,
+    isSuccess: true,
+    isError: false,
+    error: null,
+  } as unknown as ReturnType<typeof useSources>);
 }
 
 beforeEach(() => {
@@ -620,6 +661,676 @@ describe("CreateSourceForm — mutation error surfacing", () => {
     await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
 
     expect(screen.getByText(/no tenés permisos/i)).toBeInTheDocument();
+  });
+
+  // source-duplicate-detection (Commit C, task 3.3/3.6) — SUPERSEDES the
+  // Commit B / task 2.10 interim branch (`submitErrorMessageFor`'s
+  // `errorType` param and its duplicate-copy branch are REMOVED, not just
+  // hidden — see CreateSourceForm.tsx). A 409 duplicate-name conflict now
+  // opens `DuplicateNameDialog` INSTEAD of the generic `submit-error-message`
+  // banner (spec: "en lugar de tratarlo como un error genérico de
+  // submitErrorMessageFor").
+  // NOTE on structure: the mutation's error state is set via a SECOND
+  // `setupMocks` + `rerender` AFTER the form interaction, not before render
+  // like the other fixtures in this file — DuplicateNameDialog is a REAL
+  // Radix modal (unlike the plain `<div>` banner it replaces): once open it
+  // makes the underlying page `pointer-events: none`, so any test that
+  // pre-sets the error before render can never `user.upload()`/`user.click()`
+  // the still-covered form underneath. This mirrors how a real submit
+  // actually happens (fill → submit → THEN the mutation settles into an
+  // error) more closely than the pre-set-before-render pattern anyway.
+  it("test_create_source_form_opens_duplicate_dialog_on_409", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    const { rerender } = render(<CreateSourceForm />);
+
+    await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+    expect(mockUploadMutate).toHaveBeenCalledOnce();
+
+    setupMocks({
+      uploadIsError: true,
+      uploadError: {
+        status: 409,
+        type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+        problem: {
+          existing_source_id: "src-1",
+          existing_source_type: "manual",
+          overwrite_available: false,
+          suggested_name: "Doc grande (2)",
+        },
+      },
+    });
+    rerender(<CreateSourceForm />);
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // The generic banner MUST NOT also render — the dialog replaces it, not
+    // supplements it.
+    expect(screen.queryByTestId("submit-error-message")).not.toBeInTheDocument();
+  });
+
+  it("test_create_source_form_opens_duplicate_dialog_on_409_for_non_manual_submit", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    const { rerender } = render(<CreateSourceForm />);
+
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    await user.type(nameInput, "Carpeta");
+    const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+    await user.type(folderIdInput, "folder-1");
+
+    const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+    await user.click(submitBtn);
+    expect(mockMutate).toHaveBeenCalledOnce();
+
+    setupMocks({
+      isError: true,
+      error: {
+        status: 409,
+        type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+        problem: {
+          existing_source_id: "src-2",
+          existing_source_type: "google_drive",
+          overwrite_available: false,
+          suggested_name: "Carpeta (2)",
+        },
+      },
+    });
+    rerender(<CreateSourceForm />);
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByTestId("submit-error-message")).not.toBeInTheDocument();
+  });
+
+  // Regression guard for the REMOVED 2.10 branch: DELETE's 409 (lock
+  // timeout, design.md D3) has NO `type` extension — the discriminant is
+  // `error.type`, never the bare 409 status, or an unrelated 409 would
+  // wrongly open the duplicate dialog.
+  it("test_create_source_form_bare_409_without_duplicate_type_does_not_open_dialog", async () => {
+    const user = userEvent.setup();
+    setupMocks({ uploadIsError: true, uploadError: { status: 409 } });
+    render(<CreateSourceForm />);
+
+    await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    const message = screen.getByTestId("submit-error-message").textContent;
+    expect(message).not.toMatch(/ya existe una fuente|nombre duplicado|duplicad/i);
+  });
+
+  // Task 3.7 — spec scenario "confirmar nueva versión reenvía con el nombre
+  // sugerido por el servidor".
+  it("test_create_source_form_confirm_suffix_resubmits_with_suggested_name", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    const { rerender } = render(<CreateSourceForm />);
+
+    const file = new File(["x"], "doc.pdf", { type: "application/pdf" });
+    await fillAndSubmitManual(user, file);
+    expect(mockUploadMutate).toHaveBeenCalledOnce();
+
+    setupMocks({
+      uploadIsError: true,
+      uploadError: {
+        status: 409,
+        type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+        problem: {
+          existing_source_id: "src-1",
+          existing_source_type: "manual",
+          overwrite_available: false,
+          suggested_name: "Doc grande (2)",
+        },
+      },
+    });
+    rerender(<CreateSourceForm />);
+
+    const saveAsNewVersionBtn = screen.getByRole("button", {
+      name: /nueva versión|nueva version/i,
+    });
+    await user.click(saveAsNewVersionBtn);
+
+    expect(mockUploadMutate).toHaveBeenCalledTimes(2);
+    expect(mockUploadMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ name: "Doc grande (2)", file }),
+      expect.anything()
+    );
+  });
+
+  // Coverage: the onSuccess branch of the manual (upload) suffix resubmit —
+  // the SAME reset-and-remount behaviour the original successful-submit path
+  // already has (RESIL-105), now exercised via the suffix confirm path too.
+  it("test_create_source_form_confirm_suffix_resubmit_resets_form_on_success_for_manual_upload", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    const { rerender } = render(<CreateSourceForm />);
+
+    const file = new File(["x"], "doc.pdf", { type: "application/pdf" });
+    await fillAndSubmitManual(user, file);
+    expect(mockUploadMutate).toHaveBeenCalledOnce();
+
+    setupMocks({
+      uploadIsError: true,
+      uploadError: {
+        status: 409,
+        type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+        problem: {
+          existing_source_id: "src-1",
+          existing_source_type: "manual",
+          overwrite_available: false,
+          suggested_name: "Doc grande (2)",
+        },
+      },
+    });
+    rerender(<CreateSourceForm />);
+
+    // `handleConfirmSuffix` calls `uploadReset()` BEFORE resubmitting —
+    // simulate what the real mutation does on both: flip the mocked hook's
+    // error state back to idle (so the dialog's OWN trigger condition
+    // clears, mirroring the FCD-2 tests' `mockReset.mockImplementation`
+    // pattern), then invoke `onSuccess` when the resubmit itself resolves.
+    mockUploadReset.mockImplementation(() =>
+      setupMocks({ uploadIsError: false, uploadError: null })
+    );
+    mockUploadMutate.mockImplementation(
+      (_payload: unknown, options?: { onSuccess?: () => void }) => {
+        options?.onSuccess?.();
+      }
+    );
+
+    await user.click(screen.getByRole("button", { name: /nueva versión|nueva version/i }));
+    rerender(<CreateSourceForm />);
+
+    expect(mockUploadMutate).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    expect(nameInput).toHaveValue("");
+  });
+
+  // Task 6.3 (D2) — spec scenario "confirmar sobrescribir reenvía dirigido a
+  // la fuente en conflicto". Only reachable for manual uploads: overwrite is
+  // multipart-only (design.md D6), and DuplicateNameDialog only renders
+  // "Sobrescribir" when the server's `overwrite_available` was `true`, which
+  // only ever happens for a manual→manual multipart conflict.
+  it("test_create_source_form_confirm_overwrite_resubmits_targeting_existing_source", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    const { rerender } = render(<CreateSourceForm />);
+
+    const file = new File(["x"], "doc.pdf", { type: "application/pdf" });
+    await fillAndSubmitManual(user, file);
+    expect(mockUploadMutate).toHaveBeenCalledOnce();
+
+    setupMocks({
+      uploadIsError: true,
+      uploadError: {
+        status: 409,
+        type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+        problem: {
+          existing_source_id: "src-1",
+          existing_source_type: "manual",
+          overwrite_available: true,
+          suggested_name: "Doc grande (2)",
+        },
+      },
+    });
+    rerender(<CreateSourceForm />);
+
+    const overwriteBtn = screen.getByRole("button", { name: /sobrescribir/i });
+    await user.click(overwriteBtn);
+
+    expect(mockUploadMutate).toHaveBeenCalledTimes(2);
+    expect(mockUploadMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        name: "Doc grande",
+        file,
+        overwrite_source_id: "src-1",
+      }),
+      expect.anything()
+    );
+  });
+
+  // Coverage: the onSuccess branch of the overwrite resubmit — same
+  // reset-and-remount discipline (RESIL-105) as the suffix resubmit and the
+  // original successful-submit path.
+  it("test_create_source_form_confirm_overwrite_resubmit_resets_form_on_success", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    const { rerender } = render(<CreateSourceForm />);
+
+    const file = new File(["x"], "doc.pdf", { type: "application/pdf" });
+    await fillAndSubmitManual(user, file);
+    expect(mockUploadMutate).toHaveBeenCalledOnce();
+
+    setupMocks({
+      uploadIsError: true,
+      uploadError: {
+        status: 409,
+        type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+        problem: {
+          existing_source_id: "src-1",
+          existing_source_type: "manual",
+          overwrite_available: true,
+          suggested_name: "Doc grande (2)",
+        },
+      },
+    });
+    rerender(<CreateSourceForm />);
+
+    mockUploadReset.mockImplementation(() =>
+      setupMocks({ uploadIsError: false, uploadError: null })
+    );
+    mockUploadMutate.mockImplementation(
+      (_payload: unknown, options?: { onSuccess?: () => void }) => {
+        options?.onSuccess?.();
+      }
+    );
+
+    await user.click(screen.getByRole("button", { name: /sobrescribir/i }));
+    rerender(<CreateSourceForm />);
+
+    expect(mockUploadMutate).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    expect(nameInput).toHaveValue("");
+  });
+
+  // Task 6.3 / design.md D7 — `suggested_name: null` (the server exhausted
+  // the bounded "(2)".."(100)" search) with `overwrite_available: false`
+  // (cross-type conflict): NEITHER action can render. The dialog itself
+  // already covers "both hidden" (DuplicateNameDialog.test.tsx); this proves
+  // CreateSourceForm actually plumbs that exact combination through from a
+  // real 409, not just that the dialog CAN render it in isolation.
+  it("test_create_source_form_suggested_name_null_and_no_overwrite_hides_both_actions", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    const { rerender } = render(<CreateSourceForm />);
+
+    const file = new File(["x"], "doc.pdf", { type: "application/pdf" });
+    await fillAndSubmitManual(user, file);
+    expect(mockUploadMutate).toHaveBeenCalledOnce();
+
+    setupMocks({
+      uploadIsError: true,
+      uploadError: {
+        status: 409,
+        type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+        problem: {
+          existing_source_id: "src-1",
+          existing_source_type: "google_drive",
+          overwrite_available: false,
+          suggested_name: null,
+        },
+      },
+    });
+    rerender(<CreateSourceForm />);
+
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /sobrescribir/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /nueva versión|nueva version/i })
+    ).not.toBeInTheDocument();
+  });
+
+  // Task 6.3 / design.md D7 correction (2026-08-13) — the stale-conflict 409
+  // is a DIFFERENT `type` from the ordinary duplicate conflict and MUST NOT
+  // be treated as one: it means "what you tried to overwrite is no longer
+  // what you saw" (id parse failure, cross-project, non-manual target, or the
+  // name now belongs to a different row — all four collapse to the SAME
+  // uniform response, design.md D7). The right behaviour is to stop, tell the
+  // user, and refresh the list — never silently retry, never fall through to
+  // a normal create.
+  describe("stale overwrite conflict (design.md D7 correction, task 6.3)", () => {
+    function staleConflictError() {
+      return {
+        status: 409,
+        type: STALE_OVERWRITE_CONFLICT_PROBLEM_TYPE,
+        problem: {
+          overwrite_available: false,
+        },
+      };
+    }
+
+    it("test_create_source_form_stale_overwrite_conflict_does_not_open_duplicate_dialog", async () => {
+      const user = userEvent.setup();
+      setupMocks({ uploadIsError: true, uploadError: staleConflictError() });
+      render(<CreateSourceForm />);
+
+      await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+
+      // This is NOT the same decision point as a fresh duplicate — it must
+      // never render DuplicateNameDialog (no overwrite/suffix actions to
+      // offer against a target that no longer exists as seen).
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("test_create_source_form_stale_overwrite_conflict_shows_distinct_non_retry_copy", async () => {
+      const user = userEvent.setup();
+      setupMocks({ uploadIsError: true, uploadError: staleConflictError() });
+      render(<CreateSourceForm />);
+
+      await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+
+      const message = screen.getByTestId("submit-error-message").textContent;
+      expect(message).toBeTruthy();
+      // Must be distinct from the generic/unknown-status copy and from the
+      // ordinary duplicate-name copy (there is none here — this banner IS
+      // the surfacing mechanism, since no dialog opens).
+      expect(message).toMatch(/cambió|cambio|ya no|actualiz/i);
+    });
+
+    it("test_create_source_form_stale_overwrite_conflict_never_falls_through_to_create", async () => {
+      const user = userEvent.setup();
+      setupMocks({ uploadIsError: true, uploadError: staleConflictError() });
+      render(<CreateSourceForm />);
+
+      await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+
+      // Exactly the one attempted submit — no automatic retry/resubmit is
+      // ever triggered by receiving this response.
+      expect(mockUploadMutate).toHaveBeenCalledOnce();
+      expect(mockMutate).not.toHaveBeenCalled();
+    });
+
+    // The timeout invariant MUST survive even here: a stale-conflict `type`
+    // must never preempt a genuine client-side timeout, which carries no
+    // `.type` at all in practice but is asserted explicitly for the same
+    // "never let a conflict branch outrank isTimeout" discipline as the
+    // dedicated timeout test below.
+    it("test_create_source_form_timeout_still_outranks_stale_overwrite_conflict_shape", async () => {
+      const user = userEvent.setup();
+      setupMocks({
+        uploadIsError: true,
+        uploadError: { ...staleConflictError(), timeout: true, timeoutMs: 180_000 },
+      });
+      render(<CreateSourceForm />);
+
+      await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      const message = screen.getByTestId("submit-error-message").textContent;
+      expect(message).toBe(
+        "La subida tardó demasiado y se canceló. Puede que el archivo se haya subido igual: revisá la lista de fuentes antes de volver a intentarlo."
+      );
+    });
+  });
+
+  // Task 3.7's non-manual (JSON create) branch of `handleConfirmSuffix` —
+  // the suffix confirm path is not scoped to `manual` uploads (the duplicate-
+  // name check applies to all 5 source types, design.md's flow diagram).
+  it("test_create_source_form_confirm_suffix_resubmits_with_suggested_name_for_non_manual_submit", async () => {
+    const user = userEvent.setup();
+    setupMocks();
+    const { rerender } = render(<CreateSourceForm />);
+
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    await user.type(nameInput, "Carpeta");
+    const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+    await user.type(folderIdInput, "folder-1");
+    const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+    await user.click(submitBtn);
+    expect(mockMutate).toHaveBeenCalledOnce();
+
+    setupMocks({
+      isError: true,
+      error: {
+        status: 409,
+        type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+        problem: {
+          existing_source_id: "src-2",
+          existing_source_type: "google_drive",
+          overwrite_available: false,
+          suggested_name: "Carpeta (2)",
+        },
+      },
+    });
+    rerender(<CreateSourceForm />);
+
+    mockReset.mockImplementation(() => setupMocks({ isError: false, error: null }));
+    mockMutate.mockImplementation((_payload: unknown, options?: { onSuccess?: () => void }) => {
+      options?.onSuccess?.();
+    });
+
+    await user.click(screen.getByRole("button", { name: /nueva versión|nueva version/i }));
+    rerender(<CreateSourceForm />);
+
+    expect(mockMutate).toHaveBeenCalledTimes(2);
+    expect(mockMutate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        name: "Carpeta (2)",
+        config: { type: "google_drive", folder_id: "folder-1" },
+      }),
+      expect.anything()
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /name|nombre/i })).toHaveValue("");
+  });
+
+  // Cancelling the dialog must clear BOTH possible triggers — the local
+  // precheck flag AND the active mutation's own error state — so a later
+  // resubmit with a DIFFERENT name never reopens a stale conflict.
+  it("test_create_source_form_cancel_duplicate_dialog_closes_it_and_resets_the_json_mutation", async () => {
+    const user = userEvent.setup();
+    setupMocks({
+      sourcesData: [
+        { id: "src-1", name: "Informe", type: "google_drive", status: "completed", chunk_count: 0 },
+      ],
+    });
+    render(<CreateSourceForm />);
+
+    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+    await user.type(nameInput, "Informe");
+    const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+    await user.type(folderIdInput, "folder-1");
+    const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+    await user.click(submitBtn);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /cancelar/i }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mockReset).toHaveBeenCalled();
+  });
+
+  it("test_create_source_form_cancel_duplicate_dialog_closes_it_and_resets_the_upload_mutation", async () => {
+    const user = userEvent.setup();
+    setupMocks({
+      sourcesData: [
+        { id: "src-1", name: "Doc grande", type: "manual", status: "completed", chunk_count: 0 },
+      ],
+    });
+    render(<CreateSourceForm />);
+
+    await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(mockUploadMutate).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: /cancelar/i }));
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mockUploadReset).toHaveBeenCalled();
+  });
+
+  // Task 3.8 — spec `precheck-cliente-no-autoritativo-via-cache-de-usesources`.
+  describe("client precheck against the useSources cache (task 3.8)", () => {
+    it("test_create_source_form_client_precheck_opens_dialog_without_network_call", async () => {
+      const user = userEvent.setup();
+      setupMocks({
+        sourcesData: [
+          { id: "src-1", name: "Informe", type: "manual", status: "completed", chunk_count: 3 },
+        ],
+      });
+      render(<CreateSourceForm />);
+
+      const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+      // Same trim/case-insensitive comparison as the backend (design.md D1).
+      await user.type(nameInput, "  informe  ");
+
+      const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+      await user.type(folderIdInput, "drive-folder-123");
+
+      const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+      await user.click(submitBtn);
+
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(mockMutate).not.toHaveBeenCalled();
+      expect(mockUploadMutate).not.toHaveBeenCalled();
+    });
+
+    it("test_create_source_form_server_409_overrides_stale_client_cache", async () => {
+      const user = userEvent.setup();
+      // Cache MISS — "Informe" was created by someone else after the last
+      // load, so useSources has no local match at all.
+      setupMocks({ sourcesData: [] });
+      const { rerender } = render(<CreateSourceForm />);
+
+      await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+
+      // The precheck did NOT block the submit (cache miss) — the mutation
+      // WAS attempted.
+      expect(mockUploadMutate).toHaveBeenCalledOnce();
+
+      // The SERVER's 409 is what opens the dialog, arriving despite the
+      // stale/missing local cache entry.
+      setupMocks({
+        sourcesData: [],
+        uploadIsError: true,
+        uploadError: {
+          status: 409,
+          type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+          problem: {
+            existing_source_id: "src-9",
+            existing_source_type: "manual",
+            overwrite_available: false,
+            suggested_name: "Informe (2)",
+          },
+        },
+      });
+      rerender(<CreateSourceForm />);
+
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    });
+
+    it("test_create_source_form_precheck_match_is_case_and_whitespace_insensitive", async () => {
+      const user = userEvent.setup();
+      setupMocks({
+        sourcesData: [
+          { id: "src-1", name: "  Informe Anual  ", type: "video", status: "completed", chunk_count: 0 },
+        ],
+      });
+      render(<CreateSourceForm />);
+
+      const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+      await user.type(nameInput, "informe anual");
+      const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+      await user.type(folderIdInput, "drive-folder-123");
+
+      const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+      await user.click(submitBtn);
+
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(mockMutate).not.toHaveBeenCalled();
+    });
+
+    it("test_create_source_form_precheck_matches_tab_padded_cached_name_like_the_backend", async () => {
+      // SEV-NORMALIZATION-DIVERGENCE. This precheck's `trim()` strips
+      // tab/CR/LF, so a cached name padded with a TAB matches here. The
+      // backend's SQL used bare `btrim(name)`, which strips ASCII SPACES ONLY
+      // — so this exact input matched locally and NOT server-side.
+      //
+      // WHY THAT WAS SEVERE RATHER THAN COSMETIC: a local match opens this
+      // dialog and RETURNS BEFORE EITHER MUTATION FIRES (asserted below via
+      // `mockMutate`), so no server round trip ever corrected the disagreement.
+      // The user was blocked from creating a source the server would have
+      // accepted, with no way to discover why. A trailing tab is ordinary
+      // spreadsheet/console copy-paste.
+      //
+      // The backend now passes an explicit trim character set covering
+      // tab/CR/LF (`source_repository.py`'s `_FIND_ACTIVE_BY_NAME_SQL`), pinned
+      // by `test_duplicate_lookup_trims_tabs_and_newlines_not_only_ascii_spaces`.
+      // This test guards the CLIENT half of that parity: if someone "simplifies"
+      // the comparison below, the two sides drift apart again.
+      const user = userEvent.setup();
+      setupMocks({
+        sourcesData: [
+          { id: "src-1", name: "\tInforme Anual\t", type: "manual", status: "completed", chunk_count: 2 },
+        ],
+      });
+      render(<CreateSourceForm />);
+
+      const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+      await user.type(nameInput, "informe anual");
+      const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+      await user.type(folderIdInput, "drive-folder-123");
+
+      const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+      await user.click(submitBtn);
+
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(mockMutate).not.toHaveBeenCalled();
+    });
+
+    it("test_create_source_form_precheck_matches_nbsp_padded_cached_name_like_the_backend", async () => {
+      // FIXD-2. `trim()` strips U+00A0 NBSP and the other Unicode space
+      // separators, not just ASCII whitespace — verified by execution:
+      // `node -e "'Informe\u00A0'.trim()"` -> "Informe". The backend's trim set
+      // was ASCII-only (`" \t\r\n\v\f"`) while three comments (this file's
+      // precheck block, `source_repository.py` and `source_naming.py`) asserted
+      // "whitespace parity is exact". It was not: this exact input matched HERE
+      // and NOT server-side, with the same consequence as the tab case above —
+      // a local match opens the dialog and returns before either mutation
+      // fires, so no round trip ever corrected it. NBSP is a routine
+      // Word/Excel/web paste artifact, so the block was live, not theoretical.
+      //
+      // THIS TEST WOULD FAIL UNDER THE REJECTED OPTION (b) (leave the SQL
+      // ASCII-only and only correct the comments): the client would still match
+      // while the server would not. The backend set now covers U+00A0,
+      // U+1680, U+2000..U+200A, U+2028/29, U+202F, U+205F and U+3000, pinned by
+      // `test_duplicate_lookup_trims_unicode_whitespace_like_the_client_trim`.
+      const user = userEvent.setup();
+      setupMocks({
+        sourcesData: [
+          {
+            id: "src-1",
+            name: "\u00A0Informe Unicode\u00A0",
+            type: "manual",
+            status: "completed",
+            chunk_count: 2,
+          },
+        ],
+      });
+      render(<CreateSourceForm />);
+
+      const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+      await user.type(nameInput, "informe unicode");
+      const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+      await user.type(folderIdInput, "drive-folder-123");
+
+      const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+      await user.click(submitBtn);
+
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(mockMutate).not.toHaveBeenCalled();
+    });
+
+    it("test_create_source_form_precheck_does_not_open_dialog_for_a_different_name", async () => {
+      const user = userEvent.setup();
+      setupMocks({
+        sourcesData: [
+          { id: "src-1", name: "Informe", type: "manual", status: "completed", chunk_count: 3 },
+        ],
+      });
+      render(<CreateSourceForm />);
+
+      const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+      await user.type(nameInput, "Otro nombre");
+      const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+      await user.type(folderIdInput, "drive-folder-123");
+
+      const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+      await user.click(submitBtn);
+
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(mockMutate).toHaveBeenCalledOnce();
+    });
   });
 
   it("test_create_source_form_shows_generic_error_for_unknown_or_missing_status", async () => {

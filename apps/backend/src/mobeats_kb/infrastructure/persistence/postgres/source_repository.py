@@ -22,6 +22,7 @@ from sqlalchemy import exc as sa_exc
 
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.ports.source_repository_port import (
+    ActiveSourceRef,
     DeletedSourceRef,
     SourceLockTimeoutError,
     SourceRepositoryPort,
@@ -51,6 +52,91 @@ _SOFT_DELETE_SQL = sa.text(
 # 55P03 = lock_not_available — the SQLSTATE Postgres raises when a statement's
 # `lock_timeout` elapses while it waits for a row lock (CF-2).
 _LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
+
+# source-duplicate-detection (design.md D1/D2, I-DUP-3/I-DUP-5): the ONLY
+# normalization in the whole backend — `lower(btrim(..., _TRIM_CHARS))` on BOTH
+# sides of the comparison, applied identically to the needle and the stored
+# name. Selects ONLY non-sensitive columns; NEVER `config` (can hold `api_key`
+# for an `openproject` source). Deterministic under multiple matches (no unique
+# constraint on (project_id, name) — accepted limitation, rule 7):
+# ORDER BY created_at ASC, id ASC LIMIT 1.
+#
+# THE EXPLICIT CHARACTER SET IS LOAD-BEARING (SEV-NORMALIZATION-DIVERGENCE).
+# `btrim(x)` with NO second argument strips ASCII SPACES ONLY. The client
+# pre-check uses `String.prototype.trim()`, which strips tab/CR/LF too, so the
+# bare form made `"Informe\t"` collide in the browser and NOT collide here —
+# and the client pre-check returns before either mutation fires, so no server
+# round trip ever corrected it: the user was blocked from creating a name the
+# server would have accepted. Passing the set explicitly is what makes D1's
+# "one comparison" claim true instead of aspirational. Do NOT drop the second
+# argument.
+#
+# THE SET COVERS UNICODE SPACES, NOT JUST ASCII (FIXD-2). An earlier version
+# of this set was `" \t\r\n\v\f"` and this comment claimed it "aligns
+# WHITESPACE TRIMMING exactly with the client". That was FALSE: both
+# `String.prototype.trim()` and Python's `str.strip()` also remove U+00A0 and
+# the other Unicode space separators, so `"Informe\u00a0"` matched in the
+# browser and NOT here — the same user-facing block as the ASCII case, on a
+# ROUTINE Word/Excel/web paste artifact rather than an exotic code point.
+# Verified by execution: `'Informe\u00a0'.trim()` -> `"Informe"` in Node,
+# `'Informe\u00a0'.strip()` -> `'Informe'` in Python. Postgres accepts the full
+# set as a bound parameter under UTF8 and keeps trimming an EDGE operation
+# (an interior U+00A0 still distinguishes two names).
+#
+# SCOPE, STATED HONESTLY: whitespace trimming now agrees with the client for
+# every separator above. Two bounded residuals remain, deliberately:
+#   1. U+FEFF (BOM/zero-width no-break space) is stripped by JS `trim()` but
+#      NOT by Python's `str.strip()` (verified: `'X\ufeff'.strip()` ->
+#      `'X\ufeff'`). It is therefore NOT in this set: adding it would align the
+#      SQL with the browser while DIVERGING from `suggest_available_name`'s
+#      `base.strip()`, trading one asymmetry for another. It is also not a
+#      space separator (category Cf, not Zs).
+#   2. SQL `lower()` and JavaScript `toLowerCase()` are not byte-identical for
+#      every code point — `lower()` is collation/ICU-dependent, `toLowerCase()`
+#      is Unicode full case mapping, and they can still differ on exotic input
+#      (e.g. Turkish dotted/dotless I under some collations). For ASCII and
+#      ordinary accented Latin text — every name this product realistically
+#      sees — they agree.
+# Both are KNOWN, BOUNDED gaps, not claims of perfect equivalence; see
+# `ports/source_repository_port.py`'s `find_active_by_name` docstring.
+#
+# KEEP IN SYNC: `application/services/source_naming.py`'s `base.strip()` and
+# `tests/unit/test_source_naming.py`'s `_FakeSourceRepository` both assume this
+# set matches Python's `str.strip()`. Changing it means changing them too.
+_TRIM_CHARS = (
+    " \t\r\n\v\f"  # ASCII: space, tab, CR, LF, VT, FF
+    "\u00a0"  # NO-BREAK SPACE (the routine Word/Excel/web paste artifact)
+    "\u1680"  # OGHAM SPACE MARK
+    "\u2000\u2001\u2002\u2003\u2004\u2005"  # EN QUAD .. FOUR-PER-EM SPACE
+    "\u2006\u2007\u2008\u2009\u200a"  # SIX-PER-EM .. HAIR SPACE
+    "\u2028\u2029"  # LINE / PARAGRAPH SEPARATOR
+    "\u202f"  # NARROW NO-BREAK SPACE
+    "\u205f"  # MEDIUM MATHEMATICAL SPACE
+    "\u3000"  # IDEOGRAPHIC SPACE
+)
+_FIND_ACTIVE_BY_NAME_SQL = sa.text(
+    "SELECT id::text AS id, name, source_type, status "
+    "FROM sources "
+    "WHERE project_id = :project_id AND deleted_at IS NULL "
+    "AND lower(btrim(name, :trim_chars)) = lower(btrim(:name, :trim_chars)) "
+    "ORDER BY created_at ASC, id ASC "
+    "LIMIT 1"
+)
+
+# source-duplicate-detection (design.md D7/D8, I-DUP-1): the ONLY router-owned
+# write to `sources` on the overwrite path — never `chunks`, never `version`.
+# `deleted_at IS NULL` + `source_type = 'manual'` are the SECOND, commit-time
+# validation (D7's find_active_by_name check is the first, pre-upload one):
+# a concurrent DELETE that soft-deletes the row between the two checks makes
+# this UPDATE match zero rows, which the caller MUST map to a 409 stale
+# conflict WITHOUT enqueueing `ingest_source`.
+_REPOINT_MANUAL_PAYLOAD_SQL = sa.text(
+    "UPDATE sources SET storage_key = :storage_key, config = CAST(:config AS jsonb), "
+    "status = 'queued' "
+    "WHERE id = :id AND project_id = :project_id AND deleted_at IS NULL "
+    "AND source_type = 'manual' "
+    "RETURNING id::text"
+)
 
 
 def _is_lock_timeout(exc: sa_exc.DBAPIError) -> bool:
@@ -131,3 +217,68 @@ class SQLASourceRepository(SourceRepositoryPort):
         return DeletedSourceRef(
             id=row[0], storage_key=row[1], source_type=row[2], legacy_filename=row[3]
         )
+
+    async def find_active_by_name(self, project_id: str, name: str) -> ActiveSourceRef | None:
+        """SELECT the deterministically-chosen active source matching ``name``.
+
+        source-duplicate-detection design.md D1/D2.
+        ``lower(btrim(..., _TRIM_CHARS))`` is applied to BOTH the stored
+        ``name`` and the caller-supplied needle — the ONLY normalization
+        anywhere in the backend (I-DUP-5): there is no Python-side
+        ``.strip().lower()`` equivalent, so lookup and re-check can never
+        diverge by construction.
+
+        The trim character set is passed EXPLICITLY (SEV-NORMALIZATION-
+        DIVERGENCE) so it matches the client pre-check's ``trim()`` on
+        whitespace; the bare ``btrim(x)`` this used to call strips ASCII spaces
+        only. See ``_FIND_ACTIVE_BY_NAME_SQL``'s comment for the full rationale
+        and for the one residual, bounded difference that remains (SQL
+        ``lower()`` vs JS ``toLowerCase()`` on exotic code points).
+
+        APPLICATION-LEVEL ONLY (accepted limitation, rule 7): this check is
+        NOT backed by a unique constraint or index. No DB migration is added
+        in this iteration, and no retroactive dedup runs over existing rows —
+        two sources with the same normalized name may already coexist. When
+        that happens, ``ORDER BY created_at ASC, id ASC LIMIT 1`` makes the
+        match DETERMINISTIC (design.md D2): the same query always returns the
+        same row for the same inputs, so a conflict a caller detects and later
+        confirms resolving cannot silently target a DIFFERENT row between the
+        two requests. Two concurrent creates racing the same name can still
+        both pass this lookup and both commit (TOCTOU, documented — see
+        ``tests/integration/test_duplicate_name_race.py`` — not a defect this
+        change resolves).
+        """
+        result = await self._conn.execute(
+            _FIND_ACTIVE_BY_NAME_SQL,
+            {"project_id": project_id, "name": name, "trim_chars": _TRIM_CHARS},
+        )
+        row = result.fetchone()
+        if row is None:
+            return None
+        return ActiveSourceRef(id=row[0], name=row[1], source_type=row[2], status=row[3])
+
+    async def repoint_manual_payload(
+        self,
+        source_id: str,
+        project_id: str,
+        storage_key: str,
+        config: dict[str, object],
+    ) -> str | None:
+        """UPDATE the row's payload in place for an overwrite (design.md D8).
+
+        See ``SourceRepositoryPort.repoint_manual_payload`` for the full
+        contract, the I-DUP-1 write-boundary reasoning, and the accepted
+        blocking-latency trade-off (no ``lock_timeout`` on this UPDATE,
+        unlike ``soft_delete()``).
+        """
+        result = await self._conn.execute(
+            _REPOINT_MANUAL_PAYLOAD_SQL,
+            {
+                "id": source_id,
+                "project_id": project_id,
+                "storage_key": storage_key,
+                "config": json.dumps(config),
+            },
+        )
+        row = result.fetchone()
+        return row[0] if row is not None else None
