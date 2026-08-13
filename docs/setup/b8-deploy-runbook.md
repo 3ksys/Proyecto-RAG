@@ -127,19 +127,26 @@ rota primero, el token nuevo también sale en claro y el paso 5 no puede verific
 Validado en dev el 2026-08-13 (imagen `dev-aa45fe36`): el arranque del worker imprime
 `redis_url=rediss://:***@master.mobeats-kb-dev-valkey...`.
 
-**Dónde se corre: CloudShell, NO una máquina de trabajo.** El API server del EKS es privado
-(`endpoint_public_access = false`, `infra/terraform/main.tf`), así que `kubectl` desde una
-laptop da `i/o timeout` contra las IPs privadas del endpoint — no es autorización, es que
-no hay ruta. CloudShell corre dentro de la VPC y sí llega. La alternativa es un job de CI
-con túnel SSM, como hace `deploy:dev`.
+**Dónde se corre: el job `rotate:valkey-dev` del pipeline.** El API server del EKS es
+privado (`endpoint_public_access = false`, `infra/terraform/main.tf`), así que sólo se
+alcanza desde dentro de la VPC. **CloudShell tampoco llega**: verificado el 2026-08-13,
+`kubectl` desde CloudShell da el mismo `i/o timeout` contra las IPs privadas del endpoint
+que una laptop. Que otras llamadas de `aws` funcionen desde ahí no prueba lo contrario —
+ésas salen por internet a las APIs públicas de AWS; el API server es lo único que exige
+estar dentro de la VPC. (Una sesión de CloudShell lanzada *con* configuración de VPC sí
+llegaría, pero no es como está hoy.)
 
-**Usar el script, no los comandos a mano:** [`scripts/rotate-valkey-token.sh`](../../scripts/rotate-valkey-token.sh).
+El único acceso que funciona hoy es el **túnel SSM** que ya usa `deploy:dev`:
+`scripts/eks-ssm-tunnel.sh` (jump host = un nodo del cluster Online en SSM).
 
-```bash
-# En CloudShell, en la cuenta del EKS (828876761290):
-git clone <repo> && cd ai-knowledgebase
-./scripts/rotate-valkey-token.sh          # dev; pide confirmación tras mostrar el plan
 ```
+Pipeline → stage deploy-staging → rotate:valkey-dev  ▶ (manual, rama dev)
+```
+
+El `when: manual` **es** la confirmación: rotar invalida el token viejo, así que no puede
+dispararse por un push. El job aporta el entorno (OIDC + binarios + túnel) y delega la
+lógica a [`scripts/rotate-valkey-token.sh`](../../scripts/rotate-valkey-token.sh), que
+también sirve para correr a mano desde cualquier lugar que tenga ruta al cluster.
 
 El script hace los 5 pasos con dos **gates que abortan** (no avisos):
 
