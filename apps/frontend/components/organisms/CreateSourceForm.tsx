@@ -162,10 +162,27 @@ function findCachedDuplicate(
 const DUPLICATE_SOURCE_NAME_PROBLEM_TYPE =
   "https://mobeats.io/problems/duplicate-source-name";
 
+// source-duplicate-detection (design.md D7 correction, task 6.3): the
+// stale-overwrite-conflict contract. A DIFFERENT `type` from the ordinary
+// duplicate conflict above — raised uniformly for all four D7 fail-closed
+// checks (unparseable id, no active row matching the name, wrong
+// `source_type`, id not matching the row that now owns the name) so the
+// response can never be an oracle for which check tripped. It means "the
+// thing you tried to overwrite is no longer what you saw" — this is NOT a
+// fresh duplicate decision point (there is nothing left to offer: the
+// target is gone or changed), so it renders as a banner via
+// `submitErrorMessageFor`, never `DuplicateNameDialog`.
+const STALE_OVERWRITE_CONFLICT_PROBLEM_TYPE =
+  "https://mobeats.io/problems/duplicate-source-conflict-stale";
+
+const STALE_OVERWRITE_CONFLICT_COPY =
+  "La fuente que intentabas sobrescribir ya no está disponible o cambió de estado. Actualizá la lista de fuentes e intentá de nuevo.";
+
 function submitErrorMessageFor(
   status: number | null | undefined,
   maxBytes: number | undefined,
-  isTimeout: boolean
+  isTimeout: boolean,
+  isStaleOverwriteConflict = false
 ): string {
   // Highest precedence — mirrors DeleteConfirmDialog's errorMessageFor, which
   // also checks `isTimeout` before any status branch. A timeout is NEVER a
@@ -176,6 +193,13 @@ function submitErrorMessageFor(
   // `!activeIsTimeout` so the two can never both claim the same render.
   if (isTimeout) {
     return UPLOAD_TIMEOUT_COPY;
+  }
+  // Second precedence, still above every generic status branch: a stale
+  // overwrite conflict is a CONFIRMED 409, but it must never be confused
+  // with the ordinary duplicate-name conflict (which opens a dialog, not
+  // this banner) nor with a generic 409-shaped failure.
+  if (isStaleOverwriteConflict) {
+    return STALE_OVERWRITE_CONFLICT_COPY;
   }
   if (status === 413) {
     return `El archivo supera el tamaño máximo permitido (${formatMaxBytesLabel(maxBytes)}). Elegí un archivo más chico y volvé a intentar.`;
@@ -276,6 +300,19 @@ export function CreateSourceForm() {
   // future change to either check (see that function's comment).
   const isServerDuplicateConflict =
     activeIsError && !activeIsTimeout && activeErrorType === DUPLICATE_SOURCE_NAME_PROBLEM_TYPE;
+
+  // source-duplicate-detection (design.md D7 correction, task 6.3) — a
+  // DIFFERENT decision point from the ordinary duplicate conflict above: the
+  // overwrite target changed or is gone. Never a timeout (same explicit
+  // `!activeIsTimeout` discipline as `isServerDuplicateConflict`, so the
+  // timeout branch's highest precedence in `submitErrorMessageFor` can never
+  // be undermined here either) and mutually exclusive with it by construction
+  // (the two `type` URIs are distinct strings, so both branches can never be
+  // true for the same response).
+  const isStaleOverwriteConflict =
+    activeIsError &&
+    !activeIsTimeout &&
+    activeErrorType === STALE_OVERWRITE_CONFLICT_PROBLEM_TYPE;
 
   // Unifies the two triggers (server 409 / client precheck) into ONE shape
   // for `DuplicateNameDialog` — the server is authoritative and wins
@@ -494,17 +531,47 @@ export function CreateSourceForm() {
     }
   }
 
-  // Task 6.3 (D2, Phase 6 — OUT OF SCOPE for this commit): wiring
-  // `overwrite_source_id` into the resubmit lands with `useUploadSource`'s
-  // matching change (task 6.1). Deliberately a no-op today — this button is
-  // UNREACHABLE in production regardless, because `overwrite_available` is
-  // hardcoded `false` on every server response this slice ships against
-  // (design.md D6/D3, Commit B) and the client precheck never claims
-  // `canOverwrite: true` either. The prop must exist so
-  // `DuplicateNameDialog`'s contract is stable and doesn't need a rewrite
-  // when D1b/D2 light the real capability up (design.md "Seam clave").
+  // Task 6.3 (D2) — confirming "Sobrescribir" resubmits the SAME attempted
+  // name (never the suggested suffix — the user chose to replace the
+  // existing row, not create a new one) with `overwrite_source_id` set to
+  // the conflicting row's id, so `useUploadSource` (task 6.1) appends the
+  // extra FormData part the router now honors (design.md D7/D8, `bf1e006`/
+  // `b3ada14`). Only reachable for `manual` uploads in practice — overwrite
+  // is multipart-only (design.md D6) and `DuplicateNameDialog` only renders
+  // this action when the server's `overwrite_available` was `true`, which
+  // only ever happens for a manual→manual multipart conflict — but this
+  // function does not special-case that: `duplicateDialogData` is always
+  // server-driven whenever `canOverwrite` could have been `true`, so
+  // `isServerDuplicateConflict` (and therefore `isManual`, given design.md
+  // D6) already guarantees the branch below is the one that runs.
   function handleConfirmOverwrite() {
-    // No-op — see comment above.
+    const existingSourceId = activeErrorProblem?.["existing_source_id"] as
+      | string
+      | undefined;
+    if (!existingSourceId) return; // defensive only — the button is hidden otherwise
+    if (!selectedFile) return; // defensive only — file already required to reach this dialog
+
+    const attemptedName = duplicateDialogData?.attemptedName ?? name.trim();
+
+    uploadReset();
+    uploadMutate(
+      {
+        project_id: activeProjectId ?? "",
+        name: attemptedName,
+        content_type: configValues["content_type"] ?? "",
+        file: selectedFile,
+        overwrite_source_id: existingSourceId,
+      },
+      {
+        onSuccess: () => {
+          setName("");
+          setConfigValues({});
+          setSelectedFile(null);
+          setErrors({});
+          setFileInputResetKey((k) => k + 1);
+        },
+      }
+    );
   }
 
   function handleConfirmSuffix() {
@@ -638,7 +705,12 @@ export function CreateSourceForm() {
             so a retry is one click away. A duplicate-name 409 is handled
             by DuplicateNameDialog INSTEAD of this banner (task 3.3/3.5) —
             `!isServerDuplicateConflict` is what makes that "instead of",
-            not "in addition to". */}
+            not "in addition to". A STALE overwrite conflict (task 6.3,
+            design.md D7 correction) is a DIFFERENT `type` — it is NOT gated
+            out here, so it renders through this same banner with its own
+            distinct copy (see `submitErrorMessageFor`'s dedicated branch):
+            there is no fresh decision point to offer via the dialog when the
+            target itself is what changed. */}
         {activeIsError && !isServerDuplicateConflict && (
           <div
             className="rounded-md border border-danger/30 bg-danger/5 p-3"
@@ -646,7 +718,12 @@ export function CreateSourceForm() {
             data-testid="submit-error-message"
           >
             <p className="text-sm text-danger">
-              {submitErrorMessageFor(activeErrorStatus, formatsData?.max_bytes, activeIsTimeout)}
+              {submitErrorMessageFor(
+                activeErrorStatus,
+                formatsData?.max_bytes,
+                activeIsTimeout,
+                isStaleOverwriteConflict
+              )}
             </p>
           </div>
         )}
