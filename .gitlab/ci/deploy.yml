@@ -158,6 +158,19 @@ deploy:dev:
       kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-api --timeout=300s
       kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-worker --timeout=300s
       kubectl -n "$NAMESPACE" rollout status deploy/mobeats-kb-frontend --timeout=300s
+
+      # Arranque del worker en el log del job. El API server es PRIVADO, así que este job
+      # (con su túnel SSM ya abierto) es el ÚNICO lugar desde donde se pueden ver estos
+      # logs sin acceso a la VPC: `kubectl logs` desde una máquina de trabajo da i/o
+      # timeout contra las IPs privadas del endpoint. Sin esto, verificar cualquier cosa
+      # del arranque exige pedirle a alguien con acceso que la mire por vos.
+      #
+      # `|| true`: es diagnóstico, NO un gate. Si el worker todavía no escribió su línea
+      # de startup cuando llegamos acá, no se rompe un deploy que ya pasó rollout status.
+      echo "== logs == arranque del worker (diagnóstico, no bloqueante)"
+      kubectl -n "$NAMESPACE" logs deploy/mobeats-kb-worker --tail=80 \
+        | grep -E "worker startup|tokenizer|redis_url" || true
+
       echo "deploy OK"
   rules:
     - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "dev"'
