@@ -32,6 +32,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from mobeats_kb.application.services.chunking import ChunkingService
+from mobeats_kb.application.services.text_sanitization import sanitize_text
 from mobeats_kb.application.services.upload_policy import build_raw_storage_key
 from mobeats_kb.domain.entities.chunk import Chunk
 from mobeats_kb.domain.value_objects.enums import SourceType
@@ -228,6 +229,16 @@ class IngestDocumentUseCase:
                 source_id, "failed", error_message=f"{PARSE_FAILURE_PREFIX}{exc}"
             )
             return None
+
+        # Step 3b — sanitize (design.md D1, I-NUL-1): the ONLY invocation of
+        # sanitize_text() in the whole pipeline. MUST sit here — after parse(),
+        # before the empty-text guard below and before ChunkingService.chunk()
+        # — so that BOTH persist_chunks (Postgres) and _search_port.index
+        # (OpenSearch) receive the same NUL-free str for a given chunk. See
+        # sanitize_text()'s docstring for why adapter-level sanitization would
+        # violate that invariant silently (the OpenSearch write is best-effort
+        # and would never surface the divergence).
+        text = sanitize_text(text)
 
         if not text or not text.strip():
             # RESIL-003 (review correction): same observability gap as
