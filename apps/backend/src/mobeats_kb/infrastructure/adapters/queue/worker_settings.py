@@ -332,6 +332,11 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     para que los auto-instrumentors (SQLAlchemy/Redis/httpx) estén activos durante
     todo el ciclo de vida del worker (design §3.2, AD-B7-7).
 
+    Fase 1 (logging-bootstrap, design D3): configure_logging se invoca ANTES que
+    configure_otel — no hay una relación inversa (configure_logging no necesita
+    nada de OTel), y si algo dentro de configure_otel loguea o falla logueando,
+    el handler de root ya debe estar puesto.
+
     FIX 4: uses arq's ArqRedis pool via create_pool (same URL as the worker
     itself) instead of creating a separate redis.asyncio client. This avoids
     a redundant connection and aligns with how arq manages its own pool.
@@ -340,7 +345,14 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     B4.6/B4.7: BgeTokenCounter + OllamaEmbeddingAdapter + OpenSearchSearchAdapter
         are loaded ONCE here (not per job) per design §7.
     """
-    # B7 F1 — bootstrap OTel PRIMERO, antes de cualquier adapter (design §3.2).
+    # Fase 1 — bootstrap de logging PRIMERO, antes que configure_otel y antes de
+    # cualquier adapter. Import local, mismo patrón que configure_otel abajo.
+    from mobeats_kb.api.logging_config import configure_logging
+
+    settings = get_settings()
+    configure_logging(settings.log_level)
+
+    # B7 F1 — bootstrap OTel, antes de cualquier adapter (design §3.2).
     # Import local para evitar ciclos de import a nivel de módulo (infrastructure → api).
     from mobeats_kb.api.telemetry import configure_otel
 
@@ -353,8 +365,6 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
     from mobeats_kb.infrastructure.tokenizers.bge_token_counter import BgeTokenCounter
-
-    settings = get_settings()
 
     # Use arq's own create_pool so the worker's redis is an ArqRedis instance —
     # consistent with the pool used by enqueue/get_status.

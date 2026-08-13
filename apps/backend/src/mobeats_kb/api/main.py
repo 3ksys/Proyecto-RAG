@@ -21,6 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from mobeats_kb import __version__
 from mobeats_kb.api.error_handlers import register_exception_handlers
+from mobeats_kb.api.logging_config import configure_logging
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.api.telemetry import configure_otel
 from mobeats_kb.infrastructure.persistence.postgres.session import get_engine, get_sessionmaker
@@ -88,6 +89,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# Bootstrap de logging estándar (Fase 1, logging-bootstrap). A NIVEL DE MÓDULO,
+# ANTES de configure_otel — no dentro de `lifespan` (:29-63 arriba), que nunca
+# invoca configure_otel y llegaría tarde a cualquier logger.info de import-time
+# o de arranque. Ver design D3 y api/logging_config.py para la asimetría con
+# el worker (que configura logging en `_worker_startup`, no a nivel de módulo).
+configure_logging(_settings.log_level)
 
 # Bootstrap OTel (B7 F1 — no-op si OTEL_ENABLED=false).
 # Debe ir DESPUÉS de add_middleware(CORS) y ANTES de register_exception_handlers/include_router

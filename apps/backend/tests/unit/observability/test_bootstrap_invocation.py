@@ -1,8 +1,11 @@
 """Tests RED → GREEN para la invocación de configure_otel en main.py y worker_settings.py
-(tareas 1.8/1.9).
+(tareas 1.8/1.9), y para el orden de invocación de configure_logging antes de
+configure_otel en ambos composition roots (Fase 1, tareas 1.10/1.13).
 
 Spec: otel-bootstrap requirements configure-otel-invocado-en-api-main-antes-de-routers,
       configure-otel-invocado-en-worker-startup-antes-de-adapters
+      logging-bootstrap requirements configure-logging-invoked-at-api-module-level,
+      configure-logging-invoked-at-worker-startup-before-adapters
 """
 
 from __future__ import annotations
@@ -368,4 +371,134 @@ def test_worker_startup_falls_back_to_hub_id_default_when_kb_bge_tokenizer_path_
         asyncio.run(ws_mod._worker_startup({}))
 
     mock_bge_class.assert_called_once_with("BAAI/bge-m3")
+    get_settings.cache_clear()
+
+
+# ---------------------------------------------------------------------------
+# Fase 1 (logging-bootstrap): configure_logging ANTES de configure_otel,
+# a nivel de módulo, en ambos composition roots — nunca dentro de lifespan.
+# ---------------------------------------------------------------------------
+
+
+def test_main_calls_configure_logging_before_configure_otel_at_module_level() -> None:
+    """main.py llama configure_logging ANTES de configure_otel, ambas a nivel de módulo.
+
+    AST-walk (mismo patrón que test_main_calls_configure_otel_in_correct_order):
+    el runtime no puede distinguir el orden porque ambas llamadas ocurren en el
+    mismo import — hace falta un test de orden textual/AST (design D4).
+    """
+    source = _MAIN_PY.read_text(encoding="utf-8")
+    tree = ast.parse(source)
+
+    # Detectar si una llamada está anidada dentro de la función `lifespan`.
+    lifespan_line_ranges: list[tuple[int, int]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "lifespan":
+            end_line = node.end_lineno or node.lineno
+            lifespan_line_ranges.append((node.lineno, end_line))
+
+    def _inside_lifespan(lineno: int) -> bool:
+        return any(start <= lineno <= end for start, end in lifespan_line_ranges)
+
+    calls_found: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Name) and node.func.id == "configure_logging":
+                calls_found.append((node.lineno, "configure_logging"))
+            if isinstance(node.func, ast.Name) and node.func.id == "configure_otel":
+                calls_found.append((node.lineno, "configure_otel"))
+
+    lines = {name: lineno for lineno, name in calls_found}
+
+    assert "configure_logging" in lines, "configure_logging no encontrado en main.py"
+    assert "configure_otel" in lines, "configure_otel no encontrado en main.py"
+    assert lines["configure_logging"] < lines["configure_otel"], (
+        "configure_logging debe ir ANTES de configure_otel en main.py"
+    )
+    assert not _inside_lifespan(lines["configure_logging"]), (
+        "configure_logging NO debe invocarse dentro de lifespan"
+    )
+    assert not _inside_lifespan(lines["configure_otel"]), (
+        "configure_otel NO debe invocarse dentro de lifespan"
+    )
+
+
+def test_worker_startup_calls_configure_logging_before_configure_otel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_worker_startup llama configure_logging ANTES que configure_otel, y ambas
+    antes de construir cualquier adapter."""
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-dummy")
+    monkeypatch.setenv("OTEL_ENABLED", "false")
+    from mobeats_kb.api.settings import get_settings
+
+    get_settings.cache_clear()
+
+    call_order: list[str] = []
+
+    def fake_configure_logging(level=None):
+        call_order.append("configure_logging")
+
+    def fake_configure_otel(app=None, *, service_name=None):
+        call_order.append("configure_otel")
+
+    async def fake_arq_create_pool(*args, **kwargs):
+        call_order.append("arq_create_pool")
+        m = AsyncMock()
+        m.aclose = AsyncMock()
+        return m
+
+    mock_sessionmaker = MagicMock()
+    mock_storage = MagicMock()
+    mock_token_counter = MagicMock()
+    mock_embedding = MagicMock()
+    mock_search = MagicMock()
+
+    with (
+        patch(
+            "mobeats_kb.api.logging_config.configure_logging",
+            side_effect=fake_configure_logging,
+        ),
+        patch(
+            "mobeats_kb.api.telemetry.configure_otel",
+            side_effect=fake_configure_otel,
+        ),
+        patch("arq.create_pool", side_effect=fake_arq_create_pool),
+        patch(
+            "mobeats_kb.infrastructure.adapters.storage.s3_adapter.S3StorageAdapter",
+            return_value=mock_storage,
+        ),
+        patch(
+            "mobeats_kb.infrastructure.persistence.postgres.session.get_sessionmaker",
+            return_value=mock_sessionmaker,
+        ),
+        patch(
+            "mobeats_kb.infrastructure.tokenizers.bge_token_counter.BgeTokenCounter",
+            return_value=mock_token_counter,
+        ),
+        patch(
+            "mobeats_kb.infrastructure.adapters.embedding.ollama_adapter.OllamaEmbeddingAdapter",
+            return_value=mock_embedding,
+        ),
+        patch(
+            "mobeats_kb.infrastructure.adapters.search.opensearch_adapter.OpenSearchSearchAdapter",
+            return_value=mock_search,
+        ),
+    ):
+        import asyncio
+        import importlib
+
+        from mobeats_kb.infrastructure.adapters.queue import worker_settings as ws_mod
+
+        importlib.reload(ws_mod)
+        asyncio.run(ws_mod._worker_startup({}))
+
+    assert "configure_logging" in call_order, "configure_logging no fue llamado en _worker_startup"
+    assert "configure_otel" in call_order, "configure_otel no fue llamado en _worker_startup"
+    assert call_order.index("configure_logging") < call_order.index("configure_otel"), (
+        f"configure_logging debe ir ANTES de configure_otel, pero fue: {call_order}"
+    )
+    assert call_order[0] == "configure_logging", (
+        f"configure_logging debe ser la PRIMERA llamada, pero fue: {call_order}"
+    )
     get_settings.cache_clear()

@@ -184,6 +184,13 @@ class Settings(BaseSettings):
         default="local",
         validation_alias="APP_ENV",
     )
+    # Nivel del logger root configurado por `configure_logging()` (capability
+    # logging-bootstrap, distinta de configure_otel pero mismo bloque de Settings
+    # de bootstrap de observabilidad por convención). Default "INFO" — coincide
+    # con el default de `arq` y de `uvicorn`, así los tres namespaces se
+    # comportan igual sin configuración adicional. Sin alias explícito: env var
+    # derivada del nombre de campo, `LOG_LEVEL`.
+    log_level: str = "INFO"
 
     # --- Object storage / S3 (B3.5) ----------------------------------------- #
     # Swap MinIO (local/dev) <-> AWS S3 (production) by changing these values only.
