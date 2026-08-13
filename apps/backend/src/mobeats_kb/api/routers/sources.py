@@ -447,6 +447,44 @@ async def _once(data: bytes) -> AsyncGenerator[bytes, None]:
     yield data
 
 
+async def _put_raw_object(
+    storage: StoragePort,
+    *,
+    bucket: str,
+    key: str,
+    data: bytes,
+    content_type: str,
+    org_id: str,
+    source_id: str,
+) -> None:
+    """``put_object`` + its two log lines, shared by BOTH upload branches.
+
+    Extracted so the create branch (S3 first, D4) and the overwrite branch
+    (repoint first, SEV-S3-RESURRECTION) can order the write differently
+    without duplicating the logging. RESIL-003: this write has a real side
+    effect with no DB row change to make it discoverable if it fails partway,
+    so both outcomes are logged — metadata ONLY, never ``data``.
+    """
+    try:
+        await storage.put_object(bucket, key, data, content_type)
+    except Exception:
+        logger.error(
+            "upload_source: put_object FAILED org_id=%s source_id=%s bucket=%s key=%s",
+            org_id,
+            source_id,
+            bucket,
+            key,
+        )
+        raise
+    logger.info(
+        "upload_source: put_object OK org_id=%s source_id=%s bucket=%s key=%s",
+        org_id,
+        source_id,
+        bucket,
+        key,
+    )
+
+
 @router.post(
     "/projects/{project_id}/sources/upload",
     status_code=201,
@@ -584,8 +622,15 @@ async def upload_source(
        stays byte-identical to ``ingest_document.py``'s ``canonical_key`` and
        ``workers/ingest.py``'s legacy derivation. A mismatch here would mean
        DELETE purges one S3 object while the other survives.
-    7. ``put_object`` -> INSERT (via ``SourceRepositoryPort``, same composition
-       as ``create_source`` above) -> ``enqueue``.
+    7. The two branches order the S3 write DIFFERENTLY, on purpose:
+       - create: ``put_object`` -> INSERT (via ``SourceRepositoryPort``, same
+         composition as ``create_source`` above) -> ``enqueue`` (D4 — no
+         orphaned ROW is possible).
+       - overwrite: ``repoint_manual_payload`` -> ``put_object`` ->
+         ``enqueue`` (SEV-S3-RESURRECTION — no byte may be written for an
+         overwrite whose target a concurrent DELETE already purged).
+       See the inline comment at that branch for the full rationale. Do NOT
+       unify the two orderings.
     8. D12/MF-07: if ``enqueue`` raises AFTER the INSERT already committed, the
        row is stuck at ``status='queued'`` FOREVER
        (``source_repository.py`` hardcodes that status) — indistinguishable
@@ -728,44 +773,59 @@ async def upload_source(
             storage_key=storage_key,
         )
 
-        # 7. D4 ordering: put_object BEFORE the row exists/is repointed. A
-        # failure here propagates to the 500 catch-all with the source row
-        # UNCHANGED (create: zero rows created; overwrite: the existing row
-        # still points at its old payload — RESIL-003: this write has a real
-        # side effect (an S3 object) with no DB row change to make it
-        # discoverable if it fails partway — log both branches (metadata
-        # only, never raw_bytes).
-        try:
-            await storage.put_object(
-                settings.storage_bucket_raw, storage_key, raw_bytes, content_type
-            )
-        except Exception:
-            logger.error(
-                "upload_source: put_object FAILED org_id=%s source_id=%s bucket=%s key=%s",
-                claims.org_id,
-                source_id,
-                settings.storage_bucket_raw,
-                storage_key,
-            )
-            raise
-        logger.info(
-            "upload_source: put_object OK org_id=%s source_id=%s bucket=%s key=%s",
-            claims.org_id,
-            source_id,
-            settings.storage_bucket_raw,
-            storage_key,
-        )
-
+        # 7. The two branches have DELIBERATELY OPPOSITE orderings, each for its
+        # own reason. Do NOT "unify" them (SEV-S3-RESURRECTION).
         if is_overwrite:
-            # design.md D8: the SECOND, commit-time validation. The router's
-            # ONLY write to `sources` on this path — I-DUP-1 forbids it from
-            # touching `chunks` or bumping `sources.version`; that stays
-            # exclusively the worker's re-ingestion branch, behind Fence B
-            # (ingest_document.py). `deleted_at IS NULL` guards against a
-            # DELETE that committed between D7's validation (above) and this
-            # UPDATE: 0 rows -> the row died in between -> 409 stale, and we
-            # MUST NOT enqueue (an orphaned NEW S3 object at `storage_key` is
-            # the accepted failure mode here, same as D4's ordinary orphan).
+            # OVERWRITE: repoint FIRST, put_object only after it succeeds.
+            #
+            # design.md D8: the repoint is the SECOND, commit-time validation
+            # and the router's ONLY write to `sources` on this path — I-DUP-1
+            # forbids it from touching `chunks` or bumping `sources.version`;
+            # that stays exclusively the worker's re-ingestion branch, behind
+            # Fence B (ingest_document.py). `deleted_at IS NULL` guards against
+            # a DELETE that committed between D7's validation (above) and this
+            # UPDATE: 0 rows -> the row died in between -> 409 stale, no
+            # enqueue.
+            #
+            # WHY THIS BRANCH INVERTS D4's S3-FIRST ORDERING
+            # (SEV-S3-RESURRECTION, review lens `review-resilience`):
+            # with put_object first, a DELETE that commits AND purges inside the
+            # window between D7 and the S3 write made the overwrite RE-CREATE
+            # the raw object at the very key that DELETE had just purged. The
+            # repoint then correctly returned 0 rows -> 409, so the net state
+            # was: row soft-deleted, index purged, chunks soft-deleted — and the
+            # deleted document's bytes back in the bucket, referenced by
+            # NOTHING. That is NOT "the same as D4's ordinary orphan" (as an
+            # earlier comment here claimed): D4's create-path orphan belongs to
+            # a row that never existed and against which no purge contract was
+            # ever made, whereas this one DEFEATS an already-completed,
+            # user-visible (204) delete-and-purge contract. It is also
+            # PERMANENT, not 30-day bounded: bucket versioning is ON
+            # (infra/terraform/modules/data/s3.tf), so the DELETE writes a
+            # delete MARKER and the resurrected object becomes the CURRENT
+            # version, which `expire-noncurrent-versions` never reaches.
+            #
+            # Repoint-first closes that window BY CONSTRUCTION rather than
+            # narrowing it: no byte is ever written for an overwrite whose
+            # target did not survive. A `deleted_at IS NULL` re-check under a
+            # row lock immediately before put_object was the alternative, but it
+            # would have to HOLD that lock across an S3 round trip to actually
+            # close the window — the exact latency hazard
+            # `source_repository_port.py`'s `repoint_manual_payload` docstring
+            # already documents for concurrent overwrites.
+            #
+            # D4's S3-first ordering exists to avoid an orphaned ROW (a `sources`
+            # row whose bytes never landed, permanently stuck 'queued'). This
+            # branch INSERTS NO ROW, so that rationale does not bind it. The
+            # create path below keeps D4 unchanged.
+            #
+            # The accepted failure mode inverts accordingly: a put_object that
+            # fails AFTER a successful repoint leaves the row pointing at a key
+            # whose object is missing, with `status='queued'`. The 500 that
+            # propagates is the operator's signal, the enqueue never runs (so
+            # the worker never reads the missing key), and a re-upload repoints
+            # it again. That is strictly preferable to silently defeating a
+            # completed purge, which produced NO signal at all.
             async with sm() as session:
                 async with session.begin():
                     conn = await session.connection()
@@ -774,8 +834,48 @@ async def upload_source(
                         source_id, project_id, storage_key, config_dict
                     )
             if repointed_id is None:
-                raise StaleOverwriteConflictError()
+                # SEV-OVERWRITE-UNOBSERVABLE: WARNING, not INFO — `mobeats_kb.*`
+                # INFO records are dropped in this process (no handler is
+                # configured in `apps/backend/src`), so an INFO line here would
+                # be invisible in production. `storage_key` is included on
+                # purpose: it is the key an operator would need if this branch
+                # ever DID leave something behind.
+                logger.warning(
+                    "upload_source: overwrite went stale at the D8 repoint (0 rows) — "
+                    "no bytes were written and no job was enqueued "
+                    "org_id=%s source_id=%s bucket=%s key=%s",
+                    claims.org_id,
+                    source_id,
+                    settings.storage_bucket_raw,
+                    storage_key,
+                )
+                raise StaleOverwriteConflictError(stage="d8-repoint", storage_key=storage_key)
+            await _put_raw_object(
+                storage,
+                bucket=settings.storage_bucket_raw,
+                key=storage_key,
+                data=raw_bytes,
+                content_type=content_type,
+                org_id=claims.org_id,
+                source_id=source_id,
+            )
         else:
+            # CREATE: D4 ordering — put_object BEFORE the row exists. A failure
+            # here propagates to the 500 catch-all with ZERO rows created, so
+            # there is never a `sources` row whose bytes never landed. The
+            # accepted failure mode is the mirror image: an orphaned S3 object
+            # belonging to no row (RESIL-003 — logged, metadata only, never
+            # raw_bytes). Do NOT reorder this branch (see the overwrite branch
+            # above for why the two differ).
+            await _put_raw_object(
+                storage,
+                bucket=settings.storage_bucket_raw,
+                key=storage_key,
+                data=raw_bytes,
+                content_type=content_type,
+                org_id=claims.org_id,
+                source_id=source_id,
+            )
             async with sm() as session:
                 async with session.begin():
                     conn = await session.connection()

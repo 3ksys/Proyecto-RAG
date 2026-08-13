@@ -102,9 +102,28 @@ class StaleOverwriteConflictError(Exception):
     overwrite can no longer be honored, retry"), never a bespoke error per
     internal reason (that would let a caller probe which specific check
     tripped — a stale conflict is not an oracle).
+
+    SERVER-SIDE DIAGNOSTICS (SEV-OVERWRITE-UNOBSERVABLE): ``stage`` and
+    ``storage_key`` are OPTIONAL and exist ONLY so the dedicated handler can
+    emit a WARNING an operator can act on. They are NEVER serialized into the
+    response body — the uniform, non-oracle client contract above is
+    unchanged. ``storage_key`` is not sensitive (it is
+    ``{org_id}/{source_id}/{sanitized filename}``, all values the same caller
+    already holds), and it is the one datum an operator needs to enumerate a
+    key that might have been left behind.
+
+    Attributes:
+        stage: Which half of the overwrite validation rejected the request —
+            ``"d7-precheck"`` (before any byte was written) or ``"d8-repoint"``
+            (the commit-time re-check). Free-form, log-only.
+        storage_key: The raw-bucket key this request was going to write, when
+            the caller knows it. ``None`` from ``resolve_overwrite_target()``,
+            which runs before the key is even derived.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, stage: str = "d7-precheck", storage_key: str | None = None) -> None:
+        self.stage = stage
+        self.storage_key = storage_key
         super().__init__("Overwrite target is stale, invalid, or no longer eligible for overwrite.")
 
 

@@ -299,7 +299,22 @@ async def _stale_overwrite_conflict_error_handler(
     uniform regardless of WHICH of ``resolve_overwrite_target``'s four checks
     failed (malformed UUID, wrong project, wrong type, or no active row at
     all) — a stale conflict is not an oracle for probing which one it was.
+
+    OBSERVABILITY (SEV-OVERWRITE-UNOBSERVABLE): this handler logs at WARNING,
+    like every other non-trivial handler in this module. It MUST NOT use INFO:
+    ``mobeats_kb.*`` INFO records are dropped in this process (nothing under
+    ``apps/backend/src`` configures a handler), so an INFO line here would be
+    invisible in production — and this is the ONLY server-side record that a
+    five-step overwrite failed at all. ``exc.storage_key``, when the raiser
+    knew it, is the key an operator needs to enumerate anything left behind;
+    it is deliberately logged and just as deliberately NOT put in the body.
     """
+    logger.warning(
+        "stale overwrite conflict on %s (stage=%s, storage_key=%s)",
+        request.url.path,
+        exc.stage,
+        exc.storage_key,
+    )
     problem = StaleOverwriteConflictProblem(
         title="Stale overwrite conflict",
         status=status.HTTP_409_CONFLICT,
