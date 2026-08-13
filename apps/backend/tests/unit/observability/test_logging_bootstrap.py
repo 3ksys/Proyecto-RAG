@@ -179,6 +179,91 @@ def test_regression_gate_asserts_logging_tree_not_caplog(
 
 
 # ---------------------------------------------------------------------------
+# Requirement: configure-logging-invoked-at-api-module-level
+# (gate de regresión I-LOG-1 — runtime real de la API, sin caplog)
+#
+# RELI-003 (corrección de review): este gate FALTABA. `design.md:123-130` exige
+# las DOS formas para el sitio de la API y dice que la forma AST "es un
+# complemento del orden, NUNCA un sustituto del gate del árbol", nombrando la
+# forma runtime (`importlib.reload` de `api.main` con root reseteado) como "el
+# gate real". Solo existía el test AST
+# (`test_bootstrap_invocation.py::test_main_calls_configure_logging_before_
+# configure_otel_at_module_level`), y ese test sobrevive a un refactor que rompe
+# la semántica: alguien puede poner `main.py:98` detrás de una condición falsa
+# en el deploy, moverla debajo de un `logger.info`, o envolverla en un
+# `try/except` que se coma la excepción — el nodo `ast.Call` sigue presente, su
+# `lineno` sigue precediendo a `configure_otel`, y sigue fuera de `lifespan`.
+# La API embarca muda otra vez (se apagan `sources.py:479`, la única
+# confirmación positiva de que un upload llegó a S3, y `:1121,1144`, la mitad
+# exitosa del rastro de auditoría del delete) con la suite en verde. Ese es
+# exactamente el modo de falla RESIL-005 que este cambio existe para prevenir,
+# sobre el composition root con el gate más débil.
+#
+# Los dos gates son complementarios y ninguno reemplaza al otro: el runtime no
+# puede distinguir el ORDEN (ambas llamadas ocurren en el mismo import y el
+# árbol resultante es idéntico), y el AST no puede distinguir el EFECTO.
+# ---------------------------------------------------------------------------
+
+
+def test_regression_gate_api_main_configures_logging_tree_at_import(
+    reset_root_handlers: None,
+) -> None:
+    """Gate I-LOG-1 para la API: importar el composition root REAL (`api.main`)
+    deja el árbol de logging configurado — nivel <= INFO y un handler en la
+    cadena de ancestros.
+
+    `caplog` está PROHIBIDO (I-LOG-1): adjunta su propio handler y sortea la
+    configuración real del proceso, que es cómo RESIL-005 embarcó en verde con
+    un log ausente en producción. Este test afirma sobre
+    `logging.getLogger(...)` directamente.
+
+    Mecánica: el fixture `reset_root_handlers` ya limpió handlers y bajó el
+    nivel del root a WARNING, así que el árbol NO puede pasar el gate por
+    contaminación de orden de tests. `_reset_log_configured_for_tests()` limpia
+    el guard de idempotencia — sin eso `configure_logging` sería un no-op
+    silencioso durante el reload y el test no probaría nada. `importlib.reload`
+    vuelve a ejecutar el cuerpo del módulo, que es donde vive la llamada
+    (`main.py:98`, a nivel de módulo, NO dentro de `lifespan`).
+
+    `configure_logging` NO se mockea — es justamente lo que se está probando.
+    Se mockea solo `configure_otel`, que corre inmediatamente después en el
+    mismo import y arrastraría el SDK de OTel sin aportar nada al gate.
+    """
+    import importlib
+
+    from mobeats_kb.api.logging_config import _reset_log_configured_for_tests
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    try:
+        root.handlers.clear()
+        root.setLevel(logging.WARNING)
+        _reset_log_configured_for_tests()
+
+        with patch("mobeats_kb.api.telemetry.configure_otel"):
+            import mobeats_kb.api.main as main_mod
+
+            importlib.reload(main_mod)
+
+        lg = logging.getLogger("mobeats_kb.api.routers.sources")
+        assert lg.getEffectiveLevel() <= logging.INFO, (
+            "Importar api.main debe dejar el árbol de logging en <= INFO. "
+            f"getEffectiveLevel()={lg.getEffectiveLevel()}. Si esto falla, los "
+            "logger.info de la API (sources.py:479 confirmación de upload a S3, "
+            ":1121/:1144 rastro de auditoría del delete) se descartan en producción."
+        )
+        assert _has_handler_in_chain(lg), (
+            "Importar api.main debe dejar un handler en la cadena de ancestros. "
+            "Sin handler los records caen en logging.lastResort, que solo emite "
+            "WARNING y superior — la API embarca muda (RESIL-005)."
+        )
+    finally:
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+
+
+# ---------------------------------------------------------------------------
 # Requirement: configure-logging-invoked-at-worker-startup-before-adapters
 # (log real emitido tras el arranque)
 # ---------------------------------------------------------------------------
