@@ -119,40 +119,73 @@ logging se volvió una fuga en cada arranque. El fix (`redact_dsn`, commit `be56
 impide que se vuelva a imprimir, pero **no invalida el valor ya expuesto** — para eso es
 esta rotación.
 
-**Precondición.** `random_password.valkey_auth` no tiene `keepers`: Terraform lo trata
+**Precondición 1.** `random_password.valkey_auth` no tiene `keepers`: Terraform lo trata
 como inmutable y un apply normal NO lo regenera. Rotar es un acto explícito.
 
-```bash
-# 1. Rotar el token (regenera random_password → propaga a ElastiCache + Secrets Manager)
-cd infra/terraform
-terraform apply -replace=module.data.random_password.valkey_auth
+**Precondición 2 — el fix de redacción tiene que estar desplegado ANTES de rotar.** Si se
+rota primero, el token nuevo también sale en claro y el paso 5 no puede verificar nada.
+Validado en dev el 2026-08-13 (imagen `dev-aa45fe36`): el arranque del worker imprime
+`redis_url=rediss://:***@master.mobeats-kb-dev-valkey...`.
 
-# 2. Forzar el sync de los ExternalSecrets (si no, hasta 1h con el password viejo:
-#    refreshInterval es 1h en 21-external-secret-valkey.yaml y 40-external-secret-app.yaml)
+**Dónde se corre: CloudShell, NO una máquina de trabajo.** El API server del EKS es privado
+(`endpoint_public_access = false`, `infra/terraform/main.tf`), así que `kubectl` desde una
+laptop da `i/o timeout` contra las IPs privadas del endpoint — no es autorización, es que
+no hay ruta. CloudShell corre dentro de la VPC y sí llega. La alternativa es un job de CI
+con túnel SSM, como hace `deploy:dev`.
+
+```bash
+# ── 0. Preparar CloudShell (en la cuenta del EKS: 828876761290) ────────────────
+git clone <repo> && cd ai-knowledgebase/infra/terraform
+terraform init
+terraform workspace select dev          # el workspace DEBE coincidir con el .tfvars
+terraform workspace show                # → dev
+
+aws eks update-kubeconfig --name mobeats-kb-dev --region us-east-1
+kubectl -n mobeats-kb-dev get pods      # confirmar que hay ruta al API server
+
+# ── 1. Rotar el token (regenera random_password → ElastiCache + Secrets Manager) ─
+terraform apply -replace=module.data.random_password.valkey_auth
+#    Revisar el plan antes de confirmar: debe tocar SOLO random_password.valkey_auth,
+#    aws_elasticache_replication_group.valkey y aws_secretsmanager_secret_version.valkey_auth.
+#    Si aparece un replace del replication group, ABORTAR — eso destruye el cluster.
+
+# ── 2. Forzar el sync de los ExternalSecrets ───────────────────────────────────
+#    Sin esto, hasta 1h con el password viejo (refreshInterval: 1h en
+#    21-external-secret-valkey.yaml:19 y 40-external-secret-app.yaml:21).
 kubectl -n mobeats-kb-dev annotate externalsecret \
   mobeats-kb-valkey mobeats-kb-app \
   force-sync="$(date +%s)" --overwrite
 
-# 3. Verificar que la K8s Secret YA tiene el password nuevo — ANTES de reiniciar.
-#    Reiniciar contra el password viejo deja los pods en CrashLoop.
+# ── 3. Verificar que la K8s Secret YA tiene el password nuevo — ANTES de reiniciar ─
+#    Comparar contra el valor real en Secrets Manager. Si no coincide, ESPERAR:
+#    reiniciar contra el password viejo deja los pods en CrashLoop.
 kubectl -n mobeats-kb-dev get secret mobeats-kb-app-secret \
-  -o jsonpath='{.data.REDIS_URL}' | base64 -d | sed -E 's#://[^@]*@#://***@#'
-#    → debe mostrar el host correcto; comparar el valor real contra
-#      `terraform output` antes de seguir.
+  -o jsonpath='{.data.REDIS_URL}' | base64 -d | sed -E 's#://:[^@]*@#://:<TOKEN>@#'
 
-# 4. Reiniciar api y worker para que tomen el REDIS_URL nuevo
+aws secretsmanager get-secret-value --region us-east-1 \
+  --secret-id mobeats-kb/dev/valkey --query SecretString --output text \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["redis-password"][:6] + "...")'
+#    → comparar ese prefijo contra el de la Secret (sin el sed) para confirmar que
+#      External Secrets ya propagó el token nuevo.
+
+# ── 4. Reiniciar api y worker para que tomen el REDIS_URL nuevo ────────────────
 kubectl -n mobeats-kb-dev rollout restart deploy/mobeats-kb-api deploy/mobeats-kb-worker
-kubectl -n mobeats-kb-dev rollout status deploy/mobeats-kb-api deploy/mobeats-kb-worker
+kubectl -n mobeats-kb-dev rollout status deploy/mobeats-kb-api --timeout=300s
+kubectl -n mobeats-kb-dev rollout status deploy/mobeats-kb-worker --timeout=300s
 
-# 5. Verificar que el arranque del worker NO imprime credenciales (el fix be56e5a)
-kubectl -n mobeats-kb-dev logs deploy/mobeats-kb-worker --tail=50 | grep redis_url
+# ── 5. Verificar arranque limpio y sin credenciales ────────────────────────────
+kubectl -n mobeats-kb-dev logs deploy/mobeats-kb-worker --tail=80 \
+  | grep -E "worker startup|redis_url|ERROR"
 #    → esperado: redis_url=rediss://:***@master.mobeats-kb-dev-valkey...
-#    → si aparece un password, `redact_dsn` no está en la imagen desplegada: NO seguir.
+#    → si aparece un password, `redact_dsn` no está en la imagen: NO seguir, desplegar antes.
+#    → si hay errores de auth contra Valkey, la Secret no tenía el token nuevo (volver al 3).
 ```
 
-**El paso 3 no es opcional.** El restart manual es obligatorio porque **Reloader no está
+**El paso 4 no es opcional.** El restart manual es obligatorio porque **Reloader no está
 instalado** — figura como pendiente en la Fase F y en `infra/secrets/README.md:270`, pero
 el chart no tiene ninguna anotación de Reloader, así que nada reinicia los pods solo.
+Corolario que va más allá de esta rotación: la rotación de password de RDS cada 7 días que
+esos mismos docs le atribuyen a Reloader **tampoco** reinicia pods hoy. Revisar aparte.
 
 **Sobre la ventana de error.** `auth_token_update_strategy = "ROTATE"` (ver
 `modules/data/elasticache.tf`) es lo que AWS aplicaba por default antes del provider v6.
