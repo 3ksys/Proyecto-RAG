@@ -1230,6 +1230,44 @@ describe("CreateSourceForm — mutation error surfacing", () => {
       expect(mockMutate).not.toHaveBeenCalled();
     });
 
+    it("test_create_source_form_precheck_matches_tab_padded_cached_name_like_the_backend", async () => {
+      // SEV-NORMALIZATION-DIVERGENCE. This precheck's `trim()` strips
+      // tab/CR/LF, so a cached name padded with a TAB matches here. The
+      // backend's SQL used bare `btrim(name)`, which strips ASCII SPACES ONLY
+      // — so this exact input matched locally and NOT server-side.
+      //
+      // WHY THAT WAS SEVERE RATHER THAN COSMETIC: a local match opens this
+      // dialog and RETURNS BEFORE EITHER MUTATION FIRES (asserted below via
+      // `mockMutate`), so no server round trip ever corrected the disagreement.
+      // The user was blocked from creating a source the server would have
+      // accepted, with no way to discover why. A trailing tab is ordinary
+      // spreadsheet/console copy-paste.
+      //
+      // The backend now passes an explicit trim character set covering
+      // tab/CR/LF (`source_repository.py`'s `_FIND_ACTIVE_BY_NAME_SQL`), pinned
+      // by `test_duplicate_lookup_trims_tabs_and_newlines_not_only_ascii_spaces`.
+      // This test guards the CLIENT half of that parity: if someone "simplifies"
+      // the comparison below, the two sides drift apart again.
+      const user = userEvent.setup();
+      setupMocks({
+        sourcesData: [
+          { id: "src-1", name: "\tInforme Anual\t", type: "manual", status: "completed", chunk_count: 2 },
+        ],
+      });
+      render(<CreateSourceForm />);
+
+      const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+      await user.type(nameInput, "informe anual");
+      const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+      await user.type(folderIdInput, "drive-folder-123");
+
+      const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+      await user.click(submitBtn);
+
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(mockMutate).not.toHaveBeenCalled();
+    });
+
     it("test_create_source_form_precheck_does_not_open_dialog_for_a_different_name", async () => {
       const user = userEvent.setup();
       setupMocks({

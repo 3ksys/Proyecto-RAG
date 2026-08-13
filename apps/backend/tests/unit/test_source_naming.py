@@ -18,10 +18,22 @@ class _FakeSourceRepository(SourceRepositoryPort):
     """In-memory SourceRepositoryPort — only `find_active_by_name` is exercised.
 
     `taken` holds already-normalized (trimmed + lowercased) names, mirroring
-    the SQL `lower(btrim(...))` comparison — this fake is a TEST DOUBLE for
-    the DB-side comparison, not a second implementation of it (the real
-    normalization is I-DUP-5's single SQL expression; this fake only needs to
-    behave equivalently for the specific inputs these tests construct).
+    the SQL `lower(btrim(name, <explicit whitespace set>))` comparison — this
+    fake is a TEST DOUBLE for the DB-side comparison, not a second
+    implementation of it (the real normalization is I-DUP-5's single SQL
+    expression; this fake only needs to behave equivalently for the specific
+    inputs these tests construct).
+
+    RELI-003 / SEV-NORMALIZATION-DIVERGENCE: Python's `.strip().lower()` below
+    is now genuinely EQUIVALENT to that SQL for whitespace, because the SQL
+    passes its trim character set explicitly (`" \\t\\r\\n\\v\\f"`) instead of
+    relying on bare `btrim(x)`, which strips ASCII spaces only. Before that fix
+    this double silently over-trimmed relative to the code under test. If the
+    production trim set changes, THIS FAKE MUST CHANGE WITH IT — otherwise these
+    unit tests pass against a comparison the database does not perform. The
+    integration test
+    `test_duplicate_lookup_trims_tabs_and_newlines_not_only_ascii_spaces`
+    (tests/integration/test_source_repository.py) is what pins the real SQL.
     """
 
     def __init__(self, taken: set[str]) -> None:
@@ -86,3 +98,37 @@ async def test_suggest_available_name_trims_base_before_building_candidates() ->
     repo = _FakeSourceRepository(taken={"Informe.pdf"})
     result = await suggest_available_name(repo, "proj-1", "  Informe.pdf  ")
     assert result == "Informe.pdf (2)"
+
+
+async def test_suggest_available_name_treats_tab_padded_base_as_the_same_name() -> None:
+    """SEV-NORMALIZATION-DIVERGENCE: a TAB-padded base must behave exactly like
+    a space-padded one — same suggestion, same collision verdict.
+
+    THIS TEST WOULD FAIL UNDER THE REJECTED OPTION (leaving the SQL on bare
+    `btrim(x)` and merely correcting the comments to admit the divergence). With
+    ASCII-spaces-only trimming, `"\\tInforme.pdf\\t"` does NOT normalize to
+    `"informe.pdf"` server-side, so the taken name would not be recognized and
+    the suffix loop would hand back `" (2)"` for a base the server considers
+    free — or, from the router's side, no conflict at all where the client's
+    `trim()` already reported one.
+
+    Uses the SAME fake as the tests above, whose `.strip().lower()` is only a
+    legitimate double BECAUSE the production SQL now passes an explicit trim
+    character set covering tab/CR/LF.
+    """
+    repo = _FakeSourceRepository(taken={"Informe.pdf"})
+
+    tab_padded = await suggest_available_name(repo, "proj-1", "\tInforme.pdf\t")
+    assert tab_padded == "Informe.pdf (2)", (
+        "a tab-padded base must produce the same suggestion as a space-padded "
+        "one — anything else means the client and the server disagree about "
+        "whether the padded name is the same name"
+    )
+
+    newline_padded = await suggest_available_name(repo, "proj-1", "\nInforme.pdf\r\n")
+    assert newline_padded == "Informe.pdf (2)"
+
+    # And the collision itself is recognized: the loop had to SKIP the base and
+    # land on (2), which only happens if the padded base normalized onto the
+    # taken name.
+    assert "Informe.pdf (2)" in repo.calls

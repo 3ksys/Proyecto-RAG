@@ -54,17 +54,38 @@ _SOFT_DELETE_SQL = sa.text(
 _LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
 
 # source-duplicate-detection (design.md D1/D2, I-DUP-3/I-DUP-5): the ONLY
-# normalization in the whole backend — lower(btrim(...)) on BOTH sides of the
-# comparison, applied identically to the needle and the stored name. Selects
-# ONLY non-sensitive columns; NEVER `config` (can hold `api_key` for an
-# `openproject` source). Deterministic under multiple matches (no unique
+# normalization in the whole backend — `lower(btrim(..., _TRIM_CHARS))` on BOTH
+# sides of the comparison, applied identically to the needle and the stored
+# name. Selects ONLY non-sensitive columns; NEVER `config` (can hold `api_key`
+# for an `openproject` source). Deterministic under multiple matches (no unique
 # constraint on (project_id, name) — accepted limitation, rule 7):
 # ORDER BY created_at ASC, id ASC LIMIT 1.
+#
+# THE EXPLICIT CHARACTER SET IS LOAD-BEARING (SEV-NORMALIZATION-DIVERGENCE).
+# `btrim(x)` with NO second argument strips ASCII SPACES ONLY. The client
+# pre-check uses `String.prototype.trim()`, which strips tab/CR/LF too, so the
+# bare form made `"Informe\t"` collide in the browser and NOT collide here —
+# and the client pre-check returns before either mutation fires, so no server
+# round trip ever corrected it: the user was blocked from creating a name the
+# server would have accepted. Passing the set explicitly is what makes D1's
+# "one comparison" claim true instead of aspirational. Do NOT drop the second
+# argument.
+#
+# SCOPE, STATED HONESTLY: this aligns WHITESPACE TRIMMING exactly with the
+# client. It does NOT make SQL `lower()` and JavaScript `toLowerCase()`
+# byte-identical for every code point — `lower()` is collation/ICU-dependent,
+# `toLowerCase()` is Unicode full case mapping, and they can still differ on
+# exotic input (e.g. Turkish dotted/dotless I under some collations). For ASCII
+# and ordinary accented Latin text — every name this product realistically
+# sees — they agree. That residual is a KNOWN, BOUNDED gap, not a claim of
+# perfect equivalence; see `ports/source_repository_port.py`'s
+# `find_active_by_name` docstring.
+_TRIM_CHARS = " \t\r\n\v\f"
 _FIND_ACTIVE_BY_NAME_SQL = sa.text(
     "SELECT id::text AS id, name, source_type, status "
     "FROM sources "
     "WHERE project_id = :project_id AND deleted_at IS NULL "
-    "AND lower(btrim(name)) = lower(btrim(:name)) "
+    "AND lower(btrim(name, :trim_chars)) = lower(btrim(:name, :trim_chars)) "
     "ORDER BY created_at ASC, id ASC "
     "LIMIT 1"
 )
@@ -167,11 +188,19 @@ class SQLASourceRepository(SourceRepositoryPort):
     async def find_active_by_name(self, project_id: str, name: str) -> ActiveSourceRef | None:
         """SELECT the deterministically-chosen active source matching ``name``.
 
-        source-duplicate-detection design.md D1/D2. ``lower(btrim(...))`` is
-        applied to BOTH the stored ``name`` and the caller-supplied needle —
-        the ONLY normalization anywhere in the backend (I-DUP-5): there is no
-        Python-side ``.strip().lower()`` equivalent, so lookup and re-check
-        can never diverge by construction.
+        source-duplicate-detection design.md D1/D2.
+        ``lower(btrim(..., _TRIM_CHARS))`` is applied to BOTH the stored
+        ``name`` and the caller-supplied needle — the ONLY normalization
+        anywhere in the backend (I-DUP-5): there is no Python-side
+        ``.strip().lower()`` equivalent, so lookup and re-check can never
+        diverge by construction.
+
+        The trim character set is passed EXPLICITLY (SEV-NORMALIZATION-
+        DIVERGENCE) so it matches the client pre-check's ``trim()`` on
+        whitespace; the bare ``btrim(x)`` this used to call strips ASCII spaces
+        only. See ``_FIND_ACTIVE_BY_NAME_SQL``'s comment for the full rationale
+        and for the one residual, bounded difference that remains (SQL
+        ``lower()`` vs JS ``toLowerCase()`` on exotic code points).
 
         APPLICATION-LEVEL ONLY (accepted limitation, rule 7): this check is
         NOT backed by a unique constraint or index. No DB migration is added
@@ -187,7 +216,8 @@ class SQLASourceRepository(SourceRepositoryPort):
         change resolves).
         """
         result = await self._conn.execute(
-            _FIND_ACTIVE_BY_NAME_SQL, {"project_id": project_id, "name": name}
+            _FIND_ACTIVE_BY_NAME_SQL,
+            {"project_id": project_id, "name": name, "trim_chars": _TRIM_CHARS},
         )
         row = result.fetchone()
         if row is None:

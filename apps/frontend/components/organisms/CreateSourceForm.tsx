@@ -134,10 +134,26 @@ export function deriveDisplayName(filename: string): string {
 //
 // NON-AUTHORITATIVE: `useSources` (`["sources", projectId]`) has a 5-minute
 // staleTime, so a "no match" here proves nothing — it only saves a round
-// trip in the common case. The SAME trim/case-insensitive comparison as the
-// backend's `WHERE lower(btrim(name)) = lower(btrim(:name))` (design.md D1)
-// so a local "match" and the server's own match never disagree about
-// WHETHER two names collide (only about freshness).
+// trip in the common case.
+//
+// NORMALIZATION PARITY WITH THE BACKEND (SEV-NORMALIZATION-DIVERGENCE — this
+// comment used to claim the two "never disagree", which was false and actively
+// suppressed the discovery of its own falsehood). The backend compares
+// `lower(btrim(name, <explicit whitespace set>))` on both sides
+// (`source_repository.py`'s `_FIND_ACTIVE_BY_NAME_SQL`). That set is passed
+// EXPLICITLY precisely so it matches `String.prototype.trim()` below: bare
+// `btrim(x)` strips ASCII spaces only, so a name like `"Informe\t"` used to
+// match HERE and not on the server — and since a local match returns before
+// either mutation fires (see the early return in the submit handler), no round
+// trip ever corrected it. The user was blocked from creating a name the server
+// would have accepted, with no way to find out why.
+//
+// WHAT IS STILL NOT GUARANTEED: `toLowerCase()` is Unicode full case mapping
+// while SQL `lower()` is collation/ICU-dependent, so the two can disagree on
+// exotic code points (they agree for ASCII and ordinary accented Latin text).
+// Whitespace parity is exact; case parity is close but not proven identical.
+// If that ever bites, the fix is to drop this pre-check for the affected input,
+// NOT to add a second normalization here.
 // ---------------------------------------------------------------------------
 
 function findCachedDuplicate(

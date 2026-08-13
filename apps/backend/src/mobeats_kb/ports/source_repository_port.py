@@ -173,10 +173,27 @@ class SourceRepositoryPort(abc.ABC):
 
         source-duplicate-detection design.md D1/D2. The match is:
           - Scoped to ``project_id`` (never cross-project).
-          - Case-insensitive and trim-insensitive (``lower(btrim(...))`` on
-            BOTH sides of the comparison — design.md D1: the SAME SQL
-            expression is the ONLY normalization in the whole backend,
-            I-DUP-5 — never re-implement this comparison in Python).
+          - Case-insensitive and trim-insensitive
+            (``lower(btrim(..., <explicit whitespace set>))`` on BOTH sides of
+            the comparison — design.md D1: the SAME SQL expression is the ONLY
+            normalization in the whole backend, I-DUP-5 — never re-implement
+            this comparison in Python).
+
+            THE TRIM CHARACTER SET MUST BE PASSED EXPLICITLY
+            (SEV-NORMALIZATION-DIVERGENCE): ``btrim(x)`` with no second
+            argument strips ASCII SPACES ONLY, while the frontend pre-check's
+            ``String.prototype.trim()`` strips tab/CR/LF as well. With the bare
+            form, ``"Informe\\t"`` collided in the browser and not on the
+            server, and because the client pre-check returns before either
+            mutation fires, no round trip ever corrected it — the user was
+            blocked from creating a name the server would have accepted.
+
+            The residual, KNOWN difference: SQL ``lower()`` is
+            collation/ICU-dependent and JavaScript ``toLowerCase()`` is Unicode
+            full case mapping, so they can still disagree on exotic code
+            points. They agree for ASCII and ordinary accented Latin text. This
+            is a bounded gap, deliberately not papered over — do not restate it
+            as perfect equivalence.
           - Restricted to ``deleted_at IS NULL`` — a soft-deleted source is
             never a duplicate.
           - Deterministic when MORE than one row matches:

@@ -542,6 +542,65 @@ async def test_duplicate_lookup_trims_and_lowercases_before_matching(
     assert miss is None, "a genuinely different name must not be reported as a duplicate"
 
 
+async def test_duplicate_lookup_trims_tabs_and_newlines_not_only_ascii_spaces(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """SEV-NORMALIZATION-DIVERGENCE: the trim MUST cover tab/CR/LF, not just
+    ASCII spaces (design.md D1's I-DUP-5 sells the invariant as structural).
+
+    WHY THIS TEST EXISTS. `btrim(x)` with NO second argument strips ASCII
+    SPACES ONLY. `String.prototype.trim()` (the client pre-check in
+    `CreateSourceForm.tsx`) and Python's `str.strip()` both strip tab, CR, LF
+    and more. So before this was fixed, `"Informe\\t"` collided in the client
+    pre-check and did NOT collide server-side — three normalizations for one
+    comparison, while comments in four separate files asserted there was one.
+
+    THE USER-FACING DEFECT that made this severe rather than cosmetic: a
+    trailing tab is ordinary spreadsheet/console copy-paste. The client
+    pre-check would find a local "match", open the conflict dialog and RETURN
+    BEFORE either mutation fired — so no server round trip ever corrected it.
+    The user was blocked from creating a source the server would have accepted,
+    with no way to discover why.
+
+    Tab, CR and LF are each asserted separately: a fix that handled only `\\t`
+    would leave the other two diverging from the client's `trim()`.
+    """
+    unique_name = f"Dup Lookup Whitespace {uuid.uuid4().hex[:8]}"
+    source = _make_source(ORG_A, proj_a_id, name=unique_name)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    for label, padded in (
+        ("tab", f"\t{unique_name}\t"),
+        ("newline", f"\n{unique_name}\n"),
+        ("carriage return", f"\r{unique_name}\r"),
+        ("mixed whitespace", f" \t\r\n{unique_name}\n\r\t "),
+    ):
+        async with app_conn.begin():
+            await _set_org(app_conn, ORG_A)
+            ref = await SQLASourceRepository(app_conn).find_active_by_name(proj_a_id, padded)
+        assert ref is not None, (
+            f"a name padded with {label} must be recognized as the SAME name — "
+            f"the client's trim() strips it, so a server that does not diverges "
+            f"from the client pre-check and blocks the user on a name the "
+            f"server would otherwise accept (SEV-NORMALIZATION-DIVERGENCE)"
+        )
+        assert ref.id == str(source.id.value)
+
+    # The normalization must not become OVERBROAD in the process: interior
+    # whitespace is part of the name and must still distinguish two names.
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        interior = await SQLASourceRepository(app_conn).find_active_by_name(
+            proj_a_id, unique_name.replace(" ", "\t", 1)
+        )
+    assert interior is None, (
+        "trimming is an EDGE operation — replacing an interior space with a tab "
+        "makes it a genuinely different name and must not match"
+    )
+
+
 async def test_soft_deleted_source_does_not_count_as_duplicate(
     app_conn: AsyncConnection, proj_a_id: str
 ) -> None:

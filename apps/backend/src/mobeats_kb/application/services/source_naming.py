@@ -6,9 +6,16 @@ owns the SUGGESTION half of that contract.
 
 PURE with respect to SQL (design.md I-DUP-5): the only place a "duplicate"
 comparison is EVALUATED is ``SourceRepositoryPort.find_active_by_name()``
-(``lower(btrim(...))`` in SQL). This module calls that port method — it never
-re-implements or approximates the comparison in Python. That is what makes it
-IMPOSSIBLE for the suggestion loop and the original detection to disagree.
+(``lower(btrim(..., <explicit whitespace set>))`` in SQL). This module calls
+that port method — it never re-implements or approximates the comparison in
+Python. That is what makes it impossible for the suggestion loop and the
+original detection to disagree about WHETHER two names collide.
+
+ONE PYTHON ``strip()`` DOES REMAIN, and it is not a counter-example
+(SEV-NORMALIZATION-DIVERGENCE): ``suggest_available_name`` strips ``base``
+before building candidate STRINGS, purely so the name shown to the user is
+clean. It shapes output, never a verdict — see that function's docstring. It is
+kept in step with the SQL side's explicit trim character set on purpose.
 """
 
 from __future__ import annotations
@@ -207,16 +214,32 @@ async def suggest_available_name(
     re-validated by the very next request's INSERT path with zero additional
     algorithm to keep in sync.
 
-    ``base`` is trimmed once, up front — mirrors ``btrim`` on the SQL side
-    (design.md D1), so ``" Informe.pdf "`` and ``"Informe.pdf"`` produce the
-    same candidate sequence.
+    ``base.strip()`` below is PRESENTATION, NOT A COMPARISON
+    (SEV-NORMALIZATION-DIVERGENCE — read this before "unifying" it away). It
+    exists so the ``suggested_name`` handed to the user is a clean string
+    (``"  Informe.pdf  "`` -> ``"Informe.pdf (2)"``, not
+    ``"  Informe.pdf   (2)"``), and that value is what the client re-submits
+    verbatim as a normal create. It never decides whether two names collide:
+    every candidate below is handed to ``repo.find_active_by_name``, and the
+    collision verdict comes ENTIRELY from that call's SQL expression.
+
+    That distinction used to be a real divergence rather than a semantic one:
+    Python's ``str.strip()`` covers tab/CR/LF while the SQL side called bare
+    ``btrim(x)``, which covers ASCII spaces only — so a base padded with a tab
+    produced a candidate sequence built from a differently-trimmed base than
+    the one the comparison used, and the "free" suffix could re-collide on
+    resubmit. The SQL now passes its trim character set explicitly
+    (``source_repository.py``'s ``_FIND_ACTIVE_BY_NAME_SQL``), so the two agree
+    on whitespace and this ``strip()`` can no longer shift which candidate is
+    considered free. Keep them aligned: if that character set changes, this
+    call must change with it.
 
     Args:
         repo: The SAME repository the caller's transaction already has open
             (already-set tenant GUC — same contract as every other
             ``SourceRepositoryPort`` method).
         project_id: UUID string of the project to scope candidates to.
-        base: The name that conflicted (untrimmed is fine — trimmed here).
+        base: The name that conflicted (untrimmed is fine — see above).
 
     Returns:
         The first available ``"<base> (N)"``, or ``None`` when all 99
