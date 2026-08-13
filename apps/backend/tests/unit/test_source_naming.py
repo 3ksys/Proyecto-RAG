@@ -161,7 +161,7 @@ async def test_suggest_available_name_treats_nbsp_padded_base_as_the_same_name()
     """
     repo = _FakeSourceRepository(taken={"Informe.pdf"})
 
-    nbsp_padded = await suggest_available_name(repo, "proj-1", " Informe.pdf ")
+    nbsp_padded = await suggest_available_name(repo, "proj-1", "\u00a0Informe.pdf\u00a0")
     assert nbsp_padded == "Informe.pdf (2)", (
         "a NBSP-padded base must produce the same suggestion as a space-padded "
         "one — anything else means the client's trim() and the server's btrim "

@@ -634,17 +634,17 @@ async def test_duplicate_lookup_trims_unicode_whitespace_like_the_client_trim(
     # Escapes, NOT literal characters: several of these are invisible in an
     # editor and U+2028/U+2029 are line terminators that tooling may rewrite.
     for label, pad in (
-        ("U+00A0 no-break space", " "),
-        ("U+1680 ogham space mark", " "),
-        ("U+2000 en quad", " "),
-        ("U+2003 em space", " "),
-        ("U+2009 thin space", " "),
-        ("U+200A hair space", " "),
-        ("U+2028 line separator", " "),
-        ("U+2029 paragraph separator", " "),
-        ("U+202F narrow no-break space", " "),
-        ("U+205F medium mathematical space", " "),
-        ("U+3000 ideographic space", "　"),
+        ("U+00A0 no-break space", "\u00a0"),
+        ("U+1680 ogham space mark", "\u1680"),
+        ("U+2000 en quad", "\u2000"),
+        ("U+2003 em space", "\u2003"),
+        ("U+2009 thin space", "\u2009"),
+        ("U+200A hair space", "\u200a"),
+        ("U+2028 line separator", "\u2028"),
+        ("U+2029 paragraph separator", "\u2029"),
+        ("U+202F narrow no-break space", "\u202f"),
+        ("U+205F medium mathematical space", "\u205f"),
+        ("U+3000 ideographic space", "\u3000"),
     ):
         async with app_conn.begin():
             await _set_org(app_conn, ORG_A)
@@ -664,7 +664,7 @@ async def test_duplicate_lookup_trims_unicode_whitespace_like_the_client_trim(
     async with app_conn.begin():
         await _set_org(app_conn, ORG_A)
         interior = await SQLASourceRepository(app_conn).find_active_by_name(
-            proj_a_id, unique_name.replace(" ", " ", 1)
+            proj_a_id, unique_name.replace(" ", "\u00a0", 1)
         )
     assert interior is None, (
         "replacing an INTERIOR space with a no-break space makes it a different "
