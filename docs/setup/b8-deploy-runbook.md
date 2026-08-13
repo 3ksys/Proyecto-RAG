@@ -107,6 +107,62 @@ kubectl get pods -n mobeats-kb-dev   # api/worker/rag/frontend → Running
 
 ---
 
+## 🔑 Rotar el auth token de Valkey
+
+Procedimiento de rotación del `auth_token` de ElastiCache. **No es parte del deploy**: se
+corre cuando hay que invalidar el token, por ejemplo si se filtró.
+
+**Por qué existe esta sección.** El 2026-08-13 el password de Valkey apareció en texto
+plano en los logs del worker de dev: la línea que lo imprimía era anterior, pero estaba
+inerte mientras los records `INFO` de `mobeats_kb.*` se descartaban; al arreglar el
+logging se volvió una fuga en cada arranque. El fix (`redact_dsn`, commit `be56e5a`)
+impide que se vuelva a imprimir, pero **no invalida el valor ya expuesto** — para eso es
+esta rotación.
+
+**Precondición.** `random_password.valkey_auth` no tiene `keepers`: Terraform lo trata
+como inmutable y un apply normal NO lo regenera. Rotar es un acto explícito.
+
+```bash
+# 1. Rotar el token (regenera random_password → propaga a ElastiCache + Secrets Manager)
+cd infra/terraform
+terraform apply -replace=module.data.random_password.valkey_auth
+
+# 2. Forzar el sync de los ExternalSecrets (si no, hasta 1h con el password viejo:
+#    refreshInterval es 1h en 21-external-secret-valkey.yaml y 40-external-secret-app.yaml)
+kubectl -n mobeats-kb-dev annotate externalsecret \
+  mobeats-kb-valkey mobeats-kb-app \
+  force-sync="$(date +%s)" --overwrite
+
+# 3. Verificar que la K8s Secret YA tiene el password nuevo — ANTES de reiniciar.
+#    Reiniciar contra el password viejo deja los pods en CrashLoop.
+kubectl -n mobeats-kb-dev get secret mobeats-kb-app-secret \
+  -o jsonpath='{.data.REDIS_URL}' | base64 -d | sed -E 's#://[^@]*@#://***@#'
+#    → debe mostrar el host correcto; comparar el valor real contra
+#      `terraform output` antes de seguir.
+
+# 4. Reiniciar api y worker para que tomen el REDIS_URL nuevo
+kubectl -n mobeats-kb-dev rollout restart deploy/mobeats-kb-api deploy/mobeats-kb-worker
+kubectl -n mobeats-kb-dev rollout status deploy/mobeats-kb-api deploy/mobeats-kb-worker
+
+# 5. Verificar que el arranque del worker NO imprime credenciales (el fix be56e5a)
+kubectl -n mobeats-kb-dev logs deploy/mobeats-kb-worker --tail=50 | grep redis_url
+#    → esperado: redis_url=rediss://:***@master.mobeats-kb-dev-valkey...
+#    → si aparece un password, `redact_dsn` no está en la imagen desplegada: NO seguir.
+```
+
+**El paso 3 no es opcional.** El restart manual es obligatorio porque **Reloader no está
+instalado** — figura como pendiente en la Fase F y en `infra/secrets/README.md:270`, pero
+el chart no tiene ninguna anotación de Reloader, así que nada reinicia los pods solo.
+
+**Sobre la ventana de error.** `auth_token_update_strategy = "ROTATE"` (ver
+`modules/data/elasticache.tf`) es lo que AWS aplicaba por default antes del provider v6.
+No asumir que mantiene el token anterior válido durante la rotación: la doc del provider
+sólo describe ese comportamiento para un cluster que ANTES no tenía password. Por eso los
+pasos 2-4 van inmediatamente después del apply y no se confía en una ventana de gracia.
+Mientras dure, lo afectado en dev es la cola arq y la blacklist JWT.
+
+---
+
 ## Las 2 decisiones grandes (resolver antes del deploy)
 
 1. **Acceso al cluster** — ¿`kubectl`/`helm` local (con access entry para tu identidad) o todo por CI (job que asume el rol)? Recomendado: por CI, coherente con el modelo.
