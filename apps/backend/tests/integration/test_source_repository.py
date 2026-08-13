@@ -601,6 +601,77 @@ async def test_duplicate_lookup_trims_tabs_and_newlines_not_only_ascii_spaces(
     )
 
 
+async def test_duplicate_lookup_trims_unicode_whitespace_like_the_client_trim(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """FIXD-2: the trim set must cover the UNICODE whitespace that `trim()` strips.
+
+    WHY THIS TEST EXISTS. The previous fix extended the SQL trim set to
+    `" \\t\\r\\n\\v\\f"` and three comments then claimed "whitespace parity is
+    exact". It was not: `String.prototype.trim()` (the client pre-check) and
+    Python's `str.strip()` BOTH strip U+00A0 NBSP and the other Unicode space
+    separators, while an ASCII-only `btrim` set strips NONE of them. Proven by
+    execution before this test was written:
+
+        node -e "'Informe\\u00A0'.trim()"     -> "Informe"
+        python -c "'Informe\\u00a0'.strip()"  -> 'Informe'
+
+    So `"Informe\\u00A0"` matched in the browser and NOT here — the SAME
+    user-facing defect the tab/CR/LF test above describes, on a character that
+    is a ROUTINE paste artifact from Word, Excel and web pages, not an exotic
+    code point. And because the client pre-check returns before either mutation
+    fires, no server round trip ever corrected it.
+
+    Each separator is asserted individually: a fix that only added NBSP would
+    leave the rest of the U+2000..U+200A block diverging from `trim()`.
+    """
+    unique_name = f"Dup Lookup Unicode WS {uuid.uuid4().hex[:8]}"
+    source = _make_source(ORG_A, proj_a_id, name=unique_name)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    # Escapes, NOT literal characters: several of these are invisible in an
+    # editor and U+2028/U+2029 are line terminators that tooling may rewrite.
+    for label, pad in (
+        ("U+00A0 no-break space", " "),
+        ("U+1680 ogham space mark", " "),
+        ("U+2000 en quad", " "),
+        ("U+2003 em space", " "),
+        ("U+2009 thin space", " "),
+        ("U+200A hair space", " "),
+        ("U+2028 line separator", " "),
+        ("U+2029 paragraph separator", " "),
+        ("U+202F narrow no-break space", " "),
+        ("U+205F medium mathematical space", " "),
+        ("U+3000 ideographic space", "　"),
+    ):
+        async with app_conn.begin():
+            await _set_org(app_conn, ORG_A)
+            ref = await SQLASourceRepository(app_conn).find_active_by_name(
+                proj_a_id, f"{pad}{unique_name}{pad}"
+            )
+        assert ref is not None, (
+            f"a name padded with {label} must be recognized as the SAME name — "
+            f"both the client's trim() and Python's strip() remove it, so a "
+            f"server that does not diverges from the client pre-check and blocks "
+            f"the user on a name the server would otherwise accept (FIXD-2)"
+        )
+        assert ref.id == str(source.id.value)
+
+    # Same overbroadness guard as the ASCII test: trimming is an EDGE operation.
+    # An interior NBSP makes it a genuinely different name.
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        interior = await SQLASourceRepository(app_conn).find_active_by_name(
+            proj_a_id, unique_name.replace(" ", " ", 1)
+        )
+    assert interior is None, (
+        "replacing an INTERIOR space with a no-break space makes it a different "
+        "name and must not match — the trim set must not leak into the middle"
+    )
+
+
 async def test_soft_deleted_source_does_not_count_as_duplicate(
     app_conn: AsyncConnection, proj_a_id: str
 ) -> None:

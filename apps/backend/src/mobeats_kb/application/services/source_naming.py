@@ -224,15 +224,29 @@ async def suggest_available_name(
     collision verdict comes ENTIRELY from that call's SQL expression.
 
     That distinction used to be a real divergence rather than a semantic one:
-    Python's ``str.strip()`` covers tab/CR/LF while the SQL side called bare
-    ``btrim(x)``, which covers ASCII spaces only — so a base padded with a tab
-    produced a candidate sequence built from a differently-trimmed base than
-    the one the comparison used, and the "free" suffix could re-collide on
-    resubmit. The SQL now passes its trim character set explicitly
-    (``source_repository.py``'s ``_FIND_ACTIVE_BY_NAME_SQL``), so the two agree
+    Python's ``str.strip()`` covers tab/CR/LF **and the Unicode space
+    separators** while the SQL side called bare ``btrim(x)``, which covers ASCII
+    spaces only — so a base padded with a tab (or, after the first partial fix,
+    with a U+00A0 no-break space) produced a candidate sequence built from a
+    differently-trimmed base than the one the comparison used, and the "free"
+    suffix could re-collide on resubmit.
+
+    The SQL now passes a trim character set that covers ASCII whitespace AND the
+    Unicode space separators (``source_repository.py``'s ``_TRIM_CHARS``:
+    U+00A0, U+1680, U+2000..U+200A, U+2028/29, U+202F, U+205F, U+3000). Every
+    character in that set is also stripped by ``str.strip()``, so the two agree
     on whitespace and this ``strip()`` can no longer shift which candidate is
-    considered free. Keep them aligned: if that character set changes, this
-    call must change with it.
+    considered free. That agreement is ASSERTED, not assumed:
+    ``tests/unit/test_source_naming.py``'s
+    ``test_fake_repository_whitespace_normalization_matches_the_production_set``
+    walks the production set and fails on any character ``str.strip()`` leaves
+    behind.
+
+    KNOWN, BOUNDED RESIDUAL: U+FEFF is stripped by JavaScript ``trim()`` but
+    NOT by Python's ``str.strip()``, so it is deliberately absent from the SQL
+    set — including it would align the SQL with the browser while breaking the
+    agreement with this ``strip()``. Keep them aligned: if that character set
+    changes, this call must change with it.
 
     Args:
         repo: The SAME repository the caller's transaction already has open

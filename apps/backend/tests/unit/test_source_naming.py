@@ -24,16 +24,25 @@ class _FakeSourceRepository(SourceRepositoryPort):
     expression; this fake only needs to behave equivalently for the specific
     inputs these tests construct).
 
-    RELI-003 / SEV-NORMALIZATION-DIVERGENCE: Python's `.strip().lower()` below
-    is now genuinely EQUIVALENT to that SQL for whitespace, because the SQL
-    passes its trim character set explicitly (`" \\t\\r\\n\\v\\f"`) instead of
-    relying on bare `btrim(x)`, which strips ASCII spaces only. Before that fix
-    this double silently over-trimmed relative to the code under test. If the
-    production trim set changes, THIS FAKE MUST CHANGE WITH IT — otherwise these
-    unit tests pass against a comparison the database does not perform. The
-    integration test
-    `test_duplicate_lookup_trims_tabs_and_newlines_not_only_ascii_spaces`
-    (tests/integration/test_source_repository.py) is what pins the real SQL.
+    RELI-003 / SEV-NORMALIZATION-DIVERGENCE / FIXD-2: Python's `.strip().lower()`
+    below is genuinely EQUIVALENT to that SQL for whitespace, because the SQL
+    passes its trim character set explicitly instead of relying on bare
+    `btrim(x)` (which strips ASCII spaces only). That equivalence is now
+    ASSERTED, not assumed — see
+    `test_fake_repository_whitespace_normalization_matches_the_production_set`
+    below, which walks the production `_TRIM_CHARS` and fails if any character
+    in it survives Python's `str.strip()`. Before these fixes this double
+    silently over-trimmed relative to the code under test.
+
+    The set covers ASCII whitespace AND the Unicode space separators (U+00A0
+    NBSP, U+1680, U+2000..U+200A, U+2028/29, U+202F, U+205F, U+3000), which is
+    exactly what `str.strip()` removes. U+FEFF is deliberately NOT in it: JS
+    `trim()` strips it but Python `str.strip()` does NOT, so including it would
+    break this very equivalence (see the production comment for the full
+    rationale). The integration tests
+    `test_duplicate_lookup_trims_tabs_and_newlines_not_only_ascii_spaces` and
+    `test_duplicate_lookup_trims_unicode_whitespace_like_the_client_trim`
+    (tests/integration/test_source_repository.py) are what pin the real SQL.
     """
 
     def __init__(self, taken: set[str]) -> None:
@@ -132,3 +141,64 @@ async def test_suggest_available_name_treats_tab_padded_base_as_the_same_name() 
     # land on (2), which only happens if the padded base normalized onto the
     # taken name.
     assert "Informe.pdf (2)" in repo.calls
+
+
+async def test_suggest_available_name_treats_nbsp_padded_base_as_the_same_name() -> None:
+    """FIXD-2: a NBSP-padded base must behave exactly like a space-padded one.
+
+    THIS TEST WOULD FAIL UNDER THE REJECTED OPTION (b) — leaving the SQL trim
+    set ASCII-only and merely correcting the comments to admit the divergence.
+    U+00A0 is stripped by BOTH `String.prototype.trim()` (the client pre-check)
+    and Python's `str.strip()`, but an ASCII-only `btrim` set strips none of it,
+    so the padded base would not normalize onto the taken name: the suffix loop
+    would hand back the base itself as "free" while the browser had already
+    reported a conflict. NBSP is a routine Word/Excel/web paste artifact, not an
+    exotic code point.
+
+    `str.strip()` here is `suggest_available_name`'s own PRESENTATION trim; the
+    point of the assertion is that its result stays consistent with the
+    collision verdict the SQL performs.
+    """
+    repo = _FakeSourceRepository(taken={"Informe.pdf"})
+
+    nbsp_padded = await suggest_available_name(repo, "proj-1", " Informe.pdf ")
+    assert nbsp_padded == "Informe.pdf (2)", (
+        "a NBSP-padded base must produce the same suggestion as a space-padded "
+        "one — anything else means the client's trim() and the server's btrim "
+        "disagree about whether the padded name is the same name (FIXD-2)"
+    )
+    assert "Informe.pdf (2)" in repo.calls
+
+    ideographic_padded = await suggest_available_name(repo, "proj-1", "\u3000Informe.pdf\u3000")
+    assert ideographic_padded == "Informe.pdf (2)"
+
+
+def test_fake_repository_whitespace_normalization_matches_the_production_set() -> None:
+    """RELI-003: the fake's `.strip()` double must not drift from the real SQL.
+
+    Every character in the production `_TRIM_CHARS` MUST also be stripped by
+    Python's `str.strip()`, or `_FakeSourceRepository` normalizes differently
+    from the database and every unit test above passes against a comparison
+    Postgres does not perform. This turns the fake's "keep them aligned" comment
+    into an executable assertion instead of a hope, and it is what fails if
+    someone adds e.g. U+FEFF to the production set (JS `trim()` strips U+FEFF,
+    Python `str.strip()` does not).
+
+    Reaching into the private `_TRIM_CHARS` is deliberate: the whole point is to
+    pin the EXACT value the SQL binds, not a copy of it.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.source_repository import _TRIM_CHARS
+
+    not_stripped = sorted(f"U+{ord(c):04X}" for c in set(_TRIM_CHARS) if f"X{c}".strip() != "X")
+    assert not not_stripped, (
+        f"these characters are in the production SQL trim set but survive "
+        f"Python's str.strip(): {not_stripped}. `_FakeSourceRepository` and "
+        f"`suggest_available_name`'s `base.strip()` therefore normalize "
+        f"DIFFERENTLY from the database — either drop them from _TRIM_CHARS or "
+        f"stop relying on str.strip() as the equivalent"
+    )
+    # Sanity: the set must actually contain the Unicode separators FIXD-2 added,
+    # so a regression that reverts it to ASCII-only fails HERE too, not only in
+    # the integration test that needs a live Postgres.
+    for cp in (0x00A0, 0x2028, 0x3000):
+        assert chr(cp) in _TRIM_CHARS, f"U+{cp:04X} must be in the SQL trim set (FIXD-2)"

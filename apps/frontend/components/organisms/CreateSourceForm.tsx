@@ -148,12 +148,27 @@ export function deriveDisplayName(filename: string): string {
 // trip ever corrected it. The user was blocked from creating a name the server
 // would have accepted, with no way to find out why.
 //
-// WHAT IS STILL NOT GUARANTEED: `toLowerCase()` is Unicode full case mapping
-// while SQL `lower()` is collation/ICU-dependent, so the two can disagree on
-// exotic code points (they agree for ASCII and ordinary accented Latin text).
-// Whitespace parity is exact; case parity is close but not proven identical.
-// If that ever bites, the fix is to drop this pre-check for the affected input,
-// NOT to add a second normalization here.
+// FIXD-2: that set covers the UNICODE space separators too, not only ASCII.
+// An earlier version of this comment claimed "whitespace parity is exact" while
+// the backend set was ASCII-only (`" \t\r\n\v\f"`), which was FALSE: `trim()`
+// below also strips U+00A0 NBSP, U+1680, U+2000..U+200A, U+2028/29, U+202F,
+// U+205F and U+3000, and an ASCII-only `btrim` strips NONE of them — so
+// `"Informe\u00A0"` matched here and not on the server. NBSP is a routine
+// Word/Excel/web paste artifact, so this was the same live user-facing block as
+// the tab case, not a theoretical one. The backend set now covers all of them.
+//
+// WHAT IS STILL NOT GUARANTEED, precisely:
+//   1. U+FEFF: `trim()` strips it, but the backend set deliberately EXCLUDES it
+//      because Python's `str.strip()` (used by the server's suggested-name
+//      builder) does not strip it either — see `source_repository.py`'s
+//      `_TRIM_CHARS` comment. So a name padded with U+FEFF may match HERE and
+//      not on the server: this pre-check can FALSE-POSITIVE on a name the
+//      server would accept.
+//   2. `toLowerCase()` is Unicode full case mapping while SQL `lower()` is
+//      collation/ICU-dependent, so the two can disagree on exotic code points
+//      (they agree for ASCII and ordinary accented Latin text).
+// Both are KNOWN, BOUNDED divergences. If either bites, the fix is to drop this
+// pre-check for the affected input, NOT to add a second normalization here.
 // ---------------------------------------------------------------------------
 
 function findCachedDuplicate(

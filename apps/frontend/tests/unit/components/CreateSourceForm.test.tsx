@@ -1268,6 +1268,49 @@ describe("CreateSourceForm — mutation error surfacing", () => {
       expect(mockMutate).not.toHaveBeenCalled();
     });
 
+    it("test_create_source_form_precheck_matches_nbsp_padded_cached_name_like_the_backend", async () => {
+      // FIXD-2. `trim()` strips U+00A0 NBSP and the other Unicode space
+      // separators, not just ASCII whitespace — verified by execution:
+      // `node -e "'Informe\u00A0'.trim()"` -> "Informe". The backend's trim set
+      // was ASCII-only (`" \t\r\n\v\f"`) while three comments (this file's
+      // precheck block, `source_repository.py` and `source_naming.py`) asserted
+      // "whitespace parity is exact". It was not: this exact input matched HERE
+      // and NOT server-side, with the same consequence as the tab case above —
+      // a local match opens the dialog and returns before either mutation
+      // fires, so no round trip ever corrected it. NBSP is a routine
+      // Word/Excel/web paste artifact, so the block was live, not theoretical.
+      //
+      // THIS TEST WOULD FAIL UNDER THE REJECTED OPTION (b) (leave the SQL
+      // ASCII-only and only correct the comments): the client would still match
+      // while the server would not. The backend set now covers U+00A0,
+      // U+1680, U+2000..U+200A, U+2028/29, U+202F, U+205F and U+3000, pinned by
+      // `test_duplicate_lookup_trims_unicode_whitespace_like_the_client_trim`.
+      const user = userEvent.setup();
+      setupMocks({
+        sourcesData: [
+          {
+            id: "src-1",
+            name: "\u00A0Informe Unicode\u00A0",
+            type: "manual",
+            status: "completed",
+            chunk_count: 2,
+          },
+        ],
+      });
+      render(<CreateSourceForm />);
+
+      const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
+      await user.type(nameInput, "informe unicode");
+      const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
+      await user.type(folderIdInput, "drive-folder-123");
+
+      const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
+      await user.click(submitBtn);
+
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(mockMutate).not.toHaveBeenCalled();
+    });
+
     it("test_create_source_form_precheck_does_not_open_dialog_for_a_different_name", async () => {
       const user = userEvent.setup();
       setupMocks({
