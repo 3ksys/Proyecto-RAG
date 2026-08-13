@@ -29,10 +29,9 @@ import { DuplicateNameDialog } from "@/components/molecules/DuplicateNameDialog"
 import { useCreateSource } from "@/lib/api/useCreateSource";
 import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
-import { useSources } from "@/lib/api/useSources";
 import { useCan } from "@/lib/auth/useCan";
 import { useActiveProjectId } from "@/stores/projectStore";
-import type { SourceType, SourceConfig, SupportedFormat, SourceSummary } from "@/types/api";
+import type { SourceType, SourceConfig, SupportedFormat } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Required fields per source type — mirrors backend discriminated union
@@ -129,56 +128,23 @@ export function deriveDisplayName(filename: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// Client precheck against the useSources cache (source-duplicate-detection,
-// task 3.8, spec precheck-cliente-no-autoritativo-via-cache-de-usesources).
+// RESIL-004 — the client precheck was REMOVED, not repaired.
 //
-// NON-AUTHORITATIVE: `useSources` (`["sources", projectId]`) has a 5-minute
-// staleTime, so a "no match" here proves nothing — it only saves a round
-// trip in the common case.
+// It read the `useSources` cache before submitting and, on a hit, opened the
+// duplicate dialog and returned WITHOUT calling either mutation. Because it
+// could not know `overwrite_available` and could not compute a `suggested_name`
+// (only the server's bounded search can, design.md D5), that dialog rendered
+// ZERO actions — the user saw only "Cancelar" and could neither overwrite nor
+// version. Observed in production on dev, on the feature's own happy path.
 //
-// NORMALIZATION PARITY WITH THE BACKEND (SEV-NORMALIZATION-DIVERGENCE — this
-// comment used to claim the two "never disagree", which was false and actively
-// suppressed the discovery of its own falsehood). The backend compares
-// `lower(btrim(name, <explicit whitespace set>))` on both sides
-// (`source_repository.py`'s `_FIND_ACTIVE_BY_NAME_SQL`). That set is passed
-// EXPLICITLY precisely so it matches `String.prototype.trim()` below: bare
-// `btrim(x)` strips ASCII spaces only, so a name like `"Informe\t"` used to
-// match HERE and not on the server — and since a local match returns before
-// either mutation fires (see the early return in the submit handler), no round
-// trip ever corrected it. The user was blocked from creating a name the server
-// would have accepted, with no way to find out why.
-//
-// FIXD-2: that set covers the UNICODE space separators too, not only ASCII.
-// An earlier version of this comment claimed "whitespace parity is exact" while
-// the backend set was ASCII-only (`" \t\r\n\v\f"`), which was FALSE: `trim()`
-// below also strips U+00A0 NBSP, U+1680, U+2000..U+200A, U+2028/29, U+202F,
-// U+205F and U+3000, and an ASCII-only `btrim` strips NONE of them — so
-// `"Informe\u00A0"` matched here and not on the server. NBSP is a routine
-// Word/Excel/web paste artifact, so this was the same live user-facing block as
-// the tab case, not a theoretical one. The backend set now covers all of them.
-//
-// WHAT IS STILL NOT GUARANTEED, precisely:
-//   1. U+FEFF: `trim()` strips it, but the backend set deliberately EXCLUDES it
-//      because Python's `str.strip()` (used by the server's suggested-name
-//      builder) does not strip it either — see `source_repository.py`'s
-//      `_TRIM_CHARS` comment. So a name padded with U+FEFF may match HERE and
-//      not on the server: this pre-check can FALSE-POSITIVE on a name the
-//      server would accept.
-//   2. `toLowerCase()` is Unicode full case mapping while SQL `lower()` is
-//      collation/ICU-dependent, so the two can disagree on exotic code points
-//      (they agree for ASCII and ordinary accented Latin text).
-// Both are KNOWN, BOUNDED divergences. If either bites, the fix is to drop this
-// pre-check for the affected input, NOT to add a second normalization here.
+// The asymmetry was the defect: a cache MISS fell through to the server, a
+// cache HIT did not. The cache is up to 5 minutes stale, so a hit was only ever
+// a hint. The server's 409 is the sole authority and the only side that knows
+// both answers, so every submit now reaches it. Deleting the precheck also
+// removes the whole class of client/server normalization divergence that cost
+// two review lineages (SEV-NORMALIZATION-DIVERGENCE, FIXD-2): there is no
+// longer a second comparison that can drift from the SQL one.
 // ---------------------------------------------------------------------------
-
-function findCachedDuplicate(
-  attemptedName: string,
-  cachedSources: SourceSummary[] | undefined
-): SourceSummary | undefined {
-  if (!cachedSources || cachedSources.length === 0) return undefined;
-  const needle = attemptedName.trim().toLowerCase();
-  return cachedSources.find((s) => s.name.trim().toLowerCase() === needle);
-}
 
 // source-duplicate-detection (design.md D3): the SAME stable `type` URI the
 // backend's dedicated 409 handler returns (api/error_handlers.py). The
@@ -267,25 +233,12 @@ export function CreateSourceForm() {
   const { data: formatsData, isLoading: formatsIsLoading, isError: formatsIsError } =
     useSupportedFormats(activeProjectId);
   // Non-authoritative client precheck (task 3.8) — read-only, never a
-  // network call this component triggers itself (useSources already runs
-  // elsewhere, e.g. SourcesPanel; this just reads its shared cache entry).
-  const { data: cachedSources } = useSources(activeProjectId);
-
   const [name, setName] = useState("");
   const [sourceType, setSourceType] = useState<SourceType>("google_drive");
   const [configValues, setConfigValues] = useState<Record<string, string>>({});
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [fileInputResetKey, setFileInputResetKey] = useState(0);
-  // source-duplicate-detection (task 3.5/3.8) — set ONLY by the client
-  // precheck (a cache hit found BEFORE any mutation is attempted). The
-  // server-driven conflict below needs no state of its own: it is derived
-  // directly from the active mutation's own reactive error each render.
-  const [precheckConflict, setPrecheckConflict] = useState<{
-    attemptedName: string;
-    existingSourceType: string | null;
-  } | null>(null);
-
   const isManual = sourceType === "manual";
   const activeIsPending = isManual ? uploadIsPending : isPending;
   const activeIsSuccess = isManual ? uploadIsSuccess : isSuccess;
@@ -359,18 +312,7 @@ export function CreateSourceForm() {
           (activeErrorProblem?.["suggested_name"] as string | null | undefined) ?? null,
         canOverwrite: (activeErrorProblem?.["overwrite_available"] as boolean | undefined) ?? false,
       }
-    : precheckConflict
-      ? {
-          attemptedName: precheckConflict.attemptedName,
-          existingSourceType: precheckConflict.existingSourceType,
-          // The precheck is non-authoritative (task 3.8): it cannot compute
-          // a suggested free name (only the server's bounded search, design.md
-          // D5, can) and MUST NOT claim overwrite is possible on stale local
-          // data alone — both actions stay hidden until a real 409 arrives.
-          suggestedName: null,
-          canOverwrite: false,
-        }
-      : null;
+    : null;
   const duplicateDialogOpen = duplicateDialogData !== null;
 
   // No project selected yet — prompt the user to select one first
@@ -446,21 +388,22 @@ export function CreateSourceForm() {
 
     if (!validate()) return;
 
-    // Non-authoritative client precheck (task 3.8) — BEFORE calling either
-    // mutation. A cache hit skips the round trip in the common case; a MISS
-    // proves nothing (the cache can be up to 5 minutes stale) and simply
-    // falls through to the real submit, where the server's own 409 remains
-    // the only authority.
-    const trimmedName = name.trim();
-    const cachedMatch = findCachedDuplicate(trimmedName, cachedSources);
-    if (cachedMatch) {
-      setPrecheckConflict({
-        attemptedName: trimmedName,
-        existingSourceType: cachedMatch.type,
-      });
-      return;
-    }
-
+    // RESIL-004 — the client precheck MUST NOT decide. It used to `return`
+    // here on a cache HIT, which meant the submit never reached the server.
+    // Because the precheck cannot know `overwrite_available` or compute a
+    // `suggested_name` (only the server's bounded search can, design.md D5),
+    // the dialog it opened rendered ZERO actions — a dead end with only
+    // "Cancelar", on the feature's own happy path. And since no request was
+    // ever issued, the server — which the design names as the ONLY authority
+    // and which DOES know both answers — was never consulted.
+    //
+    // The asymmetry was the bug: a cache MISS correctly fell through, a cache
+    // HIT did not. The cache is up to 5 minutes stale (`useSources.ts`
+    // staleTime), so a HIT is a hint, never a verdict. Now BOTH directions
+    // fall through and the authoritative 409 drives the dialog, which is what
+    // makes `canOverwrite`/`suggestedName` real instead of hardcoded `false`/
+    // `null`. The round-trip saving the precheck was written for is not worth
+    // blocking a legitimate create the server would have accepted.
     if (sourceType === "manual") {
       if (!selectedFile) return; // validate() already guards this; defensive only
       uploadMutate(
@@ -554,7 +497,6 @@ export function CreateSourceForm() {
   // active" discipline just above).
   function handleDuplicateDialogOpenChange(open: boolean) {
     if (open) return;
-    setPrecheckConflict(null);
     if (isManual) {
       uploadReset();
     } else {
@@ -609,7 +551,6 @@ export function CreateSourceForm() {
     const suggested = duplicateDialogData?.suggestedName;
     if (!suggested) return; // defensive only — the button is hidden otherwise
 
-    setPrecheckConflict(null);
     setName(suggested);
 
     if (isManual) {

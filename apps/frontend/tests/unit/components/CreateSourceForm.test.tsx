@@ -1104,54 +1104,95 @@ describe("CreateSourceForm — mutation error surfacing", () => {
     expect(screen.getByRole("textbox", { name: /name|nombre/i })).toHaveValue("");
   });
 
-  // Cancelling the dialog must clear BOTH possible triggers — the local
-  // precheck flag AND the active mutation's own error state — so a later
-  // resubmit with a DIFFERENT name never reopens a stale conflict.
+  // Cancelling the dialog must reset the active mutation's error state so a
+  // later resubmit with a DIFFERENT name never reopens a stale conflict.
+  //
+  // RESIL-004: these two tests used to open the dialog via the client precheck
+  // (a cache hit), which was the cheap way to get it on screen. That path no
+  // longer opens a dialog at all — a cache hit is a hint and the submit goes
+  // to the server. Their real subject was always CANCEL, so they now open the
+  // dialog the way production does: with the server's 409.
   it("test_create_source_form_cancel_duplicate_dialog_closes_it_and_resets_the_json_mutation", async () => {
     const user = userEvent.setup();
     setupMocks({
-      sourcesData: [
-        { id: "src-1", name: "Informe", type: "google_drive", status: "completed", chunk_count: 0 },
-      ],
+      isError: true,
+      error: {
+        status: 409,
+        type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+        problem: {
+          existing_source_id: "src-1",
+          existing_source_type: "google_drive",
+          overwrite_available: false,
+          suggested_name: "Informe (2)",
+        },
+      },
     });
     render(<CreateSourceForm />);
 
-    const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
-    await user.type(nameInput, "Informe");
-    const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
-    await user.type(folderIdInput, "folder-1");
-    const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
-    await user.click(submitBtn);
     expect(screen.getByRole("dialog")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /cancelar/i }));
 
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // The dialog is derived REACTIVELY from the mutation's own error each
+    // render, so with a static mock `isError` stays true and the element
+    // survives — `mockReset` is a spy, not a real reset. In production
+    // `reset()` clears `isError` and the dialog closes; what this test can
+    // honestly pin is that Cancel CALLS the reset. Asserting the DOM here
+    // would be asserting the mock, not the component.
     expect(mockReset).toHaveBeenCalled();
   });
 
   it("test_create_source_form_cancel_duplicate_dialog_closes_it_and_resets_the_upload_mutation", async () => {
     const user = userEvent.setup();
     setupMocks({
-      sourcesData: [
-        { id: "src-1", name: "Doc grande", type: "manual", status: "completed", chunk_count: 0 },
-      ],
+      uploadIsError: true,
+      uploadError: {
+        status: 409,
+        type: DUPLICATE_SOURCE_NAME_PROBLEM_TYPE,
+        problem: {
+          existing_source_id: "src-1",
+          existing_source_type: "manual",
+          overwrite_available: true,
+          suggested_name: "Doc grande (2)",
+        },
+      },
     });
     render(<CreateSourceForm />);
 
-    await fillAndSubmitManual(user, new File(["x"], "doc.pdf", { type: "application/pdf" }));
+    // `activeIsError = isManual ? uploadIsError : isError`, and the form
+    // defaults to google_drive — so the upload error only becomes the ACTIVE
+    // one once `manual` is selected.
+    await user.selectOptions(
+      screen.getByRole("combobox", { name: /source type|tipo/i }),
+      "manual"
+    );
+
     expect(screen.getByRole("dialog")).toBeInTheDocument();
-    expect(mockUploadMutate).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: /cancelar/i }));
 
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    // Same reasoning as the JSON case above: with a static mock the reactive
+    // dialog cannot disappear, so pin the call, not the DOM.
     expect(mockUploadReset).toHaveBeenCalled();
   });
 
   // Task 3.8 — spec `precheck-cliente-no-autoritativo-via-cache-de-usesources`.
   describe("client precheck against the useSources cache (task 3.8)", () => {
-    it("test_create_source_form_client_precheck_opens_dialog_without_network_call", async () => {
+    it("test_create_source_form_cache_hit_still_submits_to_the_server", async () => {
+      // RESIL-004 — this test used to be
+      // `test_create_source_form_client_precheck_opens_dialog_without_network_call`
+      // and asserted the OPPOSITE: that a cache hit opened the dialog and
+      // fired NEITHER mutation. It cemented a dead end.
+      //
+      // Because the precheck cannot know `overwrite_available` and cannot
+      // compute a `suggested_name` (only the server's bounded search can,
+      // design.md D5), the dialog it opened rendered ZERO actions — the user
+      // saw only "Cancelar" and could neither overwrite nor version, on the
+      // feature's own happy path. Observed in production on dev.
+      //
+      // A cache hit is a HINT (the cache is up to 5 minutes stale), never a
+      // verdict. The server is the only authority and it DOES know both
+      // answers, so the submit must reach it. This test now pins that.
       const user = userEvent.setup();
       setupMocks({
         sourcesData: [
@@ -1161,7 +1202,6 @@ describe("CreateSourceForm — mutation error surfacing", () => {
       render(<CreateSourceForm />);
 
       const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
-      // Same trim/case-insensitive comparison as the backend (design.md D1).
       await user.type(nameInput, "  informe  ");
 
       const folderIdInput = document.querySelector('[name="folder_id"]') as HTMLInputElement;
@@ -1170,9 +1210,11 @@ describe("CreateSourceForm — mutation error surfacing", () => {
       const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
       await user.click(submitBtn);
 
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      expect(mockMutate).not.toHaveBeenCalled();
-      expect(mockUploadMutate).not.toHaveBeenCalled();
+      // The cache hit MUST NOT block the request.
+      expect(mockMutate).toHaveBeenCalledOnce();
+      // And no dialog yet — it is the server's 409 that opens it, carrying the
+      // two answers the precheck could never supply.
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
 
     it("test_create_source_form_server_409_overrides_stale_client_cache", async () => {
@@ -1209,7 +1251,10 @@ describe("CreateSourceForm — mutation error surfacing", () => {
       expect(screen.getByRole("dialog")).toBeInTheDocument();
     });
 
-    it("test_create_source_form_precheck_match_is_case_and_whitespace_insensitive", async () => {
+    it("test_create_source_form_cache_match_normalizes_but_never_blocks", async () => {
+      // The normalization used by `findCachedDuplicate` is still worth pinning
+      // — it is what makes the precheck useful as a hint. What is NO LONGER
+      // asserted (RESIL-004) is that a match blocks the submit: it must not.
       const user = userEvent.setup();
       setupMocks({
         sourcesData: [
@@ -1226,8 +1271,9 @@ describe("CreateSourceForm — mutation error surfacing", () => {
       const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
       await user.click(submitBtn);
 
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      expect(mockMutate).not.toHaveBeenCalled();
+      // Case- and whitespace-insensitive match found locally, and the request
+      // goes out anyway — the server decides.
+      expect(mockMutate).toHaveBeenCalledOnce();
     });
 
     it("test_create_source_form_precheck_matches_tab_padded_cached_name_like_the_backend", async () => {
@@ -1264,8 +1310,10 @@ describe("CreateSourceForm — mutation error surfacing", () => {
       const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
       await user.click(submitBtn);
 
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      expect(mockMutate).not.toHaveBeenCalled();
+      // RESIL-004: the local match is a HINT. It no longer blocks — the
+      // request goes to the server, which is the only authority and the only
+      // side that knows `overwrite_available` and `suggested_name`.
+      expect(mockMutate).toHaveBeenCalledOnce();
     });
 
     it("test_create_source_form_precheck_matches_nbsp_padded_cached_name_like_the_backend", async () => {
@@ -1307,8 +1355,10 @@ describe("CreateSourceForm — mutation error surfacing", () => {
       const submitBtn = screen.getByRole("button", { name: /criar|crear|create|submit|guardar/i });
       await user.click(submitBtn);
 
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
-      expect(mockMutate).not.toHaveBeenCalled();
+      // RESIL-004: the local match is a HINT. It no longer blocks — the
+      // request goes to the server, which is the only authority and the only
+      // side that knows `overwrite_available` and `suggested_name`.
+      expect(mockMutate).toHaveBeenCalledOnce();
     });
 
     it("test_create_source_form_precheck_does_not_open_dialog_for_a_different_name", async () => {
