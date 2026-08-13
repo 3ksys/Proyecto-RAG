@@ -25,7 +25,10 @@ from mobeats_kb.api.dependencies import get_auth_port
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.api.routers.sources import _failure_code
 from mobeats_kb.application.services.rbac import RbacService
-from mobeats_kb.application.use_cases.ingest_document import PARSE_FAILURE_PREFIX
+from mobeats_kb.application.use_cases.ingest_document import (
+    PARSE_FAILURE_PREFIX,
+    PERSISTENCE_FAILURE_PREFIX,
+)
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.ports.auth_port import AuthPort, Claims
@@ -458,6 +461,27 @@ def test_failure_code_classifies_the_closed_set(
     always one of the closed-set codes or None, never `raw` itself.
     """
     assert _failure_code(status, raw) == expected
+
+
+# ---------------------------------------------------------------------------
+# ingest-nul-sanitization-and-worker-logging (task 3.3, design D5/D6): the
+# `persistence_failed` sentinel is a DEDICATED closed-set code, distinct from
+# `unknown`, for a failure raised after parsing (persist_chunks, embeddings,
+# best-effort OpenSearch indexing) — anything `ingest.py:260` catches. Without
+# this branch the raw diagnostic falls through to "unknown", the exact gap
+# this change closes (spec sources-management, scenario "a chunk-persistence
+# failure shows the new sentinel's actionable copy, not the generic fallback").
+# ---------------------------------------------------------------------------
+
+
+def test_failure_code_classifies_persist_chunks_failure_as_dedicated_sentinel() -> None:
+    """A `persistence_failed`-prefixed diagnostic classifies to its own sentinel.
+
+    Must NOT fall through to `"unknown"` — that is precisely the gap this
+    change closes (design.md D5/D6).
+    """
+    raw = f"{PERSISTENCE_FAILURE_PREFIX}some db error"
+    assert _failure_code("failed", raw) == "persistence_failed"
 
 
 # ---------------------------------------------------------------------------

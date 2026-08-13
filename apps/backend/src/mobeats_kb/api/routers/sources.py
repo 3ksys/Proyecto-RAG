@@ -78,7 +78,10 @@ from mobeats_kb.application.services.upload_policy import (
     build_raw_storage_key,
     sanitize_filename,
 )
-from mobeats_kb.application.use_cases.ingest_document import PARSE_FAILURE_PREFIX
+from mobeats_kb.application.use_cases.ingest_document import (
+    PARSE_FAILURE_PREFIX,
+    PERSISTENCE_FAILURE_PREFIX,
+)
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
 from mobeats_kb.domain.value_objects.ids import OrgId, ProjectId, SourceId
@@ -300,6 +303,21 @@ def _failure_code(status: str, raw: str | None) -> str | None:
         return None
     if raw.startswith(PARSE_FAILURE_PREFIX):
         return "parse_failed"
+    # ingest-nul-sanitization-and-worker-logging (task 3.3, design D5/D6).
+    # Produced in `infrastructure/workers/ingest.py` — NOT in the use case:
+    # the transaction is opened by the worker (`ingest.py:196-197`), so an
+    # `except` inside `IngestDocumentUseCase` that returns would COMMIT rather
+    # than roll back (see the Fence B comment, `ingest_document.py:291-301`),
+    # and after a failed INSERT asyncpg leaves the transaction aborted so an
+    # inner `update_source_status` would raise `InFailedSQLTransaction`.
+    # `ingest.py` already logs, opens an independent transaction and re-raises
+    # to the dead-letter: the only site with a clean connection.
+    #
+    # PAIRED WITH `FAILURE_REASON_COPY` in
+    # `apps/frontend/components/molecules/SourceList.tsx` — nothing enforces
+    # that pairing, so adding a code here REQUIRES adding its copy there.
+    if raw.startswith(PERSISTENCE_FAILURE_PREFIX):
+        return "persistence_failed"
     if raw == "No text extracted from document":
         return "no_text_extracted"
     if raw == "Failed to enqueue ingestion job after upload.":

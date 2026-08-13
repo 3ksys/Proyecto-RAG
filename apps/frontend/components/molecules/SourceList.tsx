@@ -106,6 +106,18 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   enqueue_failed:
     "No pudimos poner la fuente en la cola de procesamiento. Probá subirla de nuevo.",
   invalid_job_payload: "Hubo un problema interno al procesar la fuente.",
+  // ingest-nul-sanitization-and-worker-logging (task 3.4). Producido en
+  // `infrastructure/workers/ingest.py` vía `PERSISTENCE_FAILURE_PREFIX` y
+  // clasificado por `_failure_code` en `api/routers/sources.py`.
+  //
+  // La copy nombra el camino de recuperación REAL: volver a subir el mismo
+  // archivo y elegir "Sobrescribir" en el diálogo de duplicado. Esa ruta ya
+  // funciona sobre una fuente `failed` (el lookup por nombre filtra sólo
+  // `deleted_at IS NULL`, sin filtro de status), pero la fila fallida sólo
+  // ofrece "Eliminar" — así que si no se dice acá, el usuario no tiene cómo
+  // saberlo. Es la diferencia entre un mensaje y una instrucción.
+  persistence_failed:
+    "Leímos el archivo pero no pudimos guardar su contenido. Volvé a subir el mismo archivo y elegí «Sobrescribir» para reintentar.",
 };
 
 const GENERIC_FAILURE_REASON =

@@ -75,6 +75,23 @@ ABORTED_SOURCE_DELETED_STATUS = "aborted_source_deleted"
 # direction) so the sentinel can never silently drift between the two sides.
 PARSE_FAILURE_PREFIX = "parse_failed: "
 
+# ingest-nul-sanitization-and-worker-logging (design D5/D6): prefix written
+# onto `config->>'error'` when the pipeline fails AFTER a successful parse —
+# persist_chunks, embeddings, or the best-effort OpenSearch index call, i.e.
+# anything caught by infrastructure/workers/ingest.py's outer `except
+# Exception` (`:260-288`). Written from ingest.py, NOT from this use case:
+# the worker owns the transaction (`session.begin()`, ingest.py:196-197), so
+# an inner `except` here that returned would COMMIT instead of rolling back
+# (see the Fence B comment above), and after a failed INSERT asyncpg leaves
+# the transaction aborted, so an inner status write would raise
+# InFailedSQLTransaction. ingest.py:270-288 already opens an independent,
+# clean transaction to mark the source failed — that is the only correct
+# production site for this prefix. The constant lives here so `_failure_code`
+# (api -> application, the allowed import-linter direction) and ingest.py
+# import the SAME literal and can never silently drift apart, mirroring
+# PARSE_FAILURE_PREFIX above.
+PERSISTENCE_FAILURE_PREFIX = "persistence_failed: "
+
 _logger = logging.getLogger(__name__)
 
 

@@ -203,6 +203,21 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
     expect(screen.getByTestId("failure-reason")).toHaveTextContent(/error inesperado/i);
   });
 
+  // ingest-nul-sanitization-and-worker-logging (task 3.4) — the consumer half
+  // of the manual pair with `_failure_code` in `api/routers/sources.py`.
+  // Nothing enforces that pairing, so this test is what catches a producer
+  // shipped without its copy: without the `persistence_failed` key the render
+  // silently falls through to GENERIC_FAILURE_REASON and the user is told
+  // "error inesperado" for a cause the system knows exactly.
+  it("test_failure_reason_persistence_failed_is_actionable_not_generic", () => {
+    render(<SourceList sources={[failedSource("persistence_failed")]} />);
+    const reason = screen.getByTestId("failure-reason");
+    // Names the recovery path — the point of the code existing at all.
+    expect(reason).toHaveTextContent(/sobrescribir/i);
+    // And is NOT the generic fallback.
+    expect(reason).not.toHaveTextContent(/error inesperado/i);
+  });
+
   it("test_failure_reason_null_degrades_to_generic_never_raw", () => {
     // A legacy `failed` row with no failure_code MUST degrade to the SAME
     // generic copy as "unknown" — never nothing, never raw internals.

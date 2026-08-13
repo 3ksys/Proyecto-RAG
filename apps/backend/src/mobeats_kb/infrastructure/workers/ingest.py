@@ -102,6 +102,7 @@ async def run_ingest_source(
     from mobeats_kb.application.services.upload_policy import build_raw_storage_key
     from mobeats_kb.application.use_cases.ingest_document import (
         ABORTED_SOURCE_DELETED_STATUS,
+        PERSISTENCE_FAILURE_PREFIX,
         IngestDocumentUseCase,
     )
     from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
@@ -275,7 +276,9 @@ async def run_ingest_source(
                     await set_tenant_guc(fail_conn, claims)
                     fail_repo = SQLAChunkRepository(fail_conn)
                     await fail_repo.update_source_status(
-                        source_id, "failed", error_message=str(exc)
+                        source_id,
+                        "failed",
+                        error_message=f"{PERSISTENCE_FAILURE_PREFIX}{exc}",
                     )
         except Exception as mark_exc:  # noqa: BLE001
             # Marking failed itself failed (e.g., DB is completely down).
