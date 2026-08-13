@@ -152,13 +152,14 @@ def _make_source(
     *,
     source_id: str | None = None,
     storage_key: str | None = None,
+    name: str = "Repo Test Source",
 ) -> Source:
     """Build a manual Source domain entity for the repo to persist."""
     return Source(
         id=SourceId(source_id or str(uuid.uuid4())),
         org_id=OrgId(org_id),
         project_id=ProjectId(project_id),
-        name="Repo Test Source",
+        name=name,
         source_type=SourceType.MANUAL,
         config={"type": "manual", "filename": "a.pdf", "content_type": "application/pdf"},
         created_at=datetime.now(UTC),
@@ -496,6 +497,176 @@ async def test_soft_delete_returns_legacy_filename_when_storage_key_is_null(
     assert ref.legacy_filename == "a.pdf", (
         f"legacy_filename must come from config->>'filename', got {ref.legacy_filename!r}"
     )
+
+
+# ============================================================================
+# find_active_by_name() — source-duplicate-detection, design.md D1/D2, I-DUP-3
+# ============================================================================
+
+
+async def test_duplicate_lookup_trims_and_lowercases_before_matching(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """The lookup matches after trimming spaces and ignoring case (design.md D1).
+
+    A genuinely different name must NOT match — the normalization must not be
+    overbroad.
+
+    Uses a UNIQUE name (not the shared `_make_source` default) — this module's
+    other tests share ``proj_a_id`` and freely insert "Repo Test Source" rows
+    that never get cleaned up, and a name-scoped lookup (unlike an id-scoped
+    one) would otherwise pick up an unrelated row from a different test.
+    """
+    unique_name = f"Dup Lookup Trim {uuid.uuid4().hex[:8]}"
+    source = _make_source(ORG_A, proj_a_id, name=unique_name)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref = await SQLASourceRepository(app_conn).find_active_by_name(
+            proj_a_id, f"  {unique_name.upper()}  "
+        )
+    assert ref is not None, "trim+case-insensitive match must be found"
+    assert ref.id == str(source.id.value)
+    assert ref.name == unique_name, "ref.name is the STORED byte-exact name"
+    assert ref.source_type == "manual"
+    assert ref.status == "queued"
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        miss = await SQLASourceRepository(app_conn).find_active_by_name(
+            proj_a_id, "Completely Different Name"
+        )
+    assert miss is None, "a genuinely different name must not be reported as a duplicate"
+
+
+async def test_soft_deleted_source_does_not_count_as_duplicate(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """A source with `deleted_at IS NOT NULL` must never be reported as a duplicate."""
+    source = _make_source(ORG_A, proj_a_id, name=f"Dup Lookup Deleted {uuid.uuid4().hex[:8]}")
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(source)
+        await SQLASourceRepository(app_conn).soft_delete(str(source.id.value), proj_a_id)
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref = await SQLASourceRepository(app_conn).find_active_by_name(proj_a_id, source.name)
+    assert ref is None, "a soft-deleted source must not count as a duplicate"
+
+
+async def test_duplicate_lookup_query_never_selects_config_column(
+    app_conn: AsyncConnection, proj_a_id: str, app_engine_url: str
+) -> None:
+    """The SELECT issued by find_active_by_name() never references `config` (I-DUP-3).
+
+    `config` can hold `api_key` for an `openproject` source (sources.py:219-229) —
+    this proves the actual SQL text executed never touches that column, not
+    merely that the returned dataclass happens to omit it.
+    """
+    from sqlalchemy import event
+
+    secret_source = Source(
+        id=SourceId(str(uuid.uuid4())),
+        org_id=OrgId(ORG_A),
+        project_id=ProjectId(proj_a_id),
+        name=f"Secret OpenProject Source {uuid.uuid4().hex[:8]}",
+        source_type=SourceType.OPENPROJECT,
+        config={
+            "type": "openproject",
+            "project_identifier": "proj-x",
+            "api_url": "https://openproject.example.com",
+            "api_key": "super-secret-token",
+        },
+        created_at=datetime.now(UTC),
+    )
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(secret_source)
+
+    captured: list[str] = []
+    capture_engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+
+    @event.listens_for(capture_engine.sync_engine, "before_cursor_execute")
+    def _capture_sql(conn, cursor, statement, parameters, context, executemany):  # noqa: ANN001
+        captured.append(statement)
+
+    try:
+        async with capture_engine.connect() as capture_conn:
+            async with capture_conn.begin():
+                await _set_org(capture_conn, ORG_A)
+                ref = await SQLASourceRepository(capture_conn).find_active_by_name(
+                    proj_a_id, secret_source.name
+                )
+    finally:
+        await capture_engine.dispose()
+
+    assert ref is not None
+    assert not hasattr(ref, "config"), "ActiveSourceRef must not carry a config field at all"
+
+    select_statements = [s for s in captured if "sources" in s.lower() and "select" in s.lower()]
+    assert select_statements, "expected at least one SELECT against sources to be captured"
+    assert not any("config" in s.lower() for s in select_statements), (
+        f"find_active_by_name() must NEVER select the config column, captured: {select_statements!r}"
+    )
+
+
+async def test_duplicate_lookup_orders_by_created_at_then_id_when_multiple_matches(
+    app_conn: AsyncConnection, proj_a_id: str
+) -> None:
+    """Multiple active matches: ORDER BY created_at ASC, id ASC LIMIT 1 (design.md D2).
+
+    There is NO unique constraint on `(project_id, name)` (accepted limitation,
+    rule 7) — duplicate rows already exist without this change. The lookup must
+    still return a DETERMINISTIC row, or the row a caller detects a conflict
+    against could differ from the row they later confirm resolving.
+    """
+    unique_name = f"Dup Lookup Order {uuid.uuid4().hex[:8]}"
+    earlier = _make_source(ORG_A, proj_a_id, name=unique_name)
+    later = _make_source(ORG_A, proj_a_id, name=unique_name)
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await SQLASourceRepository(app_conn).insert(earlier)
+        await SQLASourceRepository(app_conn).insert(later)
+        # Force KNOWN, distinct created_at values — DB-generated now() could
+        # tie under CI load, and the ordering guarantee (not wall-clock
+        # timing) is what's under test.
+        await app_conn.execute(
+            sa.text("UPDATE sources SET created_at = :ts WHERE id = :id"),
+            {"ts": datetime(2024, 1, 1, tzinfo=UTC), "id": str(earlier.id.value)},
+        )
+        await app_conn.execute(
+            sa.text("UPDATE sources SET created_at = :ts WHERE id = :id"),
+            {"ts": datetime(2024, 1, 2, tzinfo=UTC), "id": str(later.id.value)},
+        )
+
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref = await SQLASourceRepository(app_conn).find_active_by_name(proj_a_id, earlier.name)
+    assert ref is not None
+    assert ref.id == str(earlier.id.value), (
+        "must return the row with the EARLIEST created_at, not an arbitrary match"
+    )
+
+    # Tie-break: equal created_at -> lowest id ASC wins.
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        await app_conn.execute(
+            sa.text("UPDATE sources SET created_at = :ts WHERE id = ANY(:ids)"),
+            {
+                "ts": datetime(2024, 1, 1, tzinfo=UTC),
+                "ids": [str(earlier.id.value), str(later.id.value)],
+            },
+        )
+    expected_id = min(str(earlier.id.value), str(later.id.value))
+    async with app_conn.begin():
+        await _set_org(app_conn, ORG_A)
+        ref2 = await SQLASourceRepository(app_conn).find_active_by_name(proj_a_id, earlier.name)
+    assert ref2 is not None
+    assert ref2.id == expected_id, "equal created_at must tie-break on id ASC"
 
 
 # ============================================================================

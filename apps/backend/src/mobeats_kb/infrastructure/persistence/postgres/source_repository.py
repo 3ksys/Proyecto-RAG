@@ -22,6 +22,7 @@ from sqlalchemy import exc as sa_exc
 
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.ports.source_repository_port import (
+    ActiveSourceRef,
     DeletedSourceRef,
     SourceLockTimeoutError,
     SourceRepositoryPort,
@@ -51,6 +52,22 @@ _SOFT_DELETE_SQL = sa.text(
 # 55P03 = lock_not_available — the SQLSTATE Postgres raises when a statement's
 # `lock_timeout` elapses while it waits for a row lock (CF-2).
 _LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
+
+# source-duplicate-detection (design.md D1/D2, I-DUP-3/I-DUP-5): the ONLY
+# normalization in the whole backend — lower(btrim(...)) on BOTH sides of the
+# comparison, applied identically to the needle and the stored name. Selects
+# ONLY non-sensitive columns; NEVER `config` (can hold `api_key` for an
+# `openproject` source). Deterministic under multiple matches (no unique
+# constraint on (project_id, name) — accepted limitation, rule 7):
+# ORDER BY created_at ASC, id ASC LIMIT 1.
+_FIND_ACTIVE_BY_NAME_SQL = sa.text(
+    "SELECT id::text AS id, name, source_type, status "
+    "FROM sources "
+    "WHERE project_id = :project_id AND deleted_at IS NULL "
+    "AND lower(btrim(name)) = lower(btrim(:name)) "
+    "ORDER BY created_at ASC, id ASC "
+    "LIMIT 1"
+)
 
 
 def _is_lock_timeout(exc: sa_exc.DBAPIError) -> bool:
@@ -131,3 +148,33 @@ class SQLASourceRepository(SourceRepositoryPort):
         return DeletedSourceRef(
             id=row[0], storage_key=row[1], source_type=row[2], legacy_filename=row[3]
         )
+
+    async def find_active_by_name(self, project_id: str, name: str) -> ActiveSourceRef | None:
+        """SELECT the deterministically-chosen active source matching ``name``.
+
+        source-duplicate-detection design.md D1/D2. ``lower(btrim(...))`` is
+        applied to BOTH the stored ``name`` and the caller-supplied needle —
+        the ONLY normalization anywhere in the backend (I-DUP-5): there is no
+        Python-side ``.strip().lower()`` equivalent, so lookup and re-check
+        can never diverge by construction.
+
+        APPLICATION-LEVEL ONLY (accepted limitation, rule 7): this check is
+        NOT backed by a unique constraint or index. No DB migration is added
+        in this iteration, and no retroactive dedup runs over existing rows —
+        two sources with the same normalized name may already coexist. When
+        that happens, ``ORDER BY created_at ASC, id ASC LIMIT 1`` makes the
+        match DETERMINISTIC (design.md D2): the same query always returns the
+        same row for the same inputs, so a conflict a caller detects and later
+        confirms resolving cannot silently target a DIFFERENT row between the
+        two requests. Two concurrent creates racing the same name can still
+        both pass this lookup and both commit (TOCTOU, documented — see
+        ``tests/integration/test_duplicate_name_race.py`` — not a defect this
+        change resolves).
+        """
+        result = await self._conn.execute(
+            _FIND_ACTIVE_BY_NAME_SQL, {"project_id": project_id, "name": name}
+        )
+        row = result.fetchone()
+        if row is None:
+            return None
+        return ActiveSourceRef(id=row[0], name=row[1], source_type=row[2], status=row[3])

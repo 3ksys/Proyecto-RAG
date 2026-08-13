@@ -51,6 +51,36 @@ class DeletedSourceRef:
     legacy_filename: str | None
 
 
+@dataclass(frozen=True)
+class ActiveSourceRef:
+    """Row data returned by ``find_active_by_name()`` (source-duplicate-detection).
+
+    Represents the FIRST active (``deleted_at IS NULL``) row whose name matches
+    the lookup's normalized comparison (design.md D1) within a project, when at
+    least one such row exists. Because there is no unique constraint on
+    ``sources.name`` (design.md D2 — no retroactive dedup, no DB migration in
+    this iteration), MORE than one row can match; ``id``/``name``/``source_type``/
+    ``status`` are always read from the SAME deterministically-chosen row
+    (``ORDER BY created_at ASC, id ASC LIMIT 1``), never an arbitrary one, so a
+    caller who reads a conflict and later confirms it targets a row that cannot
+    have silently swapped between the two requests.
+
+    Fields are DELIBERATELY narrow (I-DUP-3): only non-sensitive columns.
+    ``config`` — which can hold ``api_key`` for an ``openproject`` source
+    (``sources.py:219-229``) — MUST NEVER be selected by the query that
+    produces this dataclass.
+
+    ``id`` is ``id::text``, canonical, read from the row itself (mirrors
+    ``DeletedSourceRef.id``'s RISK-001 correction) — never echoed from the
+    caller-supplied search term.
+    """
+
+    id: str
+    name: str
+    source_type: str
+    status: str
+
+
 class SourceLockTimeoutError(Exception):
     """Raised by ``soft_delete()`` when the row lock is not acquired in time (CF-2).
 
@@ -135,4 +165,49 @@ class SourceRepositoryPort(abc.ABC):
             SourceLockTimeoutError: the row lock was not acquired within
                 ``Settings.delete_lock_timeout_ms`` (CF-2) — a concurrent
                 ingest job's Fence B holds it. The caller maps this to 409.
+        """
+
+    @abc.abstractmethod
+    async def find_active_by_name(self, project_id: str, name: str) -> ActiveSourceRef | None:
+        """Return the deterministically-chosen active source matching ``name``.
+
+        source-duplicate-detection design.md D1/D2. The match is:
+          - Scoped to ``project_id`` (never cross-project).
+          - Case-insensitive and trim-insensitive (``lower(btrim(...))`` on
+            BOTH sides of the comparison — design.md D1: the SAME SQL
+            expression is the ONLY normalization in the whole backend,
+            I-DUP-5 — never re-implement this comparison in Python).
+          - Restricted to ``deleted_at IS NULL`` — a soft-deleted source is
+            never a duplicate.
+          - Deterministic when MORE than one row matches:
+            ``ORDER BY created_at ASC, id ASC LIMIT 1``. There is NO unique
+            constraint on ``(project_id, name)`` (accepted limitation, rule
+            7 — this iteration does not add a DB migration or a retroactive
+            dedup pass), so duplicate rows can already exist; without a
+            total order the row returned here could differ between the
+            request that DETECTS a conflict and the request that CONFIRMS
+            resolving it, silently redirecting the user's decision to a
+            different row than the one they saw (design.md D2).
+
+        Implementations MUST run inside an already-open transaction with the
+        tenant GUC already set by the caller (same contract as ``insert()``
+        and ``soft_delete()``) and MUST select ONLY ``id, name, source_type,
+        status`` (I-DUP-3) — NEVER ``config``, which can hold ``api_key`` for
+        an ``openproject`` source.
+
+        This check is APPLICATION-level only (rule 7): no unique constraint
+        backs it in the database, so two concurrent creates racing the same
+        name can both pass this lookup and both commit — an accepted,
+        documented limitation (see
+        ``tests/integration/test_duplicate_name_race.py``), not a defect this
+        change resolves.
+
+        Args:
+            project_id: UUID string of the project to scope the search to.
+            name: The candidate name, as typed by the caller (untrimmed,
+                any case) — normalization happens entirely in SQL.
+
+        Returns:
+            ``ActiveSourceRef`` for the matched row, or ``None`` when no
+            active source in this project matches.
         """
