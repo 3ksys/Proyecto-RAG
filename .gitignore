@@ -78,3 +78,10 @@ dist/
 # they are ingested locally but MUST NOT be committed (client data + repo bloat).
 # =============================================================================
 apps/backend/sample-docs/
+
+# Skill registry (gentle-ai) — generated index, regenerate with
+# `gentle-ai skill-registry refresh --force`. Machine-local: the paths inside
+# point at each workstation own skills directories, so committing it creates
+# noise diffs and leaks local layout.
+.atl/skill-registry.md
+.atl/.skill-registry.cache.json
