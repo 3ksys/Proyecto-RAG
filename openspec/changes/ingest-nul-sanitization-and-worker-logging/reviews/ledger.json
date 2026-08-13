@@ -1,0 +1,118 @@
+{
+  "review": "implementation (code) — ingest-nul-sanitization-and-worker-logging",
+  "change": "ingest-nul-sanitization-and-worker-logging",
+  "target": {
+    "branch": "feat/ingest-nul-and-logging",
+    "base": "origin/dev @ 0d7800d",
+    "commits": [
+      "83bc7cb — feat(backend): configurar logging estandar en API y worker (I-LOG-1)",
+      "8d227dd — feat(backend): sanear NUL en la ingesta antes de persistir (I-NUL-1)",
+      "29099b3 — feat(sources): clasificar el fallo de persistencia con copy accionable"
+    ],
+    "diffstat": "17 files, +1109/-7",
+    "authored_production_lines": 222,
+    "authored_test_lines": 887,
+    "note": "openspec/changes/ingest-nul-sanitization-and-worker-logging/ intentionally uncommitted; docs/planning/integracion-sales-pipeline-rag.md is the user's own pre-existing dirty file, untouched."
+  },
+
+  "tier": "Medium",
+  "tier_reasoning": "222 authored PRODUCTION lines, measured under the CLAUDE.md amendment of 2026-08-13 (tests/fixtures/generated excluded, because a large test body reduces risk). 80% of the 1109-line diff is tests. Below the 400 threshold; touches no auth, payments, permissions or data deletion; wakes no dead code; introduces no build-time or runtime network dependency. → exactly ONE lens.",
+  "calibration_note": "The design estimated ~67 production lines; the actual is 222 — more than triple. The lens was told this explicitly, because a low estimate invites less scrutiny and a 'Medium tier' label can read as permission to skim. Worth recording: this is the first change in this project where the production-line estimate was off by 3x, and the tier was still correct.",
+
+  "policy": {
+    "lenses_selected": ["review-reliability"],
+    "lens_selection_reasoning": "Dominant risk is behaviour and determinism: a logging probe whose whole purpose is emission (this project already shipped RESIL-005, a probe that passed its caplog test and never printed) and a text-identity invariant across two stores.",
+    "lens_sweeps_run": 1,
+    "refuter_consumed": false,
+    "refuter_reasoning": "The one severe finding (RELI-001) is `deterministic` — corroborated by its own code proof, including the target file's OWN comment declaring the handler catches StorageError. Per the contract, deterministic severes never see a refuter.",
+    "budget_remaining": "one correction transaction, then one scoped fix-delta validator"
+  },
+
+  "evidence": {
+    "provenance": "Every gate re-run FIRST-HAND by the orchestrator. Three agent green-claims were false earlier in this project, and two apply agents died mid-flight leaving [x] marks that could not be trusted.",
+    "backend_suite": "1206 passed, 1 skipped, exit 0 (KB_REQUIRE_INTEGRATION=1, 455s)",
+    "frontend_suite": "46 files, 478 passed, 2 skipped",
+    "coverage": "86.73 / 82.32 / 87.05 / 88.53 — all four thresholds pass",
+    "static_gates": "ruff check passed; ruff format --check 253 files; mypy src 124 files 0 issues; lint-imports 3 kept / 0 broken",
+    "mutation_proofs_run_by_the_orchestrator": [
+      "Unit 1: commenting out the worker's `configure_logging` call failed EXACTLY 3 tests — the regression gate, the real-INFO-emission test, and the ordering test. Restored, re-confirmed green.",
+      "Unit 2: removing `sanitize_text(text)` from the choke point failed ALL 4 invariant tests while the 5 pure-sanitizer tests stayed GREEN. That separation is the useful part: it proves some tests guard the function and others guard that it is WIRED where it must be."
+    ],
+    "what_the_mutations_could_not_prove": "A mutation proves a test is non-vacuous for the mutation applied. It does not prove the suite covers the behaviour's edges. All three findings below live in exactly that gap — which is why the lens was pointed at it."
+  },
+
+  "counts": { "severe": 1, "severe_deterministic": 1, "severe_inferential": 0, "info": 3, "insufficient": 0 },
+  "frozen": true,
+
+  "corroborated_severe": [
+    {
+      "id": "RELI-001",
+      "severity": "CRITICAL",
+      "evidence_class": "deterministic",
+      "location": "apps/backend/src/mobeats_kb/infrastructure/workers/ingest.py:281 (producer), :196-261 (handler scope); apps/frontend/components/molecules/SourceList.tsx:119-120 (copy)",
+      "claim": "The `persistence_failed` sentinel is applied to EVERY exception escaping the `try` opened at `ingest.py:196` — and that block begins BEFORE parsing. It wraps `set_tenant_guc` (`:201`), the S3 download `get_object` (`ingest_document.py:200`) and the canonical `put_object`. So a missing raw object or a bucket-permission error now yields `persistence_failed`, and the user is shown copy asserting the file WAS read.",
+      "orchestrator_verified": [
+        "`ingest.py:186-194` — the module's OWN comment says the try exists so that **StorageError** and DB errors also mark the source failed. It is explicitly a storage-error handler.",
+        "`ingest.py` opens the `try` at :196; `ingest_document.py:200` `get_object` runs at step 2; `parse` is at `:230`; `sanitize_text` at `:258`. The download is inside the wrapped block and before parsing.",
+        "`SourceList.tsx:120` — the copy reads \"Leímos el archivo pero no pudimos guardar su contenido. Volvé a subir el mismo archivo y elegí «Sobrescribir» para reintentar.\""
+      ],
+      "failure_scenario": "An S3 IRSA policy regression makes `get_object` raise `StorageError(\"AccessDenied\")`. Nothing was read and nothing was ever going to be saved. The user is told the file was read successfully and instructed to re-upload with «Sobrescribir» — a recovery action that will fail identically every time, because the defect is bucket permissions.",
+      "why_it_is_severe": "THIS IS THE SAME DEFECT CLASS THE CHANGE SET OUT TO FIX, RELOCATED RATHER THAN ELIMINATED. We replaced a useless message (\"error inesperado\") with a FALSE message plus a FUTILE instruction. A user following it burns time re-uploading a file that will fail on the same permission error, and an operator reading the code sees a name that says \"persistence\" for a download failure.",
+      "spec_conflict": "`specs/sources-management/spec.md:11-12` scopes the sentinel to \"a failure raised by `persist_chunks` (e.g. a Postgres INSERT rejection…)\". The implementation is materially BROADER than the requirement it claims to satisfy. `design.md:160` did acknowledge width for \"persistencia, embeddings, storage\" and judged it acceptable — but that reasoning covered only POST-PARSE sites, and did not notice that the copy the same design mandates (`design.md:157`, \"Leímos el archivo…\") makes an affirmative claim about parsing having succeeded. Design breadth and copy wording are mutually inconsistent.",
+      "test_gap": "`test_failure_code_classifies_persist_chunks_failure_as_dedicated_sentinel` (`test_list_sources_endpoint.py:477-484`) tests ONLY the pure string classifier with a hand-written prefix. NO test drives `run_ingest_source` with a failing `get_object` and asserts the resulting code, so nothing would fail if this mislabeling were removed or inverted. The existing `(\"failed\", \"ConnectionResetError(104, …)\", \"unknown\")` case at `:444` still passes only because the raw string lacks the prefix — in production that same error, raised inside the worker, now GETS the prefix.",
+      "required_fix": "Narrow the sentinel to post-parse failures, or split the copy so a pre-parse failure gets an honest message. Two shapes to weigh: (a) apply the prefix only for exceptions raised after `parse` succeeded — needs a marker the outer handler can read, since the handler cannot otherwise know how far the pipeline got; or (b) keep the single handler but classify `StorageError` separately (it is already a distinct exception type — see `ingest.py:186-194`) into its own code with copy that says the file could not be retrieved. **Either way, add a test that drives `run_ingest_source` with a failing `get_object` and asserts the code** — that absence is why this shipped."
+    }
+  ],
+
+  "info_findings": [
+    {
+      "id": "RELI-002",
+      "severity": "WARNING",
+      "evidence_class": "deterministic for the coverage/type gap; inferential for the crash consequence (reasoned from `logging.Logger.setLevel` semantics, not executed)",
+      "location": "apps/backend/src/mobeats_kb/api/logging_config.py:45,67; apps/backend/tests/unit/observability/test_logging_bootstrap.py:67,81,85,105",
+      "claim": "`configure_logging` is NEVER tested with a `str` level — the only type production passes. Orchestrator verified: all four direct test calls pass `logging.INFO` (an int), while both production sites pass `settings.log_level` (a str): `main.py:98` and `worker_settings.py:353`. `Settings.log_level` is a free-form `str` with no validator or `Literal` constraint.",
+      "failure_scenario": "An operator sets `LOG_LEVEL=info` (lowercase) or `LOG_LEVEL=DEBUGG` during an incident — exactly the knob `design.md:70` advertises as \"permite subir a WARNING por env sin redeploy\". `Logger.setLevel` rejects an unknown level name with `ValueError: Unknown level`. Because the API's call runs at MODULE IMPORT (`main.py:98`), the ValueError propagates during import and the API process fails to start.",
+      "why_it_matters": "This is the change's own operational escape hatch, and it is the one input class with zero coverage. The spec compounds it: `specs/logging-bootstrap/spec.md:30,37,45` prescribe scenarios in terms of `configure_logging(level=logging.INFO)`, encoding the int form into the requirement while the production contract is `str`. No test covers lowercase, unknown name, empty string, or numeric-string level."
+    },
+    {
+      "id": "RELI-003",
+      "severity": "WARNING",
+      "evidence_class": "deterministic",
+      "location": "apps/backend/tests/unit/observability/test_bootstrap_invocation.py:383-423; absent counterpart for api/main.py",
+      "claim": "The API composition root has NO runtime logging-tree gate — only an AST order check. `design.md:123-130` requires BOTH forms for the API and states the AST form \"es un complemento del orden, NUNCA un sustituto del gate del árbol\", naming the runtime `importlib.reload(api.main)` form as \"el gate real\". Only the AST test exists. Orchestrator verified: `importlib.reload` appears in two test files, but both runtime tree gates exercise `_worker_startup` — the WORKER root. No test reloads `api.main` with root reset and asserts the resulting tree.",
+      "failure_scenario": "Someone refactors `main.py:98` behind a condition false in the deployed configuration, moves it below a `logger.info`, or wraps it in a swallowing `try/except`. The AST test still passes — the `ast.Call` node is present, its `lineno` still precedes `configure_otel`, and it is still outside `lifespan`. The API ships mute again: `sources.py:479` (the only positive confirmation an upload reached S3) and `:1121,1144` (the entire success half of the delete audit trail) go silent, with a green suite.",
+      "why_it_matters": "That is precisely the RESIL-005 failure mode this change exists to prevent, on the composition root with the weaker gate. The AST test asserts syntactic presence and position, not emitted effect — implementation-centric where the design demanded behaviour-centric. The worker has three discriminating tests; the API has one structural test that a semantically-breaking refactor survives."
+    },
+    {
+      "id": "RELI-004",
+      "severity": "SUGGESTION",
+      "evidence_class": "deterministic",
+      "location": "specs/ingestion-pipeline/spec.md:84; specs/sources-management/spec.md:57,65; tasks.md:85-90",
+      "claim": "Three spec-named `_Verificación_` tests do not exist under those names. Two are naming drift only — the frontend behaviours ARE covered at `SourceList.test.tsx:212,233`. The third has NO equivalent: `test_document_with_nul_ingests_successfully_after_sanitization`, the only end-to-end scenario asserting a NUL document reaches `status == completed`. The closest tests assert `result is None` and no-NUL-in-chunks (`test_ingest_document_nul_sanitization.py:154-157`), never that `update_source_status(source_id, \"completed\")` was reached with NUL input. Separately, tasks 3.4/3.6/3.9 are `[ ]` while their code is committed.",
+      "why_it_matters": "Low user impact — the choke-point tests are genuinely discriminating and the success path is covered transitively. Recorded because the traceability table is what a future maintainer trusts to know what is verified, and it currently OVERSTATES coverage for the one requirement (`spec.md:83`, \"la Source termina en estado completed\") whose assertion is missing."
+    }
+  ],
+
+  "checked_and_held_not_findings": [
+    "The sanitize/guard ordering is correct and directly tested — `sanitize_text` at `ingest_document.py:258` precedes the `no_text_extracted` guard at `:260`, pinned by `test_ingest_document_nul_sanitization.py:215-267` asserting the exact pre-existing message and `status_updates` equality, so a sanitize-after-guard move fails.",
+    "Chunking operates on sanitized text — `:274` consumes the reassigned `text`.",
+    "The `reset_root_handlers` fixture fix is complete: `saved_level` captured at `:44`, `setLevel(WARNING)` at `:46`, restored at `:49`, and its docstring names the order-contamination failure mode it closes. This was a real find by the apply agent — resetting only handlers let a prior test's `root.level=INFO` make the gate pass FALSELY when the file ran as a whole.",
+    "Idempotency IS genuinely tested (`test_logging_bootstrap.py:74-88`), and `_reset_log_configured_for_tests` is called in all five tests that need it.",
+    "The double emission is documented prominently at `logging_config.py:23-30` with an explicit \"NO reportar como bug\", and nothing asserts single emission (which would have made the accepted cost a latent test failure).",
+    "The I-NUL-1 invariant test DOES discriminate the both-adapters case: it captures what the use case HANDS each port via fakes, asserting text both equal AND NUL-free per chunk id — sanitizing in both adapters would leave the captured hand-off text still containing NUL and fail the `\"\\x00\" not in pg_text` assertions independently of the equality check. Both halves are load-bearing.",
+    "The frontend pairing test discriminates BOTH directions — `/sobrescribir/i` fails if the copy ships generic, `not.toHaveTextContent(/error inesperado/i)` fails if the key is missing. Unrecognized-code degradation survives via three separate tests including a never-seen future code.",
+    "`test_parsers_do_not_sanitize_nul_themselves.py` asserts NUL SURVIVES parsing — it fails if anyone adds parser-level sanitization, which is the guard that keeps the choke point single.",
+    "NUL word-merging (`so\\x00ware` → `soware`) is the documented consequence of delete-not-replace (`proposal.md:41`, business rule 3) — a recorded decision, not an accident."
+  ],
+
+  "explicitly_out_of_scope_not_findings": [
+    "Sanitizing U+0000 only — other C0 controls deliberately excluded by user decision (stripping them would silently alter client document text the RAG later quotes).",
+    "Recovery via the existing overwrite path with no retry button — the unsignposted-recovery cost is recorded.",
+    "Plain-text log format — structured/JSON deferred; verified nothing injects trace_id today.",
+    "The double emission as a design choice.",
+    "DOCX being unable to carry a raw NUL — XML 1.0 forbids the codepoint, so both the write and read paths reject it before text exists. Narrows what 'all three parsers can carry NUL' means in practice; discovered by the apply agent.",
+    "FIX-1, RISK-002, the 14 deferred findings from source-duplicate-detection, and the bloque-7 toggle deviation."
+  ],
+
+  "lens_limitations_stated": "The lens had no Bash, so every claim rests on code reading. RELI-001, RELI-003, RELI-004 and the coverage/type half of RELI-002 are proven from file:line alone; RELI-002's crash consequence is reasoned from `logging.Logger.setLevel` semantics and marked inferential. Non-reliability concerns (security, permissions, architecture) were out of lens and NOT assessed — acceptable here because the tier classification found no signal in those categories."
+}

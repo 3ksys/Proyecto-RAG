@@ -1,0 +1,137 @@
+{
+  "review": "implementation (code) — ingest-nul-sanitization-and-worker-logging",
+  "change": "ingest-nul-sanitization-and-worker-logging",
+  "state": "approved",
+  "lineages": 1,
+
+  "store_authority_disclaimer": "AUTHORITATIVE-STORE CAVEAT. The bounded-review contract names `<git-common-dir>/gentle-ai/review-transactions/v1/{lineage-id}/` as the sole authoritative append-only CAS state and requires lifecycle gates to validate receipts with the native `review-validate` tool. THAT TOOLING IS NOT AVAILABLE IN THIS SESSION: no CAS chain, no chain-bundle.json, no content-addressed predecessor chain to a `review/start` genesis was written. This file is the OpenSpec MIRROR ONLY. Per the contract's own fallback clause, NO durable receipt reuse may be claimed from it — a future lifecycle gate must treat it as `missing` and start a fresh explicit `review/start(target)`, or the CAS tooling must be installed first.",
+
+  "target": {
+    "branch": "feat/ingest-nul-and-logging",
+    "base": "origin/dev @ 0d7800d",
+    "commits": [
+      "83bc7cb — feat(backend): configurar logging estandar en API y worker (I-LOG-1)",
+      "8d227dd — feat(backend): sanear NUL en la ingesta antes de persistir (I-NUL-1)",
+      "29099b3 — feat(sources): clasificar el fallo de persistencia con copy accionable",
+      "a096472 — fix(sources): distinguir el fallo de descarga del de persistencia (RELI-001)",
+      "2ee3497 — test(observability): agregar el gate de arbol de logging en runtime para la API (RELI-003)",
+      "2335744 — docs(backend): corregir dos afirmaciones falsas del comentario y las citas podridas"
+    ],
+    "out_of_target": "`docs/planning/integracion-sales-pipeline-rag.md` is the user's own pre-existing dirty file, untouched throughout. `openspec/changes/ingest-nul-sanitization-and-worker-logging/` is committed separately as the SDD artifacts."
+  },
+
+  "tier_classification": {
+    "tier": "Medium",
+    "authored_total": 1109,
+    "authored_production": 222,
+    "authored_tests": 887,
+    "measured_under": "the CLAUDE.md amendment of 2026-08-13 — production lines only; tests, fixtures and generated files excluded because a large test body reduces risk rather than adding it.",
+    "reasoning": "222 production lines is below the 400 threshold; the change touches no auth, payments, permissions or data deletion, wakes no dead code, and adds no build-time or runtime network dependency. → exactly ONE lens.",
+    "calibration_note": "The design estimated ~67 production lines; the actual was 222 — off by more than 3x. The lens was told this explicitly, because a low estimate invites less scrutiny and a 'Medium tier' label can read as permission to skim. The tier was still correct, and the single lens found a CRITICAL. Worth recording as evidence that the corrected measure works: under the OLD rule this 1109-line diff (80% tests) would have gone to tier High and cost four lens sweeps to find the same defect."
+  },
+
+  "policy": {
+    "lenses_selected": ["review-reliability"],
+    "lens_selection_reasoning": "Dominant risk was behaviour and determinism — a logging probe whose entire purpose is emission (this project already shipped RESIL-005, a probe that passed its caplog test and never printed) and a text-identity invariant across two stores.",
+    "lens_sweeps_run": 1,
+    "refuter_consumed": false,
+    "refuter_reasoning": "The one severe finding was `deterministic`, corroborated by its own code proof — including the target file's OWN comment declaring the handler catches StorageError. Per the contract, deterministic severes never see a refuter.",
+    "correction_transactions": 1,
+    "scoped_validators": 1,
+    "budget_remaining": "NONE. Both the single correction and the single scoped validator are spent. Any new severe finding requires a NEW lineage via an explicit `review/start(target)`.",
+    "standing_rule_applied": "Fix the severe findings, defer the informational — agreed with the user after `sources-debt-paydown`. Here: 1 CRITICAL fixed, 1 WARNING promoted into the correction on the RESIL-004 precedent, 2 informational deferred."
+  },
+
+  "evidence": {
+    "provenance": "Every gate re-run FIRST-HAND by the orchestrator, never taken from an agent report. Three agent green-claims were false earlier in this project, and two apply agents died mid-flight leaving `[x]` marks that could not be trusted.",
+    "backend_suite": "1213 passed, 1 skipped, exit 0 (KB_REQUIRE_INTEGRATION=1, 417s)",
+    "frontend_suite": "46 files, 479 passed, 2 skipped",
+    "coverage": "86.73 / 82.32 / 87.05 / 88.53 — all four thresholds pass",
+    "static_gates": "ruff check passed; ruff format --check 254 files; mypy src 124 files 0 issues; lint-imports 3 kept / 0 broken",
+    "gate_source": ".gitlab/ci/lint.yml — run verbatim from the job `script:` blocks. A self-assembled subset previously let a `lint:backend` failure reach the pipeline on `ruff format --check .`.",
+    "progression": "origin/dev 1136 backend → 1206 after the three implementation units → 1213 after the correction. Every count measured at a named commit; the word 'baseline' is deliberately avoided because two agents used it to mean different things earlier in this project and their stated deltas misread."
+  },
+
+  "mutation_proofs_run_by_the_orchestrator": [
+    "Unit 1 (logging): commenting out the worker's `configure_logging` call failed EXACTLY 3 tests — the regression gate, the real-INFO-emission test, and the ordering test.",
+    "Unit 2 (sanitization): removing `sanitize_text(text)` from the choke point failed ALL 4 invariant tests while the 5 pure-sanitizer tests stayed GREEN. That separation is the useful part — it proves some tests guard the function and others guard that it is WIRED where it must be.",
+    "RELI-003's contrast, the decisive one: with `configure_logging` placed behind a false condition (AST node preserved, effect removed) the NEW runtime tree gate FAILED while the OLD AST gate PASSED. That is the finding in one line — a gate a semantically-breaking refactor survives is not a gate."
+  ],
+
+  "severe_findings_resolved": [
+    {
+      "id": "RELI-001",
+      "severity": "CRITICAL",
+      "was": "`persistence_failed` was applied to EVERY exception escaping the `try` at `ingest.py:196` — and that block opens BEFORE parsing, wrapping `set_tenant_guc`, the S3 download `get_object` and the canonical `put_object`. So an S3 `AccessDenied` produced copy reading \"Leímos el archivo pero no pudimos guardar su contenido. Volvé a subir el mismo archivo y elegí «Sobrescribir»\". Nothing was read, and the retry fails identically because the defect is bucket permissions.",
+      "why_it_was_severe": "THE SAME DEFECT CLASS THE CHANGE SET OUT TO FIX, RELOCATED RATHER THAN ELIMINATED — and arguably worse: before, the user did not know what to do; after, they did something that could not work. The file's own comment gave it away (`ingest.py:186-194` says the try exists so `StorageError` also marks the source failed).",
+      "how_it_escaped": "The design DID acknowledge the sentinel was wide ('persistencia, embeddings, storage') and judged it acceptable — but that reasoning covered only POST-PARSE sites and never noticed that the copy the same design mandates asserts parsing succeeded. Breadth and wording each looked reasonable in isolation. And the only test exercised the pure string classifier with a hand-written prefix, so nothing failed when the sentinel was applied to pre-parse failures.",
+      "fix": "Split by EXCEPTION TYPE, not by a 'how far did the pipeline get' marker — so no marker can drift. `except StorageError` at `ingest.py:294` sits above the generic `except Exception` at `:326` (AST-verified order), writing a new `STORAGE_FAILURE_PREFIX` classified to `storage_failed`, with honest copy: \"No pudimos recuperar el archivo almacenado, así que no llegamos a leerlo. Es un problema del almacenamiento, no del archivo: avisale al equipo con el identificador de abajo.\" It does not claim the file was read and does not instruct a futile re-upload.",
+      "the_test_that_was_missing": "A new file drives the REAL `run_ingest_source` with a failing `get_object`. Validator mutation-probed it: swapping the prefix in the new branch failed 4 of 5 tests. `_NeverCalledParser` enforces the pre-parse property by construction. And a `test_post_parse_failure_still_classifies_as_persistence_failed` case guards against 'fixing' this by deleting the sentinel — which would have been the easy wrong answer.",
+      "validator_disposition": "CONFIRMED FIXED"
+    },
+    {
+      "id": "RELI-003",
+      "severity": "WARNING — promoted into the correction",
+      "was": "`design.md:123-130` required BOTH gate forms for the API and stated the AST form is \"un complemento del orden, NUNCA un sustituto del gate del árbol\". Only the AST test existed. Both runtime tree gates exercised `_worker_startup` — the WORKER root. No test reloaded `api.main` with root reset and asserted the resulting tree.",
+      "why_promoted_above_its_severity": "Structurally IDENTICAL to `RESIL-004` in the previous change — a finding deferred as a WARNING that then blocked the user's happy path in production. A gate a semantically-breaking refactor survives is not a gate. Someone could put `main.py:98` behind a condition false in deployment and the API would ship mute again with a green suite: that is the RESIL-005 failure mode, on the composition root with the weaker guard.",
+      "fix": "A runtime tree gate for the API that reloads the real `api.main` with root handlers cleared and level forced to WARNING, resets the idempotency guard, mocks only `configure_otel`, and asserts `getEffectiveLevel() <= INFO` plus a handler in the chain. No `caplog`.",
+      "validator_disposition": "CONFIRMED FIXED"
+    }
+  ],
+
+  "the_correction_agent_corrected_the_orchestrator": "I asked it to mutate by commenting out `main.py:98` and report whether the AST test still passed. It ran that, observed BOTH gates fail (commenting deletes the `ast.Call` node), and told me the mutation DOES NOT DEMONSTRATE THE FINDING. It then ran the sharper one — the call behind a false condition, which preserves the node, its `lineno` ordering and its position outside `lifespan` — and got the real contrast: new gate FAILED, AST gate PASSED. My mutation design was wrong; its judgement was right. That is the difference between executing an instruction and understanding what it proves.",
+
+  "fix_caused_findings_and_their_resolution": [
+    {
+      "id": "FIXVAL-001",
+      "severity": "WARNING",
+      "was": "The correction's own new comment on the generic handler claimed it is \"Reached only when the parse ALREADY succeeded\". FALSE for pre-parse non-`StorageError` paths: `session.connection()`/`set_tenant_guc`, Fence A's `is_source_deleted`, and the `pending_transcription` status write all run before `parse` and raise `DBAPIError`/`OperationalError`/`InFailedSQLTransaction` — none of which is a `StorageError`, so none is caught by the branch above. For those, `persistence_failed`'s copy is inaccurate in exactly the way RELI-001 described.",
+      "note": "This is the FOURTH consecutive pass across two changes where a correction introduced a new false claim while fixing one. It is the most reliable defect class in this codebase, and the countermeasure that keeps working is assigning someone to verify every NEW comment against the code rather than trusting the correcting agent's own account.",
+      "resolution": "Commit `2335744`. The claim was replaced with what the code actually guarantees, naming the residual DB-error class explicitly rather than papering over it — including WHY closing it needs a different mechanism than an exception-type split (the same `DBAPIError` can be raised before OR after the parse, so no type discriminates it). Recorded, not silently dropped."
+    },
+    {
+      "id": "FIXVAL-002",
+      "severity": "WARNING",
+      "was": "Three `file:line` citations introduced by the correction pointed at the wrong lines: `sources.py:479` cited as the upload-to-S3 confirmation (`:479` is `yield data` inside `_once`), and `:1121`/`:1144` cited as the delete audit trail (a comment and an `except` body).",
+      "the_part_that_is_mine": "Those strings are VERBATIM from the frozen ledger's own RELI-003 `failure_scenario` — which the orchestrator wrote. The agent copied them faithfully. The drift originated upstream, in my finding, and propagated into source by transcription. A citation I did not verify became a false comment in someone else's code.",
+      "resolution": "Commit `2335744`. Corrected to `:510`, `:1152` and `:1175`, each verified by reading the line and confirming it is a real `logger.info(` call. Zero stale citations remain in the file."
+    }
+  ],
+
+  "deferred_by_decision": [
+    {
+      "id": "RELI-002",
+      "severity": "WARNING",
+      "item": "`configure_logging` is never tested with a `str` level — the only type production passes. All four direct test calls pass `logging.INFO` (an int); both production sites pass `settings.log_level` (a str). `Settings.log_level` is a free-form `str` with no validator. `LOG_LEVEL=info` (lowercase) or a typo would raise `ValueError: Unknown level` at MODULE IMPORT in the API, so the process would fail to start.",
+      "why_it_still_matters": "This is the change's own operational escape hatch — the knob the design advertises for raising verbosity during an incident without a redeploy — and it is the one input class with zero coverage. The spec compounds it by prescribing scenarios in terms of the int form while production uses `str`. Deferred because no one exercises this input today, but it is the deferred item most likely to bite, and it would bite at the worst moment: mid-incident."
+    },
+    {
+      "id": "RELI-004",
+      "severity": "SUGGESTION",
+      "item": "Three spec-named `_Verificación_` tests do not exist under those names. Two are naming drift only (the frontend behaviours ARE covered under different names). The third has no equivalent: the only end-to-end scenario asserting a NUL document reaches `status == completed`. Also tasks 3.4/3.6/3.9 are `[ ]` while their code is committed.",
+      "why_it_matters": "Low user impact — the choke-point tests are genuinely discriminating and the success path is covered transitively. Recorded because the traceability table is what a future maintainer trusts to know what is verified, and it currently OVERSTATES coverage for the one requirement whose assertion is missing."
+    }
+  ],
+
+  "accepted_limitations": [
+    "Sanitizes `U+0000` ONLY. Other C0 controls, lone surrogates and `\\ufffe`/`\\uffff` are deliberately out of scope — user decision: they are ugly but harmless, and stripping them would silently alter client document text the RAG later quotes.",
+    "NUL is DELETED, not replaced — so `so\\x00ware` becomes `soware`, not `so ware`. Documented consequence of delete-not-replace, recorded as business rule 3.",
+    "Recovery of an already-failed source uses the EXISTING overwrite path. No retry endpoint, no button. Verified it works (the name lookup filters only `deleted_at IS NULL`, no status filter), but the `failed` row offers only «Eliminar», so the path exists and is UNSIGNPOSTED. That is why the `persistence_failed` copy names it explicitly.",
+    "Plain-text log format. Structured/JSON deferred; verified nothing injects `trace_id` today (zero matches for `LoggingInstrumentor`). Tension with PRD §7.1's \"logs correlacionados\" recorded: plain satisfies 'emitted', not 'correlated'.",
+    "DOUBLE EMISSION IS EXPECTED, NOT A BUG. Neither `arq` nor `uvicorn` sets `propagate=False`, so once root has a handler their records surface twice. Documented prominently at `logging_config.py:23-30` with an explicit 'NO reportar como bug', and nothing asserts single emission (which would have made the accepted cost a latent test failure).",
+    "DOCX cannot carry a raw NUL at all — XML 1.0 forbids the codepoint, so both the write and read paths reject it before text exists. Narrows what 'all three parsers can carry NUL' means in practice.",
+    "The residual pre-parse DB-error class described in FIXVAL-001 still maps to `persistence_failed`. Named in the code rather than closed, because no exception type discriminates it."
+  ],
+
+  "process_notes": [
+    "TWO apply agents died mid-flight in this change's history — one stalled with 600s of no progress mid-edit. In both cases the `[x]` marks were NOT trusted; the orchestrator established the real state from git and the filesystem, and finished the remaining work directly rather than relaunching an agent that would rebuild the same context.",
+    "The scoped fix-delta validator DISCLOSED that it wrote a one-line mutation into `ingest.py` to test discrimination and restored it with `git checkout --`, violating its own read-only contract. The orchestrator independently verified the restoration: `git diff HEAD` on that file returns zero lines and `git status --porcelain` matches the pre-validation baseline exactly. The disclosure was the right call; the violation was not. Future validators should be given the mutation results rather than the temptation to produce them.",
+    "The correction agent reported that its first RED failed for the WRONG reason (an incomplete fake missing `is_source_deleted`), fixed the fakes, and re-confirmed a genuine RED before writing any production line. That distinction matters: a RED for the wrong reason gives the feeling of TDD without the guarantee."
+  ],
+
+  "what_this_receipt_does_NOT_authorize": [
+    "It does NOT authorize a push, MR, or deploy — those are the user's.",
+    "It does NOT constitute a validated CAS receipt; see `store_authority_disclaimer`.",
+    "It does NOT cover RELI-002 or RELI-004, which remain open by decision."
+  ]
+}
