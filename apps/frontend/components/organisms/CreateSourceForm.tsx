@@ -25,12 +25,14 @@
 import { useState } from "react";
 import { SourceTypeSelector } from "@/components/atoms/SourceTypeSelector";
 import { SourceConfigFields } from "@/components/molecules/SourceConfigFields";
+import { DuplicateNameDialog } from "@/components/molecules/DuplicateNameDialog";
 import { useCreateSource } from "@/lib/api/useCreateSource";
 import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
+import { useSources } from "@/lib/api/useSources";
 import { useCan } from "@/lib/auth/useCan";
 import { useActiveProjectId } from "@/stores/projectStore";
-import type { SourceType, SourceConfig, SupportedFormat } from "@/types/api";
+import type { SourceType, SourceConfig, SupportedFormat, SourceSummary } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Required fields per source type — mirrors backend discriminated union
@@ -126,31 +128,54 @@ export function deriveDisplayName(filename: string): string {
   return filename.slice(0, lastDot);
 }
 
+// ---------------------------------------------------------------------------
+// Client precheck against the useSources cache (source-duplicate-detection,
+// task 3.8, spec precheck-cliente-no-autoritativo-via-cache-de-usesources).
+//
+// NON-AUTHORITATIVE: `useSources` (`["sources", projectId]`) has a 5-minute
+// staleTime, so a "no match" here proves nothing — it only saves a round
+// trip in the common case. The SAME trim/case-insensitive comparison as the
+// backend's `WHERE lower(btrim(name)) = lower(btrim(:name))` (design.md D1)
+// so a local "match" and the server's own match never disagree about
+// WHETHER two names collide (only about freshness).
+// ---------------------------------------------------------------------------
+
+function findCachedDuplicate(
+  attemptedName: string,
+  cachedSources: SourceSummary[] | undefined
+): SourceSummary | undefined {
+  if (!cachedSources || cachedSources.length === 0) return undefined;
+  const needle = attemptedName.trim().toLowerCase();
+  return cachedSources.find((s) => s.name.trim().toLowerCase() === needle);
+}
+
 // source-duplicate-detection (design.md D3): the SAME stable `type` URI the
 // backend's dedicated 409 handler returns (api/error_handlers.py). The
 // discriminant is `type`, NEVER the bare 409 status — DELETE already uses
 // 409 for an unrelated lock-timeout conflict (design.md D3's own note).
-// INTERIM copy: replaced by `DuplicateNameDialog` in Commit C.
+//
+// Commit C (task 3.3) REMOVES the Commit B / task 2.10 interim copy branch
+// from `submitErrorMessageFor` — a duplicate-name 409 now opens
+// `DuplicateNameDialog` INSTEAD of the generic banner (see
+// `isDuplicateConflict` below and its use in the JSX), so `errorType` is no
+// longer a parameter of this function at all.
 const DUPLICATE_SOURCE_NAME_PROBLEM_TYPE =
   "https://mobeats.io/problems/duplicate-source-name";
 
 function submitErrorMessageFor(
   status: number | null | undefined,
   maxBytes: number | undefined,
-  isTimeout: boolean,
-  errorType: string | null | undefined
+  isTimeout: boolean
 ): string {
   // Highest precedence — mirrors DeleteConfirmDialog's errorMessageFor, which
   // also checks `isTimeout` before any status branch. A timeout is NEVER a
   // confirmed rejection, so it must never fall through to committal copy.
+  // This precedence MUST survive the duplicate-conflict wiring below: a
+  // duplicate 409 is a CONFIRMED server response, a timeout is an UNKNOWN
+  // outcome, and `isDuplicateConflict` (below) is itself gated on
+  // `!activeIsTimeout` so the two can never both claim the same render.
   if (isTimeout) {
     return UPLOAD_TIMEOUT_COPY;
-  }
-  // Keyed on `type`, not `status === 409` alone (design.md D3) — an
-  // unrelated 409 (e.g. DELETE's lock timeout) carries no `type` extension
-  // and must NOT render this copy.
-  if (errorType === DUPLICATE_SOURCE_NAME_PROBLEM_TYPE) {
-    return "Ya existe una fuente activa con ese nombre en este proyecto. Elegí otro nombre e intentá de nuevo.";
   }
   if (status === 413) {
     return `El archivo supera el tamaño máximo permitido (${formatMaxBytesLabel(maxBytes)}). Elegí un archivo más chico y volvé a intentar.`;
@@ -186,6 +211,10 @@ export function CreateSourceForm() {
   } = useUploadSource();
   const { data: formatsData, isLoading: formatsIsLoading, isError: formatsIsError } =
     useSupportedFormats(activeProjectId);
+  // Non-authoritative client precheck (task 3.8) — read-only, never a
+  // network call this component triggers itself (useSources already runs
+  // elsewhere, e.g. SourcesPanel; this just reads its shared cache entry).
+  const { data: cachedSources } = useSources(activeProjectId);
 
   const [name, setName] = useState("");
   const [sourceType, setSourceType] = useState<SourceType>("google_drive");
@@ -193,6 +222,14 @@ export function CreateSourceForm() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [fileInputResetKey, setFileInputResetKey] = useState(0);
+  // source-duplicate-detection (task 3.5/3.8) — set ONLY by the client
+  // precheck (a cache hit found BEFORE any mutation is attempted). The
+  // server-driven conflict below needs no state of its own: it is derived
+  // directly from the active mutation's own reactive error each render.
+  const [precheckConflict, setPrecheckConflict] = useState<{
+    attemptedName: string;
+    existingSourceType: string | null;
+  } | null>(null);
 
   const isManual = sourceType === "manual";
   const activeIsPending = isManual ? uploadIsPending : isPending;
@@ -222,6 +259,51 @@ export function CreateSourceForm() {
   // only (design.md D5) — the JSON create path is untouched by this fix, and
   // `uploadError` is `null` whenever the active mutation is the create one.
   const activeIsTimeout = (uploadError as { timeout?: boolean } | null)?.timeout === true;
+  // Same structural cast, reading `.problem` (design.md D4, `ApiError`'s
+  // additive 5th constructor param) — the RFC 7807 extension members a
+  // duplicate-name 409 carries (`existing_source_id`, `existing_source_type`,
+  // `overwrite_available`, `suggested_name`).
+  const activeErrorProblem = activeIsError
+    ? (((isManual ? uploadError : error) as { problem?: Record<string, unknown> } | null)
+        ?.problem ?? null)
+    : null;
+
+  // A duplicate-name conflict is a CONFIRMED server response, never a
+  // timeout — `!activeIsTimeout` is redundant in practice (ApiTimeoutError
+  // has no `.type` at all, so `activeErrorType` would already be `null`),
+  // but is kept EXPLICIT so the timeout branch's highest-precedence
+  // guarantee in `submitErrorMessageFor` can never be undermined here by a
+  // future change to either check (see that function's comment).
+  const isServerDuplicateConflict =
+    activeIsError && !activeIsTimeout && activeErrorType === DUPLICATE_SOURCE_NAME_PROBLEM_TYPE;
+
+  // Unifies the two triggers (server 409 / client precheck) into ONE shape
+  // for `DuplicateNameDialog` — the server is authoritative and wins
+  // whenever both happen to be present (spec:
+  // "un 409 real del servidor MUST abrir el mismo diálogo incluso si el
+  // pre-chequeo local no detectó nada").
+  const duplicateDialogData = isServerDuplicateConflict
+    ? {
+        attemptedName: name.trim(),
+        existingSourceType:
+          (activeErrorProblem?.["existing_source_type"] as string | undefined) ?? null,
+        suggestedName:
+          (activeErrorProblem?.["suggested_name"] as string | null | undefined) ?? null,
+        canOverwrite: (activeErrorProblem?.["overwrite_available"] as boolean | undefined) ?? false,
+      }
+    : precheckConflict
+      ? {
+          attemptedName: precheckConflict.attemptedName,
+          existingSourceType: precheckConflict.existingSourceType,
+          // The precheck is non-authoritative (task 3.8): it cannot compute
+          // a suggested free name (only the server's bounded search, design.md
+          // D5, can) and MUST NOT claim overwrite is possible on stale local
+          // data alone — both actions stay hidden until a real 409 arrives.
+          suggestedName: null,
+          canOverwrite: false,
+        }
+      : null;
+  const duplicateDialogOpen = duplicateDialogData !== null;
 
   // No project selected yet — prompt the user to select one first
   if (!activeProjectId) {
@@ -295,6 +377,21 @@ export function CreateSourceForm() {
     e.preventDefault();
 
     if (!validate()) return;
+
+    // Non-authoritative client precheck (task 3.8) — BEFORE calling either
+    // mutation. A cache hit skips the round trip in the common case; a MISS
+    // proves nothing (the cache can be up to 5 minutes stale) and simply
+    // falls through to the real submit, where the server's own 409 remains
+    // the only authority.
+    const trimmedName = name.trim();
+    const cachedMatch = findCachedDuplicate(trimmedName, cachedSources);
+    if (cachedMatch) {
+      setPrecheckConflict({
+        attemptedName: trimmedName,
+        existingSourceType: cachedMatch.type,
+      });
+      return;
+    }
 
     if (sourceType === "manual") {
       if (!selectedFile) return; // validate() already guards this; defensive only
@@ -382,6 +479,78 @@ export function CreateSourceForm() {
     uploadReset();
   }
 
+  // Dismissing the dialog (Cancelar / overlay / Escape / header X) must
+  // clear BOTH possible triggers: the local precheck flag, and — when the
+  // dialog is server-driven — the mutation's own error state (mirrors
+  // handleTypeChange's "reset both mutations regardless of which is
+  // active" discipline just above).
+  function handleDuplicateDialogOpenChange(open: boolean) {
+    if (open) return;
+    setPrecheckConflict(null);
+    if (isManual) {
+      uploadReset();
+    } else {
+      reset();
+    }
+  }
+
+  // Task 6.3 (D2, Phase 6 — OUT OF SCOPE for this commit): wiring
+  // `overwrite_source_id` into the resubmit lands with `useUploadSource`'s
+  // matching change (task 6.1). Deliberately a no-op today — this button is
+  // UNREACHABLE in production regardless, because `overwrite_available` is
+  // hardcoded `false` on every server response this slice ships against
+  // (design.md D6/D3, Commit B) and the client precheck never claims
+  // `canOverwrite: true` either. The prop must exist so
+  // `DuplicateNameDialog`'s contract is stable and doesn't need a rewrite
+  // when D1b/D2 light the real capability up (design.md "Seam clave").
+  function handleConfirmOverwrite() {
+    // No-op — see comment above.
+  }
+
+  function handleConfirmSuffix() {
+    const suggested = duplicateDialogData?.suggestedName;
+    if (!suggested) return; // defensive only — the button is hidden otherwise
+
+    setPrecheckConflict(null);
+    setName(suggested);
+
+    if (isManual) {
+      uploadReset();
+      if (!selectedFile) return; // defensive only — file already required to reach this dialog
+      uploadMutate(
+        {
+          project_id: activeProjectId ?? "",
+          name: suggested,
+          content_type: configValues["content_type"] ?? "",
+          file: selectedFile,
+        },
+        {
+          onSuccess: () => {
+            setName("");
+            setConfigValues({});
+            setSelectedFile(null);
+            setErrors({});
+            setFileInputResetKey((k) => k + 1);
+          },
+        }
+      );
+      return;
+    }
+
+    reset();
+    const config = buildConfig();
+    mutate(
+      { project_id: activeProjectId ?? "", name: suggested, config },
+      {
+        onSuccess: () => {
+          setName("");
+          setConfigValues({});
+          setErrors({});
+        },
+      }
+    );
+  }
+
   return (
     <div className="mx-auto max-w-lg">
       <h2 className="mb-4 text-lg font-semibold text-gray-900">Crear fuente</h2>
@@ -466,20 +635,18 @@ export function CreateSourceForm() {
         {/* Mutation error (RELI-001 + RESIL-101): every rejected submission
             — create OR upload — MUST render distinct, status-specific copy.
             The selected file/config values are intentionally left untouched
-            so a retry is one click away. */}
-        {activeIsError && (
+            so a retry is one click away. A duplicate-name 409 is handled
+            by DuplicateNameDialog INSTEAD of this banner (task 3.3/3.5) —
+            `!isServerDuplicateConflict` is what makes that "instead of",
+            not "in addition to". */}
+        {activeIsError && !isServerDuplicateConflict && (
           <div
             className="rounded-md border border-danger/30 bg-danger/5 p-3"
             role="alert"
             data-testid="submit-error-message"
           >
             <p className="text-sm text-danger">
-              {submitErrorMessageFor(
-                activeErrorStatus,
-                formatsData?.max_bytes,
-                activeIsTimeout,
-                activeErrorType
-              )}
+              {submitErrorMessageFor(activeErrorStatus, formatsData?.max_bytes, activeIsTimeout)}
             </p>
           </div>
         )}
@@ -495,6 +662,25 @@ export function CreateSourceForm() {
           {activeIsPending ? "Cargando..." : "Crear fuente"}
         </button>
       </form>
+
+      {/* source-duplicate-detection (task 3.5) — the decision point for a
+          duplicate-name conflict, from either the server's 409 or the
+          client precheck above. CreateSourceForm owns this state exclusively
+          (design.md "Frontend" contract) and is the only caller of both
+          possible resubmits. */}
+      {duplicateDialogOpen && duplicateDialogData && (
+        <DuplicateNameDialog
+          open={duplicateDialogOpen}
+          attemptedName={duplicateDialogData.attemptedName}
+          existingSourceType={duplicateDialogData.existingSourceType}
+          suggestedName={duplicateDialogData.suggestedName}
+          canOverwrite={duplicateDialogData.canOverwrite}
+          onOverwrite={handleConfirmOverwrite}
+          onSaveAsNewVersion={handleConfirmSuffix}
+          onOpenChange={handleDuplicateDialogOpenChange}
+          isPending={activeIsPending}
+        />
+      )}
     </div>
   );
 }

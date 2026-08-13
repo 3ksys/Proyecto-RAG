@@ -594,3 +594,82 @@ describe("apiClient — timeout (D1-D4)", () => {
     expect(options.signal).not.toBe(callerSignal);
   });
 });
+
+// ---------------------------------------------------------------------------
+// ApiError.problem (source-duplicate-detection, design.md D4, task 3.1) —
+// client.ts today copies only status/detail/type/title from the parsed RFC
+// 7807 body and DISCARDS the rest (the pre-change `:249-256` branch). A 409
+// duplicate-name conflict carries extension members
+// (existing_source_id/existing_source_type/overwrite_available/suggested_name)
+// the UI needs to render `DuplicateNameDialog` — this is the additive 5th
+// constructor param that lets them reach the component.
+// ---------------------------------------------------------------------------
+
+describe("apiClient — ApiError.problem (source-duplicate-detection D4)", () => {
+  it("test_api_error_carries_the_full_parsed_problem_body_on_a_409_conflict", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      makeFetchResponse(
+        409,
+        {
+          type: "https://mobeats.io/problems/duplicate-source-name",
+          title: "Duplicate source name",
+          status: 409,
+          detail: "Ya existe una fuente activa con ese nombre en el proyecto.",
+          existing_source_id: "src-1",
+          existing_source_type: "manual",
+          overwrite_available: false,
+          suggested_name: "Informe (2)",
+        },
+        "application/problem+json"
+      )
+    );
+
+    let err: ApiError | null = null;
+    try {
+      await apiClient("/projects/p-1/sources", { method: "POST", body: "{}" });
+    } catch (e) {
+      if (e instanceof ApiError) err = e;
+    }
+
+    expect(err).not.toBeNull();
+    expect(err?.problem).toMatchObject({
+      existing_source_id: "src-1",
+      existing_source_type: "manual",
+      overwrite_available: false,
+      suggested_name: "Informe (2)",
+    });
+  });
+
+  // Regression guard: a non-problem+json error response never had a body to
+  // parse in the first place — `.problem` must stay `undefined`, never `{}`
+  // or a partial/garbage object.
+  it("test_api_error_problem_is_undefined_for_non_problem_json_responses", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("Internal Server Error", {
+        status: 500,
+        statusText: "Internal Server Error",
+        headers: { "Content-Type": "text/plain" },
+      })
+    );
+
+    let err: ApiError | null = null;
+    try {
+      await apiClient("/query", { method: "POST" });
+    } catch (e) {
+      if (e instanceof ApiError) err = e;
+    }
+
+    expect(err).not.toBeNull();
+    expect(err?.problem).toBeUndefined();
+  });
+
+  // Additive contract (design.md D4): existing 4-arg call sites (401/403
+  // branches, the generic non-problem+json fallback) must keep constructing
+  // a valid ApiError with `.problem` simply absent — never a compile or
+  // runtime error from a missing 5th argument.
+  it("test_api_error_four_arg_constructor_call_still_works_without_problem", () => {
+    const err = new ApiError(403, "Forbidden", "about:blank", "Forbidden");
+    expect(err.status).toBe(403);
+    expect(err.problem).toBeUndefined();
+  });
+});
