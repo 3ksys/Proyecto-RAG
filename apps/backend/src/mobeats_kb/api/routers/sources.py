@@ -68,6 +68,8 @@ from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.rbac import Action
 from mobeats_kb.application.services.source_naming import (
     DuplicateSourceNameError,
+    StaleOverwriteConflictError,
+    resolve_overwrite_target,
     suggest_available_name,
 )
 from mobeats_kb.application.services.upload_policy import (
@@ -462,9 +464,10 @@ async def _once(data: bytes) -> AsyncGenerator[bytes, None]:
             "model": ProblemDetail,
             "description": "Duplicate source name — see the conflict contract "
             "(existing_source_id, existing_source_type, overwrite_available, "
-            "suggested_name). overwrite_available is ALWAYS false in this batch "
-            "(source-duplicate-detection Commit B) — becomes conditional once "
-            "overwrite ships.",
+            "suggested_name). overwrite_available is true only when the "
+            "conflicting source is also manual (design.md D6/D7). A stale or "
+            "invalid overwrite_source_id (D7) returns a DIFFERENT 409 contract "
+            "(type=.../duplicate-source-conflict-stale, no suggested_name).",
         },
         413: {"model": ProblemDetail, "description": "File exceeds the configured size limit"},
         415: {"model": ProblemDetail, "description": "Unsupported content_type"},
@@ -511,15 +514,52 @@ async def upload_source(
     FastAPI itself, and this handler is the ONLY code that ever reads it.
 
     Ordering (D4, non-negotiable): validate -> bounded read -> parse ->
-    ``put_object`` -> INSERT -> enqueue. The accepted failure mode is an
-    ORPHANED S3 OBJECT (storage succeeds, a later step fails) — never an
-    orphaned row or a job for a missing object. Do NOT reorder to INSERT-first.
+    ``put_object`` -> INSERT (create) / repoint (overwrite) -> enqueue. The
+    accepted failure mode is an ORPHANED S3 OBJECT (storage succeeds, a later
+    step fails) — never an orphaned row or a job for a missing object. Do NOT
+    reorder to INSERT/repoint-first.
 
     Duplicate name (source-duplicate-detection, I-DUP-2): the check runs in
     its OWN short read-only transaction between reading ``name`` and calling
     ``file_value.read()`` — a conflict is detected having read ZERO bytes of
     the file, so the response costs no storage I/O. ``DuplicateSourceNameError``
     propagates to the dedicated 409 handler (``api/error_handlers.py``).
+    ``overwrite_available`` is ``True`` only when the conflicting source is
+    also ``manual`` (design.md D6) — the router computes it from
+    ``conflicting.source_type``, never hardcoded.
+
+    Overwrite (source-duplicate-detection, D7/D8/D9/D10, I-DUP-1): an
+    ``overwrite_source_id`` multipart part (read via ``form.get(...)``, NEVER
+    ``Form(...)`` — same D7/SEV-001 reasoning as the rest of this handler's
+    body-reading) confirms replacing the EXISTING ``manual`` source's payload
+    rather than creating a new row.
+
+    a. ``resolve_overwrite_target`` (D7) independently verifies the raw
+       client-supplied id against the SAME ``conflicting`` row
+       ``find_active_by_name`` already returned in the SAME transaction —
+       never trusts the client's string alone. Any mismatch (non-canonical
+       UUID, wrong project, wrong type, or no active row at all) raises
+       ``StaleOverwriteConflictError`` — a 409 that never falls back to
+       creating a new row (fail-closed, I-DUP-4).
+    b. The new bytes are uploaded to a storage key derived from the EXISTING
+       ``source_id`` (never a fresh ``uuid.uuid4()``) — same-filename
+       overwrites are byte-identical keys (S3 versioning handles it,
+       ``build_raw_storage_key``); a filename change produces a NEW key and
+       the OLD object is RETAINED, never purged (D9 — PRD §4.3's golden rule,
+       no cleanup code in this change).
+    c. ``repoint_manual_payload`` (D8) — the SECOND, commit-time validation —
+       UPDATEs ``storage_key``/``config``/``status`` on the EXISTING row,
+       guarded by ``deleted_at IS NULL AND source_type = 'manual'``. Zero rows
+       (a DELETE won the race between step (a) and here) raises
+       ``StaleOverwriteConflictError`` and enqueues NOTHING.
+    d. ``ingest_source`` is enqueued with the EXISTING ``source_id`` — the
+       worker's ALREADY-TESTED re-ingestion branch (``ingest_document.py``,
+       behind Fence A/B) does the soft-delete-old-chunks + bump-version work;
+       this router NEVER writes ``chunks`` or ``sources.version`` (I-DUP-1).
+    e. RBAC: ``Action.WRITE`` — same tier as create (design.md D10, decision
+       8), deliberately NOT escalated to ``Action.DELETE`` despite retiring
+       old chunk content (the old chunks are soft-deleted, not physically
+       removed, and the raw S3 object survives per D9).
 
     1. Pre-reject on a DECLARED Content-Length (non-authoritative — a lying
        header must never bypass the bounded drain below).
@@ -631,29 +671,44 @@ async def upload_source(
 
         # source-duplicate-detection (I-DUP-2): duplicate check BEFORE any
         # byte of the file is read — a short, own read-only transaction so a
-        # conflict costs zero storage I/O. `overwrite_available` is HARDCODED
-        # False in this batch (Commit B) on BOTH call sites — becomes
-        # conditional on `conflicting.source_type == "manual"` once overwrite
-        # ships (a later change); this endpoint does not accept or honor an
-        # `overwrite_source_id` yet.
+        # conflict costs zero storage I/O. `overwrite_source_id` is read with
+        # `form.get(...)` — NEVER `Form(...)` (D7/SEV-001, see the handler
+        # docstring's opening note: declaring a body field would make FastAPI
+        # itself resolve `request.form()`, which this handler must be the
+        # ONLY code to ever touch). D1b: `overwrite_available` is now REAL —
+        # `conflicting.source_type == "manual"` (Commit B hardcoded False on
+        # both call sites; the JSON endpoint above still does, by design D6).
+        overwrite_source_id_raw = form.get("overwrite_source_id")
+        target_id: str | None = None
         async with sm() as dup_session:
             async with dup_session.begin():
                 dup_conn = await dup_session.connection()
                 await set_tenant_guc(dup_conn, claims)
                 dup_repo = SQLASourceRepository(dup_conn)
                 conflicting = await dup_repo.find_active_by_name(project_id, name)
-                if conflicting is not None:
+                if overwrite_source_id_raw is not None:
+                    # D7: fail-closed validation of the CLIENT-supplied id —
+                    # never trusted, independently confirmed against the
+                    # authoritative row `find_active_by_name` just returned.
+                    # Any mismatch raises StaleOverwriteConflictError (409),
+                    # caught by its own dedicated handler — NEVER falls
+                    # through to a normal create (I-DUP-4).
+                    target_id = resolve_overwrite_target(conflicting, str(overwrite_source_id_raw))
+                elif conflicting is not None:
                     suggested_name = await suggest_available_name(dup_repo, project_id, name)
                     raise DuplicateSourceNameError(
                         existing_source_id=conflicting.id,
                         existing_source_type=conflicting.source_type,
-                        overwrite_available=False,
+                        overwrite_available=(conflicting.source_type == "manual"),
                         suggested_name=suggested_name,
                     )
+                # else: conflicting is None and no overwrite requested — a
+                # genuinely free name, fall through to the normal create path.
 
         raw_bytes = await file_value.read()
         safe_name = sanitize_filename(file_value.filename or "upload")
-        source_id = str(uuid.uuid4())
+        is_overwrite = target_id is not None
+        source_id = target_id if target_id is not None else str(uuid.uuid4())
         storage_key = build_raw_storage_key(claims.org_id, source_id, safe_name)
 
         # D10/I-2 — see handler docstring point 6. ManualConfig is REUSED
@@ -673,11 +728,13 @@ async def upload_source(
             storage_key=storage_key,
         )
 
-        # 7. D4 ordering: put_object BEFORE the row exists. A failure here
-        # propagates to the 500 catch-all with ZERO rows created (no cleanup
-        # needed — nothing was persisted yet). RESIL-003: this write has a real
-        # side effect (an S3 object) with no DB row to make it discoverable if
-        # it fails partway — log both branches (metadata only, never raw_bytes).
+        # 7. D4 ordering: put_object BEFORE the row exists/is repointed. A
+        # failure here propagates to the 500 catch-all with the source row
+        # UNCHANGED (create: zero rows created; overwrite: the existing row
+        # still points at its old payload — RESIL-003: this write has a real
+        # side effect (an S3 object) with no DB row change to make it
+        # discoverable if it fails partway — log both branches (metadata
+        # only, never raw_bytes).
         try:
             await storage.put_object(
                 settings.storage_bucket_raw, storage_key, raw_bytes, content_type
@@ -699,13 +756,34 @@ async def upload_source(
             storage_key,
         )
 
-        async with sm() as session:
-            async with session.begin():
-                conn = await session.connection()
-                await set_tenant_guc(conn, claims)
-                await SQLASourceRepository(conn).insert(source)
-            # session.begin() auto-commits here — the row is visible to other
-            # connections BEFORE enqueue runs (mirrors create_source above).
+        if is_overwrite:
+            # design.md D8: the SECOND, commit-time validation. The router's
+            # ONLY write to `sources` on this path — I-DUP-1 forbids it from
+            # touching `chunks` or bumping `sources.version`; that stays
+            # exclusively the worker's re-ingestion branch, behind Fence B
+            # (ingest_document.py). `deleted_at IS NULL` guards against a
+            # DELETE that committed between D7's validation (above) and this
+            # UPDATE: 0 rows -> the row died in between -> 409 stale, and we
+            # MUST NOT enqueue (an orphaned NEW S3 object at `storage_key` is
+            # the accepted failure mode here, same as D4's ordinary orphan).
+            async with sm() as session:
+                async with session.begin():
+                    conn = await session.connection()
+                    await set_tenant_guc(conn, claims)
+                    repointed_id = await SQLASourceRepository(conn).repoint_manual_payload(
+                        source_id, project_id, storage_key, config_dict
+                    )
+            if repointed_id is None:
+                raise StaleOverwriteConflictError()
+        else:
+            async with sm() as session:
+                async with session.begin():
+                    conn = await session.connection()
+                    await set_tenant_guc(conn, claims)
+                    await SQLASourceRepository(conn).insert(source)
+                # session.begin() auto-commits here — the row is visible to
+                # other connections BEFORE enqueue runs (mirrors create_source
+                # above).
 
         try:
             job_id = await queue.enqueue(

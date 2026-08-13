@@ -1057,3 +1057,73 @@ async def test_post_sources_conflict_never_offers_overwrite(
     assert await _count_dup_sources_named(dup_app_conn, "Never Overwrite") == 1, (
         "no new row must be created and the existing row must remain the only match"
     )
+
+
+# ---------------------------------------------------------------------------
+# source-duplicate-detection — Commit D1b: `politica-de-resolucion-por-tipo`
+# on the JSON endpoint stays suffix-only regardless of the conflicting type
+# (design.md D6, decision 4) — D1b makes overwrite REAL on the multipart
+# endpoint only; this endpoint's own conflict branch is untouched by D1b.
+# ---------------------------------------------------------------------------
+
+
+async def test_json_manual_conflict_offers_suffix_only(
+    dup_client: tuple[TestClient, _MockQueuePort], dup_app_conn: AsyncConnection
+) -> None:
+    """The conflicting source IS `manual` — on the multipart endpoint this
+    would offer overwrite (D1b); on THIS JSON endpoint it still MUST offer
+    only the suffix (design.md D6: no bytes transported, no content to
+    overwrite with, even for a manual/manual conflict).
+    """
+    client, queue = dup_client
+    await _seed_dup_source(dup_app_conn, name="Json Manual Conflict")
+
+    resp = client.post(
+        f"/projects/{_DUP_PROJECT_ID}/sources",
+        json={"name": "Json Manual Conflict", "config": _dup_manual_config()},
+        headers=_BEARER,
+    )
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["existing_source_type"] == "manual"
+    assert body["overwrite_available"] is False, (
+        "the JSON endpoint never offers overwrite, even for a manual/manual conflict (D6)"
+    )
+    assert body["suggested_name"] == "Json Manual Conflict (2)"
+    assert queue.calls == []
+
+
+async def test_non_manual_conflict_offers_suffix_only(
+    dup_client: tuple[TestClient, _MockQueuePort], dup_app_conn: AsyncConnection
+) -> None:
+    """The conflicting source is NOT `manual` (e.g. `google_drive`) — suffix
+    only, same as every other JSON-path conflict (design.md D6).
+    """
+    client, queue = dup_client
+    name = f"Non Manual Conflict {uuid.uuid4().hex[:8]}"
+    existing_id = str(uuid.uuid4())
+    other_source = Source(
+        id=SourceId(existing_id),
+        org_id=OrgId(_DUP_ORG_ID),
+        project_id=ProjectId(_DUP_PROJECT_ID),
+        name=name,
+        source_type=SourceType.GOOGLE_DRIVE,
+        config={"type": "google_drive", "folder_id": "abc123"},
+        created_at=datetime.now(UTC),
+    )
+    async with dup_app_conn.begin():
+        await _dup_set_org(dup_app_conn, _DUP_ORG_ID)
+        await SQLASourceRepository(dup_app_conn).insert(other_source)
+
+    resp = client.post(
+        f"/projects/{_DUP_PROJECT_ID}/sources",
+        json={"name": name, "config": {"type": "google_drive", "folder_id": "xyz"}},
+        headers=_BEARER,
+    )
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["existing_source_id"] == existing_id
+    assert body["existing_source_type"] == "google_drive"
+    assert body["overwrite_available"] is False
+    assert body["suggested_name"] == f"{name} (2)"
+    assert queue.calls == []

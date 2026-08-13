@@ -164,6 +164,11 @@ class _RecordingStorage(StoragePort):
     def __init__(self, *, raise_on_put: bool = False) -> None:
         self.objects: dict[tuple[str, str], bytes] = {}
         self.put_calls: list[tuple[str, str]] = []
+        # source-duplicate-detection (D9): retention proof needs "zero delete
+        # calls happened", not merely "the object is still there" — a
+        # delete-then-recreate-with-the-same-key would look identical to "never
+        # deleted" if we only inspected `.objects` afterwards.
+        self.delete_calls: list[tuple[str, str]] = []
         self._raise_on_put = raise_on_put
 
     async def put_object(
@@ -178,6 +183,7 @@ class _RecordingStorage(StoragePort):
         return self.objects[(bucket, key)]
 
     async def delete_object(self, bucket: str, key: str) -> None:
+        self.delete_calls.append((bucket, key))
         self.objects.pop((bucket, key), None)
 
     def keys_in(self, bucket: str) -> list[str]:
@@ -273,6 +279,7 @@ def _upload(
     content: bytes = b"hello world",
     headers: dict[str, str] | None = None,
     extra_data: dict[str, str] | None = None,
+    overwrite_source_id: str | None = None,
 ) -> Any:
     # source-duplicate-detection: `_PROJECT_ID` and `pg_container` are BOTH
     # module-scoped — every test in this module shares the SAME Postgres
@@ -284,6 +291,8 @@ def _upload(
     # conflict) still pass `name=` explicitly.
     resolved_name = name if name is not None else f"My Upload {uuid.uuid4().hex[:8]}"
     data = {"name": resolved_name, "content_type": content_type}
+    if overwrite_source_id is not None:
+        data["overwrite_source_id"] = overwrite_source_id
     if extra_data is not None:
         data = extra_data
     return client.post(
@@ -527,8 +536,11 @@ async def test_upload_source_duplicate_conflict_detected_before_reading_bytes(
     assert body["type"] == "https://mobeats.io/problems/duplicate-source-name"
     assert body["existing_source_id"] == existing_id
     assert body["existing_source_type"] == "manual"
-    assert body["overwrite_available"] is False, (
-        "Commit B hardcodes overwrite_available=False on BOTH call sites; D1b makes it real"
+    assert body["overwrite_available"] is True, (
+        "D1b makes this real: the conflicting source is `manual` and this is the "
+        "multipart endpoint, so overwrite becomes a real option here (design.md D6). "
+        "Commit B hardcoded False on both call sites; this assertion tracks the "
+        "documented seam becoming conditional, not a regression."
     )
     assert body["suggested_name"] == "informe.pdf (2)"
 
@@ -562,6 +574,249 @@ async def test_upload_source_suffix_confirmation_creates_with_transformed_name(
     keys = storage.keys_in(_RAW_BUCKET)
     assert any(body["source_id"] in k for k in keys)
     assert len(queue.calls) == 1
+
+
+# ---------------------------------------------------------------------------
+# source-duplicate-detection — Commit D1b: overwrite branch (design.md D6/D7/
+# D8/D9/D10, I-DUP-1). overwrite_available becomes REAL (Commit B hardcoded it
+# False on both call sites).
+# ---------------------------------------------------------------------------
+
+
+def _raise_upload_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bump `UPLOAD_MAX_BYTES` back up for overwrite tests.
+
+    The `upload_client` fixture sets it to 512 bytes so `test_oversize_body_
+    returns_413` (elsewhere in this file) has a small, fast-to-exceed cap. An
+    overwrite request adds a 4th multipart part (`overwrite_source_id`, a
+    36-char UUID) on top of `name`/`content_type`/`file` — with realistic test
+    names and httpx's boundary overhead, that pushes several of these tests'
+    otherwise-tiny bodies past 512 bytes for a reason that has NOTHING to do
+    with what they test. Bumping the cap here isolates that from the actual
+    behavior under test.
+    """
+    monkeypatch.setenv("UPLOAD_MAX_BYTES", "8192")
+    get_settings.cache_clear()
+
+
+async def test_manual_multipart_conflict_offers_overwrite_and_suffix(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    """A manual/manual conflict via multipart offers BOTH actions (design.md D6):
+    overwrite (this endpoint, this type) AND suffix.
+    """
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="Both Actions")
+
+    resp = _upload(client, name="Both Actions")
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["existing_source_id"] == existing_id
+    assert body["overwrite_available"] is True
+    assert body["suggested_name"] == "Both Actions (2)"
+    assert storage.put_calls == [], "I-DUP-2: still zero bytes read before detection"
+    assert queue.calls == []
+
+
+async def test_cross_source_type_conflict_offers_suffix_only(
+    upload_client: Any, app_conn: AsyncConnection
+) -> None:
+    """The EXISTING conflicting source is NOT `manual` (e.g. `google_drive`) —
+    overwrite is never offered, even though this is the multipart endpoint
+    (design.md D6/D7: overwrite is scoped to manual/manual, never cross-type;
+    covers the rejection side of `overwrite-mismo-tipo-y-tier-write`).
+    """
+    client, storage, queue = upload_client
+    name = f"Cross Type {uuid.uuid4().hex[:8]}"
+    existing_id = str(uuid.uuid4())
+    other_source = Source(
+        id=SourceId(existing_id),
+        org_id=OrgId(_ORG_ID),
+        project_id=ProjectId(_PROJECT_ID),
+        name=name,
+        source_type=SourceType.GOOGLE_DRIVE,
+        config={"type": "google_drive", "folder_id": "abc123"},
+        created_at=datetime.now(UTC),
+    )
+    async with app_conn.begin():
+        await _set_org(app_conn, _ORG_ID)
+        await SQLASourceRepository(app_conn).insert(other_source)
+
+    resp = _upload(client, name=name)
+    assert resp.status_code == 409, resp.text
+    body = resp.json()
+    assert body["existing_source_id"] == existing_id
+    assert body["existing_source_type"] == "google_drive"
+    assert body["overwrite_available"] is False, (
+        "the conflicting row is google_drive, not manual — overwrite must never be offered"
+    )
+    assert body["suggested_name"] == f"{name} (2)"
+    assert storage.put_calls == []
+    assert queue.calls == []
+
+
+async def test_analyst_write_tier_can_confirm_overwrite(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An analyst (Action.WRITE, not Action.DELETE) CAN complete an overwrite —
+    design.md D10/decision 8: overwrite is WRITE-tier, same as create/upload,
+    NOT escalated to the DELETE tier despite retiring old chunk content.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client  # upload_client's claims are analyst-tier
+    existing_id = await _seed_manual_source(app_conn, name="Analyst Overwrite")
+
+    resp = _upload(
+        client,
+        name="Analyst Overwrite",
+        overwrite_source_id=existing_id,
+        content=b"brand new bytes",
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["source_id"] == existing_id
+    assert len(queue.calls) == 1
+
+
+async def test_overwrite_does_not_insert_new_source_row(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Overwrite reuses the existing row — the sources table row count for
+    this name is unchanged (design.md D8, I-DUP-1: no new INSERT).
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="No New Row")
+
+    before = await _count_sources(app_conn)
+    resp = _upload(client, name="No New Row", overwrite_source_id=existing_id, content=b"v2 bytes")
+    after = await _count_sources(app_conn)
+
+    assert resp.status_code == 201, resp.text
+    assert after == before, "overwrite must not insert a new source row"
+    assert resp.json()["source_id"] == existing_id
+
+
+async def test_overwrite_enqueues_with_existing_source_id(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The enqueued `ingest_source` payload carries the EXISTING source_id —
+    the worker's re-ingestion branch keys ONLY on source_id (design.md flow)."""
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="Enqueue Existing Id")
+
+    resp = _upload(
+        client, name="Enqueue Existing Id", overwrite_source_id=existing_id, content=b"v2 bytes"
+    )
+    assert resp.status_code == 201, resp.text
+    assert len(queue.calls) == 1
+    assert queue.calls[0]["payload"]["source_id"] == existing_id
+    assert queue.calls[0]["payload"]["source_type"] == "manual"
+
+
+async def test_upload_source_overwrite_confirmation_reuses_existing_source_id(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Contract test (spec multipart-upload-manual-source): confirming overwrite
+    with a NEW file uploads the bytes, enqueues `ingest_source` reusing
+    `source_id = S`, and inserts no new row.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    existing_id = await _seed_manual_source(app_conn, name="Contract Overwrite")
+    before = await _count_sources(app_conn)
+
+    resp = _upload(
+        client,
+        name="Contract Overwrite",
+        overwrite_source_id=existing_id,
+        filename="v2.pdf",
+        content_type="application/pdf",
+        content=b"%PDF-1.4 new bytes",
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["source_id"] == existing_id
+    assert body["status"] == "queued"
+
+    after = await _count_sources(app_conn)
+    assert after == before
+
+    assert len(queue.calls) == 1
+    assert queue.calls[0]["payload"]["source_id"] == existing_id
+    assert storage.put_calls, "the new bytes must actually be uploaded"
+
+
+async def test_overwrite_same_filename_issues_no_delete_call(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same filename -> the new storage_key is byte-identical to the old one
+    (`build_raw_storage_key` = `{org_id}/{source_id}/{filename}`) — S3
+    versioning handles the overwrite. No `delete_object` call is ever issued
+    (design.md D9 — retention, no cleanup code). Uses a REAL initial upload
+    (not `_seed_manual_source`, which writes no storage object) so there is an
+    actual OLD object in the fake storage to prove untouched.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Same Filename {uuid.uuid4().hex[:8]}"
+    first = _upload(client, name=name, filename="report.txt", content=b"v1 bytes")
+    assert first.status_code == 201, first.text
+    source_id = first.json()["source_id"]
+    old_keys = set(storage.keys_in(_RAW_BUCKET))
+    assert len(old_keys) == 1
+    old_key = next(iter(old_keys))
+
+    resp = _upload(
+        client,
+        name=name,
+        overwrite_source_id=source_id,
+        filename="report.txt",  # SAME filename -> byte-identical key (D9)
+        content=b"v2 bytes replacing v1",
+    )
+    assert resp.status_code == 201, resp.text
+    assert storage.delete_calls == [], "D9: overwrite must NEVER call delete_object"
+    new_keys = set(storage.keys_in(_RAW_BUCKET))
+    assert new_keys == old_keys, "same filename -> byte-identical key, S3 just versions it"
+    assert storage.objects[(_RAW_BUCKET, old_key)] == b"v2 bytes replacing v1"
+
+
+async def test_overwrite_filename_change_retains_previous_raw_object(
+    upload_client: Any, app_conn: AsyncConnection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filename change means a NEW storage_key — the OLD key's object is
+    retained in the fake storage (never purged), matching design.md D9's
+    "no cleanup code" decision and the PRD §4.3 golden rule. Uses a REAL
+    initial upload so there is an actual OLD object to prove retained.
+    """
+    _raise_upload_cap(monkeypatch)
+    client, storage, queue = upload_client
+    name = f"Filename Change {uuid.uuid4().hex[:8]}"
+    first = _upload(client, name=name, filename="original.txt", content=b"v1 bytes")
+    assert first.status_code == 201, first.text
+    source_id = first.json()["source_id"]
+    old_keys = set(storage.keys_in(_RAW_BUCKET))
+    assert len(old_keys) == 1
+    old_key = next(iter(old_keys))
+
+    resp = _upload(
+        client,
+        name=name,
+        overwrite_source_id=source_id,
+        filename="brand-new-name.txt",
+        content=b"v2 bytes",
+    )
+    assert resp.status_code == 201, resp.text
+    assert storage.delete_calls == [], "D9: overwrite must NEVER call delete_object"
+
+    keys = storage.keys_in(_RAW_BUCKET)
+    assert old_key in keys, "the OLD raw object must still exist — D9 retains it, no cleanup"
+    new_row = await _fetch_source_row(app_conn, source_id)
+    new_key = new_row._mapping["storage_key"]
+    assert new_key != old_key
+    assert new_key in keys
+    assert len(keys) == 2, "both the orphaned old object and the new one must exist"
 
 
 # ---------------------------------------------------------------------------

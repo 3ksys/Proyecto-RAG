@@ -771,3 +771,116 @@ async def test_delete_locks_first_fence_b_blocks_then_aborts(
     assert row is not None
     assert row._mapping["status"] == "queued", "no status write must happen on a Fence B abort"
     assert row._mapping["deleted_at"] is not None
+
+
+# ---------------------------------------------------------------------------
+# (f) overwrite racing a COMMITTED delete — source-duplicate-detection D8's
+# repoint_manual_payload vs a DELETE that wins the race on the SAME source_id.
+#
+# MECHANISM-DISTINCT from (a)-(e): those all exercise the WORKER's two fences
+# (is_source_deleted, lock-free / FOR UPDATE) inside IngestDocumentUseCase.
+# This one exercises the ROUTER-OWNED repoint UPDATE itself (design.md D8),
+# which is a PLAIN guarded UPDATE, not a SELECT ... FOR UPDATE re-check — its
+# WHERE clause is what re-evaluates against the delete's committed tuple.
+# Real cross-connection lock blocking (no mock): the delete's soft_delete()
+# UPDATE and the overwrite's repoint_manual_payload() UPDATE both target the
+# SAME row, so Postgres row-locking forces the second to genuinely wait.
+# ---------------------------------------------------------------------------
+
+
+async def test_overwrite_racing_committed_delete_aborts_via_fences(
+    two_conns: tuple[AsyncConnection, AsyncConnection],
+    assert_conn: AsyncConnection,
+) -> None:
+    """The overwrite's repoint UPDATE blocks on the DELETE's row lock, then
+    LOSES the race (design.md I-DUP-1's first interleaving: "DELETE commitea
+    antes -> 0 filas -> 409 sin encolar"): once the DELETE commits,
+    ``repoint_manual_payload``'s ``WHERE ... AND deleted_at IS NULL`` re-checks
+    against the now-deleted row and returns ZERO rows. The caller (the router)
+    maps that to a 409 stale conflict WITHOUT enqueueing `ingest_source` — the
+    worker's fences never even run for this attempt.
+    """
+    overwrite_conn, delete_conn = two_conns
+    source_id = str(uuid.uuid4())
+    storage_key = f"{_ORG_ID}/{source_id}/note.txt"
+    storage = _FakeStorage()
+    storage.objects[(_RAW_BUCKET, storage_key)] = b"hello world"
+    search = _FakeSearch()
+
+    await _seed_source(delete_conn, source_id=source_id, storage_key=storage_key)
+
+    delete_locked = asyncio.Event()
+    proceed_delete = asyncio.Event()
+
+    async def _on_locked() -> None:
+        delete_locked.set()
+        await proceed_delete.wait()
+
+    signaling_source_repo = _SignalingSourceRepo(delete_conn, on_locked=_on_locked)
+
+    delete_task = asyncio.create_task(
+        _run_delete(
+            delete_conn,
+            source_id=source_id,
+            storage=storage,
+            search=search,
+            source_repo=signaling_source_repo,
+        )
+    )
+    try:
+        await asyncio.wait_for(delete_locked.wait(), timeout=5)
+
+        new_storage_key = f"{_ORG_ID}/{source_id}/new-note.txt"
+        new_config = {
+            "type": "manual",
+            "filename": "new-note.txt",
+            "content_type": "text/plain",
+        }
+
+        async def _run_repoint() -> str | None:
+            async with overwrite_conn.begin():
+                await _set_org(overwrite_conn, _ORG_ID)
+                return await SQLASourceRepository(overwrite_conn).repoint_manual_payload(
+                    source_id, _PROJECT_ID, new_storage_key, new_config
+                )
+
+        repoint_task = asyncio.create_task(_run_repoint())
+        try:
+            # The repoint UPDATE must genuinely BLOCK on the delete's still-
+            # uncommitted row lock — same real cross-connection contention as
+            # scenario (d) above, applied to the overwrite's own UPDATE.
+            await asyncio.wait_for(asyncio.shield(repoint_task), timeout=0.5)
+        except TimeoutError:
+            pass
+        else:
+            pytest.fail(
+                "repoint_manual_payload completed WITHOUT waiting for the "
+                "delete txn's row lock to be released — the row lock is not "
+                "actually held"
+            )
+
+        proceed_delete.set()
+        delete_ref = await asyncio.wait_for(delete_task, timeout=5)
+        repointed_id = await asyncio.wait_for(repoint_task, timeout=5)
+    finally:
+        proceed_delete.set()
+        for t in (delete_task, repoint_task):
+            if not t.done():
+                t.cancel()
+
+    assert delete_ref is not None
+    assert repointed_id is None, (
+        "the DELETE committed first — repoint's WHERE deleted_at IS NULL must "
+        "re-evaluate against the deleted row and return zero rows (409 stale, "
+        "no enqueue), never repoint a row the DELETE already claimed"
+    )
+
+    row = await _fetch_source(assert_conn, source_id)
+    assert row is not None
+    assert row._mapping["deleted_at"] is not None
+    assert row._mapping["status"] == "queued", (
+        "repoint's UPDATE must not have applied — status stays whatever the DELETE left it"
+    )
+    assert await _count_active_chunks(assert_conn, source_id) == 0, (
+        "the DELETE's own chunk soft-delete must have completed untouched by the repoint"
+    )
