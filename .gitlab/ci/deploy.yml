@@ -177,6 +177,81 @@ deploy:dev:
       when: manual
   allow_failure: false
 
+# =============================================================================
+# Rotar el auth_token de Valkey (manual, dev).
+#
+# Corre acá y NO en CloudShell porque CloudShell está FUERA de la VPC: verificado el
+# 2026-08-13, `kubectl` desde CloudShell da el mismo `i/o timeout` contra las IPs privadas
+# del endpoint que una laptop (que otras llamadas de `aws` funcionen no prueba nada: ésas
+# salen por internet a las APIs públicas). Este job reusa el túnel SSM que ya usa
+# deploy:dev, que es el único acceso al API server privado que funciona hoy.
+#
+# La lógica de rotación vive en scripts/rotate-valkey-token.sh (gates que abortan: plan
+# destructivo, propagación del secret, credencial en los logs). Este job sólo aporta el
+# entorno: OIDC + binarios + túnel.
+#
+# `when: manual` ES la confirmación — por eso el script corre con --yes. Rotar invalida el
+# token viejo, así que no debe poder dispararse por un push.
+#
+# IAM extra sobre deploy:dev: ninguno. Necesita lo mismo (ssm:StartSession, ec2:Describe*)
+# más secretsmanager:GetSecretValue sobre mobeats-kb/dev/valkey, y el apply de terraform
+# (elasticache:ModifyReplicationGroup, secretsmanager:PutSecretValue) que el rol de infra
+# ya tiene. Si falta alguno, el job aborta ANTES de rotar, no a mitad.
+# =============================================================================
+rotate:valkey-dev:
+  stage: deploy-staging
+  image:
+    name: amazon/aws-cli:latest
+    entrypoint: [""]
+  tags:
+    - arm64
+  variables:
+    AWS_REGION: us-east-1
+    AWS_DEFAULT_REGION: us-east-1
+    CLUSTER_NAME: mobeats-kb-dev
+    ENVIRONMENT: dev
+    K8S_MINOR: "1.34"
+    TF_VERSION: "1.15.0"
+    LOCAL_PORT: "6443"
+    KUBECONFIG: "$CI_PROJECT_DIR/.kube/config"
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  environment:
+    name: dev
+  before_script:
+    - unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+    - test -n "$AWS_OIDC_ROLE_ARN"
+    - export AWS_ROLE_ARN="$AWS_OIDC_ROLE_ARN"
+    - export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
+    - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    - mkdir -p "$CI_PROJECT_DIR/.kube"
+    # amazon/aws-cli es amazonlinux:2023 adelgazado: trae aws+curl+dnf+rpm, no tar/gzip/unzip.
+    - dnf install -y -q tar gzip unzip
+    - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable-${K8S_MINOR}.txt)/bin/linux/arm64/kubectl"
+    - install -m 0755 kubectl /usr/local/bin/kubectl
+    # terraform: el runner es arm64. El stack exige >= 1.14.0 (infra/terraform/versions.tf).
+    - curl -sLo /tmp/tf.zip "https://releases.hashicorp.com/terraform/${TF_VERSION}/terraform_${TF_VERSION}_linux_arm64.zip"
+    - unzip -o -q /tmp/tf.zip -d /usr/local/bin && chmod +x /usr/local/bin/terraform
+    - terraform version
+    # session-manager-plugin (arm64), igual que deploy:dev: rpm --nodeps, es autocontenido.
+    - curl -sL "https://s3.amazonaws.com/session-manager-downloads/plugin/latest/linux_arm64/session-manager-plugin.rpm" -o /tmp/smp.rpm
+    - rpm -Uvh --nodeps /tmp/smp.rpm
+    # el script usa python3 para parsear el plan y los secrets.
+    - command -v python3 || dnf install -y -q python3
+  script:
+    - |
+      set -euo pipefail
+      # Túnel SSM al API server privado. Sourceado: exporta el contexto de kubectl y deja
+      # el túnel vivo para el resto del job (se cierra solo en el trap EXIT).
+      source scripts/eks-ssm-tunnel.sh
+      # --yes: la confirmación interactiva la reemplaza el `when: manual` del job.
+      ./scripts/rotate-valkey-token.sh --yes
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "dev"'
+      when: manual
+  allow_failure: false
+
 qa-gate:
   stage: qa-gate
   image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
