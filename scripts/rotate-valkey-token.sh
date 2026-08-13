@@ -114,13 +114,34 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TF_DIR="$REPO_ROOT/infra/terraform"
 [ -d "$TF_DIR" ] || die "no encuentro $TF_DIR (¿corriendo el script fuera del repo?)"
 
-# Ruta al API server ANTES de tocar nada: si kubectl no llega, el script no puede
-# completar los pasos 2-5 y habría rotado el token dejando los pods sin forma de tomarlo.
+# Escribir el kubeconfig si falta: abortar pidiéndole al operador un comando que el script
+# puede correr solo es fricción sin motivo. Idempotente (sólo agrega/actualiza el contexto).
+if ! kubectl config current-context >/dev/null 2>&1; then
+  info "no hay contexto de kubectl · corriendo update-kubeconfig"
+  aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION" >/dev/null \
+    || die "falló 'aws eks update-kubeconfig --name $CLUSTER_NAME'.
+   ¿La sesión tiene credenciales de la cuenta del EKS?  aws sts get-caller-identity"
+fi
+
+# Ruta al API server ANTES de tocar nada: si kubectl no llega, el script no puede completar
+# los pasos 2-5 y habría rotado el token dejando a los pods sin forma de tomarlo.
+#
+# OJO con el supuesto "CloudShell siempre llega": CloudShell corre FUERA de la VPC por
+# defecto y sólo alcanza un endpoint privado si la sesión se lanzó con configuración de VPC.
+# Que otras llamadas de `aws` funcionen no prueba nada — esas salen por internet a las APIs
+# públicas de AWS; el API server del EKS es lo único que exige estar dentro de la VPC.
 kubectl -n "$NAMESPACE" get deploy/mobeats-kb-worker >/dev/null 2>&1 \
-  || die "kubectl no llega al cluster (o no existe el deployment).
-   El endpoint del EKS es PRIVADO: esto tiene que correr desde CloudShell, dentro de la VPC.
-   Probar primero:  aws eks update-kubeconfig --name $CLUSTER_NAME --region $AWS_REGION"
-info "kubectl llega al cluster · namespace $NAMESPACE"
+  || die "kubectl no llega al API server del EKS (o no existe el deployment).
+
+   El endpoint es PRIVADO (endpoint_public_access = false, infra/terraform/main.tf), así que
+   sólo se alcanza desde DENTRO de la VPC. Dos causas posibles:
+     · CloudShell sin configuración de VPC → corre fuera y da i/o timeout igual que una
+       laptop. Relanzar la sesión de CloudShell en la VPC/subnets del cluster.
+     · falta el access entry del EKS para esta identidad → el error sería de autorización,
+       no de timeout. Distinguirlos:  kubectl -n $NAMESPACE get pods
+   Alternativa que ya funciona hoy: un job de CI con túnel SSM, como hace deploy:dev
+   (.gitlab/ci/deploy.yml, pasos 3-6)."
+info "kubectl llega al API server · namespace $NAMESPACE"
 
 # El fix de redacción tiene que estar YA desplegado. Si no, el token nuevo también sale en
 # claro y el paso 5 no puede verificar nada — rotar sería inútil.
