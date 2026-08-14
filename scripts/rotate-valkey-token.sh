@@ -164,6 +164,20 @@ CURRENT_WS="$(terraform workspace show)"
   || die "workspace '$CURRENT_WS' != '$ENVIRONMENT'."
 info "terraform workspace: $CURRENT_WS"
 
+# El stack tiene variables requeridas sin default (environment, s3_bucket_name), así que
+# TODO plan/apply necesita su -var-file: sin él terraform corta con "No value for required
+# variable". Mismo archivo que usa el pipeline de infra (.gitlab/ci/infra.yml).
+TFVARS="envs/${ENVIRONMENT}.tfvars"
+[ -f "$TF_DIR/$TFVARS" ] || die "no existe $TF_DIR/$TFVARS."
+
+# El README del stack marca como obligatoria la coherencia entre el `environment` del
+# .tfvars y el workspace seleccionado: si divergen, el apply escribe recursos de un entorno
+# en el state de otro. Se verifica acá porque este script rota una credencial real.
+TFVARS_ENV="$(grep -E '^\s*environment\s*=' "$TF_DIR/$TFVARS" | head -1 | sed -E 's/.*=\s*"?([^"]*)"?.*/\1/' | tr -d '[:space:]')"
+[ "$TFVARS_ENV" = "$ENVIRONMENT" ] \
+  || die "incoherencia: $TFVARS declara environment='$TFVARS_ENV' pero el workspace es '$ENVIRONMENT'."
+info "var-file: $TFVARS (environment=$TFVARS_ENV)"
+
 # ── 1. Rotar ──────────────────────────────────────────────────────────────────────────
 log "1/5 · rotar el token (terraform)"
 
@@ -171,7 +185,7 @@ TARGET_RESOURCE="module.data.random_password.valkey_auth"
 PLAN_FILE="$(mktemp)"
 trap 'rm -f "$PLAN_FILE" "${PLAN_FILE}.json" 2>/dev/null || true' EXIT
 
-terraform plan -input=false -replace="$TARGET_RESOURCE" -out="$PLAN_FILE" >/dev/null
+terraform plan -input=false -var-file="$TFVARS" -replace="$TARGET_RESOURCE" -out="$PLAN_FILE" >/dev/null
 terraform show -json "$PLAN_FILE" > "${PLAN_FILE}.json"
 
 # GUARDA CRÍTICA. Aplicar un plan que destruya el cluster de Valkey borra la cola arq y la
