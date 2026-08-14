@@ -1,19 +1,18 @@
 # Integración del Sales Pipeline con el RAG del Knowledge Base
 
 > Fuente: documento técnico interno "Pipeline de ingesta y retrieval RAG" del **Mobeats Proposal
-> Engine** (snapshot junio 2026) + diagrama de secuencia de ingesta, analizados 2026-08-11.
-> Todas las afirmaciones sobre **este** repo fueron **reverificadas contra la rama `dev`** el
-> 2026-08-13 (por delante del tag `v0.11.0`) y están citadas con `path:línea`. Las afirmaciones
-> sobre el Sales Pipeline provienen del documento compartido y están citadas por sección (§).
+> Engine** (snapshot junio 2026) + diagrama de secuencia de ingesta.
+> Todas las afirmaciones sobre **este** repo están verificadas contra la rama `dev` (2026-08-13) y
+> citadas con `path:línea`. Las afirmaciones sobre el Sales Pipeline provienen del documento
+> compartido y están citadas por sección (§).
 >
 > **Aclaración de alcance:** el documento fuente describe **otro sistema**, no este repo.
 > Ver §1.
 
 ## 0. Resumen ejecutivo
 
-El **Sales Pipeline** (Mobeats Proposal Engine) es un producto separado cuyo RAG propio no escala.
-La jugada comercial es vendérselo a **Tekiio**, que ya usa el RAG de este repo, reutilizando el
-Knowledge Base como **único backend de retrieval** y dando de baja el RAG propio del Sales Pipeline.
+El **Sales Pipeline** (Mobeats Proposal Engine) es un producto separado.
+La propuesta integrar y reutilizar el Knowledge Base como **único backend de retrieval** y dando de baja el RAG propio del Sales Pipeline.
 
 **Premisa de dirección (§2.0): el que se adapta es el Sales Pipeline, no el Knowledge Base.** El KB
 es el sistema que Tekiio ya tiene en producción; el SP es el que se acopla. Toda la orquestación,
@@ -27,9 +26,8 @@ robustez. El camino crítico es `SP-4 → SP-1 → SP-2 → SP-3`.
 El ítem `SP-1` no es de esfuerzo sino de **confidencialidad**: sin filtro por documento, los chunks
 del RFP de un cliente de Tekiio se mezclan en la propuesta de otro.
 
-**Novedad desde la v0.11.0:** el endpoint de **upload multipart ya existe** en `dev`
-(`sources.py:488-540`). La decisión "quién hace el upload" quedó cerrada por los hechos, y a favor
-de la premisa: el SP sube y el KB no crece nada para eso. Ver §3.0 y §4.3.
+La ingesta, en cambio, ya está resuelta: el endpoint de **upload multipart existe**
+(`sources.py:488-540`), así que el SP sube y el KB no crece nada para eso. Ver §3.0 y §4.3.
 
 ## 1. Los dos sistemas no son el mismo
 
@@ -77,10 +75,11 @@ otro sistema va a validar. Ese piso es exactamente `SP-1`..`SP-4` (§4.1).
 > **Al hablar con Tekiio, la frase correcta no es "cero cambios en el KB" sino "el KB agrega 4
 > endpoints/adapters acotados y no toca su núcleo".** El código no sostiene la primera. Lo que sí es
 > cierto —y es el argumento fuerte— es que **nada del núcleo se toca**: grafo, embeddings, RRF,
-> chunking, worker, RLS y RBAC quedan intactos (§6).
+> chunking, worker, RLS y RBAC quedan intactos (§5).
 
 Los cuatro bloqueantes son además **inversión reutilizable**, no deuda dedicada a un cliente: `SP-1`
-habilita el Grounding-scope pendiente y se solapa con BB7, y `SP-3` es la mitad de BB8 (§5).
+habilita el Grounding-scope pendiente y `SP-3` sirve a cualquier consumidor que necesite el texto
+completo de un documento.
 
 ### 2.1 Topología
 
@@ -111,7 +110,7 @@ Eso es lo que se vende: **menos superficie operativa**, no más.
 
 ## 3. El recorrido del Sales Pipeline: autenticar → ingestar → recuperar
 
-### 3.0 Estado verificado de cada paso (rama `dev`, 2026-08-13)
+### 3.0 Estado de cada paso
 
 Éste es el orden real en que el SP toca el KB. Cada paso está verificado contra el código actual.
 
@@ -151,9 +150,9 @@ exp, raw` (`auth_port.py:14-24`).
 
 #### Paso ② — Ingesta: **ya resuelto. El SP no necesita nada nuevo del KB.**
 
-Contra lo que decía la versión anterior de este documento, `POST /projects/{id}/sources/upload`
-**existe hoy** (`sources.py:488-540`): multipart, partes `name` / `content_type` / `file`, con
-`413` por tamaño y `415` por formato no soportado. Rutas disponibles hoy en `sources.py`:
+`POST /projects/{id}/sources/upload` **existe** (`sources.py:488-540`): multipart, partes `name` /
+`content_type` / `file`, con `413` por tamaño y `415` por formato no soportado. Rutas disponibles
+en `sources.py`:
 
 | Método | Ruta | Acción RBAC | Línea |
 | --- | --- | --- | --- |
@@ -212,7 +211,7 @@ firma del puerto, SQL y forma de `RetrievedChunk`.
 
 | Etapa | Sales Pipeline | Knowledge Base |
 | --- | --- | --- |
-| Entrada | `POST /opportunities/:id/documents` — **multipart**, allowlist de 11 MIME, guard 100 MiB, sanitize NFD del filename (§2.1) | **Dos vías hoy:** `POST /projects/{id}/sources` (JSON, el objeto ya debe estar en S3/MinIO) — `sources.py:106-130`; y `POST /projects/{id}/sources/upload` (**multipart**, cap de tamaño → 413, formato → 415) — `sources.py:488-540` |
+| Entrada | `POST /opportunities/:id/documents` — **multipart**, allowlist de 11 MIME, guard 100 MiB, sanitize NFD del filename (§2.1) | **Dos vías:** `POST /projects/{id}/sources` (JSON, el objeto ya debe estar en S3/MinIO) — `sources.py:106-130`; y `POST /projects/{id}/sources/upload` (**multipart**, cap de tamaño → 413, formato → 415) — `sources.py:488-540` |
 | Auth | `verifyToken` (JWT usuario) + `checkOpportunityAccess` (RBAC team-scoped, ADR-026) | `require(Action.WRITE)` sobre claims + **RLS por GUC**; `org_id` **siempre** de los claims, nunca del body |
 | Storage | Supabase bucket `documents`, path `opportunities/<id>/<ts>-<file>`, `ensureBucketExists` self-heal | S3/MinIO `mobeats-kb-raw`; reescribe copia canónica en `{org_id}/{source_id}/{filename}` **antes** de parsear — `ingest_document.py:136-143` |
 | Fila DB | `INSERT documents status='pending'` y encola | `INSERT sources` en **transacción propia commiteada** antes de encolar, por el FK `chunks(source_id, org_id) → sources` |
@@ -271,8 +270,8 @@ firma del puerto, SQL y forma de `RetrievedChunk`.
 
 ## 4. Backlog de integración
 
-Numeración `SP-n` propia para no colisionar con los `BB-n` del relevamiento de casos de uso
-(ver §5). Esfuerzo en la misma escala que el resto de `docs/planning`: S / M / L.
+Numeración `SP-n` propia para no colisionar con los `BB-n` del relevamiento de casos de uso.
+Esfuerzo en la misma escala que el resto de `docs/planning`: S / M / L.
 
 ### 4.1 Bloqueantes — sin esto no hay integración
 
@@ -282,9 +281,9 @@ Pipeline puede sustituir (§2.0). Orden del camino crítico: `SP-4 → SP-1 → 
 | ID | Ítem | Esf. | Dónde cae |
 | --- | --- | --- | --- |
 | **SP-4** | **Auth M2M** (primero: sin esto no se prueba nada) | M | Adapter nuevo detrás de `AuthPort` (interfaz mínima: `verify_token` + `revoke`, `auth_port.py:31,36`) + registro de service accounts (`client_id → org_id + project_ids + rol`) que provea los claims que el token M2M no trae. App client M2M **en el pool del KB** — decidido, ver §4.3 |
-| **SP-1** | **Filtro por `source_ids` en el retrieval** | M | **Mitad vectorial (cara):** firma de `RetrievalPort.semantic_search` (`retrieval_port.py:58-64`) + SQL de pgvector (`retrieval_adapter.py:44-52`) + agregar `source_id` a `RetrievedChunk` (hoy no lo tiene, `retrieval_port.py:40-44`). **Mitad léxica (casi gratis):** OpenSearch ya indexa `source_id` como keyword y el adapter ya filtra por `term` (`opensearch_adapter.py:51`, `:321-331`); sólo falta que el retriever lo pase (`retriever.py:80-83`) |
-| **SP-2** | **`POST /retrieve` retrieve-only** | S | Use case + router. Hoy el grafo **siempre** genera: `route_after_rerank` sólo enruta a `generator`/`validator` y lanza `ValueError` para cualquier otra cosa (`graph.py:63-71`). Corta después de `retriever` + RRF, sin pagar Haiku. Cero adapters nuevos |
-| **SP-3** | **Texto completo por `source_ids`** | S | Método de lectura de chunks ordenados por `chunk_index` (hoy `ChunkRepositoryPort` es deliberadamente pure-write por ISP; evaluar extender `ChunkIndexReaderPort` de v0.11.0) + router. **Es la mitad de lectura de BB8** — ver §5 |
+| **SP-1** | **Filtro por `source_ids` en el retrieval** | M | **Mitad vectorial (cara):** firma de `RetrievalPort.semantic_search` (`retrieval_port.py:58-64`) + SQL de pgvector (`retrieval_adapter.py:44-52`) + agregar `source_id` a `RetrievedChunk` (`retrieval_port.py:40-44`). **Mitad léxica (casi gratis):** OpenSearch ya indexa `source_id` como keyword y el adapter ya filtra por `term` (`opensearch_adapter.py:51`, `:321-331`); sólo falta que el retriever lo pase (`retriever.py:80-83`) |
+| **SP-2** | **`POST /retrieve` retrieve-only** | S | Use case + router. El grafo **siempre** genera: `route_after_rerank` sólo enruta a `generator`/`validator` y lanza `ValueError` para cualquier otra cosa (`graph.py:63-71`). Corta después de `retriever` + RRF, sin pagar Haiku. Cero adapters nuevos |
+| **SP-3** | **Texto completo por `source_ids`** | S | Método de lectura de chunks ordenados por `chunk_index` (`ChunkRepositoryPort` es deliberadamente pure-write por ISP; evaluar extender `ChunkIndexReaderPort`) + router |
 
 **Por qué `SP-4` va primero.** No es el más riesgoso, pero es el que **bloquea la verificación de
 todos los demás**: hasta que un token M2M pase el 401, el SP no puede ejercer ningún endpoint del KB
@@ -300,14 +299,18 @@ diferir a una fase 2, y `SP-2`/`SP-3` dependen de él.
 > lookup en base (`rbac.py:67-79`). Si `source_ids` llega en el body de la request, **es input no
 > confiable**: hay que validar que cada `source_id` pertenezca al `project_id` autorizado, o el
 > filtro se convierte en un vector para leer fuentes de otro proyecto. El precedente del propio repo
-> es explícito: `org_id`/`project_id` **siempre** salen de los claims, nunca del body. Coordinar con
-> BB7 (§5) para no tocar la firma de `semantic_search` dos veces.
+> es explícito: `org_id`/`project_id` **siempre** salen de los claims, nunca del body.
+>
+> **Coordinar con `BB7`** (retrieval cross-project, en
+> [`use-cases/02-comercial-preventa-marketing.md`](./use-cases/02-comercial-preventa-marketing.md)):
+> toca la **misma firma** de `semantic_search`. Diseñarlos por separado significa tocarla dos veces,
+> con el riesgo de que el segundo cambio pase por encima de la validación RBAC del primero.
 
 ### 4.2 Necesarios para no romperse en producción
 
 | ID | Ítem | Esf. | Detalle |
 | --- | --- | --- | --- |
-| **SP-5** | Señal de fin de ingesta | S | **Verificado: `GET /projects/{id}/sources/{source_id}` NO existe**; la única ruta con `{source_id}` es el DELETE (`sources.py:984-985`). El listado sí expone `id`/`status`/`chunk_count`, así que se puede pollear O(n) — pero el DAG del SP no arranca el Extractor hasta `completed`. Mínimo: `GET /sources/{id}`. Correcto: webhook/callback |
+| **SP-5** | Señal de fin de ingesta | S | **`GET /projects/{id}/sources/{source_id}` no existe**; la única ruta con `{source_id}` es el DELETE (`sources.py:984-985`). El listado sí expone `id`/`status`/`chunk_count`, así que se puede pollear O(n) — pero el DAG del SP no arranca el Extractor hasta `completed`. Mínimo: `GET /sources/{id}`. Correcto: webhook/callback |
 | **SP-6** | Idempotencia en el alta de source | S | `source_id = str(uuid.uuid4())` server-side y **sin idempotency key ni `external_id`**: `CreateSourceRequest` tiene exactamente `name` + `config` (`api/schemas/sources.py:37-38`). El único dedup es el chequeo de nombre, **de aplicación y sin constraint única** (limitación aceptada y con test que la fija, `source_repository_port.py:215-219`). **Mitigación del lado SP mientras tanto:** derivar un `name` determinístico por documento para que el reintento choque contra el 409 (§3.0 ②) |
 | **SP-7** | Rate limiting por service account | S | No hay middleware de rate limit, solo CORS (`api/main.py:84`). Ocho agentes × 3 queries, concurrentes, sin techo, contra el mismo embedder y el mismo pgvector que usa Tekiio interactivo desde el chat |
 | **SP-8** | `max_jobs > 1` | S | Throughput de ingesta batch. Ver §3.3 punto 3 |
@@ -322,27 +325,12 @@ primer día de producción con un cliente pago.
 
 | Decisión | Estado | Impacto |
 | --- | --- | --- |
-| **Formatos: 11 → 3** | ⏳ **abierta** — pregunta hecha al equipo, sin responder | El Sales Pipeline parsea 11 MIME (incl. PPTX, XLSX/XLS, MD, JSON, imágenes con OCR vía Bedrock vision); el KB parsea **3**: `application/pdf`, DOCX, `text/plain` (verificado en `parser_factory.py:57-61`), y no hay OCR de PDFs escaneados. Si Tekiio sube un PPTX o un XLSX —formatos normales en un pliego— hoy se rechaza con **415**. O se portan los parsers (son adapters detrás de la misma interfaz `Parser`: trabajo, no arquitectura) o se acuerda el recorte por escrito. **Es la mayor incógnita de esfuerzo del backlog, y la única decisión que sigue abierta** |
-| **Auth M2M: pool propio vs. federar** | ✅ **decidida (2026-08-13)** | **App client M2M en el pool del KB.** El SP pide su token al pool que el KB ya controla; **no** se acepta el issuer del pool del SP (su ADR-029). Confiar en claims emitidos por un pool ajeno ensancha la frontera de seguridad justo en el sistema que tiene los datos de Tekiio. Fija la forma de `SP-4`: adapter tras `AuthPort` + registro de service accounts |
-| **Quién hace el upload multipart** | ✅ **cerrada por los hechos** | `POST /projects/{id}/sources/upload` **ya existe** (`sources.py:488-540`), con 413/415 y detección de duplicados. El SP sube directo y **el KB no crece nada** para este paso. La alternativa "el SP sube a S3 y sólo llama al KB" queda como camino B si se necesita evitar el doble hop |
+| **Formatos: 11 → 3** | ⏳ **abierta** — pregunta hecha al equipo, sin responder | El Sales Pipeline parsea 11 MIME (incl. PPTX, XLSX/XLS, MD, JSON, imágenes con OCR vía Bedrock vision); el KB parsea **3**: `application/pdf`, DOCX, `text/plain` (`parser_factory.py:57-61`), y no hay OCR de PDFs escaneados. Si Tekiio sube un PPTX o un XLSX —formatos normales en un pliego— se rechaza con **415**. O se portan los parsers (son adapters detrás de la misma interfaz `Parser`: trabajo, no arquitectura) o se acuerda el recorte por escrito. **Es la mayor incógnita de esfuerzo del backlog, y la única decisión que sigue abierta** |
+| **Auth M2M: pool propio vs. federar** | ✅ decidida | **App client M2M en el pool del KB.** El SP pide su token al pool que el KB ya controla; **no** se acepta el issuer del pool del SP (su ADR-029). Confiar en claims emitidos por un pool ajeno ensancha la frontera de seguridad justo en el sistema que tiene los datos de Tekiio. Fija la forma de `SP-4`: adapter tras `AuthPort` + registro de service accounts |
+| **Quién hace el upload multipart** | ✅ decidida | `POST /projects/{id}/sources/upload` **ya existe** (`sources.py:488-540`), con 413/415 y detección de duplicados. El SP sube directo y **el KB no crece nada** para este paso. La alternativa "el SP sube a S3 y sólo llama al KB" queda como camino B si se necesita evitar el doble hop |
 | **Dónde vive `opportunity_id → source_ids`** | ✅ decidida | En el Sales Pipeline. El KB no aprende qué es una oportunidad |
 
-## 5. Cruce con el relevamiento de casos de uso
-
-Este trabajo **se solapa con bloqueantes ya identificados** en
-[`use-cases/02-comercial-preventa-marketing.md`](./use-cases/02-comercial-preventa-marketing.md).
-No hay que resolverlos dos veces:
-
-| Bloqueante existente | Relación con este backlog |
-| --- | --- |
-| **BB8** — procesamiento de documento COMPLETO (método de lectura para traer todos los chunks de un `source_id` ordenados + nodo de resumen map-reduce) | **`SP-3` es su mitad de lectura.** El Extractor necesita el método de lectura, **no** el resumen map-reduce. Implementar `SP-3` adelanta BB8 a mitad de costo, y BB8 después solo suma el nodo de resumen |
-| **BB7** — retrieval cross-project (`/query` y `RetrievalPort.semantic_search` aceptan UN `project_id`) | **Toca la MISMA firma de puerto que `SP-1`.** El relevamiento ya advierte que BB7 debe diseñarse **una vez, con la validación RBAC correcta, no bolted-on**. Hacer `SP-1` sin coordinar con BB7 significa tocar la firma de `semantic_search` dos veces y arriesgar que la segunda pase por encima del RBAC de la primera. **Diseñarlos juntos** |
-
-El caso de uso "Responder RFPs y cuestionarios técnicos" (grupo 2, caso 1) es funcionalmente **el
-producto que hace el Sales Pipeline**. Vale evaluar si integrar el Sales Pipeline vuelve innecesario
-construir BB6 (`/documents/generate` real) para ese caso, o si son caminos que compiten.
-
-## 6. Lo que NO hay que tocar
+## 5. Lo que NO hay que tocar
 
 El grafo LangGraph, los adapters de embedding, el RRF, el chunking, los parsers existentes, el worker
 Arq, RLS y el RBAC quedan **intactos**. Casi todo el trabajo son endpoints nuevos, un adapter de auth
@@ -355,24 +343,12 @@ Eso es exactamente lo que compra la arquitectura hexagonal, y es medible con pre
 ---
 
 **Estado:** análisis. No hay código implementado para esta integración.
-**Verificado contra:** rama `dev` al 2026-08-13 (por delante del tag `v0.11.0`).
-
-**Cambios de esta revisión (2026-08-13)**
-
-- Se fija la **premisa de dirección**: se adapta el SP, no el KB (§2.0), con reparto explícito de
-  responsabilidades y el piso de 4 bloqueantes que el SP no puede cubrir por sí solo.
-- Nueva §3.0 con el recorrido **autenticar → ingestar → recuperar** verificado línea por línea.
-- **Corregido:** el upload multipart ya existe; el doc anterior lo daba como decisión abierta.
-- **Confirmado vigente:** no hay auth M2M, ni `GET /sources/{id}`, ni `/retrieve`, ni filtro por
-  fuente en pgvector, ni `source_id` en `RetrievedChunk`, ni idempotency key.
-- **Hallazgo nuevo:** OpenSearch ya indexa `source_id` como keyword y el adapter ya sabe filtrar por
-  él — abarata la mitad léxica de `SP-1`.
-- **Decisión cerrada:** auth M2M contra el pool del KB, sin federar el pool del SP.
-- Camino crítico reordenado a `SP-4 → SP-1 → SP-2 → SP-3` (antes arrancaba por `SP-1`).
+**Verificado contra:** rama `dev` al 2026-08-13.
 
 **Próximos pasos**
 
 1. Cerrar la decisión de **formatos** (§4.3) — es la única abierta y la mayor incógnita de esfuerzo.
-2. Diseñar `SP-1` **junto con BB7** (§5), no por separado.
+2. Diseñar `SP-1` **junto con `BB7`** (§4.1), no por separado: comparten la firma de
+   `semantic_search`.
 3. Confirmar con el equipo del SP que asume los ítems del lado SP de §2.0 (naming determinístico,
    polling, baja de Qdrant y su worker).

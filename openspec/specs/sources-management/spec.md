@@ -346,6 +346,75 @@ El tipo `CreateSourceRequest` en `types/api.ts` DEBE espejar el schema Pydantic 
 - WHEN el usuario envía el formulario
 - THEN se llama a la mutación de upload con un `FormData` que contiene `name`, `content_type` y el archivo — la mutación JSON de creación nunca se llama
 
+#### Scenario: un 409 de conflicto abre el diálogo de decisión en lugar de un mensaje de error
+
+- GIVEN `CreateSourceForm` con la mutación de upload mockeada para fallar con `ApiError(status=409)` y el payload de conflicto
+- WHEN el usuario envía el formulario
+- THEN se renderiza `DuplicateNameDialog` con los datos del conflicto, no un mensaje de `submitErrorMessageFor`
+- _Verificación vitest:_ `test_create_source_form_opens_duplicate_dialog_on_409`
+
+#### Scenario: confirmar sobrescritura reenvía la mutación apuntando a la fuente existente
+
+- GIVEN `DuplicateNameDialog` abierto con overwrite disponible
+- WHEN el usuario confirma sobrescribir
+- THEN la mutación de upload se reenvía indicando el `source_id` existente como destino de sobrescritura
+- _Verificación vitest:_ `test_create_source_form_confirm_overwrite_resubmits_targeting_existing_source`
+
+#### Scenario: confirmar nueva versión reenvía con el nombre sugerido por el servidor
+
+- GIVEN `DuplicateNameDialog` abierto con el nombre sugerido "Informe (2)"
+- WHEN el usuario confirma guardar como nueva versión
+- THEN la mutación se reenvía con `name = "Informe (2)"`
+- _Verificación vitest:_ `test_create_source_form_confirm_suffix_resubmits_with_suggested_name`
+
+---
+
+### Requirement: duplicate-name-dialog-molecule-pura-controlada
+
+`DuplicateNameDialog` MUST ser una molécula pura totalmente controlada (mismo patrón que
+`DeleteConfirmDialog`): recibe todo por props (`open`, `attemptedName`, `existingSourceType`,
+`canOverwrite`, `suggestedName`, `onOverwrite`, `onSaveAsNewVersion`, `onOpenChange`,
+`isPending`, `hasError`) y emite eventos — MUST NOT hacer `fetch` ni poseer estado de mutación
+propio. `CreateSourceForm` MUST ser el dueño exclusivo del estado de conflicto y de las dos
+mutaciones posibles.
+
+#### Scenario: el diálogo no ofrece sobrescribir cuando el backend no la ofreció
+
+- GIVEN `DuplicateNameDialog` montado con `canOverwrite={false}`
+- WHEN se inspecciona el DOM
+- THEN no existe ningún control de "sobrescribir", solo el de "guardar como nueva versión"
+- _Verificación vitest:_ `test_duplicate_dialog_hides_overwrite_when_unavailable`
+
+#### Scenario: el diálogo no hace llamadas HTTP propias
+
+- GIVEN el código fuente de `DuplicateNameDialog.tsx`
+- WHEN se analiza con linter de imports
+- THEN no importa `lib/api/client` ni realiza `fetch`
+- _Verificación vitest:_ `test_duplicate_dialog_does_not_import_api_client_directly`
+
+### Requirement: precheck-cliente-no-autoritativo-via-cache-de-usesources
+
+`CreateSourceForm` SHOULD consultar la lista de nombres cacheada por `useSources`
+(`["sources", projectId]`) para abrir `DuplicateNameDialog` instantáneamente, con la misma
+comparación trim/case-insensitive de la capability `source-duplicate-detection`, antes de que
+la solicitud llegue al servidor. Este pre-chequeo MUST NOT tratarse como autoritativo: el
+servidor sigue siendo la única fuente de verdad, y un 409 real del servidor MUST abrir el mismo
+diálogo incluso si el pre-chequeo local no detectó nada (caché con `staleTime` de 5 min).
+
+#### Scenario: un nombre marcado libre localmente igual puede ser rechazado por el servidor
+
+- GIVEN el caché de `useSources` sin el nombre "Informe" (creado por otro usuario después de la última carga)
+- WHEN el usuario envía "Informe" y el servidor responde 409
+- THEN `DuplicateNameDialog` se abre igualmente con los datos del 409 del servidor
+- _Verificación vitest:_ `test_create_source_form_server_409_overrides_stale_client_cache`
+
+#### Scenario: un nombre presente en el caché abre el diálogo antes de cualquier llamada de red
+
+- GIVEN el caché de `useSources` con el nombre "Informe" ya presente
+- WHEN el usuario escribe "informe" y hace submit
+- THEN `DuplicateNameDialog` se abre sin que se haya invocado la mutación de creación/upload
+- _Verificación vitest:_ `test_create_source_form_client_precheck_opens_dialog_without_network_call`
+
 ---
 
 ### Requirement: use-create-source-mutation-http

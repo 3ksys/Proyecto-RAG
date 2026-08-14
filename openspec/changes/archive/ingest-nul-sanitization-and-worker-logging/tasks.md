@@ -132,10 +132,10 @@ nombres) están **diferidos por decisión** y explícitamente fuera de alcance.
 
 ## Fase 4: Cierre
 
-- [ ] 4.1 Correr suite completa backend: `cd apps/backend && KB_REQUIRE_INTEGRATION=1 uv run pytest -o addopts=""` — verde, incluidos los 3 parsers sin modificar.
-- [ ] 4.2 Correr suite completa frontend: `cd apps/frontend && npm test` — verde.
-- [ ] 4.3 Confirmar `uv run lint-imports` (3/3 contratos) sigue pasando tras las 3 unidades.
-- [ ] 4.4 Revisar Success Criteria de `proposal.md` uno a uno contra los tests de las 3 unidades; ninguno queda sin verificación pytest/vitest nombrada.
+- [x] 4.1 Correr suite completa backend: `cd apps/backend && KB_REQUIRE_INTEGRATION=1 uv run pytest -o addopts=""` — verde, incluidos los 3 parsers sin modificar.
+- [x] 4.2 Correr suite completa frontend: `cd apps/frontend && npm test` — verde.
+- [x] 4.3 Confirmar `uv run lint-imports` (3/3 contratos) sigue pasando tras las 3 unidades.
+- [x] 4.4 Revisar Success Criteria de `proposal.md` uno a uno contra los tests de las 3 unidades; ninguno queda sin verificación pytest/vitest nombrada.
 
 ---
 
@@ -158,10 +158,36 @@ nombres) están **diferidos por decisión** y explícitamente fuera de alcance.
 | logging-bootstrap | configure-logging-invoked-at-api-module-level | `test_main_calls_configure_logging_before_configure_otel_at_module_level` | 1.9, 1.10, 1.11 | `api/main.py` |
 | logging-bootstrap | configure-logging-invoked-at-worker-startup-before-adapters | `test_worker_startup_calls_configure_logging_before_configure_otel` | 1.12, 1.13, 1.14 | `infrastructure/adapters/queue/worker_settings.py` |
 | logging-bootstrap | configure-logging-invoked-at-worker-startup-before-adapters | `test_worker_ingest_info_logs_are_emitted_after_startup` | 1.17, 1.18 | `infrastructure/workers/ingest.py` (consumidor, sin cambios), `worker_settings.py` |
-| ingestion-pipeline (MODIFIED) | pipeline-descarga-raw-parsea-chunk-persiste, paso 3b/4b | `test_document_with_nul_ingests_successfully_after_sanitization` | 2.9, 2.10, 2.11 | `application/use_cases/ingest_document.py` |
+| ingestion-pipeline (MODIFIED) | pipeline-descarga-raw-parsea-chunk-persiste, paso 3b/4b | `test_nul_in_parsed_text_never_reaches_persist_chunks` + `test_postgres_and_opensearch_receive_identical_sanitized_text` (unit, con fakes) — el nombre anterior era de un test de testcontainers que la tarea 2.10 decidió NO crear; ver `RELI-004` | 2.9, 2.10, 2.11 | `application/use_cases/ingest_document.py` |
 | otel-bootstrap (MODIFIED) | settings-otel-campos-nuevos (cláusula `log_level`) | `test_settings_log_level_defaults_to_info` | 1.6, 1.7, 1.8 | `api/settings.py` |
 | sources-management (MODIFIED) | failed-source-shows-reason-and-correlation-id (centinela nuevo) | `test_failure_code_classifies_persist_chunks_failure_as_dedicated_sentinel` | 3.1, 3.2, 3.3, 3.4 | `infrastructure/workers/ingest.py`, `api/routers/sources.py` |
 | sources-management (MODIFIED) | failed-source-shows-reason-and-correlation-id (centinela nuevo) | `test_failure_reason_copy_maps_persist_failure_sentinel_to_actionable_message` | 3.5, 3.6 | `apps/frontend/components/molecules/SourceList.tsx` |
 | sources-management (MODIFIED) | failed-source-shows-reason-and-correlation-id (degradación) | `test_unrecognized_failure_code_still_degrades_to_generic_message` | 3.7, 3.8 | `apps/frontend/components/molecules/SourceList.tsx` |
 
 **Verificación de cobertura**: las 10 requirements y las 27 referencias de test de los 5 spec files (`text-sanitization` ×4 scenarios/requirement 1 + 1 escenario/requirement 2 + 1/requirement 3 = 6; `logging-bootstrap` ×4+2+1+2 = 9; `ingestion-pipeline` MODIFIED ×1 escenario nuevo (los otros 6 escenarios del delta ya existían, sin test nuevo aquí); `otel-bootstrap` MODIFIED ×1 escenario nuevo; `sources-management` MODIFIED ×3 escenarios) están todas mapeadas arriba a una tarea con archivo de producción concreto. Ninguna fila queda sin `Archivo de producción` nombrado. El escenario de `sanitize-empty` y las 6 aserciones de `pipeline-descarga-raw-parsea-chunk-persiste` no reescritas (delete-race, storage-key) no requieren tarea nueva — ya están cubiertas por trabajo previo fuera de este cambio y no fueron tocadas.
+
+> **Cierre de Fase 4 (2026-08-14).** 4.1 backend **1220 passed / 1 skipped** con
+> `KB_REQUIRE_INTEGRATION=1`; 4.2 frontend **479 passed / 2 skipped**; 4.3 `lint-imports`
+> **3 kept / 0 broken**.
+>
+> **4.4 — resultado, incluido lo que NO quedó cubierto.** De los 12 Success Criteria, 9 tienen
+> test nombrado y verificado. Los huecos, explícitos para que el archivado no los entierre:
+>
+> - **SC-1 parcial.** El invariante NUL (un solo saneo, aguas arriba de ambos sumideros) está
+>   probado y mutation-probado, pero nadie afirma `status == "completed"` end-to-end, y los tres
+>   formatos reales no atraviesan el pipeline con NUL (el test usa un parser fake). Es la mitad
+>   diferida de **`RELI-004`**, no un descubrimiento nuevo.
+> - **SC-1 es insatisfacible para DOCX por construcción**, y eso es un defecto de REDACCIÓN del
+>   criterio, no de la implementación: XML 1.0 prohíbe `U+0000`, así que lxml falla antes de que
+>   exista texto que sanear. La tarea 2.7 lo documenta y el test afirma `ParseError`, que es el
+>   comportamiento correcto.
+> - **SC-11 sin test.** "El PDF del incidente se recupera con el overwrite existente" se verificó
+>   LEYENDO el SQL, no ejecutándolo: ningún test de overwrite parte de una fuente en estado
+>   `failed`. Afirmación no ejecutable; queda anotada como tal.
+> - **SC-8 parcial** (se afirma sobre `len(root.handlers)`, no sobre líneas duplicadas — la
+>   segunda propiedad se sigue de la primera).
+>
+> Se corrigió además la fila de la tabla de cobertura que nombraba
+> `test_document_with_nul_ingests_successfully_after_sanitization`: **ese test no existe**. La
+> tarea 2.10 decidió sustituirlo por los unit tests con fakes, pero la tabla siguió citándolo, así
+> que afirmaba una cobertura inexistente — la deriva de nombres que `RELI-004` ya señalaba.

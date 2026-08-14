@@ -304,6 +304,27 @@ Un `project_id` que no corresponde a ningún proyecto del que el usuario sea mie
 - WHEN the request is submitted exactly as before this change
 - THEN behavior is unchanged, including that a JSON `manual` source still predictably ends `failed` (knowingly retained, not addressed by this change)
 
+#### Scenario: a name conflict is detected before any file byte is read
+
+- GIVEN an existing `manual` source "Informe.pdf"
+- WHEN a file "informe.pdf" is uploaded without a resolution confirmation
+- THEN the response is 409 and no byte of the file was read or written to S3
+- _Verificación pytest:_ `test_upload_source_duplicate_conflict_detected_before_reading_bytes`
+
+#### Scenario: confirming overwrite uploads the new bytes reusing the existing source_id
+
+- GIVEN a conflicting `manual` source with `source_id = S`
+- WHEN overwrite is confirmed with a new file
+- THEN the bytes are uploaded, `ingest_source` is enqueued with `source_id = S`, and no new row is inserted
+- _Verificación pytest:_ `test_upload_source_overwrite_confirmation_reuses_existing_source_id`
+
+#### Scenario: confirming suffix uploads the file under the transformed name
+
+- GIVEN a conflict with a suffix confirmation
+- WHEN the upload is resubmitted
+- THEN the file is uploaded and the source is created with the suffixed name
+- _Verificación pytest:_ `test_upload_source_suffix_confirmation_creates_with_transformed_name`
+
 ---
 
 ### Requirement: uploaded-filename-sanitization
