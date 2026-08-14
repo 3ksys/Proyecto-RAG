@@ -53,12 +53,12 @@ class DuplicateSourceNameError(Exception):
             row-derived identity).
         existing_source_type: The conflicting row's ``source_type`` — the
             router/UI uses it to decide whether overwrite is EVER a candidate
-            (only ``manual`` vs ``manual`` via multipart, design.md D6; this
-            batch hardcodes ``overwrite_available=False`` on both call sites
-            regardless — D1b makes it conditional).
+            (only ``manual`` vs ``manual`` via multipart, design.md D6).
         overwrite_available: Whether the resolving client MAY confirm
-            overwrite. Hardcoded ``False`` in this batch (Commit B) on BOTH
-            call sites — the seam design.md documents becoming real in D1b.
+            overwrite. Los dos call sites NO son simétricos: ``upload_source``
+            (multipart) lo calcula como ``conflicting.source_type == "manual"``
+            y ``create_source`` (JSON) lo deja fijo en ``False`` porque
+            overwrite es multipart-only (design.md D6).
         suggested_name: The first free ``"<name> (N)"`` candidate (design.md
             D5), or ``None`` when all 99 candidates (2..100) are taken.
     """

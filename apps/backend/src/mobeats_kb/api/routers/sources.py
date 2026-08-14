@@ -799,6 +799,16 @@ async def upload_source(
             type="manual", filename=safe_name, content_type=content_type
         ).model_dump()
 
+        # SOLO la rama CREATE consume esta entidad (`repo.insert(source)` más
+        # abajo). En la rama de SOBRESCRITURA se descarta: ahí no se inserta una
+        # fila nueva, se repunta la existente con `repoint_manual_payload`, que
+        # es exactamente lo que D8 exige (la fila NO se reemplaza entera).
+        #
+        # R2-013: se construye antes del branch por simetría con `config_dict`,
+        # que sí usan las dos ramas — pero sin esta nota se lee como si la fila
+        # se reemplazara de cuajo en ambos caminos, que es justo lo prohibido.
+        # No se mueve dentro del `else` a propósito: `source_id` y `storage_key`
+        # se derivan arriba y agrupar su uso acá mantiene visible de dónde salen.
         source = Source(
             id=SourceId(source_id),
             org_id=OrgId(claims.org_id),

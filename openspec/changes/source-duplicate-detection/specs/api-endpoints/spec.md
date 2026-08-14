@@ -25,7 +25,7 @@ trae una confirmación de resolución, MUST responder HTTP 409 con el contrato d
 (`id`, `name`, `source_type` y disponibilidad de overwrite de la fuente en conflicto) en lugar
 de persistir. La disponibilidad de sobrescritura MUST ser `false` en este endpoint para todos los
 tipos, **incluido `manual`** — este camino no transporta bytes, así que no hay contenido nuevo con
-el que sobrescribir (design.md D6, decisión 4). Una confirmación de sobrescritura recibida acá MUST
+el que sobrescribir (design.md D6, decisión 4). Una confirmación de sobrescritura recibida acá MUST NOT tener efecto — el campo se descarta en silencio (`CreateSourceRequest` no declara `model_config`, así que rige el `extra="ignore"` por defecto de Pydantic). MUST
 ser rechazada. Si la solicitud confirma sufijo, MUST persistir con el nombre sufijado ya validado
 como libre. La sobrescritura vive únicamente en `multipart-upload-manual-source`.
 
@@ -74,7 +74,7 @@ en el mismo proyecto se creaban en silencio.)
 - GIVEN un conflicto de nombre detectado en el camino JSON, con cualquier `source_type` — incluido `manual`
 - WHEN el servidor responde el 409
 - THEN la disponibilidad de sobrescritura MUST ser `false`, y el sufijo MUST ser la única resolución ofrecida
-- AND una confirmación de sobrescritura recibida por este endpoint MUST ser rechazada, nunca reutilizar un `source_id` existente ni encolar `ingest_source` contra él
+- AND una confirmación de sobrescritura recibida por este endpoint MUST NOT tener efecto: nunca reutilizar un `source_id` existente ni encolar `ingest_source` contra él. El mecanismo es **descarte silencioso**, no rechazo con 422 — `CreateSourceRequest` no declara `model_config` y rige el `extra="ignore"` por defecto de Pydantic. Decir «rechazada» describiría un `extra="forbid"` que el código no tiene; el efecto observable exigido (409, `overwrite_available: false`, cero encolados, ninguna fila nueva) sí se cumple y está verificado en `test_api_endpoints.py`
 - _Verificación pytest:_ `test_post_sources_conflict_never_offers_overwrite`
 
 > **Por qué el camino JSON no sobrescribe** (design.md D6, decisión 4). Este endpoint no transporta

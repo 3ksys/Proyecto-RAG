@@ -107,8 +107,9 @@ class DuplicateSourceNameProblem(ProblemDetail):
     UI needs to render the two possible resolutions (design.md D3/D4).
     ``type`` is a STABLE URI the frontend keys on directly (`ApiError.type`
     already survives the client's problem+json parsing —
-    ``apps/frontend/lib/api/client.ts``); the 4 extension members below are
-    NOT yet read by the frontend in this batch (that wiring is Commit C).
+    ``apps/frontend/lib/api/client.ts``). Los 4 miembros de extensión de abajo
+    SÍ los consume el frontend hoy (Commit C, ya entregado):
+    ``CreateSourceForm`` los mapea a las props de ``DuplicateNameDialog``.
 
     Fields:
         existing_source_id: Canonical ``id`` of the conflicting row
@@ -118,8 +119,10 @@ class DuplicateSourceNameProblem(ProblemDetail):
             ``GET .../sources`` (``SourceSummary.id``/``.type``), which
             requires the same tier (design.md D3 "Fuga").
         overwrite_available: Whether the client MAY confirm overwrite for this
-            conflict. Hardcoded ``False`` on every call site in this batch —
-            becomes conditional in a later change (D1b).
+            conflict. CONDICIONAL en el endpoint multipart
+            (``conflicting.source_type == "manual"``); fijo en ``False`` en el
+            endpoint JSON, porque overwrite es multipart-only (design.md D6) —
+            eso es la regla, no una pendiente.
         suggested_name: First free ``"<name> (N)"`` candidate, or ``None``
             when all 99 candidates (2..100) are taken (design.md D5).
     """

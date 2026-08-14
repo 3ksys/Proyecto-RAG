@@ -211,7 +211,6 @@ describe("DuplicateNameDialog", () => {
         onSaveAsNewVersion={vi.fn()}
         onOpenChange={vi.fn()}
         hasError
-        errorStatus={500}
       />
     );
     const genericMessage = screen.getByTestId("duplicate-dialog-error-message").textContent;

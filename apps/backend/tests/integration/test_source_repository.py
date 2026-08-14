@@ -693,7 +693,8 @@ async def test_duplicate_lookup_query_never_selects_config_column(
 ) -> None:
     """The SELECT issued by find_active_by_name() never references `config` (I-DUP-3).
 
-    `config` can hold `api_key` for an `openproject` source (sources.py:219-229) —
+    `config` can hold `api_key` for an `openproject` source (PRD §11.3; ver el
+    docstring de `_LIST_SOURCES_SQL` en `api/routers/sources.py`) —
     this proves the actual SQL text executed never touches that column, not
     merely that the returned dataclass happens to omit it.
     """

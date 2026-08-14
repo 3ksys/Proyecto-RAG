@@ -140,15 +140,15 @@ misma mutación con el nombre sufijado sugerido por el servidor.
 ### Requirement: duplicate-name-dialog-molecule-pura-controlada
 
 `DuplicateNameDialog` MUST ser una molécula pura totalmente controlada (mismo patrón que
-`DeleteConfirmDialog`): recibe todo por props (`open`, `existingName`, `existingSourceType`,
-`overwriteAvailable`, `suggestedName`, `onConfirmOverwrite`, `onConfirmSuffix`, `onOpenChange`,
+`DeleteConfirmDialog`): recibe todo por props (`open`, `attemptedName`, `existingSourceType`,
+`canOverwrite`, `suggestedName`, `onOverwrite`, `onSaveAsNewVersion`, `onOpenChange`,
 `isPending`, `hasError`) y emite eventos — MUST NOT hacer `fetch` ni poseer estado de mutación
 propio. `CreateSourceForm` MUST ser el dueño exclusivo del estado de conflicto y de las dos
 mutaciones posibles.
 
 #### Scenario: el diálogo no ofrece sobrescribir cuando el backend no la ofreció
 
-- GIVEN `DuplicateNameDialog` montado con `overwriteAvailable={false}`
+- GIVEN `DuplicateNameDialog` montado con `canOverwrite={false}`
 - WHEN se inspecciona el DOM
 - THEN no existe ningún control de "sobrescribir", solo el de "guardar como nueva versión"
 - _Verificación vitest:_ `test_duplicate_dialog_hides_overwrite_when_unavailable`

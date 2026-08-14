@@ -17,7 +17,7 @@ tras aplicar trim de espacios y comparación case-insensitive a ambos nombres, c
 del mismo `project_id`. Una fuente con `deleted_at IS NOT NULL` MUST NOT contar como
 coincidencia. La consulta de búsqueda MUST seleccionar únicamente columnas no sensibles
 (`id`, `name`, `source_type`, `status`) y MUST NOT seleccionar jamás la columna `config`
-(puede contener `api_key` para `openproject`, `sources.py:219-229`).
+(puede contener `api_key` para `openproject`, PRD §11.3; ver el docstring de `_LIST_SOURCES_SQL` en `api/routers/sources.py`).
 
 #### Scenario: nombres con distinta capitalización y espacios colisionan
 

@@ -12,10 +12,10 @@
  *
  * Each action renders IF AND ONLY IF the caller enabled it:
  *   - "Sobrescribir" iff `canOverwrite` — mirrors the server's
- *     `overwrite_available`, hardcoded `false` today (Commit B) and wired
- *     conditionally in a later slice (D1b). This dialog already renders
- *     correctly against `false` — the seam design.md calls out — so lighting
- *     the button up later needs no rewrite here.
+ *     `overwrite_available`, which is CONDICIONAL hoy (D1b, ya entregado):
+ *     el endpoint multipart lo calcula como `conflicting.source_type ===
+ *     "manual"`, mientras que el endpoint JSON lo deja en `false` fijo — eso
+ *     último es diseño (D6: overwrite es multipart-only), no una pendiente.
  *   - "Guardar como nueva versión" iff `suggestedName` is not `null` — the
  *     server's bounded `" (2)".." (100)"` search (design.md D5) can be
  *     exhausted, or the client precheck (task 3.8) may not know one at all.
@@ -77,13 +77,21 @@ export interface DuplicateNameDialogProps {
   onOpenChange: (open: boolean) => void;
   /** True while a resubmit mutation is in flight — disables both confirm actions. */
   isPending?: boolean;
-  /** True when a resubmit (overwrite or suffix) failed while this dialog stayed open. */
+  /**
+   * True when a resubmit (overwrite o suffix) falló con este diálogo abierto.
+   *
+   * R2-012: acá vivía además `errorStatus?: number | null`, declarada,
+   * documentada y ejercitada por un test que le pasaba `500` — pero
+   * `errorMessageFor` NUNCA la recibía, así que el test discriminaba por
+   * `isTimeout` y no por lo que su nombre decía medir. Se eliminó en vez de
+   * cablearla: la copia genérica no depende del status, y una prop que el
+   * render ignora es peor que no tenerla, porque un test verde sugiere lo
+   * contrario.
+   */
   hasError?: boolean;
-  /** The failed resubmit's HTTP status, if any (`ApiError.status`). */
-  errorStatus?: number | null;
   /**
    * True when the resubmit failure was a client-side timeout, not a
-   * confirmed server rejection — takes precedence over `errorStatus`,
+   * confirmed server rejection — takes precedence over the generic copy,
    * mirrors `DeleteConfirmDialog`'s same non-committal-copy discipline
    * (design.md D5, sources-debt-paydown precedent).
    */

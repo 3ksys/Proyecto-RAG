@@ -32,7 +32,7 @@ El sufijo no es un modo nuevo del servidor: el servidor **sugiere** un nombre li
 ### D3 — El conflicto es una excepción dedicada + handler, no un `HTTPException(409)`
 
 **Elección**: `DuplicateSourceNameError` (application) + handler registrado en `api/error_handlers.py`, que emite `409 application/problem+json` con `type` estable y miembros de extensión.
-**Por qué NO `HTTPException(409)`**: `_http_exception_handler` **reemplaza** `exc.detail` por el string genérico de la whitelist de seguridad (`error_handlers.py:79` → `"Conflict."`) y fija `type="about:blank"` (`:219`). Un `HTTPException` no puede transportar payload alguno.
+**Por qué NO `HTTPException(409)`**: `_http_exception_handler` **reemplaza** `exc.detail` por el string genérico de la whitelist de seguridad (la whitelist `_SAFE_DETAIL` de `error_handlers.py` → `"Conflict."`) y fija `type="about:blank"` (en `_http_exception_handler`). Un `HTTPException` no puede transportar payload alguno.
 **Rechazado**: devolver `JSONResponse` desde el router (saltea el único módulo que serializa problems y rompe la disciplina de la whitelist). **Rechazado**: 6ª ruta de pre-chequeo autoritativo (round trip en todo create; el caché de `useSources` ya cubre el pre-chequeo instantáneo, decisión del usuario).
 **Discriminante para el cliente**: `type` (URI estable), que **ya** viaja en `ApiError.type` (`client.ts:250-255`). El cliente distingue el conflicto del error ordinario por `type`, no por el status 409 (que DELETE ya usa para lock timeout, `sources.py:770-774`).
 **Fuga**: los miembros de extensión son un conjunto enumerado y no sensible — `existing_source_id`/`existing_source_type` ya son visibles para el mismo caller vía `GET .../sources` (`SourceSummary.id`, `schemas/sources.py:98`), que exige el mismo tier. No hay oráculo nuevo.
@@ -102,7 +102,7 @@ Sin purga ni código de limpieza. PRD §4.3 (`docs/requirements/prd-knowledge-pl
 
 | ID | Invariante |
 |---|---|
-| **I-DUP-1** (herencia de vallas) | El router **nunca** escribe `chunks`, `sources.version` ni `sources.deleted_at`. El soft-delete de chunks y el bump de versión siguen siendo exclusivos de `IngestDocumentUseCase`, **debajo de Fence B** (`ingest_document.py:318-329`). La única escritura del router es el repunte D8: guardado con `deleted_at IS NULL`, no destructivo, previo al encolado. Interleavings: DELETE commitea **antes** → 0 filas → 409 sin encolar (queda objeto S3 huérfano: modo de falla ya declarado del endpoint, `sources.py:466-469`); DELETE commitea **después** → Fence A/B abortan sin tocar chunks |
+| **I-DUP-1** (herencia de vallas) | **En el path de sobrescritura**, el router nunca escribe `chunks`, `sources.version` ni `sources.deleted_at`. El scope es parte del invariante, no una aclaración: en la ruta DELETE el router SÍ escribe `deleted_at` (vía `soft_delete()`) y sí soft-deletea `chunks`, que es su trabajo. Los docstrings de producción ya lo scopean bien; era este artefacto el que lo enunciaba de más. El soft-delete de chunks y el bump de versión siguen siendo exclusivos de `IngestDocumentUseCase`, **debajo de Fence B** (`ingest_document.py:318-329`). La única escritura del router es el repunte D8: guardado con `deleted_at IS NULL`, no destructivo, previo al encolado. Interleavings: DELETE commitea **antes** → 0 filas → 409 sin encolar (queda objeto S3 huérfano: modo de falla ya declarado del endpoint, `sources.py:466-469`); DELETE commitea **después** → Fence A/B abortan sin tocar chunks |
 | **I-DUP-2** (cero bytes antes de detectar) | En multipart el chequeo va entre `name = str(name_value)` (`sources.py:570`) y `raw_bytes = await file_value.read()` (`:579`) |
 | **I-DUP-3** (columna sensible) | El lookup selecciona `id, name, source_type, status`. **Nunca** el blob `config` |
 | **I-DUP-4** (identidad canónica) | Todo downstream usa el id leído de la fila, nunca el string del cliente |
@@ -138,7 +138,7 @@ Multipart (upload_source) — 2 transacciones
 
 **TOCTOU (aceptado, regla 7)**: en JSON el chequeo va **dentro** de la txn del INSERT → ventana angosta, no cerrada (READ COMMITTED no ve un commit posterior a nuestro SELECT). En multipart la ventana abarca toda la subida, consecuencia directa de I-DUP-2. Sin constraint en DB, dos creaciones concurrentes con el mismo nombre pueden pasar las dos.
 
-**Latencia (aceptado)**: dos overwrites simultáneos del mismo source **bloquean** en el `SELECT ... FOR UPDATE` de Fence B, que no tiene lock timeout del lado ingesta (a diferencia de DELETE, `source_repository.py:112-115`). Bloquea, no falla.
+**Latencia (aceptado)**: dos overwrites simultáneos del mismo source **bloquean** en el `SELECT ... FOR UPDATE` de Fence B, que no tiene lock timeout del lado ingesta (a diferencia de DELETE, `el set_config('lock_timeout') de soft_delete() en source_repository.py`). Bloquea, no falla.
 
 ## Contratos
 

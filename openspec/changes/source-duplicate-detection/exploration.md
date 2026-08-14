@@ -41,7 +41,7 @@ Fence A (`ingest_document.py:166-173`, `is_source_deleted` sin lock) corre antes
 
 **Las dos vallas cierran solo sobre `source_id`**, no sobre "primera vs N-ésima ingesta". Así que si el overwrite se cablea encolando `ingest_source` con el id existente y **el router no muta `sources`/`chunks` por su cuenta**, hereda la protección de las vallas gratis.
 
-Nota de latencia: el `SELECT ... FOR UPDATE` de Fence B **no tiene lock timeout** del lado de la ingesta (a diferencia del DELETE, que sí lo acota — `source_repository.py:112-115`, mapeado a 409 en `sources.py:770-774`). Dos overwrites simultáneos del mismo source **bloquean**, no fallan.
+Nota de latencia: el `SELECT ... FOR UPDATE` de Fence B **no tiene lock timeout** del lado de la ingesta (a diferencia del DELETE, que sí lo acota — `el set_config('lock_timeout') de soft_delete() en source_repository.py`, mapeado a 409 en `sources.py:770-774`). Dos overwrites simultáneos del mismo source **bloquean**, no fallan.
 
 ### Postgres vs OpenSearch tras una re-ingesta — están desalineados por diseño
 

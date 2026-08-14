@@ -28,7 +28,7 @@
  * this file's sibling client.ts directly — they use this hook via its React
  * interface.
  *
- * source-duplicate-detection (design.md D2/D7, task 6.1): an optional 5th
+ * source-duplicate-detection (design.md D2/D7, task 6.1): an optional 4th
  * FormData part, `overwrite_source_id`, carries the confirmed target's id
  * when the caller (CreateSourceForm) resubmits after the user picked
  * "Sobrescribir" in DuplicateNameDialog. Appended ONLY when present — its

@@ -67,8 +67,16 @@ class ActiveSourceRef:
 
     Fields are DELIBERATELY narrow (I-DUP-3): only non-sensitive columns.
     ``config`` — which can hold ``api_key`` for an ``openproject`` source
-    (``sources.py:219-229``) — MUST NEVER be selected by the query that
-    produces this dataclass.
+    (PRD §11.3; el invariante y su razón viven en el docstring de
+    ``_LIST_SOURCES_SQL``, ``api/routers/sources.py``) — MUST NEVER be
+    selected by the query that produces this dataclass.
+
+    La cita anterior apuntaba a ``sources.py:219-229``, que es el final del
+    ``raise DuplicateSourceNameError`` de ``create_source``: nada que ver con
+    ``config``. Se cita el SÍMBOLO (``_LIST_SOURCES_SQL``) y no un rango de
+    líneas a propósito — un número se pudre con el primer commit que agregue
+    una línea más arriba, y esta cita respalda un invariante de SEGURIDAD, que
+    es justo donde un puntero roto cuesta más caro.
 
     ``id`` is ``id::text``, canonical, read from the row itself (mirrors
     ``DeletedSourceRef.id``'s RISK-001 correction) — never echoed from the
@@ -272,10 +280,11 @@ class SourceRepositoryPort(abc.ABC):
         of the SAME ``source_id`` both reach this UPDATE, and Postgres row
         locking means the second one BLOCKS until the first commits or rolls
         back — there is no ``lock_timeout`` on this statement (unlike
-        ``soft_delete()``'s ``SET LOCAL lock_timeout``, CF-2,
-        ``source_repository.py:112-115``). The second overwrite waits, it does
-        not fail; this is a deliberate, documented, untouched trade-off for
-        this change (design.md "Latencia (aceptado)").
+        ``soft_delete()``'s ``SET LOCAL lock_timeout``, CF-2 — see the
+        ``set_config('lock_timeout')`` call in ``source_repository.py``). The
+        second overwrite waits, it does not fail; this is a deliberate,
+        documented, untouched trade-off for this change
+        (design.md "Latencia (aceptado)").
 
         Args:
             source_id: Canonical id of the row to repoint — ALWAYS the id read

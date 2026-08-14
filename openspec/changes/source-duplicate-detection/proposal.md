@@ -106,7 +106,7 @@ Nada —DB, API ni UI— reacciona a nombres repetidos. No existe constraint ún
 | Limitación | Por qué se acepta | Efecto visible |
 |---|---|---|
 | **Carrera TOCTOU** | Una constraint en DB choca con la invariante "chequear antes de todo byte": en el camino de upload el INSERT falla **después** de haber leído el archivo y escrito a S3 — exactamente el "enterarse tarde" que el pre-chequeo existe para evitar | Dos creaciones concurrentes con el mismo nombre pueden pasar ambas. Queda **abierta y registrada**, no cerrada |
-| **Dos sobrescrituras simultáneas del mismo source bloquean** | El `SELECT ... FOR UPDATE` de la Fence B **no tiene lock timeout** del lado de ingesta, a diferencia del DELETE, que lo acota y lo mapea a 409 (`source_repository.py:112-115`) | Riesgo de latencia/UX, **no de corrección**: bloquea, no falla |
+| **Dos sobrescrituras simultáneas del mismo source bloquean** | El `SELECT ... FOR UPDATE` de la Fence B **no tiene lock timeout** del lado de ingesta, a diferencia del DELETE, que lo acota y lo mapea a 409 (`el set_config('lock_timeout') de soft_delete() en source_repository.py`) | Riesgo de latencia/UX, **no de corrección**: bloquea, no falla |
 | **`google_drive`/`openproject`/`transcript`/`video` reciben sólo sufijo** | Su ingesta no funciona hoy; ofrecer overwrite prometería algo que el pipeline no hace | Asimetría visible en la UI, deliberada |
 | **El pre-chequeo del cliente no es autoritativo** | El caché de `useSources` tiene `staleTime` de 5 min | El servidor puede rechazar un nombre que la UI mostró como libre |
 
@@ -119,7 +119,7 @@ No introduce constraint única en DB, ni detección por contenido, ni normalizac
 | Riesgo | Prob. | Mitigación |
 |---|---|---|
 | Objeto raw huérfano en S3 si la sobrescritura cambia el filename: la guarda D9 (`ingest_document.py:184-204`) escribe la copia canónica nueva y **nunca borra la anterior**; el único código que purga raw es la ruta DELETE (`sources.py:822-849`) | Alta | Limpieza explícita, código nuevo. Ver *Decisiones abiertas 1* — **no cae de nada existente** |
-| Fuga de columna sensible: `config` puede guardar `api_key` (`openproject`) | Media | La query selecciona sólo columnas nombradas, **nunca el blob `config`** — invariante establecida del repo (`sources.py:219-229`) |
+| Fuga de columna sensible: `config` puede guardar `api_key` (`openproject`) | Media | La query selecciona sólo columnas nombradas, **nunca el blob `config`** — invariante establecida del repo (`PRD §11.3; docstring de `_LIST_SOURCES_SQL``) |
 | Escalada de permisos de hecho: la sobrescritura es destructiva (soft-deletea chunks y **reindexa OpenSearch completo**, `ingest_document.py:354-355`) pero corre con `Action.WRITE`, mientras el DELETE exige `Action.DELETE` | Media | Ver *Decisiones abiertas 2* |
 | El cableado de sobrescritura muta estado antes de las vallas y pierde la protección de la carrera de borrado | Media | Invariante declarada en *Approach 3*; test que cubra sobrescritura-vs-borrado concurrente |
 | Regresión en los 5 tipos de creación: el pre-chequeo corre en **todos** los caminos | Media | Los tests de creación existentes deben quedar verdes **sin modificarse** |
