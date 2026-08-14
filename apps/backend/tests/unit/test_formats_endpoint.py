@@ -82,6 +82,18 @@ def _cleanup() -> None:
     app.dependency_overrides.clear()
 
 
+def _make_client_with_real_registry(claims: Claims | None) -> TestClient:
+    """Same as ``_make_client`` but does NOT override ``get_parser_factory`` —
+    exercises the REAL, live parser registry (ingest-markdown-json-and-
+    decompression-bound, Task 5.2)."""
+    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.main import app
+
+    app.dependency_overrides[get_auth_port] = lambda: _make_auth_mock(claims)
+    app.dependency_overrides[get_rbac_service] = lambda: RbacService()
+    return TestClient(app, raise_server_exceptions=False)
+
+
 def test_get_formats_no_auth_returns_401() -> None:
     client = _make_client(None)
     try:
@@ -131,14 +143,42 @@ def test_get_formats_response_shape_is_derived_from_the_injected_registry() -> N
         assert entry["label"] == "application/x-bogus-fake-format"
         assert entry["extensions"] == []
 
-        # The REAL 3 registered types must NOT leak in when the registry is
+        # The REAL 4 registered types must NOT leak in when the registry is
         # overridden — closes the "hardcoded list somewhere in the endpoint" gap.
         real_types = {
             "application/pdf",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "text/plain",
+            "text/markdown",
         }
         response_types = {f["content_type"] for f in formats}
         assert not (real_types & response_types)
+    finally:
+        _cleanup()
+
+
+def test_get_formats_lists_markdown_with_non_empty_metadata() -> None:
+    """ingest-markdown-json-and-decompression-bound (Task 5.2): the REAL
+    (live, un-overridden) registry now includes text/markdown, with a
+    non-empty label and extensions. (JSON was descoped from this change —
+    see openspec/changes/ingest-json-source-type — and never shipped to
+    production, so it is not asserted here.)
+    """
+    claims = _make_claims()
+    client = _make_client_with_real_registry(claims)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+
+        by_content_type = {f["content_type"]: f for f in body["formats"]}
+
+        assert "text/markdown" in by_content_type, (
+            f"'text/markdown' missing from /formats — got {sorted(by_content_type)}"
+        )
+        entry = by_content_type["text/markdown"]
+        assert entry["label"], "'text/markdown' has an empty label"
+        assert entry["extensions"], "'text/markdown' has empty extensions"
+        assert entry["extensions"] == [".md"]
     finally:
         _cleanup()

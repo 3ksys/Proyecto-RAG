@@ -11,12 +11,22 @@ Behaviour:
 python-docx is imported as 'docx' (its top-level package name).
 It is imported ONLY in this module (hexagonal boundary enforced by
 import-linter contract 'Domain is pure (no external SDKs)').
+
+ingest-markdown-json-and-decompression-bound (design.md D1/D4, RISK-002-CAP):
+before constructing ``docx.Document(...)``, the raw bytes are passed through
+``assert_decompression_within_bounds`` — a governed read that sums bytes
+ACTUALLY produced while inflating the zip container, never trusting any
+header-declared size. This call sits OUTSIDE the ``try`` below (design.md's
+Data Flow / Interfaces sections) so its diagnostic reaches the operator
+verbatim instead of being relabelled "Invalid or corrupt DOCX".
 """
 
 from __future__ import annotations
 
 import io
 
+from mobeats_kb.api.settings import get_settings
+from mobeats_kb.infrastructure.parsers.archive_bounds import assert_decompression_within_bounds
 from mobeats_kb.infrastructure.parsers.base import ParseError, Parser
 
 
@@ -33,8 +43,16 @@ class DOCXParser(Parser):
             Concatenated paragraph text. Empty string if no text paragraphs.
 
         Raises:
-            ParseError: If the bytes are not a valid DOCX file.
+            ParseError: If the bytes are not a valid DOCX file, or if the
+                decompression bound rejects them (RISK-002-CAP).
         """
+        settings = get_settings()
+        assert_decompression_within_bounds(
+            raw,
+            max_total_bytes=settings.ooxml_max_decompressed_bytes,
+            max_members=settings.ooxml_max_members,
+        )
+
         try:
             import docx  # noqa: PLC0415 (local import intentional — see module docstring)
 

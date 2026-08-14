@@ -38,6 +38,7 @@ SAMPLE_NO_TEXT_PDF = FIXTURES / "sample_no_text.pdf"
 SAMPLE_DOCX = FIXTURES / "sample.docx"
 SAMPLE_EMPTY_DOCX = FIXTURES / "sample_empty.docx"
 SAMPLE_UTF8_TXT = FIXTURES / "sample_utf8.txt"
+SAMPLE_MD = FIXTURES / "sample.md"
 SAMPLE_LATIN1_TXT = FIXTURES / "sample_latin1.txt"
 
 
@@ -143,6 +144,107 @@ def test_unsupported_format_error_message_lists_exactly_the_registry_keys() -> N
     assert expected_supported in message, (
         f"Expected sorted, comma-joined registry keys {expected_supported!r} in {message!r}"
     )
+
+
+# ===========================================================================
+# Requirement: markdown-content-type-aliases-txt-parser
+# (ingest-markdown-json-and-decompression-bound, spec text-parsers)
+# ===========================================================================
+
+
+def test_parser_factory_returns_txt_parser_for_markdown() -> None:
+    """ParserFactory resolves text/markdown to the SAME TXTParser instance
+    (not merely the same class) as text/plain — one singleton, two keys.
+    """
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+
+    factory = ParserFactory()
+    markdown_parser = factory.get_parser("text/markdown")
+    plain_parser = factory.get_parser("text/plain")
+
+    assert markdown_parser is plain_parser
+
+
+def test_markdown_bytes_parse_identically_to_plain_text() -> None:
+    """The same raw bytes decode to the exact same string via text/plain and
+    text/markdown — markdown syntax is NOT stripped, decoding is identical.
+
+    Usa el fixture `.md` REAL, no `sample_utf8.txt`. La versión anterior de este
+    test comparaba las dos rutas sobre `sample_utf8.txt`, que no contiene ni un
+    `#`: la igualdad se cumplía, pero no probaba nada sobre markdown, porque no
+    había markdown en la entrada. Hallazgo `F2` del verify.
+    """
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+
+    factory = ParserFactory()
+    raw = SAMPLE_MD.read_bytes()
+
+    text_via_plain = factory.get_parser("text/plain").parse(raw)
+    text_via_markdown = factory.get_parser("text/markdown").parse(raw)
+
+    assert text_via_markdown == text_via_plain
+
+
+def test_markdown_syntax_survives_verbatim() -> None:
+    """Los marcadores de markdown llegan INTACTOS al chunker — no se stripean.
+
+    Es la mitad que faltaba de `F2`: el test de arriba prueba que las dos rutas
+    coinciden, pero no que la sintaxis sobreviva. Sin esta aserción, alguien que
+    "mejore" el parser agregando un stripper rompería la decisión de diseño
+    (aliasear al `TXTParser`) y toda la suite seguiría verde.
+    """
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+
+    text = ParserFactory().get_parser("text/markdown").parse(SAMPLE_MD.read_bytes())
+
+    # Un marcador por familia de sintaxis, todos presentes en el fixture.
+    for marker in (
+        "# Informe de arquitectura",  # heading
+        "## Decisión",  # subheading
+        "- Ítem de lista",  # lista
+        "1. Lista ordenada",  # lista ordenada
+        "> Cita en bloque",  # blockquote
+        "```python",  # code fence
+        "**negrita**",  # énfasis
+        "`backticks`",  # código inline
+        "[un link](https://example.test/ruta)",  # link con URL
+        "| Columna | Otra |",  # tabla
+    ):
+        assert marker in text, f"la sintaxis markdown {marker!r} no sobrevivió al parseo"
+
+    # UTF-8 intacto (el fixture trae acentos y un emoji fuera del BMP).
+    assert "áéíóú ñ ¿¡" in text
+    assert "🧱" in text
+
+
+# ===========================================================================
+# Tripwire: application/json MUST NOT be re-registered without a real bound
+# (descoped from ingest-markdown-json-and-decompression-bound to
+# openspec/changes/ingest-json-source-type)
+# ===========================================================================
+
+
+def test_application_json_is_not_registered() -> None:
+    """`application/json` MUST NOT be in the parser registry.
+
+    This is a deliberate security decision, not a missing feature: the
+    key-path flattener built for this format constructs
+    `child_prefix = f"{prefix}.{key}"` OUTSIDE any size budget, and every
+    level's prefix stays alive on the recursion stack — with keys of L bytes
+    and depth D that is `L*D*(D+1)/2` live prefix bytes against an input of
+    only `L*D`, an amplification of `(D+1)/2` (50.5x at the depth-100 default
+    depth guard). Measured: a 24.89 MiB upload with a SINGLE leaf was
+    accepted and peaked at 1331 MiB (worse than the 994 MiB many-tiny-leaves
+    attack the original size caps were built to stop). A leaf-count cap does
+    not see it (1 leaf); an output-byte cap does not see it either (for this
+    attack shape the flattened output is <= the input by construction). The
+    correct bound has to charge the prefix's bytes against the budget AS
+    THEY ARE CONSTRUCTED, not just count leaves and measure final output —
+    see openspec/changes/ingest-json-source-type/exploration.md.
+    """
+    from mobeats_kb.infrastructure.parsers.parser_factory import _REGISTRY
+
+    assert "application/json" not in _REGISTRY
 
 
 # ===========================================================================
@@ -271,6 +373,79 @@ def test_docx_parser_raises_parse_error_for_invalid_bytes() -> None:
     parser = DOCXParser()
     with pytest.raises(ParseError):
         parser.parse(b"not a docx")
+
+
+# ===========================================================================
+# Requirement: docx-parser — decompression bound wiring
+# (ingest-markdown-json-and-decompression-bound, design.md D1/D4, RISK-002-CAP)
+# ===========================================================================
+
+
+def test_docx_parser_rejects_before_reaching_docx_document_when_over_bound(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """DOCXParser MUST call the decompression bound BEFORE docx.Document(...),
+    and reject with ParseError when the real DOCX fixture crosses a
+    monkeypatched (artificially low) cap — never reaching python-docx at all.
+
+    The real sample.docx fixture (36 KiB compressed / ~808 KiB expanded,
+    design.md's measured table) trivially crosses a 1 KiB cap, so this needs
+    no crafted bomb fixture.
+    """
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.docx_parser import DOCXParser
+
+    monkeypatch.setenv("OOXML_MAX_DECOMPRESSED_BYTES", "1024")
+    get_settings.cache_clear()
+
+    import docx as docx_module
+
+    document_calls: list[object] = []
+    original_document = docx_module.Document
+
+    def _spy_document(*args: object, **kwargs: object) -> object:
+        document_calls.append(args)
+        return original_document(*args, **kwargs)
+
+    monkeypatch.setattr(docx_module, "Document", _spy_document)
+
+    parser = DOCXParser()
+    raw = SAMPLE_DOCX.read_bytes()
+
+    with pytest.raises(ParseError):
+        parser.parse(raw)
+
+    assert document_calls == [], (
+        "docx.Document(...) must NEVER be reached when the decompression "
+        "bound rejects the input first"
+    )
+
+
+def test_docx_parser_rejects_when_member_count_env_var_lowered(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OOXML_MAX_MEMBERS wiring (RELI-005): lowering the member-count cap via
+    the environment must reject a real DOCX whose member count exceeds it,
+    even with the byte cap left at its generous default — pins the
+    settings.py -> DOCXParser wiring so a literal replacing
+    ``settings.ooxml_max_members`` could not pass silently.
+
+    ``sample.docx`` has 17 members (design.md's measured table); a cap of 5
+    rejects it while the default 100 MiB byte cap is nowhere near crossed.
+    """
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.docx_parser import DOCXParser
+
+    monkeypatch.setenv("OOXML_MAX_MEMBERS", "5")
+    get_settings.cache_clear()
+
+    parser = DOCXParser()
+    raw = SAMPLE_DOCX.read_bytes()
+
+    with pytest.raises(ParseError, match="members"):
+        parser.parse(raw)
 
 
 # ===========================================================================

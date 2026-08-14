@@ -208,7 +208,13 @@ class _RecordingQueue(QueuePort):
 
 class _FakeParserFactory:
     def list_supported_types(self) -> list[str]:
-        return ["text/plain", "application/pdf"]
+        # ingest-markdown-json-and-decompression-bound: text/markdown added
+        # here too — the upload endpoint only checks content_type against
+        # list_supported_types() (never parses at upload time, see
+        # routers/sources.py), so this fake registry proves the 415 -> 201
+        # flip without needing real python-docx parsing. (application/json
+        # was descoped — see openspec/changes/ingest-json-source-type.)
+        return ["text/plain", "application/pdf", "text/markdown"]
 
 
 def _make_claims(*, roles: dict[str, str] | None = None) -> Claims:
@@ -390,6 +396,28 @@ async def test_enqueue_failure_after_commit_marks_source_failed(
     assert row._mapping["status"] == "failed", (
         f"D12: enqueue failure must compensate to 'failed', got {row._mapping['status']!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# ingest-markdown-json-and-decompression-bound (Task 5.1): markdown uploads
+# now accepted (previously 415) once registered in the registry. (JSON was
+# descoped before shipping — see openspec/changes/ingest-json-source-type —
+# so there is no application/json acceptance test here.)
+# ---------------------------------------------------------------------------
+
+
+def test_markdown_upload_now_accepted_returns_201(upload_client: Any) -> None:
+    client, _storage, _queue = upload_client
+    resp = _upload(
+        client,
+        content_type="text/markdown",
+        filename="notes.md",
+        content=b"# Heading\n\nSome **markdown** content.",
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["status"] == "queued"
+    assert "source_id" in body and "job_id" in body
 
 
 # ---------------------------------------------------------------------------

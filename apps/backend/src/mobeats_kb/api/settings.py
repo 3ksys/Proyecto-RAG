@@ -224,6 +224,30 @@ class Settings(BaseSettings):
     # router maps to 409 (distinct from D13's 500). Default 5s.
     delete_lock_timeout_ms: int = 5000
 
+    # --- OOXML decompression bound (ingest-markdown-json-and-decompression-bound,
+    # design.md D1/D4, closes RISK-002-CAP) ------------------------------------ #
+    # Cumulative-across-members cap on bytes ACTUALLY produced while inflating a
+    # zip-container (DOCX today; XLSX/PPTX would reuse the same helper). Flat
+    # bytes, not a ratio — a ratio cap is arithmetically dilutable (design.md D1).
+    # Default 100 MiB = 4x upload_max_bytes; measured worst-case legitimate
+    # expansion at the time of writing (46.4x on a text-heavy DOCX, 3.11 MiB
+    # absolute) left ~32x headroom. That ~32x figure is a SNAPSHOT, not a
+    # guarantee — tests/unit/test_ooxml_expansion_headroom.py (MG-1)
+    # re-measures the corpus live on every run and asserts only that headroom
+    # stays >= 4x (the MG-1 minimum); it does not assert or guarantee 32x. If
+    # the corpus regresses below 4x headroom, MG-1 fails and the default here
+    # must be revisited.
+    # Settings (not a module constant) for testability: tests/conftest.py already
+    # clears the get_settings lru_cache (autouse), so
+    # monkeypatch.setenv("OOXML_MAX_DECOMPRESSED_BYTES", "4096") shrinks the cap
+    # with zero fixture plumbing — otherwise the bound's own tests would need
+    # 100 MiB fixtures to cross it.
+    ooxml_max_decompressed_bytes: int = 104_857_600
+    # A byte cap alone does not stop a zip with millions of zero-byte entries,
+    # each of which still allocates a decompressor. Real DOCX packages hold
+    # ~10-20 parts plus one per embedded medium — 1024 is generous headroom.
+    ooxml_max_members: int = 1024
+
     @field_validator("storage_endpoint_url", mode="before")
     @classmethod
     def _coerce_empty_endpoint_to_none(cls, v: Any) -> Any:

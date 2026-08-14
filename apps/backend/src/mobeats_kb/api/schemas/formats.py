@@ -28,6 +28,11 @@ _FORMAT_META: dict[str, tuple[str, tuple[str, ...]]] = {
         (".docx",),
     ),
     "text/plain": ("Plain Text", (".txt",)),
+    # ingest-markdown-json-and-decompression-bound: added in the SAME task as
+    # the matching parser_factory.py `_REGISTRY` entry — test_formats_
+    # contract.py's drift gate runs over the live registry and would fail on
+    # a registry key with no metadata even transiently.
+    "text/markdown": ("Markdown", (".md",)),
 }
 
 

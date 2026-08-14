@@ -7,10 +7,12 @@ Usage:
     parser = factory.get_parser("application/pdf")
     text = parser.parse(raw_bytes)
 
-Supported content types (B3 scope):
-    application/pdf                                                   -> PDFParser
-    application/vnd.openxmlformats-officedocument.wordprocessingml.document -> DOCXParser
-    text/plain                                                        -> TXTParser
+Supported content types: see the module-level ``_REGISTRY`` dict below — this
+docstring intentionally does NOT enumerate them as a second, independently
+maintained copy (the same principle ``UnsupportedFormatError`` below states
+for its own error message: the registry's keys are the single source of
+truth for membership). Call ``ParserFactory().list_supported_types()`` for
+the current list at runtime.
 
 Unsupported types (e.g. audio/mpeg, video/mp4) raise UnsupportedFormatError.
 Audio/video ingestion is deferred to B4+ (G7 decision).
@@ -54,10 +56,18 @@ class UnsupportedFormatError(Exception):
 
 # Map of MIME content-type strings to their singleton Parser instances.
 # Singletons are safe here because all parsers are stateless.
+_TXT_PARSER = TXTParser()
+
 _REGISTRY: dict[str, Parser] = {
     "application/pdf": PDFParser(),
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": DOCXParser(),
-    "text/plain": TXTParser(),
+    "text/plain": _TXT_PARSER,
+    # ingest-markdown-json-and-decompression-bound (spec text-parsers
+    # §markdown-content-type-aliases-txt-parser): text/markdown reuses the
+    # SAME TXTParser singleton as text/plain — no dedicated Markdown class,
+    # decoding/encoding-detection/output are identical (markdown syntax is
+    # NOT stripped).
+    "text/markdown": _TXT_PARSER,
 }
 
 

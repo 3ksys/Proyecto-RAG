@@ -113,6 +113,12 @@ const mockUploadReset = vi.fn();
 const MOCK_FORMATS = [
   { content_type: "application/pdf", label: "PDF", extensions: [".pdf"] },
   { content_type: "text/plain", label: "Texto plano", extensions: [".txt"] },
+  // ingest-markdown-json-and-decompression-bound (SC-10, Task 6.1): the
+  // backend's /formats registry gained this entry — extended here to prove
+  // deriveContentType() keeps deriving purely from the payload with ZERO
+  // frontend source changes. (application/json was descoped before shipping
+  // — see openspec/changes/ingest-json-source-type.)
+  { content_type: "text/markdown", label: "Markdown", extensions: [".md"] },
 ];
 
 function setupMocks(overrides?: {
@@ -1660,6 +1666,13 @@ describe("deriveContentType", () => {
     const file = new File(["x"], "a.xyz", { type: "application/x-mystery" });
     expect(deriveContentType(file, MOCK_FORMATS)).toBe("");
   });
+
+  it("test_derive_content_type_matches_markdown_by_extension_when_mime_is_unrecognized", () => {
+    // Browsers commonly report an empty/unknown MIME type for .md files.
+    const file = new File(["# heading"], "notes.md", { type: "" });
+    expect(deriveContentType(file, MOCK_FORMATS)).toBe("text/markdown");
+  });
+
 });
 
 // ---------------------------------------------------------------------------

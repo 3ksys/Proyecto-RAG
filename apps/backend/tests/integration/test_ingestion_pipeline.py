@@ -576,6 +576,73 @@ async def test_docx_fixture_ingestion_produces_chunks(
 
 
 # ============================================================================
+# Test 3b — .md ingestion (ingest-markdown-json-and-decompression-bound,
+# SC-1 groundwork). .json was descoped — see the note below and
+# openspec/changes/ingest-json-source-type.
+# ============================================================================
+
+
+@pytest.mark.asyncio
+async def test_markdown_fixture_ingestion_produces_chunks(
+    pg_container: tuple[str, int],
+    owner_engine_url: str,
+    app_engine_url: str,
+    minio_container: dict[str, Any],
+) -> None:
+    """Pipeline: text/markdown -> >= 1 chunk, status == 'completed' (SC-1).
+
+    GIVEN a manual source whose raw bytes are Markdown and content_type is
+    'text/markdown' (registered as an alias of TXTParser — no dedicated class)
+    WHEN the ingestion pipeline runs
+    THEN at least one chunk is produced with non-empty text
+    AND source status == 'completed'
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+    storage_key = f"{org_id}/{source_id}/notes.md"
+
+    markdown_text = (
+        b"# Mobeats Knowledge Platform\n\n"
+        b"This is a **Markdown** source. Markdown syntax is NOT stripped.\n\n"
+        b"- bullet one\n- bullet two\n"
+    ) * 5
+    await _pre_populate_minio(minio_container, storage_key, markdown_text, "text/markdown")
+    await _seed_tenant(owner_engine_url, org_id, project_id, source_id, "manual")
+
+    await _run_pipeline(
+        app_engine_url=app_engine_url,
+        minio_container=minio_container,
+        org_id=org_id,
+        project_id=project_id,
+        source_id=source_id,
+        source_type="manual",
+        storage_key=storage_key,
+        content_type="text/markdown",
+        language="en",
+        filename="notes.md",
+    )
+
+    chunks = await _get_chunks(owner_engine_url, org_id, source_id)
+    assert len(chunks) >= 1, f"Expected >= 1 chunk from notes.md, got {len(chunks)}"
+    for c in chunks:
+        assert c["text"] != "", "Chunk text must not be empty"
+
+    status = await _get_source_status(owner_engine_url, org_id, source_id)
+    assert status == "completed", f"Expected 'completed', got {status!r}"
+
+
+# NOTE: a JSON-ingestion fixture test used to live here. JSON was descoped
+# from ingest-markdown-json-and-decompression-bound — see
+# openspec/changes/ingest-json-source-type — because the key-path flattener's
+# recursion builds each level's prefix outside any size budget, giving an
+# attacker (D+1)/2 amplification over the raw upload (measured: 24.89 MiB ->
+# 1331 MiB peak with a single leaf). JSON never reached production; this
+# comment intentionally keeps that history visible next to the markdown test
+# above rather than silently disappearing.
+
+
+# ============================================================================
 # Test 4 — raw saved to MinIO BEFORE chunks persisted (ordering guarantee)
 # ============================================================================
 

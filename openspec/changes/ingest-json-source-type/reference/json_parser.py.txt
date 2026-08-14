@@ -1,0 +1,240 @@
+# REFERENCE ONLY — DO NOT COPY THIS FILE AS-IS INTO PRODUCTION.
+#
+# This is the exact JSONParser implementation that shipped, was reviewed, and was
+# then DELETED from apps/backend/src/mobeats_kb/infrastructure/parsers/json_parser.py
+# as part of descoping JSON from ingest-markdown-json-and-decompression-bound.
+#
+# KNOWN DEFECT (the reason it was pulled, not a nitpick): _flatten()'s
+# `child_prefix = f"{prefix}.{key}"` builds the key-path prefix OUTSIDE any size
+# budget, and every level's prefix stays alive on the recursion call stack for the
+# duration of that branch. With keys of L bytes and nesting depth D, the sum of all
+# live prefixes across the recursion is L*D*(D+1)/2 bytes, against an input of only
+# L*D bytes — an amplification of (D+1)/2 that neither `json_max_leaves` (this attack
+# shape has ONE leaf) nor `json_max_output_bytes` (the flattened OUTPUT is <= the
+# input by construction for this shape) can see. Measured: a 24.89 MiB upload built
+# this way was accepted by both caps below and peaked at 1331 MiB of worker memory.
+# See ../exploration.md for the full measurement table and the required fix shape
+# (charge prefix bytes to the budget as they are constructed, not just leaves/output).
+#
+# Everything else in this file — the key-path convention (dot separator, dot-indexed
+# arrays, no escaping), the root null/{}/[]  -> "" behavior, the depth guard shape,
+# and the UTF-8-reject-not-detect decision — is still considered correct and should
+# be carried forward. Only the missing prefix-budget accounting must change before
+# this parser (or anything derived from it) ships again.
+
+"""JSON parser — key-path flattening with a depth guard and size bounds.
+
+ingest-markdown-json-and-decompression-bound, design.md Decision 2 (depth 100,
+hard reject) / Decision 3 (key-path convention). Size bounds (``json_max_output_
+bytes`` / ``json_max_leaves``) close a verify-phase finding: a JSON array of
+many tiny leaves (``[0,0,0,...]``) has depth 2 (the depth guard does not fire)
+but flattens into one string PER LEAF — a 25.0 MiB upload of this shape was
+measured to produce 13,107,201 leaves and a 994 MiB worker peak, well past the
+worker's pod memory limits (``charts/mobeats-kb/values*.yaml``).
+
+Behaviour (design.md Decision 3):
+    - One line per leaf, always: ``key.path: value``.
+    - Separator: ``.``; delimiter: ``: ``; arrays are dot-indexed
+      (``items.0.sku``), never bracket-indexed — a second delimiter grammar
+      the chunker does not understand.
+    - NO escaping. ``{"a.b": 1}`` and ``{"a": {"b": 1}}`` both render
+      ``a.b: 1`` — an ACCEPTED, TESTED ambiguity (design.md Decision 3), not
+      an oversight. The output is embedding text with no reverse parser.
+    - Root object -> normal flattening. Root array -> index-addressed
+      (``0: a``). Root bare scalar -> the bare value, no key prefix.
+    - A leaf ``null`` INSIDE a structure renders the literal ``null``
+      (``status: null`` — the key gives it context). Root ``null``, and
+      ``{}``/``[]`` at any level with no leaves, render/contribute ``""``.
+    - Malformed JSON -> ``ParseError``, no partial output.
+
+Depth guard (design.md Decision 2):
+    - Checked ON ENTRY to a container, BEFORE descending into its children —
+      the explicit ``ParseError`` must fire before any ``RecursionError``
+      could. 100 is the default (``Settings.json_max_depth``), far above any
+      real document and far under CPython's recursion limit.
+    - For pathological input, ``json.loads`` itself may raise
+      ``RecursionError`` before our guard ever runs — that is also wrapped
+      into ``ParseError`` (both paths classify as ``parse_failed``).
+
+Size bounds (verify-phase correction — a depth guard alone does not bound
+flattened output size):
+    - ``json_max_output_bytes`` (default = ``Settings.upload_max_bytes``, 25
+      MiB): a JSON document cannot legitimately need to produce more
+      flattened text than the largest plain-text upload we already accept.
+    - ``json_max_leaves`` (default 1,000,000): bytes alone do not bound
+      memory when leaves are tiny — 13.1M leaves of ~10 bytes each are ~131
+      MB of text but ~840 MB of Python ``str`` objects (per-object overhead
+      dominates). The leaf cap targets that shape directly.
+    - Both are checked INCREMENTALLY, immediately after each leaf line is
+      produced, and abort within one leaf of crossing — never by
+      accumulating the full output and measuring it at the end. This mirrors
+      ``archive_bounds.assert_decompression_within_bounds``'s governed-read
+      discipline: never fully materialise the payload past the point of
+      rejection.
+
+Encoding (RELI-004 / READ-008 correction): raw bytes that are not valid UTF-8
+raise ``ParseError``, matching the Parser ABC contract (base.py) that only
+``ParseError`` may escape ``parse()``. This is a deliberate REJECT, not
+encoding auto-detection like ``TXTParser``'s ``charset_normalizer`` path:
+JSON is conventionally a UTF-8 exchange format (RFC 8259), unlike free text,
+which has no single expected encoding — that is why TXTParser needs encoding
+detection and JSONParser does not. Guessing an encoding for a *structured*
+format also risks silently parsing mis-decoded bytes as syntactically valid
+JSON with corrupted string values, which is worse than a clear, repairable
+failure.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+
+from mobeats_kb.api.settings import get_settings
+from mobeats_kb.infrastructure.parsers.base import ParseError, Parser
+
+
+class JSONParser(Parser):
+    """Flattens well-formed JSON into one `key.path: value` line per leaf."""
+
+    def parse(self, raw: bytes) -> str:
+        """Parse and flatten raw JSON bytes.
+
+        Args:
+            raw: Raw bytes of a JSON document.
+
+        Returns:
+            One line per leaf, joined by ``\\n``. ``""`` for a root `null`,
+            `{}`, or `[]` (no leaves to extract).
+
+        Raises:
+            ParseError: Malformed JSON, non-UTF-8 bytes, nesting beyond the
+                configured ``json_max_depth``, or flattened output beyond
+                ``json_max_output_bytes``/``json_max_leaves``.
+        """
+        settings = get_settings()
+        max_depth = settings.json_max_depth
+
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise ParseError(f"Malformed JSON: {exc}") from exc
+        except UnicodeDecodeError as exc:
+            raise ParseError(f"JSON bytes are not valid UTF-8: {exc}") from exc
+        except RecursionError as exc:
+            raise ParseError(f"JSON nested too deeply to parse: {exc}") from exc
+
+        if data is None:
+            return ""
+
+        if isinstance(data, dict | list):
+            if not data:
+                return ""
+            lines: list[str] = []
+            budget = _FlattenBudget(
+                max_leaves=settings.json_max_leaves,
+                max_bytes=settings.json_max_output_bytes,
+            )
+            _flatten(data, "", 1, max_depth, lines, budget)
+            return "\n".join(lines)
+
+        # Bare scalar root (str/int/float/bool) — the bare value, no key prefix.
+        rendered = _render_leaf(data)
+        if len(rendered.encode("utf-8")) > settings.json_max_output_bytes:
+            raise ParseError(
+                "JSON flattened output exceeds the configured cap of "
+                f"{settings.json_max_output_bytes} bytes (json_max_output_bytes)."
+            )
+        return rendered
+
+
+class _FlattenBudget:
+    """Cumulative leaf-count / byte-count accounting shared across every
+    recursive ``_flatten`` call for one ``parse()`` invocation.
+
+    Both caps are enforced INCREMENTALLY — checked immediately after each
+    leaf is accounted for, never by summing the whole ``lines`` list at the
+    end. The leaf-count check runs BEFORE the leaf's value is rendered to a
+    string, so a payload that only exists to inflate leaf count never pays
+    the string-construction cost past the cap.
+    """
+
+    __slots__ = ("leaf_count", "byte_count", "max_leaves", "max_bytes")
+
+    def __init__(self, *, max_leaves: int, max_bytes: int) -> None:
+        self.leaf_count = 0
+        self.byte_count = 0
+        self.max_leaves = max_leaves
+        self.max_bytes = max_bytes
+
+    def account_leaf(self) -> None:
+        """Register one more leaf; raise ``ParseError`` if over the cap.
+
+        Called BEFORE the leaf's line is rendered — the cap on the NUMBER of
+        leaves must not depend on first materialising the leaf it is about
+        to reject.
+        """
+        self.leaf_count += 1
+        if self.leaf_count > self.max_leaves:
+            raise ParseError(
+                f"JSON flattens to more than {self.max_leaves} leaves (json_max_leaves exceeded)."
+            )
+
+    def account_bytes(self, line: str) -> None:
+        """Register one rendered leaf line's byte size; raise ``ParseError``
+        if the cumulative flattened output crosses the byte cap.
+
+        Called AFTER the line is rendered but BEFORE it is appended to the
+        output — so the caller never appends (or joins) a line that pushed
+        the total over the cap.
+        """
+        self.byte_count += len(line.encode("utf-8"))
+        if self.byte_count > self.max_bytes:
+            raise ParseError(
+                "JSON flattened output exceeds the configured cap of "
+                f"{self.max_bytes} bytes (json_max_output_bytes)."
+            )
+
+
+def _flatten(
+    value: dict[str, object] | list[object],
+    prefix: str,
+    depth: int,
+    max_depth: int,
+    lines: list[str],
+    budget: _FlattenBudget,
+) -> None:
+    """Recursively flatten a non-empty dict/list into ``lines``.
+
+    ``depth`` is the depth of ``value`` ITSELF (root container = 1). Checked
+    on entry, before iterating ``value``'s children — so the guard fires
+    before descending one level further, never after.
+    """
+    if depth > max_depth:
+        raise ParseError(f"JSON nesting exceeds the configured maximum depth of {max_depth}.")
+
+    items: Iterable[tuple[object, object]]
+    if isinstance(value, dict):
+        items = value.items()
+    else:
+        items = enumerate(value)
+
+    for key, child in items:
+        child_prefix = f"{prefix}.{key}" if prefix else str(key)
+        if isinstance(child, dict | list):
+            if child:  # non-empty nested container — descend
+                _flatten(child, child_prefix, depth + 1, max_depth, lines, budget)
+            # empty nested container ({} / []) has no leaves — contributes nothing
+        else:
+            budget.account_leaf()
+            line = f"{child_prefix}: {_render_leaf(child)}"
+            budget.account_bytes(line)
+            lines.append(line)
+
+
+def _render_leaf(value: object) -> str:
+    """Render a scalar/None leaf value as embedding-friendly text."""
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
