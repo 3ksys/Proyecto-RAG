@@ -54,6 +54,11 @@ dev = [
     "pytest",
     "pytest-asyncio",
     "pytest-cov",
+    # Paraleliza los tests UNITARIOS (`-n auto`). NO usar en integración: los
+    # fixtures de OpenSearch y S3 son scope="session" con guards fail-closed que
+    # rechazan si encuentran índices/objetos de otro worker, y el reset de Valkey
+    # es FLUSHDB. Medido: unitarios 402s -> 204s en 12 cores.
+    "pytest-xdist",
     "import-linter",
     "testcontainers",
     "httpx",

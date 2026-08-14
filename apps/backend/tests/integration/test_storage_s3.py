@@ -215,7 +215,9 @@ async def test_get_nonexistent_key_raises_domain_error(minio_container: dict) ->
 
 
 @pytest.mark.asyncio
-async def test_connection_error_raises_storage_unavailable() -> None:
+async def test_connection_error_raises_storage_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """When the endpoint is unreachable, ANY operation MUST raise StorageUnavailableError.
 
     This verifies that EndpointConnectionError / connection refused from botocore
@@ -223,6 +225,16 @@ async def test_connection_error_raises_storage_unavailable() -> None:
     """
     from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
     from mobeats_kb.ports.storage_port import StorageUnavailableError
+
+    # Un solo intento en vez de los reintentos con backoff que botocore hace por
+    # defecto. NO debilita lo que el test afirma: la traduccion de
+    # EndpointConnectionError -> StorageUnavailableError es identica con 1 intento
+    # o con 5; los reintentos solo repiten la misma conexion rechazada.
+    #
+    # Medido el 2026-08-14: 20.22s -> 2.33s. Era el test mas lento de toda la
+    # suite de integracion por un margen enorme, y el segundo mas lento en
+    # `call` (el resto del top son `setup` de containers).
+    monkeypatch.setenv("AWS_MAX_ATTEMPTS", "1")
 
     # Point at a port where nothing is listening
     adapter = S3StorageAdapter(

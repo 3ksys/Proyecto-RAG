@@ -30,6 +30,40 @@ tasks:
     cmds:
       - uv run pytest -v
 
+  # ---------------------------------------------------------------------------
+  # Bucle rapido de desarrollo. `test` sigue siendo la corrida COMPLETA y sigue
+  # siendo la que hay que pasar antes de commitear — estas tareas no la
+  # reemplazan, le sacan la espera de encima al ciclo de escribir codigo.
+  #
+  # Medido el 2026-08-14 sobre 948 unitarios en 12 cores:
+  #   serie, todo                       402s
+  #   paralelo, todo                    204s
+  #   paralelo, sin los de memoria       90s   <- `test:fast`
+  #
+  # Los de memoria (`-m memory`) cuestan ~95s aislados pero ~260s DENTRO de la
+  # suite: sus corpus de varios MiB dejan presion de memoria que encarece todo
+  # lo que corre despues. Por eso salen del bucle rapido y tienen tarea propia.
+  # ---------------------------------------------------------------------------
+  test:fast:
+    desc: "Unitarios en paralelo, sin los pesados de memoria (~90s). Bucle de desarrollo."
+    cmds:
+      - uv run pytest tests/unit -o addopts="" -q -n auto -m "not memory"
+
+  test:memory:
+    desc: "Solo los techos de memoria/tiempo (~95s). Corren igual en `test`."
+    cmds:
+      - uv run pytest tests/unit -o addopts="" -q -m memory
+
+  test:unit:
+    desc: "Todos los unitarios en paralelo, incluidos los de memoria (~204s)."
+    cmds:
+      - uv run pytest tests/unit -o addopts="" -q -n auto
+
+  test:integration:
+    desc: "Solo integracion (~242s). NO se paraleliza: ver pytest-xdist en pyproject.toml."
+    cmds:
+      - uv run pytest tests/integration -o addopts="" -q
+
   migrate:
     desc: "Alembic upgrade head (rol owner) contra Postgres port-forwardeado — necesita .env + task pf:postgres"
     cmds:
