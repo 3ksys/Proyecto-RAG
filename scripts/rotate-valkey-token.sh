@@ -235,6 +235,50 @@ $DANGEROUS
      cd $TF_DIR && terraform plan -replace=$TARGET_RESOURCE"
 fi
 
+# GUARDA DE ALCANCE. La de arriba mira si el plan DESTRUYE; ésta mira si el plan se sale de
+# la rotación, aunque todo sea `update`.
+#
+# Por qué existe: el 2026-08-13 este script aplicó un plan que además de rotar traía drift
+# acumulado del EKS — addons y, sobre todo, un `update` del node group que tardó 9m19s y
+# RECICLA LOS NODOS del data-plane. El jump host del túnel SSM es uno de esos nodos, así que
+# el apply mató su propio túnel y los pasos 2-5 murieron con "TLS handshake timeout",
+# dejando el token rotado en AWS y los pods con el viejo.
+#
+# Rotar una credencial NO es el momento de aplicar drift no relacionado: son cambios lentos,
+# con su propio riesgo, y que además rompen el acceso que los pasos siguientes necesitan.
+# Ese drift se aplica por apply:dev, que es el job que existe para eso.
+OUT_OF_SCOPE="$(python3 - "${PLAN_FILE}.json" <<'PY'
+import json, sys
+
+# Lo único que una rotación debe tocar.
+IN_SCOPE = {
+    "module.data.random_password.valkey_auth",
+    "module.data.aws_secretsmanager_secret_version.valkey_auth",
+    "module.data.aws_elasticache_replication_group.valkey",
+}
+
+plan = json.load(open(sys.argv[1], encoding="utf-8"))
+for rc in plan.get("resource_changes", []):
+    actions = rc.get("change", {}).get("actions", [])
+    if actions in ([], ["no-op"], ["read"]):
+        continue
+    if rc["address"] not in IN_SCOPE:
+        print(f"{rc['address']} ({'+'.join(actions)})")
+PY
+)"
+if [ -n "$OUT_OF_SCOPE" ]; then
+  die "el plan toca recursos AJENOS a la rotación:
+$OUT_OF_SCOPE
+   Es drift acumulado del stack, no parte de rotar el token. Aplicarlo acá es riesgoso: un
+   update del node group recicla los nodos, y el jump host del túnel SSM es uno de ellos —
+   el apply se corta el acceso a sí mismo y la rotación queda a medias.
+
+   Aplicá ese drift primero con el job que corresponde (apply:dev) y después rotá:
+     Pipeline → infra-apply → apply:dev
+   Si el drift es esperado y querés rotar igual, correr el apply a mano y seguir desde el
+   paso 2 (force-sync + restart) con el runbook."
+fi
+
 info "el plan no destruye infraestructura · cambios:"
 python3 - "${PLAN_FILE}.json" <<'PY'
 import json, sys
@@ -261,6 +305,31 @@ info "token nuevo en Secrets Manager · prefijo ${NEW_TOKEN:0:6}…"
 
 # ── 2. Forzar el sync ─────────────────────────────────────────────────────────────────
 log "2/5 · force-sync de los ExternalSecrets"
+
+# RECHEQUEO DE kubectl. Ya se validó en precondiciones, pero el apply puede haber tumbado el
+# acceso EN EL MEDIO: si el túnel SSM va por un nodo del cluster y el apply toca el node
+# group, el jump host se recicla y el túnel muere (pasó el 2026-08-13). Reconectar acá
+# convierte un job perdido a mitad de rotación en uno que se recupera solo.
+if ! kubectl -n "$NAMESPACE" get deploy/mobeats-kb-worker >/dev/null 2>&1; then
+  info "kubectl perdió el acceso durante el apply · reintentando"
+  if [ -n "${EKS_TUNNEL_SCRIPT:-}" ] && [ -f "$EKS_TUNNEL_SCRIPT" ]; then
+    # shellcheck disable=SC1090
+    source "$EKS_TUNNEL_SCRIPT"
+  fi
+  kubectl -n "$NAMESPACE" get deploy/mobeats-kb-worker >/dev/null 2>&1 \
+    || die "se perdió el acceso al cluster DESPUÉS de rotar el token.
+
+   ESTADO: el token nuevo YA está en Secrets Manager (prefijo ${NEW_TOKEN:0:6}…) y en
+   ElastiCache, pero los pods siguen con el viejo. NO es una pérdida de datos y se retoma
+   desde el paso 2 — la rotación NO hay que repetirla.
+
+   Causa típica: el apply recicló el nodo que hacía de jump host del túnel SSM.
+   Continuar (con acceso al cluster) desde:
+     kubectl -n $NAMESPACE annotate externalsecret ${EXTERNAL_SECRETS[*]} force-sync=\$(date +%s) --overwrite
+     kubectl -n $NAMESPACE rollout restart ${DEPLOYMENTS[*]}
+   o volver a correr este script: al no haber cambios pendientes, el plan queda vacío y
+   sigue directo desde acá."
+fi
 
 kubectl -n "$NAMESPACE" annotate externalsecret "${EXTERNAL_SECRETS[@]}" \
   force-sync="$(date +%s)" --overwrite

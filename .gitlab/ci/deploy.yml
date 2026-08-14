@@ -259,6 +259,12 @@ rotate:valkey-dev:
       # Túnel SSM al API server privado. Sourceado: exporta el contexto de kubectl y deja
       # el túnel vivo para el resto del job (se cierra solo en el trap EXIT).
       source scripts/eks-ssm-tunnel.sh
+      # EKS_TUNNEL_SCRIPT le permite al script de rotación RECONECTAR si el apply tumba el
+      # túnel a mitad de camino: el jump host es un nodo del cluster, así que un cambio en el
+      # node group lo recicla y mata la sesión SSM (pasó el 2026-08-13, dejando el token
+      # rotado y los pods con el viejo). Sin esto, ese caso termina en un job fallado que hay
+      # que retomar a mano.
+      export EKS_TUNNEL_SCRIPT="$CI_PROJECT_DIR/scripts/eks-ssm-tunnel.sh"
       # --yes: la confirmación interactiva la reemplaza el `when: manual` del job.
       ./scripts/rotate-valkey-token.sh --yes
   rules:
