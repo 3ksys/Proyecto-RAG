@@ -236,7 +236,12 @@ rotate:valkey-dev:
     - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
     - mkdir -p "$CI_PROJECT_DIR/.kube"
     # amazon/aws-cli es amazonlinux:2023 adelgazado: trae aws+curl+dnf+rpm, no tar/gzip/unzip.
-    - dnf install -y -q tar gzip unzip
+    # `git` es OBLIGATORIO acá aunque deploy:dev no lo necesite: este job corre
+    # `terraform init`, y el stack toma sus módulos de GitHub por `git::https://`
+    # (addons-irsa.tf, modules/data/rds.tf, modules/data/s3.tf, modules/eks/main.tf).
+    # Sin git, init falla con "git must be available and on the PATH" — no lo suple el
+    # clone del runner, que lo hace el propio GitLab fuera del contenedor del job.
+    - dnf install -y -q tar gzip unzip git
     - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable-${K8S_MINOR}.txt)/bin/linux/arm64/kubectl"
     - install -m 0755 kubectl /usr/local/bin/kubectl
     # terraform: el runner es arm64. El stack exige >= 1.14.0 (infra/terraform/versions.tf).
