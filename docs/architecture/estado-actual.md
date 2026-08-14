@@ -3,13 +3,13 @@
 | Campo | Valor |
 |-------|-------|
 | Versión | **0.11.0** — liberada y taggeada `v0.11.0` (canónica: `apps/backend/pyproject.toml`, espejada en `apps/frontend/package.json`). El trabajo posterior al tag **no bumpeó la versión** |
-| Fecha | 2026-07-29 (release) · doc revisado 2026-08-12 |
-| Rama | `dev` está **por delante** del tag: carga el merge `50b0dbfd` (4 commits de `feat/web-source-upload-and-delete` + el merge) sobre `fa8f843`, que es el commit de `v0.11.0` |
+| Fecha | 2026-07-29 (release) · doc revisado 2026-08-14 |
+| Rama | `dev` está **por delante** del tag: sobre `fa8f843` (el commit de `v0.11.0`) carga los merges `50b0dbfd` y `c7024e22`, más el trabajo directo sobre `dev` de detección de duplicados, saneamiento de ingesta/logging y el lote de seguridad del 2026-08-13/14 (ver §1.1) |
 | Bloques entregados | **B0 → B8** (releases `v0.1.0`–`v0.11.0`) |
 | Último release | **`v0.11.0`** — confiabilidad: integración real en CI, retrieval híbrido destrabado en AWS, logout server-side |
-| Trabajo posterior al tag | 2 cambios sobre gestión de fuentes, en **estados distintos** (ver §1.1): `web-source-upload-and-delete` ✅ mergeado y desplegado · `sources-debt-paydown` 🟡 implementado, **sin commitear ni desplegar** |
+| Trabajo posterior al tag | 5 cambios, **todos mergeados y desplegados** en AWS `dev` (ver §1.1): gestión de fuentes (×2), detección de duplicados, saneamiento NUL + logging del worker, y redacción de credenciales + rotación del token de Valkey |
 | Entornos vivos | **AWS `dev`** (EKS privado, servicios managed, frontend público con Cognito) ✅ · **local** (Docker Desktop K8s — Path A y Path B) ✅ |
-| Próximo | Commitear y desplegar `sources-debt-paydown` · después, camino a **producción** (`main`): `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC |
+| Próximo | Camino a **producción** (`main`): `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC. En el backlog inmediato: nuevos tipos de archivo en la ingesta (MD/JSON → XLSX/PPTX → OCR) y el re-triage de los findings informativos diferidos |
 
 > Este documento describe **lo que existe y corre HOY**. La arquitectura objetivo (destino
 > final cloud-agnostic) vive en [`mobeats-knowledgebase-architecture.md`](mobeats-knowledgebase-architecture.md).
@@ -43,13 +43,16 @@
 
 ### 1.1 Trabajo posterior a `v0.11.0`
 
-Dos cambios sobre la gestión de fuentes viven fuera del último tag `v0.11.0`. **Los dos están hoy
-mergeados en `dev` y desplegados en AWS `dev`.**
+Cinco cambios viven fuera del último tag `v0.11.0`. **Los cinco están hoy mergeados en `dev` y
+desplegados en AWS `dev`.**
 
 | Cambio | Estado | Qué entrega | Artefactos |
 |--------|--------|-------------|------------|
 | **`web-source-upload-and-delete`** | ✅ **mergeado y desplegado** — merge `50b0dbfd` en `dev`, migración aplicada, desplegado en AWS `dev` y verificado en vivo (una subida que llegó a S3 y a OpenSearch; borrados que los limpiaron de ambos) | Subida multipart desde la UI, borrado con confirmación y purga, campo `id` en el listado, vallas borrado-vs-ingesta (ver §6.1) | [`openspec/changes/archive/web-source-upload-and-delete/`](../../openspec/changes/archive/web-source-upload-and-delete/) |
 | **`sources-debt-paydown`** | ✅ **mergeado y desplegado** — merge `c7024e22` en `dev`, pipeline #8220 verde, desplegado en AWS `dev` (Helm revisión 24, api+worker+frontend rolados) | Timeouts por tramo en el `apiClient`, campo `failure_code` en el listado, `content_type` y nombre derivados del archivo, tokenizer BGE horneado en la imagen (ver §9) | [`openspec/changes/archive/sources-debt-paydown/`](../../openspec/changes/archive/sources-debt-paydown/) · review: [`receipt.json`](../../openspec/changes/archive/sources-debt-paydown/reviews/receipt.json) (**`approved`**) + [`ledger.json`](../../openspec/changes/archive/sources-debt-paydown/reviews/ledger.json) + [`verify.md`](../../openspec/changes/archive/sources-debt-paydown/reviews/verify.md) |
+| **`source-duplicate-detection`** | ✅ **mergeado y desplegado** — merges `edf2afa` + `5e26412` en `dev`, desplegado en AWS `dev` (Helm revisión 25) y probado en vivo (diálogo de duplicado, cancelar y sobrescribir) | Detección de nombre duplicado al subir, con diálogo de decisión (cancelar / sobrescribir / renombrar) y `suggest_available_name`. **Corrección post-despliegue** (`18490f0`): el pre-chequeo contra el cache del cliente bloqueaba el submit al servidor — para un duplicado correctamente cacheado el bloqueo era permanente, no degradación temporal | [`openspec/changes/source-duplicate-detection/`](../../openspec/changes/source-duplicate-detection/) · review: [`receipt.json`](../../openspec/changes/source-duplicate-detection/reviews/receipt.json) (**`approved`** — 2 lineages; el validador de la 2ª escaló por `FIXD-1`, corregido directo) |
+| **`ingest-nul-sanitization-and-worker-logging`** | ✅ **mergeado y desplegado** — desplegado en AWS `dev` y verificado en el log del worker | Saneamiento de bytes `NUL` antes de persistir (`I-NUL-1`) y **bootstrap de logging estándar en API y worker** (`I-LOG-1`, `83bc7cb`): hasta acá todo `INFO` de `mobeats_kb.*` se descartaba porque no había handler en la cadena. Corrige además `RELI-001` (`persistence_failed` mal atribuido a fallos de storage previos al parseo) | [`openspec/changes/ingest-nul-sanitization-and-worker-logging/`](../../openspec/changes/ingest-nul-sanitization-and-worker-logging/) · review: [`receipt.json`](../../openspec/changes/ingest-nul-sanitization-and-worker-logging/reviews/receipt.json) (**`approved`**) |
+| **Redacción de credenciales + rotación del token de Valkey** | ✅ **desplegado y ejecutado** — rotación corrida y verificada en AWS `dev` el 2026-08-14 | Consecuencia directa de `I-LOG-1`: al hacer que los `INFO` se emitieran, una línea de arranque **anterior pero inerte** empezó a imprimir el password de Valkey en claro en cada boot del worker. `redact_dsn()` ([`api/logging_config.py`](../../apps/backend/src/mobeats_kb/api/logging_config.py)) + guard repo-wide que barre todo `logger.*` que toque un `settings.*url\|dsn`. El token expuesto **se rotó** (`auth_token_update_strategy` + `scripts/rotate-valkey-token.sh` + job `rotate:valkey-dev`) | Commits `be56e5a`, `b35a279`, `4e27aba` · runbook: [`b8-deploy-runbook.md`](../setup/b8-deploy-runbook.md) § *Rotar el auth token de Valkey* |
 
 > **Corregido 2026-08-12.** La versión anterior de esta tabla marcaba `sources-debt-paydown` como
 > 🟡 *pendiente de commit y despliegue*, con la nota de que **ninguna imagen desplegada lo contenía**.
@@ -163,6 +166,24 @@ graph TB
   sobrevivir cortes del túnel.
 - `scripts/provision_cognito_users.sh` — alta idempotente de usuarios con
   `custom:org_id`/`custom:project_ids`/`custom:roles_json`. Runbook: [`docs/setup/auth-access.md`](../setup/auth-access.md).
+- `scripts/eks-ssm-tunnel.sh` — el túnel SSM extraído para reusarlo (jump host = un nodo del
+  cluster con `PingStatus=Online`; `kubectl` apuntado a `localhost` con `--tls-server-name`
+  para no perder la validación del certificado). Se **sourcea**, no se ejecuta.
+- `scripts/rotate-valkey-token.sh` — rotación del `auth_token` de ElastiCache, con gates que
+  **abortan** (no avisan): plan fuera de alcance, plan destructivo, propagación del secret
+  no confirmada, y credencial visible en los logs. Runbook: [`docs/setup/b8-deploy-runbook.md`](../setup/b8-deploy-runbook.md).
+
+> **CloudShell NO llega al API server** (verificado 2026-08-13). Está **fuera de la VPC** por
+> defecto, así que `kubectl` da el mismo `i/o timeout` contra las IPs privadas del endpoint que
+> una laptop. Que otras llamadas de `aws` funcionen desde CloudShell no prueba lo contrario:
+> ésas salen por internet a las APIs públicas de AWS. El único acceso que funciona hoy es el
+> túnel SSM, sea desde un job de CI (`deploy:dev`, `rotate:valkey-dev`) o sourceando
+> `eks-ssm-tunnel.sh` donde haya credenciales y `session-manager-plugin`.
+>
+> **Reloader no está instalado.** Figura como pendiente en la Fase F del runbook de deploy y en
+> `infra/secrets/README.md:270`, pero el chart no tiene ninguna anotación suya. Consecuencia: al
+> rotar un secret **nada reinicia los pods**, y el `rollout restart` es obligatorio. Aplica
+> también a la rotación de password de RDS cada 7 días que esos docs le atribuyen (ver §9).
 
 ---
 
@@ -452,7 +473,10 @@ corren en el `ExceptionMiddleware`, debajo del CORS middleware, para que el brow
 
 > **Campos del listado (`GET /projects/{id}/sources`)** — además de `name`/`type`/`status`/`chunk_count`:
 > - `id` — ✅ **desplegado**. Es lo que permite apuntar el DELETE a una fila concreta.
-> - `failure_code` — 🟡 **implementado, sin desplegar** (`sources-debt-paydown`, ver §1.1).
+> - `failure_code` — ✅ **desplegado** (`sources-debt-paydown`, ver §1.1). El conjunto cerrado creció
+>   después con `storage_failed` (`RELI-001`): un fallo de storage **previo al parseo** se reportaba
+>   como `persistence_failed`, y la copia le pedía al usuario reintentar con «Sobrescribir» — una
+>   instrucción falsa y además fútil, porque el archivo nunca se había llegado a leer.
 >   Clasificación de conjunto cerrado: `parse_failed | no_text_extracted | enqueue_failed |
 >   invalid_job_payload | unknown | null`, derivada **en el server** desde `config->>'error'`. El
 >   string crudo de diagnóstico **nunca** cruza el borde de la API, y la query selecciona sólo esa
@@ -492,10 +516,12 @@ El *por qué* de cada decisión está en su
 ## 7. Calidad y testing
 
 - **Strict TDD** en todos los bloques. Cobertura de módulos por bloque ≥ 90% (frontend Vitest ≥ 80%).
-- **1113 tests backend** en `dev` (merge `50b0dbfd`) y **1136 + 1 skipped** en el árbol de trabajo
-  con `sources-debt-paydown` todavía sin commitear (🟡 §1.1). Medidos con
+- **1220 tests backend + 1 skipped** en `dev` (2026-08-14), medidos con
   `KB_REQUIRE_INTEGRATION=1 uv run pytest` (unit + integración), no colectados. El release
   `0.11.0` verificó 791 unit + el suite de integración en CI.
+  <br>Crecimiento desde el tag: 1113 (merge `50b0dbfd`) → 1136 (`sources-debt-paydown`) → 1220,
+  sumando detección de duplicados, saneamiento NUL + logging y los 7 tests de redacción de DSN
+  ([`tests/unit/observability/test_dsn_redaction.py`](../../apps/backend/tests/unit/observability/test_dsn_redaction.py)).
 - **La integración se ejercita de verdad en CI, y no puede volver a saltarse en silencio**
   (`v0.11.0`): `test:backend` levanta Postgres (pgvector), Valkey, MinIO y OpenSearch como
   `services:` del job, y `KB_REQUIRE_INTEGRATION=1` hace que un skip por falta de infraestructura
@@ -515,9 +541,9 @@ El *por qué* de cada decisión está en su
   índice de **producción**).
 - **E2E backend**: flujo HTTP real → RBAC → cola → worker → chunks bajo RLS, con aislamiento cross-tenant.
 - **E2E frontend**: 13 escenarios Playwright en 4 specs (prod build, OIDC mock).
-- **Frontend**: 45 archivos de test Vitest — 385 tests en `dev` (merge `50b0dbfd`) y **435 + 2
-  skipped** en el árbol de trabajo con `sources-debt-paydown` sin commitear (🟡 §1.1); los 2
-  skipped son los de cuarentena (ver §9). Cobertura medida: 86.22% statements / 82.11% branches /
+- **Frontend**: 46 archivos de test Vitest — **479 tests + 2 skipped** en `dev` (2026-08-14); los 2
+  skipped son los de cuarentena (ver §9). Crecimiento desde el tag: 385 (merge `50b0dbfd`) → 435
+  (`sources-debt-paydown`) → 479. Cobertura medida: 86.22% statements / 82.11% branches /
   86.25% functions / 87.60% lines — los cuatro umbrales pasan.
 - **Gates de arquitectura**: `import-linter` (**3 contratos KEPT** — capas hexagonales, pureza de
   `domain`/`application`/`ports`/`rag`, y "solo los adapters tocan SDKs de infra") +
@@ -546,7 +572,8 @@ El *por qué* de cada decisión está en su
 | `build:api` | `build.yml` | auto en `dev` | imagen a ECR con **BuildKit rootless** + push por OIDC |
 | `build:frontend` | `build.yml` | manual | idem, con los `NEXT_PUBLIC_*` como build-args (Next.js los hornea en build-time) |
 | `addons:preflight` · `addons:runner-netinfo` | `addons.yml` | manual | valida `kubectl` contra el cluster privado / diagnostica la red del runner |
-| `deploy:dev` | `deploy.yml` | manual | `helm upgrade --install --atomic` a través de un **túnel SSM** al endpoint privado del EKS |
+| `deploy:dev` | `deploy.yml` | manual | `helm upgrade --install --atomic` a través de un **túnel SSM** al endpoint privado del EKS. Al final imprime el arranque del worker (`worker startup`, tokenizer, `redis_url`): con el API server privado, este job es el único lugar desde donde se ven esos logs sin acceso a la VPC |
+| `rotate:valkey-dev` | `deploy.yml` | manual | rota el `auth_token` de ElastiCache: túnel SSM + [`scripts/rotate-valkey-token.sh`](../../scripts/rotate-valkey-token.sh). `needs: []` para no heredar los gates manuales de stages previos; el `when: manual` **es** la confirmación (el script corre con `--yes`) |
 | `qa-gate` · `deploy-prod` | `deploy.yml` | — | ⏳ **placeholders** |
 
 `kubectl` está pineado al minor del cluster (`stable-1.34.txt`, respeta la skew policy ±1).
@@ -571,7 +598,7 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 | Security scan | ⏳ | Falta trivy sobre las imágenes ECR + `pip-audit` / `npm audit` antes de prod |
 | WAF | ⏳ | Se sacó el filtro de IP del ALB (Cognito es el gate); sumar WAF como control de red flexible |
 | MFA en Cognito | ⏳ | El pool lo soporta; evaluar activarlo |
-| Rotar el secret master de RDS | ⏳ | Pendiente desde B8 |
+| Rotar el secret master de RDS | ⏳ | Pendiente desde B8. **Agravante descubierto el 2026-08-13**: la rotación automática cada 7 días que los docs le atribuyen a **Reloader** no reinicia nada, porque **Reloader no está instalado** (el chart no tiene ninguna anotación suya; ver §2.3). Sin reinicio, los pods siguen con el password viejo hasta que algo los rote por otro motivo. **Atenuante**: ya existe tooling reusable de la rotación de Valkey — `scripts/rotate-valkey-token.sh` y el job `rotate:valkey-dev` — que resuelve exactamente esta secuencia (rotar → force-sync del ExternalSecret → confirmar propagación → `rollout restart`) |
 
 ### Observabilidad (B7 apagado)
 
@@ -610,7 +637,7 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 |------|--------|---------|
 | **Grounding-scope (Phase 4)** | ⏳ **no empezado** | Ojo con redacciones anteriores que sugerían "UI existente sin cablear": **la afordancia nunca se construyó**. `DocumentsSidebar` es read-only y lo declara en su docstring, hay un test que asserta que NO se renderizan checkboxes, y `lib/citations.ts` deriva los títulos del basename de la URL sin leer `excerpt`/`page`. Construirlo es un feature de punta a punta: (a) selección en el panel de Fuentes; (b) filtro por documento en el retrieval — hoy `RetrievalPort.semantic_search(query_vector, project_id, top_k)` no acepta filtro por fuente, así que cambia el puerto, el adapter pgvector y el schema de `POST /query`; (c) servir el excerpt real del chunk para el hover |
 | **`RESIL-104`** — sin pre-chequeo de tamaño en el cliente | ⏳ | El form ya conoce `max_bytes` (lo usa sólo para redactar el mensaje del 413), pero no corta antes: un archivo sobre el cap **se sube completo** y recién ahí el server lo rechaza. Es mejora de UX, no defecto — el 413 se surfacea correctamente |
-| **`RESIL-107`** — cancelación de subida | 🟡 **parcialmente cerrado** | El tramo del **timeout** sí se cerró en `sources-debt-paydown` (`UPLOAD_TIMEOUT_MS = 180_000` vía el único chokepoint de `fetch`, con `AbortController`) — 🟡 sin desplegar, ver §1.1. Lo que **sigue faltando** es la cancelación iniciada por el usuario: no hay botón de cancelar |
+| **`RESIL-107`** — cancelación de subida | 🟡 **parcialmente cerrado** | El tramo del **timeout** sí se cerró en `sources-debt-paydown` (`UPLOAD_TIMEOUT_MS = 180_000` vía el único chokepoint de `fetch`, con `AbortController`) — ✅ desplegado, ver §1.1. Lo que **sigue faltando** es la cancelación iniciada por el usuario: no hay botón de cancelar |
 | **`FIX-1`** — clasificación del timeout durante la lectura del body | ⚠️ **NO VERIFICADO** | `apps/frontend/lib/api/client.ts:275` exige que el rechazo sea un `AbortError` para clasificarlo como timeout. Si el timer dispara mientras se lee el **body de la respuesta**, algunos runtimes emiten `TypeError: terminated` con el `AbortError` en `.cause`; en esa ventana el usuario vería copy genérico en vez del copy no-comprometido de timeout. **Razonado desde el control flow, nunca reproducido** — no tratarlo como bug confirmado ni "arreglarlo" sobre inferencia. Viene del review de `sources-debt-paydown` como follow-up no bloqueante |
 
 ### Infra / CI
@@ -623,8 +650,8 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 | App-pod `rag` | ⏳ | `rag.enabled: false` en todos los values; falta `mobeats_kb/rag/__main__.py` si algún día se quiere ese pod |
 | **Tokenizer BGE-m3 horneado en la imagen** | ✅ **desplegado y verificado** | El `Dockerfile` baja `tokenizer.json` en build-time con `ADD --checksum=sha256:…` desde una **revisión pineada** de `BAAI/bge-m3` (URL inmutable + verificación de los bytes que llegan), lo copia al stage runtime y setea `KB_BGE_TOKENIZER_PATH`; el worker resuelve esa variable en el composition root y rutea a `Tokenizer.from_file`, así que la ingesta **no** sale a Hugging Face en runtime. Esto movió **[ADR-025](../adr/ADR-025-bge-token-counter-infra.md)** de aspiración a comportamiento desplegado. El runner de CI soporta `ADD --checksum=` (BuildKit) y tiene salida a `huggingface.co`: `build:api` pasó en el primer intento |
 | **Tarea 4.5 de `sources-debt-paydown`** | ✅ **verificada en producción 2026-08-12** (por otro método que el planeado) | La verificación planeada era manual y local: construir la imagen, correr el worker con la red de salida bloqueada, confirmar que **no** aparece el warning de Hugging Face. Nunca se ejecutó así. Se cerró probando **la propiedad en lugar de su observabilidad**: un `kubectl exec` en el worker desplegado muestra `KB_BGE_TOKENIZER_PATH=/opt/tokenizers/bge-m3/tokenizer.json` apuntando a un archivo regular de **17098108 bytes**, exactamente el tamaño fijado en la tarea 4.1 junto al sha256 de la revisión pineada. Como `bge_token_counter.py:109` rutea con `Path(...).is_file()`, la rama `from_file` queda determinada por el código — cero requests salientes, sin depender de ningún log. Es **mejor** que la verificación original: valida la imagen realmente desplegada, no un build local |
-| **Todo el logging `INFO` del worker se descarta en silencio** | ⏳ **deuda real** | El worker arranca por el CLI de `arq`, que configura **solo** el logger `arq`. Nada en `apps/backend/src` configura handlers (salvo el script de backfill `backfill_search_index.py:49`). Entonces un `logger.info(...)` de cualquier logger `mobeats_kb.*` no tiene handler propio, propaga al raíz, el raíz tampoco tiene handler, y cae en `logging.lastResort` — **que solo emite WARNING o superior**. Consecuencia concreta: el log de rama del tokenizer (`bge_token_counter.py:110,116`, agregado como `RESIL-005` justamente para hacer observable un fallback silencioso a la red) **nunca se imprime**. La versión anterior de la fila de la tarea 4.5 afirmaba que ese fallback quedaba "al menos observable en logs" — **era falso**. En cambio los `logger.warning(...)` de `ingest_document.py` (`RESIL-003`) **sí** salen: dos arreglos del mismo lote, uno entregado y el otro no, separados solo por el nivel. Arreglo preferido: configurar logging en el composition root del worker (`basicConfig(level=INFO)` o un `dictConfig` que cubra `mobeats_kb.*`), no subir esa línea a `warning` — el problema de fondo es que el worker está mudo entero. **Lección transferible: un test con `caplog` prueba que la llamada ocurre, nunca que el registro se emite** |
-| **El proceso de la API comparte el mismo descarte de `INFO`** | ⏳ **deuda real, distinta de la fila anterior** | La fila de arriba está scopeada explícitamente al **worker** (arranca por el CLI de `arq`). El proceso de la **API** tiene el mismo agujero por la misma razón de fondo: nada en `apps/backend/src` configura handlers, así que un `logger.info(...)` de `mobeats_kb.*` cae igualmente en `logging.lastResort`, que solo emite WARNING o superior. Se descubrió revisando `source-duplicate-detection`: el único registro del `put_object` de un overwrite era un `logger.info` (`api/routers/sources.py`), y el handler del 409 stale no logueaba nada — así que un overwrite que fallaba **después** de tocar S3 era invisible en producción. **Mitigado en el camino afectado, no en general**: ese handler y la rama de 0 filas del D8 ahora loguean en `warning` con la `storage_key`. El arreglo de fondo sigue siendo configurar logging en el composition root (un `dictConfig` que cubra `mobeats_kb.*` en **ambos** procesos), no ir subiendo líneas a `warning` de a una. **Regla operativa hasta entonces: en estos dos procesos, `INFO` no sirve para nada diagnóstico** |
+| **El logging `INFO` de `mobeats_kb.*` se descartaba en silencio (API y worker)** | ✅ **resuelto** — `I-LOG-1`, commit `83bc7cb`, desplegado y verificado en AWS `dev` | **El problema**: ni el proceso de la API ni el worker configuraban un handler. Un `logger.info(...)` de `mobeats_kb.*` no tenía handler propio, propagaba al raíz, el raíz tampoco tenía, y caía en `logging.lastResort` — **que solo emite WARNING o superior**. Consecuencias concretas: el log de rama del tokenizer (`RESIL-005`, agregado justamente para hacer observable un fallback silencioso a la red) nunca se imprimía, y el `put_object` de un overwrite que fallaba después de tocar S3 era invisible en producción. **El arreglo**: [`api/logging_config.py`](../../apps/backend/src/mobeats_kb/api/logging_config.py) agrega un `StreamHandler` al logger **raíz** (no a `mobeats_kb`, porque la causa era la ausencia de handler en toda la cadena de ancestros), invocado desde los dos composition roots — `api/main.py:98` y `worker_settings.py:353`. Nunca llama `dictConfig`, para no pisar los handlers de namespace de `arq`/`uvicorn`. **Efecto colateral aceptado**: `arq` y `uvicorn` no setean `propagate=False`, así que sus records ahora se emiten dos veces; está documentado en el módulo y **no es un bug**. Verificado en producción: el arranque del worker imprime la línea del tokenizer (`from_file (zero outbound network)`) que antes se perdía. **Lección transferible: un test con `caplog` prueba que la llamada ocurre, nunca que el registro se emite** — `caplog` engancha su propio handler y puentea la configuración real del proceso |
+| **Hacer visible el logging activó una fuga de credenciales latente** | ✅ **resuelto y rotado** — commits `be56e5a` / `b35a279`, rotación ejecutada el 2026-08-14 | Consecuencia directa de la fila de arriba, y el motivo por el que merece una fila propia: la línea de arranque del worker que imprime el `redis_url` **es anterior** al fix de logging, pero estaba **inerte** mientras todo `INFO` se descartaba. Al hacer que los records se emitieran, empezó a imprimir el password de Valkey **en claro en cada boot**. Se agregó `redact_dsn()` (conserva esquema, usuario, host, puerto y path; reemplaza solo la contraseña) y un guard repo-wide que barre todo `logger.*` que toque un `settings.*url\|dsn` — **fue el guard el que encontró un segundo sitio** (`backfill_search_index.py`) que la inspección manual no había visto. El token expuesto se rotó (ver §1.1 y §2.3). **Lección transferible: habilitar logging es un cambio con implicancias de seguridad** — puede activar fugas escritas mucho antes, así que todo bootstrap de logging debe ir acompañado de un barrido de lo que los loggers recién audibles realmente imprimen |
 
 ### Tests / calidad
 

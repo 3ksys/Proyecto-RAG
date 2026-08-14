@@ -107,6 +107,37 @@ Runbook completo (escenarios, troubleshooting, reset intencional de datos):
 
 ---
 
+## Operación en AWS `dev`
+
+El entorno `dev` corre en **EKS con endpoint privado**: el API server no es accesible desde
+internet. Ni tu máquina ni **CloudShell** llegan — CloudShell está fuera de la VPC, así que
+`kubectl` da `i/o timeout` igual que una laptop. El único acceso es un **túnel SSM** a través de
+un nodo del cluster, que es lo que hacen los jobs del pipeline.
+
+Por eso la operación de `dev` se hace **desde el pipeline**, no a mano:
+
+| Job (manual, rama `dev`) | Qué hace |
+|---|---|
+| `deploy:dev` | `helm upgrade` de api + worker + frontend. Al final imprime el arranque del worker, que es la única forma de ver esos logs sin acceso a la VPC |
+| `rotate:valkey-dev` | Rota el `auth_token` de ElastiCache: apply, sincroniza el secret, espera la propagación y reinicia api + worker |
+
+Scripts que respaldan esos jobs, reutilizables donde haya credenciales y `session-manager-plugin`:
+
+- [`scripts/eks-ssm-tunnel.sh`](scripts/eks-ssm-tunnel.sh) — abre el túnel y apunta `kubectl`.
+  Se **sourcea**, no se ejecuta: `source scripts/eks-ssm-tunnel.sh`.
+- [`scripts/rotate-valkey-token.sh`](scripts/rotate-valkey-token.sh) — la rotación completa, con
+  gates que **abortan** en vez de avisar: plan fuera de alcance, plan destructivo, propagación del
+  secret no confirmada, o credencial visible en los logs.
+
+> **Reloader no está instalado**: nada reinicia los pods cuando rota un secret, así que el
+> `rollout restart` es parte obligatoria del procedimiento, no un extra.
+
+Runbook completo (deploy por fases, rotación paso a paso, troubleshooting):
+[`docs/setup/b8-deploy-runbook.md`](docs/setup/b8-deploy-runbook.md).
+Estado real de cada pieza: [`docs/architecture/estado-actual.md`](docs/architecture/estado-actual.md).
+
+---
+
 ## Arquitectura
 
 El backend sigue una arquitectura hexagonal estricta: el dominio es puro (cero SDKs externos),
