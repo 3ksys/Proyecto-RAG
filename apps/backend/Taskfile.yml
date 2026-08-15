@@ -40,9 +40,17 @@ tasks:
   #   paralelo, todo                    204s
   #   paralelo, sin los de memoria       90s   <- `test:fast`
   #
-  # Los de memoria (`-m memory`) cuestan ~95s aislados pero ~260s DENTRO de la
-  # suite: sus corpus de varios MiB dejan presion de memoria que encarece todo
-  # lo que corre despues. Por eso salen del bucle rapido y tienen tarea propia.
+  # Los de memoria (`-m memory`) salen del bucle rapido y tienen tarea propia:
+  # sus corpus de varios MiB dejan presion de memoria que encarece todo lo que
+  # corre despues, asi que aislados cuestan bastante menos que dentro de la
+  # suite. Medido el 2026-08-15, ya con los 9 tests de JSON: 55.57s aislados
+  # (antes decia ~95s con 8 tests — cifra vieja, superada por esta medicion).
+  #
+  # Todos estos comandos llevan `-o addopts=""`, que neutraliza el `--cov`
+  # global de pyproject. En los de memoria eso pesa 3x: 160.14s con coverage
+  # vs 53.81s sin, en esta misma maquina. Cualquier duracion de esta seccion
+  # vale solo para x86 de 12 cores; el runner de CI es aws-arm64 de 2 vCPU y
+  # mide otra cosa (ver el comentario de test:backend:memory en el CI).
   # ---------------------------------------------------------------------------
   test:fast:
     desc: "Unitarios en paralelo, sin los pesados de memoria (~90s). Bucle de desarrollo."
@@ -50,7 +58,7 @@ tasks:
       - uv run pytest tests/unit -o addopts="" -q -n auto -m "not memory"
 
   test:memory:
-    desc: "Solo los techos de memoria/tiempo (~95s). Corren igual en `test`."
+    desc: "Solo los techos de memoria/tiempo (~56s). Corren igual en `test`."
     cmds:
       - uv run pytest tests/unit -o addopts="" -q -m memory
 

@@ -89,10 +89,12 @@ test:backend:
     # cuenta, así que no dependemos de que eso alcance.
     - uv sync
     # `-m "not memory"` saca los techos de memoria/tiempo del camino critico:
-    # son UNITARIOS (no tocan ningun service) y cuestan ~95s aislados pero ~260s
-    # DENTRO de la suite — sus corpus de varios MiB dejan presion de memoria que
-    # encarece todo lo que corre despues. Corren igual, en `test:backend:memory`,
-    # que arranca en paralelo y sin esperar a Postgres/OpenSearch/MinIO/Valkey.
+    # son UNITARIOS (no tocan ningun service) y sus corpus de varios MiB dejan
+    # presion de memoria que encarece todo lo que corre despues. Corren igual,
+    # en `test:backend:memory`, que arranca en paralelo y sin esperar a
+    # Postgres/OpenSearch/MinIO/Valkey. La particion es exacta y hay que
+    # mantenerla asi: `not memory` + `memory` tiene que dar el total colectado
+    # (1301 + 9 = 1310 @ 53af5ae). Si no suma, hay tests que no corre nadie.
     - uv run pytest -v -m "not memory"
   needs:
     - job: lint:backend
@@ -107,16 +109,22 @@ test:backend:
 
 # --- Techos de memoria y tiempo (unitarios, SIN services) --------------------
 #
-# Job propio por dos razones medidas, no por prolijidad:
+# Job propio por dos razones. Ojo: la segunda es la que realmente lo sostiene.
 #
-#  1. COSTO. Los 8 tests marcados `memory` cuestan ~95s aislados pero ~260s dentro
-#     de la suite completa: instrumentan con `tracemalloc` sobre corpus de varios
-#     MiB y dejan presion de memoria que encarece lo que corre despues.
+#  1. COSTO — NO se reproduce en el runner. La idea original era que aislarlos
+#     salia mas barato que dejarlos dentro de la suite completa (instrumentan
+#     con `tracemalloc` sobre corpus de varios MiB y dejan presion de memoria
+#     que encarece lo que corre despues). Eso se midio en una maquina x86. El
+#     runner es aws-arm64 de 2 vCPU y ahi el pipeline @ 53af5ae los midio en
+#     252.93s YA aislados, asi que en ESTE hardware el aislamiento no compra
+#     el ahorro que motivo el split. Cualquier cifra de duracion de estos
+#     tests vale solo junto con la maquina donde se tomo.
 #
-#  2. ARRANQUE. Son unitarios puros — no tocan Postgres, Valkey, MinIO ni
-#     OpenSearch. Este job NO declara `services:`, asi que no espera el arranque
-#     de la JVM de OpenSearch ni del resto. Empieza a correr casi de inmediato,
-#     en paralelo con `test:backend`.
+#  2. ARRANQUE — si se reproduce, y es la razon real del job separado. Son
+#     unitarios puros: no tocan Postgres, Valkey, MinIO ni OpenSearch. Este job
+#     NO declara `services:`, asi que no espera el arranque de la JVM de
+#     OpenSearch ni del resto. Empieza casi de inmediato y corre EN PARALELO
+#     con `test:backend`, o sea que su duracion se solapa en vez de sumarse.
 #
 # NO lleva `KB_REQUIRE_INTEGRATION`: ese gate existe para que un skip de
 # integracion por falta de infraestructura falle el job, y aca no corre ni un
@@ -135,7 +143,15 @@ test:backend:memory:
   script:
     - cd apps/backend
     - uv sync
-    - uv run pytest -v -m memory
+    # `-o addopts=""` neutraliza el `--cov` global de pyproject — mismo idioma
+    # que usa el Taskfile. No es cosmetico: medido en x86, 160.14s con coverage
+    # vs 53.81s sin (el tracer cuesta ~3x). Y el coverage de una muestra de 9
+    # tests no significa nada: reportaba 37% del paquete entero, un numero que
+    # solo sirve para confundir a quien lea el log. Ademas este es el unico
+    # lugar de la suite donde instrumentar es contraproducente por definicion:
+    # estos tests miden pico de memoria y wall-clock, justo lo que el tracer
+    # infla. La cobertura real se mide en `test:backend`, que corre los 1301.
+    - uv run pytest -v -o addopts="" -m memory
   needs:
     - job: lint:backend
       optional: true
