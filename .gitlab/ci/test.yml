@@ -88,7 +88,12 @@ test:backend:
     # arranque gratis, en paralelo. Las fixtures igual esperan readiness por su
     # cuenta, así que no dependemos de que eso alcance.
     - uv sync
-    - uv run pytest -v
+    # `-m "not memory"` saca los techos de memoria/tiempo del camino critico:
+    # son UNITARIOS (no tocan ningun service) y cuestan ~95s aislados pero ~260s
+    # DENTRO de la suite — sus corpus de varios MiB dejan presion de memoria que
+    # encarece todo lo que corre despues. Corren igual, en `test:backend:memory`,
+    # que arranca en paralelo y sin esperar a Postgres/OpenSearch/MinIO/Valkey.
+    - uv run pytest -v -m "not memory"
   needs:
     - job: lint:backend
       optional: true
@@ -96,6 +101,46 @@ test:backend:
     # dev/main (integración: son merge commits donde rules:changes es flaky) → SIEMPRE corre el gate.
     - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main"'
     # MR y feature branches (commits normales, changes es confiable) → solo si cambió el backend.
+    - changes:
+        - apps/backend/**
+
+
+# --- Techos de memoria y tiempo (unitarios, SIN services) --------------------
+#
+# Job propio por dos razones medidas, no por prolijidad:
+#
+#  1. COSTO. Los 8 tests marcados `memory` cuestan ~95s aislados pero ~260s dentro
+#     de la suite completa: instrumentan con `tracemalloc` sobre corpus de varios
+#     MiB y dejan presion de memoria que encarece lo que corre despues.
+#
+#  2. ARRANQUE. Son unitarios puros — no tocan Postgres, Valkey, MinIO ni
+#     OpenSearch. Este job NO declara `services:`, asi que no espera el arranque
+#     de la JVM de OpenSearch ni del resto. Empieza a correr casi de inmediato,
+#     en paralelo con `test:backend`.
+#
+# NO lleva `KB_REQUIRE_INTEGRATION`: ese gate existe para que un skip de
+# integracion por falta de infraestructura falle el job, y aca no corre ni un
+# test de integracion.
+#
+# Es un gate real: si falla, falla el pipeline. Estos tests son la unica
+# evidencia en runtime del techo de 300 MiB del que sale el limite de memoria
+# del pod del worker.
+test:backend:memory:
+  stage: test
+  image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+  tags:
+    - arm64
+  variables:
+    UV_CACHE_DIR: "$CI_PROJECT_DIR/.uv-cache"
+  script:
+    - cd apps/backend
+    - uv sync
+    - uv run pytest -v -m memory
+  needs:
+    - job: lint:backend
+      optional: true
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "dev" || $CI_COMMIT_BRANCH == "main"'
     - changes:
         - apps/backend/**
 
