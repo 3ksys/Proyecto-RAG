@@ -102,8 +102,13 @@ def fake_blacklist() -> tuple[ValkeyBlacklistAdapter, fake_aioredis.FakeRedis]:
     return ValkeyBlacklistAdapter(redis=client), client
 
 
+# Renombrada desde `test_settings_env`: es una FIXTURE, no un test. El prefijo
+# `test_` la hacia aparecer en cualquier busqueda de tests y, si alguien sacara
+# el decorador en un refactor, pytest intentaria colectar un generador como test
+# y el fallo seria confuso. Unico duplicado que encontro el barrido de 1143
+# funciones test del 2026-08-14 — y no eran tests duplicados.
 @pytest.fixture
-def test_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def oidc_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Point the REAL Settings at the test issuer/audience/JWKS BEFORE the adapter is
     built.
 
@@ -124,14 +129,14 @@ def test_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture
 def real_adapter(
-    test_settings_env: None,
+    oidc_settings_env: None,
     fake_jwks: dict[str, Any],
     fake_blacklist: tuple[ValkeyBlacklistAdapter, fake_aioredis.FakeRedis],
 ) -> OIDCAuthAdapter:
     """The REAL OIDCAuthAdapter under test — no mock of AuthPort whatsoever.
 
     issuer/audience/jwks_uri are read from the REAL Settings (repointed via
-    ``test_settings_env`` BEFORE this runs) to prove the config audience flows through.
+    ``oidc_settings_env`` BEFORE this runs) to prove the config audience flows through.
     The JWKS fetch hits the httpx-mocked endpoint (fake_jwks); signature verification
     is real RS256.
     """

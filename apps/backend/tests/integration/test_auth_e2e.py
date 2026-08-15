@@ -157,8 +157,13 @@ def down_blacklist() -> ValkeyBlacklistAdapter:
 # --------------------------------------------------------------------------- #
 
 
+# Renombrada desde `test_settings_env`: es una FIXTURE, no un test. El prefijo
+# `test_` la hacia aparecer en cualquier busqueda de tests y, si alguien sacara
+# el decorador en un refactor, pytest intentaria colectar un generador como test
+# y el fallo seria confuso. Unico duplicado que encontro el barrido de 1143
+# funciones test del 2026-08-14 — y no eran tests duplicados.
 @pytest.fixture
-def test_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def oidc_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Repoint the REAL Settings at the test issuer/audience/JWKS BEFORE the
     adapter is built (the canonical ``mobeats-backend`` audience flows from here).
     """
@@ -261,7 +266,7 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
 
 @pytest.fixture
 def client(
-    test_settings_env: None,
+    oidc_settings_env: None,
     fake_jwks: dict[str, Any],
     fake_blacklist: tuple[ValkeyBlacklistAdapter, fake_aioredis.FakeRedis],
 ) -> Iterator[TestClient]:
@@ -275,7 +280,7 @@ def client(
 
 @pytest.fixture
 def client_valkey_down(
-    test_settings_env: None,
+    oidc_settings_env: None,
     fake_jwks: dict[str, Any],
     down_blacklist: ValkeyBlacklistAdapter,
 ) -> Iterator[TestClient]:
@@ -330,7 +335,7 @@ def test_claims_accessible_in_handler(
 async def test_fixture_token_verifiable(
     make_jwt_token: Callable[..., str],
     fake_jwks: dict[str, Any],
-    test_settings_env: None,
+    oidc_settings_env: None,
     fake_blacklist: tuple[ValkeyBlacklistAdapter, fake_aioredis.FakeRedis],
 ) -> None:
     """The test fixture's token verifies against the REAL adapter → Claims.
