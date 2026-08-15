@@ -22,6 +22,14 @@ case mark them xfail/skip externally. The tests are written to run green when
 the cache is warm (normal CI with pre-pulled HF cache). The local-path routing
 tests below use `huggingface_hub.hf_hub_download` to obtain the SAME cached
 file (not a separately vendored fixture) and so share this same dependency.
+
+Perf note: the ``bge_token_counter`` fixture (tests/unit/conftest.py) is a
+single session-scoped BgeTokenCounter shared by the Protocol/Counting/
+Divergence tests below, since they only USE the tokenizer to count text.
+``TestBgeTokenCounterSingleLoad``, ``TestBgeTokenCounterLocalPathRouting`` and
+``TestBgeTokenCounterBranchLogging`` verify tokenizer LOADING/ROUTING/LOGGING
+itself, so they deliberately keep constructing their own instance — sharing
+would make them pass regardless of whether that behaviour still holds.
 """
 
 from __future__ import annotations
@@ -41,13 +49,14 @@ from mobeats_kb.infrastructure.tokenizers.bge_token_counter import BgeTokenCount
 
 
 class TestBgeTokenCounterProtocol:
-    def test_bge_counter_satisfies_token_counter_protocol(self) -> None:
+    def test_bge_counter_satisfies_token_counter_protocol(
+        self, bge_token_counter: BgeTokenCounter
+    ) -> None:
         """BgeTokenCounter must satisfy the TokenCounter Protocol (isinstance check).
 
         Spec: bge-token-counter-implementa-protocol §Scenario: BgeTokenCounter satisface el Protocol TokenCounter
         """
-        counter = BgeTokenCounter()
-        assert isinstance(counter, TokenCounter)
+        assert isinstance(bge_token_counter, TokenCounter)
 
 
 # ===========================================================================
@@ -56,23 +65,23 @@ class TestBgeTokenCounterProtocol:
 
 
 class TestBgeTokenCounterCounting:
-    def test_bge_counter_returns_positive_int_for_nonempty_text(self) -> None:
+    def test_bge_counter_returns_positive_int_for_nonempty_text(
+        self, bge_token_counter: BgeTokenCounter
+    ) -> None:
         """count() must return a positive int for a non-empty string.
 
         Spec: bge-token-counter-implementa-protocol §Scenario: count() retorna un entero positivo para texto no vacío
         """
-        counter = BgeTokenCounter()
-        result = counter.count("Hello world this is a test sentence")
+        result = bge_token_counter.count("Hello world this is a test sentence")
         assert isinstance(result, int)
         assert result > 0
 
-    def test_bge_counter_handles_empty_string(self) -> None:
+    def test_bge_counter_handles_empty_string(self, bge_token_counter: BgeTokenCounter) -> None:
         """count() must not raise for empty string; result >= 0.
 
         Spec: bge-token-counter-implementa-protocol §Scenario: count() retorna 0 o 1 para texto vacío
         """
-        counter = BgeTokenCounter()
-        result = counter.count("")
+        result = bge_token_counter.count("")
         assert isinstance(result, int)
         assert result >= 0
 
@@ -83,7 +92,9 @@ class TestBgeTokenCounterCounting:
 
 
 class TestBgeTokenCounterDivergence:
-    def test_bge_counter_count_differs_from_char_proxy(self) -> None:
+    def test_bge_counter_count_differs_from_char_proxy(
+        self, bge_token_counter: BgeTokenCounter
+    ) -> None:
         """BgeTokenCounter must differ from CharTokenCounter for the same text.
 
         Justifies D6: the char proxy (~4 chars/token) is an approximation;
@@ -102,7 +113,7 @@ class TestBgeTokenCounterDivergence:
             "For example: hyperparametrization, microarchitecture, anthropomorphization, "
             "supercalifragilisticexpialidocious, electromagnetic, pseudorandomness."
         )
-        bge_count = BgeTokenCounter().count(text)
+        bge_count = bge_token_counter.count(text)
         char_count = CharTokenCounter().count(text)
         # The counts must differ — any difference (positive or negative) confirms D6.
         assert bge_count != char_count, (
@@ -110,7 +121,9 @@ class TestBgeTokenCounterDivergence:
             f"CharTokenCounter ({char_count}) for technical text"
         )
 
-    def test_bge_counter_handles_bpe_subword_tokens(self) -> None:
+    def test_bge_counter_handles_bpe_subword_tokens(
+        self, bge_token_counter: BgeTokenCounter
+    ) -> None:
         """BgeTokenCounter correctly tokenizes BPE subword-heavy text.
 
         Technical terms and multilingual text cause the char proxy to produce
@@ -121,8 +134,7 @@ class TestBgeTokenCounterDivergence:
         # Technical + multilingual text where BPE tokeniser splits into more subwords
         # than a naive char/4 proxy would predict.
         text = "tokenización BPE: supercalifragilisticexpialidocious, überraschung, привет"
-        counter = BgeTokenCounter()
-        result = counter.count(text)
+        result = bge_token_counter.count(text)
         # We know this text has multiple subword splits; the count must be > 1.
         # We do not assert an exact value (model updates may shift the exact count)
         # but we do assert it is a positive integer reflecting BPE structure.

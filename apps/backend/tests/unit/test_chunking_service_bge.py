@@ -12,13 +12,21 @@ Tests:
 Note on text fixtures: we generate texts by repeating tokens in a way that
 BgeTokenCounter will count them consistently. The easiest approach is to
 repeat a single short word (e.g. "word") many times — BPE encodes common
-single-syllable words as a single token, so 512 repetitions of "word " will
-produce exactly 512 tokens. We verify this assumption at test runtime.
+single-syllable words as a single token, so N repetitions of "word " tend to
+produce N tokens. We never assume the exact count without verifying it at
+runtime: the 512-exact-token text is built once, at session scope, by the
+``bge_512_exact_text`` fixture (tests/unit/conftest.py), which binary-searches
+the repetition count and asserts it lands on exactly 512 — if the pinned
+tokenizer ever produced something else, that fixture fails loudly instead of
+this module silently skipping the boundary test.
+
+Perf note: ``bge_token_counter`` (same conftest) is a single session-scoped
+BgeTokenCounter shared by every test in this module, since none of them test
+tokenizer LOADING/ROUTING (those live in test_bge_token_counter.py and keep
+constructing their own instances).
 """
 
 from __future__ import annotations
-
-import pytest
 
 from mobeats_kb.application.services.chunking import CharTokenCounter, ChunkingService
 from mobeats_kb.infrastructure.tokenizers.bge_token_counter import BgeTokenCounter
@@ -43,7 +51,9 @@ def _build_text_with_approx_tokens(n: int, word: str = "word") -> str:
 
 
 class TestChunkingServiceAcceptsBgeTokenCounter:
-    def test_chunking_service_accepts_bge_token_counter(self) -> None:
+    def test_chunking_service_accepts_bge_token_counter(
+        self, bge_token_counter: BgeTokenCounter
+    ) -> None:
         """ChunkingService must accept a BgeTokenCounter via the token_counter param.
 
         The internal _counter attribute must be the exact instance passed in.
@@ -51,10 +61,9 @@ class TestChunkingServiceAcceptsBgeTokenCounter:
 
         Spec: chunking-service-inyecta-bge-token-counter §Scenario: ChunkingService acepta BgeTokenCounter sin modificar chunking.py
         """
-        bge = BgeTokenCounter()
-        service = ChunkingService(chunk_size=512, token_counter=bge)
+        service = ChunkingService(chunk_size=512, token_counter=bge_token_counter)
         # The service must store the injected counter.
-        assert service._counter is bge
+        assert service._counter is bge_token_counter
 
 
 # ===========================================================================
@@ -63,13 +72,14 @@ class TestChunkingServiceAcceptsBgeTokenCounter:
 
 
 class TestChunkingServiceBgeTokenLimit:
-    def test_chunking_service_bge_no_chunk_exceeds_512_real_tokens(self) -> None:
+    def test_chunking_service_bge_no_chunk_exceeds_512_real_tokens(
+        self, bge_token_counter: BgeTokenCounter
+    ) -> None:
         """Every chunk produced must have <= 512 real BGE-m3 tokens.
 
         Spec: chunking-service-inyecta-bge-token-counter §Scenario: ningún chunk excede 512 tokens BGE-m3 reales
         """
-        bge = BgeTokenCounter()
-        service = ChunkingService(chunk_size=512, token_counter=bge)
+        service = ChunkingService(chunk_size=512, token_counter=bge_token_counter)
 
         # Build a text with ~1500 single-word tokens.  BGE-m3 encodes "word" as
         # one token, so 1500 repetitions should produce ~3 chunks.
@@ -78,68 +88,38 @@ class TestChunkingServiceBgeTokenLimit:
 
         assert len(chunks) >= 2, "Expected at least 2 chunks for ~1500-token text"
 
-        verifying_counter = BgeTokenCounter()
         for i, chunk in enumerate(chunks):
-            token_count = verifying_counter.count(chunk)
+            token_count = bge_token_counter.count(chunk)
             assert token_count <= 512, f"Chunk {i} has {token_count} tokens — exceeds limit of 512"
 
-    def test_chunking_service_bge_exact_512_tokens_is_single_chunk(self) -> None:
+    def test_chunking_service_bge_exact_512_tokens_is_single_chunk(
+        self, bge_token_counter: BgeTokenCounter, bge_512_exact_text: str
+    ) -> None:
         """Text of exactly 512 BGE-m3 tokens must produce exactly one chunk.
+
+        ``bge_512_exact_text`` (session fixture, tests/unit/conftest.py) already
+        guarantees exactly 512 real tokens — if the pinned tokenizer could not
+        produce that, the fixture itself fails loudly instead of this test
+        silently skipping.
 
         Spec: chunking-service-inyecta-bge-token-counter §Scenario: texto de exactamente 512 tokens reales produce un único chunk
         """
-        bge = BgeTokenCounter()
-        # Verify the text actually has 512 tokens with the real tokenizer.
-        # "word" is a single token in BGE-m3; 512 repetitions = 512 tokens.
-        text = _build_text_with_approx_tokens(512)
-        actual_tokens = BgeTokenCounter().count(text)
+        service = ChunkingService(chunk_size=512, token_counter=bge_token_counter)
+        chunks = service.chunk(bge_512_exact_text)
+        assert len(chunks) == 1, f"Expected 1 chunk for 512-token text, got {len(chunks)}"
 
-        # If the tokenizer doesn't encode "word" as 1 token, adjust until we get 512.
-        # We find the right count by querying the tokenizer directly.
-        service = ChunkingService(chunk_size=512, token_counter=bge)
-
-        # Only run the single-chunk assertion if we actually have 512 tokens.
-        if actual_tokens == 512:
-            chunks = service.chunk(text)
-            assert len(chunks) == 1, f"Expected 1 chunk for 512-token text, got {len(chunks)}"
-        else:
-            # Find how many "word" repetitions give exactly 512 tokens by binary search.
-            # This handles any tokenizer that encodes "word" differently.
-            lo, hi = 1, 600
-            while lo < hi:
-                mid = (lo + hi + 1) // 2
-                t = _build_text_with_approx_tokens(mid)
-                c = BgeTokenCounter().count(t)
-                if c <= 512:
-                    lo = mid
-                else:
-                    hi = mid - 1
-            text_512 = _build_text_with_approx_tokens(lo)
-            count_512 = BgeTokenCounter().count(text_512)
-            if count_512 == 512:
-                chunks = service.chunk(text_512)
-                assert len(chunks) == 1, (
-                    f"Expected 1 chunk for 512-token text (found via binary search), got {len(chunks)}"
-                )
-            else:
-                # The word does not tokenize as 1 token; skip the exact assertion.
-                pytest.skip(
-                    f"Could not construct a 512-exact-token text with 'word' repetitions "
-                    f"(closest: {count_512} tokens). Skipping exact boundary test."
-                )
-
-    def test_chunking_service_bge_513_tokens_splits_into_two_chunks(self) -> None:
+    def test_chunking_service_bge_513_tokens_splits_into_two_chunks(
+        self, bge_token_counter: BgeTokenCounter
+    ) -> None:
         """Text of 513 BGE-m3 tokens must split into at least 2 chunks, first <= 512.
 
         Spec: chunking-service-inyecta-bge-token-counter §Scenario: texto de 513 tokens reales produce dos chunks
         """
-        bge = BgeTokenCounter()
-        service = ChunkingService(chunk_size=512, token_counter=bge)
+        service = ChunkingService(chunk_size=512, token_counter=bge_token_counter)
 
         # Build a text that has 513 tokens (just over the limit).
-        # We find 512-token text first, then add one more word.
         text = _build_text_with_approx_tokens(513)
-        actual_tokens = BgeTokenCounter().count(text)
+        actual_tokens = bge_token_counter.count(text)
 
         chunks = service.chunk(text)
 
@@ -149,7 +129,7 @@ class TestChunkingServiceBgeTokenLimit:
         )
 
         # The first chunk must not exceed 512 tokens.
-        first_count = BgeTokenCounter().count(chunks[0])
+        first_count = bge_token_counter.count(chunks[0])
         assert first_count <= 512, f"First chunk has {first_count} tokens — exceeds limit of 512"
 
 
