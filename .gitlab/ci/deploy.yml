@@ -272,6 +272,122 @@ rotate:valkey-dev:
       when: manual
   allow_failure: false
 
+# =============================================================================
+# Diagnóstico del worker en dev (manual, SOLO LECTURA).
+#
+# POR QUÉ EXISTE. El API server es privado, así que `kubectl` no llega ni desde una
+# laptop ni desde CloudShell (verificado el 2026-08-13 — ver la cabecera de
+# scripts/eks-ssm-tunnel.sh). Hasta ahora el ÚNICO lugar desde donde se veían logs del
+# worker era deploy:dev, y encima filtrados por `grep -E "worker startup|tokenizer|
+# redis_url"`, que no muestra nada de ingesta. Eso dejaba un solo camino para
+# diagnosticar un job trabado: volver a desplegar — que reinicia el worker y MATA
+# justamente el job que se quería mirar.
+#
+# Este job abre el mismo túnel y no toca nada: ni helm, ni rollout, ni delete. Se puede
+# correr con un job de ingesta en vuelo sin perturbarlo.
+#
+# QUÉ MIRAR EN LA SALIDA, en orden:
+#   1. RESTARTS > 0 y LAST-TERMINATED = OOMKilled  -> el pod muere parseando y arq
+#      reintenta: la fila queda en `queued` para siempre. Es el escenario del que salió
+#      el techo de 300 MiB, y significa que el límite de memoria del pod quedó corto.
+#   2. Eventos con `OOMKilling` / `Evicted` / `FailedScheduling` -> mismo cuadro, visto
+#      desde el kubelet.
+#   3. Logs sin ninguna línea del source_id -> el worker nunca tomó el job (cola, no
+#      procesamiento): mirar Valkey/arq, no memoria.
+#   4. Logs CON el source_id y sin `completed` -> está trabajando o colgado adentro.
+#
+# `allow_failure: true` a propósito: es diagnóstico de solo lectura y NUNCA debe poner en
+# rojo el pipeline de un commit sano. Si el túnel no abre, se ve igual en el log del job.
+#
+# TAIL se puede sobreescribir al disparar el manual (Run job -> variables) cuando 300
+# líneas no alcanzan.
+#
+# IAM: el mismo subconjunto que deploy:dev (ssm:StartSession, ssm:TerminateSession,
+# ssm:DescribeInstanceInformation, ssmmessages:*, ec2:DescribeInstances). NADA de ECR,
+# helm ni secretsmanager — este job no despliega ni lee credenciales.
+# =============================================================================
+logs:worker-dev:
+  stage: deploy-staging
+  image:
+    name: amazon/aws-cli:latest
+    entrypoint: [""]
+  tags:
+    - arm64
+  # Igual que rotate:valkey-dev: sin esto GitLab lo muestra BLOQUEADO (⊘) esperando
+  # manuales de infra que en un pipeline normal nunca corren. Mirar logs no depende de
+  # ninguna imagen ni de ningún deploy.
+  needs: []
+  variables:
+    AWS_REGION: us-east-1
+    AWS_DEFAULT_REGION: us-east-1
+    CLUSTER_NAME: mobeats-kb-dev
+    NAMESPACE: mobeats-kb-dev
+    K8S_MINOR: "1.34"
+    LOCAL_PORT: "6443"
+    KUBECONFIG: "$CI_PROJECT_DIR/.kube/config"
+    TAIL: "300"
+  id_tokens:
+    GITLAB_OIDC_TOKEN:
+      aud: sts.amazonaws.com
+  environment:
+    name: dev
+  before_script:
+    - unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+    - test -n "$AWS_OIDC_ROLE_ARN"
+    - export AWS_ROLE_ARN="$AWS_OIDC_ROLE_ARN"
+    - export AWS_WEB_IDENTITY_TOKEN_FILE="$CI_PROJECT_DIR/.gitlab_oidc_token"
+    - printf "%s" "$GITLAB_OIDC_TOKEN" > "$AWS_WEB_IDENTITY_TOKEN_FILE"
+    - mkdir -p "$CI_PROJECT_DIR/.kube"
+    # A DIFERENCIA de deploy:dev y rotate:valkey-dev, acá NO hace falta `dnf install`:
+    # aquéllos traen tar/gzip por helm (.tar.gz) y unzip/git por terraform. Este job no
+    # usa ninguno de los dos — kubectl se baja como binario pelado y el
+    # session-manager-plugin es un .rpm que instala el `rpm` que la imagen ya trae.
+    # Si algún día esto falla por un binario faltante, ése es el lugar para agregarlo.
+    - curl -sLO "https://dl.k8s.io/release/$(curl -sL https://dl.k8s.io/release/stable-${K8S_MINOR}.txt)/bin/linux/arm64/kubectl"
+    - install -m 0755 kubectl /usr/local/bin/kubectl
+    - curl -sL "https://s3.amazonaws.com/session-manager-downloads/plugin/latest/linux_arm64/session-manager-plugin.rpm" -o /tmp/smp.rpm
+    - rpm -Uvh --nodeps /tmp/smp.rpm
+  script:
+    - |
+      set -euo pipefail
+      source scripts/eks-ssm-tunnel.sh
+
+      # De acá para abajo TODO va con `|| true`: es diagnóstico, y que falte
+      # metrics-server o que un pod no tenga logs previos no puede tapar el resto.
+      echo ""
+      echo "===== 1/5 == pods del namespace (RESTARTS es la columna que importa) ====="
+      kubectl -n "$NAMESPACE" get pods -o wide || true
+
+      echo ""
+      echo "===== 2/5 == último motivo de terminación por contenedor ====="
+      echo "POD<TAB>RESTARTS<TAB>LAST-TERMINATED — 'OOMKilled' acá es el diagnóstico."
+      kubectl -n "$NAMESPACE" get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.containerStatuses[*].restartCount}{"\t"}{.status.containerStatuses[*].lastState.terminated.reason}{"\n"}{end}' || true
+
+      echo ""
+      echo "===== 3/5 == límites de memoria del worker (contra el techo de 300 MiB) ====="
+      kubectl -n "$NAMESPACE" get deploy/mobeats-kb-worker \
+        -o jsonpath='{range .spec.template.spec.containers[*]}{.name}{" requests="}{.resources.requests.memory}{" limits="}{.resources.limits.memory}{"\n"}{end}' || true
+      kubectl -n "$NAMESPACE" top pod --containers 2>/dev/null || echo "(sin metrics-server: no hay uso en vivo, sólo los límites de arriba)"
+
+      echo ""
+      echo "===== 4/5 == eventos recientes (OOMKilling / Evicted / FailedScheduling) ====="
+      kubectl -n "$NAMESPACE" get events --sort-by=.lastTimestamp 2>/dev/null | tail -n 40 || true
+
+      echo ""
+      echo "===== 5/5 == logs del worker (--tail=${TAIL}, SIN filtrar) ====="
+      kubectl -n "$NAMESPACE" logs deploy/mobeats-kb-worker --tail="$TAIL" || true
+
+      echo ""
+      echo "----- logs del contenedor ANTERIOR (sólo existen si hubo restart) -----"
+      # Si esto imprime algo, el worker se reinició: acá se ve QUÉ estaba haciendo
+      # justo antes de morir, que es la evidencia que un OOMKill se lleva puesta.
+      kubectl -n "$NAMESPACE" logs deploy/mobeats-kb-worker --tail="$TAIL" --previous 2>/dev/null \
+        || echo "(sin contenedor anterior: el pod nunca se reinició)"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "dev"'
+      when: manual
+  allow_failure: true
+
 qa-gate:
   stage: qa-gate
   image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim
