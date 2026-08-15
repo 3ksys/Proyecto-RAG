@@ -47,10 +47,15 @@ tasks:
   # (antes decia ~95s con 8 tests — cifra vieja, superada por esta medicion).
   #
   # Todos estos comandos llevan `-o addopts=""`, que neutraliza el `--cov`
-  # global de pyproject. En los de memoria eso pesa 3x: 160.14s con coverage
-  # vs 53.81s sin, en esta misma maquina. Cualquier duracion de esta seccion
-  # vale solo para x86 de 12 cores; el runner de CI es aws-arm64 de 2 vCPU y
-  # mide otra cosa (ver el comentario de test:backend:memory en el CI).
+  # global de pyproject. En los de memoria eso pesa ~3x: 160.14s con coverage
+  # vs 53.81s sin, en esta misma maquina.
+  #
+  # Las duraciones de esta seccion son de x86 de 12 cores. El runner de CI es
+  # aws-arm64 de 2 vCPU y, para los de memoria, mide 89.05s contra estos
+  # 55.57s: mismo orden, ~1.6x mas lento. O sea que estos numeros SI sirven
+  # para estimar CI, siempre que se comparen contra la misma configuracion de
+  # pytest — comparar un numero con coverage contra uno sin coverage ya llevo
+  # una vez a concluir, mal, que el hardware no era comparable.
   # ---------------------------------------------------------------------------
   test:fast:
     desc: "Unitarios en paralelo, sin los pesados de memoria (~90s). Bucle de desarrollo."

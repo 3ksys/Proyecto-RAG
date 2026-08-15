@@ -111,14 +111,22 @@ test:backend:
 #
 # Job propio por dos razones. Ojo: la segunda es la que realmente lo sostiene.
 #
-#  1. COSTO — NO se reproduce en el runner. La idea original era que aislarlos
-#     salia mas barato que dejarlos dentro de la suite completa (instrumentan
-#     con `tracemalloc` sobre corpus de varios MiB y dejan presion de memoria
-#     que encarece lo que corre despues). Eso se midio en una maquina x86. El
-#     runner es aws-arm64 de 2 vCPU y ahi el pipeline @ 53af5ae los midio en
-#     252.93s YA aislados, asi que en ESTE hardware el aislamiento no compra
-#     el ahorro que motivo el split. Cualquier cifra de duracion de estos
-#     tests vale solo junto con la maquina donde se tomo.
+#  1. COSTO — plausible, pero NUNCA medido en el runner. La idea original es
+#     que aislarlos sale mas barato que dejarlos dentro de la suite completa:
+#     instrumentan con `tracemalloc` sobre corpus de varios MiB y dejan
+#     presion de memoria que encarece lo que corre despues. Eso se midio en
+#     x86; nadie corrio nunca la comparacion (dentro vs aislados) en el
+#     runner, asi que esta razon queda sin evidencia propia de este hardware.
+#
+#     No repetir el error de @ ed9b3e9: ese commit cito los 252.93s del
+#     pipeline @ 53af5ae como prueba de que el costo "no se reproduce en
+#     ARM". Era una lectura contaminada — 2/3 de esos 252.93s eran el tracer
+#     de coverage, no los tests. Sin coverage el mismo runner los mide en
+#     89.05s (@ ed9b3e9), a un pelo del ~95s de x86 que se habia declarado
+#     inaplicable. La duracion ABSOLUTA si transfirio; lo que no transfiere
+#     es cualquier cifra tomada con otra configuracion de pytest. Antes de
+#     comparar dos numeros de esta seccion, verificar que salgan del MISMO
+#     comando, no solo de la misma maquina.
 #
 #  2. ARRANQUE — si se reproduce, y es la razon real del job separado. Son
 #     unitarios puros: no tocan Postgres, Valkey, MinIO ni OpenSearch. Este job
