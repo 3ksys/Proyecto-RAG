@@ -49,14 +49,43 @@ api:
     annotations: {}
 
 # Worker deployment config
+#
+# MEMORIA — el worker NO puede compartir el bloque genérico de api/rag.
+#
+# Hasta el 2026-08-15 tenía el mismo 256Mi/512Mi copiado de `api`, sin derivación.
+# Ese día un JSON de 5,6 MiB (bajo el cap de 6 MiB, o sea perfectamente legítimo)
+# lo mató por OOM en dev, dos veces, con arq reintentando cada 30 minutos. El
+# OOMKill es SIGKILL: no corre el dead-letter ni el `update_source_status('failed')`,
+# así que la fuente queda en `queued` PARA SIEMPRE y cada reintento se lleva puesta
+# cualquier otra ingesta en vuelo.
+#
+# La cuenta que faltaba hacer:
+#
+#     límite  >=  baseline del proceso  +  pico del parseo  +  margen
+#
+# El techo de 300 MiB de ingest-json-source-type mide SÓLO el pico del parseo (el
+# peor caso medido es ~270 MiB para un input en el cap). El baseline —tokenizer
+# BGE, langchain, SQLAlchemy, boto3, opensearch-py, todo residente antes de tocar
+# un byte— nunca se había medido, y era lo que no entraba.
+#
+# 1Gi es INTERINO y deliberadamente holgado: sin metrics-server en dev no había
+# forma de medir el baseline desde afuera. `_worker_startup` ahora loguea
+# `baseline RSS=` en cada arranque y `_after_job_end` loguea `peak=`; con esos dos
+# números el límite se re-deriva de una medición en vez de un tanteo. Hasta
+# entonces esto compra margen, no lo justifica.
+#
+# `requests` sube a 512Mi para que el scheduler reserve el baseline real: con 256Mi
+# el pod queda Burstable contra un working set que sabemos mayor, y es candidato a
+# desalojo bajo presión del nodo. El nodo es m7g.large (8 GiB), así que 1Gi de
+# límite entra sin tocar el node group — esto NO requiere cambios en terraform.
 worker:
   replicaCount: 1
   resources:
     requests:
-      memory: "256Mi"
+      memory: "512Mi"
       cpu: "100m"
     limits:
-      memory: "512Mi"
+      memory: "1Gi"
       cpu: "500m"
 
 # RAG engine deployment config

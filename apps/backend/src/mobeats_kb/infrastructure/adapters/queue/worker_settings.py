@@ -441,6 +441,59 @@ async def _worker_startup(ctx: dict[str, Any]) -> None:
     # Nunca loguear un DSN crudo acá.
     logger.info("arq worker startup — redis_url=%s", redact_dsn(settings.redis_url))
 
+    # BASELINE DE MEMORIA. Sin esta línea no hay forma de dimensionar el límite de
+    # memoria del pod: el techo de 300 MiB del parser de JSON mide el PICO DEL
+    # PARSEO, no el total del proceso. Lo que tiene que entrar en el límite es
+    # `baseline + pico`, y el baseline (tokenizer BGE, langchain, SQLAlchemy,
+    # boto3, opensearch-py) nunca se había medido — se asumía chico.
+    #
+    # El 2026-08-15 eso costó un OOMKill en dev: 512Mi de límite, ~270 MiB de pico
+    # de parseo, y un baseline desconocido que resultó no dejar lugar. El pod moría
+    # por SIGKILL, así que ni el dead-letter ni el `update_source_status('failed')`
+    # llegaban a correr y la fuente quedaba en `queued` para siempre.
+    #
+    # No hay metrics-server en dev, así que este log ES la instrumentación.
+    _mem = _process_memory_mib()
+    if _mem is not None:
+        logger.info("arq worker baseline RSS=%.1f MiB (post-tokenizer, pre-job)", _mem[0])
+
+
+_PROC_SELF_STATUS = "/proc/self/status"
+
+
+def _process_memory_mib(status_path: str = _PROC_SELF_STATUS) -> tuple[float, float] | None:
+    """RSS actual y pico histórico (VmHWM) del proceso, en MiB.
+
+    Lee ``/proc/self/status`` en vez de depender de ``psutil``: el worker corre
+    SIEMPRE en Linux, y agregar una dependencia para dos números no se justifica.
+    Todo el cuerpo está guardado y devuelve ``None`` donde ``/proc`` no existe
+    (macOS/Windows en desarrollo), así que nunca rompe un arranque local.
+
+    ``VmHWM`` es el máximo histórico del proceso, no el instantáneo: es el número
+    que hay que comparar contra el límite del pod, porque es el que dispara el
+    OOMKill.
+
+    Args:
+        status_path: parametrizado SÓLO para poder testear el parseo con un
+            fixture real de ``/proc``. En producción nunca se pasa: si el parseo
+            estuviera mal, esta función devolvería un número plausible pero falso
+            y nadie se enteraría hasta el próximo OOM.
+    """
+    try:
+        values: dict[str, float] = {}
+        with open(status_path, encoding="ascii") as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                if key in ("VmRSS", "VmHWM"):
+                    values[key] = int(rest.split()[0]) / 1024  # kB -> MiB
+                    if len(values) == 2:
+                        break
+    except (OSError, ValueError, IndexError):
+        return None
+    if "VmRSS" not in values or "VmHWM" not in values:
+        return None
+    return values["VmRSS"], values["VmHWM"]
+
 
 async def _worker_shutdown(ctx: dict[str, Any]) -> None:
     """Clean up shared resources on worker shutdown."""
@@ -458,10 +511,22 @@ async def _after_job_end(ctx: dict[str, Any]) -> None:
     that case). The primary dead-letter mechanism is now the _make_job_wrapper —
     this hook is kept as a secondary safety net for non-Retry exceptions.
     """
-    # The wrapper handles the terminal case. This hook is a no-op for the
-    # common Retry path because the wrapper already wrote the dead-letter
-    # on the terminal attempt. It remains here for safety and compatibility.
-    pass
+    # The wrapper handles the terminal case. This hook writes no dead-letter for
+    # the common Retry path — that already happened on the terminal attempt.
+    #
+    # Lo que SÍ hace es dejar el pico de memoria del proceso en el log. `VmHWM` es
+    # el máximo histórico, o sea el número contra el que el kernel decide el
+    # OOMKill, y compararlo con el límite del pod es la única forma de saber
+    # cuánto margen queda de verdad. Un job que termina bien pero con el pico
+    # pegado al límite es el que va a matar al worker con el documento siguiente.
+    #
+    # Este hook NO corre cuando se agota max_tries ni cuando el pod muere por
+    # SIGKILL, así que sólo instrumenta el camino sano. Ésa es exactamente la
+    # medición que falta para dimensionar el límite: cuánto consume un job que
+    # SÍ entra.
+    _mem = _process_memory_mib()
+    if _mem is not None:
+        logger.info("job end — RSS=%.1f MiB peak=%.1f MiB", _mem[0], _mem[1])
 
 
 # ---------------------------------------------------------------------------
