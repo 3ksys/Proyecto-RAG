@@ -134,3 +134,69 @@ and was then deleted. It has a header explaining the defect and stating plainly:
 **do not copy it as-is.** The key-path convention, root handling, and depth-guard
 shape it implements are still correct starting points; the missing prefix-budget
 accounting is not.
+
+---
+
+## Modelo de costo — MEDIDO por el orquestador (2026-08-14)
+
+> Esto es lo que faltaba cuando el review escaló, y es la razón por la que la corrección
+> falló: se acotaron los costos **visibles** (hojas, bytes de salida) en vez de enumerar
+> **todas** las asignaciones y acotar cada una.
+
+### Hay DOS costos sin presupuesto, no uno
+
+| # | Costo | Amplificación | Cuándo ocurre |
+|---|---|---|---|
+| 1 | `json.loads` materializando el árbol | **25.1x** | **antes** de que exista presupuesto alguno |
+| 2 | Construcción del prefijo del key-path al aplanar | **(D+1)/2 = 50.5x** a `depth=100` | durante el aplanado |
+
+**El #1 es el que ningún presupuesto de aplanado puede tocar.** Cuando `_flatten` arranca,
+`json.loads` ya corrió y ya pagó la memoria. Ése es el defecto de raíz del intento anterior:
+`json_max_leaves` y `json_max_output_bytes` viven en el aplanado y son estructuralmente
+incapaces de observar el costo del parseo.
+
+### Medición de `json.loads` solo, input fijo de 25 MiB
+
+| Forma | bytes/objeto | Pico | Amplificación |
+|---|---|---|---|
+| `[[0],[0],...]` | 4 | **628.0 MiB** | **25.1x** |
+| `[{"a":1},...]` | 8 | 626.2 MiB | 25.0x |
+| `[{},{},{}...]` | 3 | 625.5 MiB | 25.0x |
+| `[[],[],[]...]` | 3 | 558.8 MiB | 22.4x |
+| `[0,0,0,...]` | 2 | 132.5 MiB | 5.3x |
+
+**El techo de 25x es DERIVABLE, no un valor empírico afortunado**: el contenedor JSON más
+pequeño ocupa 3 bytes (`{}`, `[]`) y un `dict`/`list` de CPython cuesta ~64-80 bytes, así que
+el cociente máximo es ~75/3 ≈ 25. Por eso tres formas estructuralmente distintas convergen
+al mismo número. Un cap derivado de este techo es defendible; uno elegido por intuición no.
+
+**Con el cap de upload actual de 25 MiB, el peor caso de parseo es 628 MiB** — por encima del
+límite de 512Mi del worker (`charts/mobeats-kb/values.yaml`) **por sí solo**, sin contar el
+baseline (~100 MiB con el tokenizer bge-m3 cargado) ni el aplanado posterior.
+
+### Qué cap de input hace seguro al parseo
+
+Presupuesto disponible ≈ 512 MiB (límite) − ~100 MiB (baseline) ≈ 400 MiB, y de ahí hay que
+reservar para el aplanado y el texto resultante:
+
+| Si `json.loads` puede usar | Cap de input necesario |
+|---|---|
+| 400 MiB | 15.9 MiB |
+| 300 MiB | 11.9 MiB |
+| 200 MiB | 8.0 MiB |
+| 150 MiB | 6.0 MiB |
+
+### El bound correcto tiene TRES partes, y una es pre-parseo
+
+1. **Pre-parseo** — acotar el costo del parseo ANTES de llamar `json.loads`. Es la parte que
+   faltaba por completo.
+2. **Durante el aplanado** — cobrar los bytes del prefijo **al construirlos** (cierra el
+   hallazgo del escalate).
+3. **Durante el aplanado** — cap de hojas y de bytes de salida (lo que ya existía; no es
+   inútil, acota el camino de salida, simplemente no era suficiente).
+
+### Lección transferible
+
+**Enumerá todas las asignaciones, después acotá cada una.** Un cap sobre una cantidad
+observable no acota la memoria si el costo dominante vive en otra cantidad. En este caso el
+costo dominante vivía en una fase anterior a donde estaba puesto el presupuesto.

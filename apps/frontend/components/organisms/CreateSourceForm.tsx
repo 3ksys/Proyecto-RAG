@@ -59,6 +59,24 @@ const REQUIRED_CONFIG_FIELDS: Record<SourceType, string[]> = {
 // may render nothing (that silence was the CRITICAL defect this fixes).
 // ---------------------------------------------------------------------------
 
+/**
+ * Resolves the size cap to QUOTE in the 413 copy: the SELECTED format's own
+ * `max_bytes` when the registry has an entry for it, else the global cap
+ * (ingest-json-source-type review Unit 2, RESIL-001). Before this, the 413
+ * copy always quoted the global `upload_max_bytes`, which is WRONG for a
+ * format with a stricter cap of its own (e.g. application/json) — the 413
+ * the backend actually returns in that case is triggered by the smaller,
+ * format-specific cap, not the one this copy would have named.
+ */
+function resolveMaxBytesForFormat(
+  contentType: string | undefined,
+  formats: SupportedFormat[] | undefined,
+  globalMaxBytes: number | undefined
+): number | undefined {
+  const entry = formats?.find((f) => f.content_type === contentType);
+  return entry?.max_bytes ?? globalMaxBytes;
+}
+
 function formatMaxBytesLabel(maxBytes: number | undefined): string {
   if (!maxBytes) return "el límite permitido";
   const mib = maxBytes / (1024 * 1024);
@@ -692,7 +710,11 @@ export function CreateSourceForm() {
             <p className="text-sm text-danger">
               {submitErrorMessageFor(
                 activeErrorStatus,
-                formatsData?.max_bytes,
+                resolveMaxBytesForFormat(
+                  configValues["content_type"],
+                  formatsData?.formats,
+                  formatsData?.max_bytes
+                ),
                 activeIsTimeout,
                 isStaleOverwriteConflict
               )}

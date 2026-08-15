@@ -218,33 +218,47 @@ def test_markdown_syntax_survives_verbatim() -> None:
 
 
 # ===========================================================================
-# Tripwire: application/json MUST NOT be re-registered without a real bound
-# (descoped from ingest-markdown-json-and-decompression-bound to
-# openspec/changes/ingest-json-source-type)
+# Requirement: json-parser (ingest-json-source-type, spec text-parsers)
+#
+# Review Unit 3, RELI-001: `test_application_json_is_not_registered` was
+# deleted (task 6.2, same commit as the registry entry) and NOTHING was
+# pinned in its place — no test asserted `get_parser("application/json") ->
+# JSONParser` or that `list_supported_types()` contains it. A one-line copy
+# mistake in `_REGISTRY` (e.g. aliasing `"application/json"` to the SAME
+# `_TXT_PARSER` singleton `"text/markdown"` aliases two entries above) would
+# pass the ENTIRE suite — every JSON-behaviour test in test_json_parser.py
+# constructs `JSONParser()` directly, never through the registry — while
+# silently bypassing the whole memory bound for every JSON ingestion.
 # ===========================================================================
 
 
-def test_application_json_is_not_registered() -> None:
-    """`application/json` MUST NOT be in the parser registry.
+def test_parser_factory_returns_json_parser_for_application_json() -> None:
+    """ParserFactory resolves application/json to a REAL JSONParser instance
+    (mirrors `test_parser_factory_returns_txt_parser_for_markdown` above,
+    the equivalent pinned contract for `text/markdown`)."""
+    from mobeats_kb.infrastructure.parsers.json_parser import JSONParser
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
 
-    This is a deliberate security decision, not a missing feature: the
-    key-path flattener built for this format constructs
-    `child_prefix = f"{prefix}.{key}"` OUTSIDE any size budget, and every
-    level's prefix stays alive on the recursion stack — with keys of L bytes
-    and depth D that is `L*D*(D+1)/2` live prefix bytes against an input of
-    only `L*D`, an amplification of `(D+1)/2` (50.5x at the depth-100 default
-    depth guard). Measured: a 24.89 MiB upload with a SINGLE leaf was
-    accepted and peaked at 1331 MiB (worse than the 994 MiB many-tiny-leaves
-    attack the original size caps were built to stop). A leaf-count cap does
-    not see it (1 leaf); an output-byte cap does not see it either (for this
-    attack shape the flattened output is <= the input by construction). The
-    correct bound has to charge the prefix's bytes against the budget AS
-    THEY ARE CONSTRUCTED, not just count leaves and measure final output —
-    see openspec/changes/ingest-json-source-type/exploration.md.
-    """
-    from mobeats_kb.infrastructure.parsers.parser_factory import _REGISTRY
+    factory = ParserFactory()
+    parser = factory.get_parser("application/json")
 
-    assert "application/json" not in _REGISTRY
+    assert isinstance(parser, JSONParser), (
+        f"application/json must resolve to a JSONParser instance, got "
+        f"{type(parser).__name__!r} — a registry entry pointing at the wrong "
+        "parser (e.g. the TXTParser singleton text/markdown aliases) would "
+        "bypass the entire JSON memory bound while every JSON-behaviour test "
+        "(which never goes through the registry) stays green"
+    )
+
+
+def test_list_supported_types_includes_application_json() -> None:
+    """`list_supported_types()` — the SOLE authority the upload router's 415
+    check and the /formats endpoint both consult (spec text-parsers
+    §registry-enumeration-is-the-single-source-of-truth) — must include
+    application/json."""
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+
+    assert "application/json" in ParserFactory().list_supported_types()
 
 
 # ===========================================================================

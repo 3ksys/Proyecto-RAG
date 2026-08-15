@@ -1,0 +1,91 @@
+{
+  "review": "implementation (code) — ingest-json-source-type, bounded 4R",
+  "change": "ingest-json-source-type",
+  "state": "escalated",
+  "outcome": "ACCEPTED BY MAINTAINER WITH THE ESCALATE ON RECORD (2026-08-15)",
+
+  "store_authority_disclaimer": "No CAS review-transaction tooling was available in this session. This file is a hand-authored mirror, NOT an authoritative content-addressed receipt. No durable receipt reuse may be claimed from it: a later pre-commit/pre-push/pre-PR gate MUST NOT treat this as a validated receipt.",
+
+  "why_this_file_says_escalated_and_not_approved": [
+    "The bounded-review contract permits exactly ONE correction transaction, followed by exactly ONE scoped fix-delta validator whose only terminal verdicts are `approve` and `escalate`.",
+    "That validator returned `escalate`. That verdict is terminal for the transaction and cannot be overturned by further work inside it.",
+    "The orchestrator then closed the two items the validator named. Closing them does NOT convert the verdict: no actor may grant itself the `approve` its own validator withheld.",
+    "So the transaction state stays `escalated`, and shipping is a maintainer decision recorded here — not a review outcome."
+  ],
+
+  "tier": "High",
+  "tier_reasons": [
+    "Resource-exhaustion / DoS bounding on a path that parses untrusted uploaded files.",
+    "Reachable by any authenticated user with Action.WRITE.",
+    "386 authored production lines — under the 400 threshold, so the tier came from the security category, not from size."
+  ],
+
+  "lenses_run": ["review-risk", "review-reliability", "review-resilience", "review-readability"],
+  "counts": { "critical": 4, "warning": 16, "suggestion": 6 },
+
+  "critical_findings": [
+    {
+      "id": "RISK-001",
+      "claim": "The declared 25.1x parse-amplification ceiling was false. Its derivation used `[],` = 3 bytes per container, which is the cost of a SIBLING container; a NESTED container costs 2 (`[` + `]`). Measured 357.3 MiB against a declared 300 MiB ceiling at the 8 MiB cap.",
+      "root_cause": "`json_max_depth` is checked inside `_flatten`, which runs AFTER `json.loads`. The guard that would bound nesting lives downstream of the cost it was meant to bound.",
+      "resolution": "Cap lowered 8 MiB -> 6 MiB (6_291_456), justified by DERIVATION rather than measurement: the absolute minimum input bytes per allocated container is 2, and a one-element CPython list costs ~88 B, so ~45x is a structural ceiling. Verified by the orchestrator: 268.0 MiB for the lens's payload and 269.7 MiB for the worst shape found (nested lists at depth 990), both under 300 MiB."
+    },
+    {
+      "id": "RESIL-001",
+      "claim": "A valid JSON between the JSON cap and `upload_max_bytes` (25 MiB) was accepted by the upload path (201, persisted to S3, job enqueued) and then failed permanently in the worker with `parse_failed`, whose copy states a cause that is false ('may be damaged or an unsupported format') and prescribes an action that can never succeed.",
+      "note": "Same defect class the repo already ruled unacceptable in RELI-001: a false claim plus a futile instruction.",
+      "resolution": "`/formats` now exposes a per-format `max_bytes` (6 MiB for JSON, 25 MiB for the rest), the router rejects with 413 at upload time before touching S3 or the queue, and the frontend uses the per-format value."
+    },
+    {
+      "id": "RELI-001",
+      "claim": "No test asserted that `application/json` resolves to `JSONParser`. The descope tripwire was deleted and replaced with nothing, so swapping the registry value to `_TXT_PARSER` — a plausible copy of the `text/markdown` alias two entries above — passed the entire suite with the whole four-part memory bound bypassed.",
+      "resolution": "Registry and `list_supported_types` assertions added. Verified by the orchestrator under the exact mutation the lens described: the swap now fails `test_parser_factory_returns_json_parser_for_application_json`."
+    },
+    {
+      "id": "RELI-002",
+      "claim": "`json_max_output_bytes` was the only one of the five caps tested exclusively at a shrunk value (`=5`), never at its shipped default. Identical signature to the CRITICAL-2 that `verify.md` had already raised for `json_max_leaves`; the earlier correction closed leaves and prefix and left output open.",
+      "resolution": "Test added at the shipped default, asserting WHICH cap fires. Verified by mutation."
+    }
+  ],
+
+  "fix_delta_validator": {
+    "verdict": "escalate",
+    "reasons": [
+      {
+        "kind": "fix-caused defect",
+        "claim": "The RISK-003 fix (strict UTF-8 decode before `json.loads`) silently repurposed the three tests covering RISK-002. Those tests feed RAW surrogate bytes, which the new decode catches first, so they never reach the `UnicodeEncodeError` guard they claim to cover. Only the ESCAPED form reaches it, and no test used it — deleting the guard left the whole suite green.",
+        "significance": "Two independently-correct fixes interacted to un-pin a third invariant. Isomorphic to RELI-001, which this same ledger rated CRITICAL.",
+        "closed_after_the_verdict": "Two tests added (key path and value path — the encoding happens in two distinct places, so one test would have left half uncovered), using the escaped form. Verified by mutation: removing `except UnicodeEncodeError` fails both."
+      },
+      {
+        "kind": "new false claims",
+        "claim": "The correction pass introduced three or four wrong figures, including in the very comment that justifies the cap value.",
+        "closed_after_the_verdict": "Four figures corrected, each COMPUTED before being written rather than transcribed: `~45x` reads 270.0 MiB not 283; one value was presented as a range and is now one value; the measured-peak range is 11.6-269.7 MiB measured through `parse()`, not 60-282; the sibling count is 200,213 at the 6 MiB cap, not ~296k."
+      }
+    ]
+  },
+
+  "systemic_finding": "This was the NINTH consecutive correction pass in this repository that introduced a new false claim while fixing another. Two of the nine were the orchestrator's own. Nine for nine is not bad luck; it is a property of hand-editing prose about numbers. The mitigation recorded is not 'be more careful' but structural: stop hand-writing derived figures in comments — compute them in the test and assert them, or cite the symbol that holds them, never a transcribed value.",
+
+  "verified_by_the_orchestrator_by_execution": [
+    "6 MiB cap holds the 300 MiB ceiling: 268.0 MiB (lens payload) and 269.7 MiB (worst shape, nested lists depth 990).",
+    "All five caps individually load-bearing, each probed with a payload that crosses exactly one: input, leaves, output, prefix, depth. Each rejects at its cap and accepts when that cap alone is raised. None is vacuous.",
+    "No false positives on legitimate documents: 5k-record exports, nested configs, 30k leaves with ~70-byte paths, a 4 MiB single string — all accepted.",
+    "Registry mutation and surrogate-guard mutation both discriminate.",
+    "Full suite 1301 passed / 1 skipped with integration actually running (later 1309/1 after unrelated test-infra work). Four static gates green, import-linter 3 kept / 0 broken."
+  ],
+
+  "known_open_and_deliberately_not_closed": [
+    "No end-to-end JSON ingestion test through the full pipeline; `text/markdown` has one and JSON does not.",
+    "design.md D5's ceiling table was reframed from a SUM to a per-shape maximum across independent worst cases rather than re-summed.",
+    "No exhaustive repo-wide sweep for every stale 'JSON descoped' reference.",
+    "design.md D6 still asserts the two ceiling modules 'never share a process'; nothing enforces process separation — the real protection is the autouse guard in test_json_time_ceiling.py that refuses to measure time while tracemalloc is active."
+  ],
+
+  "maintainer_decision": {
+    "date": "2026-08-15",
+    "decision": "Ship with the escalate on record rather than open a new review lineage.",
+    "rationale_as_stated_by_the_orchestrator": "The substance is verified by direct measurement, the four CRITICALs are closed, and a fifth review pass over the same target has diminishing returns. This is a cost/benefit call about the product, which is the maintainer's to make and not the orchestrator's.",
+    "what_this_does_NOT_mean": "It does not mean the change was approved by review. Any later gate that looks for a validated receipt will not find one here — see the disclaimer at the top."
+  }
+}

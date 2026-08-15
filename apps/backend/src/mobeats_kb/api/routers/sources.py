@@ -55,7 +55,12 @@ from mobeats_kb.api.dependencies import (
     get_storage_port,
 )
 from mobeats_kb.api.dependencies.rbac import require
-from mobeats_kb.api.schemas.formats import _FORMAT_META, SupportedFormat, SupportedFormatsResponse
+from mobeats_kb.api.schemas.formats import (
+    _FORMAT_META,
+    SupportedFormat,
+    SupportedFormatsResponse,
+    resolve_max_bytes,
+)
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.source_config import ManualConfig
 from mobeats_kb.api.schemas.sources import (
@@ -64,7 +69,7 @@ from mobeats_kb.api.schemas.sources import (
     ListSourcesResponse,
     SourceSummary,
 )
-from mobeats_kb.api.settings import get_settings
+from mobeats_kb.api.settings import Settings, get_settings
 from mobeats_kb.application.services.rbac import Action
 from mobeats_kb.application.services.source_naming import (
     DuplicateSourceNameError,
@@ -408,19 +413,29 @@ async def list_sources(
 # ---------------------------------------------------------------------------
 
 
-def _build_supported_formats(parsers: ParserFactory) -> list[SupportedFormat]:
+def _build_supported_formats(parsers: ParserFactory, settings: Settings) -> list[SupportedFormat]:
     """Derive the formats list from the INJECTED registry — never hardcoded.
 
     Degrades gracefully for a registered content_type with no ``_FORMAT_META``
     entry: ``label = content_type``, ``extensions = []`` (never a 500). The
     drift gate that keeps a REAL gap from hiding behind this degrade is
     ``tests/unit/test_formats_contract.py`` (runs over the live registry).
+
+    ``max_bytes`` per entry (review Unit 2, RESIL-001): ``resolve_max_bytes``
+    returns the global cap for a format with no format-specific bound, and
+    the STRICTER of the two otherwise (e.g. application/json's own
+    ``json_max_input_bytes``).
     """
     formats: list[SupportedFormat] = []
     for content_type in parsers.list_supported_types():
         label, extensions = _FORMAT_META.get(content_type, (content_type, ()))
         formats.append(
-            SupportedFormat(content_type=content_type, label=label, extensions=list(extensions))
+            SupportedFormat(
+                content_type=content_type,
+                label=label,
+                extensions=list(extensions),
+                max_bytes=resolve_max_bytes(content_type, settings),
+            )
         )
     return formats
 
@@ -458,7 +473,7 @@ async def get_supported_formats(
     """
     settings = get_settings()
     return SupportedFormatsResponse(
-        formats=_build_supported_formats(parsers),
+        formats=_build_supported_formats(parsers, settings),
         max_bytes=settings.upload_max_bytes,
     )
 
@@ -788,6 +803,24 @@ async def upload_source(
                 # genuinely free name, fall through to the normal create path.
 
         raw_bytes = await file_value.read()
+
+        # review Unit 2 (RESIL-001): some content_types have a format-specific
+        # ingestion cap STRICTER than the global upload_max_bytes (e.g. JSON's
+        # json_max_input_bytes, sized for the parser's own memory bound, not
+        # transport) — see api/schemas/formats.py's resolve_max_bytes. Without
+        # this check, a body between the format's own cap and the global cap
+        # uploaded successfully (201), got enqueued, and only THEN failed in
+        # the worker with a `parse_failed` message that falsely reads
+        # "corrupted or unsupported format" — a silent-rejection window that
+        # retries forever. Checked BEFORE any DB row or S3 write (no
+        # compensation needed, unlike D12/FIXD-1's post-commit failures).
+        format_cap = resolve_max_bytes(content_type, settings)
+        if len(raw_bytes) > format_cap:
+            raise HTTPException(
+                413,
+                detail=(f"Upload exceeds the size limit for {content_type} ({format_cap} bytes)."),
+            )
+
         safe_name = sanitize_filename(file_value.filename or "upload")
         is_overwrite = target_id is not None
         source_id = target_id if target_id is not None else str(uuid.uuid4())

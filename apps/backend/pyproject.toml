@@ -157,6 +157,20 @@ markers = [
     # already exists there). These tests keep spawning their own container and are
     # EXEMPT from the KB_REQUIRE_INTEGRATION gate — see tests/support/integration_gate.py.
     "requires_docker_cluster: needs a dedicated Postgres cluster, not just a database.",
+    # ingest-json-source-type, design.md D6: these two modules measure a real
+    # invariant (peak memory / wall-clock time) over multi-MiB fixtures.
+    # Review Unit 6 correction: this comment previously claimed the two
+    # modules "MUST NEVER share a process" — false as written; pytest runs an
+    # entire session's test files in ONE process by default, and nothing here
+    # forks a separate process per module. The invariant actually enforced
+    # (test_json_time_ceiling.py's autouse
+    # `_refuse_to_measure_time_under_tracemalloc` fixture) is narrower and
+    # DOES hold: no time-ceiling test may run while `tracemalloc` is actively
+    # tracing (`tracemalloc.is_tracing()` is asserted False on entry) —
+    # sequential non-overlap within the process, not process isolation. The
+    # marker still exists to let CI target/exclude these heavy tests
+    # independently if needed.
+    "memory: heavy JSON bound ceiling tests (tracemalloc / perf_counter) — see the module docstrings for the isolation invariant actually enforced.",
 ]
 
 # =============================================================================

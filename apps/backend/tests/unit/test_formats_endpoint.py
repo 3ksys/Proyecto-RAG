@@ -136,20 +136,24 @@ def test_get_formats_response_shape_is_derived_from_the_injected_registry() -> N
         formats = body["formats"]
         assert len(formats) == 1
         entry = formats[0]
-        assert set(entry.keys()) == {"content_type", "label", "extensions"}
+        assert set(entry.keys()) == {"content_type", "label", "extensions", "max_bytes"}
         assert entry["content_type"] == "application/x-bogus-fake-format"
         # Degrade path (no _FORMAT_META entry for a bogus type): label falls
         # back to the content_type itself, extensions is empty — never a 500.
         assert entry["label"] == "application/x-bogus-fake-format"
         assert entry["extensions"] == []
+        # RESIL-001 fix: a format with no format-specific cap reports the
+        # GLOBAL upload_max_bytes as its own effective max_bytes.
+        assert entry["max_bytes"] == get_settings().upload_max_bytes
 
-        # The REAL 4 registered types must NOT leak in when the registry is
+        # The REAL 5 registered types must NOT leak in when the registry is
         # overridden — closes the "hardcoded list somewhere in the endpoint" gap.
         real_types = {
             "application/pdf",
             "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             "text/plain",
             "text/markdown",
+            "application/json",
         }
         response_types = {f["content_type"] for f in formats}
         assert not (real_types & response_types)
@@ -159,11 +163,8 @@ def test_get_formats_response_shape_is_derived_from_the_injected_registry() -> N
 
 def test_get_formats_lists_markdown_with_non_empty_metadata() -> None:
     """ingest-markdown-json-and-decompression-bound (Task 5.2): the REAL
-    (live, un-overridden) registry now includes text/markdown, with a
-    non-empty label and extensions. (JSON was descoped from this change —
-    see openspec/changes/ingest-json-source-type — and never shipped to
-    production, so it is not asserted here.)
-    """
+    (live, un-overridden) registry includes text/markdown, with a non-empty
+    label and extensions."""
     claims = _make_claims()
     client = _make_client_with_real_registry(claims)
     try:
@@ -180,5 +181,47 @@ def test_get_formats_lists_markdown_with_non_empty_metadata() -> None:
         assert entry["label"], "'text/markdown' has an empty label"
         assert entry["extensions"], "'text/markdown' has empty extensions"
         assert entry["extensions"] == [".md"]
+        # No format-specific cap for markdown — reports the global cap.
+        assert entry["max_bytes"] == get_settings().upload_max_bytes
+    finally:
+        _cleanup()
+
+
+def test_get_formats_lists_application_json_with_its_own_stricter_max_bytes() -> None:
+    """ingest-json-source-type + review Unit 2 (RESIL-001): the REAL
+    (live, un-overridden) registry includes application/json, and its
+    reported `max_bytes` is the format-specific `json_max_input_bytes` cap —
+    STRICTER than (and therefore not equal to) the global `upload_max_bytes`
+    — because a JSON document's ingestion-time memory bound is tighter than
+    the transport-level cap. This is the equivalent-contract pin for
+    text/markdown's non-empty-metadata test above, extended to also assert
+    the per-format cap the previous version of this test's docstring falsely
+    claimed JSON would never reach ("descoped ... never shipped")."""
+    claims = _make_claims()
+    client = _make_client_with_real_registry(claims)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+
+        by_content_type = {f["content_type"]: f for f in body["formats"]}
+
+        assert "application/json" in by_content_type, (
+            f"'application/json' missing from /formats — got {sorted(by_content_type)}"
+        )
+        entry = by_content_type["application/json"]
+        assert entry["label"], "'application/json' has an empty label"
+        assert entry["extensions"] == [".json"]
+
+        settings = get_settings()
+        assert settings.json_max_input_bytes < settings.upload_max_bytes, (
+            "this test's premise (JSON's own cap is STRICTER than the global "
+            "cap) requires json_max_input_bytes < upload_max_bytes"
+        )
+        assert entry["max_bytes"] == settings.json_max_input_bytes, (
+            f"application/json's reported max_bytes ({entry['max_bytes']}) must be its "
+            f"OWN, stricter cap ({settings.json_max_input_bytes}), not the global "
+            f"upload_max_bytes ({settings.upload_max_bytes})"
+        )
     finally:
         _cleanup()

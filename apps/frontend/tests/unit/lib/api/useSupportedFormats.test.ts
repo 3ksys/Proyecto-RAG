@@ -51,14 +51,25 @@ function makeWrapper() {
 
 const MOCK_FORMATS: SupportedFormatsResponse = {
   formats: [
-    { content_type: "application/pdf", label: "PDF Document", extensions: [".pdf"] },
+    {
+      content_type: "application/pdf",
+      label: "PDF Document",
+      extensions: [".pdf"],
+      max_bytes: 26_214_400,
+    },
     {
       content_type:
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       label: "Word Document (DOCX)",
       extensions: [".docx"],
+      max_bytes: 26_214_400,
     },
-    { content_type: "text/plain", label: "Plain Text", extensions: [".txt"] },
+    {
+      content_type: "text/plain",
+      label: "Plain Text",
+      extensions: [".txt"],
+      max_bytes: 26_214_400,
+    },
   ],
   max_bytes: 26_214_400,
 };

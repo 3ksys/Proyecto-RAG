@@ -28,6 +28,7 @@ from __future__ import annotations
 
 from mobeats_kb.infrastructure.parsers.base import Parser
 from mobeats_kb.infrastructure.parsers.docx_parser import DOCXParser
+from mobeats_kb.infrastructure.parsers.json_parser import JSONParser
 from mobeats_kb.infrastructure.parsers.pdf_parser import PDFParser
 from mobeats_kb.infrastructure.parsers.txt_parser import TXTParser
 
@@ -68,6 +69,14 @@ _REGISTRY: dict[str, Parser] = {
     # decoding/encoding-detection/output are identical (markdown syntax is
     # NOT stripped).
     "text/markdown": _TXT_PARSER,
+    # ingest-json-source-type: registered in the SAME commit as this format's
+    # api/schemas/formats.py _FORMAT_META entry (test_formats_contract.py's
+    # drift gate) and the removal of test_text_parsers.py's
+    # test_application_json_is_not_registered tripwire — see design.md's
+    # File Changes table. The four-part memory bound (json_bounds.py +
+    # json_parser.py) that made this registration safe is what the rest of
+    # this change delivers.
+    "application/json": JSONParser(),
 }
 
 

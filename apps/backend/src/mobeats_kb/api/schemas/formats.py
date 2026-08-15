@@ -19,6 +19,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 
+from mobeats_kb.api.settings import Settings
+
 # Maps a registered parser content_type -> (human label, file-picker extensions).
 # Keys MUST exactly match infrastructure/parsers/parser_factory.py's _REGISTRY.
 _FORMAT_META: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -33,7 +35,42 @@ _FORMAT_META: dict[str, tuple[str, tuple[str, ...]]] = {
     # contract.py's drift gate runs over the live registry and would fail on
     # a registry key with no metadata even transiently.
     "text/markdown": ("Markdown", (".md",)),
+    # ingest-json-source-type: added in the SAME commit as the matching
+    # parser_factory.py `_REGISTRY` entry — test_formats_contract.py's drift
+    # gate runs over the live registry and would fail on a registry key with
+    # no metadata even transiently.
+    "application/json": ("JSON Document", (".json",)),
 }
+
+# review Unit 2 (RESIL-001): content_type -> the Settings attribute name for
+# its OWN, format-specific ingestion cap, when one is STRICTER than the
+# global `upload_max_bytes`. Before this map existed, `/formats` advertised
+# (and the upload router enforced) only the 25 MiB global transport cap —
+# so a JSON document between the format's own tighter cap and the global cap
+# uploaded successfully (201), got enqueued, and only THEN failed in the
+# worker with `parse_failed` (a message that reads "corrupted or unsupported
+# format", which is false — the file is neither). A silent-rejection window
+# for every retry, forever. Only formats with a tighter-than-transport
+# ingestion-time bound belong here — most formats have none and fall back to
+# the global cap alone.
+_FORMAT_MAX_BYTES: dict[str, str] = {
+    "application/json": "json_max_input_bytes",
+}
+
+
+def resolve_max_bytes(content_type: str, settings: Settings) -> int:
+    """The effective upload cap for ``content_type``: ``min(global, own)``.
+
+    Never larger than the global ``upload_max_bytes`` — a format-specific
+    entry in ``_FORMAT_MAX_BYTES`` can only TIGHTEN the effective cap, never
+    loosen it beyond transport's own limit.
+    """
+    global_cap = settings.upload_max_bytes
+    attr = _FORMAT_MAX_BYTES.get(content_type)
+    if attr is None:
+        return global_cap
+    own_cap: int = getattr(settings, attr)
+    return min(global_cap, own_cap)
 
 
 class SupportedFormat(BaseModel):
@@ -46,11 +83,17 @@ class SupportedFormat(BaseModel):
         extensions: File extensions (e.g. [".pdf"]) for a native file input's
             ``accept`` attribute. Empty when the type is registered but has no
             metadata entry (degrade path — never a 500).
+        max_bytes: This format's OWN effective upload cap (review Unit 2,
+            RESIL-001) — ``min(SupportedFormatsResponse.max_bytes, a
+            format-specific cap if one exists)``. Equal to the response-level
+            global ``max_bytes`` for every format with no stricter cap of its
+            own.
     """
 
     content_type: str
     label: str
     extensions: list[str]
+    max_bytes: int
 
 
 class SupportedFormatsResponse(BaseModel):

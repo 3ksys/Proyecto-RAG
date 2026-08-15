@@ -577,8 +577,10 @@ async def test_docx_fixture_ingestion_produces_chunks(
 
 # ============================================================================
 # Test 3b — .md ingestion (ingest-markdown-json-and-decompression-bound,
-# SC-1 groundwork). .json was descoped — see the note below and
-# openspec/changes/ingest-json-source-type.
+# SC-1 groundwork). .json shipped later — see openspec/changes/
+# ingest-json-source-type and the note below (kept for history; JSON is now
+# registered, review Unit 6 — no end-to-end pipeline test for it exists in
+# THIS file yet, which is a real gap this correction pass did not close).
 # ============================================================================
 
 
@@ -632,14 +634,19 @@ async def test_markdown_fixture_ingestion_produces_chunks(
     assert status == "completed", f"Expected 'completed', got {status!r}"
 
 
-# NOTE: a JSON-ingestion fixture test used to live here. JSON was descoped
-# from ingest-markdown-json-and-decompression-bound — see
+# NOTE: a JSON-ingestion fixture test used to live here. JSON was TEMPORARILY
+# descoped from ingest-markdown-json-and-decompression-bound — see
 # openspec/changes/ingest-json-source-type — because the key-path flattener's
-# recursion builds each level's prefix outside any size budget, giving an
+# recursion built each level's prefix outside any size budget, giving an
 # attacker (D+1)/2 amplification over the raw upload (measured: 24.89 MiB ->
-# 1331 MiB peak with a single leaf). JSON never reached production; this
-# comment intentionally keeps that history visible next to the markdown test
-# above rather than silently disappearing.
+# 1331 MiB peak with a single leaf). That change has SINCE shipped a
+# four-part memory bound (json_bounds.py + json_parser.py) closing the gap,
+# and application/json is registered in production as of that change (later
+# corrected again by a review's Units 1-5, 2026-08-15). No end-to-end
+# pipeline test for application/json exists in THIS file yet — this comment
+# intentionally keeps the history visible rather than silently disappearing,
+# but the claim that JSON "never reached production" is no longer true and
+# this is a real test-coverage gap, not a settled non-goal.
 
 
 # ============================================================================

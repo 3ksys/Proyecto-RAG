@@ -239,11 +239,19 @@ export interface ListSourcesResponse {
  * This is the ONLY source of truth for the manual-upload content_type
  * selector — never hardcode a MIME list in frontend source (frozen decision 4,
  * spec text-parsers §registry-enumeration-is-the-single-source-of-truth).
+ *
+ * `max_bytes` (ingest-json-source-type review Unit 2, RESIL-001): this
+ * format's OWN effective upload cap — `min(SupportedFormatsResponse.
+ * max_bytes, a format-specific cap if one exists)`. Equal to the response-
+ * level global `max_bytes` for every format with no stricter cap of its own
+ * (e.g. `application/pdf`); STRICTER for `application/json`, whose ingestion-
+ * time memory bound is tighter than the transport-level cap.
  */
 export interface SupportedFormat {
   content_type: string;
   label: string;
   extensions: string[];
+  max_bytes: number;
 }
 
 /**
@@ -251,8 +259,9 @@ export interface SupportedFormat {
  * GET /projects/{project_id}/sources/formats.
  * Mirrors SupportedFormatsResponse Pydantic model.
  *
- * `max_bytes` single-sources the upload size cap so the frontend never
- * hardcodes it either.
+ * `max_bytes` single-sources the GLOBAL upload size cap so the frontend
+ * never hardcodes it either. Per-format callers should prefer each entry's
+ * OWN `max_bytes` in `formats[]` (see `SupportedFormat`) when one exists.
  */
 export interface SupportedFormatsResponse {
   formats: SupportedFormat[];

@@ -212,9 +212,11 @@ class _FakeParserFactory:
         # here too — the upload endpoint only checks content_type against
         # list_supported_types() (never parses at upload time, see
         # routers/sources.py), so this fake registry proves the 415 -> 201
-        # flip without needing real python-docx parsing. (application/json
-        # was descoped — see openspec/changes/ingest-json-source-type.)
-        return ["text/plain", "application/pdf", "text/markdown"]
+        # flip without needing real python-docx parsing. ingest-json-source-
+        # type: application/json added too (it shipped — see
+        # openspec/changes/ingest-json-source-type/tasks.md, all phases
+        # complete).
+        return ["text/plain", "application/pdf", "text/markdown", "application/json"]
 
 
 def _make_claims(*, roles: dict[str, str] | None = None) -> Claims:
@@ -399,10 +401,9 @@ async def test_enqueue_failure_after_commit_marks_source_failed(
 
 
 # ---------------------------------------------------------------------------
-# ingest-markdown-json-and-decompression-bound (Task 5.1): markdown uploads
-# now accepted (previously 415) once registered in the registry. (JSON was
-# descoped before shipping — see openspec/changes/ingest-json-source-type —
-# so there is no application/json acceptance test here.)
+# ingest-markdown-json-and-decompression-bound (Task 5.1) + ingest-json-
+# source-type: markdown and JSON uploads now accepted (previously 415) once
+# registered in the registry.
 # ---------------------------------------------------------------------------
 
 
@@ -418,6 +419,48 @@ def test_markdown_upload_now_accepted_returns_201(upload_client: Any) -> None:
     body = resp.json()
     assert body["status"] == "queued"
     assert "source_id" in body and "job_id" in body
+
+
+def test_json_upload_now_accepted_returns_201(upload_client: Any) -> None:
+    client, _storage, _queue = upload_client
+    resp = _upload(
+        client,
+        content_type="application/json",
+        filename="doc.json",
+        content=b'{"a": 1}',
+    )
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["status"] == "queued"
+    assert "source_id" in body and "job_id" in body
+
+
+# ---------------------------------------------------------------------------
+# review Unit 2 (RESIL-001): application/json has its OWN, stricter cap
+# (json_max_input_bytes) than the global upload_max_bytes. A body that fits
+# under the global cap (512 bytes in this fixture) but over a
+# monkeypatched-small JSON cap must be rejected with 413 AT UPLOAD TIME —
+# never accepted, queued, and left to fail downstream in the worker with a
+# `parse_failed` message that falsely reads "corrupted or unsupported
+# format".
+# ---------------------------------------------------------------------------
+
+
+def test_json_over_its_own_cap_returns_413_even_under_the_global_cap(
+    upload_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, storage, queue = upload_client
+    monkeypatch.setenv("JSON_MAX_INPUT_BYTES", "50")
+    get_settings.cache_clear()
+
+    content = b'{"k": "' + b"a" * 100 + b'"}'  # > 50 bytes, well under the 512-byte global cap
+    assert 50 < len(content) < 512, "fixture must sit strictly between the two caps"
+
+    resp = _upload(client, content_type="application/json", filename="doc.json", content=content)
+
+    assert resp.status_code == 413, resp.text
+    assert len(storage.keys_in(_RAW_BUCKET)) == 0, "must reject before any S3 write"
+    assert len(queue.calls) == 0, "must reject before enqueue"
 
 
 # ---------------------------------------------------------------------------

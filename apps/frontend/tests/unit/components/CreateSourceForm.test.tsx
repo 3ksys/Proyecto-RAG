@@ -111,14 +111,28 @@ const mockReset = vi.fn();
 const mockUploadReset = vi.fn();
 
 const MOCK_FORMATS = [
-  { content_type: "application/pdf", label: "PDF", extensions: [".pdf"] },
-  { content_type: "text/plain", label: "Texto plano", extensions: [".txt"] },
+  { content_type: "application/pdf", label: "PDF", extensions: [".pdf"], max_bytes: 26_214_400 },
+  {
+    content_type: "text/plain",
+    label: "Texto plano",
+    extensions: [".txt"],
+    max_bytes: 26_214_400,
+  },
   // ingest-markdown-json-and-decompression-bound (SC-10, Task 6.1): the
   // backend's /formats registry gained this entry — extended here to prove
   // deriveContentType() keeps deriving purely from the payload with ZERO
-  // frontend source changes. (application/json was descoped before shipping
-  // — see openspec/changes/ingest-json-source-type.)
-  { content_type: "text/markdown", label: "Markdown", extensions: [".md"] },
+  // frontend source changes.
+  {
+    content_type: "text/markdown",
+    label: "Markdown",
+    extensions: [".md"],
+    max_bytes: 26_214_400,
+  },
+  // ingest-json-source-type + review Unit 2 (RESIL-001): application/json's
+  // OWN max_bytes is STRICTER than the global 26_214_400 — proves
+  // resolveMaxBytesForFormat() quotes the format-specific cap, not the
+  // global one, in the 413 error copy.
+  { content_type: "application/json", label: "JSON Document", extensions: [".json"], max_bytes: 6_291_456 },
 ];
 
 function setupMocks(overrides?: {
@@ -573,7 +587,11 @@ describe("CreateSourceForm — queued status display", () => {
 // ---------------------------------------------------------------------------
 
 describe("CreateSourceForm — mutation error surfacing", () => {
-  async function fillAndSubmitManual(user: ReturnType<typeof userEvent.setup>, file: File) {
+  async function fillAndSubmitManual(
+    user: ReturnType<typeof userEvent.setup>,
+    file: File,
+    contentType = "application/pdf"
+  ) {
     const nameInput = screen.getByRole("textbox", { name: /name|nombre/i });
     await user.type(nameInput, "Doc grande");
 
@@ -583,7 +601,7 @@ describe("CreateSourceForm — mutation error surfacing", () => {
     const contentTypeSelect = document.querySelector(
       'select[name="content_type"]'
     ) as HTMLSelectElement;
-    await user.selectOptions(contentTypeSelect, "application/pdf");
+    await user.selectOptions(contentTypeSelect, contentType);
 
     const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
     await user.upload(fileInput, file);
@@ -605,6 +623,24 @@ describe("CreateSourceForm — mutation error surfacing", () => {
     expect(screen.getByText(/25\s*mib/i)).toBeInTheDocument();
     // The selected file must remain selected so a retry is one click away
     expect(screen.getByText(/grande\.pdf/i)).toBeInTheDocument();
+  });
+
+  it("test_create_source_form_413_error_quotes_the_json_specific_cap_not_the_global_one", async () => {
+    // review Unit 2 (RESIL-001): application/json's OWN max_bytes
+    // (6_291_456 = 6 MiB in MOCK_FORMATS) is STRICTER than the global
+    // 26_214_400 (25 MiB) — the 413 the backend actually returns for an
+    // over-cap JSON upload is triggered by the SMALLER cap, so the copy
+    // must quote 6 MiB here, never 25 MiB.
+    const user = userEvent.setup();
+    setupMocks({ uploadIsError: true, uploadError: { status: 413 } });
+    render(<CreateSourceForm />);
+
+    const file = new File(["{}"], "grande.json", { type: "application/json" });
+    await fillAndSubmitManual(user, file, "application/json");
+
+    expect(screen.getByText(/6\s*mib/i)).toBeInTheDocument();
+    expect(screen.queryByText(/25\s*mib/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/grande\.json/i)).toBeInTheDocument();
   });
 
   it("test_create_source_form_shows_415_unsupported_type_error", async () => {

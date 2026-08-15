@@ -248,6 +248,88 @@ class Settings(BaseSettings):
     # ~10-20 parts plus one per embedded medium — 1024 is generous headroom.
     ooxml_max_members: int = 1024
 
+    # --- JSON ingestion memory bound (ingest-json-source-type, design.md D1/D4/D5) --- #
+    # Four independent caps, one per enumerated allocation site (json.loads' own
+    # tree, flatten-time prefix construction, leaf count, output bytes) — the root
+    # defect of a prior attempt was budgeting only the VISIBLE costs (leaves,
+    # output) instead of enumerating every allocation. See design.md D4 for the
+    # full re-derivation table and D5 for the 300 MiB declared ceiling arithmetic
+    # these five values are jointly re-derived from (NOT independently chosen).
+    #
+    # Pre-parse cap: json.loads materialises the WHOLE parse tree before any
+    # budget below can see it — and NEITHER json_max_depth NOR any
+    # FlattenBudget counter can bound that cost, because json_max_depth is
+    # only checked in `_flatten`, which runs strictly AFTER json.loads has
+    # already built the entire tree (review Unit 1, RISK-001: the guard that
+    # would bound nesting lives downstream of the cost it was assumed to
+    # bound).
+    #
+    # The worst-case amplification is a STRUCTURAL ceiling, not a measured
+    # empirical maximum — this distinction matters because the previous two
+    # values in this field's history (25 MiB, then 8 MiB) were each set by
+    # measuring the shapes someone thought to try, and each was defeated by a
+    # shape nobody had tried. The cheapest possible JSON container is a
+    # nested empty list: `[` + `]` = 2 raw bytes, paying NO separator (unlike
+    # a flat sibling array, where every element after the first pays a `,`).
+    # CPython allocates a real list object per level regardless:
+    # `sys.getsizeof([[]])` = 64 bytes for the header + one item slot alone.
+    # The ratio of those two numbers — not any single tried payload — is the
+    # ceiling: measured directly (a chain of ~990-level single-element list
+    # nesting, repeated as array siblings to fill the input cap) at 44.97x,
+    # peak 282,819,327 bytes (269.7 MiB) at THIS cap. The prior 25.1x figure
+    # (`[[0],[0],...]`, a SIBLING-heavy shape) was real but was never the
+    # structural worst case — nesting was simply never in that corpus.
+    #
+    # 6 MiB is chosen so `6_291_456 x ~45 = 283_115_520 B = 270.0 MiB` stays under the D5
+    # 300 MiB ceiling with ~30 MiB of margin; the previous 8 MiB
+    # (`8_388_608 x ~45 = 377_487_360 B = 360.0 MiB`, measured) does not — see
+    # tests/unit/test_json_memory_ceiling.py's `nested-lists-deep-990` case,
+    # which fails at the old 8 MiB value and passes at this one.
+    json_max_input_bytes: int = 6_291_456
+    # Depth guard: checked ON ENTRY to a container, before descending. Reachable
+    # independent of the other caps — 1-byte keys at depth 100 charge only ~10 KB
+    # of prefix, far under json_max_prefix_bytes, so the prefix cap alone cannot
+    # replace this guard for a narrow-but-deep document. NOTE: this guard is
+    # NOT a defense against the json_max_input_bytes derivation above — it
+    # only ever runs post-json.loads, on the ALREADY-BUILT tree (RISK-001).
+    json_max_depth: int = 100
+    # Lowered from a prior 1,000,000 (design.md D4): `[0,0,...]`-shaped input at
+    # the 6 MiB cap can reach at most 3,145,727 leaves (`2n+1` bytes per
+    # leaf), so 500,000 stays reachable while fitting the D5 ceiling budget
+    # (64 B/leaf x 500,000 = ~30.5 MiB of flatten-time leaf/str overhead).
+    json_max_leaves: int = 500_000
+    # Lowered from a prior 26_214_400 (design.md D4): originally re-coupled to
+    # 2x the input cap that shipped at the time (8_388_608) rather than the
+    # now-stale upload_max_bytes — a JSON document cannot legitimately need to
+    # produce much more flattened text than twice its own raw size. Left
+    # UNCHANGED by review Unit 1's json_max_input_bytes correction: this cap's
+    # own reachability and D5 ceiling contribution (below) are fixed numbers,
+    # not derived at runtime from json_max_input_bytes, so lowering the input
+    # cap does not by itself require moving this one; it is simply no longer
+    # an exact 2x of the CURRENT input cap. Counted twice in the D5 ceiling
+    # (rendered lines list + the final "\n".join(...) duplicate) = 32 MiB.
+    json_max_output_bytes: int = 16_777_216
+    # New cap (design.md D2/D3): charges the projected UTF-8 byte length of every
+    # recursively-constructed key-path prefix AS IT IS BUILT — closes the
+    # escalated defect where prefix construction amplified input by (D+1)/2 =
+    # 50.5x at depth 100 with NEITHER json_max_leaves (1 leaf) nor
+    # json_max_output_bytes (output <= input for that shape) able to see it. Set
+    # to 2x json_max_output_bytes because legitimate deep-but-narrow documents
+    # can legitimately charge up to ~D/2 x their own output bytes.
+    json_max_prefix_bytes: int = 33_554_432
+    # NOTE (updated by review Unit 1, RISK-001): design.md D5's 300 MiB
+    # declared ceiling is a per-shape MAXIMUM across four INDEPENDENT
+    # worst-case shapes — never a SUM for one request, because no single
+    # shape maximizes all four terms at once. The nested-list shape that
+    # maximizes the json.loads-tree term (269.7 MiB = 282_819_327 B at this 6 MiB cap) has
+    # ZERO leaves/output bytes/prefix bytes; the many-tiny-leaves shape that
+    # maximizes the leaf/str term (~30.5 MiB) has a near-input-sized tree,
+    # not an amplified one. The output-text/join-duplicate (32 MiB) and live
+    # prefix-bytes (32 MiB) terms are each independently reachable maxima for
+    # yet other shapes. Every term individually stays <= 314_572_800; this is
+    # asserted PER-SHAPE (never summed) directly in
+    # tests/unit/test_json_memory_ceiling.py's corpus, not a Settings field.
+
     @field_validator("storage_endpoint_url", mode="before")
     @classmethod
     def _coerce_empty_endpoint_to_none(cls, v: Any) -> Any:

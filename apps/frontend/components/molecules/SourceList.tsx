@@ -101,8 +101,14 @@ const TYPE_LABELS: Record<SourceType, string> = {
 const FAILURE_REASON_COPY: Record<string, string> = {
   parse_failed:
     "No pudimos leer el archivo: puede estar dañado o en un formato no compatible.",
+  // ingest-json-source-type review Unit 5 (RESIL-002): the previous copy
+  // ("puede ser un documento escaneado sin texto seleccionable") only made
+  // sense for a scanned PDF — `no_text_extracted` also fires for an empty
+  // JSON source (`[]`/`{}`/`null`, which JSONParser legitimately flattens to
+  // "" with zero leaves), where "scanned document" is simply false. Kept
+  // format-agnostic so it reads true for both.
   no_text_extracted:
-    "No encontramos texto en el archivo: puede ser un documento escaneado sin texto seleccionable.",
+    "No encontramos texto para indexar en este archivo: puede estar vacío o no tener contenido extraíble.",
   enqueue_failed:
     "No pudimos poner la fuente en la cola de procesamiento. Probá subirla de nuevo.",
   invalid_job_payload: "Hubo un problema interno al procesar la fuente.",

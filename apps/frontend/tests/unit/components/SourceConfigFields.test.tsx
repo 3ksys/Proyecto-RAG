@@ -16,8 +16,13 @@ import { SourceConfigFields } from "@/components/molecules/SourceConfigFields";
 import type { SupportedFormat } from "@/types/api";
 
 const MOCK_FORMATS: SupportedFormat[] = [
-  { content_type: "application/pdf", label: "PDF", extensions: [".pdf"] },
-  { content_type: "text/plain", label: "Texto plano", extensions: [".txt"] },
+  { content_type: "application/pdf", label: "PDF", extensions: [".pdf"], max_bytes: 26_214_400 },
+  {
+    content_type: "text/plain",
+    label: "Texto plano",
+    extensions: [".txt"],
+    max_bytes: 26_214_400,
+  },
 ];
 
 // Helper: assert a label/placeholder/name is NOT in the document
