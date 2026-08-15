@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import pytest
 
+from tests.support import postgres_endpoint as postgres_endpoint_module
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
     external_postgres_config,
@@ -158,6 +159,9 @@ def test_alembic_upgrade_passes_the_database_url_to_the_subprocess(
         return _Result()
 
     monkeypatch.setattr("tests.support.postgres_endpoint.subprocess.run", _fake_run)
+    # The database is not real here — skip the network head-check so this stays
+    # a fast, deterministic unit test of the subprocess invocation itself.
+    monkeypatch.setattr(postgres_endpoint_module, "_database_already_at_head", lambda url: False)
 
     run_alembic_upgrade("postgresql+asyncpg://postgres:postgres@localhost:5432/kb_test_x")
 
@@ -181,9 +185,158 @@ def test_alembic_upgrade_fails_the_test_with_both_streams(
         "tests.support.postgres_endpoint.subprocess.run",
         lambda cmd, **kwargs: _Result(),
     )
+    monkeypatch.setattr(postgres_endpoint_module, "_database_already_at_head", lambda url: False)
 
     # pytest.fail raises Failed, which derives from BaseException — NOT Exception.
     with pytest.raises(pytest.fail.Exception, match="some stderr detail") as excinfo:
         run_alembic_upgrade("postgresql+asyncpg://postgres:postgres@localhost:5432/kb_test_x")
 
     assert "some stdout detail" in str(excinfo.value)
+
+
+def test_alembic_upgrade_skips_the_subprocess_when_already_at_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A database cloned from a pre-migrated template must NOT re-run the subprocess."""
+    monkeypatch.setattr(postgres_endpoint_module, "_database_already_at_head", lambda url: True)
+
+    def _fail_if_called(cmd: list[str], **kwargs: object) -> None:
+        raise AssertionError("subprocess.run must not be called when already at head")
+
+    monkeypatch.setattr("tests.support.postgres_endpoint.subprocess.run", _fail_if_called)
+
+    run_alembic_upgrade(
+        "postgresql+asyncpg://postgres:postgres@localhost:5432/kb_test_already_at_head"
+    )
+
+
+# =============================================================================
+# _alembic_head_revision / _database_already_at_head — the short-circuit check
+# =============================================================================
+
+
+def test_alembic_head_revision_reads_the_real_migration_scripts() -> None:
+    """Sanity check: the head revision comes from the actual versions/ directory."""
+    head = postgres_endpoint_module._alembic_head_revision()
+    assert head is not None
+    assert isinstance(head, str)
+    assert head
+
+
+def test_alembic_head_revision_is_cached_after_the_first_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The scripts directory is read once per process, not once per call."""
+    monkeypatch.setattr(postgres_endpoint_module, "_head_revision_computed", False)
+    monkeypatch.setattr(postgres_endpoint_module, "_cached_head_revision", None)
+
+    calls: list[object] = []
+    real_from_config = postgres_endpoint_module.ScriptDirectory.from_config
+
+    def _tracking_from_config(config: object) -> object:
+        calls.append(config)
+        return real_from_config(config)
+
+    monkeypatch.setattr(
+        postgres_endpoint_module.ScriptDirectory, "from_config", _tracking_from_config
+    )
+
+    first = postgres_endpoint_module._alembic_head_revision()
+    second = postgres_endpoint_module._alembic_head_revision()
+
+    assert first == second
+    assert len(calls) == 1
+
+
+def test_database_already_at_head_is_false_when_head_cannot_be_determined(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If the on-disk head revision cannot be read, never claim "already migrated"."""
+    monkeypatch.setattr(postgres_endpoint_module, "_alembic_head_revision", lambda: None)
+    assert postgres_endpoint_module._database_already_at_head("postgresql+asyncpg://x/y") is False
+
+
+def test_database_already_at_head_compares_the_live_version_to_the_head(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """True only when the live ``alembic_version`` row matches the on-disk head."""
+    monkeypatch.setattr(postgres_endpoint_module, "_alembic_head_revision", lambda: "abc123")
+
+    async def _matching(url: str) -> str:
+        return "abc123"
+
+    monkeypatch.setattr(postgres_endpoint_module, "_read_alembic_version", _matching)
+    assert postgres_endpoint_module._database_already_at_head("postgresql+asyncpg://x/y") is True
+
+    async def _stale(url: str) -> str:
+        return "old000"
+
+    monkeypatch.setattr(postgres_endpoint_module, "_read_alembic_version", _stale)
+    assert postgres_endpoint_module._database_already_at_head("postgresql+asyncpg://x/y") is False
+
+
+# =============================================================================
+# _ensure_template_ready / _create_database_from_template_if_ready — template cloning
+# =============================================================================
+
+
+def test_ensure_template_ready_is_false_and_cached_when_provisioning_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ANY failure while building the template must fall back, never raise or retry per-call."""
+    assert "url-under-test" not in postgres_endpoint_module._template_ready_cache
+
+    call_count = 0
+
+    async def _boom(maintenance_url: str, db_name: str) -> bool:
+        nonlocal call_count
+        call_count += 1
+        raise RuntimeError("simulated connection failure")
+
+    monkeypatch.setattr(postgres_endpoint_module, "_database_exists", _boom)
+
+    try:
+        assert postgres_endpoint_module._ensure_template_ready("url-under-test") is False
+        # Cached: a second call must not re-attempt provisioning.
+        assert postgres_endpoint_module._ensure_template_ready("url-under-test") is False
+        assert call_count == 1
+    finally:
+        postgres_endpoint_module._template_ready_cache.pop("url-under-test", None)
+
+
+def test_create_database_from_template_uses_template_clause_when_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the template is ready, CREATE DATABASE must clone it, not start empty."""
+    monkeypatch.setattr(postgres_endpoint_module, "_ensure_template_ready", lambda url: True)
+    captured: dict[str, str] = {}
+
+    async def _fake_execute(url: str, statement: str) -> None:
+        captured["statement"] = statement
+
+    monkeypatch.setattr(postgres_endpoint_module, "_execute_autocommit", _fake_execute)
+
+    postgres_endpoint_module._create_database_from_template_if_ready(
+        "postgresql+asyncpg://postgres:postgres@localhost:5432/postgres", "kb_test_clone"
+    )
+
+    assert captured["statement"] == 'CREATE DATABASE "kb_test_clone" TEMPLATE "kb_test_template"'
+
+
+def test_create_database_from_template_falls_back_to_plain_create_when_not_ready(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When the template failed to provision, fall back to the pre-existing plain CREATE."""
+    monkeypatch.setattr(postgres_endpoint_module, "_ensure_template_ready", lambda url: False)
+    captured: dict[str, str] = {}
+
+    async def _fake_execute(url: str, statement: str) -> None:
+        captured["statement"] = statement
+
+    monkeypatch.setattr(postgres_endpoint_module, "_execute_autocommit", _fake_execute)
+
+    postgres_endpoint_module._create_database_from_template_if_ready(
+        "postgresql+asyncpg://postgres:postgres@localhost:5432/postgres", "kb_test_plain"
+    )
+
+    assert captured["statement"] == 'CREATE DATABASE "kb_test_plain"'
