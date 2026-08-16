@@ -210,12 +210,37 @@ class ChunkingService:
     def _find_end_joined(self, words: list[str], start: int) -> int:
         """Return the word-exclusive end index for a chunk starting at *start*.
 
-        Uses binary search to find the largest ``end`` such that
+        Finds the largest ``end`` such that
         ``self._counter.count(' '.join(words[start:end])) <= self._chunk_size``.
         Measuring on the joined text (not by summing per-word counts) is critical
         for counters that account for inter-word characters (Fix 3).
 
         Guarantees ``end >= start + 1`` so the loop always advances.
+
+        WHY GALLOPING AND NOT A PLAIN BINARY SEARCH
+        -------------------------------------------
+        This used to binary-search with ``hi = len(words)`` — the end of the whole
+        document. Every chunk's first probe therefore joined and tokenised roughly
+        half of everything remaining, only to throw it away and converge on a
+        ~512-token boundary a few hundred words later. Cost per chunk was
+        O(remaining) and, with O(n) chunks, total tokeniser work was O(n²).
+
+        Measured amplification (characters given to the counter ÷ characters in)
+        climbed with size — 27.8x at 48 K chars, 243.0x at 776 K — which for a real
+        4.63 MiB document extrapolates to ~7.4 BILLION characters tokenised. In dev
+        on 2026-08-16 that was 8 h 29 m of frozen event loop for one 5.6 MiB JSON.
+        It was never a JSON defect: any format producing enough text hit it.
+
+        Galloping grows the window from the bottom instead, so the largest string
+        ever tokenised is at most ~2x the chunk actually emitted. Work per chunk
+        becomes proportional to the chunk: O(n log chunk_size) overall.
+
+        A fixed ``hi = start + chunk_size`` would NOT be correct: a token is not a
+        word. ``CharTokenCounter`` returns ``len(text) // 4`` over the JOINED
+        string, so a thousand short words can measure well under a thousand tokens,
+        and a fixed word-window would silently emit under-budget chunks for such
+        counters. Galloping assumes nothing about the token-to-word ratio — only
+        the monotonicity the previous binary search already relied on.
         """
         if start >= len(words):
             return start
@@ -224,9 +249,27 @@ class ChunkingService:
         if self._counter.count(words[start]) > self._chunk_size:
             return start + 1
 
-        # Binary search: lo = largest known-valid end, hi = first unknown.
+        # --- phase 1: gallop up until a probe overshoots the budget -------------
+        # `lo` stays the largest KNOWN-VALID end; `hi` the upper bound of the
+        # remaining candidate range. `hi` only shrinks below len(words) once a
+        # probe is proven invalid — monotonicity then rules out everything above.
         lo: int = start + 1
+        span: int = 1
         hi: int = len(words)
+        while True:
+            probe = start + span * 2
+            if probe > len(words):
+                # Cannot probe further; the tail is already within one doubling of
+                # `lo`, so the range left for phase 2 is bounded by `span`.
+                break
+            if self._counter.count(" ".join(words[start:probe])) <= self._chunk_size:
+                lo = probe
+                span *= 2
+            else:
+                hi = probe - 1
+                break
+
+        # --- phase 2: binary search inside the bracket --------------------------
         while lo < hi:
             mid = (lo + hi + 1) // 2  # upper-biased to converge towards hi
             if self._counter.count(" ".join(words[start:mid])) <= self._chunk_size:
