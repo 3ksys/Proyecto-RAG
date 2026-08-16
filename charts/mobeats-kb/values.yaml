@@ -68,16 +68,25 @@ api:
 # BGE, langchain, SQLAlchemy, boto3, opensearch-py, todo residente antes de tocar
 # un byte— nunca se había medido, y era lo que no entraba.
 #
-# MEDICIÓN REAL (2026-08-16, job de pte_fijar_rows.json en dev):
+# MEDICIÓN LIMPIA (2026-08-16, pte_fijar_rows.json COMPLETADO en 303,20s con
+# 8.485 chunks — ya con la búsqueda galopante, sin trabajo patológico de por
+# medio):
 #
 #     baseline del proceso     410,2 MiB   <- `baseline RSS=` del arranque
-#     PICO REAL DEL JOB        908,2 MiB   <- `peak=` de _after_job_end
+#     PICO REAL DEL JOB        927,8 MiB   <- `peak=` de _after_job_end
 #     límite (1Gi)            1024,0 MiB
-#     margen                   115,8 MiB   (11%, NO 34%)
+#     margen                    96,2 MiB   (9,4%)
 #
-# Y el job NI SIQUIERA TERMINÓ: murió por timeout en la etapa de embeddings. Un
-# job que llegue al final va a pedir MÁS que esos 908 MiB. 1Gi no está holgado,
-# está al borde.
+# El job en sí consume 517,6 MiB por encima del baseline. **1Gi no está holgado:
+# está al 90,6%.** Un documento ~20% más grande lo tira por OOM.
+#
+# Y ese 927,8 es todavía un PISO, no el techo: en esa corrida el indexado en
+# OpenSearch falló a mitad de camino por ConnectionTimeout, así que el pipeline
+# degradó a pgvector y nunca terminó de escribir los 8.485 documentos. Un job
+# que complete de verdad pide algo más.
+#
+# La medición anterior (908,2 MiB) venía de un job que murió por timeout tras
+# 8h29m de trabajo cuadrático — estaba contaminada, y aun así quedó corta.
 #
 # LA DERIVACIÓN ANTERIOR ERA FALSA — se deja acá porque el error es instructivo:
 #
