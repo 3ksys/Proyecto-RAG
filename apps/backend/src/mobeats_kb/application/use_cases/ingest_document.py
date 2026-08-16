@@ -113,6 +113,19 @@ PERSISTENCE_FAILURE_PREFIX = "persistence_failed: "
 # its original, narrower meaning: the pipeline broke AFTER a successful parse.
 STORAGE_FAILURE_PREFIX = "storage_failed: "
 
+# arq cancels the job task when `job_timeout` elapses. The cancellation arrives as
+# `asyncio.CancelledError`, which inherits from BaseException — so `ingest.py`'s
+# `except Exception` never saw it and NO status was ever written. On 2026-08-16 a
+# job cancelled after 8 h 29 m left its Source at `queued` forever: arq recorded
+# `j_failed=1` and moved on, while the row kept claiming it was waiting in line.
+#
+# A distinct prefix rather than reusing `persistence_failed`: nothing was
+# persisted and nothing was necessarily read, so that copy's "Leímos el archivo"
+# would be false in the same way RELI-001 described for storage errors. And the
+# recovery advice differs — a timeout is about the document being too big for the
+# budget, not about a transient write failure worth retrying unchanged.
+TIMEOUT_FAILURE_PREFIX = "timeout_failed: "
+
 _logger = logging.getLogger(__name__)
 
 

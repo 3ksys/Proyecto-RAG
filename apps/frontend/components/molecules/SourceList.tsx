@@ -139,6 +139,20 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // usuario: reintentar no es el camino de recuperación de esta clase de fallo.
   storage_failed:
     "No pudimos recuperar el archivo almacenado, así que no llegamos a leerlo. Es un problema del almacenamiento, no del archivo: avisale al equipo con el identificador de abajo.",
+  // Producido por la rama `except asyncio.CancelledError` de
+  // `infrastructure/workers/ingest.py`: el `job_timeout` de arq.
+  //
+  // Antes de esa rama la fila NO se actualizaba nunca y se quedaba en "En cola"
+  // para siempre — el 2026-08-16 un job cancelado a las 8h29m dejó una fuente
+  // así, mostrando "En cola" mientras arq ya la había dado por perdida.
+  //
+  // Por qué NO reusa `persistence_failed`: no se guardó nada y puede que no se
+  // haya llegado a leer nada, así que "Leímos el archivo" sería falso. Y el
+  // camino de recuperación es distinto: reintentar el MISMO archivo sin cambios
+  // vuelve a agotar el mismo presupuesto. La copy no promete un reintento que no
+  // puede funcionar; nombra el tamaño como la causa, que es lo accionable.
+  timeout_failed:
+    "El procesamiento tardó más de lo permitido y se canceló. El archivo es demasiado grande para procesarse de una sola vez: probá subirlo dividido en partes más chicas.",
 };
 
 const GENERIC_FAILURE_REASON =

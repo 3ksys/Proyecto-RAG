@@ -236,6 +236,29 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
     expect(reason).not.toHaveTextContent(/error inesperado/i);
   });
 
+  // The consumer half of the `timeout_failed` pair (arq's job_timeout). Two
+  // properties matter and both come from real incidents:
+  //
+  //  1. It must not reuse the `persistence_failed` story. A cancellation can
+  //     land before anything is read, so "Leímos el archivo" may be false.
+  //  2. It must not instruct an unchanged re-upload. Re-uploading the SAME file
+  //     re-runs identical work against an identical budget and times out again —
+  //     a futile instruction, the exact defect RELI-001 rejected for storage.
+  //     The actionable advice is to make the file smaller.
+  it("test_failure_reason_timeout_failed_blames_size_and_never_promises_a_plain_retry", () => {
+    render(<SourceList sources={[failedSource("timeout_failed")]} />);
+    const reason = screen.getByTestId("failure-reason");
+    // Names the real cause and the only recovery that can work.
+    expect(reason).toHaveTextContent(/demasiado grande|partes más chicas/i);
+    // Must NOT claim the file was read...
+    expect(reason).not.toHaveTextContent(/leímos el archivo/i);
+    // ...nor send the user down the overwrite path, which cannot fix a timeout.
+    expect(reason).not.toHaveTextContent(/sobrescribir/i);
+    // And is NOT the generic fallback — a code with no copy silently degrades to
+    // it, so this assertion is what proves the pairing was actually completed.
+    expect(reason).not.toHaveTextContent(/error inesperado/i);
+  });
+
   it("test_failure_reason_null_degrades_to_generic_never_raw", () => {
     // A legacy `failed` row with no failure_code MUST degrade to the SAME
     // generic copy as "unknown" — never nothing, never raw internals.

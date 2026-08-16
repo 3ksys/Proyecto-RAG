@@ -37,6 +37,8 @@ FINDING-3 FIX (Fase 10 adversarial review):
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import logging
 from typing import Any
 
@@ -104,6 +106,7 @@ async def run_ingest_source(
         ABORTED_SOURCE_DELETED_STATUS,
         PERSISTENCE_FAILURE_PREFIX,
         STORAGE_FAILURE_PREFIX,
+        TIMEOUT_FAILURE_PREFIX,
         IngestDocumentUseCase,
     )
     from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
@@ -323,6 +326,38 @@ async def run_ingest_source(
         )
         await _mark_failed(f"{STORAGE_FAILURE_PREFIX}{exc}")
         raise  # re-raise the original exception to the dead-letter wrapper
+    except asyncio.CancelledError:
+        # MUST stay above the generic branch, and MUST be its own branch:
+        # `CancelledError` inherits from BaseException, so `except Exception`
+        # below cannot see it no matter where it sits.
+        #
+        # This is arq's `job_timeout` firing. Before this branch existed the job
+        # unwound with NO status write at all: on 2026-08-16 a job cancelled
+        # after 8 h 29 m left its Source at `queued` forever while arq recorded
+        # `j_failed=1` and dropped it. Nothing would ever revisit that row.
+        #
+        # BEST-EFFORT BY CONSTRUCTION. We are already inside a cancellation that
+        # `wait_for` is waiting on, so this write gets the unwind window and no
+        # more. `suppress` covers the case where the DB call is itself cancelled
+        # or fails: a failed cleanup must never replace the CancelledError with a
+        # different exception, because arq's retry accounting keys off it.
+        #
+        # WHAT THIS DOES **NOT** COVER: an OOMKill. SIGKILL runs no handler at
+        # all, so the 512Mi incident earlier the same day would still leave a
+        # `queued` row. Only an out-of-band reconciler — marking `failed` any
+        # source whose job no longer exists in the queue — closes that one. A
+        # dying process cannot be relied on to record its own death.
+        logger.error(
+            "ingest_source CANCELLED by job_timeout: org_id=%s source_id=%s — "
+            "the document exceeded the per-job budget",
+            org_id,
+            source_id,
+        )
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await _mark_failed(
+                f"{TIMEOUT_FAILURE_PREFIX}job cancelled after exceeding the ingestion time budget"
+            )
+        raise  # re-raise so arq's cancellation semantics are preserved
     except Exception as exc:  # noqa: BLE001
         # The generic branch. `persistence_failed` is the RIGHT name for its
         # DOMINANT class — a failure after a successful parse: `persist_chunks`

@@ -87,6 +87,7 @@ from mobeats_kb.application.use_cases.ingest_document import (
     PARSE_FAILURE_PREFIX,
     PERSISTENCE_FAILURE_PREFIX,
     STORAGE_FAILURE_PREFIX,
+    TIMEOUT_FAILURE_PREFIX,
 )
 from mobeats_kb.domain.entities.source import Source
 from mobeats_kb.domain.value_objects.enums import SourceType
@@ -336,6 +337,20 @@ def _failure_code(status: str, raw: str | None) -> str | None:
     # warning as above applies to this code too.
     if raw.startswith(STORAGE_FAILURE_PREFIX):
         return "storage_failed"
+    # Written by ingest.py's `except asyncio.CancelledError` branch — arq's
+    # `job_timeout` firing. Before that branch existed the row was never updated
+    # at all and stayed `queued` forever (observed 2026-08-16, an 8 h 29 m job).
+    #
+    # Its own code rather than `persistence_failed`: nothing was persisted and
+    # possibly nothing was even read, so that copy's "Leímos el archivo" would be
+    # false — the same defect RELI-001 closed for storage errors. The recovery
+    # advice differs too: a timeout means the document is too big for the budget,
+    # not that an unchanged retry is worth attempting.
+    #
+    # PAIRED WITH `FAILURE_REASON_COPY` in SourceList.tsx — same manual pairing
+    # warning as the codes above.
+    if raw.startswith(TIMEOUT_FAILURE_PREFIX):
+        return "timeout_failed"
     if raw == "No text extracted from document":
         return "no_text_extracted"
     if raw == "Failed to enqueue ingestion job after upload.":

@@ -307,3 +307,88 @@ async def test_post_parse_failure_still_classifies_as_persistence_failed(
         f"A POST-parse failure must keep the persistence sentinel, got {raw!r}"
     )
     assert _failure_code("failed", raw) == "persistence_failed"
+
+
+# ---------------------------------------------------------------------------
+# job_timeout: a CANCELLED job must not leave the source claiming it is queued.
+#
+# `asyncio.CancelledError` inherits from BaseException, so the worker's
+# `except Exception` could never see it. On 2026-08-16 a job cancelled by arq's
+# `job_timeout` after 8 h 29 m wrote NO status at all: arq recorded `j_failed=1`
+# and dropped the job, while the row kept reporting "En cola" forever with
+# nothing left in the queue that would ever revisit it.
+#
+# The cancellation is injected at `get_object` because that is how it arrives in
+# production — delivered at whatever `await` the task is suspended on (the real
+# traceback showed it landing inside the Bedrock adapter's `asyncio.to_thread`).
+# ---------------------------------------------------------------------------
+
+
+async def test_cancelled_job_writes_a_timeout_status_instead_of_staying_queued(
+    worker_ctx: dict[str, Any],
+) -> None:
+    """The producer half: a cancelled job MUST still mark the source failed."""
+    import asyncio
+
+    from mobeats_kb.application.use_cases.ingest_document import TIMEOUT_FAILURE_PREFIX
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    worker_ctx["storage"] = _RaisingStorage(asyncio.CancelledError())
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_ingest_source(
+            worker_ctx,
+            org_id="11111111-1111-1111-1111-111111111111",
+            project_ids=["22222222-2222-2222-2222-222222222222"],
+            source_id="33333333-3333-3333-3333-333333333333",
+            source_type="manual",
+            config={"content_type": "text/plain", "filename": "doc.txt"},
+            storage_key="11111111-1111-1111-1111-111111111111/"
+            "33333333-3333-3333-3333-333333333333/doc.txt",
+        )
+
+    failed_writes = [c for c in _FakeChunkRepo.calls if c[1] == "failed"]
+    assert len(failed_writes) == 1, (
+        "A cancelled job must write exactly one 'failed' status. Zero writes is "
+        "the defect this test exists for: the row stays 'queued' while arq has "
+        f"already given up on the job. calls={_FakeChunkRepo.calls!r}"
+    )
+    raw = failed_writes[0][2]
+    assert raw is not None and raw.startswith(TIMEOUT_FAILURE_PREFIX), (
+        f"Expected the dedicated timeout sentinel, got {raw!r}"
+    )
+
+
+async def test_cancellation_classifies_as_timeout_not_persistence_or_unknown(
+    worker_ctx: dict[str, Any],
+) -> None:
+    """The consumer half: the closed-set code must be its own, honest value.
+
+    `persistence_failed` would be doubly wrong here — its copy asserts the file
+    was read (a cancellation can land before any read) and instructs an unchanged
+    re-upload, which re-runs the identical work against the identical budget and
+    times out again. `unknown` would degrade to the generic message this closed
+    set exists to eliminate.
+    """
+    import asyncio
+
+    from mobeats_kb.infrastructure.workers.ingest import run_ingest_source
+
+    worker_ctx["storage"] = _RaisingStorage(asyncio.CancelledError())
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_ingest_source(
+            worker_ctx,
+            org_id="11111111-1111-1111-1111-111111111111",
+            project_ids=["22222222-2222-2222-2222-222222222222"],
+            source_id="33333333-3333-3333-3333-333333333333",
+            source_type="manual",
+            config={"content_type": "text/plain", "filename": "doc.txt"},
+            storage_key="11111111-1111-1111-1111-111111111111/"
+            "33333333-3333-3333-3333-333333333333/doc.txt",
+        )
+
+    raw = [c for c in _FakeChunkRepo.calls if c[1] == "failed"][0][2]
+    code = _failure_code("failed", raw)
+
+    assert code == "timeout_failed", f"Expected 'timeout_failed', got {code!r} for raw={raw!r}"
