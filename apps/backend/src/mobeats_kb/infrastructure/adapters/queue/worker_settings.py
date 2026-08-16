@@ -546,7 +546,12 @@ class WorkerSettings:
         reconciles the spec's "default 3" to 4 per ADR-019). Individual tests may
         use a lower max_tries by instantiating arq.Worker directly.
       - retry_jobs = True: Arq retries jobs that raise arq.Retry (up to max_tries).
-      - job_timeout = 300: 5-minute timeout per ingestion job.
+      - job_timeout: NO se documenta el número acá. Vive en el atributo, con su
+        derivación al lado. Este docstring decía "300: 5-minute timeout" mucho
+        después de que el valor pasara a 1800, y el 2026-08-16 esa cifra vieja
+        mandó a diagnosticar un job en vuelo 25 minutos antes de que el timeout
+        pudiera disparar. Un número copiado a prosa se despega del código sin que
+        nada falle: citar el símbolo, no transcribir el valor.
       - keep_result = 3600: job results (success or failure) are queryable for 1h.
       - on_startup / on_shutdown: build/teardown shared resources in ctx.
       - after_job_end: no-op (dead-letter is handled by the job wrapper).
