@@ -63,7 +63,48 @@ def pg_container() -> Iterator[PostgresEndpoint]:
         db_name=_DB_NAME,
     ) as endpoint:
         run_alembic_upgrade(endpoint.owner_url())
+        # The migration creates `mobeats_reconciler` NOLOGIN and with NO password
+        # on purpose: publishing a working credential for a role nothing consumes
+        # yet is all risk and no benefit. Login is granted HERE, against a
+        # throwaway container, so the tests can connect as the role while
+        # production keeps a role that cannot be logged into until someone
+        # deliberately enables it with a secret from the manager.
+        _grant_login_for_tests(endpoint)
         yield endpoint
+
+
+def _grant_login_for_tests(endpoint: PostgresEndpoint) -> None:
+    """Enable password login for the reconciler role on the TEST container only.
+
+    `asyncio.run` from a sync fixture is the same pattern `postgres_endpoint.py`
+    already uses for its own setup, so it needs no new dependency.
+    """
+    import asyncio  # noqa: PLC0415 - test-only helper, not a module-level import
+
+    async def _run() -> None:
+        engine = create_async_engine(endpoint.owner_url(), poolclass=sa.pool.NullPool)
+        async with engine.begin() as conn:
+            # GUARD, not a formality. The whole point of the NOLOGIN decision is
+            # that the migration must NOT leave a loginable role behind, and the
+            # only place that can be observed is right here — one statement
+            # before the tests deliberately undo it. If someone re-adds LOGIN to
+            # the migration, this fails instead of passing quietly with a
+            # credential shipped to every environment.
+            can_login = await conn.scalar(
+                sa.text("SELECT rolcanlogin FROM pg_roles WHERE rolname = :r"),
+                {"r": _RECON_USER},
+            )
+            assert can_login is False, (
+                f"{_RECON_USER} must come out of the migration NOLOGIN — a role "
+                "nothing consumes yet must not be reachable with a credential "
+                "that lives in the repository"
+            )
+            await conn.execute(
+                sa.text(f"ALTER ROLE {_RECON_USER} LOGIN PASSWORD '{_RECON_PASSWORD}'")  # noqa: S608
+            )
+        await engine.dispose()
+
+    asyncio.run(_run())
 
 
 @pytest.fixture(scope="module")

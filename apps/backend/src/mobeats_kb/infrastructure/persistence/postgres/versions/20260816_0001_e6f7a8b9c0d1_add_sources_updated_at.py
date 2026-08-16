@@ -79,10 +79,7 @@ down_revision: str = "d5e6f7a8b9c0"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-# Dev/test credential, same convention as the B2 migration's `_APP_PASSWORD`.
-# Production sets it out-of-band (secrets manager) and the DSN arrives via
-# RECONCILER_DATABASE_URL — this literal never reaches a real environment.
-_RECONCILER_PASSWORD = "mobeats_reconciler_dev"  # noqa: S105
+# NO PASSWORD CONSTANT HERE, ON PURPOSE — see the NOLOGIN note in `upgrade()`.
 
 # The SECURITY floor, not the operational threshold. `job_timeout` is 1800 s, so
 # one hour is already double the longest a healthy job may legitimately take.
@@ -124,22 +121,34 @@ def upgrade() -> None:
     # as B2's handling of mobeats_app: a role pre-created out-of-band WITH
     # BYPASSRLS or SUPERUSER is exactly the leak guard R7 exists to close, so the
     # attributes are re-applied rather than assumed.
+    # NOLOGIN AND NO PASSWORD. B2 creates `mobeats_app` LOGIN with a literal
+    # dev password, and copying that here would have published a working
+    # credential for a role NOTHING CONSUMES YET — all of the risk, none of the
+    # benefit, in every environment this migration touches.
+    #
+    # The role carries its grants and its policy and cannot be logged into. When
+    # the reconciler job ships, whoever deploys it grants LOGIN with a password
+    # from the secrets manager (`ALTER ROLE mobeats_reconciler LOGIN PASSWORD ...`)
+    # and wires RECONCILER_DATABASE_URL. That step is deliberate and auditable
+    # instead of implied by a migration.
+    #
+    # The integration tests grant LOGIN themselves against their throwaway
+    # container, which is why they still pass — and makes the asymmetry with
+    # production explicit rather than accidental.
     op.execute(
-        f"""
+        """
         DO $$
         BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mobeats_reconciler') THEN
-                CREATE ROLE mobeats_reconciler LOGIN NOINHERIT NOCREATEROLE NOCREATEDB
-                    PASSWORD '{_RECONCILER_PASSWORD}';
+                CREATE ROLE mobeats_reconciler NOLOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
             END IF;
-            ALTER ROLE mobeats_reconciler LOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
+            ALTER ROLE mobeats_reconciler NOINHERIT NOCREATEROLE NOCREATEDB;
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper) THEN
                 ALTER ROLE mobeats_reconciler NOSUPERUSER NOBYPASSRLS NOREPLICATION;
             END IF;
         END
         $$
-        """  # noqa: S608 - `_RECONCILER_PASSWORD` is a module-level dev/test constant,
-        # never user input; same interpolation the B2 migration uses for mobeats_app.
+        """
     )
     op.execute("GRANT USAGE ON SCHEMA public TO mobeats_reconciler")
     # SELECT on the table, but UPDATE on TWO COLUMNS ONLY. Postgres enforces the
