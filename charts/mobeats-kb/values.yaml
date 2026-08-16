@@ -68,20 +68,32 @@ api:
 # BGE, langchain, SQLAlchemy, boto3, opensearch-py, todo residente antes de tocar
 # un byte— nunca se había medido, y era lo que no entraba.
 #
-# DERIVACIÓN, con el baseline ya medido en dev (33a7b771, 2026-08-15):
+# MEDICIÓN REAL (2026-08-16, job de pte_fijar_rows.json en dev):
 #
-#     baseline del proceso          410,2 MiB   <- `baseline RSS=` del arranque
-#     pico de parseo (peor caso)  + 269,7 MiB   <- listas anidadas depth 990 @ cap 6 MiB
-#                                 ───────────
-#     necesario                     679,9 MiB
-#     límite (1Gi)                 1024,0 MiB
-#     margen                        344,1 MiB   (~34%)
+#     baseline del proceso     410,2 MiB   <- `baseline RSS=` del arranque
+#     PICO REAL DEL JOB        908,2 MiB   <- `peak=` de _after_job_end
+#     límite (1Gi)            1024,0 MiB
+#     margen                   115,8 MiB   (11%, NO 34%)
 #
-# Y la cuenta del límite viejo, que es la que explica el incidente:
+# Y el job NI SIQUIERA TERMINÓ: murió por timeout en la etapa de embeddings. Un
+# job que llegue al final va a pedir MÁS que esos 908 MiB. 1Gi no está holgado,
+# está al borde.
 #
-#     512,0 − 410,2 = 101,8 MiB disponibles para TODO el trabajo de un job,
-#     contra 269,7 MiB que pide el parseo. Déficit de 167,9 MiB: no era ajustado,
-#     era imposible.
+# LA DERIVACIÓN ANTERIOR ERA FALSA — se deja acá porque el error es instructivo:
+#
+#     410,2 (baseline) + 269,7 (pico de parseo) = 679,9 MiB, "margen del 34%"
+#
+# Se quedó 228 MiB corta porque sumaba SÓLO el parseo. El pipeline retiene todo a
+# la vez: bytes crudos, la estructura parseada (liberada, pero CPython no devuelve
+# las arenas), el texto aplanado, la lista de chunks, una COPIA de los textos en
+# `embed_batch([c.text for c in chunks])`, y todos los vectores acumulados en
+# `vecs`. El techo de 300 MiB del parser mide un sumando de esa cuenta, no la
+# cuenta. Mismo error que arreglamos en test.yml, cometido de nuevo un día después.
+#
+# Y la cuenta del límite viejo, que explica el incidente original:
+#
+#     512,0 − 410,2 = 101,8 MiB disponibles para TODO el trabajo de un job.
+#     Con un pico real de 908,2 MiB no era ajustado: era imposible por 4x.
 #
 # OJO CON LA LECTURA FÁCIL: esto NO era un problema de JSON. Con 102 MiB libres el
 # worker estaba a un documento grande de morir con cualquier formato. El JSON sólo
