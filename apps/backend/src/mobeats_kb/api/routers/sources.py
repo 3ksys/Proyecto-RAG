@@ -84,6 +84,7 @@ from mobeats_kb.application.services.upload_policy import (
     sanitize_filename,
 )
 from mobeats_kb.application.use_cases.ingest_document import (
+    ORPHANED_FAILURE_PREFIX,
     PARSE_FAILURE_PREFIX,
     PERSISTENCE_FAILURE_PREFIX,
     STORAGE_FAILURE_PREFIX,
@@ -351,6 +352,14 @@ def _failure_code(status: str, raw: str | None) -> str | None:
     # warning as the codes above.
     if raw.startswith(TIMEOUT_FAILURE_PREFIX):
         return "timeout_failed"
+    # Escrito por el reconciliador, fuera del job. Distinto de `timeout_failed`
+    # porque el consejo cambia: un huerfano suele venir de un evento de
+    # infraestructura, asi que reintentar el mismo archivo puede funcionar.
+    #
+    # EMPAREJADO con `FAILURE_REASON_COPY` en SourceList.tsx — mismo aviso de
+    # emparejamiento manual que los codigos de arriba.
+    if raw.startswith(ORPHANED_FAILURE_PREFIX):
+        return "orphaned"
     if raw == "No text extracted from document":
         return "no_text_extracted"
     if raw == "Failed to enqueue ingestion job after upload.":

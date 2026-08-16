@@ -71,6 +71,26 @@ def pg_container() -> Iterator[PostgresEndpoint]:
         # deliberately enables it with a secret from the manager.
         _grant_login_for_tests(endpoint)
         yield endpoint
+        _restore_nologin(endpoint)
+
+
+def _restore_nologin(endpoint: PostgresEndpoint) -> None:
+    """Put the role back to NOLOGIN so module order cannot matter.
+
+    Roles are CLUSTER-wide while the test container is SHARED across modules, so
+    a module that grants LOGIN leaves it granted for everyone that runs after it.
+    Without this, the `rolcanlogin is False` guard passes or fails depending on
+    collection order — the worst kind of test, one that is right only sometimes.
+    """
+    import asyncio  # noqa: PLC0415 - test-only helper
+
+    async def _run() -> None:
+        engine = create_async_engine(endpoint.owner_url(), poolclass=sa.pool.NullPool)
+        async with engine.begin() as conn:
+            await conn.execute(sa.text(f"ALTER ROLE {_RECON_USER} NOLOGIN"))
+        await engine.dispose()
+
+    asyncio.run(_run())
 
 
 def _grant_login_for_tests(endpoint: PostgresEndpoint) -> None:

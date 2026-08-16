@@ -44,10 +44,14 @@ import logging
 import os
 from typing import Any
 
+from arq import cron
 from arq.connections import RedisSettings
 from opentelemetry import trace
 
 from mobeats_kb.api.settings import get_settings
+from mobeats_kb.infrastructure.workers.reconcile_orphaned_sources import (
+    reconcile_orphaned_sources,
+)
 
 logger = logging.getLogger("mobeats_kb.worker")
 
@@ -582,6 +586,34 @@ class WorkerSettings:
     # balloons and blows the per-request timeout. Sequential is predictable on CPU.
     max_jobs: int = 1
     keep_result: int = 3600
+
+    # Barrido de fuentes huerfanas, cada 15 minutos.
+    #
+    # `unique=True` es lo que importa si algun dia hay mas de una replica: arq
+    # deja correr UNA sola instancia del cron por disparo. Sin eso, dos workers
+    # barren en paralelo y se pisan escribiendo el mismo `failed`.
+    #
+    # `run_at_startup=False` a proposito: un deploy no deberia disparar un barrido
+    # contra filas que quizas esten siendo procesadas por el worker que se acaba
+    # de apagar. La primera corrida llega a los 15 minutos, y las huerfanas ya
+    # llevan como minimo 2 horas ahi — 15 minutos mas no cambian nada.
+    #
+    # `max_tries=1`: si un barrido falla, el siguiente lo cubre. Reintentar un
+    # janitor solo suma carga cuando la base ya esta teniendo un mal momento.
+    #
+    # `timeout` holgado pero acotado: el barrido esta limitado a 500 filas por
+    # corrida, asi que 120s alcanza de sobra y evita que un lock lo deje colgado.
+    cron_jobs = [
+        cron(
+            reconcile_orphaned_sources,
+            minute={0, 15, 30, 45},
+            run_at_startup=False,
+            unique=True,
+            max_tries=1,
+            timeout=120,
+        )
+    ]
+
     on_startup = _worker_startup
     on_shutdown = _worker_shutdown
     after_job_end = _after_job_end

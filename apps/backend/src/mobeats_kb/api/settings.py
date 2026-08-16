@@ -67,6 +67,23 @@ class Settings(BaseSettings):
         "postgresql+asyncpg://mobeats_app:mobeats_app_local@mobeats-kb-postgres-rw:5432/mobeats_kb"
     )
 
+    # --- Reconciliador de fuentes huerfanas ---------------------------------- #
+    # Conecta como `mobeats_reconciler`, el unico rol que puede barrer entre
+    # tenants (migracion e6f7a8b9c0d1). VACIO POR DEFECTO A PROPOSITO: ese rol se
+    # crea NOLOGIN, asi que un entorno sin cablear es el estado esperado y el
+    # barrido simplemente no corre. Produccion lo setea desde el secrets manager.
+    reconciler_database_url: str = ""
+
+    # Cuanto tiempo sin tocar convierte a una fuente no-terminal en huerfana.
+    # 7200s = 2h, MAS estricto que el piso de 1h que la propia policy impone: el
+    # piso es el limite de seguridad contra un llamador con bugs, esto es el
+    # umbral operativo. Cualquier valor por debajo del piso no ve ninguna fila.
+    #
+    # Holgado a proposito contra `job_timeout` (1800s): un job que bloquea el
+    # event loop puede pasarse del timeout —lo vimos, 8h29m— y marcarlo fallido
+    # mientras sigue vivo es un badge equivocado transitorio, pero evitable.
+    reconcile_stale_after_seconds: int = 7200
+
     # --- Ollama embeddings (B4.1) -------------------------------------------- #
     # Swap local (in-cluster mobeats-kb-ollama) ↔ AWS (SageMaker / managed Ollama)
     # by changing OLLAMA_BASE_URL in the ConfigMap — zero code changes (design §8, D7).

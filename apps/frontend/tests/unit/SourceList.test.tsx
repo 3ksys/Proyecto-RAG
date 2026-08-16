@@ -259,6 +259,24 @@ describe("SourceList — failure reason + correlation id (sources-debt-paydown)"
     expect(reason).not.toHaveTextContent(/error inesperado/i);
   });
 
+  // La otra mitad del par `orphaned`. Lo que se fija acá es que la copy NO
+  // repita el consejo de `timeout_failed`: aquella culpa al tamaño y manda a
+  // partir el archivo, y para un huérfano eso puede ser falso — la causa típica
+  // es infraestructura, así que el MISMO archivo suele andar al reintentar.
+  it("test_failure_reason_orphaned_offers_a_retry_and_never_blames_the_file", () => {
+    render(<SourceList sources={[failedSource("orphaned")]} />);
+    const reason = screen.getByTestId("failure-reason");
+    // Nombra la interrupción y ofrece el camino que SÍ puede funcionar.
+    expect(reason).toHaveTextContent(/se interrumpió|subirlo de nuevo/i);
+    // No debe culpar al tamaño ni mandar a partir el archivo.
+    expect(reason).not.toHaveTextContent(/demasiado grande|partes más chicas/i);
+    // Ni afirmar que se leyó el archivo.
+    expect(reason).not.toHaveTextContent(/leímos el archivo/i);
+    // Y no es el genérico — un código sin copy degrada a él en silencio, así que
+    // esta aserción es la que prueba que el emparejamiento se completó.
+    expect(reason).not.toHaveTextContent(/error inesperado/i);
+  });
+
   it("test_failure_reason_null_degrades_to_generic_never_raw", () => {
     // A legacy `failed` row with no failure_code MUST degrade to the SAME
     // generic copy as "unknown" — never nothing, never raw internals.

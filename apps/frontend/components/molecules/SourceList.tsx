@@ -153,6 +153,18 @@ const FAILURE_REASON_COPY: Record<string, string> = {
   // puede funcionar; nombra el tamaño como la causa, que es lo accionable.
   timeout_failed:
     "El procesamiento tardó más de lo permitido y se canceló. El archivo es demasiado grande para procesarse de una sola vez: probá subirlo dividido en partes más chicas.",
+  // Producido por el RECONCILIADOR, no por el pipeline
+  // (`infrastructure/workers/reconcile_orphaned_sources.py`). Es la única copy
+  // que describe una falla que ningún `except` pudo capturar: el proceso murió
+  // por SIGKILL (OOMKill) o arq agotó los reintentos y soltó el job.
+  //
+  // Por qué NO reusa `timeout_failed`: aquella culpa al tamaño y manda a partir
+  // el archivo. Para un huérfano eso puede ser directamente falso — la causa
+  // típica es un evento de infraestructura, así que el MISMO archivo puede
+  // andar perfecto en el próximo intento. Mandar a partir un archivo que no
+  // tenía nada de malo es trabajo inútil basado en un diagnóstico equivocado.
+  orphaned:
+    "El procesamiento se interrumpió y no va a retomarse solo. No es un problema del archivo: probá subirlo de nuevo y elegí «Sobrescribir». Si vuelve a pasar, avisale al equipo con el identificador de abajo.",
 };
 
 const GENERIC_FAILURE_REASON =

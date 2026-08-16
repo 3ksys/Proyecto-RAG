@@ -126,6 +126,17 @@ STORAGE_FAILURE_PREFIX = "storage_failed: "
 # budget, not about a transient write failure worth retrying unchanged.
 TIMEOUT_FAILURE_PREFIX = "timeout_failed: "
 
+# Escrito por el reconciliador (infrastructure/workers/reconcile_orphaned_sources.py),
+# NO por el pipeline: es el unico centinela que nace fuera del job que fallo. Marca la
+# clase que ningun `except` puede cubrir — un OOMKill (SIGKILL no ejecuta handlers) o
+# arq agotando max_tries y soltando el job.
+#
+# Codigo propio y no `timeout_failed`: un timeout dice "el archivo es muy grande,
+# partilo", y para un huerfano eso puede ser falso — la causa tipica es un evento de
+# infraestructura, asi que reintentar EL MISMO archivo si puede funcionar. Prometer lo
+# contrario mandaria al usuario a partir un archivo que no tenia nada de malo.
+ORPHANED_FAILURE_PREFIX = "orphaned: "
+
 _logger = logging.getLogger(__name__)
 
 
