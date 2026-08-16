@@ -229,6 +229,56 @@ async def run_ingest_source(
                 mark_exc,
             )
 
+    async def _mark_processing() -> None:
+        """Move the source `queued` -> `processing` in its OWN committed txn.
+
+        WHY ITS OWN TRANSACTION — this is the entire point. The pipeline below
+        runs inside a single `session.begin()`, so a status written in there is
+        invisible to every reader until that transaction commits, which is when
+        the job is already over. Writing `processing` inside it would produce
+        exactly the same useless badge, just from a different line of code.
+
+        WHY IT EXISTS. Only the RE-INGESTION path ever wrote `processing` (via
+        `bump_source_version`). A FIRST ingestion went `queued` -> `completed`
+        with nothing in between, so the UI showed "En cola" for the entire run
+        and a working job was indistinguishable from a lost one. That cost three
+        separate round-trips to the cluster logs on 2026-08-16 to answer "is it
+        stuck or is it working?" — a question the list should answer by itself.
+
+        BEST-EFFORT ON PURPOSE. This is observability, not correctness: if the
+        write fails the ingestion proceeds anyway. Losing the badge is a bad day;
+        refusing to ingest because we could not paint it would be worse.
+
+        THE DELETED-SOURCE CHECK IS NOT OPTIONAL. `update_source_status` carries
+        no `deleted_at IS NULL` guard, so without the check below this would write
+        `processing` onto a source that was soft-deleted between enqueue and
+        pickup. design.md D8 (Fence A) requires that a deleted source's status
+        column be left EXACTLY as seeded — `test_run_ingest_source_aborts_
+        without_raising_when_source_already_deleted` enforces it, and it caught
+        this. A first version of this function shipped that write with a comment
+        calling the edge "deliberately accepted"; it was not mine to accept, and
+        the invariant is older than the badge this function exists to paint.
+
+        `is_source_deleted` is the same lock-free check Fence A performs, so this
+        adds no new repository surface and no new failure mode.
+        """
+        try:
+            async with sessionmaker() as proc_session:
+                async with proc_session.begin():
+                    proc_conn = await proc_session.connection()
+                    await set_tenant_guc(proc_conn, claims)
+                    proc_repo = SQLAChunkRepository(proc_conn)
+                    if await proc_repo.is_source_deleted(source_id):
+                        return
+                    await proc_repo.update_source_status(source_id, "processing")
+        except Exception as proc_exc:  # noqa: BLE001
+            logger.warning(
+                "ingest_source: could not mark source processing (continuing anyway): %r",
+                proc_exc,
+            )
+
+    await _mark_processing()
+
     try:
         async with sessionmaker() as session:
             async with session.begin():
