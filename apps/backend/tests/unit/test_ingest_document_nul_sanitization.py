@@ -99,6 +99,17 @@ class _FakeSearchPort:
     async def index(self, index_name: str, doc_id: str, document: dict[str, Any]) -> None:
         self.indexed_documents.append((doc_id, document))
 
+    async def index_bulk(
+        self, index_name: str, documents: list[tuple[str, dict[str, Any]]]
+    ) -> None:
+        # This fake DUCK-TYPES SearchPort instead of subclassing it, so it does
+        # not inherit the port's default `index_bulk`. When the pipeline switched
+        # to bulk indexing, the missing method raised AttributeError, the
+        # use case's best-effort `except` swallowed it, and this test failed on
+        # an empty index — which is how the swallowing itself was found.
+        for doc_id, document in documents:
+            await self.index(index_name, doc_id, document)
+
     async def lexical_search(
         self,
         index_name: str,

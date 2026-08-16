@@ -41,6 +41,23 @@ from mobeats_kb.ports.search_port import SearchPort
 # `opensearch_adapter.DEFAULT_INDEX` path design.md's Named Authorities table
 # names, so every existing caller (the DELETE route, tests) is unaffected.
 
+# --- _bulk tuning -----------------------------------------------------------
+#
+# Batch by COUNT, not by bytes. Chunk text is already bounded upstream (the
+# chunker targets ~512 tokens), so a fixed count keeps each request comfortably
+# inside OpenSearch's 100 MB `http.max_content_length` without weighing every
+# document. 500 is the low end of the usual 500-5000 guidance, chosen because
+# dev is a ONE-NODE t3.small.search with 2 burstable vCPUs — the same domain
+# that timed out under the old per-document loop. Bigger batches move the
+# failure from "too many requests" to "one request too large to answer".
+_BULK_BATCH_SIZE = 500
+
+# Higher than the client default for the same reason ensure_index uses 120 s: a
+# bulk write on a small burstable domain is slower than a query, and this is a
+# background job, not a user request. Deliberately NOT the client-wide timeout —
+# the retrieval path must keep failing fast so its own degradation stays snappy.
+_BULK_TIMEOUT_S = 60
+
 # Explicit mapping applied at index creation time (design §3).
 _MAPPING: dict[str, Any] = {
     "mappings": {
@@ -231,6 +248,50 @@ class OpenSearchSearchAdapter(SearchPort):
             id=doc_id,
             body=document,
         )
+
+    async def index_bulk(
+        self,
+        index_name: str,
+        documents: list[tuple[str, dict[str, Any]]],
+    ) -> None:
+        """Index many documents via the ``_bulk`` API instead of one PUT each.
+
+        Replaces the per-chunk loop that produced 8,485 sequential round-trips
+        for a single document on 2026-08-16 and ended in a ``ConnectionTimeout``
+        that left the index half-written. See ``SearchPort.index_bulk``.
+
+        PARTIAL FAILURE IS THE WHOLE POINT OF THE ERROR CHECK BELOW. ``_bulk``
+        answers HTTP 200 even when individual items fail — a rejected mapping, a
+        full disk, a shard in read-only mode. Returning normally on that response
+        would report a fully indexed document while silently dropping part of it,
+        which is exactly the failure mode this method was written to remove.
+        Raising instead hands control to the caller's best-effort degradation,
+        which at least LOGS that BM25 is incomplete.
+        """
+        if not documents:
+            return
+        await self.ensure_index(index_name)
+
+        for start in range(0, len(documents), _BULK_BATCH_SIZE):
+            batch = documents[start : start + _BULK_BATCH_SIZE]
+            body: list[dict[str, Any]] = []
+            for doc_id, document in batch:
+                body.append({"index": {"_index": index_name, "_id": doc_id}})
+                body.append(document)
+
+            response = await self._client.bulk(body=body, request_timeout=_BULK_TIMEOUT_S)
+
+            if response.get("errors"):
+                failures = [
+                    item["index"]["error"]
+                    for item in response.get("items", [])
+                    if item.get("index", {}).get("error")
+                ]
+                raise RuntimeError(
+                    f"_bulk reported {len(failures)} failed item(s) out of {len(batch)} "
+                    f"for index {index_name!r} (HTTP 200 with per-item errors). "
+                    f"First: {failures[0] if failures else 'unknown'}"
+                )
 
     async def delete(self, index_name: str, doc_id: str) -> None:
         """Delete a document by id.

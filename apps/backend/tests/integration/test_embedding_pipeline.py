@@ -615,7 +615,14 @@ async def test_embed_runs_inside_worker_transaction_d7() -> None:
     search_port.delete_by_term = AsyncMock(
         side_effect=lambda *a, **k: calls.append("delete_by_term") or 0
     )
-    search_port.index = AsyncMock(side_effect=lambda *a, **k: calls.append("index"))
+    # `index_bulk`, not `index`: the pipeline now batches the whole tanda into
+    # one call instead of one PUT per chunk. NOTE for whoever edits this next —
+    # `search_port` is an AsyncMock, so it AUTO-CREATES any attribute the code
+    # asks for. When the pipeline switched to `index_bulk` nothing raised; the
+    # call simply vanished into the mock and this list came back one entry short.
+    # That is why the assertion below checks the ORDER of a recorded list rather
+    # than `assert search_port.index.called`, which an AsyncMock can never fail.
+    search_port.index_bulk = AsyncMock(side_effect=lambda *a, **k: calls.append("index"))
 
     use_case = IngestDocumentUseCase(
         storage=storage,

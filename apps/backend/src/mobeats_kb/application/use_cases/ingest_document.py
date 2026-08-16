@@ -415,24 +415,53 @@ class IngestDocumentUseCase:
             # (Antes esto propagaba → rollback PG + source 'failed'.)
             try:
                 await self._search_port.delete_by_term(DEFAULT_INDEX, "source_id", source_id)
-                for chunk in chunks:
-                    await self._search_port.index(
-                        DEFAULT_INDEX,
-                        str(chunk.id.value),
-                        {
-                            "text": chunk.text,
-                            "org_id": str(chunk.org_id.value),
-                            "project_id": str(chunk.project_id.value),
-                            "source_id": str(chunk.source_id.value),
-                            # B5 F3: index source_url so BM25-only (lexical) hits can be
-                            # cited at retrieval time. pgvector chunks carry source_url in
-                            # the row; OpenSearch did NOT — a lexical-only chunk had no URL
-                            # to cite. Additive field; chunk.source_url is a plain str.
-                            "source_url": chunk.source_url,
-                            "chunk_index": chunk.chunk_index,
-                            "language": chunk.language,
-                        },
-                    )
+                # `index_bulk`, NO un `for` con `index()` por chunk. Ese bucle emitía
+                # un PUT HTTP por chunk: para un JSON de 5,6 MiB fueron 8.485 viajes
+                # secuenciales, la latencia se degradó de 0,011s a 0,624s y terminó en
+                # un ConnectionTimeout de 10,1s a mitad del indexado (dev, 2026-08-16).
+                # Como esta escritura es best-effort, la fuente igual quedó `completed`
+                # con el índice a medio escribir — un documento cuyos hits de BM25
+                # faltan PARCIALMENTE, que se detecta mucho peor que si faltaran todos.
+                await self._search_port.index_bulk(
+                    DEFAULT_INDEX,
+                    [
+                        (
+                            str(chunk.id.value),
+                            {
+                                "text": chunk.text,
+                                "org_id": str(chunk.org_id.value),
+                                "project_id": str(chunk.project_id.value),
+                                "source_id": str(chunk.source_id.value),
+                                # B5 F3: index source_url so BM25-only (lexical) hits can
+                                # be cited at retrieval time. pgvector chunks carry
+                                # source_url in the row; OpenSearch did NOT — a
+                                # lexical-only chunk had no URL to cite. Additive field;
+                                # chunk.source_url is a plain str.
+                                "source_url": chunk.source_url,
+                                "chunk_index": chunk.chunk_index,
+                                "language": chunk.language,
+                            },
+                        )
+                        for chunk in chunks
+                    ],
+                )
+            except (AttributeError, TypeError):
+                # NO se degrada ante un error de PROGRAMACIÓN. `AttributeError` y
+                # `TypeError` acá no son "OpenSearch está caído": son un método que
+                # no existe o una firma que no coincide. La degradación best-effort
+                # de abajo los tragaba, y el resultado era que renombrar un método
+                # del puerto apagaba el indexado ENTERO, para todos los documentos,
+                # sin que fallara nada ni apareciera un error — sólo un WARNING
+                # indistinguible de una caída real de infraestructura.
+                #
+                # Se descubrió el 2026-08-16 al pasar a `index_bulk`: un fake sin
+                # el método nuevo produjo exactamente ese silencio. En producción
+                # habría sido cero documentos indexados y una fuente `completed`.
+                #
+                # Se relanza para que un bug rompa fuerte y temprano. La
+                # degradación de abajo queda para lo que fue pensada: fallos de
+                # infraestructura, que son los que NO se arreglan reintentando.
+                raise
             except Exception as exc:  # noqa: BLE001 — degradación intencional best-effort (B8)
                 _logger.warning(
                     "OpenSearch indexing failed for source_id=%s — degrading to pgvector-only "

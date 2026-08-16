@@ -33,6 +33,34 @@ class SearchPort(abc.ABC):
         """Index a document."""
         ...
 
+    async def index_bulk(
+        self,
+        index_name: str,
+        documents: list[tuple[str, dict[str, Any]]],
+    ) -> None:
+        """Index many ``(doc_id, document)`` pairs in as few round-trips as possible.
+
+        DELIBERATELY NOT ABSTRACT. The default below loops over ``index()``, so
+        every existing implementation — including the test fakes — keeps working
+        untouched. Adapters backed by a real batch API SHOULD override it: this
+        fallback is correct, not fast.
+
+        WHY IT EXISTS. Ingesting one 5.6 MiB JSON produced 8,485 chunks, and the
+        pipeline issued 8,485 sequential HTTP PUTs. Measured in dev on
+        2026-08-16, per-request latency degraded from 0.011 s to 0.624 s and then
+        to a 10.1 s ``ConnectionTimeout`` that aborted indexing PART WAY THROUGH.
+        Because the OpenSearch write is best-effort, the source still reported
+        ``completed`` — leaving a document whose BM25 half is silently and
+        partially missing, which is harder to notice than a total failure.
+
+        IMPLEMENTERS MUST NOT REPORT SUCCESS ON PARTIAL FAILURE. A batch API that
+        returns HTTP 200 with per-item errors (OpenSearch ``_bulk`` does exactly
+        that) has NOT indexed everything. Raise instead of returning, so the
+        caller's degradation path runs and says so.
+        """
+        for doc_id, document in documents:
+            await self.index(index_name, doc_id, document)
+
     @abc.abstractmethod
     async def lexical_search(
         self,
