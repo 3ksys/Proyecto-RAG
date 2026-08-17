@@ -146,9 +146,18 @@ async def test_retriever_passes_multitenant_filters_to_both_searches() -> None:
     positional = sem_call_args[0]
     keyword = sem_call_args[1]
 
-    # The vector is the embedding values (a tuple of floats)
+    # The vector is `Embedding.values`, which is a READ-ONLY memoryview of float32
+    # — not a tuple of float64. That changed when the value object was made compact
+    # (8 KiB -> 4 KiB per 1024 dims, 266 MiB -> 34 MiB across one large ingestion).
+    #
+    # So the comparison goes through `list()` and `approx`: 0.1 as float32 reads
+    # back as 0.10000000149011612, and asserting exact float64 equality here would
+    # be asserting a precision the system never keeps. pgvector's `vector` type IS
+    # float4, so the query vector now travels at exactly the width the database
+    # compares against — this is closer to reality than the old assertion, not
+    # looser than it.
     called_vector = positional[0] if positional else keyword.get("query_vector")
-    assert called_vector == _QUERY_VECTOR
+    assert list(called_vector) == pytest.approx(list(_QUERY_VECTOR), rel=1e-6)
 
     # project_id
     called_project = positional[1] if len(positional) > 1 else keyword.get("project_id")
