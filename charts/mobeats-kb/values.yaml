@@ -73,8 +73,8 @@ api:
 #
 #     baseline del proceso     410,4 MiB   <- `baseline RSS=` del arranque
 #     peak_process             851,3 MiB   <- `peak_process=` de _after_job_end
-#     límite (1Gi)            1024,0 MiB
-#     margen                   172,7 MiB   (16,9%)
+#     límite (1536Mi)         1536,0 MiB
+#     margen                   684,7 MiB   (44,6%)
 #
 #     sobre el baseline        440,9 MiB   <- ESTO es ahora el pico del PARSEO
 #
@@ -108,9 +108,23 @@ api:
 # haber hecho nada. Sólo la línea que sigue a un `ingest_source` — y sólo la
 # PRIMERA después de un reinicio — dice algo sobre esa ingesta.
 #
-# LO QUE QUEDA POR DECIDIR con 17% de margen: bajar el cap de JSON de 6 a ~4 MiB
-# (efecto directo y predecible sobre el término que manda), o subir el límite a
-# 1,5Gi (~45% de margen sobre el pico medido). No se decidió todavía.
+# DECISIÓN (2026-08-17): el límite sube a 1536Mi y el cap de JSON NO se toca.
+#
+# La alternativa era bajar el cap de 6 a ~4 MiB, que ataca el término que manda y
+# es una línea. Se descartó porque le saca capacidad al PRODUCTO para resolver un
+# problema que la infraestructura absorbe gratis: el nodo es m7g.large (8 GiB) y
+# la suma de límites del namespace ronda 1,25 GiB, así que estos 512 MiB extra no
+# compiten con nada. El cap existe como límite de SEGURIDAD —acota el pico del
+# parseo, y para eso está bien derivado— no como forma de ahorrar memoria que
+# está disponible.
+#
+# `requests` queda en 512Mi a propósito: cubre el baseline de 410 MiB, que es lo
+# que el pod ocupa de forma sostenida. El pico es una punta de ~4 minutos por
+# ingesta; reservarlo dejaría 1 GiB inmovilizado el resto del tiempo.
+#
+# CUÁNDO VOLVER ACÁ: si el nodo se llena o si aparece un formato cuyo parseo pase
+# de ~680 MiB sobre el baseline. Ahí el cap SÍ es la conversación correcta, y los
+# números para tenerla ya están en este comentario.
 # Si ese peak queda pegado a 1Gi, entonces sí hay que revisar el cap de 6 MiB.
 #
 # `requests` sube a 512Mi para que el scheduler reserve el baseline real: con 256Mi
@@ -124,7 +138,7 @@ worker:
       memory: "512Mi"
       cpu: "100m"
     limits:
-      memory: "1Gi"
+      memory: "1536Mi"
       cpu: "500m"
 
 # Job de migracion (alembic upgrade head con el rol OWNER).
