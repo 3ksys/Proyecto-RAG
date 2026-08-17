@@ -132,6 +132,32 @@ worker:
       memory: "1Gi"
       cpu: "500m"
 
+# Job de migracion (alembic upgrade head con el rol OWNER).
+#
+# DESHABILITADO POR DEFECTO. No es un hook de helm a proposito: como pre-upgrade
+# quedaria atado a cada deploy y un fallo de migracion bloquearia despliegues que
+# hoy no bloquea. Se aplica deliberadamente, en el orden que fija el plan de
+# deploy (RDS -> ExternalSecrets -> migracion -> app). Ver el comentario del
+# template para el comando exacto.
+migrationJob:
+  enabled: false
+  # Claves del Secret `externalPostgres.secretRef` donde viven las credenciales
+  # del rol OWNER. Los defaults son el formato fijo del master password
+  # ADMINISTRADO de RDS; si ExternalSecrets las remapea, sobreescribir aca.
+  usernameKey: "username"
+  passwordKey: "password"
+  resources:
+    requests:
+      memory: "128Mi"
+      cpu: "50m"
+    limits:
+      # Mas alto que el request porque alembic carga el paquete entero (que trae
+      # el tokenizer y langchain) para importar env.py. No corre el pipeline, asi
+      # que no necesita el 1Gi del worker, pero 256Mi no alcanzaria: el baseline
+      # del proceso medido en dev es 410 MiB.
+      memory: "640Mi"
+      cpu: "500m"
+
 # RAG engine deployment config
 rag:
   replicaCount: 1

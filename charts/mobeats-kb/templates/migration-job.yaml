@@ -1,0 +1,109 @@
+{{- if .Values.migrationJob.enabled }}
+{{/*
+Job de migración — `alembic upgrade head` con el rol OWNER.
+
+POR QUÉ EXISTE
+--------------
+docs/setup/b8-app-deploy-plan.md (Fase D.3) describe este Job desde el principio,
+pero nunca se escribió, así que la migración se corría a mano. El 2026-08-16 eso
+falló de la forma previsible: `kubectl exec` al pod de la api ejecuta alembic con
+el `DATABASE_URL` de ESE pod, que en dev no está cableado al RDS externo — el
+default de settings.py apunta al Service in-cluster `mobeats-kb-postgres-rw`, que
+no existe cuando `externalPostgres.enabled=true`. Resultado: `socket.gaierror`.
+
+La causa de fondo no es comodidad: **la migración necesita un DSN de OWNER que
+ningún workload tiene cableado.** La app corre como `mobeats_app` (NOBYPASSRLS, sin
+permisos de DDL) a propósito. Armar ese DSN a mano cada vez es exactamente el paso
+que se hace mal a las tres de la mañana.
+
+NO ES UN HOOK DE HELM, A PROPÓSITO
+----------------------------------
+Como `pre-upgrade` quedaría atado a cada deploy, y un fallo de migración pasaría a
+bloquear despliegues que hoy no bloquea. Ese es un cambio de semántica que merece
+su propia decisión. Este Job se aplica deliberadamente, que además es el orden que
+el plan ya fija: RDS → ExternalSecrets → migración → app.
+
+USO
+---
+    helm template mobeats-kb charts/mobeats-kb \
+      -f charts/mobeats-kb/values-dev.yaml \
+      --set migrationJob.enabled=true \
+      --set image.tag=dev-<sha> \
+      -s templates/migration-job.yaml | kubectl apply -f -
+
+    kubectl -n <ns> wait --for=condition=complete job/mobeats-kb-migrate-<tag> --timeout=300s
+    kubectl -n <ns> logs job/mobeats-kb-migrate-<tag>
+
+El nombre lleva el tag de imagen: dos migraciones de versiones distintas no chocan,
+y re-aplicar la misma es idempotente (alembic no reaplica una revisión ya aplicada).
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "mobeats-kb-migrate-%s" (.Values.image.tag | replace ":" "-" | trunc 40 | trimSuffix "-") }}
+  namespace: {{ .Values.global.namespace | default "mobeats-kb-local" }}
+  labels:
+    {{- include "mobeats-kb.labels" . | nindent 4 }}
+    app.kubernetes.io/component: "migration"
+spec:
+  # Sin reintentos automáticos: una migración que falla a mitad necesita que
+  # alguien LEA el error antes de volver a intentar. Un backoff que la reintenta
+  # sola puede convertir un fallo legible en un estado a medio aplicar.
+  backoffLimit: 0
+  # 1h para poder leer los logs después de que termine, sin dejar el Job para siempre.
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        {{- include "mobeats-kb.labels" . | nindent 8 }}
+        app.kubernetes.io/component: "migration"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ .Values.serviceAccount.name | default "mobeats-kb-backend" }}
+      containers:
+        - name: migrate
+          image: "{{ .Values.image.repository }}/api:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          workingDir: /app
+          command: ["sh", "-c"]
+          # El DSN se ARMA acá en vez de venir de un env var, porque no existe
+          # ninguno con el rol owner. Host/puerto/base salen de `externalPostgres`
+          # (los mismos valores que usa la app) y usuario/password del Secret que
+          # ExternalSecrets genera desde el master password administrado del RDS.
+          #
+          # `set -e` para que un fallo de alembic falle el Job. Sin `set -x`: el
+          # DSN lleva la password y un `-x` la escribiría en los logs del pod —
+          # exactamente la fuga que este repo ya arregló una vez con `redact_dsn`.
+          args:
+            - |
+              set -eu
+              : "${PG_USER:?falta username en el Secret {{ .Values.externalPostgres.secretRef }}}"
+              : "${PG_PASSWORD:?falta password en el Secret {{ .Values.externalPostgres.secretRef }}}"
+              export DATABASE_URL="postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@${PG_HOST}:${PG_PORT}/${PG_DB}"
+              echo "migrando ${PG_DB} en ${PG_HOST}:${PG_PORT} como ${PG_USER}"
+              alembic upgrade head
+              echo "alembic upgrade head OK"
+          env:
+            - name: PG_HOST
+              value: {{ .Values.externalPostgres.host | quote }}
+            - name: PG_PORT
+              value: {{ .Values.externalPostgres.port | default 5432 | quote }}
+            - name: PG_DB
+              value: {{ .Values.externalPostgres.database | default "mobeats_kb" | quote }}
+            # `username` / `password` son las claves del secret de master password
+            # ADMINISTRADO de RDS (formato fijo de AWS). Si ExternalSecrets las
+            # remapea, cambiarlas acá — el `:?` de arriba falla con un mensaje que
+            # nombra el Secret, en vez de intentar conectar con un DSN vacío.
+            - name: PG_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalPostgres.secretRef | quote }}
+                  key: {{ .Values.migrationJob.usernameKey | default "username" | quote }}
+            - name: PG_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.externalPostgres.secretRef | quote }}
+                  key: {{ .Values.migrationJob.passwordKey | default "password" | quote }}
+          resources:
+            {{- toYaml .Values.migrationJob.resources | nindent 12 }}
+{{- end }}
