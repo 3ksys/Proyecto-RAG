@@ -152,7 +152,7 @@ test:backend:
 # (tokenizer BGE, langchain, SQLAlchemy, boto3) no lo mide ningun test de aca.
 # Que estos 9 tests pasen NO prueba que el worker no vaya a morir por OOM: prueban
 # el sumando, no la suma. La suma se mide en produccion, con las lineas
-# `baseline RSS=` y `peak=` que loguea el worker.
+# `baseline RSS=` y `peak_process=` que loguea el worker.
 test:backend:memory:
   stage: test
   image: ghcr.io/astral-sh/uv:python3.12-bookworm-slim

@@ -528,9 +528,28 @@ async def _after_job_end(ctx: dict[str, Any]) -> None:
     # SIGKILL, así que sólo instrumenta el camino sano. Ésa es exactamente la
     # medición que falta para dimensionar el límite: cuánto consume un job que
     # SÍ entra.
+    #
+    # SE LLAMA `peak_process` Y NO `peak` POR UNA RAZÓN CONCRETA. `VmHWM` no baja
+    # nunca, así que la marca queda pegada al proceso, no al job. Como este hook
+    # corre para TODOS los jobs —incluido el cron del reconciliador, que no hace
+    # nada— el 2026-08-17 el log de dev mostraba esto:
+    #
+    #     15:39  job end — RSS=705.5 MiB peak=929.9 MiB   <- la ingesta real
+    #     15:45  job end — RSS=703.6 MiB peak=929.9 MiB   <- el barrido, que no hizo NADA
+    #
+    # Un `peak` a secas invita a leer 930 MiB como el costo del barrido, y a
+    # dimensionar el pod con esa cifra. Es plausible y es falsa. El nombre largo
+    # es el arreglo: el número sigue sirviendo para vigilar el techo del pod
+    # —que es contra lo que el kernel decide el OOMKill— pero deja de mentir
+    # sobre a qué corresponde.
     _mem = _process_memory_mib()
     if _mem is not None:
-        logger.info("job end — RSS=%.1f MiB peak=%.1f MiB", _mem[0], _mem[1])
+        logger.info(
+            "job end — RSS=%.1f MiB peak_process=%.1f MiB "
+            "(high-water since worker start, NOT this job alone)",
+            _mem[0],
+            _mem[1],
+        )
 
 
 # ---------------------------------------------------------------------------

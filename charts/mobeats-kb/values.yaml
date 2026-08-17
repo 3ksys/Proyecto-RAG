@@ -73,7 +73,7 @@ api:
 # medio):
 #
 #     baseline del proceso     410,2 MiB   <- `baseline RSS=` del arranque
-#     PICO REAL DEL JOB        927,8 MiB   <- `peak=` de _after_job_end
+#     PICO REAL DEL JOB        929,9 MiB   <- `peak_process=` de _after_job_end
 #     límite (1Gi)            1024,0 MiB
 #     margen                    96,2 MiB   (9,4%)
 #
@@ -113,9 +113,14 @@ api:
 # imports inflado —importar worker_settings no arrastra pandas/pyarrow/scipy/ragas,
 # verificado— sino de objetos de runtime: el tokenizer BGE y los adapters.
 #
-# Falta todavía el `peak=` de un job COMPLETADO (lo loguea `_after_job_end`). Ése es
-# el número real, porque `VmHWM` no baja: CPython no devuelve las arenas al SO, así
-# que después del pico de parseo el resto del pipeline corre desde un piso más alto.
+# CUIDADO AL LEER `peak_process=` EN LOS LOGS: `VmHWM` no baja nunca, así que la
+# marca es del PROCESO, no del job. El hook corre para todos los jobs, incluido el
+# cron del reconciliador, que después de una ingesta reporta los mismos ~930 MiB
+# sin haber hecho nada. Sólo la línea que sigue a un `ingest_source` dice algo
+# sobre la ingesta. Por eso el campo se llama así y no `peak`.
+#
+# El 929,9 de arriba se confirmó tres veces (2026-08-16 y 17, antes y después de
+# la migración e6f7a8b9c0d1), así que es sólido.
 # Si ese peak queda pegado a 1Gi, entonces sí hay que revisar el cap de 6 MiB.
 #
 # `requests` sube a 512Mi para que el scheduler reserve el baseline real: con 256Mi
