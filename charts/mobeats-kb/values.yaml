@@ -68,59 +68,49 @@ api:
 # BGE, langchain, SQLAlchemy, boto3, opensearch-py, todo residente antes de tocar
 # un byte— nunca se había medido, y era lo que no entraba.
 #
-# MEDICIÓN LIMPIA (2026-08-16, pte_fijar_rows.json COMPLETADO en 303,20s con
-# 8.485 chunks — ya con la búsqueda galopante, sin trabajo patológico de por
-# medio):
+# MEDICIÓN ACTUAL (2026-08-17 @ 690bd20, pte_fijar_rows.json completado en
+# 280,09s con 8.485 chunks, ya con Embedding compacto en float32):
 #
-#     baseline del proceso     410,2 MiB   <- `baseline RSS=` del arranque
-#     PICO REAL DEL JOB        929,9 MiB   <- `peak_process=` de _after_job_end
+#     baseline del proceso     410,4 MiB   <- `baseline RSS=` del arranque
+#     peak_process             851,3 MiB   <- `peak_process=` de _after_job_end
 #     límite (1Gi)            1024,0 MiB
-#     margen                    96,2 MiB   (9,4%)
+#     margen                   172,7 MiB   (16,9%)
 #
-# El job en sí consume 517,6 MiB por encima del baseline. **1Gi no está holgado:
-# está al 90,6%.** Un documento ~20% más grande lo tira por OOM.
+#     sobre el baseline        440,9 MiB   <- ESTO es ahora el pico del PARSEO
 #
-# Y ese 927,8 es todavía un PISO, no el techo: en esa corrida el indexado en
-# OpenSearch falló a mitad de camino por ConnectionTimeout, así que el pipeline
-# degradó a pgvector y nunca terminó de escribir los 8.485 documentos. Un job
-# que complete de verdad pide algo más.
+# CÓMO SE LLEGÓ ACÁ, Y LA LECCIÓN QUE VALE MÁS QUE LOS NÚMEROS.
 #
-# La medición anterior (908,2 MiB) venía de un job que murió por timeout tras
-# 8h29m de trabajo cuadrático — estaba contaminada, y aun así quedó corta.
+# El pico venía de 929,9 MiB. Compactar los embeddings a float32 ahorró 231,7 MiB
+# MEDIDOS en la fase de embeddings (266,2 -> 34,5 para 8.485 vectores)... y el pico
+# bajó sólo 78,6. No es contradictorio: el ahorro es real, pero la fase de
+# embeddings dejó de ser el máximo. El parseo estaba 78 MiB por detrás y pasó a
+# ser el término que manda.
 #
-# LA DERIVACIÓN ANTERIOR ERA FALSA — se deja acá porque el error es instructivo:
+# O sea: se saca un cuello de botella y queda expuesto el siguiente. Predecir el
+# pico restando el ahorro de UN término da mal siempre que otro esté cerca.
 #
-#     410,2 (baseline) + 269,7 (pico de parseo) = 679,9 MiB, "margen del 34%"
+# POR QUÉ 441 Y NO LOS 270 DEL DISEÑO. El techo de 300 MiB de
+# ingest-json-source-type se midió con `tracemalloc`, que cuenta sólo asignaciones
+# de Python. `VmHWM` cuenta el RSS entero, fragmentación del allocator incluida.
+# Son dos instrumentos distintos midiendo la misma cosa, no un techo equivocado.
+# Al comparar cifras de memoria, verificar primero con qué se tomaron.
 #
-# Se quedó 228 MiB corta porque sumaba SÓLO el parseo. El pipeline retiene todo a
-# la vez: bytes crudos, la estructura parseada (liberada, pero CPython no devuelve
-# las arenas), el texto aplanado, la lista de chunks, una COPIA de los textos en
-# `embed_batch([c.text for c in chunks])`, y todos los vectores acumulados en
-# `vecs`. El techo de 300 MiB del parser mide un sumando de esa cuenta, no la
-# cuenta. Mismo error que arreglamos en test.yml, cometido de nuevo un día después.
-#
-# Y la cuenta del límite viejo, que explica el incidente original:
-#
-#     512,0 − 410,2 = 101,8 MiB disponibles para TODO el trabajo de un job.
-#     Con un pico real de 908,2 MiB no era ajustado: era imposible por 4x.
-#
-# OJO CON LA LECTURA FÁCIL: esto NO era un problema de JSON. Con 102 MiB libres el
-# worker estaba a un documento grande de morir con cualquier formato. El JSON sólo
-# lo volvió determinista. Bajar el cap de JSON NO habría arreglado el envelope.
-#
-# El baseline (410 MiB) es MAYOR que el techo entero del parser (300 MiB), y es el
-# candidato obvio a optimizar antes que subir más el límite. No sale de un grafo de
-# imports inflado —importar worker_settings no arrastra pandas/pyarrow/scipy/ragas,
-# verificado— sino de objetos de runtime: el tokenizer BGE y los adapters.
+# Y ESTO INVIERTE LA CONCLUSIÓN ANTERIOR sobre el cap de JSON. Mientras la cola
+# del pipeline dominaba, bajar el cap era la palanca equivocada: la memoria
+# escalaba con la CANTIDAD DE CHUNKS, no con los bytes de entrada, y esa relación
+# es distinta en cada formato. Ahora el término que manda es el parseo, que SÍ
+# escala con los bytes de entrada — que es exactamente lo que el cap acota. El cap
+# pasó a ser la palanca correcta, por haber arreglado lo otro primero.
 #
 # CUIDADO AL LEER `peak_process=` EN LOS LOGS: `VmHWM` no baja nunca, así que la
 # marca es del PROCESO, no del job. El hook corre para todos los jobs, incluido el
-# cron del reconciliador, que después de una ingesta reporta los mismos ~930 MiB
-# sin haber hecho nada. Sólo la línea que sigue a un `ingest_source` dice algo
-# sobre la ingesta. Por eso el campo se llama así y no `peak`.
+# cron del reconciliador, que después de una ingesta reporta el mismo pico sin
+# haber hecho nada. Sólo la línea que sigue a un `ingest_source` — y sólo la
+# PRIMERA después de un reinicio — dice algo sobre esa ingesta.
 #
-# El 929,9 de arriba se confirmó tres veces (2026-08-16 y 17, antes y después de
-# la migración e6f7a8b9c0d1), así que es sólido.
+# LO QUE QUEDA POR DECIDIR con 17% de margen: bajar el cap de JSON de 6 a ~4 MiB
+# (efecto directo y predecible sobre el término que manda), o subir el límite a
+# 1,5Gi (~45% de margen sobre el pico medido). No se decidió todavía.
 # Si ese peak queda pegado a 1Gi, entonces sí hay que revisar el cap de 6 MiB.
 #
 # `requests` sube a 512Mi para que el scheduler reserve el baseline real: con 256Mi
