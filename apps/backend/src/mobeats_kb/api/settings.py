@@ -347,6 +347,154 @@ class Settings(BaseSettings):
     # asserted PER-SHAPE (never summed) directly in
     # tests/unit/test_json_memory_ceiling.py's corpus, not a Settings field.
 
+    # --- XLSX ingestion memory bound (ingest-xlsx-source-type, design.md D4/D5,
+    # revision 3 post-4R-review) ------------------------------------------------- #
+    # Seven caps (6 original + 1 new, task 4R-BLOCKER-3), derived from measured
+    # tracemalloc slopes in reference/measurements.md, re-derived after
+    # APPENDIX M6 proved the shared-strings load peak and the row/output
+    # iteration peak are DISJOINT (overlap fraction -0.0013), not additive.
+    # The declared 300 MiB ceiling (test_xlsx_memory_ceiling.py) is a max()
+    # over TWO branches, each now carrying an additive manifest-parsing term M:
+    #   max( 6.745*S + F + M ,                              <- branch 1: load
+    #        2.667*S + F + 485*R + 2*O + 131_072 + M )       <- branch 2: iteration
+    # where S/R/O are three of the caps below that appear in the arithmetic
+    # (shared-strings bytes, rows, output bytes), F is load_workbook's ~2 MiB
+    # fixed overhead, and M is xlsx_max_content_types_bytes's own worst-case
+    # contribution (see that field's comment for the derivation and the
+    # updated branch-2 total/margin this displaces). See design.md D5 for the
+    # full per-term table.
+    #
+    # STANDING CONDITION (D5): this entire derivation assumes openpyxl's
+    # shared-strings/row reader (`openpyxl.xml.functions.iterparse`) runs on
+    # the CPython stdlib xml.etree.ElementTree backend (via defusedxml), not
+    # lxml. tests/unit/test_xlsx_bounds.py's backend-guard test enforces this
+    # (task 9.3) — if it ever fails, EVERY value below must be re-measured
+    # before being trusted again.
+    #
+    # Governed zip read (bytes ACTUALLY produced by chunked .read(), never
+    # ZipInfo.file_size): the M5 reference profile (220,000 rows x 12 cols)
+    # compresses at 46.8 B/row -> 10,296,000 B; 12 MiB admits it with 1.22x
+    # headroom. Tighter than the global upload_max_bytes, wired through
+    # _FORMAT_MAX_BYTES (RESIL-001 precedent, same as json_max_input_bytes).
+    xlsx_max_upload_bytes: int = 12_582_912  # 12 MiB
+    # XLSX-specific — replaces DOCX's ooxml_max_decompressed_bytes for THIS
+    # format only. Max expanded bytes of a workbook passing every object cap:
+    # S (6,291,456) + max rendered cells (3,050,403) x worst measured 48.8 B
+    # of worksheet XML per cell (148,859,666) + ~1,000,000 for styles/rels/
+    # theme = 156,151,122 B (148.9 MiB), rounded up to 176 MiB — the 18.2%
+    # gap is deliberate headroom for styles-heavy workbooks (NOT MEASURED).
+    xlsx_max_decompressed_bytes: int = 184_549_376  # 176 MiB
+    # Shared-strings materialisation, charged BEFORE load_workbook
+    # (xlsx_bounds.assert_shared_strings_within_bounds, design.md D1/D7).
+    # Unchanged from revision 1: two measured coefficients now apply, one per
+    # ceiling branch above — peak 6.745x (branch 1) and retained 2.667x
+    # (branch 2) of this cap's bytes, both reproduced at cap size on an
+    # independently-built fixture (M6a). Admits 314,572 unique 4-char or
+    # 112,347 unique 40-char strings (20 B / 56 B of XML per string, measured).
+    xlsx_max_shared_strings_bytes: int = 6_291_456  # 6 MiB
+    # 4R review BLOCKER 3: [Content_Types].xml itself was read whole and
+    # DOM-parsed with NO byte cap and NO element cap before this field
+    # existed — archive_bounds' cumulative-across-members cap does not stop
+    # ONE member (this manifest) from consuming the entire
+    # xlsx_max_decompressed_bytes budget while deflating to a tiny
+    # compressed size. xlsx_bounds.assert_shared_strings_within_bounds now
+    # reads [Content_Types].xml under a governed CHUNKED read capped here,
+    # AND an incremental element cap reusing ooxml_max_members (a manifest
+    # can never legitimately need more Override entries than the zip has
+    # members) — see xlsx_bounds.py's module docstring for the full
+    # mechanism. Derivation: a legitimate manifest needs at most
+    # ooxml_max_members (1024) Override entries; the longest realistic
+    # entry (a worksheet Override, PartName + ContentType) measures 139
+    # bytes, so 1024 such entries = 142,336 B; 524,288 (512 KiB) admits that
+    # with 3.68x headroom, while remaining four orders of magnitude below
+    # the 176 MiB decompressed-bytes cap the attack shape would otherwise
+    # ride to. Measured: a legitimate 1024-entry manifest of this shape
+    # costs 252,566 B (0.2409 MiB) of tracemalloc peak through this bounded
+    # path, 3 independent fresh-process trials, byte-identical — see
+    # reference/measurements.md APPENDIX M8 for the instrument and full
+    # reproduction. The M term below rounds this UP conservatively to
+    # 1,000,000 B for the ceiling arithmetic. See
+    # test_xlsx_memory_ceiling.py's
+    # test_oversized_manifest_is_rejected_before_its_peak_can_grow for the
+    # OVER-cap manifest driven through the SAME code path, confirming it is
+    # rejected before that peak can grow further — this citation was FALSE
+    # (the test did not exist) until the 4R review's scoped-fix-validator
+    # caught it (SCOPED-001); it is true now.
+    #
+    # CAVEAT (SCOPED-002, NOT closed by measurement — see APPENDIX M8's own
+    # "NOT MEASURED" section): this M8 figure covers ONLY the flat,
+    # 2-level-deep legitimate shape. The element cap counts every element
+    # at any depth (xlsx_bounds.py's `_resolve_shared_strings_part_name`),
+    # so the SAME 1024-element budget spent on deeply-nested wrapper
+    # elements instead of flat Override entries has NOT been separately
+    # measured — a reviewer's inferential estimate puts that worst case
+    # nearer ~10 MB (eroding branch 2's margin from 6.418% to ~3.6%). The
+    # declared M below is therefore a FLOOR for the measured legitimate
+    # shape, not a proven bound for every shape the element cap admits.
+    xlsx_max_content_types_bytes: int = 524_288  # 512 KiB
+    # Actually-iterated row cap (ProjectionBudget.charge_row, charged BEFORE
+    # any value in the row is rendered — regardless of whether C1 renders it,
+    # so the cap does not depend on a projection detail to stay safe).
+    # Post-M6 value: worst measured absolute per-row peak 432.3 B/row (M2b's
+    # ht="15" customHeight="1" s="0" customFormat="1" variant, deliberately
+    # kept over M6b's own 397.3 B/row measurement) + 50 B/rendered-line (41-byte
+    # str header + 8-byte list slot) = 485 B/row. NOT the ~250,000 D6 itself
+    # predicted: rows and output are coupled (each row adds one rendered line
+    # to the 2*O term), so the real exchange rate is 1,238.54 B/row, not 485 —
+    # see design.md D6 for the corrected derivation. 220,000 rows keeps
+    # branch 2's total inside the 300 MiB ceiling with 6.418% margin
+    # (revision 3, post-4R-review — see xlsx_max_content_types_bytes's own
+    # comment below for the additive M term this margin already accounts
+    # for; this was 6.74% pre-M and must not be quoted stale).
+    xlsx_max_rows: int = 220_000
+    # Bounds BOTH the D3 column-padding attack (a declared A1:XFD1048576
+    # dimension pads every emitted row to 16,384 values) and the row-index
+    # gap attack (1,048,576 rows synthesised from 496 bytes of XML) — these
+    # are allocation-TRAFFIC attacks, not peak-memory attacks, so this cap is
+    # unchanged from revision 1. Peak contribution is one padded row tuple:
+    # 8 B x 16,384 (the format's own column ceiling) = 131,072 B (the
+    # ceiling's trailing term). For POPULATED cells xlsx_max_output_bytes
+    # fires first (at 3,050,403 rendered cells); this cap is the only one
+    # that sees None-padded slots, which render to nothing under C1.
+    xlsx_max_cells: int = 8_000_000
+    # ProjectionBudget.charge_output, charged per rendered LINE, never the
+    # joined whole (design.md D5 — the whole-output UTF-8 encode is
+    # deliberately excluded; parse() returns str and never encodes the
+    # joined result). Measured C1 output 330.5 B/line at 12 columns => the
+    # reference profile needs 72,710,000 B; 80 MiB was revision 1's 1.15x
+    # headroom. Now counted TWICE in the ceiling (2*O: rendered-lines list +
+    # the "\n".join(...) duplicate) = 160 MiB of branch 2's total. Moved
+    # mechanically alongside xlsx_max_rows per D6's corrected 376.77 B/line
+    # exchange rate (1.14x the 330.5 B/line headroom factor, preserved).
+    xlsx_max_output_bytes: int = 83_886_080  # 80 MiB
+    # NOTE (design.md D5, revision 3): the 300 MiB declared ceiling
+    # (test_xlsx_memory_ceiling.py, 314_572_800 B) is a max() over the TWO
+    # branches in the comment block above, checked PER SHAPE — never a sum.
+    # At the shipped caps branch 2 (iteration) out-weighs branch 1 (load) by
+    # 6.60x, so branch 2 is the usual binding constraint EXCEPT for a
+    # large-shared-strings/few-row workbook (M1's 4,700,000-string, 2-row
+    # shape), which is precisely why the ceiling test carries a dedicated
+    # branch-1-binding corpus entry (task 7.2) — a ceiling test that only
+    # exercises ordinary/dense workbooks would pass VACUOUSLY, never
+    # touching branch 1's coefficient.
+    #
+    # REVISION 3 (4R review BLOCKER 3): a new additive term M
+    # (xlsx_max_content_types_bytes's worst-case contribution, measured
+    # 252,566 B at 1024 elements — reference/measurements.md APPENDIX M8 —
+    # rounded conservatively to 1,000,000 B / 1 MiB for the ceiling
+    # arithmetic — see that field's own comment) is now ADDED to both
+    # branches, NOT silently absorbed into the existing margin. Branch 2's
+    # total moves from 293,382,545 B (279.79 MiB) to 294,382,545 B
+    # (280.74 MiB); margin moves from 21,190,255 B (6.74%) to 20,190,255 B
+    # (6.418%) — reported explicitly, per the reviewing agent's own
+    # instruction. M is disjoint from S/R/O in the SAME sense M6 proved
+    # for the load/iteration split (it is fully paid and released BEFORE
+    # `load_workbook` is ever called, well before either branch's dominant
+    # allocations begin) — but that disjointness has NOT been separately
+    # re-verified with M6-level rigour, so it is added ADDITIVELY here as
+    # the conservative choice rather than asserted disjoint on reasoning
+    # alone.
+
     @field_validator("storage_endpoint_url", mode="before")
     @classmethod
     def _coerce_empty_endpoint_to_none(cls, v: Any) -> Any:
