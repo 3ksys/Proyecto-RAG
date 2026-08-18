@@ -13,6 +13,14 @@ This test is the drift gate: it runs over the REAL, live ``_REGISTRY`` (not a
 fake), so CI fails the moment a registered format lacks proper metadata,
 instead of shipping a 65-char raw MIME type as a label with no file-picker
 ``accept`` filter.
+
+4R review CRITICAL 7 extends this same drift gate to ``_FORMAT_MAX_BYTES``:
+each entry there names a ``Settings`` ATTRIBUTE (a string), not a value —
+nothing previously verified that name actually resolves. A typo makes
+``resolve_max_bytes`` raise ``AttributeError`` and 500 the ``/formats``
+endpoint, with every OTHER test in the suite still green (this exact class
+of bug is what made XLSX's `_FORMAT_MAX_BYTES` entry ship with zero tests
+in the first place).
 """
 
 from __future__ import annotations
@@ -50,3 +58,37 @@ def test_format_meta_has_no_stale_entries_beyond_the_registry() -> None:
 
     stale = set(_FORMAT_META) - set(_REGISTRY)
     assert not stale, f"_FORMAT_META has stale entries not in the registry: {sorted(stale)}"
+
+
+def test_format_max_bytes_entries_reference_real_registered_types_and_real_settings_fields() -> (
+    None
+):
+    """4R review CRITICAL 7: every ``_FORMAT_MAX_BYTES`` entry must (a) key
+    a content_type that is actually registered, and (b) name a ``Settings``
+    attribute that actually exists — a wrong attribute name here makes
+    ``resolve_max_bytes`` raise ``AttributeError`` and 500 the ``/formats``
+    endpoint while every other test in the suite (which never calls
+    ``resolve_max_bytes`` with THIS specific content_type) stays green.
+    """
+    from mobeats_kb.api.schemas.formats import _FORMAT_MAX_BYTES
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.parsers.parser_factory import _REGISTRY
+
+    assert _FORMAT_MAX_BYTES, "must not be vacuously empty (RELI-003 non-vacuity guard)"
+
+    unregistered = set(_FORMAT_MAX_BYTES) - set(_REGISTRY)
+    assert not unregistered, (
+        f"_FORMAT_MAX_BYTES has entries for unregistered types: {sorted(unregistered)}"
+    )
+
+    settings = get_settings()
+    for content_type, attr_name in _FORMAT_MAX_BYTES.items():
+        assert hasattr(settings, attr_name), (
+            f"_FORMAT_MAX_BYTES[{content_type!r}] names Settings attribute "
+            f"{attr_name!r}, which does not exist — resolve_max_bytes would "
+            "raise AttributeError and 500 the /formats endpoint"
+        )
+        own_cap = getattr(settings, attr_name)
+        assert isinstance(own_cap, int) and own_cap > 0, (
+            f"Settings.{attr_name} must be a positive int byte cap, got {own_cap!r}"
+        )

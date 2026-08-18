@@ -9,7 +9,7 @@
 | Último release | **`v0.11.0`** — confiabilidad: integración real en CI, retrieval híbrido destrabado en AWS, logout server-side |
 | Trabajo posterior al tag | 5 cambios **mergeados y desplegados** en AWS `dev` (ver §1.1): gestión de fuentes (×2), detección de duplicados, saneamiento NUL + logging del worker, y redacción de credenciales + rotación del token de Valkey — más 1 cambio adicional (`ingest-markdown-json-and-decompression-bound`) con código completo y gates verdes pero **sin commitear** (ver §1.1) |
 | Entornos vivos | **AWS `dev`** (EKS privado, servicios managed, frontend público con Cognito) ✅ · **local** (Docker Desktop K8s — Path A y Path B) ✅ |
-| Próximo | Camino a **producción** (`main`): `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC. En el backlog inmediato: nuevos tipos de archivo en la ingesta (MD/JSON → XLSX/PPTX → OCR) y el re-triage de los findings informativos diferidos |
+| Próximo | Camino a **producción** (`main`): `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC. En el backlog inmediato: nuevos tipos de archivo en la ingesta (MD/JSON/XLSX → PPTX → OCR; XLSX con código completo y gates verdes pero **sin commitear**, ver `ingest-xlsx-source-type`) y el re-triage de los findings informativos diferidos |
 
 > Este documento describe **lo que existe y corre HOY**. La arquitectura objetivo (destino
 > final cloud-agnostic) vive en [`mobeats-knowledgebase-architecture.md`](mobeats-knowledgebase-architecture.md).

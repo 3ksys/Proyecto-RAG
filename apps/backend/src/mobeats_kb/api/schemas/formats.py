@@ -40,6 +40,14 @@ _FORMAT_META: dict[str, tuple[str, tuple[str, ...]]] = {
     # gate runs over the live registry and would fail on a registry key with
     # no metadata even transiently.
     "application/json": ("JSON Document", (".json",)),
+    # ingest-xlsx-source-type: added in the SAME commit as the matching
+    # parser_factory.py `_REGISTRY` entry — test_formats_contract.py's drift
+    # gate runs over the live registry and would fail on a registry key with
+    # no metadata even transiently.
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": (
+        "Excel Spreadsheet (XLSX)",
+        (".xlsx",),
+    ),
 }
 
 # review Unit 2 (RESIL-001): content_type -> the Settings attribute name for
@@ -55,6 +63,9 @@ _FORMAT_META: dict[str, tuple[str, tuple[str, ...]]] = {
 # the global cap alone.
 _FORMAT_MAX_BYTES: dict[str, str] = {
     "application/json": "json_max_input_bytes",
+    # ingest-xlsx-source-type: xlsx_max_upload_bytes (12 MiB) is tighter than
+    # the global upload_max_bytes — same RESIL-001 rationale as json above.
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx_max_upload_bytes",
 }
 
 

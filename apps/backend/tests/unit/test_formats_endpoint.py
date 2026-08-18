@@ -225,3 +225,44 @@ def test_get_formats_lists_application_json_with_its_own_stricter_max_bytes() ->
         )
     finally:
         _cleanup()
+
+
+def test_get_formats_lists_xlsx_with_its_own_stricter_max_bytes() -> None:
+    """ingest-xlsx-source-type + 4R review CRITICAL 7: the new
+    `_FORMAT_MAX_BYTES` XLSX entry changes what
+    `GET /projects/{id}/sources/formats` advertises AND moves the upload
+    413 threshold — this was previously PINNED for text/markdown and
+    application/json (the two tests immediately above) but had ZERO tests
+    for XLSX. A wrong attribute name in `_FORMAT_MAX_BYTES` makes
+    `resolve_max_bytes` raise `AttributeError` and 500 this endpoint with
+    the rest of the suite green — this test is what would have caught
+    that."""
+    claims = _make_claims()
+    client = _make_client_with_real_registry(claims)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources/formats", headers=_BEARER)
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+
+        by_content_type = {f["content_type"]: f for f in body["formats"]}
+
+        xlsx_mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        assert xlsx_mime in by_content_type, (
+            f"{xlsx_mime!r} missing from /formats — got {sorted(by_content_type)}"
+        )
+        entry = by_content_type[xlsx_mime]
+        assert entry["label"], f"{xlsx_mime!r} has an empty label"
+        assert entry["extensions"] == [".xlsx"]
+
+        settings = get_settings()
+        assert settings.xlsx_max_upload_bytes < settings.upload_max_bytes, (
+            "this test's premise (XLSX's own cap is STRICTER than the global "
+            "cap) requires xlsx_max_upload_bytes < upload_max_bytes"
+        )
+        assert entry["max_bytes"] == settings.xlsx_max_upload_bytes, (
+            f"{xlsx_mime!r}'s reported max_bytes ({entry['max_bytes']}) must be its OWN, "
+            f"stricter cap ({settings.xlsx_max_upload_bytes}), not the global "
+            f"upload_max_bytes ({settings.upload_max_bytes})"
+        )
+    finally:
+        _cleanup()

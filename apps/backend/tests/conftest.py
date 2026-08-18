@@ -50,6 +50,22 @@ from tests.support.integration_gate import (
 from tests.support.opensearch_endpoint import opensearch_endpoint
 from tests.support.s3_endpoint import s3_endpoint
 
+# ingest-xlsx-source-type (design.md D5 STANDING CONDITION): NO
+# `OPENPYXL_LXML` forcing needed here. `openpyxl/xml/functions.py` imports
+# `iterparse` from stdlib `xml.etree.ElementTree` OUTSIDE the `if LXML:`
+# branch, then substitutes `defusedxml.ElementTree.iterparse` (same stdlib
+# function under the hood) — `lxml` supplies only `Element`/`fromstring`/
+# `tostring`/etc., never `iterparse`. Both the shared-strings and row-
+# streaming paths use `iterparse` exclusively, so the streaming backend is
+# stdlib ElementTree regardless of `openpyxl.LXML` (already `True` here —
+# `lxml` is a transitive dependency of `python-docx`). Re-measured live in
+# THIS environment with `lxml` importable: every cap coefficient reproduced
+# within noise (reference/measurements.md APPENDIX M7). An earlier revision
+# forced `OPENPYXL_LXML=False` before this was known — removed as a no-op
+# (see xlsx_parser.py's module docstring for the full mechanism and
+# `tests/unit/test_xlsx_bounds.py`'s backend-guard test for the actual
+# runtime assertion, which checks the node type `iterparse` yields).
+
 DEFAULT_KID = "test-key"
 DEFAULT_JWKS_URI = "https://idp.test/realms/mobeats/protocol/openid-connect/certs"
 
