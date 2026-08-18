@@ -104,6 +104,48 @@ describe("ConfidenceBadge", () => {
     expect(badge?.className).toMatch(/transition-colors/);
   });
 
+  // --- tabular-aggregation-guard D4/spec confidence-badge-mapea-float-a-color-y-label:
+  // label wording names retrieval/search agreement, NOT answer-quality "confianza" ---
+
+  it("test_confidence_badge_label_wording_names_search_agreement_not_confianza", () => {
+    const { container: highC } = render(<ConfidenceBadge confidence={0.82} />);
+    const highBadge = highC.querySelector("[data-testid='confidence-badge']") as HTMLElement;
+    const midC = render(<ConfidenceBadge confidence={0.55} />).container;
+    const midBadge = midC.querySelector("[data-testid='confidence-badge']") as HTMLElement;
+    const lowC = render(<ConfidenceBadge confidence={0.25} />).container;
+    const lowBadge = lowC.querySelector("[data-testid='confidence-badge']") as HTMLElement;
+
+    // Must NOT read as an answer-quality assessment ("Alta/Media/Baja confianza").
+    expect(highBadge?.textContent).not.toMatch(/confianza/i);
+    expect(midBadge?.textContent).not.toMatch(/confianza/i);
+    expect(lowBadge?.textContent).not.toMatch(/confianza/i);
+
+    // Must name retrieval/search agreement instead.
+    expect(highBadge?.textContent).toMatch(/concordancia|coincidencia|acuerdo/i);
+    expect(midBadge?.textContent).toMatch(/concordancia|coincidencia|acuerdo/i);
+    expect(lowBadge?.textContent).toMatch(/concordancia|coincidencia|acuerdo/i);
+  });
+
+  it("test_confidence_badge_thresholds_variant_and_testid_unchanged_after_relabel", () => {
+    // Thresholds, data-variant, data-testid, and the 0.0/null branches stay unchanged.
+    const { container: highC } = render(<ConfidenceBadge confidence={0.7} />);
+    expect(highC.querySelector("[data-variant='high']")).not.toBeNull();
+
+    const { container: midC } = render(<ConfidenceBadge confidence={0.4} />);
+    expect(midC.querySelector("[data-variant='medium']")).not.toBeNull();
+
+    const { container: lowC } = render(<ConfidenceBadge confidence={0.39} />);
+    expect(lowC.querySelector("[data-variant='low']")).not.toBeNull();
+
+    const { container: zeroC } = render(<ConfidenceBadge confidence={0.0} />);
+    expect(zeroC.querySelector("[data-variant='low']")).not.toBeNull();
+    expect(zeroC.querySelector("[data-variant='none']")).toBeNull();
+
+    const { container: nullC } = render(<ConfidenceBadge confidence={null} />);
+    expect(nullC.querySelector("[data-variant='none']")).not.toBeNull();
+    expect(screen.getAllByTestId("confidence-badge").length).toBeGreaterThan(0);
+  });
+
   it("test_confidence_badge_uses_semantic_token_classes_not_hardcoded_colors", () => {
     // After restyle: classes should reference semantic tokens (bg-danger, bg-success, etc.)
     // NOT hardcoded Tailwind palette classes like bg-green-100, bg-yellow-100, bg-red-100

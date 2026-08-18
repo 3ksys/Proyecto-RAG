@@ -129,7 +129,7 @@ export function ChatPanel({ projectId, onContextChange }: ChatPanelProps) {
             <MessageBubble
               answer={msg.response.answer}
               sources={msg.response.sources}
-              confidence={msg.response.confidence}
+              confidence={msg.response.retrieval_agreement ?? msg.response.confidence}
               usage={msg.response.usage}
             />
             {/* Follow-up chips below the latest answer only (T3-09) */}

@@ -25,10 +25,10 @@
     "send": "Send",
     "noAnswer": "No answer available",
     "confidence": {
-      "high": "High confidence",
-      "medium": "Medium confidence",
-      "low": "Low confidence",
-      "noData": "No confidence data"
+      "high": "High search agreement",
+      "medium": "Medium search agreement",
+      "low": "Low search agreement",
+      "noData": "No data"
     },
     "sources": "Sources",
     "chunk": "Chunk"
