@@ -1,12 +1,23 @@
 # Spec: rag-graph
 
 > **Capability:** `rag-graph`
-> **Origen:** `openspec/changes/bloque-5-rag-engine/specs/rag-graph/spec.md` — única fuente
-> que toca esta capability; su único bloque de operación es `## ADDED Requirements`.
+> **Origen:** `openspec/changes/bloque-5-rag-engine/specs/rag-graph/spec.md` — fuente original
+> de esta capability; su único bloque de operación era `## ADDED Requirements`.
 > **Merge:** realizado al archivar `bloque-5-rag-engine`. Copia literal de los requirements: no se
 > reescribió, reordenó ni tradujo nada. El encabezado de operación delta
 > `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de testing (Strict TDD)` (antes de los requirements)
+>
+> **Segundo change que modificó esta capability:**
+> `openspec/changes/tabular-aggregation-guard/specs/rag-graph/spec.md` (`## MODIFIED
+> Requirements`), archivado el 2026-08-18. Modificó `ragstate-typeddict-define-el-contrato-del-grafo`
+> (nuevo valor `intent="aggregate"`, campos `guard_decision`/`source_formats`),
+> `query-analyzer-clasifica-intent-y-extrae-filtros` (enum + tiebreak de under-refusal),
+> `route-functions-son-puras-y-deterministas` (nueva función `route_after_guard`; incluye una
+> errata corregida por revisión post-apply — ver la nota "Errata" dentro del requirement), y
+> `confidence-heuristica-rrf-en-state` (override a `None` en el path de rechazo). Preservó
+> todos los demás requirements sin cambios. Ver
+> `sdd/tabular-aggregation-guard/archive-report` (Engram) para evidencia completa.
 
 | Campo | Valor |
 |-------|-------|
@@ -62,25 +73,36 @@ con los tipos indicados:
 - `project_id: str` — identificador del proyecto (del body del request)
 - `org_id: str` — identificador de la organizacion (del claim JWT, para RLS y OpenSearch)
 - `top_k: int` — cantidad de chunks a recuperar (default 10 en el use case)
-- `intent: str` — clasificacion del `query_analyzer`: `"query"` o `"validate"`
+- `intent: str` — clasificacion del `query_analyzer`: `"query"`, `"validate"`, o `"aggregate"`
+  (agregado por `tabular-aggregation-guard`)
 - `filters: dict` — filtros extras extraidos por el `query_analyzer` (ej. `source_type`)
 - `semantic_hits: list` — resultado de `RetrievalPort.semantic_search` (lista de `RetrievedChunk`)
 - `lexical_hits: list` — resultado de `SearchPort.lexical_search` (lista de dicts)
 - `reranked_chunks: list` — resultado del nodo `reranker`: **lista de `RetrievedChunk`** (frozen dataclass: `chunk_id`, `text`, `source_url`, `chunk_index`, `score`), ordenada por RRF. Acceso por ATRIBUTO (`c.source_url`), NO por dict. El `rrf_score` se usa solo para ordenar y para `confidence`; NO se almacena en el chunk (reconciliacion con `hybrid-search-fusion` — gana la implementacion de F3)
-- `answer: str | None` — respuesta generada por el `generator` (solo path query)
-- `sources: list[dict]` — citas: lista de `{"source_url": str, "chunk_index": int}` (D-citas)
-- `confidence: float | None` — heuristica de retrieval AD-005: `min(1.0, top1_rrf / NORM)` donde `NORM = 2/(k+1)` con k=60; `0.0` si no hay hits; `None` antes del reranker
+- `answer: str | None` — respuesta generada por el `generator`, o el texto de rechazo generado
+  por `aggregate_decline` (path query/aggregate)
+- `sources: list[dict]` — citas: lista de `{"source_url": str, "chunk_index": int}` (D-citas);
+  `[]` en el path de rechazo
+- `confidence: float | None` — heuristica de retrieval AD-005: `min(1.0, top1_rrf / NORM)` donde `NORM = 2/(k+1)` con k=60; `0.0` si no hay hits; `None` antes del reranker; tambien `None` cuando el grafo resuelve por el path de rechazo de `aggregate-query-guard`
 - `is_valid: bool | None` — resultado del `validator` (solo path validate)
 - `issues: list[str]` — lista de problemas detectados por el `validator`
+- `guard_decision: str` — decision del nodo `aggregate_guard`: `"decline"` o `"proceed"`
+  (agregado por `tabular-aggregation-guard`; solo poblado cuando `intent == "aggregate"`)
+- `source_formats: list[str]` — content types de las fuentes presentes en `reranked_chunks`,
+  usado por el guard y por telemetria (agregado por `tabular-aggregation-guard`)
 
 MUST NOT incluir campos adicionales no listados. `total=False` permite actualizaciones
 parciales por nodo (patron LangGraph).
+
+(Previamente: `intent` solo aceptaba `"query"` o `"validate"`; no existian los campos
+`guard_decision` ni `source_formats`; `confidence` no tenia un path de override a `None`
+fuera del caso "antes del reranker".)
 
 #### Scenario: RAGState tiene todos los campos requeridos con los tipos correctos
 
 - **GIVEN** el modulo `mobeats_kb.rag.state` importado
 - **WHEN** se inspecciona `RAGState.__annotations__`
-- **THEN** contiene exactamente los 15 campos listados (question, project_id, org_id, top_k, intent, filters, semantic_hits, lexical_hits, reranked_chunks, answer, sources, confidence, is_valid, issues)
+- **THEN** contiene exactamente los 17 campos listados (question, project_id, org_id, top_k, intent, filters, semantic_hits, lexical_hits, reranked_chunks, answer, sources, confidence, is_valid, issues, guard_decision, source_formats)
 - **AND** `RAGState` es subclase de `TypedDict` (verificable con `issubclass(RAGState, dict)`)
 - _Verificacion pytest:_ `test_ragstate_has_all_required_fields`
 
@@ -91,6 +113,20 @@ parciales por nodo (patron LangGraph).
 - **THEN** el estado resultante contiene tanto los campos originales como los nuevos
 - **AND** no lanza `TypeError` ni `KeyError`
 - _Verificacion pytest:_ `test_ragstate_accepts_partial_update`
+
+#### Scenario: RAGState acepta intent="aggregate" (new)
+
+- **GIVEN** una actualizacion de estado `{"intent": "aggregate"}`
+- **WHEN** se inspecciona el estado
+- **THEN** `state["intent"] == "aggregate"` sin lanzar excepcion
+- _Verificacion pytest:_ `tests/unit/rag/test_query_analyzer_node.py`, `tests/unit/rag/test_aggregate_guard_node.py`
+
+#### Scenario: RAGState acepta guard_decision y source_formats junto a los campos existentes (new)
+
+- **GIVEN** un state inicial con los campos originales de query/validate
+- **WHEN** se hace `s.update({"guard_decision": "decline", "source_formats": ["application/json"]})`
+- **THEN** el estado resultante contiene ambos campos nuevos junto con los originales, sin error
+- _Verificacion pytest:_ `tests/unit/rag/test_aggregate_guard_telemetry.py`
 
 ---
 
@@ -149,26 +185,56 @@ un dict con la actualizacion parcial del state.
 
 ### Requirement: route-functions-son-puras-y-deterministas
 
-Las funciones de ruteo `route_by_intent(state: RAGState) -> str` y
-`route_after_rerank(state: RAGState) -> str` MUST:
+Las funciones de ruteo `route_by_intent(state: RAGState) -> str`,
+`route_after_rerank(state: RAGState) -> str`, y `route_after_guard(state: RAGState) -> str`
+(agregada por `tabular-aggregation-guard`) MUST:
 
-- Ser funciones puras (sin efectos laterales, sin I/O, sin llamadas async).
-- `route_by_intent` MUST retornar `"retriever"` para cualquier valor de `state["intent"]`
-  (tanto `"query"` como `"validate"` ambos van al retriever primero — el ruteo real ocurre
-  despues del reranker).
-- `route_after_rerank` MUST retornar `"generator"` si `state["intent"] == "query"` y
-  `"validator"` si `state["intent"] == "validate"`. Para cualquier otro valor MUST lanzar
-  `ValueError`.
+- Ser funciones puras (sin efectos laterales, sin I/O, sin llamadas async) — cada decision de
+  ruteo MUST ser expresable como funcion pura del estado ya registrado.
+- `route_by_intent` MUST retornar `"retriever"` para cualquier valor de `state["intent"]`,
+  incluyendo `"aggregate"` (el ruteo real ocurre despues del reranker).
 - Ser importables desde `mobeats_kb.rag.graph`.
 
-#### Scenario: route_by_intent siempre rutea al retriever
+La tabularidad de la fuente solo se conoce DESPUES de un lookup async de source-format, que
+una funcion de ruteo pura no puede ejecutar. El mecanismo se divide por lo tanto en DOS
+funciones puras mas un nodo, en este orden: `route_after_rerank` rutea SOLO por INTENT,
+enviando `"aggregate"` a un valor de ruteo distinto (el nodo `aggregate_guard`)
+INCONDICIONALMENTE — no consulta tabularidad en absoluto. El nodo `aggregate_guard` ejecuta
+el lookup de source-format y registra su decision en `state["guard_decision"]`.
+`route_after_guard` rutea entonces SOLO sobre esa decision registrada (tambien pura) para
+elegir entre el path de rechazo y `"generator"`.
 
-- **GIVEN** `state_query = {"intent": "query"}` y `state_validate = {"intent": "validate"}`
-- **WHEN** `route_by_intent(state_query)` y `route_by_intent(state_validate)`
-- **THEN** ambos retornan `"retriever"`
+`route_after_rerank` MUST retornar `"generator"` si `state["intent"] == "query"`, `"validator"`
+si `state["intent"] == "validate"`, y el valor de ruteo del guard node si
+`state["intent"] == "aggregate"`. Para cualquier otro valor MUST lanzar `ValueError`.
+`route_after_guard` MUST retornar el valor de ruteo del rechazo cuando la decision registrada
+es `"decline"`, y `"generator"` cuando es `"proceed"` — para cualquier otra decision registrada
+MUST lanzar `ValueError`. El resultado END-TO-END observable desde `build_graph().ainvoke()`
+MUST ser: una pregunta agregada sobre una fuente tabular es rechazada; una pregunta agregada
+sobre una fuente no tabular llega al generator (exposicion registrada, no rechazada — ver la
+spec `aggregate-query-guard`).
+
+**Errata (corregida durante la revision post-apply, hallazgo `RELI-001` del 4R):** una
+revision anterior de este requirement — desde entonces corregida — describia la tabularidad
+como resuelta ANTES de `route_after_rerank` y registrada en el state antes de que corriera.
+Eso es imposible para una funcion pura dado un lookup async, y no coincidia con la
+implementacion entregada. El error de redaccion fue introducido por el orquestador en su
+propio pase de reconciliacion post-apply, no por `sdd-apply`; se preserva esta nota porque
+documenta que el codigo tenia razon y el papel estaba mal.
+
+(Previamente: `route_after_rerank` retornaba `"generator"` para `"query"`, `"validator"` para
+`"validate"`, y lanzaba `ValueError` para cualquier otro valor; no existia `route_after_guard`
+ni el nodo `aggregate_guard`.)
+
+#### Scenario: route_by_intent siempre rutea al retriever, incluyendo aggregate (extended)
+
+- **GIVEN** `state_query = {"intent": "query"}`, `state_validate = {"intent": "validate"}`,
+  `state_aggregate = {"intent": "aggregate"}`
+- **WHEN** `route_by_intent` es llamado en cada uno
+- **THEN** los tres retornan `"retriever"`
 - _Verificacion pytest:_ `test_route_by_intent_always_goes_to_retriever`
 
-#### Scenario: route_after_rerank rutea a generator o validator segun intent
+#### Scenario: route_after_rerank rutea a generator o validator segun intent (unchanged)
 
 - **GIVEN** `state_query = {"intent": "query"}` y `state_validate = {"intent": "validate"}`
 - **WHEN** `route_after_rerank(state_query)` y `route_after_rerank(state_validate)`
@@ -176,12 +242,46 @@ Las funciones de ruteo `route_by_intent(state: RAGState) -> str` y
 - _Verificacion pytest:_ `test_route_after_rerank_query_goes_to_generator`
 - _Verificacion pytest:_ `test_route_after_rerank_validate_goes_to_validator`
 
-#### Scenario: route_after_rerank con intent desconocido lanza ValueError
+#### Scenario: route_after_rerank rutea intent=aggregate al guard node incondicionalmente (new)
+
+- **GIVEN** `state_aggregate = {"intent": "aggregate"}` — sin señal de tabularidad presente ni necesaria
+- **WHEN** `route_after_rerank(state_aggregate)`
+- **THEN** retorna el valor de ruteo del guard node, distinto de `"generator"` y `"validator"`,
+  SIN IMPORTAR ninguna informacion de fuente tabular (que aun no existe en este punto)
+- _Verificacion pytest:_ `tests/unit/rag/test_build_graph.py`
+
+#### Scenario: route_after_guard rutea una decision decline al path de rechazo (new)
+
+- **GIVEN** `state_declined = {"guard_decision": "decline"}` (seteado por el nodo `aggregate_guard`
+  tras su lookup)
+- **WHEN** `route_after_guard(state_declined)`
+- **THEN** retorna el valor de ruteo del rechazo
+- _Verificacion pytest:_ `tests/unit/rag/test_build_graph.py`
+
+#### Scenario: route_after_guard rutea una decision proceed a generator, incluyendo aggregates no tabulares (new)
+
+- **GIVEN** `state_proceed = {"guard_decision": "proceed"}` (seteado por el guard node — p. ej.
+  porque la fuente recuperada es no tabular, o content_type desconocido/ausente, o el lookup se
+  degrado por D3 fail-open)
+- **WHEN** `route_after_guard(state_proceed)`
+- **THEN** retorna `"generator"` — asi es como una pregunta agregada sobre una fuente no tabular
+  llega al generator end-to-end (exposicion registrada, no rechazada, no un defecto que este
+  cambio corrija)
+- _Verificacion pytest:_ `tests/unit/rag/test_build_graph.py`
+
+#### Scenario: route_after_rerank con intent desconocido lanza ValueError (unchanged)
 
 - **GIVEN** `state_unknown = {"intent": "unknown_intent"}`
 - **WHEN** `route_after_rerank(state_unknown)`
 - **THEN** lanza `ValueError` con un mensaje que menciona el intent recibido
 - _Verificacion pytest:_ `test_route_after_rerank_unknown_intent_raises_value_error`
+
+#### Scenario: route_after_guard con decision desconocida lanza ValueError (new)
+
+- **GIVEN** `state_unknown_decision = {"guard_decision": "something_else"}`
+- **WHEN** `route_after_guard(state_unknown_decision)`
+- **THEN** lanza `ValueError` con un mensaje que menciona la decision recibida
+- _Verificacion pytest:_ `tests/unit/rag/test_build_graph.py`
 
 ---
 
@@ -197,7 +297,7 @@ el esquema:
   "input_schema": {
     "type": "object",
     "properties": {
-      "intent": {"type": "string", "enum": ["query", "validate"]},
+      "intent": {"type": "string", "enum": ["query", "validate", "aggregate"]},
       "filters": {"type": "object"}
     },
     "required": ["intent"]
@@ -205,12 +305,24 @@ el esquema:
 }
 ```
 
-El nodo MUST retornar `{"intent": resultado["intent"], "filters": resultado.get("filters", {})}`.
+El nodo MUST retornar `{"intent": resultado["intent"], "filters": resultado.get("filters", {})}`
+para los tres valores de intent (`"query"`, `"validate"`, `"aggregate"`); no se introduce una
+segunda llamada al LLM. El `_SYSTEM_PROMPT` MUST incluir la definicion de `"aggregate"` (una
+pregunta que requiere sumar, contar, promediar u operar sobre TODAS las filas de una fuente,
+no sobre una fila o un filtro puntual) y un tiebreak obligatorio: una pregunta que solo
+CONTIENE una palabra con sonido agregado ("total", "cuantos") pero identifica una fila o un
+filtro puntual MUST clasificarse `"query"`, no `"aggregate"` — el sesgo por defecto ante
+ambigüedad es hacia el under-refusal (favorecer responder), porque sobre-rechazar es el
+riesgo mas severo de esta capability (ver spec `aggregate-query-guard`).
+
 MUST NOT acceder a `infrastructure` ni al SDK `anthropic` directamente. El nodo depende
 exclusivamente del `LLMPort` inyectado.
 
 Si `llm.generate_tool` lanza `LLMUnavailableError` o `LLMResponseError`, el error
 MUST propagarse sin capturarlo (fail-closed — el router lo maneja).
+
+(Previamente: el enum `intent` del tool `analyze_query` era `["query", "validate"]` solamente;
+no existia el tiebreak de under-refusal porque `"aggregate"` no existia.)
 
 #### Scenario: query_analyzer clasifica intent=query y extrae filtros vacios
 
@@ -244,6 +356,24 @@ MUST propagarse sin capturarlo (fail-closed — el router lo maneja).
 - **WHEN** `result = await query_analyzer_node(state)`
 - **THEN** `result["filters"] == {}` (no lanza KeyError)
 - _Verificacion pytest:_ `test_query_analyzer_defaults_filters_to_empty_dict`
+
+#### Scenario: query_analyzer clasifica intent=aggregate para una pregunta de total (new)
+
+- **GIVEN** un `LLMPort` mock cuyo `generate_tool` retorna `{"intent": "aggregate", "filters": {}}`
+  para "¿Cuál es el total de débitos del período?"
+- **WHEN** `result = await query_analyzer_node(state)`
+- **THEN** `result["intent"] == "aggregate"`
+- _Verificacion pytest:_ `tests/unit/rag/test_query_analyzer_node.py`
+
+#### Scenario: query_analyzer aplica el tiebreak de under-refusal para preguntas ambiguas (new)
+
+- **GIVEN** un `LLMPort` mock cuyo `generate_tool` retorna `{"intent": "query", "filters": {}}`
+  para "¿Cuál es el total en la fila con Registro 45?" (contiene "total" pero identifica una
+  sola fila)
+- **WHEN** `result = await query_analyzer_node(state)`
+- **THEN** `result["intent"] == "query"`, no `"aggregate"`, y la pregunta NO se rutea al path
+  de rechazo
+- _Verificacion pytest:_ `tests/unit/rag/test_query_analyzer_node.py`
 
 ---
 
@@ -390,11 +520,22 @@ en la spec `hybrid-search-fusion`) y estar disponible en el state antes de que e
 
 - `confidence = min(1.0, top1_rrf_score / NORM)` donde `NORM = 2 / (60 + 1)` (AD-005).
 - Si `reranked_chunks` esta vacio: `confidence = 0.0`.
-- `confidence` MUST ser de tipo `float` (nunca `None` despues del reranker).
+- Este valor mide el acuerdo de fusion de retrieval (retrieval-fusion agreement) entre el
+  ranking semantico y lexical de su chunk top-1; MUST NOT ser documentado ni consumido como
+  una medida de correccion de la respuesta o de suficiencia de contexto (ver spec
+  `aggregate-query-guard`).
+- Cuando el grafo resuelve por el path de rechazo (intent agregado sobre fuente tabular), el
+  `confidence` final del grafo MUST ser `None`, sobreescribiendo lo que haya computado el
+  reranker — el rechazo MUST NOT mostrar un badge numerico.
+- Fuera del path de rechazo, `confidence` MUST seguir siendo de tipo `float` (nunca `None`)
+  despues del reranker.
 - El `generator` NO recalcula `confidence`; simplemente lo incluye en el state resultante
   del grafo junto con `answer` y `sources`.
 
-#### Scenario: grafo en path query incluye confidence float en el state final
+(Previamente: `confidence` era siempre un `float` despues del reranker en cualquier path, sin
+semantica documentada y sin override para ningun path de rechazo.)
+
+#### Scenario: grafo en path query incluye confidence float en el state final (unchanged)
 
 - **GIVEN** un grafo completo (`build_graph`) con un nodo reranker fake que setea `confidence=0.75`
 - **AND** un state inicial de query
@@ -403,7 +544,7 @@ en la spec `hybrid-search-fusion`) y estar disponible en el state antes de que e
 - **AND** `type(result["confidence"]) is float`
 - _Verificacion pytest:_ `test_graph_query_path_includes_confidence_float`
 
-#### Scenario: grafo en path query sin hits retorna confidence=0.0
+#### Scenario: grafo en path query sin hits retorna confidence=0.0 (unchanged)
 
 - **GIVEN** un grafo completo con nodo reranker fake que setea `confidence=0.0` y `reranked_chunks=[]`
 - **AND** un estado inicial de query
@@ -411,6 +552,13 @@ en la spec `hybrid-search-fusion`) y estar disponible en el state antes de que e
 - **THEN** `result["confidence"] == 0.0`
 - **AND** `result["answer"]` declara falta de contexto (no es None ni string vacio)
 - _Verificacion pytest:_ `test_graph_query_path_with_no_hits_returns_zero_confidence`
+
+#### Scenario: path de rechazo sobreescribe confidence a None (new)
+
+- **GIVEN** un grafo donde el analyzer fake setea `intent="aggregate"` sobre una fuente tabular
+- **WHEN** `result = await graph.ainvoke(state)`
+- **THEN** `result["confidence"] is None`, sin importar lo que haya computado el reranker
+- _Verificacion pytest:_ `tests/unit/rag/test_build_graph.py`
 
 ---
 

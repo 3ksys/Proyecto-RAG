@@ -1,12 +1,21 @@
 # Spec: chat-query
 
 > **Capability:** `chat-query`
-> **Origen:** `openspec/changes/bloque-6-frontend/specs/chat-query/spec.md` — única fuente
-> que toca esta capability; su único bloque de operación es `## ADDED Requirements`.
+> **Origen:** `openspec/changes/bloque-6-frontend/specs/chat-query/spec.md` — fuente original de
+> esta capability; su único bloque de operación era `## ADDED Requirements`.
 > **Merge:** realizado al archivar `bloque-6-frontend`. Copia literal de los requirements: no se
 > reescribió, reordenó ni tradujo nada. El encabezado de operación delta
 > `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de testing (Strict TDD — frontend)` (antes de los requirements)
+>
+> **Segundo change que modificó esta capability:**
+> `openspec/changes/tabular-aggregation-guard/specs/chat-query/spec.md`, archivado el
+> 2026-08-18. Agregó el requirement `aggregate-refusal-renderiza-rechazo-con-badge-neutral`
+> (nuevo) y modificó `confidence-badge-mapea-float-a-color-y-label` (relabel: el badge ya no
+> dice "Alta/Media/Baja confianza" sino que nombra acuerdo de retrieval/búsqueda; umbrales
+> numéricos y mapeo de color sin cambios). Pre-existing debt registrada: `ConfidenceBadge` no
+> lee `useTranslations`, sigue con copy hardcodeado. Ver
+> `sdd/tabular-aggregation-guard/archive-report` (Engram) para evidencia completa.
 
 | Campo | Valor |
 |-------|-------|
@@ -242,45 +251,51 @@ no leen ningún store ni llaman a ninguna API. `MessageBubble` recibe
 ### Requirement: confidence-badge-mapea-float-a-color-y-label
 
 El componente `ConfidenceBadge` MUST ser un átomo puro que recibe `confidence: number | null`
-y mapea el valor a un color visual y una etiqueta textual siguiendo estas reglas (design §4):
+y mapea el valor a un color visual y una etiqueta textual, manteniendo los mismos umbrales
+numéricos que antes (`>= 0.7`, `>= 0.4`, `< 0.4`, `null`):
 
-- `confidence >= 0.7` → label "Alta" (o equivalente i18n), color verde
-- `confidence >= 0.4 && confidence < 0.7` → label "Media", color amarillo
-- `confidence < 0.4 && confidence !== null` → label "Baja", color rojo
+- `confidence >= 0.7` → color verde
+- `confidence >= 0.4 && confidence < 0.7` → color amarillo
+- `confidence < 0.4 && confidence !== null` → color rojo
 - `confidence === null` → label "Sin dato", color gris
 
-El caso `confidence === 0.0` (sin contexto) entra en la rama "Baja" (< 0.4) → rojo (no
-gris). Gris se reserva exclusivamente para `null` (el backend no pudo calcular el score).
-El valor numérico MUST mostrarse también en el badge (por ejemplo: "Alta · 0.82") para
-cumplir PRD §5.3 (confianza visible). El componente MUST NOT leer ningún store ni hacer
-ningún side effect.
+El wording de la etiqueta MUST revelar lo que el número realmente mide — el acuerdo de
+retrieval entre los resultados de búsqueda semántica y lexical — y MUST NOT leerse como una
+evaluación de la calidad o corrección de la respuesta (por ejemplo, MUST NOT tener el
+wording "Alta/Media/Baja confianza"). El caso `confidence === 0.0` MUST seguir mapeando a la
+misma rama que cualquier otro valor por debajo de 0.4 (no a la rama `null`); `confidence ===
+null` MUST seguir mapeando a "Sin dato" gris. El valor numérico MUST mostrarse también en el
+badge. El componente MUST NOT leer ningún store ni hacer ningún side effect
+(`tabular-aggregation-guard`).
 
-#### Scenario: confidence >= 0.7 muestra label "Alta" en verde
+(Previamente: los labels decían "Alta/Media/Baja confianza", presentando el número de
+acuerdo de retrieval como una evaluación de la confianza/calidad de la respuesta.)
+
+#### Scenario: confidence >= 0.7 muestra el label superior en verde, con wording de acuerdo de retrieval
 
 - **GIVEN** `<ConfidenceBadge confidence={0.82} />`
 - **WHEN** se renderiza
-- **THEN** el texto "Alta" está en el DOM
+- **THEN** el wording del label nombra acuerdo de retrieval/búsqueda, no "confianza" en el
+  sentido de calidad de la respuesta
 - **AND** el elemento badge tiene una clase o atributo que indica color verde (por ejemplo `data-variant="high"` o clase Tailwind `bg-green-*`)
 - **AND** el valor "0.82" está visible
 - _Verificación vitest:_ `test_confidence_badge_high_shows_alta_green`
 
-#### Scenario: confidence >= 0.4 y < 0.7 muestra label "Media" en amarillo
+#### Scenario: confidence >= 0.4 y < 0.7 muestra el label medio en amarillo (mapeo sin cambios)
 
 - **GIVEN** `<ConfidenceBadge confidence={0.55} />`
 - **WHEN** se renderiza
-- **THEN** el texto "Media" está en el DOM
-- **AND** el badge tiene indicador de color amarillo
+- **THEN** el badge tiene indicador de color amarillo y muestra "0.55"
 - _Verificación vitest:_ `test_confidence_badge_mid_shows_media_yellow`
 
-#### Scenario: confidence < 0.4 (no null) muestra label "Baja" en rojo
+#### Scenario: confidence < 0.4 (no null) muestra el label bajo en rojo (mapeo sin cambios)
 
 - **GIVEN** `<ConfidenceBadge confidence={0.25} />`
 - **WHEN** se renderiza
-- **THEN** el texto "Baja" está en el DOM
-- **AND** el badge tiene indicador de color rojo
+- **THEN** el badge tiene indicador de color rojo
 - _Verificación vitest:_ `test_confidence_badge_low_shows_baja_red`
 
-#### Scenario: confidence === 0.0 mapea a "Baja" rojo (no gris)
+#### Scenario: confidence === 0.0 mapea a la rama de valor bajo, no a "Sin dato" (unchanged)
 
 - **GIVEN** `<ConfidenceBadge confidence={0.0} />`
 - **WHEN** se renderiza
@@ -288,13 +303,41 @@ ningún side effect.
 - **AND** el badge tiene indicador de color rojo (NO gris)
 - _Verificación vitest:_ `test_confidence_badge_zero_is_baja_not_sin_dato`
 
-#### Scenario: confidence === null muestra label "Sin dato" en gris
+#### Scenario: confidence === null muestra label "Sin dato" en gris (unchanged)
 
 - **GIVEN** `<ConfidenceBadge confidence={null} />`
 - **WHEN** se renderiza
 - **THEN** el texto "Sin dato" está en el DOM
 - **AND** el badge tiene indicador de color gris
 - _Verificación vitest:_ `test_confidence_badge_null_shows_sin_dato_gray`
+
+---
+
+### Requirement: aggregate-refusal-renderiza-rechazo-con-badge-neutral (agregado por `tabular-aggregation-guard`)
+
+Cuando el backend retorna la forma de rechazo de agregación sobre fuente tabular (`answer` =
+rechazo explícito, `sources == []`, `confidence === null`), la UI MUST renderizar el texto de
+`answer` sin modificar (el rechazo y su reformulación sugerida), MUST renderizar cero
+elementos `SourceCitation`, y MUST renderizar `ConfidenceBadge` con `confidence={null}` — el
+mismo path del badge gris "Sin dato" ya existente. La UI MUST NOT mostrar un toast ni un
+estado de error para esta respuesta: es un rechazo explícito y válido del backend, no un
+error HTTP. Este es el mismo path de badge ya definido para `confidence === null`
+(`confidence-badge-mapea-float-a-color-y-label`); este requirement fija que el caso de
+rechazo por agregación renderiza correctamente a través de ese path y no recibe un
+tratamiento especial que pudiera reintroducir un badge numérico engañoso.
+
+#### Scenario: el rechazo de agregación renderiza el decline del backend con badge neutral
+
+- **GIVEN** `ChatPanel` con `useQueryKnowledge` mockeado retornando `{ answer: 'Esta pregunta
+  requeriría sumar todas las filas del período; no puedo calcular un total confiable con los
+  fragmentos recuperados. Probá preguntando por una fila o un período acotado.', sources: [],
+  confidence: null, status: 'ok' }`
+- **WHEN** se renderiza
+- **THEN** el texto del rechazo está visible
+- **AND** `ConfidenceBadge` muestra "Sin dato" en gris
+- **AND** no hay ningún enlace de citación en el DOM
+- **AND** no hay ningún toast ni elemento de error en el DOM
+- _Verificacion pytest:_ `apps/frontend/tests/unit/ChatPanel.test.tsx`
 
 ---
 

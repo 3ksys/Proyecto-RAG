@@ -1,12 +1,20 @@
 # Spec: hybrid-search-fusion
 
 > **Capability:** `hybrid-search-fusion`
-> **Origen:** `openspec/changes/bloque-5-rag-engine/specs/hybrid-search-fusion/spec.md` — única fuente
-> que toca esta capability; su único bloque de operación es `## ADDED Requirements`.
+> **Origen:** `openspec/changes/bloque-5-rag-engine/specs/hybrid-search-fusion/spec.md` — fuente
+> original de esta capability; su único bloque de operación era `## ADDED Requirements`.
 > **Merge:** realizado al archivar `bloque-5-rag-engine`. Copia literal de los requirements: no se
 > reescribió, reordenó ni tradujo nada. El encabezado de operación delta
 > `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de testing (Strict TDD)` (antes de los requirements)
+>
+> **Segundo change que modificó esta capability:**
+> `openspec/changes/tabular-aggregation-guard/specs/hybrid-search-fusion/spec.md`, archivado el
+> 2026-08-18. Modificó únicamente `reranker-node-fusiona-y-computa-confidence` para documentar
+> la semántica declarada de `confidence` (acuerdo de fusión de retrieval, no completitud de
+> contexto ni corrección de la respuesta). La fórmula RRF y los cinco escenarios originales se
+> preservaron VERBATIM — sin cambio de fórmula, solo documentación. Ver
+> `sdd/tabular-aggregation-guard/archive-report` (Engram) para evidencia completa.
 
 | Campo | Valor |
 |-------|-------|
@@ -241,6 +249,16 @@ MUST calcular `confidence` segun AD-005:
 
 MUST retornar un dict con `{"reranked_chunks": list[RetrievedChunk], "confidence": float}`
 como actualizacion parcial del estado.
+
+Este requirement documenta explicitamente la semantica declarada de `confidence`: mide el
+acuerdo de fusion de retrieval (retrieval-fusion agreement) entre el ranking semantico y
+lexical de su chunk top-1. NO es una medida de completitud de contexto, correccion de la
+respuesta, ni de ninguna aritmetica que el LLM realice downstream sobre los chunks
+recuperados — un chunk incorrecto pero bien rankeado puntua exactamente igual que uno
+correcto. Ningun cambio de formula acompaña este delta; cada escenario de abajo permanece
+sin cambios (`tabular-aggregation-guard`).
+
+(Previamente: ningun texto del requirement declaraba que mide `confidence` ni que NO mide.)
 
 #### Scenario: reranker fusiona semantic y lexical y retorna chunks ordenados por score RRF
 

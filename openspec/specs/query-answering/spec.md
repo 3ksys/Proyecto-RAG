@@ -1,12 +1,20 @@
 # Spec: query-answering
 
 > **Capability:** `query-answering`
-> **Origen:** `openspec/changes/bloque-5-rag-engine/specs/query-answering/spec.md` — única fuente
-> que toca esta capability; su único bloque de operación es `## ADDED Requirements`.
+> **Origen:** `openspec/changes/bloque-5-rag-engine/specs/query-answering/spec.md` — fuente
+> original de esta capability; su único bloque de operación era `## ADDED Requirements`.
 > **Merge:** realizado al archivar `bloque-5-rag-engine`. Copia literal de los requirements: no se
 > reescribió, reordenó ni tradujo nada. El encabezado de operación delta
 > `## ADDED Requirements` pasa a `## Requirements` porque este archivo ya no es un delta.
 > **Secciones NO normativas de este archivo (son notas, NO requirements):** `Nota de testing (Strict TDD)` (antes de los requirements)
+>
+> **Segundo change que modificó esta capability:**
+> `openspec/changes/tabular-aggregation-guard/specs/query-answering/spec.md`, archivado el
+> 2026-08-18. Agregó el requirement `aggregate-refusal-has-a-distinct-response-shape` (nuevo,
+> distingue `confidence=None` de rechazo vs. `confidence=0.0` de sin-hits) y modificó
+> `query-response-expone-confidence` (disclaimer más fuerte: no es suficiencia de contexto ni
+> validez aritmética). Ver `sdd/tabular-aggregation-guard/archive-report` (Engram) para
+> evidencia completa.
 
 | Campo | Valor |
 |-------|-------|
@@ -125,9 +133,17 @@ MUST retornar un `dict` con las claves `answer: str`, `sources: list[dict]` y
 `QueryResponse` en `api/schemas/query.py` MUST agregar el campo `confidence: float | None`
 (valor por defecto `None` para no romper clientes existentes que omiten el campo).
 El campo MUST ser aditivo: los tests de B3 que construyen `QueryResponse` sin `confidence`
-MUST seguir pasando sin modificacion. SHOULD documentarse en el schema (docstring o
-`Field(description=...)`) que el valor deriva de los scores RRF de retrieval y NO mide
-faithfulness del LLM.
+MUST seguir pasando sin modificacion. La documentacion del schema (docstring o
+`Field(description=...)`) MUST estar, no solo SHOULD estar, y MUST afirmar que el valor
+deriva de los scores RRF de fusion de retrieval y mide el acuerdo de retrieval entre el
+chunk top-1 semantico y lexical — MUST NOT ser documentado ni presentado como una medida
+de correccion de la respuesta, suficiencia de contexto, o validez aritmetica de cualquier
+computo que el LLM haya hecho sobre los chunks recuperados. Ninguna superficie de la API
+MUST llamar a este valor "confianza de la respuesta" (`tabular-aggregation-guard`).
+
+(Previamente: la documentacion del campo solo SHOULD haber revelado que deriva de scores
+RRF y no es faithfulness del LLM; el disclaimer mas fuerte — no suficiencia de contexto, no
+validez aritmetica — no estaba enunciado.)
 
 #### Scenario: QueryResponse acepta confidence como campo opcional con default None
 
@@ -149,6 +165,48 @@ faithfulness del LLM.
 - **WHEN** `r.model_dump()`
 - **THEN** el dict contiene `{"confidence": null, ...}` (o `None` en Python)
 - _Verificacion pytest:_ `test_query_response_serializes_none_confidence_as_null`
+
+#### Scenario: la semantica documentada del schema revela acuerdo de retrieval, no confianza de la respuesta (new)
+
+- **GIVEN** la definicion del campo `QueryResponse.confidence`
+- **WHEN** se inspecciona su docstring o `Field(description=...)`
+- **THEN** declara que el valor mide el acuerdo de fusion de retrieval
+- **AND** no afirma que el valor mide correccion de la respuesta, suficiencia de contexto, ni
+  validez aritmetica
+- _Verificacion pytest:_ `tests/unit/test_query_schema.py`
+
+---
+
+### Requirement: aggregate-refusal-has-a-distinct-response-shape (agregado por `tabular-aggregation-guard`)
+
+Cuando el grafo RAG resuelve por el path de rechazo de agregacion sobre fuente tabular,
+`QueryKnowledgeUseCase.execute` MUST retornar `answer` conteniendo el rechazo explicito
+(declara la limitacion y apunta a una reformulacion respondible), `sources: []`, y
+`confidence: None`. Este es un disparador distinto del caso existente de 0-hits
+(`respuesta-sin-contexto-suficiente-declara-falta-de-info`, donde `confidence` es `0.0`):
+aqui el retrieval PUEDE haber retornado muchos hits relevantes — la falla es que una
+respuesta agregada necesita todas las filas y solo se recupero una muestra, no que no se
+encontro contexto relevante. Los dos casos MUST permanecer distinguibles por `confidence`
+(`None` para rechazo vs. `0.0` para sin-hits).
+
+#### Scenario: execute retorna la forma de rechazo cuando el grafo resuelve por el path de rechazo
+
+- **GIVEN** un grafo mock que resuelve `ainvoke` con
+  `{"answer": "Esta pregunta requeriría sumar todas las filas...", "sources": [], "confidence": None}`
+- **AND** `QueryKnowledgeUseCase` construido con ports mock
+- **WHEN** `await uc.execute(question="total de débitos", project_id="p1", org_id="org1", top_k=5)`
+- **THEN** el resultado contiene `sources == []` y `confidence is None`
+- **AND** `answer` contiene el texto de rechazo producido por el grafo
+- _Verificacion pytest:_ `tests/unit/use_cases/test_query_knowledge_use_case.py`
+
+#### Scenario: confidence=None de rechazo es distinguible de confidence=0.0 de sin-hits
+
+- **GIVEN** dos grafos mock: uno resolviendo con `confidence=None` (rechazo) y uno resolviendo
+  con `confidence=0.0` (sin hits)
+- **WHEN** `execute` es llamado contra cada uno
+- **THEN** los dos resultados son distinguibles por `confidence` (`None` vs. `0.0`) aunque
+  ambos tengan `sources == []`
+- _Verificacion pytest:_ `tests/unit/use_cases/test_query_knowledge_use_case.py`
 
 ---
 
