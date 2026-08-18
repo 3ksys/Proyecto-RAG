@@ -419,7 +419,11 @@ sequenceDiagram
   `format=<schema>`. El puerto devuelve el mismo `dict` en los cuatro casos.
 - **`confidence`** es el score del reranker **RRF** (no del LLM): `0.0` sin hits, `~0.5` cuando el
   top-1 aparece en una sola vía (semántica *o* léxica), `1.0` cuando aparece rank 1 en ambas. El
-  frontend lo mapea a Alta/Media/Baja (umbrales 0.7 / 0.4).
+  frontend lo mapea a un badge de concordancia de búsqueda (umbrales 0.7 / 0.4).
+  **`confidence` está deprecado** (`tabular-aggregation-guard`) a favor de `retrieval_agreement`
+  (mismo valor, campo aditivo — `confidence` nunca deja de emitirse). Ambos son `null` cuando el
+  grafo resuelve por el camino de **rechazo de agregación** (ver ítem de abajo), a diferencia del
+  `0.0` del caso sin-contexto — son estados distintos y no deben colapsarse.
 - El `org_id`/`project_id` para RLS y spans **siempre sale de los Claims del JWT**, nunca del body.
 - **Badge de tokens/costo**: el `usage` de la generación se propaga por el `RAGState` →
   `QueryResponse` → badge inline en el chat (`N tokens (entrada · salida) · ~US$ · modelo`), con
@@ -622,6 +626,7 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 | OCR de PDFs escaneados | ⏳ | Los PDFs sin capa de texto no se parsean |
 | Transcripción `transcript`/`video` (Whisper) | ⏳ `pending_transcription` | G7 |
 | Validar calidad de Haiku en español | 🟡 | El `generator` corre en Haiku 4.5; validar con más queries del corpus. Revertir = quitar `bedrockFastModelId` |
+| **Guard de agregación sobre fuentes tabulares** (`tabular-aggregation-guard`) | ✅ | Preguntas de intent `"aggregate"` (total/promedio/conteo) sobre una fuente tabular (XLSX/JSON) se **rechazan explícitamente** en vez de sumar solo el top-k recuperado como si fuera el total — nodos `aggregate_guard`/`aggregate_decline` post-rerank, kill switch `AGGREGATE_GUARD_ENABLED` (default `true`), fail-open ante fallo de lookup (`rag.guard_degraded`). Agregados no-tabulares (transcripciones) quedan **sin guardia**, expuestos deliberadamente (volumen real `NOT MEASURED`) |
 | Generación de documentos (`/documents/generate` real + UI) | 🟡 solo contrato | B6.5 diferido |
 
 ### Auth / seguridad
