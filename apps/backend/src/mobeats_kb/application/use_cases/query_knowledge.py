@@ -19,13 +19,36 @@ class QueryKnowledgeUseCase:
     """Retrieve relevant chunks and synthesize an answer via the RAG graph.
 
     Flow (delegated to build_graph):
-    1. query_analyzer — classify intent, extract filters (LLM tool call).
-    2. retriever — hybrid semantic + lexical search in parallel.
-    3. reranker — Reciprocal Rank Fusion + confidence.
-    4. generator — grounded answer synthesis with citations.
+    1. query_analyzer  — classify intent, extract filters (LLM tool call). Intent
+       may be "query", "validate", or "aggregate" (tabular-aggregation-guard).
+    2. retriever       — hybrid semantic + lexical search in parallel.
+    3. reranker        — Reciprocal Rank Fusion + confidence.
+    4. aggregate_guard — (aggregate intent only) resolves retrieved sources'
+       content types and decides decline/proceed; a zero-cost no-op for every
+       other intent (the port is never called).
+    5. generator OR aggregate_decline — grounded answer synthesis with
+       citations, OR the static refusal response when the guard declines.
 
     Confidence is propagated as-is from the reranker (None if graph doesn't set it;
     0.0 if the reranker finds no chunks). We do NOT convert None -> 0.0 here.
+
+    READ-006 (post-apply-review): a THIRD confidence state exists beyond the two
+    above — None ALSO results, deliberately, when the graph resolves through the
+    aggregate-over-tabular-source refusal path (aggregate_decline overrides the
+    reranker's computed value to None). This is NOT the same case as "reranker
+    found no chunks" (which is 0.0): here retrieval may have returned many
+    relevant hits — the failure is that an aggregate answer needs every row and
+    only a sample was retrieved. `None` therefore has two distinct causes
+    (graph never set it vs. the refusal path explicitly overriding it), both of
+    which correctly stay `None`, never `0.0`.
+
+    Constructor params: `embedding`/`search`/`llm`/`retrieval` are the four
+    ports the pipeline always needs. `fast_llm` (optional, defaults to `llm`)
+    lets query_analyzer + generator run on a cheaper model. `source_format_reader`
+    (optional, defaults to None) and `aggregate_guard_enabled` (defaults to
+    True) are the tabular-aggregation-guard's port + D6 kill switch — both
+    defaulted the same way `fast_llm` is, so existing callers that omit them
+    are unaffected.
     """
 
     def __init__(
@@ -35,6 +58,8 @@ class QueryKnowledgeUseCase:
         llm: Any,
         retrieval: Any,
         fast_llm: Any | None = None,
+        source_format_reader: Any | None = None,
+        aggregate_guard_enabled: bool = True,
     ) -> None:
         self._embedding = embedding
         self._search = search
@@ -43,6 +68,10 @@ class QueryKnowledgeUseCase:
         # Cost optimization: query_analyzer + generator run on the cheaper fast_llm when
         # provided; otherwise they fall back to the primary llm (no split).
         self._fast_llm = fast_llm if fast_llm is not None else llm
+        # tabular-aggregation-guard D2/D6: optional port + kill switch, defaulted like
+        # fast_llm above — construction never requires them (backward compatible).
+        self._source_format_reader = source_format_reader
+        self._aggregate_guard_enabled = aggregate_guard_enabled
 
     async def execute(
         self,
@@ -70,6 +99,8 @@ class QueryKnowledgeUseCase:
             retrieval=self._retrieval,
             query_analyzer_llm=self._fast_llm,
             generator_llm=self._fast_llm,
+            source_format_reader=self._source_format_reader,
+            aggregate_guard_enabled=self._aggregate_guard_enabled,
         )
         result = await graph.ainvoke(
             {

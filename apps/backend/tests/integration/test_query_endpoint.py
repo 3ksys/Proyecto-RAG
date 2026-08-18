@@ -126,6 +126,52 @@ async def _insert_base_data(
     return org_id, proj_id, source_id
 
 
+async def _insert_source_with_content_type(
+    conn: AsyncConnection,
+    *,
+    org_id: str,
+    org_name: str,
+    content_type: str,
+) -> tuple[str, str, str]:
+    """Insert org, project, source WITH config->>'content_type' set.
+
+    Mirrors _insert_base_data but sets `config` so the aggregate guard's format
+    lookup (sources.config->>'content_type') resolves to a real value — needed
+    to exercise the decline path over the HTTP endpoint (tabular-aggregation-guard,
+    Phase 8 integration coverage).
+    """
+    proj_id = str(uuid.uuid4())
+    source_id = str(uuid.uuid4())
+
+    await conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+        {"o": org_id},
+    )
+    await conn.execute(
+        sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+        {"id": org_id, "n": org_name},
+    )
+    await conn.execute(
+        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": proj_id, "org": org_id, "n": f"Project of {org_name}"},
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO sources (id, org_id, project_id, name, source_type, config) "
+            "VALUES (:id, :org, :proj, :name, 'manual', "
+            "jsonb_build_object('content_type', CAST(:ct AS text)))"
+        ),
+        {
+            "id": source_id,
+            "org": org_id,
+            "proj": proj_id,
+            "name": f"Source of {org_name}",
+            "ct": content_type,
+        },
+    )
+    return org_id, proj_id, source_id
+
+
 async def _insert_chunk(
     conn: AsyncConnection,
     *,
@@ -215,6 +261,36 @@ class _FakeEmbedding:
         from mobeats_kb.domain.value_objects.embedding import Embedding
 
         return [Embedding(values=tuple(self._vector), model=model) for _ in texts]
+
+
+class _AggregateFakeLLM(LLMPort):
+    """LLMPort that always classifies intent='aggregate' — tabular-aggregation-guard.
+
+    generate/generate_with_usage MUST NEVER be called on the decline path — the
+    tests below assert that.
+    """
+
+    async def generate(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> str:
+        raise AssertionError("generate() must not be called on the decline path")
+
+    async def generate_tool(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_choice: Any = None,
+    ) -> dict[str, Any]:
+        return {"intent": "aggregate", "filters": {}}
+
+    async def stream(self, system: str, messages: list[dict[str, str]], **kwargs: Any):
+        raise AssertionError("stream() must not be called on the decline path")
+        yield ""  # pragma: no cover — unreachable, satisfies generator typing
 
 
 class _FakeSearch:
@@ -768,3 +844,147 @@ def test_set_tenant_guc_called_before_semantic_search(
         f"set_tenant_guc (idx={guc_idx}) MUST be called BEFORE semantic_search (idx={search_idx}). "
         f"Call order: {call_order}"
     )
+
+
+# ---------------------------------------------------------------------------
+# tabular-aggregation-guard — Phase 8 integration coverage
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",  # XLSX
+        "application/json",  # JSON
+    ],
+    ids=["xlsx", "json"],
+)
+def test_aggregate_query_over_tabular_source_declines_via_http(
+    fake_jwks: dict[str, Any],
+    make_jwt_token: Callable[..., str],
+    owner_engine_url_query: str,
+    app_engine_url_query: str,
+    content_type: str,
+) -> None:
+    """Defect 1 reproduction: an aggregate question over a TABULAR source (XLSX OR
+    JSON — the defect affects every tabular source, not just XLSX) declines with
+    the explicit refusal shape via the real HTTP path. `confidence` is still
+    present in the response body (additive field, D4)."""
+    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.main import app
+
+    org_id = str(uuid.uuid4())
+    engine = create_async_engine(owner_engine_url_query, poolclass=sa.pool.NullPool)
+    async_helper = _run_sync
+
+    async def _seed() -> tuple[str, str]:
+        async with engine.begin() as conn:
+            _, proj_id, source_id = await _insert_source_with_content_type(
+                conn, org_id=org_id, org_name="Tabular decline org", content_type=content_type
+            )
+            chunk_id = str(uuid.uuid4())
+            await _insert_chunk(
+                conn,
+                chunk_id=chunk_id,
+                org_id=org_id,
+                project_id=proj_id,
+                source_id=source_id,
+                text="Sheet1 | Debe: 100 | Haber: 0",
+                source_url="https://example.com/cta-cte.xlsx",
+                chunk_index=0,
+                embedding=_unit_vector(1024, 0),
+            )
+        return proj_id, source_id
+
+    proj_id, _source_id = async_helper(_seed())
+    async_helper(engine.dispose())
+
+    auth_adapter = _build_real_auth_adapter()
+    token = _mint_token(make_jwt_token, org_id, proj_id)
+    app_sm = async_sessionmaker(
+        create_async_engine(app_engine_url_query, poolclass=sa.pool.NullPool),
+        expire_on_commit=False,
+    )
+
+    client = _make_test_client(
+        auth_adapter=auth_adapter,
+        app_sm=app_sm,
+        fake_llm=_AggregateFakeLLM(),
+        fake_embedding=_FakeEmbedding(),
+    )
+    try:
+        resp = client.post(
+            "/query",
+            json={"project_id": proj_id, "question": "¿Cuál es el total de débitos del período?"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+        get_auth_port.cache_clear()
+
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    body = resp.json()
+    assert body["sources"] == []
+    assert body["confidence"] is None
+    assert "confidence" in body  # additive field still present in the body (D4)
+    assert "retrieval_agreement" in body
+    assert body["retrieval_agreement"] is None
+    assert "fila" in body["answer"].lower() or "row" in body["answer"].lower()
+
+
+def test_query_without_tenant_guc_cannot_read_source_formats(
+    owner_engine_url_query: str,
+    app_engine_url_query: str,
+) -> None:
+    """RLS/RBAC binding item (design's Multi-tenancy section): without the tenant
+    GUC set, PostgresSourceFormatReader.get_content_types returns {} (0 rows) even
+    though the source exists — RLS fails closed, which the guard maps to
+    'unknown -> proceed', never to a leak and never to an incorrect refusal.
+
+    Seeding uses the OWNER role (BYPASSRLS, needed to insert without a tenant
+    context). The read-without-GUC assertion uses the APP role (`mobeats_app`,
+    no BYPASSRLS) — the SAME role the API runtime uses — on a completely fresh
+    connection that never calls set_tenant_guc.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.source_format_reader import (
+        PostgresSourceFormatReader,
+    )
+
+    org_id = str(uuid.uuid4())
+    owner_engine = create_async_engine(owner_engine_url_query, poolclass=sa.pool.NullPool)
+    app_engine = create_async_engine(app_engine_url_query, poolclass=sa.pool.NullPool)
+
+    async def _seed() -> str:
+        async with owner_engine.begin() as conn:
+            _, _proj_id, source_id = await _insert_source_with_content_type(
+                conn,
+                org_id=org_id,
+                org_name="No-GUC org",
+                content_type="application/json",
+            )
+        return source_id
+
+    async def _read_without_guc(source_id: str) -> dict[str, str]:
+        # A FRESH app-role connection with NO tenant GUC set at all.
+        async with app_engine.connect() as bare_conn:
+            reader = PostgresSourceFormatReader(bare_conn)
+            return await reader.get_content_types([source_id])
+
+    source_id = _run_sync(_seed())
+    result = _run_sync(_read_without_guc(source_id))
+    _run_sync(owner_engine.dispose())
+    _run_sync(app_engine.dispose())
+
+    assert result == {}, f"Without the tenant GUC, RLS must fail closed (0 rows) — got: {result}"
+
+
+def _run_sync(coro: Any) -> Any:
+    """Run a coroutine to completion from a sync test function (pytest-asyncio's
+    event loop is per-async-test; these two tests are intentionally sync so the
+    ad hoc seeding engine and the TestClient's own sync HTTP call share a single,
+    simple call stack — mirrors the sync-test + async-helper pattern already used
+    by `test_query_without_context_returns_no_info_declaration_and_zero_confidence`
+    elsewhere in this file for one-off setup)."""
+    import asyncio
+
+    return asyncio.run(coro)

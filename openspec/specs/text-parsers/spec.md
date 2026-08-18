@@ -1,19 +1,20 @@
 # Spec: text-parsers
 
-> **Producido al archivar.** Esta spec es el resultado del merge de los deltas de dos cambios,
+> **Producido al archivar.** Esta spec es el resultado del merge de los deltas de tres cambios,
 > aplicados en este orden:
 >
 > ```
-> bloque-3-api-ingesta  →  web-source-upload-and-delete
+> bloque-3-api-ingesta  →  web-source-upload-and-delete  →  ingest-xlsx-source-type
 > ```
 >
-> Ambos deltas son **puramente aditivos** (`ADDED`): no hay bloques `MODIFIED` ni `REMOVED`, por
+> Los tres deltas son **puramente aditivos** (`ADDED`): no hay bloques `MODIFIED` ni `REMOVED`, por
 > lo que no hubo ninguna resolución destructiva. El texto de cada requirement se transcribe
 > **verbatim** desde su delta de origen, incluidos el blockquote de reconciliación y todas las
 > líneas `_Verificación pytest:_`.
 >
-> El delta de `bloque-3-api-ingesta` está en español; el de `web-source-upload-and-delete` en
-> inglés. Se preserva el idioma original de cada uno — no se traduce nada al mergear.
+> El delta de `bloque-3-api-ingesta` está en español; los de `web-source-upload-and-delete` e
+> `ingest-xlsx-source-type` en inglés. Se preserva el idioma original de cada uno — no se traduce
+> nada al mergear.
 >
 > **Convención de encabezados:** una spec principal no es un delta, así que la distinción
 > `ADDED` / `MODIFIED` deja de tener sentido una vez mergeado — todo requirement que sobrevive es
@@ -29,7 +30,8 @@
 |---|---|---|---|
 | `bloque-3-api-ingesta` | base | §What Changes §8; §Decisiones G3; §Riesgos R5 | 4 (`ADDED`) |
 | `web-source-upload-and-delete` | 2.º | `design.md` — corrections table, D3, "Named authorities" | 1 (`ADDED`) |
-| | | **Total** | **5 requirements** |
+| `ingest-xlsx-source-type` | 3.º | `proposal.md`; `design.md` D-P1/D-P2/D-P4/D-P5/D-P6/D-P7; `reviews/ledger.md` (CRITICAL-2/RELI-001-lineage) | 1 (`ADDED`) |
+| | | **Total** | **6 requirements** |
 
 ### Mapa requirement → origen
 
@@ -40,6 +42,7 @@
 | 3 | `docx-parser` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/text-parsers/spec.md:99` |
 | 4 | `txt-parser` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/text-parsers/spec.md:126` |
 | 5 | `registry-enumeration-is-the-single-source-of-truth` | `web-source-upload-and-delete` | `.../web-source-upload-and-delete/specs/text-parsers/spec.md:12` |
+| 6 | `xlsx-parser` | `ingest-xlsx-source-type` | `.../ingest-xlsx-source-type/specs/text-parsers/spec.md:5` |
 
 ### Metadatos heredados de `bloque-3-api-ingesta`
 
@@ -64,6 +67,18 @@
 | Base spec | `openspec/changes/bloque-3-api-ingesta/specs/text-parsers/spec.md` |
 | Change | `web-source-upload-and-delete` |
 | Design ref | `design.md` — corrections table, D3, "Named authorities" |
+
+### Metadata inherited from `ingest-xlsx-source-type`
+
+| Field | Value |
+|---|---|
+| Capability | `text-parsers` |
+| Base spec | `openspec/changes/web-source-upload-and-delete/specs/text-parsers/spec.md` |
+| Change | `ingest-xlsx-source-type` |
+| Design ref | `design.md` revision 3 (post-M7); D-P1 (header heuristic), D-P2 (formula retry), D-P4 (all-empty workbook), D-P5 (sheet-name prefix), D-P6 (empty-cell skip), D-P7 (date/datetime rendering) |
+| Review ref | `reviews/ledger.md` — full 4R, 3 BLOCKER + 4 CRITICAL findings, all fixed; scoped fix-delta validator returned `approve`; no content-bound `receipt.json` exists (orchestrated review, not native tooling) |
+| Companion capability spec | `openspec/specs/xlsx-ingestion-memory-bound/spec.md` (new capability, created at archive) |
+| Dev validation (post-merge, in `dev`) | C1 row projection validated against real data (query for `Registro 1800036901`'s `Saldo` returned the exact spreadsheet value, `-1039568088.52`, confidence 0.98); D-P1 header-row heuristic validated on real data (a summary query enumerated real column names, not the `_column_letter` fallback); D-P7 date rendering validated (`14/08/2026`, no `00:00:00` suffix); D-P4 all-empty-workbook path remains NOT validated (no empty workbook tested in dev) |
 
 ---
 
@@ -220,11 +235,120 @@ MUST existir una interfaz/ABC `Parser` con un método `parse(raw: bytes) -> str`
 
 ---
 
+### Requirement: xlsx-parser
+
+`XLSXParser` MUST parse `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`
+via `openpyxl.load_workbook(raw, read_only=True, data_only=...)`, streaming every worksheet
+with `iter_rows(values_only=True)`. Text projection MUST follow the frozen C1 convention: one
+line per row, the header row's column labels repeated on every data line, each line
+terminated with a real sentence-ending character — e.g.
+`Sheet1 | Producto: Widget A | Precio: 120 | Stock: 45.`. `isinstance(value, bool)` MUST be
+checked BEFORE any numeric branch when rendering a cell value (`bool` is an `int` subclass).
+If the raw bytes are not a valid XLSX/zip structure, `parse()` MUST raise `ParseError`.
+`ParserFactory` MUST resolve this content type to a genuine `XLSXParser` instance and MUST
+list it in `list_supported_types()`.
+
+> **Reconciliado al archivar:** two of this requirement's scenarios below carry proposal-stage
+> assumption tags. Dev validation on real data after merge to `dev` (see the metadata table
+> above) confirms the header-row heuristic scenario in practice; its tag is updated below to
+> reflect that evidence WITHOUT promoting it to a formal user-confirmed product decision — no
+> explicit user sign-off exists for this heuristic, only observed-correct behavior on one real
+> dataset. The all-empty-workbook scenario's tag is left unchanged: no empty workbook has been
+> tested, in dev or otherwise.
+
+#### Scenario: a populated worksheet renders C1 rows with terminal punctuation
+
+- GIVEN a workbook with a header row and data rows
+- WHEN `XLSXParser.parse()` runs
+- THEN each output line repeats the header labels and ends in a sentence-ending character,
+  and a chunk-boundary test snaps at a row edge
+
+#### Scenario: boolean cell values render correctly, not as a numeric coercion
+
+- GIVEN a row containing a cell whose value is Python `True`/`False`
+- WHEN the row is rendered
+- THEN the output shows the boolean rendering, never `1`/`0` — asserted by confirming
+  `isinstance(value, bool)` is checked before any numeric branch
+
+#### Scenario: header-row heuristic falls back when row 1 is not a header (validated by dev evidence on real data — proposal open question 1; not a formal user-confirmed product decision)
+
+- GIVEN a worksheet whose first row is data, not column labels
+- WHEN `XLSXParser.parse()` runs
+- THEN the documented no-header fallback projection is used instead of misrendering data as
+  labels
+- _Dev validation:_ a post-merge summary query in `dev` enumerated the workbook's real column
+  names in its answer, not the `_column_letter` fallback, confirming the header-row heuristic
+  fired correctly against real data. This is evidence the heuristic works, not a product
+  sign-off on the heuristic's design.
+
+#### Scenario: a workbook whose formula cells all carry cached values renders those values (product decision D-P2, user-confirmed)
+
+- GIVEN a workbook loaded with `data_only=True` whose cells all have cached computed values
+- WHEN `XLSXParser.parse()` runs
+- THEN the projection renders the cached values, and this is the ordinary path — no retry is
+  attempted
+
+#### Scenario: a workbook whose projection yields zero lines under data_only=True is retried once at document level with data_only=False (product decision D-P2, user-confirmed)
+
+- GIVEN a workbook loaded with `data_only=True` whose formula cells have no cached value, such
+  that the projection yields zero lines (an uncached formula cell surfaces as `None` under
+  `values_only=True`, indistinguishable from an empty cell)
+- WHEN `XLSXParser.parse()` runs
+- THEN the WHOLE document is reloaded once with `data_only=False`, and the projection renders
+  the formula source text instead of failing or returning empty
+
+#### Scenario: a mixed workbook with real content and uncached formulas does not retry, and the uncached formula cells are absent from the output — an accepted, disclosed limitation, not a defect (product decision D-P2, user-confirmed)
+
+- GIVEN a workbook loaded with `data_only=True` that has both cells yielding real projected
+  lines AND separate uncached formula cells
+- WHEN `XLSXParser.parse()` runs
+- THEN the projection succeeds and renders the real content's lines, the retry does NOT fire
+  because the projection already yielded lines, and the uncached formula cells' values are
+  silently absent from the output — this is the explicitly accepted cost of D-P2, not a
+  "cached value, else formula source, never silent None" guarantee, which does not hold for
+  this mixed case
+
+#### Scenario: a workbook whose sheets are all empty yields no_text_extracted (working assumption — proposal open question 4, not user-confirmed, NOT VALIDATED in dev)
+
+- GIVEN a workbook where every worksheet has zero populated rows
+- WHEN it is parsed and ingested
+- THEN the flattened text is `""` and the source ends in the existing `no_text_extracted`
+  failure path
+- _Status at archive:_ no empty workbook has been exercised in `dev`. This remains an
+  unconfirmed working assumption, carried forward as-is.
+
+#### Scenario: malformed bytes raise ParseError
+
+- GIVEN bytes that are not a valid XLSX/zip structure
+- WHEN `XLSXParser.parse()` is called
+- THEN `ParseError` is raised
+
+#### Scenario: ParserFactory resolves the XLSX content type to a genuine XLSXParser instance (CRITICAL-2 / RELI-001-lineage)
+
+- GIVEN `ParserFactory()`
+- WHEN `get_parser("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")` is
+  called
+- THEN the returned instance satisfies `isinstance(parser, XLSXParser)` — not merely truthy,
+  not merely "a parser was returned" — guarding against a copy-pasted alias to `_TXT_PARSER`
+  or a shared `DOCXParser()` instance, either of which would pass every parser-behavior test
+  while silently bypassing the entire memory bound
+
+#### Scenario: list_supported_types() includes the XLSX content type (CRITICAL-2 companion)
+
+- GIVEN the current parser registry
+- WHEN `ParserFactory().list_supported_types()` is called
+- THEN `"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"` is present in
+  the result
+
+---
+
 ## RESTAURADO AL ARCHIVAR
 
-**Nada.** Los dos deltas de esta capability son puramente aditivos (`ADDED`); ningún requirement
-fue sobrescrito ni condensado. El merge es la concatenación literal de los 5 requirements en orden
-de cadena.
+**Nada.** Los tres deltas de esta capability son puramente aditivos (`ADDED`); ningún requirement
+fue sobrescrito ni condensado. El merge es la concatenación literal de los 6 requirements en orden
+de cadena. El único cambio de texto respecto al delta original de `ingest-xlsx-source-type` es la
+actualización del tag de la escena del header-row heuristic (ver Observaciones, punto 3) — no es
+una restauración, es una actualización de estado registrada explícitamente.
 
 ---
 
@@ -250,4 +374,28 @@ de cadena.
 > `_Verificación pytest:_` (regla `openspec/config.yaml:47`). El requirement de agosto usa
 > Given/When/Then sin nombrar el test: el mapeo a caso de prueba queda al nivel del scenario. Se
 > preserva tal como fue redactado — **no se inventan nombres de test al archivar**. Ninguna línea
-> `_Verificación_` existente fue eliminada en el merge.
+> `_Verificación_` existente fue eliminada en el merge. `xlsx-parser` sigue el mismo estilo
+> Given/When/Then que `registry-enumeration-is-the-single-source-of-truth`, sin nombres de test en
+> el requirement — la trazabilidad a tests concretos vive en `reviews/verify.md` del cambio
+> archivado, no en esta spec.
+
+> **3. Estado de las dos escenas etiquetadas como working assumption en `xlsx-parser`, actualizado al archivar.**
+>
+> El delta de `ingest-xlsx-source-type` etiquetó dos scenarios como "working assumption ... not
+> user-confirmed" (proposal open questions 1 y 4). Al archivar, con el cambio ya mergeado y
+> validado en `dev` con datos reales:
+>
+> - **Header-row heuristic (OQ-1):** una consulta de resumen post-merge en `dev` enumeró los
+>   nombres de columna reales del workbook en su respuesta, no el fallback `_column_letter`,
+>   confirmando que la heurística disparó correctamente contra datos reales. El tag del scenario
+>   se actualizó a *"validated by dev evidence on real data ... not a formal user-confirmed
+>   product decision"* — se registra la evidencia sin promoverla silenciosamente a una decisión de
+>   producto confirmada por el usuario, que sigue sin existir para esta heurística.
+> - **All-empty workbook → `no_text_extracted` (OQ-4):** ningún workbook completamente vacío fue
+>   ejercitado en `dev`. Su tag permanece **sin cambios** — sigue siendo un working assumption no
+>   confirmado.
+>
+> Adicionalmente, la fila C1 (proyección por fila con columna correcta entre múltiples columnas
+> numéricas hermanas) y el rendering de fechas (D-P7, sin sufijo `00:00:00`) fueron validados con
+> datos reales en `dev`, aunque el delta original no los había etiquetado como working assumptions
+> — se documentan en la tabla de metadata de arriba, no como cambios de tag.

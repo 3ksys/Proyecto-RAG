@@ -8,7 +8,7 @@ Design §3 (B5.3 semantic-retrieval):
   by the caller (router/test fixture). It MUST NOT call set_tenant_guc internally.
 
 SQL:
-    SELECT id, text, source_url, chunk_index,
+    SELECT id, text, source_url, chunk_index, source_id,
            1 - (embedding <=> CAST(:qvec AS vector)) AS score
     FROM chunks
     WHERE deleted_at IS NULL
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 
 _SQL_SEMANTIC_SEARCH = sa.text(
-    "SELECT id, text, source_url, chunk_index, "
+    "SELECT id, text, source_url, chunk_index, source_id, "
     "1 - (embedding <=> CAST(:qvec AS vector)) AS score "
     "FROM chunks "
     "WHERE deleted_at IS NULL "
@@ -105,7 +105,8 @@ class PgVectorRetrievalAdapter(RetrievalPort):
                 text=row[1],
                 source_url=row[2] or "",
                 chunk_index=int(row[3]),
-                score=float(row[4]),
+                source_id=str(row[4]) if row[4] is not None else "",
+                score=float(row[5]),
             )
             for row in rows
         ]

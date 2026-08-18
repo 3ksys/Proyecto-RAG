@@ -97,6 +97,21 @@ class TestRetrievedChunkFrozenDataclass:
         assert chunk.source_url == "https://example.com/doc.pdf"
         assert chunk.chunk_index == 3
         assert chunk.score == 0.95
+        assert chunk.source_id == ""  # additive, defaulted — tabular-aggregation-guard D2
+
+    def test_retrieved_chunk_accepts_explicit_source_id(self) -> None:
+        """RetrievedChunk accepts an explicit source_id (tabular-aggregation-guard D2)."""
+        from mobeats_kb.ports.retrieval_port import RetrievedChunk
+
+        chunk = RetrievedChunk(
+            chunk_id="abc-123",
+            text="t",
+            source_url="https://example.com/doc.pdf",
+            chunk_index=0,
+            score=0.5,
+            source_id="src-99",
+        )
+        assert chunk.source_id == "src-99"
 
     def test_retrieved_chunk_raises_frozen_instance_error_on_assignment(self) -> None:
         """Assigning to a RetrievedChunk field must raise FrozenInstanceError (frozen=True)."""
@@ -123,7 +138,7 @@ class TestRetrievedChunkFrozenDataclass:
         from mobeats_kb.ports.retrieval_port import RetrievedChunk
 
         field_names = {f.name for f in fields(RetrievedChunk)}
-        expected = {"chunk_id", "text", "source_url", "chunk_index", "score"}
+        expected = {"chunk_id", "text", "source_url", "chunk_index", "score", "source_id"}
         assert expected == field_names, (
             f"RetrievedChunk fields mismatch. Expected {expected}, got {field_names}"
         )

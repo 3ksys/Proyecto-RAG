@@ -29,7 +29,7 @@ _ANALYZE_QUERY_TOOL: dict[str, Any] = {
         "properties": {
             "intent": {
                 "type": "string",
-                "enum": ["query", "validate"],
+                "enum": ["query", "validate", "aggregate"],
             },
             "filters": {
                 "type": "object",
@@ -40,8 +40,18 @@ _ANALYZE_QUERY_TOOL: dict[str, Any] = {
 }
 
 _SYSTEM_PROMPT = (
-    "Classify the user question into one of the intents: 'query' (information lookup) "
-    "or 'validate' (checking correctness). Extract any structured filters present in the question."
+    "Classify the user question into one of the intents: 'query' (information lookup), "
+    "'validate' (checking correctness), or 'aggregate'. Extract any structured filters "
+    "present in the question.\n\n"
+    "'aggregate' means the answer requires computing over MORE RECORDS than the question "
+    "identifies — a total, sum, count, average, max, or min over a row set, including a "
+    "filtered set (e.g. 'total debits in March'). It is NOT aggregate when the question "
+    "identifies its record(s) explicitly — e.g. 'the debit on row 3' or 'the balance on "
+    "2026-03-14' — even if it contains a word like 'total' or 'sum'.\n\n"
+    "TIEBREAK (mandatory): if it is genuinely unclear whether the question is aggregate or "
+    "a specific-record lookup, classify it as 'query', never 'aggregate'. Under-refusal is "
+    "the safer failure mode — a wrongly-refused specific lookup is worse than a wrongly-"
+    "answered aggregate."
 )
 
 

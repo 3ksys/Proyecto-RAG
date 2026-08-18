@@ -53,8 +53,22 @@ export interface QueryResponse {
   answer: string | null;
   sources: QuerySource[];
   status: string;
-  /** Reranker confidence score. 0.0 = no context found; null = not computed. */
+  /**
+   * DEPRECATED (tabular-aggregation-guard D4) — use `retrieval_agreement`.
+   * Reranker retrieval-fusion agreement score. 0.0 = no context found;
+   * null = not computed OR the query was explicitly declined (aggregate
+   * question over a tabular source). Kept for backward compatibility —
+   * never removed by this change.
+   */
   confidence: number | null;
+  /**
+   * Retrieval-fusion agreement between the semantic and lexical search
+   * results (identical value to `confidence`, correctly named). Additive —
+   * may be `undefined` if an older backend has not shipped this field yet;
+   * the UI falls back to `confidence` in that case (either side may deploy
+   * first, tabular-aggregation-guard D4).
+   */
+  retrieval_agreement?: number | null;
   /** Generation token usage + estimated USD cost. null when the backend can't report it. */
   usage: QueryUsage | null;
 }

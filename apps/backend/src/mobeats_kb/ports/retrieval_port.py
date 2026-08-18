@@ -33,6 +33,10 @@ class RetrievedChunk:
         source_url:  str   — URL of the source document (D-citas: no JOIN to sources)
         chunk_index: int   — position of the chunk within the source document
         score:       float — cosine similarity ∈ [0,1] = 1 - cosine_distance
+        source_id:   str   — UUID of the source document (tabular-aggregation-guard D2).
+                     Additive, defaulted to "" so every existing construction stays
+                     valid. Used ONLY by the aggregate guard to resolve the source's
+                     content_type via SourceFormatReaderPort — never otherwise consumed.
 
     Frozen so instances are hashable and can be used in sets/dicts.
     """
@@ -42,6 +46,7 @@ class RetrievedChunk:
     source_url: str
     chunk_index: int
     score: float
+    source_id: str = ""
 
 
 class RetrievalPort(abc.ABC):

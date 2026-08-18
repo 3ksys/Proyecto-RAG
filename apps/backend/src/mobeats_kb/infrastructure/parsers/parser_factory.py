@@ -60,6 +60,13 @@ class UnsupportedFormatError(Exception):
 # Singletons are safe here because all parsers are stateless.
 _TXT_PARSER = TXTParser()
 
+# READ-008 (post-apply-review, tabular-aggregation-guard): a SECOND drift gate now
+# depends on this registry, in addition to test_formats_contract.py's. rag/tabular_formats.py
+# (rag/ MUST NOT import infrastructure, so it is a hand-maintained pure frozenset, not a
+# live reference to _REGISTRY) classifies every entry here as TABULAR or NON-TABULAR for the
+# aggregate-query guard. tests/unit/rag/test_tabular_formats.py imports THIS registry and
+# fails if a new entry is in neither set. CSV is next on the roadmap — whoever registers it
+# HERE must also add a tabularity decision there (it is almost certainly tabular).
 _REGISTRY: dict[str, Parser] = {
     "application/pdf": PDFParser(),
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": DOCXParser(),

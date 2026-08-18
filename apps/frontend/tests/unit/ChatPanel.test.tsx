@@ -17,7 +17,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import React from "react";
 
 // Mock useQueryKnowledge — ChatPanel is a pure component that uses this hook
@@ -40,6 +41,52 @@ function mockHook(overrides: Partial<ReturnType<typeof useQueryKnowledge>>) {
     error: null,
     ...overrides,
   } as ReturnType<typeof useQueryKnowledge>);
+}
+
+/**
+ * mockHookWithAsyncSubmit — simulates a REAL submit round-trip.
+ *
+ * Two subtleties a naive mock gets wrong (both are why the OLDER skipped tests
+ * below never worked — see their own TODO comments):
+ *
+ * 1. `onSuccess` reads `pendingQuestion` from React state, which the REAL
+ *    TanStack Query keeps current via a mutable options ref on its Observer —
+ *    it invokes whatever `onSuccess` was passed on the LATEST render, not the
+ *    one captured when `mutate()` was called. A mock that closes over
+ *    `options.onSuccess` from the render `mutate()` was read from would invoke
+ *    a STALE closure (pendingQuestion still null). This mock uses a ref
+ *    (`latestOnSuccessRef`) updated on every render, and a single stable
+ *    `mutate` that always calls the LATEST one.
+ * 2. In production `onSuccess` fires asynchronously (after the mutationFn's
+ *    fetch resolves) — always after `setPendingQuestion`'s render has
+ *    committed. This mock mirrors that with a microtask.
+ */
+function mockHookWithAsyncSubmit(response: QueryResponse) {
+  const latestOnSuccessRef: { current?: (data: QueryResponse) => void } = {};
+  const stableMutate = () => {
+    Promise.resolve().then(() => latestOnSuccessRef.current?.(response));
+  };
+
+  vi.mocked(useQueryKnowledge).mockImplementation(
+    (options?: { onSuccess?: (data: QueryResponse) => void }) => {
+      latestOnSuccessRef.current = options?.onSuccess;
+      return {
+        mutate: stableMutate,
+        isPending: false,
+        isSuccess: false,
+        data: undefined,
+        error: null,
+        reset: vi.fn(),
+      } as unknown as ReturnType<typeof useQueryKnowledge>;
+    }
+  );
+}
+
+async function submitQuestion(question: string) {
+  const user = userEvent.setup();
+  const input = screen.getByLabelText("Pregunta");
+  await user.type(input, question);
+  await user.click(screen.getByRole("button", { name: /enviar/i }));
 }
 
 const FULL_RESPONSE: QueryResponse = {
@@ -246,5 +293,99 @@ describe("ChatPanel", () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  // -------------------------------------------------------------------------
+  // tabular-aggregation-guard D4 — retrieval_agreement ?? confidence fallback
+  // -------------------------------------------------------------------------
+  //
+  // This fallback (ChatPanel.tsx:132) is load-bearing: ConfidenceBadge.tsx:88
+  // guards with `confidence !== null`, and an ABSENT field deserializes as
+  // `undefined` — `undefined !== null` is TRUE in JS, so a naive read would
+  // enter the branch and `.toFixed(2)` would throw. Helm rolls pods, not open
+  // browser tabs, so either backend or frontend may ship first; this suite is
+  // what stops someone from "simplifying" the fallback away later.
+
+  it("test_both_fields_present_badge_uses_retrieval_agreement", async () => {
+    mockHookWithAsyncSubmit({
+      answer: "respuesta",
+      sources: [],
+      status: "ok",
+      confidence: 0.1, // deliberately DIFFERENT from retrieval_agreement
+      retrieval_agreement: 0.85,
+      usage: null,
+    });
+    render(<ChatPanel projectId="p1" />);
+    await submitQuestion("pregunta de prueba");
+
+    await waitFor(() => expect(screen.getByText("respuesta")).toBeInTheDocument());
+    // 0.85 -> "Alta" branch; if it fell back to confidence=0.1 it would show "Baja".
+    expect(screen.getByText(/Alta/i)).toBeInTheDocument();
+    expect(screen.getByText(/0\.85/)).toBeInTheDocument();
+  });
+
+  it("test_only_retrieval_agreement_present_confidence_undefined_no_throw", async () => {
+    const response = {
+      answer: "respuesta nueva",
+      sources: [],
+      status: "ok",
+      retrieval_agreement: 0.5,
+      usage: null,
+    } as unknown as QueryResponse; // confidence key genuinely ABSENT (old-frontend/new-backend skew)
+
+    mockHookWithAsyncSubmit(response);
+    expect(() => render(<ChatPanel projectId="p1" />)).not.toThrow();
+    await expect(submitQuestion("otra pregunta")).resolves.not.toThrow();
+
+    await waitFor(() => expect(screen.getByText("respuesta nueva")).toBeInTheDocument());
+    expect(screen.getByText(/Media/i)).toBeInTheDocument();
+    expect(screen.getByText(/0\.50/)).toBeInTheDocument();
+  });
+
+  it("test_only_confidence_present_retrieval_agreement_undefined_falls_back_no_throw", async () => {
+    const response = {
+      answer: "respuesta vieja",
+      sources: [],
+      status: "ok",
+      confidence: 0.2,
+      usage: null,
+      // retrieval_agreement key genuinely ABSENT (new-frontend/old-backend skew)
+    } as unknown as QueryResponse;
+
+    mockHookWithAsyncSubmit(response);
+    expect(() => render(<ChatPanel projectId="p1" />)).not.toThrow();
+    await expect(submitQuestion("tercera pregunta")).resolves.not.toThrow();
+
+    await waitFor(() => expect(screen.getByText("respuesta vieja")).toBeInTheDocument());
+    // Must fall back to confidence=0.2 -> "Baja" branch, not crash and not "Sin dato".
+    expect(screen.getByText(/Baja/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Sin dato/i)).not.toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // Aggregate-refusal rendering (spec: chat-query
+  // aggregate-refusal-renders-decline-with-neutral-badge)
+  // -------------------------------------------------------------------------
+
+  it("test_aggregate_refusal_renders_decline_with_neutral_badge_no_citations_no_toast", async () => {
+    const DECLINE_TEXT =
+      "Esta pregunta requeriría sumar todas las filas del período; no puedo calcular " +
+      "un total confiable con los fragmentos recuperados. Probá preguntando por una " +
+      "fila o un período acotado.";
+    mockHookWithAsyncSubmit({
+      answer: DECLINE_TEXT,
+      sources: [],
+      status: "ok",
+      confidence: null,
+      retrieval_agreement: null,
+      usage: null,
+    });
+    render(<ChatPanel projectId="p1" />);
+    await submitQuestion("¿Cuál es el total de débitos del período?");
+
+    await waitFor(() => expect(screen.getByText(DECLINE_TEXT)).toBeInTheDocument());
+    expect(screen.getByText(/Sin dato/i)).toBeInTheDocument();
+    expect(screen.queryAllByRole("link")).toHaveLength(0);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });

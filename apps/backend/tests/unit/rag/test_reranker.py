@@ -306,6 +306,59 @@ async def test_reranker_builds_chunk_from_lexical_only_hit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_reranker_carries_source_id_from_lexical_only_hit() -> None:
+    """A lexical-only hit's source_id is carried onto the reconstructed RetrievedChunk.
+
+    tabular-aggregation-guard D2: source_id is required for the aggregate guard's
+    format lookup — the reranker must not drop it on the lexical-only reconstruction
+    path (mirrors the existing defensive .get() pattern used for source_url).
+    """
+    lex_hit = _lex_hit("chunk-lex-2")
+    lex_hit["source_id"] = "src-lex-42"
+
+    state: dict[str, Any] = {
+        "question": "q",
+        "project_id": "proj-1",
+        "org_id": "org-1",
+        "top_k": 1,
+        "semantic_hits": [],
+        "lexical_hits": [lex_hit],
+    }
+
+    reranker = make_reranker()
+    result = await reranker(state)  # type: ignore[arg-type]
+
+    chunk = result["reranked_chunks"][0]
+    assert chunk.source_id == "src-lex-42"
+
+
+@pytest.mark.asyncio
+async def test_reranker_lexical_only_hit_without_source_id_does_not_crash() -> None:
+    """A lexical-only hit missing source_id reconstructs with source_id='' (no crash).
+
+    Mirrors the existing source_url defensive-.get() precedent — a legacy document
+    indexed before source_id was populated must degrade, not raise KeyError.
+    """
+    lex_hit = _lex_hit("chunk-legacy-2")
+    del lex_hit["source_id"]
+
+    state: dict[str, Any] = {
+        "question": "q",
+        "project_id": "proj-1",
+        "org_id": "org-1",
+        "top_k": 1,
+        "semantic_hits": [],
+        "lexical_hits": [lex_hit],
+    }
+
+    reranker = make_reranker()
+    result = await reranker(state)  # type: ignore[arg-type]
+
+    chunk = result["reranked_chunks"][0]
+    assert chunk.source_id == ""
+
+
+@pytest.mark.asyncio
 async def test_reranker_lexical_only_hit_without_source_url_does_not_crash() -> None:
     """A lexical-only hit missing source_url reconstructs with source_url='' (no crash).
 

@@ -25,10 +25,10 @@
     "send": "Enviar",
     "noAnswer": "Sin respuesta disponible",
     "confidence": {
-      "high": "Alta confianza",
-      "medium": "Confianza media",
-      "low": "Baja confianza",
-      "noData": "Sin dato de confianza"
+      "high": "Alta concordancia de búsqueda",
+      "medium": "Concordancia media de búsqueda",
+      "low": "Baja concordancia de búsqueda",
+      "noData": "Sin dato"
     },
     "sources": "Fuentes",
     "chunk": "Fragmento"

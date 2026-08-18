@@ -56,6 +56,38 @@ def test_route_after_rerank_unknown_intent_raises_value_error():
         route_after_rerank(state)
 
 
+def test_route_after_rerank_aggregate_goes_to_aggregate_guard():
+    """intent='aggregate' ALWAYS routes to the guard node — tabularity is unknown
+    at this point (design D2: only knowable AFTER a DB lookup, which a pure route
+    function cannot perform); the guard node decides decline/proceed downstream."""
+    from mobeats_kb.rag.graph import route_after_rerank
+
+    state = {"intent": "aggregate", "reranked_chunks": []}
+    assert route_after_rerank(state) == "aggregate_guard"
+
+
+def test_route_after_guard_decline_goes_to_aggregate_decline():
+    from mobeats_kb.rag.graph import route_after_guard
+
+    state = {"guard_decision": "decline"}
+    assert route_after_guard(state) == "aggregate_decline"
+
+
+def test_route_after_guard_proceed_goes_to_generator():
+    from mobeats_kb.rag.graph import route_after_guard
+
+    state = {"guard_decision": "proceed"}
+    assert route_after_guard(state) == "generator"
+
+
+def test_route_after_guard_unknown_decision_raises_value_error():
+    from mobeats_kb.rag.graph import route_after_guard
+
+    state = {"guard_decision": "something_else"}
+    with pytest.raises(ValueError, match="something_else"):
+        route_after_guard(state)
+
+
 # ---------------------------------------------------------------------------
 # build_graph factory tests
 # ---------------------------------------------------------------------------
@@ -272,6 +304,158 @@ async def test_build_graph_per_node_llm_keeps_validator_on_primary():
     primary_tools = [c.kwargs["tools"][0]["name"] for c in primary.generate_tool.await_args_list]
     assert fast_tools == ["analyze_query"]
     assert primary_tools == ["validate"]
+
+
+# ---------------------------------------------------------------------------
+# Aggregate guard wiring (tabular-aggregation-guard, D2/D3/D6)
+# ---------------------------------------------------------------------------
+
+
+class _FakeSourceFormatReader:
+    def __init__(self, content_types: dict[str, str]) -> None:
+        self._content_types = content_types
+
+    async def get_content_types(self, source_ids):
+        return self._content_types
+
+
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+@pytest.mark.asyncio
+async def test_build_graph_aggregate_over_tabular_source_declines():
+    """Full graph: intent=aggregate + tabular source -> the decline response shape."""
+    from mobeats_kb.rag.graph import build_graph
+
+    chunk = RetrievedChunk(
+        chunk_id="c1",
+        text="Sheet1 | Debe: 100 | Haber: 0",
+        source_url="s3://bucket/cta-cte.xlsx",
+        chunk_index=0,
+        score=0.9,
+        source_id="src-xlsx-1",
+    )
+
+    llm = AsyncMock()
+    llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
+    # Post-apply-review W6: NO node calls llm.generate() — the generator node calls
+    # generate_with_usage() (llm_port.py). Asserting generate.assert_not_called() was
+    # vacuous: it would pass unconditionally even if the decline path were rewired
+    # straight to the generator, because nothing ever calls that method regardless.
+    llm.generate_with_usage = AsyncMock(return_value="should not be called on decline path")
+
+    embedding = AsyncMock()
+    embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
+    retrieval = AsyncMock()
+    retrieval.semantic_search = AsyncMock(return_value=[chunk])
+    search = AsyncMock()
+    search.lexical_search = AsyncMock(return_value=[])
+
+    source_format_reader = _FakeSourceFormatReader({"src-xlsx-1": _XLSX_MIME})
+
+    graph = build_graph(
+        llm=llm,
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        source_format_reader=source_format_reader,
+    )
+    result = await graph.ainvoke(
+        {"question": "total de débitos", "project_id": "p", "org_id": "o", "top_k": 5}
+    )
+
+    assert result["sources"] == []
+    assert result["confidence"] is None
+    assert "fila" in result["answer"].lower()
+    llm.generate_with_usage.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_build_graph_aggregate_over_non_tabular_source_proceeds_to_generator():
+    """Full graph: intent=aggregate + NON-tabular source -> generator answers
+    (recorded exposure — this change deliberately does not guard non-tabular sources)."""
+    from mobeats_kb.ports.llm_port import LLMResult
+    from mobeats_kb.rag.graph import build_graph
+
+    chunk = RetrievedChunk(
+        chunk_id="c1",
+        text="meeting transcript excerpt",
+        source_url="s3://bucket/meeting.txt",
+        chunk_index=0,
+        score=0.9,
+        source_id="src-txt-1",
+    )
+
+    llm = AsyncMock()
+    llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
+    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="generator answer"))
+
+    embedding = AsyncMock()
+    embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
+    retrieval = AsyncMock()
+    retrieval.semantic_search = AsyncMock(return_value=[chunk])
+    search = AsyncMock()
+    search.lexical_search = AsyncMock(return_value=[])
+
+    source_format_reader = _FakeSourceFormatReader({"src-txt-1": "text/plain"})
+
+    graph = build_graph(
+        llm=llm,
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        source_format_reader=source_format_reader,
+    )
+    result = await graph.ainvoke(
+        {"question": "how many meetings in Q3", "project_id": "p", "org_id": "o", "top_k": 5}
+    )
+
+    assert result["answer"] == "generator answer"
+
+
+@pytest.mark.asyncio
+async def test_build_graph_aggregate_guard_disabled_bypasses_guard_entirely():
+    """aggregate_guard_enabled=False -> even a tabular source is answered by the
+    generator (D6 kill switch — no code change to graph logic needed to disable)."""
+    from mobeats_kb.ports.llm_port import LLMResult
+    from mobeats_kb.rag.graph import build_graph
+
+    chunk = RetrievedChunk(
+        chunk_id="c1",
+        text="Sheet1 | Debe: 100",
+        source_url="s3://bucket/cta-cte.xlsx",
+        chunk_index=0,
+        score=0.9,
+        source_id="src-xlsx-1",
+    )
+
+    llm = AsyncMock()
+    llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
+    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="generator answer"))
+
+    embedding = AsyncMock()
+    embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
+    retrieval = AsyncMock()
+    retrieval.semantic_search = AsyncMock(return_value=[chunk])
+    search = AsyncMock()
+    search.lexical_search = AsyncMock(return_value=[])
+
+    # Even though this reader WOULD decline (tabular), the flag bypasses the guard node.
+    source_format_reader = _FakeSourceFormatReader({"src-xlsx-1": _XLSX_MIME})
+
+    graph = build_graph(
+        llm=llm,
+        embedding=embedding,
+        search=search,
+        retrieval=retrieval,
+        source_format_reader=source_format_reader,
+        aggregate_guard_enabled=False,
+    )
+    result = await graph.ainvoke(
+        {"question": "total de débitos", "project_id": "p", "org_id": "o", "top_k": 5}
+    )
+
+    assert result["answer"] == "generator answer"
 
 
 def test_build_graph_defaults_all_nodes_to_single_llm():

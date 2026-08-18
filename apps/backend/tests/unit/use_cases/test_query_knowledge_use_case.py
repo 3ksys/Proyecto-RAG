@@ -286,3 +286,86 @@ async def test_query_knowledge_usage_cost_uses_haiku_rates():
     import pytest as _pytest
 
     assert result["usage"]["cost_usd"] == _pytest.approx(0.00035)
+
+
+# ---------------------------------------------------------------------------
+# Aggregate guard wiring — optional source_format port + flag (tabular-aggregation-guard D6)
+# ---------------------------------------------------------------------------
+
+
+def test_query_knowledge_use_case_accepts_source_format_reader():
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    reader = MagicMock()
+    uc = QueryKnowledgeUseCase(
+        embedding=MagicMock(),
+        search=MagicMock(),
+        llm=MagicMock(),
+        retrieval=MagicMock(),
+        source_format_reader=reader,
+    )
+    assert uc._source_format_reader is reader
+
+
+def test_query_knowledge_use_case_source_format_reader_defaults_to_none():
+    """Defaulted like fast_llm — construction must not require it (backward compat)."""
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    uc = QueryKnowledgeUseCase(
+        embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
+    )
+    assert uc._source_format_reader is None
+
+
+def test_query_knowledge_use_case_aggregate_guard_enabled_defaults_to_true():
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    uc = QueryKnowledgeUseCase(
+        embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
+    )
+    assert uc._aggregate_guard_enabled is True
+
+
+def test_query_knowledge_use_case_accepts_aggregate_guard_enabled_false():
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    uc = QueryKnowledgeUseCase(
+        embedding=MagicMock(),
+        search=MagicMock(),
+        llm=MagicMock(),
+        retrieval=MagicMock(),
+        aggregate_guard_enabled=False,
+    )
+    assert uc._aggregate_guard_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_execute_passes_source_format_reader_and_flag_to_build_graph():
+    """execute() must wire source_format_reader + aggregate_guard_enabled into build_graph."""
+    from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
+
+    reader = MagicMock()
+    captured: dict = {}
+
+    def _fake_build_graph(**kwargs):
+        captured.update(kwargs)
+        g = MagicMock()
+        g.ainvoke = AsyncMock(return_value={"answer": "x", "sources": [], "confidence": 0.5})
+        return g
+
+    with patch(
+        "mobeats_kb.application.use_cases.query_knowledge.build_graph",
+        side_effect=_fake_build_graph,
+    ):
+        uc = QueryKnowledgeUseCase(
+            embedding=MagicMock(),
+            search=MagicMock(),
+            llm=MagicMock(),
+            retrieval=MagicMock(),
+            source_format_reader=reader,
+            aggregate_guard_enabled=False,
+        )
+        await uc.execute(question="q", project_id="p", org_id="o")
+
+    assert captured["source_format_reader"] is reader
+    assert captured["aggregate_guard_enabled"] is False

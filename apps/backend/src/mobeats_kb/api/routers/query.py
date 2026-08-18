@@ -34,12 +34,16 @@ from mobeats_kb.api.dependencies import (
 from mobeats_kb.api.dependencies.rbac import require
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.query import QueryRequest, QueryResponse
+from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.rbac import Action
 from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
 from mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter import (
     PgVectorRetrievalAdapter,
 )
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+from mobeats_kb.infrastructure.persistence.postgres.source_format_reader import (
+    PostgresSourceFormatReader,
+)
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.embedding_port import EmbeddingPort
@@ -101,12 +105,18 @@ async def query_knowledge_base(
                 conn = await session.connection()
                 await set_tenant_guc(conn, claims)  # RLS — BEFORE retrieval
                 retrieval = PgVectorRetrievalAdapter(conn)  # per-request (holds the txn conn)
+                # tabular-aggregation-guard D2: built AFTER set_tenant_guc, same
+                # composition-root pattern as PgVectorRetrievalAdapter above — RLS
+                # armed before any source-format lookup can run.
+                source_format_reader = PostgresSourceFormatReader(conn)
                 uc = QueryKnowledgeUseCase(
                     embedding=embedding,
                     search=search,
                     llm=llm,
                     retrieval=retrieval,
                     fast_llm=fast_llm,
+                    source_format_reader=source_format_reader,
+                    aggregate_guard_enabled=get_settings().aggregate_guard_enabled,
                 )
                 result = await uc.execute(
                     question=body.question,
@@ -121,7 +131,10 @@ async def query_knowledge_base(
     return QueryResponse(
         answer=result["answer"],
         sources=result["sources"],
+        # tabular-aggregation-guard D4: both fields carry the SAME value — additive,
+        # not a rename. `confidence` is deprecated but never stops being emitted.
         confidence=result["confidence"],
+        retrieval_agreement=result["confidence"],
         usage=result.get("usage"),  # Pydantic coerces dict → UsageInfo; None when not reported
         status="ok",
     )
