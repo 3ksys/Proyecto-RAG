@@ -17,16 +17,22 @@ allowed here — it is rag's own orchestration framework.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Hashable
 from typing import Any
 
 from langgraph.graph import END, START, StateGraph
 
+from mobeats_kb.rag.nodes.aggregate_decline import make_aggregate_decline
+from mobeats_kb.rag.nodes.aggregate_guard import make_aggregate_guard
 from mobeats_kb.rag.nodes.generator import make_generator
 from mobeats_kb.rag.nodes.query_analyzer import make_query_analyzer
 from mobeats_kb.rag.nodes.reranker import make_reranker
 from mobeats_kb.rag.nodes.retriever import make_retriever
 from mobeats_kb.rag.nodes.validator import make_validator
 from mobeats_kb.rag.state import RAGState
+
+_logger = logging.getLogger(__name__)
 
 
 def route_by_intent(state: RAGState) -> str:
@@ -47,27 +53,64 @@ def route_by_intent(state: RAGState) -> str:
 def route_after_rerank(state: RAGState) -> str:
     """Route after reranker based on intent.
 
-    - "query"    -> "generator"  (synthesize an answer from chunks)
-    - "validate" -> "validator"  (validate the test case against chunks)
+    - "query"     -> "generator"       (synthesize an answer from chunks)
+    - "validate"  -> "validator"       (validate the test case against chunks)
+    - "aggregate" -> "aggregate_guard" (tabular-aggregation-guard D2/D3 — tabularity
+      is only knowable AFTER a DB lookup, which this PURE function cannot perform;
+      the guard node resolves it and route_after_guard decides decline/proceed)
     - anything else -> ValueError (fail-closed; unknown intent is a logic error)
 
     Args:
         state: Current RAGState (must contain "intent" key).
 
     Returns:
-        "generator" or "validator".
+        "generator", "validator", or "aggregate_guard".
 
     Raises:
-        ValueError: If intent is not "query" or "validate".
+        ValueError: If intent is not "query", "validate", or "aggregate".
     """
     intent: str = state["intent"]
     if intent == "query":
         return "generator"
     if intent == "validate":
         return "validator"
+    if intent == "aggregate":
+        return "aggregate_guard"
     raise ValueError(
-        f"Unknown intent '{intent}': expected 'query' or 'validate'. "
+        f"Unknown intent '{intent}': expected 'query', 'validate', or 'aggregate'. "
         "This is a logic error — check the query_analyzer node output."
+    )
+
+
+def route_after_guard(state: RAGState) -> str:
+    """Route after the aggregate_guard node based on its decision.
+
+    Design D3: the conjunction (aggregate intent AND a tabular retrieved source)
+    is decided by the aggregate_guard node BEFORE this function runs; this
+    function stays pure (no I/O), just like every other route function.
+
+    - "decline" -> "aggregate_decline" (static refusal response)
+    - "proceed" -> "generator"         (answer normally — non-tabular or unknown format)
+    - anything else -> ValueError (fail-closed; unknown decision is a logic error)
+
+    Args:
+        state: Current RAGState (must contain "guard_decision" key, set by
+            the aggregate_guard node).
+
+    Returns:
+        "aggregate_decline" or "generator".
+
+    Raises:
+        ValueError: If guard_decision is not "decline" or "proceed".
+    """
+    decision: str = state["guard_decision"]
+    if decision == "decline":
+        return "aggregate_decline"
+    if decision == "proceed":
+        return "generator"
+    raise ValueError(
+        f"Unknown guard_decision '{decision}': expected 'decline' or 'proceed'. "
+        "This is a logic error — check the aggregate_guard node output."
     )
 
 
@@ -80,23 +123,35 @@ def build_graph(
     query_analyzer_llm: Any | None = None,
     generator_llm: Any | None = None,
     validator_llm: Any | None = None,
+    source_format_reader: Any | None = None,
+    aggregate_guard_enabled: bool = True,
 ) -> Any:
     """Build and compile the RAG LangGraph StateGraph.
 
-    Five nodes:
-      query_analyzer  — classify intent + extract filters (LLM tool call)
-      retriever       — hybrid semantic + lexical search (parallel)
-      reranker        — Reciprocal Rank Fusion + confidence
-      generator       — grounded answer synthesis (query intent)
-      validator       — test-case validation against chunks (validate intent)
+    Seven nodes:
+      query_analyzer    — classify intent + extract filters (LLM tool call)
+      retriever         — hybrid semantic + lexical search (parallel)
+      reranker          — Reciprocal Rank Fusion + confidence
+      generator         — grounded answer synthesis (query intent, or aggregate
+                          intent over a non-tabular / unresolvable source)
+      validator         — test-case validation against chunks (validate intent)
+      aggregate_guard   — tabular-aggregation-guard D2/D3: resolves source
+                          content types and decides decline/proceed
+      aggregate_decline — static refusal response (tabular-aggregation-guard D3)
 
     Edges:
       START -> query_analyzer
       query_analyzer --(conditional: route_by_intent)--> retriever
       retriever -> reranker
-      reranker --(conditional: route_after_rerank)--> generator | validator
+      reranker --(conditional: route_after_rerank)--> generator | validator | aggregate_guard*
+      aggregate_guard --(conditional: route_after_guard)--> aggregate_decline | generator
       generator -> END
       validator -> END
+      aggregate_decline -> END
+
+      * D6 kill switch: the conditional-edge MAPPING (not the pure route function)
+        sends "aggregate_guard" straight to "generator" when aggregate_guard_enabled
+        is False — route_after_rerank always returns the same string either way.
 
     Args:
         llm:       LLMPort implementation (injected by composition root). Used for any
@@ -107,6 +162,19 @@ def build_graph(
         query_analyzer_llm: Optional LLMPort for the query_analyzer node (defaults to llm).
         generator_llm:      Optional LLMPort for the generator node (defaults to llm).
         validator_llm:      Optional LLMPort for the validator node (defaults to llm).
+        source_format_reader: Optional SourceFormatReaderPort for the aggregate_guard
+            node (defaults to None — safe as long as aggregate_guard_enabled is False,
+            or no query ever classifies as "aggregate"; the composition root always
+            supplies a real adapter in production).
+        aggregate_guard_enabled: D6 kill switch (defaults to Settings.aggregate_guard_enabled
+            at the composition root). When False, "aggregate" intent bypasses the guard
+            entirely and reaches the generator directly — no CODE change, no image
+            rebuild. W1 correction (post-apply-review): this DOES require an env-var
+            change (AGGREGATE_GUARD_ENABLED, plumbed into the Helm ConfigMap) PLUS a
+            pod restart — get_settings() is @lru_cache(maxsize=1), so a running pod
+            never observes the new value without restarting. "No redeploy" was the
+            wrong claim; "no code change / no rebuild, restart required" is the true
+            one.
 
     Returns:
         A compiled LangGraph CompiledStateGraph ready for ainvoke.
@@ -118,6 +186,11 @@ def build_graph(
     query_analyzer_llm = query_analyzer_llm if query_analyzer_llm is not None else llm
     generator_llm = generator_llm if generator_llm is not None else llm
     validator_llm = validator_llm if validator_llm is not None else llm
+
+    # W1 (post-apply-review): log the kill switch's state ONCE per graph build so an
+    # operator can grep pod logs to confirm which mode a given pod is actually running
+    # — this is also the verification signal for "did my restart pick up the env change".
+    _logger.info("aggregate_guard_enabled=%s", aggregate_guard_enabled)
 
     g: StateGraph[RAGState, None, RAGState, RAGState] = StateGraph(RAGState)
 
@@ -142,16 +215,30 @@ def build_graph(
         "validator",
         make_validator(llm=validator_llm, embedding=embedding, retrieval=retrieval, search=search),
     )
+    g.add_node(  # type: ignore[call-overload]
+        "aggregate_guard", make_aggregate_guard(source_format_reader)
+    )
+    g.add_node("aggregate_decline", make_aggregate_decline())  # type: ignore[call-overload]
 
     g.add_edge(START, "query_analyzer")
     g.add_conditional_edges("query_analyzer", route_by_intent, {"retriever": "retriever"})
     g.add_edge("retriever", "reranker")
+    # D6 kill switch: the MAPPING (not route_after_rerank itself) decides whether the
+    # "aggregate_guard" routing value actually reaches the guard node or bypasses it
+    # straight to the generator — route_after_rerank stays pure either way.
+    _after_rerank_mapping: dict[Hashable, str] = {
+        "generator": "generator",
+        "validator": "validator",
+        "aggregate_guard": "aggregate_guard" if aggregate_guard_enabled else "generator",
+    }
+    g.add_conditional_edges("reranker", route_after_rerank, _after_rerank_mapping)
     g.add_conditional_edges(
-        "reranker",
-        route_after_rerank,
-        {"generator": "generator", "validator": "validator"},
+        "aggregate_guard",
+        route_after_guard,
+        {"aggregate_decline": "aggregate_decline", "generator": "generator"},
     )
     g.add_edge("generator", END)
     g.add_edge("validator", END)
+    g.add_edge("aggregate_decline", END)
 
     return g.compile()

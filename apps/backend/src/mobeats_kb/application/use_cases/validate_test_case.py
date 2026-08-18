@@ -87,6 +87,17 @@ class ValidateTestCaseUseCase:
             retrieval=self._retrieval,
             query_analyzer_llm=self._fast_llm,
             # validator_llm intentionally omitted → defaults to llm (strict safety-net).
+            # aggregate_guard_enabled=False (post-apply-review W4): this use case never
+            # wires a source_format_reader (the validate flow has no aggregate-refusal
+            # UX and design never scoped it here). The SHARED analyzer enum now permits
+            # "aggregate" for any question, including a validate-flow one; without this
+            # flag, a rare "aggregate" misclassification here would arm the guard with a
+            # None port, whose AttributeError gets masked by the guard's own fail-open as
+            # guard_degraded=True (indistinguishable from a real DB failure). Disabling it
+            # restores the exact pre-change failure mode: an unexpected intent value
+            # degrades straight to "generator" (is_valid stays None), the same way a
+            # "query" misclassification on this endpoint already did before this change.
+            aggregate_guard_enabled=False,
         )
         result = await graph.ainvoke(state)
 

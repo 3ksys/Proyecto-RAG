@@ -42,6 +42,22 @@ class RAGState(TypedDict, total=False):
         is_valid:       Bool result from the validator node (F4).
         issues:         list[str] of validation issue descriptions (F4).
         suggestions:    list[str] of improvement suggestions from the validator (F4).
+        guard_decision: "decline" | "proceed" — set by the aggregate_guard node
+                        (tabular-aggregation-guard D3). Only meaningful when
+                        intent == "aggregate"; absent otherwise.
+        source_formats: list[str] of distinct content types resolved for the
+                        retrieved chunks' sources, set by the aggregate_guard
+                        node. Empty when the guard did not run or found nothing.
+        guard_degraded: bool — set by the aggregate_guard node. True ONLY when
+                        the SourceFormatReaderPort lookup raised (D3 fail-open):
+                        the guard degrades to "proceed" rather than manufacture
+                        a refusal. MUST be declared here — langgraph silently
+                        drops any key a node returns that is not declared in
+                        this TypedDict (post-apply-review CRITICAL fix: this
+                        key was previously dropped from the graph's final
+                        state on every request, leaving the `rag.guard_degraded`
+                        span attribute as the only surviving signal, which is a
+                        no-op whenever otel_enabled=False, the dev/chart default).
     """
 
     question: str
@@ -61,3 +77,6 @@ class RAGState(TypedDict, total=False):
     is_valid: bool | None
     issues: list[str]
     suggestions: list[str] | None
+    guard_decision: str
+    source_formats: list[str]
+    guard_degraded: bool

@@ -167,6 +167,14 @@ data:
   BEDROCK_FAST_MODEL_ID: {{ (.Values.appConfig).bedrockFastModelId | quote }}
   {{- end }}
   BEDROCK_EMBEDDING_MODEL: {{ (.Values.appConfig).bedrockEmbeddingModel | default "cohere.embed-multilingual-v3" | quote }}
+  # tabular-aggregation-guard D6 kill switch — see values.yaml's aggregateGuardEnabled comment
+  # (env-var change + pod restart required; get_settings() is @lru_cache(maxsize=1)).
+  # NO `default` here, deliberately (SCOPED-001): sprig's `default` treats boolean
+  # false as EMPTY and substitutes the default, so `false | default true` renders
+  # "true" and the kill switch can never be turned off. The default lives in
+  # values.yaml (aggregateGuardEnabled: true); a missing key renders "" and fails
+  # loudly at pod startup (pydantic bool parse error) instead of silently arming.
+  AGGREGATE_GUARD_ENABLED: {{ (.Values.appConfig).aggregateGuardEnabled | quote }}
   LLM_PROVIDER: {{ (.Values.appConfig).llmProvider | default "vertex_gemini" | quote }}
   GCP_PROJECT_ID: {{ ((.Values.appConfig).gcp).projectId | default "" | quote }}
   GCP_REGION: {{ ((.Values.appConfig).gcp).region | default "us-central1" | quote }}

@@ -222,3 +222,97 @@ async def test_validate_passes_fast_to_analyzer_keeps_validator_primary():
     # The validator is the safety net — it must NOT be downgraded to the fast model.
     assert captured.get("validator_llm", llm) is llm
     assert captured.get("validator_llm", llm) is not fast
+
+
+# ---------------------------------------------------------------------------
+# tabular-aggregation-guard cross-endpoint wiring (post-apply-review W4)
+#
+# validate_test_case.py builds the graph with NO source_format_reader while
+# aggregate_guard_enabled defaults to True and the SHARED analyzer enum now
+# permits "aggregate". If a validate-flow question is ever classified
+# "aggregate", the guard node would call `None.get_content_types(...)` ->
+# AttributeError, masked by the guard's blanket except as guard_degraded=True
+# (indistinguishable from a real DB failure), and the request strands at
+# "generator" instead of "validator" (is_valid never gets set). Fix: the
+# validate graph is built with aggregate_guard_enabled=False.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_validate_use_case_builds_graph_with_guard_disabled():
+    """execute() MUST pass aggregate_guard_enabled=False to build_graph.
+
+    This is the actual fix: the validate endpoint never wires a
+    source_format_reader, so the guard must never be armed for this graph at
+    all, regardless of what the shared analyzer enum permits.
+    """
+    from mobeats_kb.application.use_cases.validate_test_case import ValidateTestCaseUseCase
+
+    captured: dict = {}
+
+    def _fake_build_graph(**kwargs):
+        captured.update(kwargs)
+        g = MagicMock()
+        g.ainvoke = AsyncMock(return_value={"is_valid": True, "issues": []})
+        return g
+
+    with patch(
+        "mobeats_kb.application.use_cases.validate_test_case.build_graph",
+        side_effect=_fake_build_graph,
+    ):
+        uc = ValidateTestCaseUseCase(
+            embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
+        )
+        await uc.execute(test_case={"title": "TC"}, project_id="p", org_id="o")
+
+    assert captured.get("aggregate_guard_enabled") is False
+    assert captured.get("source_format_reader") is None
+
+
+@pytest.mark.asyncio
+async def test_validate_use_case_survives_aggregate_misclassification_with_no_reader_wired():
+    """REAL build_graph (not mocked): an analyzer that classifies "aggregate" for a
+    validate-flow question must NOT crash with an AttributeError from a None
+    source_format_reader, and must NOT strand the request — it degrades to the
+    generator exactly like a "query" misclassification already did before this
+    change (recorded, pre-existing failure mode; not something this change
+    introduces or is responsible for fixing).
+    """
+    from mobeats_kb.application.use_cases.validate_test_case import ValidateTestCaseUseCase
+    from mobeats_kb.ports.llm_port import LLMPort, LLMResult
+    from mobeats_kb.ports.retrieval_port import RetrievedChunk
+
+    llm = AsyncMock(spec=LLMPort)
+    # The shared analyzer tool call classifies this validate-flow question as
+    # "aggregate" (a real possibility now that the enum is shared).
+    llm.generate_tool = AsyncMock(return_value={"intent": "aggregate", "filters": {}})
+    llm.generate_with_usage = AsyncMock(return_value=LLMResult(text="generator answer"))
+
+    embedding = AsyncMock()
+    embedding.embed = AsyncMock(return_value=MagicMock(values=(0.1,) * 1024))
+    retrieval = AsyncMock()
+    # A chunk WITH a source_id set — if the guard ran, it would call the (None)
+    # source_format_reader and raise AttributeError.
+    retrieval.semantic_search = AsyncMock(
+        return_value=[
+            RetrievedChunk(
+                chunk_id="c1",
+                text="t",
+                source_url="s",
+                chunk_index=0,
+                score=0.9,
+                source_id="src-1",
+            )
+        ]
+    )
+    search = AsyncMock()
+    search.lexical_search = AsyncMock(return_value=[])
+
+    uc = ValidateTestCaseUseCase(embedding=embedding, search=search, llm=llm, retrieval=retrieval)
+
+    # Must NOT raise (no AttributeError from a None source_format_reader).
+    result = await uc.execute(test_case={"title": "TC"}, project_id="p", org_id="o")
+
+    # Degrades to generator (is_valid absent) — same class of pre-existing behavior
+    # as a "query" misclassification, not a new crash.
+    assert result["is_valid"] is None

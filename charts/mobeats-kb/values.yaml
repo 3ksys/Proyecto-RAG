@@ -326,6 +326,11 @@ appConfig:
   bedrockRegion: "us-east-1"
   bedrockModelId: "anthropic.claude-3-5-sonnet-20241022-v2:0"
   bedrockEmbeddingModel: "cohere.embed-multilingual-v3"
+  # tabular-aggregation-guard D6 kill switch. True = the guard is active (default,
+  # ships the fix). Changing this needs an env-var update PLUS a pod restart —
+  # get_settings() is @lru_cache(maxsize=1) in the backend, so a running pod never
+  # observes the new value without restarting.
+  aggregateGuardEnabled: true
   gcp:
     projectId: ""
     region: "us-central1"

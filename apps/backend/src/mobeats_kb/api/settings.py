@@ -495,6 +495,21 @@ class Settings(BaseSettings):
     # the conservative choice rather than asserted disjoint on reasoning
     # alone.
 
+    # --- Aggregate query guard kill switch (tabular-aggregation-guard, design D6) --- #
+    # Resolved at the composition root: build_graph chooses the conditional-edge
+    # MAPPING (enabled -> aggregate_guard node; disabled -> straight to generator),
+    # keeping route_after_rerank/route_after_guard pure (no Settings read inside a
+    # route function). Default True (the guard is the fix this change ships).
+    # W1 (post-apply-review correction): disabling requires an env-var change PLUS
+    # a pod restart — NOT "no redeploy". get_settings() is @lru_cache(maxsize=1)
+    # (this module, below), so an already-running pod never observes an env change
+    # without restarting; and AGGREGATE_GUARD_ENABLED is now plumbed into the Helm
+    # ConfigMap (charts/mobeats-kb/templates/configmaps.yaml) so it is settable at
+    # all. What IS true and unchanged: no CODE change and no image rebuild — the
+    # graph logic itself never changes, and the frontend needs no action either way
+    # (`confidence` never stops being emitted regardless of this flag).
+    aggregate_guard_enabled: bool = True
+
     @field_validator("storage_endpoint_url", mode="before")
     @classmethod
     def _coerce_empty_endpoint_to_none(cls, v: Any) -> Any:
