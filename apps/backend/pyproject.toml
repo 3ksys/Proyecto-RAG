@@ -33,6 +33,28 @@ dependencies = [
     "opentelemetry-instrumentation-aiohttp-client",
     "pypdf",
     "python-docx",
+    # Bounded (unlike this line's parser-library neighbours pypdf/python-docx,
+    # which stay unpinned): design.md D5 revision 3 explicitly ties all six
+    # XLSX memory-cap coefficients to a VERSION condition — openpyxl 3.1.5
+    # routes `iterparse` through stdlib xml.etree.ElementTree, never lxml
+    # (reference/measurements.md APPENDIX M7); a future MAJOR release could
+    # change that internal routing and invalidate every coefficient (the
+    # task 9.3 backend-guard test in test_xlsx_bounds.py trips loudly if it
+    # ever does, but the bound below stops an untested major from landing
+    # silently via a bare `uv sync` in the meantime). Mirrors the SAME
+    # lower+upper version-bound STYLE this file already uses for other
+    # version-sensitive SDKs (anthropic>=0.40,<1.0; langgraph>=1.0,<2.0) —
+    # not a stricter convention invented for this dependency alone, and not
+    # an exact pin (no `==` pin exists anywhere else in this list either).
+    "openpyxl>=3.1.5,<4.0.0",
+    # xlsx_bounds.py parses `[Content_Types].xml` (attacker-controlled bytes,
+    # from an uploaded XLSX) with defusedxml.ElementTree.fromstring rather
+    # than the stdlib xml.etree.ElementTree, closing the XXE/entity-expansion
+    # surface a bare ElementTree.fromstring would leave open on untrusted
+    # input (ruff S314). Already transitively present via openpyxl itself
+    # (DEFUSEDXML=True by default) — pinned here explicitly since xlsx_bounds.py
+    # imports it directly, not merely relying on openpyxl's own transitive use.
+    "defusedxml",
     "charset-normalizer",
     "tokenizers",
     "google-genai>=2.8.0",
@@ -140,6 +162,16 @@ ignore_missing_imports = true
 # Evitamos stubs de terceros (types-aioboto3) que van por detrás del SDK.
 [[tool.mypy.overrides]]
 module = ["aioboto3.*", "boto3.*", "botocore.*"]
+ignore_missing_imports = true
+
+# openpyxl / defusedxml ship NO py.typed marker (verified: missing-library-stubs,
+# ingest-xlsx-source-type). Same rationale as jose.*/aioboto3.* above: both are
+# confined to infrastructure/parsers/ (import-linter's forbidden_modules
+# contract), and values crossing that boundary (rendered str/int/float/
+# datetime cell values) are already plain builtins by the time they leave
+# xlsx_parser.py, so the untyped surface stays contained to the adapter.
+[[tool.mypy.overrides]]
+module = ["openpyxl.*", "defusedxml.*"]
 ignore_missing_imports = true
 
 # =============================================================================
@@ -251,6 +283,8 @@ forbidden_modules = [
     # Note: python-docx is imported as 'docx'; charset-normalizer as 'charset_normalizer'.
     "pypdf",
     "docx",
+    "openpyxl",
+    "defusedxml",
     "charset_normalizer",
     # B4.6 (ADR-025): el `BgeTokenCounter` (infrastructure/tokenizers/) usa la lib
     # `tokenizers` de HuggingFace para contar tokens reales de BGE-m3. Confinada a

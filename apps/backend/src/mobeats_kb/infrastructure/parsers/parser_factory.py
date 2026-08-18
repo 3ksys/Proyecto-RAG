@@ -31,6 +31,7 @@ from mobeats_kb.infrastructure.parsers.docx_parser import DOCXParser
 from mobeats_kb.infrastructure.parsers.json_parser import JSONParser
 from mobeats_kb.infrastructure.parsers.pdf_parser import PDFParser
 from mobeats_kb.infrastructure.parsers.txt_parser import TXTParser
+from mobeats_kb.infrastructure.parsers.xlsx_parser import XLSXParser
 
 
 class UnsupportedFormatError(Exception):
@@ -77,6 +78,14 @@ _REGISTRY: dict[str, Parser] = {
     # json_parser.py) that made this registration safe is what the rest of
     # this change delivers.
     "application/json": JSONParser(),
+    # ingest-xlsx-source-type: registered in the SAME commit as this format's
+    # api/schemas/formats.py _FORMAT_META + _FORMAT_MAX_BYTES entries
+    # (test_formats_contract.py's drift gate) — see design.md's File Changes
+    # table. The three-layer memory bound (xlsx_bounds.py + xlsx_parser.py)
+    # that made this registration safe is what the rest of this change
+    # delivers (CRITICAL-2 / RELI-001-lineage: test_text_parsers.py's
+    # isinstance-pinned registry pair guards this exact entry).
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": XLSXParser(),
 }
 
 

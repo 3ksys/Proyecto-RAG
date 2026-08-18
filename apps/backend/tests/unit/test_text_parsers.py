@@ -262,6 +262,42 @@ def test_list_supported_types_includes_application_json() -> None:
 
 
 # ===========================================================================
+# Requirement: xlsx-parser (ingest-xlsx-source-type, spec text-parsers)
+#
+# CRITICAL-2 / RELI-001-lineage: same tripwire as the JSON registry pair
+# above — every XLSX-behaviour test in test_xlsx_parser.py constructs
+# XLSXParser() directly, never through the registry, so a copy-pasted alias
+# (e.g. to _TXT_PARSER or a shared DOCXParser() instance) would pass the
+# ENTIRE suite while silently bypassing the whole memory bound.
+# ===========================================================================
+
+_XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+def test_parser_factory_returns_xlsx_parser_for_spreadsheetml_sheet() -> None:
+    """ParserFactory resolves the XLSX MIME type to a REAL XLSXParser
+    instance — not merely truthy, not merely "a parser was returned"."""
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+    from mobeats_kb.infrastructure.parsers.xlsx_parser import XLSXParser
+
+    factory = ParserFactory()
+    parser = factory.get_parser(_XLSX_MIME)
+
+    assert isinstance(parser, XLSXParser), (
+        f"{_XLSX_MIME!r} must resolve to an XLSXParser instance, got "
+        f"{type(parser).__name__!r} — a registry entry pointing at the wrong "
+        "parser would bypass the entire XLSX memory bound while every "
+        "XLSX-behaviour test (which never goes through the registry) stays green"
+    )
+
+
+def test_list_supported_types_includes_xlsx_mime() -> None:
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+
+    assert _XLSX_MIME in ParserFactory().list_supported_types()
+
+
+# ===========================================================================
 # Requirement: pdf-parser
 # ===========================================================================
 
@@ -584,7 +620,7 @@ def test_parser_libs_not_imported_outside_parsers() -> None:
     src_root = pathlib.Path(__file__).parent.parent.parent / "src"
     outside_files = _collect_python_files_outside_parsers(src_root)
 
-    forbidden = ["pypdf", "docx", "charset_normalizer"]
+    forbidden = ["pypdf", "docx", "charset_normalizer", "openpyxl", "defusedxml"]
     violations: list[str] = []
 
     for filepath in outside_files:
