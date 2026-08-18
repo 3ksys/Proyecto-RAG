@@ -109,3 +109,53 @@ class TestQueryResponseUsage:
         assert resp.status == "not_implemented_until_b5"
         assert resp.confidence is None
         assert resp.usage is None
+
+
+class TestQueryResponseRetrievalAgreement:
+    """Tests for the additive retrieval_agreement field (tabular-aggregation-guard D4).
+
+    Spec: query-answering §query-response-expone-confidence.
+    `confidence` is KEPT (deprecated); `retrieval_agreement` is the new, correctly
+    named field carrying the identical value.
+    """
+
+    def test_query_response_without_retrieval_agreement_still_constructs(self) -> None:
+        """Additive default None — existing callers that omit it keep working."""
+        resp = QueryResponse(answer="a", sources=[], status="ok")
+        assert resp.retrieval_agreement is None
+
+    def test_query_response_retrieval_agreement_round_trips_via_model_dump(self) -> None:
+        resp = QueryResponse(answer="a", sources=[], status="ok", retrieval_agreement=0.75)
+        data = resp.model_dump()
+        assert data["retrieval_agreement"] == 0.75
+
+    def test_query_response_confidence_and_retrieval_agreement_are_independent_fields(
+        self,
+    ) -> None:
+        """Both fields can carry the SAME value simultaneously (D4: additive, not a rename)."""
+        resp = QueryResponse(
+            answer="a", sources=[], status="ok", confidence=0.6, retrieval_agreement=0.6
+        )
+        data = resp.model_dump()
+        assert data["confidence"] == 0.6
+        assert data["retrieval_agreement"] == 0.6
+
+    def test_confidence_docstring_discloses_retrieval_agreement_not_answer_correctness(
+        self,
+    ) -> None:
+        """The field's docs must state retrieval-fusion agreement and must NOT claim
+        answer correctness, context sufficiency, or arithmetic validity (D4/design's
+        corrected disclaimer, stronger than the original F6 docstring)."""
+        field = QueryResponse.model_fields["confidence"]
+        description = (field.description or "").lower()
+        assert "retrieval" in description or "fusion" in description
+        # The disclaimer MUST explicitly deny answer-correctness/context-sufficiency
+        # claims (negated), not merely omit the words entirely.
+        assert "does not measure answer correctness" in description
+        assert "context sufficiency" in description
+
+    def test_retrieval_agreement_docstring_discloses_retrieval_fusion_semantics(self) -> None:
+        field = QueryResponse.model_fields["retrieval_agreement"]
+        description = (field.description or "").lower()
+        assert "retrieval" in description or "fusion" in description
+        assert "does not measure answer correctness" in description

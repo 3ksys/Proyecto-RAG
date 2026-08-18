@@ -9,6 +9,13 @@ Design §4 (B5.3 hybrid-search-fusion):
     0.0 when no ranked results; 0.5 when top-1 is in one list at rank 1;
     1.0 when top-1 is in both lists at rank 1.
 
+Confidence semantics (tabular-aggregation-guard D5): this value measures
+RETRIEVAL-FUSION AGREEMENT between the semantic and lexical rankings' top-1
+chunk. It is NOT a measure of context completeness, answer correctness, or any
+arithmetic the LLM performs downstream on the retrieved chunks — a wrong-but-
+well-ranked chunk scores exactly as high as a correct one. Consumers (API
+schema, UI) MUST NOT present it as "answer confidence".
+
 RECONCILIATION (spec wins over design prose):
   reranked_chunks are ORDERED by rrf_score (list order), but each RetrievedChunk
   KEEPS its ORIGINAL score (cosine for semantic, 0.0 for lexical-only).
@@ -141,6 +148,11 @@ def make_reranker() -> Callable[[RAGState], Awaitable[dict[str, Any]]]:
                             text=h["text"],
                             source_url=h.get("source_url", ""),
                             chunk_index=h["chunk_index"],
+                            # source_id (tabular-aggregation-guard D2): same defensive
+                            # .get() pattern as source_url — a legacy doc indexed before
+                            # source_id was populated degrades to "" (unknown -> proceed
+                            # in the guard), never a KeyError/500.
+                            source_id=h.get("source_id", ""),
                             score=0.0,
                         )
                     )

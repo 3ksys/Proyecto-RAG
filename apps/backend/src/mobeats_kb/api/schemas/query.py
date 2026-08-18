@@ -68,9 +68,46 @@ class QueryResponse(BaseModel):
         answer: The generated answer (None until F6 real pipeline).
         sources: List of source chunks used (empty until F6).
         status: Lifecycle status — "ok" in F6.
-        confidence: Reranker confidence score (float | None); 0.0 means no context
-            was found; None means the pipeline did not compute a score.
-            Additive field — defaults to None for backward compatibility with B3.
+        confidence: DEPRECATED (tabular-aggregation-guard D4) — use
+            ``retrieval_agreement`` instead; kept, never removed by this change,
+            for backward compatibility with any existing consumer. Measures
+            retrieval-fusion agreement between the semantic and lexical search
+            results' top-1 chunk (RRF score). It does NOT measure answer
+            correctness, context sufficiency, or the arithmetic validity of
+            anything the LLM computed from the retrieved chunks — a wrong-but-
+            well-ranked chunk scores exactly as high as a correct one. 0.0 means
+            no context was found; None means the pipeline declined to answer
+            (see the aggregate-over-tabular-source refusal path) or did not
+            compute a score. Additive field — defaults to None for backward
+            compatibility with B3.
+
+            REMOVAL HAZARD (post-apply-review W8) — do NOT remove this field
+            until every consumer is confirmed gone. The exact failure chain if
+            it is removed while an old frontend bundle is still loaded in a
+            browser tab: (1) an already-open tab's JS was built against a
+            schema where ``confidence`` exists; (2) once removed here, the
+            field is simply ABSENT from the JSON body, which JS deserializes
+            as ``undefined``, not ``null``; (3) ``ConfidenceBadge.tsx``'s guard
+            is ``confidence !== null`` — ``undefined !== null`` is TRUE in
+            JavaScript, so execution enters the branch that calls
+            ``confidence.toFixed(2)``, which throws on ``undefined``; (4) Helm
+            rolling-updates replace PODS, not a user's already-open browser
+            TAB — there is no mechanism that forces that tab to reload before
+            the backend deploys. This exact property is pinned by
+            ``apps/frontend/tests/unit/ChatPanel.test.tsx``'s
+            ``test_only_confidence_present_retrieval_agreement_undefined_falls_back_no_throw``
+            (and its sibling fallback tests) — those tests must keep passing,
+            and removing this field is what would make them fail for the
+            right reason. Criterion for a SEPARATE later change to remove it:
+            confirm zero remaining consumers, not merely that the additive
+            replacement field exists.
+        retrieval_agreement: The correctly-named replacement for ``confidence``
+            (tabular-aggregation-guard D4) — carries the IDENTICAL value.
+            Measures retrieval-fusion agreement between the semantic and
+            lexical search results, NOT answer correctness or context
+            sufficiency. Additive field — defaults to None; either this field
+            or ``confidence`` may be populated first depending on rollout order
+            (both are always set together by the router).
         usage: Token usage and approximate USD cost for the generation step
             (``UsageInfo | None``). Present when the LLM adapter reports token
             counts (e.g. BedrockAdapter). None for local / stub adapters.
@@ -80,5 +117,24 @@ class QueryResponse(BaseModel):
     answer: str | None = None
     sources: list[dict[str, Any]] = []
     status: str = "not_implemented_until_b5"
-    confidence: float | None = None
+    confidence: float | None = Field(
+        default=None,
+        description=(
+            "DEPRECATED — use retrieval_agreement. Measures retrieval-fusion "
+            "agreement (RRF) between the semantic and lexical search results' "
+            "top-1 chunk. Does NOT measure answer correctness, context "
+            "sufficiency, or the arithmetic validity of anything the LLM "
+            "computed from the retrieved chunks."
+        ),
+    )
+    retrieval_agreement: float | None = Field(
+        default=None,
+        description=(
+            "Measures retrieval-fusion agreement (RRF) between the semantic and "
+            "lexical search results' top-1 chunk — the correctly-named "
+            "replacement for the deprecated `confidence` field, carrying the "
+            "identical value. Does NOT measure answer correctness or context "
+            "sufficiency."
+        ),
+    )
     usage: UsageInfo | None = None
