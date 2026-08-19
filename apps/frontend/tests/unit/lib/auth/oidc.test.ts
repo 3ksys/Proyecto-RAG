@@ -127,8 +127,12 @@ describe("handleCallback", () => {
     expect(setSessionSpy).toHaveBeenCalledWith(VALID_JWT);
   });
 
-  // Scenario: handleCallback redirige a /chat tras exito
-  it("test_handle_callback_redirects_to_chat_on_success", async () => {
+  // Scenario: handleCallback redirige a / tras exito
+  // frontend-auth (delta) MODIFIED requirement auth-callback-intercambia-code-por-token:
+  // the post-login landing moved from /chat to / (figma-shell-home-migration Fase 8) — /
+  // is now the inicio module launcher, not a bare redirect, so the main entry flow must
+  // land there instead of mid-workflow in chat.
+  it("test_handle_callback_redirects_to_home_on_success", async () => {
     mockSigninRedirectCallback.mockResolvedValueOnce({
       id_token: VALID_JWT,
       profile: { sub: "u-1" },
@@ -139,7 +143,7 @@ describe("handleCallback", () => {
     const { handleCallback } = await import("@/lib/auth/oidc");
     await handleCallback(pushMock);
 
-    expect(pushMock).toHaveBeenCalledWith("/chat");
+    expect(pushMock).toHaveBeenCalledWith("/");
   });
 
   // Scenario: handleCallback limpia el store y redirige a /login en error
