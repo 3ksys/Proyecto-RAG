@@ -1,7 +1,7 @@
 apiVersion: v2
 name: mobeats-kb
 version: 0.1.0
-appVersion: "0.1.0"
+appVersion: "0.12.0"
 description: "Mobeats Knowledge Base — Helm umbrella chart"
 type: application
 

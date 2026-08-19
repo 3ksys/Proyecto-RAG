@@ -2,14 +2,14 @@
 
 | Campo | Valor |
 |-------|-------|
-| Versión | **0.11.0** — liberada y taggeada `v0.11.0` (canónica: `apps/backend/pyproject.toml`, espejada en `apps/frontend/package.json`). El trabajo posterior al tag **no bumpeó la versión** |
-| Fecha | 2026-07-29 (release) · doc revisado 2026-08-14 |
-| Rama | `dev` está **por delante** del tag: sobre `fa8f843` (el commit de `v0.11.0`) carga los merges `50b0dbfd` y `c7024e22`, más el trabajo directo sobre `dev` de detección de duplicados, saneamiento de ingesta/logging y el lote de seguridad del 2026-08-13/14 (ver §1.1) |
-| Bloques entregados | **B0 → B8** (releases `v0.1.0`–`v0.11.0`) |
-| Último release | **`v0.11.0`** — confiabilidad: integración real en CI, retrieval híbrido destrabado en AWS, logout server-side |
-| Trabajo posterior al tag | 5 cambios **mergeados y desplegados** en AWS `dev` (ver §1.1): gestión de fuentes (×2), detección de duplicados, saneamiento NUL + logging del worker, y redacción de credenciales + rotación del token de Valkey — más 1 cambio adicional (`ingest-markdown-json-and-decompression-bound`) con código completo y gates verdes pero **sin commitear** (ver §1.1) |
+| Versión | **0.12.0** — liberada como `v0.12.0` (canónica: `apps/backend/pyproject.toml`, espejada en `apps/frontend/package.json`) |
+| Fecha | 2026-08-18 (release) · doc revisado 2026-08-18 |
+| Rama | `dev` **coincide** con el release: todo lo que vivía fuera de `v0.11.0` entró en `v0.12.0`. Último commit del release: `e4dab62` |
+| Bloques entregados | **B0 → B8** (releases `v0.1.0`–`v0.12.0`) |
+| Último release | **`v0.12.0`** — ingesta tabular y respuesta honesta: entran **Markdown, JSON, XLSX y CSV** (de 3 a 7 tipos de archivo), las preguntas de agregación sobre una fuente tabular se **rechazan** en vez de contestarse con un total calculado sobre una muestra, y el badge del chat pasa a decir lo que realmente mide (`retrieval_agreement`) |
+| Trabajo posterior al tag | **Ninguno pendiente de liberar.** Todos los cambios que vivían fuera de `v0.11.0` quedaron liberados en `v0.12.0` (ver §1.1) |
 | Entornos vivos | **AWS `dev`** (EKS privado, servicios managed, frontend público con Cognito) ✅ · **local** (Docker Desktop K8s — Path A y Path B) ✅ |
-| Próximo | Camino a **producción** (`main`): `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC. En el backlog inmediato: nuevos tipos de archivo en la ingesta (MD/JSON/XLSX ya mergeados a `dev` vía `ingest-xlsx-source-type`; CSV con código completo y gates verdes pero **sin commitear**, ver `ingest-csv-source-type` → PPTX → OCR) y el re-triage de los findings informativos diferidos |
+| Próximo | Camino a **producción** (`main`): `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC. **El roadmap de formatos de ingesta CIERRA con CSV** — MD, JSON, XLSX y CSV están mergeados y desplegados; **PPTX y OCR quedan pospuestos por decisión explícita**, no abandonados. Próxima prioridad declarada: **el rediseño de la UI de la plataforma web**. Sigue abierta, y es hoy la capa más débil, la **calidad del ranking** del retrieval (ver §9) |
 
 > Este documento describe **lo que existe y corre HOY**. La arquitectura objetivo (destino
 > final cloud-agnostic) vive en [`mobeats-knowledgebase-architecture.md`](mobeats-knowledgebase-architecture.md).
@@ -39,14 +39,23 @@
 | **B8 — AWS / dev** | `v0.9.0` | ✅ | RAG completo corriendo en **EKS privado** (Graviton arm64) sobre managed: RDS Postgres+pgvector, ElastiCache Valkey, OpenSearch Service, S3, **Bedrock** (LLM + embeddings), **Cognito** (reemplaza Keycloak). Frontend público HTTPS + DNS. Deploy **CI-driven** por túnel SSM. `BedrockAdapter` + `BedrockEmbeddingAdapter`, External Secrets, Job Alembic, badge de tokens/costo |
 | **Restyle Tekiio + LLM por-nodo** | `v0.10.0` | ✅ | Branding Tekiio sources-first, citas `[n]` inline, panel de Documentos + `GET /projects/{id}/sources`, indicador de usuario + logout, invitación Cognito branded, script de provisioning, **Haiku 4.5 en el hot path** / Sonnet 4.6 en el validator, frontend en el CI |
 | **Confiabilidad** | `v0.11.0` | ✅ | **Integración real en CI** (4 services + gate `KB_REQUIRE_INTEGRATION`), **retrieval híbrido destrabado en AWS** (fix de firma SigV4), **`POST /auth/logout`** con revocación de JTI, fixtures dual-mode, **backfill del índice BM25** (nuevo puerto + use case), fix del login en bucle |
+| **Ingesta tabular + respuesta honesta** | `v0.12.0` | ✅ | **Cuatro formatos nuevos** (Markdown, JSON, **XLSX**, **CSV** — de 3 a 7 tipos), **guard de agregación** sobre fuentes tabulares (rechaza en vez de inventar totales), `retrieval_agreement` aditivo con `confidence` **deprecado pero siempre emitido**, cierre de `RISK-002-CAP` (zip bomb vivo vía DOCX), reconciliador de fuentes huérfanas, y el lote de performance del worker (`Embedding` float32, `_bulk`, chunking O(n log k)) |
 | **Producción (`main`)** | — | ⏳ | `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod) |
 
-### 1.1 Trabajo posterior a `v0.11.0`
+### 1.1 Trabajo liberado en `v0.12.0` (posterior a `v0.11.0`)
 
-Seis cambios viven fuera del último tag `v0.11.0`. **Cinco están hoy mergeados en `dev` y
-desplegados en AWS `dev`; el sexto (`ingest-markdown-json-and-decompression-bound`) tiene
-código completo y gates verdes pero está sin commitear** — no vive en ningún commit ni en
-ningún entorno, solo en el working tree.
+**Todo lo que esta sección listaba como pendiente ya está mergeado en `dev`, desplegado en AWS
+`dev` y liberado en `v0.12.0`.** Ya no queda nada "sin commitear": los dos cambios que esta tabla
+marcaba así (`ingest-markdown-json-and-decompression-bound` e `ingest-csv-source-type`) se
+commitearon, mergearon y desplegaron.
+
+> **Corregido 2026-08-18.** Las filas de abajo decían *código completo, sin commitear* para
+> `ingest-markdown-json-and-decompression-bound`, y la cabecera de esta sección decía "seis
+> cambios, el sexto sin commitear". Ambas afirmaciones **eran falsas al momento de leerlas**:
+> el cambio entró en `09abe4a` y JSON en `53af5ae`, los dos anteriores al trabajo de hoy. Es la
+> **segunda vez** que esta sección se vence por dentro exactamente igual (ver la nota del
+> 2026-08-12 más abajo). El patrón no es descuido puntual: la fila se escribe cuando el estado
+> es verdadero y no se revisita cuando cambia horas después.
 
 | Cambio | Estado | Qué entrega | Artefactos |
 |--------|--------|-------------|------------|
@@ -55,7 +64,12 @@ ningún entorno, solo en el working tree.
 | **`source-duplicate-detection`** | ✅ **mergeado y desplegado** — merges `edf2afa` + `5e26412` en `dev`, desplegado en AWS `dev` (Helm revisión 25) y probado en vivo (diálogo de duplicado, cancelar y sobrescribir) | Detección de nombre duplicado al subir, con diálogo de decisión (cancelar / sobrescribir / renombrar) y `suggest_available_name`. **Corrección post-despliegue** (`18490f0`): el pre-chequeo contra el cache del cliente bloqueaba el submit al servidor — para un duplicado correctamente cacheado el bloqueo era permanente, no degradación temporal | [`openspec/changes/archive/source-duplicate-detection/`](../../openspec/changes/archive/source-duplicate-detection/) · review: [`receipt.json`](../../openspec/changes/archive/source-duplicate-detection/reviews/receipt.json) (**`approved`** — 2 lineages; el validador de la 2ª escaló por `FIXD-1`, corregido directo) |
 | **`ingest-nul-sanitization-and-worker-logging`** | ✅ **mergeado y desplegado** — desplegado en AWS `dev` y verificado en el log del worker | Saneamiento de bytes `NUL` antes de persistir (`I-NUL-1`) y **bootstrap de logging estándar en API y worker** (`I-LOG-1`, `83bc7cb`): hasta acá todo `INFO` de `mobeats_kb.*` se descartaba porque no había handler en la cadena. Corrige además `RELI-001` (`persistence_failed` mal atribuido a fallos de storage previos al parseo) | [`openspec/changes/archive/ingest-nul-sanitization-and-worker-logging/`](../../openspec/changes/archive/ingest-nul-sanitization-and-worker-logging/) · review: [`receipt.json`](../../openspec/changes/archive/ingest-nul-sanitization-and-worker-logging/reviews/receipt.json) (**`approved`**) |
 | **Redacción de credenciales + rotación del token de Valkey** | ✅ **desplegado y ejecutado** — rotación corrida y verificada en AWS `dev` el 2026-08-14 | Consecuencia directa de `I-LOG-1`: al hacer que los `INFO` se emitieran, una línea de arranque **anterior pero inerte** empezó a imprimir el password de Valkey en claro en cada boot del worker. `redact_dsn()` ([`api/logging_config.py`](../../apps/backend/src/mobeats_kb/api/logging_config.py)) + guard repo-wide que barre todo `logger.*` que toque un `settings.*url\|dsn`. El token expuesto **se rotó** (`auth_token_update_strategy` + `scripts/rotate-valkey-token.sh` + job `rotate:valkey-dev`) | Commits `be56e5a`, `b35a279`, `4e27aba` · runbook: [`b8-deploy-runbook.md`](../setup/b8-deploy-runbook.md) § *Rotar el auth token de Valkey* |
-| **`ingest-markdown-json-and-decompression-bound`** | 🟡 **código completo, sin commitear** — implementado en el working tree de `dev` (`git status` solo muestra archivos modificados/nuevos, ningún commit los contiene), gates estáticos y suite completa verdes, **no mergeado, no desplegado** | Cierra `RISK-002-CAP` (bound de descompresión OOXML acumulado + límite de miembros) y agrega el parser de Markdown (alias de `TXTParser`) a la ingesta. **JSON salió del alcance** (ver §9): un review 4R acotado escaló al encontrar que el flattener por key-path es estructuralmente ciego a la amplificación `(D+1)/2` del propio prefijo — descopeado a [`openspec/changes/ingest-json-source-type/`](../../openspec/changes/ingest-json-source-type/) | [`openspec/changes/ingest-markdown-json-and-decompression-bound/`](../../openspec/changes/ingest-markdown-json-and-decompression-bound/) |
+| **`ingest-markdown-json-and-decompression-bound`** | ✅ **commiteado, mergeado y desplegado** — commit `09abe4a`. **Esta fila decía "sin commitear" y era falso** | Cierra `RISK-002-CAP` (bound de descompresión OOXML acumulado + límite de miembros — el vector de zip bomb estaba **vivo en producción vía DOCX**) y agrega el parser de Markdown (alias de `TXTParser`). JSON salió del alcance acá y volvió por su propio cambio (fila siguiente) | [`openspec/changes/ingest-markdown-json-and-decompression-bound/`](../../openspec/changes/ingest-markdown-json-and-decompression-bound/) — **sin archivar** (ver nota abajo) |
+| **`ingest-json-source-type`** | ✅ **commiteado, mergeado y desplegado** — commit `53af5ae` | Ingesta de `application/json` con aplanado por key-path y un bound de memoria de **cuatro** sitios de asignación. El intento anterior escaló en review: sus caps de hojas y de bytes de salida eran ciegos a la amplificación `(D+1)/2` del propio prefijo — medido, 24,89 MiB con **una sola hoja** daban **1331 MiB** de pico | [`openspec/changes/ingest-json-source-type/`](../../openspec/changes/ingest-json-source-type/) — **sin archivar** (ver nota abajo) |
+| **Performance y robustez del worker** (directo sobre `dev`, sin cambio SDD propio) | ✅ **mergeado y desplegado** | `Embedding` empaquetado como float32 (**266,2 → 34,5 MiB** por ingesta, medido sobre 8.485 chunks), indexado por `_bulk` en vez de 8.485 `PUT` secuenciales, chunking de O(n²) a O(n log k), límite de memoria del worker a 1536Mi contra un pico medido de 851,3 MiB, `processing` escrito también en la primera ingesta, `timeout_failed` para el job cancelado por `job_timeout`, **reconciliador de fuentes huérfanas** (cron de `arq`) y Job de Helm para la migración con el rol owner | Commits `690bd20`, `6fdc641`, `d6bb1bb`, `a79457e`, `73f99f5`, `64583f2`, `626d879`, `77de471` |
+| **`ingest-xlsx-source-type`** | ✅ **mergeado y desplegado** — merge `747bdf3`, imagen `dev-747bdf34`, validado en `dev` con datos reales | Ingesta de **XLSX** con `openpyxl` read-only, bound de memoria de **tres capas**, siete caps derivados de mediciones y la **proyección C1** por fila (cabecera repetida, puntuación terminal). Validado: una consulta puntual eligió bien el `Saldo` entre cuatro columnas numéricas hermanas | [`openspec/changes/archive/ingest-xlsx-source-type/`](../../openspec/changes/archive/ingest-xlsx-source-type/) · review: 4R, 3 BLOCKER + 4 CRITICAL cerrados, **sin `receipt.json`** (orquestado directo, no por tooling nativo) |
+| **`tabular-aggregation-guard`** | ✅ **mergeado y desplegado** — merge `001ded2`, validado en `dev` contra la reproducción original | Rechazo explícito de preguntas de agregación sobre fuentes tabulares, campo aditivo `retrieval_agreement` (con `confidence` **deprecado pero siempre emitido**) y badge que dice lo que mide. Validado en ambas direcciones: el total inventado ahora se rechaza, y **no hay sobre-rechazo** (el lookup puntual sigue respondiendo `-1039568088,52` a `0,98`) | [`openspec/changes/archive/tabular-aggregation-guard/`](../../openspec/changes/archive/tabular-aggregation-guard/) · review: 4R, 1 CRITICAL + 13 no-bloqueantes cerrados, **sin `receipt.json`** |
+| **`ingest-csv-source-type`** | ✅ **mergeado y desplegado** — merge `66671ed`, validado en `dev` (77 chunks, lookup exacto) | Ingesta de **CSV** sobre la stdlib + `charset-normalizer` ya presente (**cero dependencias nuevas**), detección de cabecera por inferencia de tipos y de delimitador **O(n)** consciente de comillas sobre un conjunto cerrado. **`csv.Sniffer` fue removido como vector de agotamiento de recursos** (13,7-15,3 s de worker síncrono desde 64 KiB crafteados) | [`openspec/changes/archive/ingest-csv-source-type/`](../../openspec/changes/archive/ingest-csv-source-type/) · review: **UNA sola lente (`review-risk`)** bajo excepción de tier registrada — fiabilidad, resiliencia y legibilidad **nunca se barrieron**; **sin `receipt.json`** |
 
 > **Corregido 2026-08-12.** La versión anterior de esta tabla marcaba `sources-debt-paydown` como
 > 🟡 *pendiente de commit y despliegue*, con la nota de que **ninguna imagen desplegada lo contenía**.
@@ -72,6 +86,18 @@ ningún entorno, solo en el working tree.
 > [`openspec/changes/archive/ARCHIVE-REPORT-2026-08-12.md`](../../openspec/changes/archive/ARCHIVE-REPORT-2026-08-12.md)),
 > por eso los enlaces apuntan a `changes/archive/` y no a `changes/`. Sus specs ya viven mergeados en
 > [`openspec/specs/`](../../openspec/specs/).
+
+> **Dos cambios entregados quedaron sin archivar.** `ingest-markdown-json-and-decompression-bound`
+> e `ingest-json-source-type` siguen en `openspec/changes/`, no en `changes/archive/`, pese a estar
+> commiteados, mergeados y desplegados. No es un problema de comportamiento — el código corre en
+> `dev` — pero sí una inconsistencia del expediente SDD: sus deltas **no** están consolidados en
+> [`openspec/specs/`](../../openspec/specs/) como sí lo están los de los otros cambios. Queda
+> anotado como pendiente, no como resuelto.
+
+> **Ninguno de los tres cambios de `v0.12.0` tiene `receipt.json`.** Sus reviews fueron orquestados
+> directo con los agentes de lente, no por el tooling nativo de review, así que **no hay recibo
+> ligado a contenido que validar** y ningún archive de este release puede reclamar reuso de recibo.
+> La evidencia que sí existe son los ledgers, los verify reports y la validación en `dev`.
 >
 > El `receipt.json` cierra en `approved`, pero trae su propia advertencia y no hay que contradecirla:
 > **no se escribió cadena CAS content-addressed** (esa herramienta no estaba disponible en la
@@ -295,7 +321,7 @@ flowchart LR
 
     subgraph core["Núcleo (puro — sin SDKs externos)"]
         APP["application/<br/>use_cases · services (rbac, chunking, pricing)"]
-        RAG["rag/<br/>grafo LangGraph · 5 nodos"]
+        RAG["rag/<br/>grafo LangGraph · 7 nodos"]
         PORTS["ports/<br/>11 interfaces ABC"]
         DOM["domain/<br/>entities · value_objects"]
     end
@@ -390,10 +416,15 @@ sequenceDiagram
         Graph->>PG: cosine top_k (RLS por GUC)
         Graph->>OS: BM25 top_k (best-effort)
     end
-    Graph->>Graph: reranker RRF (k=60) + confidence
-    Graph->>LLM: generator (grounding estricto, citas) — modelo FAST
-    LLM-->>Graph: answer + sources[] + usage
-    Graph-->>API: {answer, sources, confidence, usage, status:"ok"}
+    Graph->>Graph: reranker RRF (k=60) + retrieval_agreement
+    Graph->>Graph: aggregate_guard (¿intent agregado sobre fuente tabular?)
+    alt Agregación sobre fuente tabular (XLSX/JSON/CSV)
+        Graph-->>API: aggregate_decline — rechazo explícito, sin fuentes, agreement=null
+    else Camino normal
+        Graph->>LLM: generator (grounding estricto, citas) — modelo FAST
+        LLM-->>Graph: answer + sources[] + usage
+        Graph-->>API: {answer, sources, retrieval_agreement, confidence (deprecado), usage, status:"ok"}
+    end
     API-->>C: 200 OK
 ```
 
@@ -522,13 +553,19 @@ El *por qué* de cada decisión está en su
 
 ## 7. Calidad y testing
 
-- **Strict TDD** en todos los bloques. Cobertura de módulos por bloque ≥ 90% (frontend Vitest ≥ 80%).
-- **1220 tests backend + 1 skipped** en `dev` (2026-08-14), medidos con
-  `KB_REQUIRE_INTEGRATION=1 uv run pytest` (unit + integración), no colectados. El release
-  `0.11.0` verificó 791 unit + el suite de integración en CI.
-  <br>Crecimiento desde el tag: 1113 (merge `50b0dbfd`) → 1136 (`sources-debt-paydown`) → 1220,
-  sumando detección de duplicados, saneamiento NUL + logging y los 7 tests de redacción de DSN
-  ([`tests/unit/observability/test_dsn_redaction.py`](../../apps/backend/tests/unit/observability/test_dsn_redaction.py)).
+- **Strict TDD** en todos los bloques, **con una excepción registrada**: `ingest-csv-source-type`
+  corrió TDD estándar en vez del `strict_tdd: true` del proyecto, por directiva explícita de
+  velocidad (una sola tarea recibió un RED observado antes del GREEN). Cobertura de módulos por
+  bloque ≥ 90% (frontend Vitest ≥ 80%).
+- **1467 tests backend + 1 skipped, exit 0, cobertura 89%** sobre el árbol final de `v0.12.0`,
+  medidos con `KB_REQUIRE_INTEGRATION=1 uv run pytest` (unit + integración), no colectados.
+  <br>El suite **no-integración** son **1145 tests en ~11 min**; la corrida local completa está
+  hoy en **~50-72 min**, así que **CI es el gate autoritativo** (`test:backend` con servicios
+  pre-calentados, `test:backend:memory`, `test:frontend`) y la corrida completa local se difiere
+  por protocolo.
+  <br>Crecimiento desde el tag: 1113 (merge `50b0dbfd`) → 1136 (`sources-debt-paydown`) → 1220
+  (2026-08-14) → 1416 (XLSX) → **1467** (guard + CSV). Los tres cambios de `v0.12.0` sumaron
+  ~4.500 líneas de test: ~2.311 (XLSX), ~1.544 (guard) y ~621 (CSV).
 - **La integración se ejercita de verdad en CI, y no puede volver a saltarse en silencio**
   (`v0.11.0`): `test:backend` levanta Postgres (pgvector), Valkey, MinIO y OpenSearch como
   `services:` del job, y `KB_REQUIRE_INTEGRATION=1` hace que un skip por falta de infraestructura
@@ -548,9 +585,10 @@ El *por qué* de cada decisión está en su
   índice de **producción**).
 - **E2E backend**: flujo HTTP real → RBAC → cola → worker → chunks bajo RLS, con aislamiento cross-tenant.
 - **E2E frontend**: 13 escenarios Playwright en 4 specs (prod build, OIDC mock).
-- **Frontend**: 46 archivos de test Vitest — **479 tests + 2 skipped** en `dev` (2026-08-14); los 2
-  skipped son los de cuarentena (ver §9). Crecimiento desde el tag: 385 (merge `50b0dbfd`) → 435
-  (`sources-debt-paydown`) → 479. Cobertura medida: 86.22% statements / 82.11% branches /
+- **Frontend**: **489 tests + 2 skipped**, 0 fallos, sobre el árbol final de `v0.12.0`; los 2
+  skipped son los de cuarentena, **pre-existentes** (ver §9). Crecimiento desde el tag: 385 (merge
+  `50b0dbfd`) → 435 (`sources-debt-paydown`) → 479 (2026-08-14) → **489** (badge de concordancia).
+  Cobertura medida en la corrida del 2026-08-14: 86.22% statements / 82.11% branches /
   86.25% functions / 87.60% lines — los cuatro umbrales pasan.
 - **Gates de arquitectura**: `import-linter` (**3 contratos KEPT** — capas hexagonales, pureza de
   `domain`/`application`/`ports`/`rag`, y "solo los adapters tocan SDKs de infra") +
@@ -623,10 +661,13 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 |------|--------|---------|
 | **Manifiesto del Job de backfill BM25 borrado** | ⚠️ inconsistencia | `infra/secrets/60-backfill-search-index.yaml` se eliminó en el commit de release `0.11.0` (`37cfe99`), pero el entrypoint sigue documentando que se corre **como Job**. El código del backfill (puerto, use case, reader, entrypoint) está completo. Falta recrear el manifiesto o documentar el reemplazo |
 | Connector de Google Drive | ⏳ | La ingesta en AWS fue por script batch (`ingest_aws.py`); el connector automático falta |
-| OCR de PDFs escaneados | ⏳ | Los PDFs sin capa de texto no se parsean |
+| OCR de PDFs escaneados | ⏳ pospuesto | Los PDFs sin capa de texto no se parsean. **El roadmap de formatos cierra con CSV**: MD, JSON, XLSX y CSV están entregados; **PPTX y OCR quedan pospuestos por decisión explícita**, no abandonados. Cuando se retomen heredan trabajo hecho: el bound de descompresión OOXML, el patrón de corpus de ataque, la derivación de techo por `max()` de dos ramas y la proyección C1 |
 | Transcripción `transcript`/`video` (Whisper) | ⏳ `pending_transcription` | G7 |
 | Validar calidad de Haiku en español | 🟡 | El `generator` corre en Haiku 4.5; validar con más queries del corpus. Revertir = quitar `bedrockFastModelId` |
-| **Guard de agregación sobre fuentes tabulares** (`tabular-aggregation-guard`) | ✅ | Preguntas de intent `"aggregate"` (total/promedio/conteo) sobre una fuente tabular (XLSX/JSON) se **rechazan explícitamente** en vez de sumar solo el top-k recuperado como si fuera el total — nodos `aggregate_guard`/`aggregate_decline` post-rerank, kill switch `AGGREGATE_GUARD_ENABLED` (default `true`), fail-open ante fallo de lookup (`rag.guard_degraded`). Agregados no-tabulares (transcripciones) quedan **sin guardia**, expuestos deliberadamente (volumen real `NOT MEASURED`) |
+| **Guard de agregación sobre fuentes tabulares** (`tabular-aggregation-guard`) | ✅ | Preguntas de intent `"aggregate"` (total/promedio/conteo) sobre una fuente tabular (**XLSX, JSON y CSV**) se **rechazan explícitamente** en vez de sumar solo el top-k recuperado como si fuera el total — nodos `aggregate_guard`/`aggregate_decline` post-rerank, kill switch `AGGREGATE_GUARD_ENABLED` (default `true`), fail-open ante fallo de lookup (`rag.guard_degraded`). Agregados no-tabulares (transcripciones, `.docx`) quedan **sin guardia**, expuestos deliberadamente (volumen real `NOT MEASURED`, y **no retesteado en `dev`**) |
+| **El guard NO cubre preguntas de orden ni de extremo** | ⚠️ hueco conocido | "El primer registro", "el más grande", "el último movimiento" necesitan **todas** las filas (o específicamente una) exactamente igual que un total, pero no son sumas, conteos ni promedios: el clasificador las marca `query`, no `aggregate`, y el guard **no las rechaza**. Observado en `dev`: "el primer registro" devolvió "no hay información suficiente" a `0,50` — el dato estaba, el mecanismo no llegaba. El arreglo es plausiblemente chico (ampliar la definición de intent agregado) pero **tensiona con el desempate query-biased** que el guard usa a propósito para no sobre-rechazar; hay que medirlo contra la suite de near-miss antes de tocarlo |
+| **Calidad del ranking — la capa más débil de la plataforma** | ⚠️ prioridad de backlog | Una consulta que **no nombra su fuente** trae documentos que no vienen al caso. Medido en la validación de CSV en `dev`: **9 de 10 fragmentos recuperados eran de fuentes irrelevantes**, con concordancia `0,50`. La respuesta salió bien igual, pero porque **un** fragmento se bastaba a sí mismo, no porque la búsqueda funcionara. La colisión es genuina, no espuria: la fuente XLSX hermana contiene filas `Liquidación` y detalles `303 FACTURA` superpuestos. El relabel a `retrieval_agreement` hace esto **más visible**, no menor — es un problema pre-existente, no una regresión de `v0.12.0` |
+| **El techo de 300 MiB de XLSX no está validado contra el límite del pod** | 🟡 ancla de política | Es un techo medido con **`tracemalloc`**, no un `VmHWM` de Linux al tope de los caps. La medición real en `dev` (baseline 410,5 MiB, `peak_process` 481,2 MiB, 70,7 MiB sobre baseline, cero OOMKills) viene de un workbook **chico** — 216 chunks en 10,71 s. Un workbook cerca de los caps (~200.000 filas × 12 columnas) **nunca se midió en Linux**: los 70,7 MiB **no** son evidencia de que el techo se sostenga. En CSV el techo es directamente **analítico** — no hubo ningún test de presión de memoria |
 | Generación de documentos (`/documents/generate` real + UI) | 🟡 solo contrato | B6.5 diferido |
 
 ### Auth / seguridad
@@ -636,8 +677,8 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 | Relevamiento de roles finos | ⏳ | Tekiio accede con `viewer` genérico; el RBAC ya soporta los 5 roles, solo se actualiza `roles_json` |
 | Silent renew degradado con Cognito | 🟡 | `prompt=none` no refresca transparente; al expirar el token el usuario re-loguea |
 | **Auto-login de demo** (`NEXT_PUBLIC_DEV_AUTOLOGIN`) | 🟡 deuda | Bypass temporal; bakea credenciales throwaway en el bundle cuando está ON (OFF por default). Revisar/remover |
-| **`RISK-002-CAP`** — el cap de subida acotaba **bytes comprimidos** | 🟡 resuelto en código, **no desplegado** (ver §1.1: `ingest-markdown-json-and-decompression-bound` está sin commitear) | Los 25 MiB se validan sobre el stream que llega, pero un archivo con forma de zip (OOXML) podía expandirse **sin límite** aguas abajo, ya en el parser. Cerrado en el working tree por `ingest-markdown-json-and-decompression-bound`: `infrastructure/parsers/archive_bounds.py` hace una lectura gobernada (`.open(entry)` + chunks de 64 KiB, nunca confía en `ZipInfo.file_size`) con un cap acumulado de 100 MiB (`Settings.ooxml_max_decompressed_bytes`) y un límite de 1024 miembros (`Settings.ooxml_max_members`), invocada por `DOCXParser` antes de `docx.Document(...)`. El helper es agnóstico de formato — no importa `Settings` ni conoce DOCX — así que **XLSX/PPTX lo reutilizarán sin cambios** una vez este cambio se commitee y despliegue |
-| **Ingesta de `application/json`** — descopeada por un hallazgo de seguridad | ⏳ diferida a [`openspec/changes/ingest-json-source-type/`](../../openspec/changes/ingest-json-source-type/) | El flattener por key-path construye `child_prefix = f"{prefix}.{key}"` **fuera de todo presupuesto**, y cada prefijo vivo queda en el stack de recursión: con claves de `L` bytes y profundidad `D`, los prefijos vivos suman `L·D(D+1)/2` contra un input de `L·D` → amplificación `(D+1)/2`. Con `json_max_depth=100` eso es **50.5x**. Medido: 24.89 MiB con **una sola hoja** → **1331 MiB** de pico (peor que los 994 MiB del ataque original con millones de hojas). Ni `json_max_leaves` (1 hoja) ni `json_max_output_bytes` (salida ≤ input por construcción para esta forma) lo detectan — son ciegos por aritmética, no por un bug puntual. El bound correcto tiene que cobrar los bytes del prefijo al construirlos, no solo hojas y salida final |
+| **`RISK-002-CAP`** — el cap de subida acotaba **bytes comprimidos** | ✅ **resuelto y desplegado** (`09abe4a`) | Los 25 MiB se validaban sobre el stream que llegaba, pero un archivo con forma de zip (OOXML) podía expandirse **sin límite** aguas abajo, ya en el parser — el vector estaba **vivo en producción vía DOCX**. Cerrado por `archive_bounds.py`: lectura gobernada (`.open(entry)` + chunks de 64 KiB, nunca confía en `ZipInfo.file_size`) con un cap acumulado de 100 MiB (`Settings.ooxml_max_decompressed_bytes`) y un límite de 1024 miembros (`Settings.ooxml_max_members`), invocada por `DOCXParser` antes de `docx.Document(...)`. El helper es agnóstico de formato — **XLSX ya lo reutiliza sin cambios**, y PPTX lo heredará |
+| **Ingesta de `application/json`** — descopeada en su momento por un hallazgo de seguridad | ✅ **entregada y desplegada** (`53af5ae`) | El flattener por key-path construía `child_prefix = f"{prefix}.{key}"` **fuera de todo presupuesto**, y cada prefijo vivo quedaba en el stack de recursión: con claves de `L` bytes y profundidad `D`, los prefijos vivos suman `L·D(D+1)/2` contra un input de `L·D` → amplificación `(D+1)/2`. Con `json_max_depth=100` eso era **50,5x**. Medido: 24,89 MiB con **una sola hoja** → **1331 MiB** de pico (peor que los 994 MiB del ataque original con millones de hojas). Ni `json_max_leaves` ni `json_max_output_bytes` lo detectaban — eran ciegos por aritmética, no por un bug puntual. **El bound final cobra en cuatro sitios de asignación**, incluidos los bytes del prefijo al construirlos. Lección que quedó: acotar los costos **visibles** no es acotar el costo |
 | La purga de fuentes **no es borrado de cumplimiento** | 🟡 por diseño | `DELETE …/sources/{id}` borra el objeto crudo de S3 y saca los documentos de OpenSearch (irreversible), pero los chunks son *soft-delete*: **el texto sigue en Postgres** bajo `deleted_at` (ver §6.1). Si alguna vez hace falta erasure real (GDPR/DPA), es un cambio aparte |
 
 ### Frontend / UX
@@ -666,7 +707,9 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 
 | Ítem | Estado | Detalle |
 |------|--------|---------|
-| 2 tests de `ChatPanel` en cuarentena (`it.skip`) | 🟡 | El mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod |
+| 2 tests de `ChatPanel` en cuarentena (`it.skip`) | 🟡 | El mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod. Siguen skipeados tras el cambio del badge ([`ChatPanel.test.tsx:136,166`](../../apps/frontend/tests/unit/ChatPanel.test.tsx)) |
+| **CSV se entregó con UNA sola lente de review** | ⚠️ excepción de tier registrada | Las reglas del repo escalan a 4R cualquier cambio de más de 400 líneas de producción, y CSV terminó en ~851. Corrió **sólo `review-risk`**: **fiabilidad, resiliencia y legibilidad nunca se barrieron**. Esa única lente encontró **dos CRITICAL**, ambos confirmados por ejecución directa — `charge_output` cobraba bytes UTF-8 mientras CPython retiene `str` en UCS-4 ante cualquier carácter astral (4,00x medido: un cap de 36 MiB permitía ~144 MiB residentes), y el vector DoS de `csv.Sniffer`. Que una sola lente rindiera eso es el argumento para correr las otras tres, no contra |
+| **La corrida local completa tarda ~50-72 min** | 🟡 | El suite no-integración son 1145 tests en ~11 min; el resto es integración con contenedores. Por eso la corrida completa local se difiere a CI por protocolo, y `tasks.md` de CSV dejó esa tarea explícitamente **sin marcar** en vez de darla por hecha |
 | Flake de vitest en Windows | ✅ **descartado** (2026-07-28) | **No se pudo reproducir**: 11 corridas verdes seguidas con el pool default (294 passed / 2 skipped en todas). vitest nunca se actualizó (4.1.8 desde el scaffold), y los 2 tests en cuarentena lo están por otro motivo. Tampoco se cambió el pool a `threads`: medido, no es materialmente más rápido (35.0s vs 33.3s, con varianza intra-pool de hasta 10.4s). CI corre con el pool **default**, siempre en verde. Si reaparece: capturar el log del timeout ANTES de tocar config |
 
 ---

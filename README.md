@@ -91,9 +91,9 @@ Acceso: **http://localhost:3000** · login `analyst-local` / `analyst-local-dev`
 task demo:ingest -- ./apps/backend/sample-docs/*.pdf ./otros/*.docx
 ```
 
-Tipos soportados: `.txt .md .pdf .docx`. El worker procesa de a uno (embedding en CPU): ~5-9 min
-por documento grande, segundos los chicos. Un proyecto **sin documentos** hace que `/query` devuelva
-500 — ingestá al menos uno antes de demostrar.
+Tipos soportados: `.txt .md .pdf .docx .json .xlsx .csv`. El worker procesa de a uno (embedding en
+CPU): ~5-9 min por documento grande, segundos los chicos. Un proyecto **sin documentos** hace que
+`/query` devuelva 500 — ingestá al menos uno antes de demostrar.
 
 ### Persistencia de datos
 

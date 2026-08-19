@@ -12,40 +12,135 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
-Dos cambios sobre la gestión de fuentes ya están **mergeados en `dev` y desplegados en AWS `dev`**,
-fuera del tag `v0.11.0`. Sus specs viven mergeados en [`openspec/specs/`](openspec/specs/) y sus
-artefactos en [`openspec/changes/archive/`](openspec/changes/archive/).
+_Sin cambios sin liberar._
+
+## [0.12.0] - 2026-08-18
+
+Release de **ingesta tabular y respuesta honesta**: la plataforma pasa de 3 a **7 tipos de
+archivo** (entran Markdown, JSON, XLSX y CSV), las preguntas de agregación sobre una fuente
+tabular se **rechazan explícitamente** en vez de contestarse con un total calculado sobre una
+muestra, y el número que el chat mostraba como "confianza" pasa a llamarse por lo que siempre
+midió. Cierra además el vector de zip bomb `RISK-002-CAP`, que estaba **vivo en producción** vía
+DOCX.
+
+> **Alcance de esta sección.** Absorbe todo lo que estaba en `[Unreleased]` (los dos cambios de
+> gestión de fuentes) **más el resto del trabajo mergeado a `dev` desde `v0.11.0`**, que estaba
+> desplegado en AWS `dev` sin entrada en este archivo: detección de duplicados, saneamiento NUL +
+> logging, redacción de credenciales, Markdown/JSON, y el lote de performance y robustez del
+> worker. Nada de eso quedó taggeado antes, así que todo entra acá.
 
 ### Added
+
+**Ingesta — cuatro formatos nuevos**
+
+El registry de parsers ([`parser_factory.py`](apps/backend/src/mobeats_kb/infrastructure/parsers/parser_factory.py))
+es la **única autoridad** de membresía: `GET /projects/{id}/sources/formats` y el chequeo 415 de la
+subida derivan de él, y el selector del frontend se actualiza solo. Los 7 tipos registrados hoy son
+PDF, DOCX, TXT, **Markdown**, **JSON**, **XLSX** y **CSV**.
+
+- **Markdown** (`text/markdown`) — aliasea el `TXTParser` existente: mismo singleton, sin clase
+  nueva ni dependencia. La sintaxis markdown **no** se strippea.
+- **JSON** (`application/json`) — aplanado por key-path (`ruta.de.clave: valor`), acotado en
+  **cuatro** sitios de asignación, no en uno. Un intento anterior de este mismo formato escaló en
+  review: sus caps de hojas y de bytes de salida eran estructuralmente ciegos a otra forma de
+  ataque — el prefijo del key-path se construía **fuera de todo presupuesto** y cada nivel quedaba
+  vivo en el stack. Medido: 24,89 MiB de upload con **una sola hoja** daban **1331 MiB** de pico,
+  peor que el ataque original de 994 MiB. La lección que quedó: acotar los costos **visibles** no
+  es acotar el costo.
+- **XLSX** (`.xlsx`, `ingest-xlsx-source-type`) — `openpyxl` en modo read-only sobre
+  `iter_rows(values_only=True)`, con un bound de memoria de **tres capas** (el cap de zip OOXML
+  reusado, una lectura gobernada de `[Content_Types].xml`, una lectura gobernada de la tabla de
+  shared strings, y un `ProjectionBudget`), **siete caps derivados de mediciones** y un techo de
+  política de 300 MiB. Cap de subida propio de 12 MiB, más estricto que el global de 25 MiB.
+- **CSV** (`text/csv`, `ingest-csv-source-type`) — sobre el módulo `csv` de la stdlib más
+  `charset-normalizer`, que **ya estaba presente**: cero dependencias nuevas. Detección de
+  cabecera por inferencia de tipos y detección de delimitador **O(n)**, consciente de comillas,
+  sobre un conjunto **cerrado** de candidatos. Cinco caps. Cap de subida propio de 6 MiB.
+
+  > **`csv.Sniffer` fue removido como vector de agotamiento de recursos**, no descartado por
+  > estilo: su heurística por regex backtrackea catastróficamente sobre input crafteado — medido,
+  > **13,7-15,3 s de tiempo de worker síncrono desde un upload de 64 KiB**, sobre un worker
+  > `max_jobs=1` donde los tramos síncronos anulan el `job_timeout`.
+
+  Sin alias MIME: un `.tsv` no es seleccionable en el picker (decisión de producto **no confirmada
+  por el usuario**), aunque un `.tsv` subido como `text/csv` parsea bien porque el tab está en el
+  conjunto de candidatos.
+
+- **Proyección C1 para XLSX y CSV** — una línea por fila, con la cabecera **repetida** en cada
+  línea y puntuación terminal, para que los cortes de chunk caigan en bordes de fila. Validado con
+  datos reales en `dev`: una consulta puntual devolvió el `Saldo` exacto eligiendo bien entre
+  cuatro columnas numéricas hermanas (Debe, Haber, Saldo, Imp. origen). En CSV, **solo 1 de 10
+  fragmentos recuperados venía del CSV y alcanzó**, precisamente porque cada fila se describe a sí
+  misma.
+
+**Guard de agregación sobre fuentes tabulares** (`tabular-aggregation-guard`)
+
+- **Las preguntas de agregación sobre una fuente tabular ahora se rechazan con una explicación**,
+  en vez de responderse con un total calculado sobre el top-k recuperado. El caso que lo motivó:
+  una consulta de "total de débitos" se contestaba con `17.395.265,76` a confianza `0,90` — un
+  orden de magnitud abajo, cuando la sola fila 35 del origen ya tenía `Debe = 2,01E+08`. El
+  retrieval devuelve top-k, nunca todas las filas; el número era plausible y estaba mal.
+  Nodos `aggregate_guard`/`aggregate_decline` post-rerank, kill switch `AGGREGATE_GUARD_ENABLED`
+  (default `true`) y **fail-open** ante fallo del lookup (`rag.guard_degraded`).
+- **Campo `retrieval_agreement` en la respuesta de `/query`** — aditivo. Es el nombre correcto del
+  número que `confidence` venía exponiendo: **concordancia entre los retrievers fusionados por
+  RRF**, nunca calidad de la respuesta ni suficiencia del contexto. Solo la etiqueta estaba mal.
+- **El badge del chat dice lo que mide** — nombra la concordancia de búsqueda en lugar de
+  "Alta/Media/Baja confianza". Los umbrales numéricos y el mapa de colores **no cambian**. En el
+  camino de rechazo el badge renderiza "Sin dato" (`null`) y no se listan fuentes.
+
+**Gestión de fuentes**
 
 - **Subida e ingesta de fuentes desde la UI** (`web-source-upload-and-delete`, merge `50b0dbfd`) —
   `POST /projects/{id}/sources/upload` multipart con lectura acotada y cap de 25 MiB (413/415/422/400),
   `GET /projects/{id}/sources/formats` derivado del registry de parsers, y un selector de tipos de
-  archivo en el form. Formatos soportados hoy: PDF, DOCX, TXT.
+  archivo en el form.
 - **Borrado de fuentes con confirmación y purga** — `DELETE /projects/{id}/sources/{source_id}`
-  (`Action.DELETE`, 204 idempotente, 409 por timeout de lock). Purga el objeto raw de S3 y **todas** las
-  referencias del índice de OpenSearch. No es borrado de nivel compliance: el texto de los chunks
-  sobrevive en Postgres bajo `deleted_at`.
-- **Vallas borrado-vs-ingesta** — re-chequeo bajo row lock antes de la **primera escritura de cualquier
-  tipo** del pipeline, no sólo antes de persistir chunks. Cierra la carrera en que un borrado commiteado
-  durante un job en vuelo dejaba chunks consultables o recreaba un objeto raw ya purgado.
-- **Columna `sources.storage_key`** + migración `d5e6f7a8b9c0`, con la invariante de identidad de clave:
-  el basename sanitizado es el único nombre de archivo que llega a `config`.
+  (`Action.DELETE`, 204 idempotente, 409 por timeout de lock). Purga el objeto raw de S3 y **todas**
+  las referencias del índice de OpenSearch. No es borrado de nivel compliance: el texto de los
+  chunks sobrevive en Postgres bajo `deleted_at`.
+- **Vallas borrado-vs-ingesta** — re-chequeo bajo row lock antes de la **primera escritura de
+  cualquier tipo** del pipeline, no sólo antes de persistir chunks. Cierra la carrera en que un
+  borrado commiteado durante un job en vuelo dejaba chunks consultables o recreaba un objeto raw ya
+  purgado.
+- **Columna `sources.storage_key`** + migración `d5e6f7a8b9c0`, con la invariante de identidad de
+  clave: el basename sanitizado es el único nombre de archivo que llega a `config`.
+- **Detección de nombre duplicado al subir** (`source-duplicate-detection`) — diálogo de decisión
+  (cancelar / sobrescribir / renombrar) con `suggest_available_name`. La consulta selecciona sólo
+  columnas no sensibles, **nunca** el blob `config`.
 - **Límites de tiempo por operación en el `apiClient`** (`sources-debt-paydown`, merge `c7024e22`) —
   un único chokepoint de `fetch` con `AbortController` y un tramo por tipo de operación.
 - **Campo `failure_code` en el listado de fuentes** — conjunto **cerrado** derivado en el servidor. La
-  excepción cruda **nunca** cruza al cliente: queda en los logs y el frontend renderiza la copy. La query
-  selecciona sólo `config->>'error'`, nunca el blob completo, porque `config` también guarda `api_key`
-  para las fuentes `openproject`.
+  excepción cruda **nunca** cruza al cliente: queda en los logs y el frontend renderiza la copy. La
+  query selecciona sólo `config->>'error'`, nunca el blob completo, porque `config` también guarda
+  `api_key` para las fuentes `openproject`.
 - **`content_type` y nombre derivados del archivo elegido** — el `content_type` sale del registry de
-  formatos (MIME primero, extensión como respaldo) y el nombre se completa con el nombre del archivo sin
-  la última extensión, sólo si está vacío. El select sigue visible como override y ofrece siempre una
-  opción vacía, para que un estado sin tipo no se represente eligiendo la primera opción real.
+  formatos (MIME primero, extensión como respaldo) y el nombre se completa con el nombre del archivo
+  sin la última extensión, sólo si está vacío. El select sigue visible como override y ofrece siempre
+  una opción vacía, para que un estado sin tipo no se represente eligiendo la primera opción real.
 - **Tokenizer BGE-m3 horneado en la imagen** — el builder baja `tokenizer.json` con
   `ADD --checksum=sha256:…` desde una revisión pineada de `BAAI/bge-m3` y el runtime lo carga de disco.
   La ingesta **ya no sale a Hugging Face en runtime**. Mueve [ADR-025](docs/adr/ADR-025-bge-token-counter-infra.md)
   de aspiración a comportamiento desplegado. Verificado en el worker desplegado: el archivo en la imagen
   tiene exactamente los 17098108 bytes de la revisión fijada.
+
+**Operación del worker**
+
+- **Reconciliador de fuentes huérfanas** — cron de `arq` cada 15 minutos (`unique=True`,
+  `run_at_startup=False`) que cierra la última puerta del agujero "`queued` para siempre": un
+  OOMKill no ejecuta handlers (SIGKILL) y `arq` suelta el job al agotar `max_tries`; en ambos casos
+  la fila quedaba no-terminal y nadie la volvía a mirar. Lectura cross-tenant acotada por la policy
+  del rol reconciliador, **escritura scopeada** por org, una transacción por org.
+- **Job de Helm para la migración, con el rol owner** — la migración se corría a mano y falló de la
+  forma previsible: `kubectl exec` al pod de la api corre alembic con el `DATABASE_URL` de *ese*
+  pod, que en `dev` no apunta al RDS externo. La causa de fondo no es comodidad: la migración
+  necesita un DSN de **owner** que ningún workload tiene cableado, porque la app corre como
+  `mobeats_app` (NOBYPASSRLS, sin DDL) a propósito.
+- **`processing` se escribe también en la primera ingesta** — antes sólo lo escribía el camino de
+  re-ingesta, así que una primera subida iba `queued` → `completed` sin nada en el medio y un job
+  trabajando era indistinguible de uno perdido. Va en **transacción propia y commiteada**: escrito
+  dentro del `session.begin()` del pipeline habría sido invisible hasta que el job terminara, o sea
+  el mismo badge inútil.
 - **Relevamiento de casos de uso RAG con análisis técnico por grupo** (`docs/planning/use-cases/`) —
   el relevamiento de mercado del equipo de análisis (`casos-de-uso-rag-empresas.md`, 30 casos en 6
   grupos + 4 funcionalidades transversales, con complejidad y notas por caso) más un análisis
@@ -59,6 +154,45 @@ artefactos en [`openspec/changes/archive/`](openspec/changes/archive/).
 
 ### Changed
 
+- **`confidence` queda DEPRECADO — pero se sigue emitiendo siempre.** El campo **nunca se remueve**
+  en este cambio, deliberadamente: durante un rollout una pestaña vieja del navegador sigue leyendo
+  el schema anterior, y `undefined !== null` es `true` en JS, así que un campo ausente entra en la
+  rama que llama `confidence.toFixed(2)` y **rompe la pestaña en pleno rollout**. Nuevos
+  consumidores deben usar `retrieval_agreement`; ambos campos llevan el mismo valor y ambos son
+  `null` en el camino de rechazo de agregación.
+- **`Embedding` compacto: 266,2 MiB → 34,5 MiB por ingesta.** `Embedding.values` era
+  `tuple[float, ...]`; un float de CPython es un objeto de 24 bytes y la tupla guarda punteros de 8,
+  así que un vector de 1024 dims costaba 32 KiB. Empaquetado como **float32** son 4 KiB — ocho veces
+  menos. Medido sobre la carga real (8.485 chunks de un JSON de 5,6 MiB): **231,7 MiB menos**, que
+  era la mitad de la memoria del job y se retenía todo el tramo final.
+- **Indexado en OpenSearch por `_bulk` en vez de un `PUT` por chunk.** Un JSON de 5,6 MiB producía
+  8.485 `PUT` HTTP secuenciales; medido en `dev`, la latencia por request se degradó de 0,011 s a
+  0,624 s y terminó en un `ConnectionTimeout` que cortó el indexado **a mitad**. Como la escritura
+  es best-effort, la fuente igual quedaba `completed`: un documento con la mitad del BM25 faltante,
+  que se detecta mucho peor que si faltara entero. `index_bulk` se agrega al puerto **no abstracto**,
+  con un default que itera sobre `index()`, para no romper todos los fakes de `SearchPort` de la
+  suite — que es justo el incentivo para saltearse el puerto.
+- **Chunking: búsqueda galopante, de O(n²) a O(n log k).** `_find_end_joined` buscaba binariamente
+  con `hi = len(words)`, o sea el final del documento entero: la primera prueba de **cada** chunk
+  unía y tokenizaba ~la mitad de lo que quedaba para tirarlo. Amplificación medida (chars entregados
+  al contador / chars de entrada): 27,8x a 48 K y **243,0x a 776 K** — se duplica al duplicar la
+  entrada.
+- **Límite de memoria del worker a 1536Mi** (`requests` sigue en 512Mi). El pico real medido es
+  **851,3 MiB**; contra 1Gi eran 172,7 MiB de margen (17%), contra 1536Mi son 684,7 MiB (44,6%). Se
+  descartó la alternativa de bajar el cap de JSON de 6 a ~4 MiB porque le saca capacidad al
+  **producto** para resolver algo que la infraestructura absorbe gratis: el nodo es `m7g.large`
+  (8 GiB) y la suma de límites del namespace pasa de 1,25 a 2,25 GiB, verificado con
+  `helm template`.
+- **El bucle local de tests unitarios pasó de 6:42 a 1:06**, y el setup de cada módulo de
+  integración de ~4-7 s a ~0,3 s. `pytest-xdist` en los unitarios (402 s → 204 s en 12 cores), base
+  **template** por sesión que cada módulo clona con `CREATE DATABASE ... TEMPLATE`, y `alembic` que
+  chequea `alembic_version` antes de lanzar el subproceso. `xdist` **no** se aplica a integración, y
+  queda escrito por qué: los fixtures de OpenSearch y S3 son `scope="session"` con guards
+  fail-closed, y el reset de Valkey es `FLUSHDB`.
+- **El job `test:backend:memory` corre sin coverage** — el `--cov` global costaba ~3x el runtime
+  (160,14 s vs 53,81 s) y reportaba un 37% de cobertura que no significa nada viniendo de 9 tests.
+  Es además el único lugar de la suite donde instrumentar es contraproducente por definición: esos
+  tests miden pico de memoria y wall-clock, justo lo que el tracer infla.
 - **`openspec/specs/` ya no está vacío.** Primera ejecución de la fase archive del proyecto: los **11**
   cambios acumulados fueron archivados y sus **65** deltas consolidados en **57 capabilities**
   (340 requisitos, 811 escenarios). En los specs mergeados el encabezado es `## Requirements`, no
@@ -69,6 +203,40 @@ artefactos en [`openspec/changes/archive/`](openspec/changes/archive/).
 
 ### Fixed
 
+- **`RISK-002-CAP` — el cap de subida acotaba bytes COMPRIMIDOS, y el vector estaba VIVO en
+  producción vía DOCX.** Los 25 MiB se validaban sobre el stream que llegaba, pero un archivo con
+  forma de zip (OOXML) podía expandirse **sin límite** aguas abajo, ya dentro del parser.
+  `infrastructure/parsers/archive_bounds.py` hace una lectura gobernada (`.open(entry)` + chunks de
+  64 KiB, **nunca** confía en `ZipInfo.file_size`) con un cap acumulado de 100 MiB
+  (`Settings.ooxml_max_decompressed_bytes`) y un límite de 1024 miembros (`Settings.ooxml_max_members`).
+  El helper es agnóstico de formato — XLSX lo reutiliza sin cambios.
+- **El arranque del worker imprimía el password de Valkey en texto plano.** La línea era anterior,
+  pero estaba **inerte** mientras los records `INFO` se descartaban; arreglar el logging la convirtió
+  en una fuga en cada boot. `redact_dsn()` conserva esquema, usuario, host, puerto y path, y
+  reemplaza sólo el password, más un guard repo-wide que barre todo `logger.*` que toque un
+  `settings.*url|dsn`. **El token expuesto se rotó** (`scripts/rotate-valkey-token.sh` + job
+  `rotate:valkey-dev`).
+- **Todo el logging `INFO` de `mobeats_kb.*` se descartaba en silencio, en la API y en el worker**
+  (`I-LOG-1`, `83bc7cb`). Ningún proceso configuraba un handler: un `logger.info(...)` no tenía
+  handler propio, propagaba al raíz, el raíz tampoco tenía, y caía en `logging.lastResort` — **que
+  sólo emite WARNING o superior**. El log de rama del tokenizer (`RESIL-005`), agregado justamente
+  para hacer observable un fallback silencioso a la red, nunca se imprimía.
+  [`api/logging_config.py`](apps/backend/src/mobeats_kb/api/logging_config.py) agrega un
+  `StreamHandler` al logger **raíz**, invocado desde los dos composition roots. Nunca llama
+  `dictConfig`, para no pisar los handlers de namespace de `arq`/`uvicorn`.
+  **Lección transferible: un test con `caplog` prueba que la llamada ocurre, nunca que el registro
+  se emite** — `caplog` engancha su propio handler y puentea la configuración real del proceso.
+- **Bytes `NUL` (U+0000) llegaban a la persistencia** (`I-NUL-1`) — saneados en un único choke point
+  (tras `parser.parse()`, antes del guard de texto vacío), para que Postgres y OpenSearch reciban
+  siempre el mismo texto por chunk. Sanear en cualquiera de los dos adapters quedaba descartado por
+  corrección: la escritura a OpenSearch es best-effort y una divergencia ahí no fallaría el job ni
+  dejaría rastro.
+- **Un job cancelado por timeout quedaba "en cola" para siempre.** `arq` cancela la tarea con
+  `asyncio.CancelledError`, que hereda de `BaseException`, así que el `except Exception` de
+  `ingest.py` **nunca la veía** y no se escribía ningún estado. Un job cancelado a las 8h29m dejó su
+  `Source` en `queued` de forma permanente, con silencio en las dos puntas. Rama dedicada
+  `except asyncio.CancelledError` **arriba** de la genérica, con centinela `timeout_failed` y copy
+  propia en el frontend.
 - **Una subida que expiraba afirmaba que la fuente no se había creado.** El texto era idéntico al de un
   rechazo confirmado del servidor, cuando el objeto en S3, la fila en `sources` y el job encolado pueden
   existir igual. Ahora la copy dice que el resultado es desconocido y pide revisar la lista, y el listado
@@ -79,6 +247,15 @@ artefactos en [`openspec/changes/archive/`](openspec/changes/archive/).
   canónico de la fila, no desde el string del path.
 - **El cap de subida no era exigible.** Con `File(...)` de FastAPI, Starlette ya había spooleado el cuerpo
   antes de que el handler pudiera medirlo. Reemplazado por una lectura acotada que corta en el límite.
+- **El pre-chequeo de duplicados contra el cache del cliente bloqueaba el submit al servidor**
+  (`18490f0`) — para un duplicado correctamente cacheado el bloqueo era **permanente**, no una
+  degradación temporal.
+- **Re-triage de los 14 findings informativos diferidos** (`b73eb03`) — verificados uno por uno
+  contra el código actual: 11 vigentes, 1 ya resuelto, y 2 con las citas podridas. El de mayor peso
+  (`R2-007`): la cita que respaldaba el invariante `I-DUP-3` apuntaba a un rango sin relación con
+  `config`, y estaba podrida en 4 lugares incluido un spec **normativo**. La garantía se sostiene
+  (`_LIST_SOURCES_SQL` selecciona `s.config->>'error'`, nunca el blob que guarda `api_key`); lo roto
+  era el puntero. Ahora se cita el **símbolo**, no un rango de líneas.
 
 ### Deuda técnica / pendientes
 
@@ -107,9 +284,17 @@ Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B
 - **Security scan** — sumar trivy sobre las imágenes ECR + `pip-audit` / `npm audit`, antes de prod.
 - **Camino a prod sin cablear** — `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod).
 
+**RAG / recuperación y agregación**
+- **El ranking es hoy la capa más débil de la plataforma — prioridad de backlog, no una nota al pie.** Una consulta que **no nombra su fuente** trae documentos que no vienen al caso: medido en la validación de CSV en `dev`, **9 de 10 fragmentos recuperados eran de fuentes irrelevantes**, con concordancia `0,50`. La respuesta salió bien igual, pero porque **un** fragmento se bastaba a sí mismo, no porque la búsqueda funcionara. La colisión es genuina, no espuria: la fuente XLSX hermana realmente contiene filas `Liquidación` y detalles `303 FACTURA` superpuestos. El relabel de `retrieval_agreement` hace este problema **más visible**, no menor.
+- **El guard de agregación NO cubre preguntas de orden ni de extremo.** "El primer registro", "el más grande", "el último movimiento" necesitan **todas** las filas (o específicamente una) exactamente igual que un total, pero no son sumas, conteos ni promedios: el clasificador de intent las marca `query`, no `aggregate`, y el guard no las rechaza. Observado en `dev`: "el primer registro" devolvió "no hay información suficiente" a `0,50` — el dato estaba, el mecanismo no llegaba. El arreglo es plausiblemente chico (ampliar la definición de intent agregado) pero **tensiona con el desempate query-biased** que el guard usa deliberadamente para no sobre-rechazar; hay que medirlo contra la suite de near-miss antes de tocarlo.
+- **Los agregados sobre fuentes NO tabulares quedan sin guardia**, por construcción — exposición registrada, no defecto. Un agregado sobre una transcripción o un `.docx` no se rechaza. **No retesteado en `dev`.**
+- **El volumen real de preguntas de agregación sigue sin medir** (`NOT MEASURED`), y eso es el diseño: la telemetría `rag.intent` que este release emite es el instrumento que lo va a medir. Las cuatro opciones diferidas (traer todas las filas de una fuente acotada, precomputar agregados en ingesta, un camino de query estructurada, recalibrar la confianza por completitud) están gateadas a esa medición. Restricción conocida: no existe cap por fuente, un XLSX puede llegar legalmente a 220.000 filas / 80 MiB, y la fuente JSON de `dev` ya tiene 8.485 chunks.
+
 **RAG / datos**
+- **El techo de 300 MiB de XLSX es un ancla de política medida con `tracemalloc`, no un `VmHWM` de Linux al tope.** La medición real en `dev` (baseline 410,5 MiB, `peak_process` 481,2 MiB, 70,7 MiB sobre baseline, cero OOMKills) viene de un workbook **chico** — 216 chunks en 10,71 s. Un workbook cerca de los caps (~200.000 filas × 12 columnas) **nunca se midió en Linux**, así que el techo en sí **no está validado** contra el límite del pod. Los 70,7 MiB no deben leerse como evidencia de que el techo se sostiene. En CSV el techo es directamente **analítico**: no hubo test de presión de memoria.
+- **Dos ítems de calidad de proyección en CSV/XLSX.** Una cabecera con una columna **sin nombre** (`...,Contrato,,Imp.Origen`) se etiqueta por letra de columna y produce `L: ARS` — honesto pero inútil para recuperación. Y una celda vacía se **omite** en vez de renderizarse como ausencia explícita (decisión D-P6, tomada **sin confirmación del usuario**), lo que es discutible para datos contables donde "Debe: 0" y "Debe ausente" no significan lo mismo.
 - **Connector de Google Drive** — la ingesta en AWS fue por script batch; falta el connector automático.
-- **OCR de PDFs escaneados** — los PDFs sin capa de texto no se parsean.
+- **OCR de PDFs escaneados** — los PDFs sin capa de texto no se parsean. PPTX y OCR quedan **pospuestos por decisión explícita**, no abandonados.
 - **Rotar el secret master de RDS**.
 - **Validar calidad de Haiku en español** — el `generator` corre en Haiku 4.5; validar con más queries del corpus antes de darlo definitivo (revertir = `bedrockFastModelId`).
 
@@ -124,10 +309,10 @@ Backlog abierto post-0.10.0 (algunas arrastradas de las *Known limitations* de B
 
 **Observabilidad**
 - **Observabilidad OFF en dev** — la imagen del OTel collector migró a GHCR (`ErrImagePull` en Docker Hub) y no hay backend OTLP; reactivar con la imagen de GHCR + endpoint OTLP externo.
-- **Todo el logging `INFO` del worker se descarta en silencio.** El worker arranca por el CLI de `arq`, que configura **sólo** el logger `arq`; nada en `apps/backend/src` configura handlers (salvo `backfill_search_index.py:49`, que es un script aparte). Un `logger.info(...)` de cualquier logger `mobeats_kb.*` no tiene handler propio, propaga al raíz, el raíz tampoco tiene, y cae en `logging.lastResort` — **que sólo emite WARNING o superior**. Ya costó algo concreto: el log de rama del tokenizer (`bge_token_counter.py:110,116`) se agregó como `RESIL-005` precisamente para hacer observable un fallback silencioso a la red, y **nunca se imprime**; los `logger.warning(...)` de `ingest_document.py` (`RESIL-003`) sí salen. Dos arreglos del mismo lote, uno entregado y el otro no, separados sólo por el nivel. Arreglo preferido: configurar logging en el composition root del worker (`basicConfig(level=INFO)` o un `dictConfig` que cubra `mobeats_kb.*`) en lugar de subir esa línea a `warning` — el problema de fondo es que el worker está mudo entero, no esa línea. **Lección transferible: un test con `caplog` prueba que la llamada ocurre, nunca que el registro se emite; sólo es end-to-end si además verifica que existe un handler al nivel correcto.**
 - **Desviación de toggles de B7 sin resolver** — el requisito `doble-toggle-por-perfil-correcto` ([`openspec/specs/signoz-helm-deploy/spec.md`](openspec/specs/signoz-helm-deploy/spec.md), nota `DESVIACIÓN CONOCIDA`) manda `observability.enabled: true` / `otelCollector.enabled: true`, y `charts/mobeats-kb/values-local.yaml:326,333` tienen `false`. **No fue descuido**: el comentario del propio archivo explica que con `observability.enabled: true` y sin Service del collector, el exporter OTLP de la api reintenta y degrada a CrashLoop. Los otros dos perfiles sí satisfacen la tabla. Decisión pendiente: enmendar el requisito para registrar la excepción del perfil demo, o restaurar el values.
 
 **Tests / calidad**
+- **CSV se entregó con UNA sola lente de review, no con el 4R completo** — excepción de tier registrada, bajo la directiva vigente de velocidad sobre profundidad. Las reglas del repo escalan a 4R cualquier cambio de más de 400 líneas de producción, y CSV terminó en ~851. Corrió **sólo `review-risk`**; **fiabilidad, resiliencia y legibilidad nunca se barrieron**. Vale notar que esa única lente encontró **dos CRITICAL**, ambos confirmados por ejecución directa: `charge_output` cobraba bytes UTF-8 mientras CPython retiene `str` en UCS-4 ante cualquier carácter astral (4,00x medido — un cap de 36 MiB permitía ~144 MiB residentes), y el vector DoS de `csv.Sniffer`. Que una sola lente rindiera eso es exactamente el argumento para que las otras tres se corran.
 - **2 tests de `ChatPanel` en cuarentena (`it.skip`)** — el mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod.
 - **Flake de vitest en Windows — NO REPRODUCIBLE (investigado 2026-07-28).** El ítem decía que `ChatComposer`/`ChatPanel`/`CreateSourceForm` daban timeouts intermitentes con el pool default y que había que fijar `--pool=threads` en la config. **No se pudo reproducir**: 11 corridas verdes seguidas con el pool default (3 sobre los archivos señalados en aislamiento + 8 de suite completa), 294 passed / 2 skipped en todas. Descartadas las explicaciones fáciles: vitest **nunca se actualizó** (4.1.8 desde el scaffold, o sea el flake se observó con esta misma versión), y los 2 tests de `ChatPanel` en cuarentena lo están por otro motivo documentado (el mock del `isSuccess`), no por flakiness. Tampoco se cambió el pool a `threads`: medido, no es materialmente más rápido (35.0 s vs 33.3 s de promedio, con una varianza intra-pool de hasta 10.4 s que se come la diferencia), y `forks` es el default de vitest por aislamiento — apartarse sin evidencia sería cargo cult. **Dato relevante para quien lo retome**: el workaround `--pool=threads` NO está escrito en ninguna parte del repo, y CI corre `npm test` → `vitest run` con el pool DEFAULT, siempre en verde. O sea que el pipeline nunca usó la mitigación y aun así no falla, lo que apunta a que era una condición local de la máquina Windows y no un problema del suite. Si reaparece: capturar el log del timeout ANTES de cambiar config, y anotar la carga de la máquina.
 
