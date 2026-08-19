@@ -1,26 +1,33 @@
 # Spec: text-parsers
 
-> **Producido al archivar.** Esta spec es el resultado del merge de los deltas de tres cambios,
+> **Producido al archivar.** Esta spec es el resultado del merge de los deltas de cuatro cambios,
 > aplicados en este orden:
 >
 > ```
-> bloque-3-api-ingesta  →  web-source-upload-and-delete  →  ingest-xlsx-source-type
+> bloque-3-api-ingesta  →  web-source-upload-and-delete  →  ingest-xlsx-source-type  →  ingest-csv-source-type
 > ```
 >
-> Los tres deltas son **puramente aditivos** (`ADDED`): no hay bloques `MODIFIED` ni `REMOVED`, por
+> Los cuatro deltas son **puramente aditivos** (`ADDED`): no hay bloques `MODIFIED` ni `REMOVED`, por
 > lo que no hubo ninguna resolución destructiva. El texto de cada requirement se transcribe
 > **verbatim** desde su delta de origen, incluidos el blockquote de reconciliación y todas las
 > líneas `_Verificación pytest:_`.
 >
-> El delta de `bloque-3-api-ingesta` está en español; los de `web-source-upload-and-delete` e
-> `ingest-xlsx-source-type` en inglés. Se preserva el idioma original de cada uno — no se traduce
-> nada al mergear.
+> El delta de `bloque-3-api-ingesta` está en español; los de `web-source-upload-and-delete`,
+> `ingest-xlsx-source-type` e `ingest-csv-source-type` en inglés. Se preserva el idioma original de
+> cada uno — no se traduce nada al mergear.
 >
-> **Convención de encabezados:** una spec principal no es un delta, así que la distinción
-> `ADDED` / `MODIFIED` deja de tener sentido una vez mergeado — todo requirement que sobrevive es
-> simplemente un requirement. Los encabezados `## ADDED Requirements` de los deltas se renombran por
-> lo tanto a un único **`## Requirements`**, y no se arrastra ningún `## MODIFIED Requirements`. El
-> origen de cada requirement queda registrado en el mapa de procedencia de abajo.
+> **`ingest-csv-source-type` — nota de corrección post-review, no de archivo.** El delta de este
+> cambio fue CORREGIDO antes de este merge, no en él: la redacción original del requirement
+> `csv-parser` (etapa de propuesta) mandaba (`MUST`) detectar el delimitador vía `csv.Sniffer`.
+> Una remediación de revisión posterior a apply removió `csv.Sniffer` de la implementación por ser
+> un vector de agotamiento de recursos confirmado por ejecución (13.7-15.3 s de tiempo síncrono de
+> worker medido desde una carga crafted de 64 KiB, en un worker con `max_jobs=1`, donde las
+> secciones síncronas anulan `job_timeout` según la documentación del repo). El validador de
+> fix-delta escaló precisamente porque ese delta sin corregir habría sido mergeado verbatim en
+> este archivo, dejando una obligación normativa durable que exige la API que el propio fix de
+> seguridad eliminó. El texto que se mergea abajo es la versión CORREGIDA: `MUST NOT` usar
+> `csv.Sniffer`, con el motivo medido, y conteo de candidatos como reemplazo. Ver Observaciones,
+> punto 4.
 
 ---
 
@@ -31,7 +38,8 @@
 | `bloque-3-api-ingesta` | base | §What Changes §8; §Decisiones G3; §Riesgos R5 | 4 (`ADDED`) |
 | `web-source-upload-and-delete` | 2.º | `design.md` — corrections table, D3, "Named authorities" | 1 (`ADDED`) |
 | `ingest-xlsx-source-type` | 3.º | `proposal.md`; `design.md` D-P1/D-P2/D-P4/D-P5/D-P6/D-P7; `reviews/ledger.md` (CRITICAL-2/RELI-001-lineage) | 1 (`ADDED`) |
-| | | **Total** | **6 requirements** |
+| `ingest-csv-source-type` | 4.º | `proposal.md`; `design.md` (D1-D10); `apply-progress.md` (review-risk remediation: RISK-001/RISK-002/RISK-003; scoped-fix-validator rounds SCOPED-001/002/003) | 2 (`ADDED`) |
+| | | **Total** | **8 requirements** |
 
 ### Mapa requirement → origen
 
@@ -43,6 +51,8 @@
 | 4 | `txt-parser` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/text-parsers/spec.md:126` |
 | 5 | `registry-enumeration-is-the-single-source-of-truth` | `web-source-upload-and-delete` | `.../web-source-upload-and-delete/specs/text-parsers/spec.md:12` |
 | 6 | `xlsx-parser` | `ingest-xlsx-source-type` | `.../ingest-xlsx-source-type/specs/text-parsers/spec.md:5` |
+| 7 | `csv-parser` | `ingest-csv-source-type` | `.../ingest-csv-source-type/specs/text-parsers/spec.md:11` |
+| 8 | `csv-projection-bounds` | `ingest-csv-source-type` | `.../ingest-csv-source-type/specs/text-parsers/spec.md:101` |
 
 ### Metadatos heredados de `bloque-3-api-ingesta`
 
@@ -79,6 +89,20 @@
 | Review ref | `reviews/ledger.md` — full 4R, 3 BLOCKER + 4 CRITICAL findings, all fixed; scoped fix-delta validator returned `approve`; no content-bound `receipt.json` exists (orchestrated review, not native tooling) |
 | Companion capability spec | `openspec/specs/xlsx-ingestion-memory-bound/spec.md` (new capability, created at archive) |
 | Dev validation (post-merge, in `dev`) | C1 row projection validated against real data (query for `Registro 1800036901`'s `Saldo` returned the exact spreadsheet value, `-1039568088.52`, confidence 0.98); D-P1 header-row heuristic validated on real data (a summary query enumerated real column names, not the `_column_letter` fallback); D-P7 date rendering validated (`14/08/2026`, no `00:00:00` suffix); D-P4 all-empty-workbook path remains NOT validated (no empty workbook tested in dev) |
+
+### Metadata inherited from `ingest-csv-source-type`
+
+| Field | Value |
+|---|---|
+| Capability | `text-parsers` |
+| Base spec | `openspec/changes/ingest-xlsx-source-type/specs/text-parsers/spec.md` |
+| Change | `ingest-csv-source-type` |
+| Design ref | `design.md` — ten ADRs: D1 (distinct `RowProjectionBudget` naming from `xlsx_bounds.ProjectionBudget`), D2 (per-row width cap only, no cumulative cell counter), D3 (delimiter detection by closed-candidate-set counting, replacing `csv.Sniffer`), D4 (single-column hard `ParseError`), D5 (header by type inference, >=1 mismatch column), D6 (per-fragment output charge), D7 (`csv.field_size_limit` set once at module import — process-global and mutable), D8 (whole-decode-then-stream, explicit `del text`), D9 (`ParseError`-only exception mapping), D10 (no new tenant-scoped surface) |
+| Review ref | Single `review-risk` lens (MEDIUM pre-classification at design time; a review-tier exception was recorded — the change crossed the 400 authored-production-line budget that ordinarily escalates to full 4R, and ran ONE lens instead, per the user's standing speed-over-depth directive; `size:exception` also recorded for the line count itself). The lens found 2 CRITICAL + 1 WARNING, all corroborated by the reviewer's own execution and independently re-verified by the orchestrator: (1) `charge_output` charged UTF-8-encoded bytes while CPython retains PEP 393 UCS-4 `str` bytes for any string containing an astral character — measured exactly 4.00x, so a 36 MiB cap permitted ~144 MiB resident; (2) `csv.Sniffer`'s regex heuristic backtracks catastrophically on crafted input — measured 13.7-15.3 s of synchronous worker time from a 64 KiB upload on a `max_jobs=1` worker, a confirmed resource-exhaustion vector, fixed by removing `csv.Sniffer` entirely in favor of closed-candidate-set counting. The scoped fix-delta validator escalated TWICE within the same correction transaction, both resolved under explicit maintainer authorization: first because the Sniffer replacement's first draft rejected valid semicolon-delimited CSVs containing a multi-line quoted cell (the exact es-AR Excel population this change targets) by splitting on physical rather than logical lines; second because this very spec file's original delta text still mandated `csv.Sniffer` via `MUST`, which — left unmerged verbatim — would have archived a durable normative requirement for the exact API the security fix removed. No content-bound `receipt.json` exists; the lens was orchestrated directly, not via native review tooling — no receipt validation, no durable receipt reuse. Reliability, resilience, and readability lenses were never run (the single-lens exception covered risk only). |
+| Ceiling (declared, NOT measured) | 300 MiB ceiling, two-branch `max()`: Branch A (wide-row-dominated) 166.0 MiB; Branch B (output-accumulation-dominated) 253.1 MiB in isolation (15.6% margin) — corrected post-apply from `csv_max_output_bytes` 37,748,736 B (36 MiB) to 75,497,472 B (72 MiB) after the RISK-001/RISK-002 remediation; do not cite the original 36 MiB / 13.7%-margin figure as current. A later joint-shape analysis (SCOPED-002, disclosed not re-derived) showed Branch B's real worst case under its own combined shape reaches ~269 MiB, ~10.3% margin rather than the isolated 15.6% figure — still under 300 MiB, deliberately not re-derived into a new cap. |
+| Companion capability spec | None — the proposal explicitly declined a dedicated `csv-ingestion-memory-bound` capability; CSV's caps are parse-loop parameters folded entirely into `csv-projection-bounds` below, not a format-specific pre-parse layer. |
+| Dev validation (post-merge, in `dev`) | Source `Liquidaciones en tramite cuenta 303` ingested Manual/Completado, 77 chunks. A targeted lookup returned `-3680958.16`, exactly correct, plus the right fecha/tipo/número/detalle/comprador from the same row, CSV cited. Stronger than it looks: in that row `Acumulado` and `Imp.Origen` held the SAME value, so the model had to discriminate by LABEL, not by number — validating the C1 column-name-locality design choice against real data. Accents survived end to end ("Deducción Comercial"). Only 1 of 10 retrieved fragments came from the CSV, and it was enough, because each C1 row is self-describing; under the rejected C3 passthrough alternative that fragment would have been bare values and the answer impossible. |
+| Open items NOT resolved by archive | Ranking/retrieval quality is the weakest layer (badge 0.50 with 9/10 fragments from irrelevant sources on the dev validation query — the answer was right because one fragment was self-sufficient, not because search worked; the collision is genuine, not spurious, since the XLSX sibling source really does contain overlapping `Liquidación`/`303 FACTURA` terms). A guard coverage gap exists for ordering/extremum questions ("el primer registro" returned "no hay información suficiente" at 0.50) — such questions need all rows exactly as a total does, but the intent classifier marks them `query`, not `aggregate`, so the aggregation guard does not decline them; a fix is plausibly small but must be weighed against the guard's deliberate query-biased tiebreak. Two projection-quality items: an empty column NAME renders as a bare column-letter label (`L: ARS`), and an empty CELL is omitted entirely rather than rendered as an explicit absence (decision D-P6, not user-confirmed, arguably wrong for accounting data). SCOPED-002 (see Ceiling row above) was disclosed, not re-derived. |
 
 ---
 
@@ -342,13 +366,172 @@ list it in `list_supported_types()`.
 
 ---
 
+### Requirement: csv-parser
+
+The system MUST provide `CSVParser`, resolvable through `ParserFactory` under the sole
+content-type key `text/csv` (no MIME aliases). It MUST decode input bytes reusing the existing
+text-decoding path (charset detection with UTF-8 fallback) and MUST strip a leading UTF-8 BOM
+before parsing. It MUST detect the field delimiter by counting each candidate of a CLOSED
+candidate set outside quoted spans, falling back to comma when detection fails, and MUST emit a
+log record whenever the fallback fires. It MUST NOT use `csv.Sniffer`: its regex heuristic
+backtracks catastrophically on crafted input (measured at 13.7-15.3 s of synchronous worker
+time from a 64 KiB upload) and was removed as a resource-exhaustion vector. It MUST detect a
+header row by type inference over the rows that follow — row 1 counts as a header only when
+its values are all non-numeric text while several columns in later rows parse as number or
+date; an all-text CSV without that signal MUST fall back to the existing no-header,
+column-letter labeling. It MUST project text following the C1 convention: one line per logical
+row, header labels repeated on every line, each line terminated with a real sentence-ending
+character. A quoted field spanning multiple physical lines or containing embedded delimiters
+MUST remain part of one logical row, charged once. Malformed input MUST raise `ParseError`.
+Registering `text/csv` MUST classify it as a tabular content type alongside the existing
+tabular formats, so the aggregation guard declines aggregate-style queries over CSV sources.
+
+> **Reconciliado al archivar:** el delta original de este requirement (etapa de propuesta)
+> mandaba detectar el delimitador vía `csv.Sniffer`. Una remediación de revisión posterior a
+> apply removió `csv.Sniffer` de la implementación por ser un vector de agotamiento de recursos
+> confirmado por ejecución (13.7-15.3 s de tiempo síncrono de worker medido desde una carga de
+> 64 KiB, en un worker con `max_jobs=1`). El validador de fix-delta escaló porque este archivo de
+> delta, sin corregir, habría sido mergeado verbatim en este archivo — grabando una obligación
+> normativa durable para la API exacta que el fix de seguridad eliminó. El texto de arriba es la
+> versión corregida (`MUST NOT` usar `csv.Sniffer`, conteo de candidatos como reemplazo),
+> verificada contra `csv_parser.py` y `design.md` al momento de archivar.
+>
+> Adicionalmente, el umbral de detección de header implementado es ">= 1 columna con
+> tipo-mismatch consistente", no "several columns" como dice el texto de arriba — `design.md` D5
+> exige solo una columna así; dos hubieran rechazado falsamente la forma común
+> `producto, categoria, precio`. Es un reforzamiento consistente con la intención del requirement,
+> no una divergencia — transcrito de la propia nota de reconciliación de `design.md`/`tasks.md`.
+
+#### Scenario: CSV projects to C1 rows with terminal punctuation
+- GIVEN a CSV with a header row and several data rows
+- WHEN `CSVParser.parse()` runs
+- THEN each output line repeats the header labels and ends in a sentence-ending character, and
+  a chunk-boundary test snaps at a row edge
+
+#### Scenario: Header detected by type inference over following rows
+- GIVEN a CSV whose row 1 is all non-numeric text and whose following rows have several
+  columns parsing as number or date
+- WHEN `CSVParser.parse()` runs
+- THEN row 1 is treated as the header and its labels are repeated on every projected line
+
+#### Scenario: All-text CSV falls back to column-letter labels (accepted cost)
+- GIVEN a CSV whose values are all non-numeric text in every row, so no row supplies a
+  type-inference signal
+- WHEN `CSVParser.parse()` runs
+- THEN the no-header fallback is used and column-letter labels are projected instead of row 1
+
+#### Scenario: Non-comma delimiter detected by candidate counting
+- GIVEN a semicolon-delimited CSV
+- WHEN `CSVParser.parse()` runs
+- THEN rows are split on semicolon and each row's column count matches the header
+
+#### Scenario: Inconclusive detection falls back to comma and logs it
+- GIVEN a CSV whose structure yields no consistent candidate
+- WHEN `CSVParser.parse()` runs
+- THEN comma is used as the delimiter AND a log record documenting the fallback is emitted,
+  observable via `caplog`
+
+#### Scenario: Single-column result triggers a hard failure (working assumption — proposal open question 2, not user-confirmed)
+- GIVEN the detected delimiter yields exactly one column across every row while another
+  candidate delimiter would yield several
+- WHEN `CSVParser.parse()` runs
+- THEN `ParseError` is raised instead of silently ingesting a mis-delimited file
+
+#### Scenario: Quoted field with embedded newline and delimiter parses as one logical row
+- GIVEN a CSV containing one quoted field that spans two physical lines and contains an
+  embedded delimiter character
+- WHEN `CSVParser.parse()` runs
+- THEN the record is treated as a single logical row and rendered on one output line, charged
+  once against the row cap
+
+#### Scenario: UTF-8 BOM is stripped from the first header label
+- GIVEN a CSV encoded as UTF-8 with a leading byte-order mark
+- WHEN `CSVParser.parse()` runs
+- THEN the first header label contains no BOM character
+
+#### Scenario: Malformed input raises ParseError
+- GIVEN bytes that cannot be decoded or parsed as CSV rows
+- WHEN `CSVParser.parse()` is called
+- THEN `ParseError` is raised
+
+#### Scenario: ParserFactory resolves text/csv to a genuine CSVParser instance (RELI-001 lineage)
+- GIVEN `ParserFactory()`
+- WHEN `get_parser("text/csv")` is called
+- THEN the returned instance satisfies `isinstance(parser, CSVParser)` — not merely truthy —
+  guarding against an aliased or shared parser instance bypassing the bound
+
+#### Scenario: list_supported_types() includes text/csv
+- GIVEN the current parser registry
+- WHEN `ParserFactory().list_supported_types()` is called
+- THEN `"text/csv"` is present in the result
+
+#### Scenario: Registering CSV classifies it as tabular and declines aggregate queries
+- GIVEN `text/csv` registered in the parser registry
+- WHEN the content-type classification used by the aggregation guard is evaluated
+- THEN `text/csv` is present among the tabular content types, and an aggregate-style query over
+  a CSV-sourced context is declined by the existing aggregation guard, consistent with JSON and
+  XLSX
+
+### Requirement: csv-projection-bounds
+
+The system MUST enforce five independent caps on CSV ingestion, each exposed as its own named
+`Settings` field: input upload bytes, column count, row count, individual field bytes, and
+total projected output bytes. Crossing any cap MUST raise `ParseError` naming that specific
+setting. The output-byte cap MUST be charged incrementally, per emitted line, as each line is
+produced — never by accumulating the full projected output and measuring it afterward. This
+cap is load-bearing: because C1 repeats the header on every line, projected output size scales
+with the PRODUCT of header width and row count, a quadratic amplification shape with no
+equivalent in previously ingested formats. A CSV within every cap MUST parse successfully and
+MUST NOT be rejected.
+
+> **Reconciliado al archivar:** la implementación (`csv_bounds.py`, task 2.7) carga el output
+> POR FRAGMENTO renderizado, antes de cada `append`, no "por línea emitida" como dice el texto
+> arriba — un reforzamiento estricto sobre el wording del requirement (design D6), no una
+> divergencia: cargar por fragmento satisface "por línea" a fortiori porque una línea completa es
+> la suma de sus fragmentos. Además, el nombre del `Settings` field para el cap de campo es
+> `csv_max_field_chars` (caracteres), no "field bytes" — `csv.field_size_limit` de CPython cuenta
+> caracteres, no bytes (design D7). Ninguna de las dos reconciliaciones cambia el comportamiento
+> observable descrito arriba.
+>
+> **Valor de `csv_max_output_bytes` corregido post-apply:** 75,497,472 B (72 MiB), no
+> 37,748,736 B (36 MiB) como se derivó originalmente — la corrección de RISK-001 (ver metadata de
+> arriba) forzó recalcular el techo de 300 MiB con una carga 4x más alta por carácter retenido, y
+> el cap subió para mantener el margen. No citar el valor original como vigente.
+
+#### Scenario: Header-and-row-count amplification is rejected before full output is materialized
+- GIVEN a CSV whose wide, long header repeated across many rows would cross the output-byte
+  cap
+- WHEN `CSVParser.parse()` runs
+- THEN `ParseError` naming the output-byte setting is raised once the incremental per-line
+  charge crosses the cap, without first building the complete projected output
+
+#### Scenario: Each cap independently rejects with ParseError naming its own setting
+- GIVEN a CSV crossing one of the upload-byte, column, row, or field-byte caps
+- WHEN `CSVParser.parse()` runs
+- THEN `ParseError` is raised naming that specific setting, and no other cap's setting is named
+
+#### Scenario: A legitimate mid-size CSV within every cap is not rejected
+- GIVEN a CSV whose upload size, column count, row count, field sizes, and projected output all
+  stay within their respective caps
+- WHEN `CSVParser.parse()` runs
+- THEN parsing succeeds and the full expected C1-projected text is returned
+
+---
+
 ## RESTAURADO AL ARCHIVAR
 
-**Nada.** Los tres deltas de esta capability son puramente aditivos (`ADDED`); ningún requirement
-fue sobrescrito ni condensado. El merge es la concatenación literal de los 6 requirements en orden
-de cadena. El único cambio de texto respecto al delta original de `ingest-xlsx-source-type` es la
-actualización del tag de la escena del header-row heuristic (ver Observaciones, punto 3) — no es
-una restauración, es una actualización de estado registrada explícitamente.
+**Nada.** Los cuatro deltas de esta capability son puramente aditivos (`ADDED`); ningún requirement
+fue sobrescrito ni condensado. El merge es la concatenación literal de los 8 requirements en orden
+de cadena. Dos cambios de texto respecto a los deltas originales:
+
+1. `ingest-xlsx-source-type` — actualización del tag de la escena del header-row heuristic (ver
+   Observaciones, punto 3) — no es una restauración, es una actualización de estado registrada
+   explícitamente.
+2. `ingest-csv-source-type` — el requirement `csv-parser` se mergea con su texto ya CORREGIDO
+   (post-review, pre-archivo): `MUST NOT` usar `csv.Sniffer` en lugar del `MUST` original de la
+   etapa de propuesta (ver Observaciones, punto 4). Esta corrección ocurrió ANTES de este archivo
+   — el archivador no reescribe requirements, solo transcribe verbatim el estado final del delta
+   en disco.
 
 ---
 
@@ -374,10 +557,10 @@ una restauración, es una actualización de estado registrada explícitamente.
 > `_Verificación pytest:_` (regla `openspec/config.yaml:47`). El requirement de agosto usa
 > Given/When/Then sin nombrar el test: el mapeo a caso de prueba queda al nivel del scenario. Se
 > preserva tal como fue redactado — **no se inventan nombres de test al archivar**. Ninguna línea
-> `_Verificación_` existente fue eliminada en el merge. `xlsx-parser` sigue el mismo estilo
-> Given/When/Then que `registry-enumeration-is-the-single-source-of-truth`, sin nombres de test en
-> el requirement — la trazabilidad a tests concretos vive en `reviews/verify.md` del cambio
-> archivado, no en esta spec.
+> `_Verificación_` existente fue eliminada en el merge. `xlsx-parser` y `csv-parser` siguen el mismo
+> estilo Given/When/Then que `registry-enumeration-is-the-single-source-of-truth`, sin nombres de
+> test en el requirement — la trazabilidad a tests concretos vive en `reviews/verify.md` y
+> `apply-progress.md` de cada cambio archivado, no en esta spec.
 
 > **3. Estado de las dos escenas etiquetadas como working assumption en `xlsx-parser`, actualizado al archivar.**
 >
@@ -399,3 +582,28 @@ una restauración, es una actualización de estado registrada explícitamente.
 > numéricas hermanas) y el rendering de fechas (D-P7, sin sufijo `00:00:00`) fueron validados con
 > datos reales en `dev`, aunque el delta original no los había etiquetado como working assumptions
 > — se documentan en la tabla de metadata de arriba, no como cambios de tag.
+
+> **4. `csv-parser` — corrección post-review del wording del delimitador, aplicada antes de archivar.**
+>
+> El delta original de `ingest-csv-source-type` (etapa de propuesta) mandaba (`MUST`) detectar el
+> delimitador vía `csv.Sniffer`, con fallback a coma. Una remediación de revisión posterior a apply
+> (lente `review-risk`, la única corrida — ver metadata de arriba) encontró que `csv.Sniffer` es un
+> vector de agotamiento de recursos: su heurística basada en regex hace backtracking catastrófico
+> sobre input crafted, medido en 13.7-15.3 s de tiempo síncrono de worker desde una carga de 64 KiB,
+> en un worker con `max_jobs=1` donde las secciones síncronas anulan `job_timeout` según la
+> documentación del repo. `csv.Sniffer` fue removido de la implementación y reemplazado por conteo
+> de candidatos sobre un conjunto cerrado, fuera de spans citados.
+>
+> El validador de fix-delta escaló DOS VECES dentro de la misma transacción de corrección: primero
+> porque el primer reemplazo de `_detect_delimiter` rechazaba CSVs válidos delimitados por
+> punto-y-coma que contenían una celda citada multi-línea — exactamente la población es-AR de Excel
+> que este cambio apunta a soportar — por partir en líneas físicas en vez de lógicas; segundo
+> porque este mismo archivo de delta, sin corregir, seguía mandando `csv.Sniffer` vía `MUST` y
+> habría sido mergeado verbatim en este archivo, grabando una obligación normativa durable para la
+> API exacta que el fix de seguridad eliminó. Ambas escaladas fueron resueltas bajo autorización
+> explícita del mantenedor. El texto mergeado arriba es la versión final corregida.
+>
+> No existe un `receipt.json` con content-binding para este cambio — la lente se orquestó
+> directamente, no vía tooling nativo de revisión. No hubo validación de receipt ni reuso durable.
+> Las lentes de reliability, resilience y readability nunca corrieron — la excepción de un solo
+> lente cubrió únicamente el ángulo de riesgo.
