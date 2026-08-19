@@ -7,6 +7,13 @@
  * `tests/unit/lib/navigation/modules.test.ts`, Fase 4); this component just renders
  * whatever `items` it is given, exactly like `AppNav.test.tsx` tests the pure `AppNav`.
  *
+ * 4R follow-up correction (finding F2): the fixture used to use DISTINCT hrefs
+ * (`/chat`, `/proyectos`), which contradicts production data — `MODULE_REGISTRY`
+ * (`lib/navigation/modules.ts`) points BOTH batch-1 modules at `/chat` (decisión
+ * zanjada 7). On the real `/chat` route both sidebar rows match `activePath`, so the
+ * distinct-href fixture never exercised the resulting `aria-current="page"` collision.
+ * The fixture below now mirrors the real registry shape.
+ *
  * Spec requirement: sidebar-consultas-shell
  */
 
@@ -14,9 +21,11 @@ import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { AppSidebar } from "@/components/organisms/AppSidebar";
 
+// Mirrors MODULE_REGISTRY (lib/navigation/modules.ts): both batch-1 modules point to
+// /chat until per-module routing lands (decisión zanjada 7) — NOT distinct hrefs.
 const items = [
   { href: "/chat", label: "Agente de Soporte" },
-  { href: "/proyectos", label: "Asistente de Proyecto" },
+  { href: "/chat", label: "Asistente de Proyecto" },
 ];
 
 // Scenario: el sidebar renderiza la navegación de módulos "inicio"
@@ -41,10 +50,20 @@ describe("AppSidebar", () => {
     expect(supportLink).toBeInTheDocument();
     expect(projectLink).toBeInTheDocument();
     expect(screen.getAllByRole("link")).toHaveLength(2);
+  });
 
-    // aria-current reflects the active module
-    expect(supportLink).toHaveAttribute("aria-current", "page");
+  it("test_sidebar_never_marks_more_than_one_item_current_when_hrefs_collide", () => {
+    // aria-current="page" identifies THE current page. Both items share activePath
+    // ("/chat"), so exactly zero elements may carry it here — never two (invalid ARIA),
+    // and never "pick the first" either (that would falsely claim the user is in a
+    // specific module they may not be in).
+    const { container } = render(<AppSidebar items={items} activePath="/chat" />);
+
+    const supportLink = screen.getByRole("link", { name: /Agente de Soporte/i });
+    const projectLink = screen.getByRole("link", { name: /Asistente de Proyecto/i });
+    expect(supportLink).not.toHaveAttribute("aria-current", "page");
     expect(projectLink).not.toHaveAttribute("aria-current", "page");
+    expect(container.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
   });
 
   it("renders zero nav links when given an empty module list (fail closed)", () => {
