@@ -495,6 +495,122 @@ class Settings(BaseSettings):
     # the conservative choice rather than asserted disjoint on reasoning
     # alone.
 
+    # --- CSV ingestion memory bound (ingest-csv-source-type, design.md D1-D9) --- #
+    # Five INDEPENDENT caps, every one NOT MEASURED — chosen conservatively
+    # (design.md's own honesty declaration: no instrument ran for this
+    # change). Each derivation and its revisit condition is carried verbatim
+    # from design.md's cap table — do not re-derive or round these numbers.
+    # The declared 300 MiB ceiling — CORRECTED post-apply (review-risk
+    # CRITICALs RISK-001/RISK-002, corroborated by execution) to a
+    # two-branch max() of 166.0 MiB (wide-row branch) and 253.1 MiB
+    # (output-accumulation branch, 15.6% margin) — stays an ANALYTICAL
+    # bound, not a verified one (no test_csv_memory_ceiling.py is written
+    # — speed cut, declared in design.md, accepted as the largest residual
+    # risk of this change). See design.md's Declared ceiling section for
+    # the full corrected derivation; the original 259.0 MiB / 13.7% margin
+    # single-table figure is superseded (it assumed charge_output charged
+    # UTF-8 bytes, not worst-case retained bytes — see csv_max_output_bytes
+    # below).
+    #
+    # NOT MEASURED — conservative. Matches json_max_input_bytes: CSV, like
+    # JSON, decodes whole before iteration. Worst decode amplification 4x
+    # (one astral char forces UCS-4) -> <= 24 MiB resident. Enforced TWICE:
+    # router pre-enqueue via _FORMAT_MAX_BYTES (RESIL-001 precedent) and
+    # len(raw) in CSVParser.parse() itself, outside try/except.
+    # Revisit when: a legitimate business CSV is rejected.
+    csv_max_upload_bytes: int = 6_291_456  # 6 MiB
+    # NOT MEASURED — conservative. Excel's own hard column limit, charged
+    # PER ROW (csv_bounds.RowProjectionBudget.charge_width) — a CSV from the
+    # dominant producing tool cannot legitimately exceed it.
+    # Revisit when: a non-Excel producer legitimately exceeds it.
+    csv_max_columns: int = 16_384
+    # NOT MEASURED — conservative. Excel's own hard row limit. Reachable
+    # inside the input cap (~6 B/row), so a real guard, not decoration.
+    # Revisit when: same condition as csv_max_columns above.
+    csv_max_rows: int = 1_048_576
+    # NOT MEASURED — conservative. CPython's csv.field_size_limit default,
+    # set EXPLICITLY at module import (design.md D7) rather than inherited —
+    # 4x XLSX's 32,767-char format ceiling, so no spreadsheet export can
+    # legitimately exceed it. Counts CHARACTERS, not bytes (D7) — this is
+    # why the setting is named csv_max_field_CHARS, not the proposal's
+    # csv_max_field_bytes wording; CPython's csv.field_size_limit counts
+    # characters (worst case 131,072 chars = 512 KiB of UTF-8). This is the
+    # ONLY pre-allocation guard available: an unterminated opening quote
+    # makes csv.reader buffer the rest of the file as one field, and a
+    # budget charge can only run after the field already exists.
+    # Revisit when: a legitimate long-text field is rejected.
+    csv_max_field_chars: int = 131_072
+    # CORRECTED post-apply (review-risk CRITICAL 1, RISK-001, corroborated
+    # by execution) — REPLACES the original 37,748,736 (36 MiB) derivation
+    # below, which assumed charge_output charged UTF-8 ENCODED bytes. It
+    # charges WORST-CASE RETAINED bytes instead (len(fragment) * 4,
+    # csv_bounds.py's own corrected comment) because a single astral
+    # character anywhere in a repeated C1 header forces CPython's PEP 393
+    # representation to UCS-4 (4 B/char) for the ENTIRE string, measured at
+    # a 4.00x gap over UTF-8 encoding (1,000,001-char string, 1 astral char:
+    # 4,000,064 B retained vs 1,000,004 B encoded). Charging 4x always
+    # (rather than inspecting each fragment's actual PEP 393 kind) is the
+    # safe choice: an "actual kind" per-fragment charge would UNDER-count
+    # whenever a LATER, wider fragment on the SAME line retroactively
+    # forces the whole joined line — and every earlier fragment already
+    # charged as narrow — to the wider kind (str.join promotes the entire
+    # result to the widest kind of ANY of its parts).
+    #
+    # Re-derived via a TWO-BRANCH max() (mirroring xlsx_max_output_bytes'
+    # own branch-based ceiling), because RISK-002/WARNING's finding (below,
+    # ooxml_max_members's sibling csv_max_columns comment) proved that
+    # maximizing "W" (one pathological wide logical row, ~136.0 MiB —
+    # ~2,097,152 distinct 1-char UCS-2 fields, 60 B PEP-393 base + 8 B list
+    # slot each, chosen to defeat CPython's Latin-1 single-char interning
+    # cache) CONSUMES virtually the entire 6 MiB csv_max_upload_bytes
+    # budget on ONE row — leaving no raw bytes for any other row to
+    # contribute to output accumulation. The two worst cases are therefore
+    # mutually exclusive, not additive:
+    #   Branch A (wide-row-dominated): R(6.0) + S(24.0) + W_max(136.0)
+    #     = 166.0 MiB — independent of this cap; never binding.
+    #   Branch B (output-accumulation-dominated, W stays small — one
+    #     legitimate max-width row, csv_max_columns=16,384 fields of the
+    #     SAME worst-case shape, ~1.1 MiB): R(6.0) + S(24.0) + W(1.1) +
+    #     L_ovh(68.0, corrected 60 B UCS-4 base + 8 B list slot per line x
+    #     csv_max_rows — was 57.0 MiB under a wrong 49 B ASCII-only
+    #     assumption, csv_bounds.py/design.md's own L_ovh correction) +
+    #     L_cnt(<= cap, no longer "2 x cap" — the 4x charge already IS the
+    #     worst-case retained-byte estimate, so L_cnt <= cap directly) +
+    #     J(<= cap + ~8.0 MiB for the uncharged "." and newline chars at
+    #     worst-case 4 B/char) + F(2.0, unchanged — already assumed 4
+    #     B/char) = 109.1 + 2 x cap.
+    # Solving Branch B <= 300 MiB: cap <= 95.45 MiB (zero margin). Choosing
+    # a similar ~14-16% margin to the original derivation's 13.7%: cap =
+    # 72 MiB (75,497,472 B) gives Branch B = 253.1 MiB, 15.6% margin, well
+    # under Branch A's 166.0 MiB too.
+    #
+    # ACCEPTED CONSEQUENCE, stated plainly: the original ~25.7 MiB
+    # "legitimate header-heavy shape" lower-bound below assumed 1
+    # byte/char (pure ASCII, UTF-8-charged). Under the 4x-always charge,
+    # that SAME shape now charges ~4x higher (~102.8 MiB) even though its
+    # TRUE retained memory is still only ~25.7 MiB — it would now be
+    # REJECTED by this smaller cap. This is a genuine, disclosed tightening
+    # of legitimate capacity traded for closing a real memory-safety gap,
+    # per the reviewing lens's own explicit instruction ("csv_max_output_
+    # bytes must come down until it fits"). A revised legitimate lower
+    # bound at the new cap: ~70 columns x 25-char ASCII-only labels x
+    # ~4,000 rows charges close to 72 MiB (~18 MiB of TRUE UTF-8/char
+    # content x4), with headroom similar in spirit to the original 1.47x.
+    # Revisit when: a legitimate header-heavy file within this new,
+    # smaller shape is rejected, or a real measurement pass runs (which
+    # could justify a per-fragment "actual kind" charge instead of the
+    # always-4x conservative one, recovering headroom for ASCII-only data).
+    #
+    # ORIGINAL (now-corrected) derivation, kept for the historical record:
+    # "Exactly 6x the input cap. Lower bound: the worst modelled LEGITIMATE
+    # header-heavy shape (100 columns x 30-char labels, ~5,700 rows)
+    # projects to ~25.7 MiB -> 1.47x headroom. Upper bound: the cap enters
+    # the 300 MiB ceiling arithmetic FOUR times (L_cnt 2x + J 2x), and the
+    # non-output terms total 113 MiB, so 4 x cap <= 187 MiB -> cap <= 47
+    # MiB. 36 MiB sits between them with a 13.7% ceiling margin." This
+    # assumed charge_output charged UTF-8 bytes (WRONG — see above).
+    csv_max_output_bytes: int = 75_497_472  # 72 MiB (corrected, was 36 MiB)
+
     # --- Aggregate query guard kill switch (tabular-aggregation-guard, design D6) --- #
     # Resolved at the composition root: build_graph chooses the conditional-edge
     # MAPPING (enabled -> aggregate_guard node; disabled -> straight to generator),
