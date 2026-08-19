@@ -6,14 +6,21 @@
 
 ## Estado general
 
-**Lote actual: 4 de 4 (final).** Fases 0 a 9 completas — **52/52 tareas marcadas `[x]`
-en `tasks.md`.** Este lote cerró la Fase 7 (Inicio), la Fase 8 (aterrizaje post-login),
-la Fase 9 (smoke E2E + auditoría de CSS muerto), la Task B (corrección de una cifra
-obsoleta en `design.md`) y corrió el gate final autoritativo una sola vez (ver sección
-dedicada). El lote 2 reparó un defecto de test preexistente en `useCan.test.ts` (Task A,
-fuera de la numeración de fases — ver sección dedicada abajo); este lote encontró y
-reparó el mismo defecto de raíz en la infraestructura E2E (`tests/e2e/helpers/auth.ts`
-— ver "Task C" abajo).
+**Lote actual: 5 (corrective batch sobre hallazgos de `sdd-verify`).** Fases 0 a 9
+completas desde el lote 4 — **52/52 tareas de `tasks.md` siguen `[x]`, sin cambios.**
+Este lote NO agrega fases nuevas; repara la fidelidad de escenario que `verify-report.md`
+marcó CRITICAL (Task D + Task E) y los 3 WARNING que marcó (Task F, Task G). Ver sección
+dedicada "Lote 5" al final del documento para el detalle completo, incluida la evidencia
+de mutación de Task E.
+
+**Lote 4 (final de fases, cerrado antes de este lote).** Fases 0 a 9 completas —
+52/52 tareas marcadas `[x]` en `tasks.md`. Ese lote cerró la Fase 7 (Inicio), la Fase 8
+(aterrizaje post-login), la Fase 9 (smoke E2E + auditoría de CSS muerto), la Task B
+(corrección de una cifra obsoleta en `design.md`) y corrió el gate final autoritativo una
+sola vez (ver sección dedicada). El lote 2 reparó un defecto de test preexistente en
+`useCan.test.ts` (Task A, fuera de la numeración de fases — ver sección dedicada abajo);
+el lote 4 encontró y reparó el mismo defecto de raíz en la infraestructura E2E
+(`tests/e2e/helpers/auth.ts` — ver "Task C" abajo).
 
 Modo: **Strict TDD** (confirmado activo por el orquestador y por `openspec/config.yaml` →
 `strict_tdd: true`). Runner: `npm run test` (Vitest) desde `apps/frontend`.
@@ -794,3 +801,188 @@ de membresía. Ahora falla. El invariante membership-antes-que-rol (AD-B6-4) est
 protegido por primera vez.
 
 Estado al reanudar: 35 tareas marcadas, 17 pendientes. Primera fase abierta: **Fase 7**.
+
+---
+
+## Lote 5 — corrective batch sobre hallazgos de `sdd-verify`
+
+`verify-report.md` marcó 1 CRITICAL y 3 WARNING sobre el trabajo ya cerrado en el lote 4.
+El orquestador verificó el CRITICAL de forma independiente y encontró que el reporte
+**sobre-afirmaba** el alcance: `tests/unit/lib/navigation/modules.test.ts` SÍ invoca
+`visibleModules` con `Claims` reales construidos a mano (`makeClaims`, sin JWT, sin
+`setSession` — `roles:` es el campo correcto en ese camino porque no pasa por
+`authStore`), cubriendo cero memberships, una membresía con `viewer` y muchas
+memberships con `analyst`/sin rol reconocido. `viewer` es el rol PRD de menor privilegio
+y los cinco roles otorgan READ por igual, así que es el caso vinculante — la ausencia de
+un caso literal `org_admin` NO es un hueco de cobertura.
+
+Lo que el reporte SÍ acertó, y que este lote repara:
+
+1. Las verificaciones que el spec de `module-visibility-role-scoped` nombraba
+   (`test_all_prd_roles_see_both_batch_one_module_cards` /
+   `test_missing_role_renders_zero_module_cards`, ambas en `ModuleCardList.test.tsx`)
+   nunca tocan un claim ni un rol — renderizan un array de módulos fijo. El nombre
+   afirmaba semántica de rol que el cuerpo del test no ejercita — el mismo patrón que
+   Task A/Task C ya repararon dos veces en este cambio.
+2. `components/organisms/HomeClient.tsx` (el único punto de integración real
+   `claims -> visibleModules -> ModuleCardList`) no tenía ningún test dedicado.
+
+### Task D — nombres honestos en `ModuleCardList.test.tsx`
+
+`ModuleCardList` es un componente presentacional puro (recibe `modules` como prop); sus
+dos tests SIGUEN siendo legítimos como tests de rendering puro — el defecto era
+exclusivamente el nombre, que reclamaba semántica de rol que el archivo mismo advierte en
+su propio encabezado que no cubre ("Module-visibility filtering... is HomeClient's job").
+
+- [x] `test_all_prd_roles_see_both_batch_one_module_cards` → renombrado a
+      `"renders a link card for each module in the given list"`.
+- [x] `test_missing_role_renders_zero_module_cards` → renombrado a
+      `"renders zero link cards when given an empty modules array"`.
+- [x] Encabezado del archivo actualizado: ya no cita `module-visibility-role-scoped`
+      como el requirement que este archivo verifica; documenta explícitamente que la
+      cobertura de rol vive en `modules.test.ts` y en el nuevo `HomeClient.test.tsx`.
+
+Sin cambio de comportamiento — ambos tests renombrados afirman exactamente lo mismo que
+antes, solo con nombres que no mienten sobre qué cubren.
+
+### Task E — `tests/unit/components/HomeClient.test.tsx` (integración real, nuevo archivo)
+
+Cierra el hueco de integración: `HomeClient.tsx` cablea
+`useAuth().claims -> visibleModules(MODULE_REGISTRY, claims) -> ModuleCardList`, y hasta
+este lote nada lo ejercitaba con una sesión real.
+
+- [x] Sesión construida vía `authStore.setSession(jwt)` (mismo patrón que
+      `tests/unit/app/home-page.test.tsx`), con un JWT que lleva
+      `roles_json: JSON.stringify({...})` — NUNCA un objeto `roles` suelto.
+      `authStore.setSession` SOLO lee `decoded.roles_json` (`stores/authStore.ts` línea
+      ~132); un `roles: {...}` bare habría dejado `claims.roles = {}` en silencio y
+      vuelto el test vacuo — exactamente el defecto que Task A (`useCan.test.ts`) y
+      Task C (`tests/e2e/helpers/auth.ts`) ya repararon dos veces en este cambio.
+- [x] `"renders both module cards for an authenticated session with a recognized role"`
+      — `project_ids: ["p-1"]`, `roles_json: JSON.stringify({ "p-1": "analyst" })` →
+      ambas cards renderizan.
+- [x] `"renders zero module cards when the session has memberships but no recognized
+      role"` — `project_ids: ["p-1", "p-2"]`, `roles_json: JSON.stringify({})` → cero
+      cards (fail-closed).
+- [x] `HomeClient.tsx` **NO se modificó** — ambos tests pasaron en verde en la primera
+      corrida contra la implementación existente, sin ajuste. No es un defecto nuevo, es
+      cobertura que faltaba sobre una integración ya correcta.
+
+**Mutación de prueba (obligatoria, "a test whose failure you have not witnessed is not
+yet a test")**: se modificó temporalmente `lib/navigation/modules.ts::visibleModules`
+para retornar el registro completo sin filtrar (`return registry;` antes del `filter`
+real, código muerto pero ejecutado primero). Resultado:
+
+- `"renders zero module cards when the session has memberships but no recognized role"`
+  → **RED** por la razón correcta: `AssertionError: expected [...] to have a length of
+  +0 but got 2` (las 2 cards del registro completo aparecen sin filtrar).
+- `"renders both module cards..."` → siguió en verde (trivialmente correcto: el registro
+  completo también son ambas cards; no depende del filtro).
+- Implementación restaurada de forma inmediata y verbatim; `git diff -- lib/navigation/modules.ts`
+  confirmó **0 líneas de diferencia** — ningún residuo de la mutación quedó en el árbol.
+- Re-confirmado GREEN tras restaurar: `npm run test -- HomeClient modules.test.ts` →
+  **4/4 passed** (2 archivos).
+
+**Conclusión: NO hay ningún defecto real en `HomeClient.tsx` ni en `visibleModules`** —
+el filtro por rol funciona correctamente; el hueco vivía enteramente en la ausencia de
+un test de integración, ahora cerrado.
+
+### Task F — `specs/frontend-home/spec.md`: re-apuntado de `module-visibility-role-scoped`
+
+Ambos escenarios de este requirement ahora nombran las verificaciones que realmente
+ejercitan rol:
+
+- Escenario "viewer y org_admin ven las mismas dos cards" →
+  `test_visible_modules_filters_by_can_do_anywhere_for_zero_one_and_many_memberships`
+  (`modules.test.ts`) + `"renders both module cards for an authenticated session with a
+  recognized role"` (`HomeClient.test.tsx`), con nota explícita de que
+  `ModuleCardList.test.tsx` NO verifica este escenario.
+- Escenario "un rol ausente no ve ninguna card" → misma prueba de `modules.test.ts`
+  (caso de memberships múltiples sin rol reconocido) + `"renders zero module cards when
+  the session has memberships but no recognized role"` (`HomeClient.test.tsx`).
+
+No se tocó la prosa GIVEN/WHEN/THEN de ningún escenario — solo el campo
+`_Verificacion vitest:_`. `modules.test.ts` NO se modificó (el orquestador confirmó que
+usar `roles:` ahí es correcto, no el defecto `roles_json` — ese archivo construye
+`Claims` a mano, sin pasar por `authStore.setSession`).
+
+### Task G — 3 WARNING de `verify-report.md`
+
+- [x] `app/globals.css:13` — el comentario de cabecera decía "5.13:1, the tightest pair"
+      sin la salvedad "shipped", contradiciendo el comentario detallado de las líneas
+      ~44-51 (que sí documenta 4.92:1 shipped). Corregido a "4.92:1 shipped, the tightest
+      pair — 5.13:1 in exact hex, see note below", consistente con `design.md` y con el
+      resto del propio archivo.
+- [x] `tests/unit/token-contrast.test.ts` (línea ~131) — el comentario decía "~4.93:1"
+      donde `globals.css`/`design.md` dicen 4.92:1. Corregido a "4.92:1 (4.924
+      unrounded)" — mismo valor computado, ahora consistente en los tres documentos. El
+      assert real de este test sigue siendo el piso normativo `>= 4.5:1`; ningún test
+      cambió su comportamiento.
+- [x] `specs/frontend-auth/spec.md` — el tercer escenario citaba
+      `test_handle_callback_calls_set_session_with_access_token`; el test real
+      (preexistente en `dev`, sin tocar por ningún lote de este cambio, `tasks.md` 8.1
+      lo excluyó explícitamente) es `test_handle_callback_calls_set_session_with_id_token`,
+      y la implementación llama `setSession(user.id_token)` a propósito (comentario en
+      `lib/auth/oidc.ts` explica por qué: el backend valida `aud` + custom claims que
+      solo trae el ID token de Cognito). Se corrigió la prosa GIVEN (`id_token` en vez de
+      `access_token`) y el nombre de verificación citado, sin tocar el test ni el
+      requirement base — la deriva es preexistente a este cambio, pero como este delta
+      reescribe la prosa completa del requirement, se corrigió en vez de perpetuarla.
+
+### Work Unit Evidence — Lote 5
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- token-contrast tokens ModuleCardList HomeClient modules useCan` → **50/50 passed** (7 archivos), corrido tras aplicar las 4 tareas de este lote |
+| Runtime harness | Mutación deliberada de `lib/navigation/modules.ts::visibleModules` (Task E, ver arriba) → RED por la razón correcta, restaurado, re-confirmado GREEN. `git diff` confirmó 0 líneas de diferencia neta tras restaurar |
+| Frontera de rollback | 1 archivo nuevo (`tests/unit/components/HomeClient.test.tsx`) + 4 archivos modificados (`tests/unit/components/ModuleCardList.test.tsx`, `app/globals.css`, `tests/unit/token-contrast.test.ts`, `specs/frontend-home/spec.md`, `specs/frontend-auth/spec.md`). Cero cambios de producción — `lib/navigation/modules.ts` y `components/organisms/HomeClient.tsx` quedan bit-a-bit idénticos a como estaban al cierre del lote 4 |
+
+### TDD Cycle Evidence — Lote 5
+
+| Tarea | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| Task D | N/A — no es una implementación nueva, es una corrección de nombre sobre tests ya existentes y ya verdes; se corrió `npm run test -- ModuleCardList` tras el rename para confirmar que los 3 tests del archivo (2 renombrados + el de estado vacío) siguen pasando con el mismo comportamiento | 3/3 verdes tras el rename | Ninguno |
+| Task E | Tests escritos y corridos contra `HomeClient.tsx`/`visibleModules` SIN modificar → **2/2 verdes en la primera corrida** (la implementación ya era correcta, no había nada que reparar). Mutación deliberada de `visibleModules` (retorna el registro sin filtrar) → `"renders zero module cards..."` pasó a **RED** (`expected [...] to have a length of +0 but got 2`); `"renders both module cards..."` permaneció en verde (no depende del filtro con el registro completo) | 2/2 verdes tras restaurar `visibleModules` sin cambios (`git diff` confirmó 0 líneas de diferencia neta) | N/A — no era una implementación nueva, era una prueba de que la implementación existente puede fallar por la razón correcta (mismo patrón que Task A/Task C) |
+| Task F | — (corrección de documentación, sin ciclo RED/GREEN — el spec no tiene test propio; los tests reales ya estaban en verde antes y después) | `specs/frontend-home/spec.md` actualizado | Ninguno |
+| Task G | — (corrección de documentación/comentarios, sin ciclo RED/GREEN — ningún test cambió su assert, solo comentarios de texto) | `app/globals.css`, `tests/unit/token-contrast.test.ts`, `specs/frontend-auth/spec.md` actualizados | Ninguno |
+
+### Gate final del lote 5 (autoritativo, corrido una sola vez tras las 4 tareas)
+
+Orden exacto pedido por el orquestador, desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.**
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo no tocado por
+   ningún lote de este cambio) — idéntico a todos los lotes anteriores.
+3. `npm run test` (suite completa, sin filtro) → **62 archivos de test passed, 561
+   passed + 2 skipped (563 total), 0 failed.** Mejora exacta sobre la baseline del lote 4
+   (61 archivos, 559 passed + 2 skipped): +1 archivo (`HomeClient.test.tsx`) y +2 tests
+   pasando, 0 regresiones.
+4. `npm run build` (`next build`) → **compiló exitosamente.** 11/11 páginas estáticas
+   generadas, sin ningún error nuevo ni de tipo ni de build.
+
+`npm run test:e2e` no se re-corrió en este lote: ninguna de las 4 tareas tocó código de
+producción, wiring E2E, ni el mecanismo de `roles_json` que Task C ya reparó en el lote
+4 — el hallazgo fuera de alcance de `app/(app)/chat/page.tsx` (4 fallos preexistentes)
+sigue exactamente donde estaba, sin relación con este lote.
+
+**Ningún gate se reporta en verde falsamente.** Resultado final: typecheck limpio, lint
+limpio (0 errores, mismo warning preexistente), suite unitaria completa 100% verde con 2
+tests nuevos, build exitoso.
+
+### Tareas pendientes tras el lote 5
+
+**Ninguna del alcance asignado.** Las 4 tareas correctivas (Task D, E, F, G) están
+completas. `tasks.md` sigue en 52/52 — este lote no agrega ni reabre ninguna tarea
+numerada de fase; su alcance es exclusivamente la corrección de los hallazgos de
+`verify-report.md`.
+
+### Riesgos / notas para el próximo lote
+
+- Los 4 fallos E2E preexistentes de `app/(app)/chat/page.tsx` (fuera de alcance,
+  documentados desde el lote 4) siguen sin resolver — este lote no los tocó, tal como
+  indicó el orquestador explícitamente.
+- Ningún riesgo nuevo introducido. Todos los riesgos residuales documentados al cierre
+  del lote 4 (`Property 1=Variant2` sin verificar en Figma, asset del wordmark, tokens
+  `--destructive`/`--warning` pendientes de sign-off, navegación manual pendiente) siguen
+  vigentes sin cambios — ninguno es responsabilidad de este lote correctivo.
