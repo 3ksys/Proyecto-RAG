@@ -80,3 +80,30 @@ export function useCan(action: Action, projectId: string): boolean {
   const claims = useStore(authStore, (s) => s.claims);
   return canDo(action, projectId, claims);
 }
+
+// ---------------------------------------------------------------------------
+// canDoAnywhere — for surfaces with no active project (e.g. `inicio`)
+// ---------------------------------------------------------------------------
+
+/**
+ * Pure logic: can the user perform `action` in AT LEAST ONE of their projects?
+ *
+ * Additive — reuses `canDo` (and therefore the single `ROLE_PERMISSIONS` table) over
+ * every project in `claims.project_ids` instead of forking a parallel check. Needed by
+ * `inicio` (design.md Decision 4): `useCan(action, activeProjectId)` would deny
+ * everything there because no project is selected yet, which is the normal state on
+ * that screen — that would make every module card disappear.
+ */
+export function canDoAnywhere(action: Action, claims: Claims | null): boolean {
+  if (!claims) return false;
+  return claims.project_ids.some((projectId) => canDo(action, projectId, claims));
+}
+
+/**
+ * React hook wrapper for `canDoAnywhere`. Same shape as `useCan`, no active project
+ * required.
+ */
+export function useCanAnywhere(action: Action): boolean {
+  const claims = useStore(authStore, (s) => s.claims);
+  return canDoAnywhere(action, claims);
+}
