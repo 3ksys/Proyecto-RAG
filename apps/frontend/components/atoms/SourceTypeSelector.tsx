@@ -63,7 +63,7 @@ export function SourceTypeSelector({ value, onTypeChange }: SourceTypeSelectorPr
         role="combobox"
         value={value}
         onChange={(e) => onTypeChange(e.target.value as SourceType)}
-        className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+        className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
       >
         {SOURCE_TYPES.map((type) => (
           <option key={type} value={type}>

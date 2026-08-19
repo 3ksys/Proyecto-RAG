@@ -87,7 +87,7 @@ function Field({ name, label, value = "", onChange, placeholder }: FieldProps) {
         value={value}
         onChange={onChange}
         placeholder={placeholder ?? label}
-        className="block w-full rounded-md border border-input px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+        className="block w-full rounded-md border border-input px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
       />
     </div>
   );
@@ -192,7 +192,7 @@ export function SourceConfigFields({
               value={values["content_type"] ?? ""}
               onChange={handleContentTypeChange}
               disabled={formats.length === 0 || formatsLoading}
-              className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
             >
               {/* D13 safety net: an option matching "" is now STRUCTURAL,
                   not conditional on an empty registry, so an undetermined

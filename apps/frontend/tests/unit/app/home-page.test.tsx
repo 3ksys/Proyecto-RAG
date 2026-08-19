@@ -13,12 +13,19 @@
 
 import { readFileSync } from "fs";
 import { resolve } from "path";
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { render, screen, within, act } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 
+// 4R correction transaction, finding T1: a fresh `vi.fn()` per render made `replace`
+// unobservable — every assertion below could only ever see "nothing rendered", which
+// `AuthGuard` already guarantees via `return null` regardless of whether the redirect
+// actually fires. Hoisted, like `tests/unit/lib/auth/AuthGuard.test.tsx`, so the same
+// spy instance is visible to both the mock and the assertion.
+const mockReplace = vi.fn();
+
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  useRouter: () => ({ replace: mockReplace, push: vi.fn() }),
   usePathname: () => "/",
 }));
 
@@ -51,6 +58,11 @@ const VALID_JWT = makeJwt({
 beforeEach(() => {
   sessionStorage.clear();
   authStore.setState({ accessToken: null, claims: null, status: "anon" });
+  mockReplace.mockClear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 describe("app/(app)/page — inicio at /", () => {
@@ -88,12 +100,28 @@ describe("app/(app)/page — inicio at /", () => {
 
   // Scenario: la visita no autenticada a / sigue redirigiendo a /login
   // _Verificacion vitest:_ test_unauthenticated_root_visit_redirects_to_login
-  it("test_unauthenticated_root_visit_redirects_to_login", () => {
+  //
+  // 4R correction transaction, finding T1: this test's three assertions previously
+  // only checked that nothing rendered, which AuthGuard.tsx:64 guarantees via
+  // `return null` regardless of whether `router.replace("/login")` actually fires —
+  // this is the FIFTH test in this change found passing for a reason other than its
+  // name. Now asserts the redirect call itself via the hoisted `mockReplace` spy,
+  // flushing AuthGuard's deferred `setTimeout(0)` the same way
+  // `AuthGuard.test.tsx::test_auth_guard_redirects_to_login_when_anon` does.
+  it("test_unauthenticated_root_visit_redirects_to_login", async () => {
+    vi.useFakeTimers();
+
     render(
       <AppLayout>
         <HomePage />
       </AppLayout>
     );
+
+    await act(async () => {
+      vi.runAllTimers();
+    });
+
+    expect(mockReplace).toHaveBeenCalledWith("/login");
 
     // AuthGuard wraps the whole shell (design.md "Frontera de ruta/guard") — no
     // greeting, no module cards, no chrome leak while status !== 'authed'.
