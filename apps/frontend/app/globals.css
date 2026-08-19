@@ -3,73 +3,93 @@
 @tailwind utilities;
 
 /* ============================================================
-   Tekiio Design Tokens — light-only (no dark-mode block)
-   Palette source: tekiio.com real homepage (2026-06)
+   M3 Design Tokens — dark-only (no `.dark` scope; there is no light theme)
+   Palette source: Figma file 7325bmdNoMfqj4s4vtkvyV (Material 3 dark scheme)
 
-   App-shell nav  → --nav   (navy  #143b54)
-   Primary accent → --primary (teal #0f7387)  bright teal #21a5bd on navy
-   CTA buttons    → --cta   (orange #e5843c)
-   Neutrals       → --background / --foreground / --muted / --border
+   Background       → --background        (#0f0f0f)
+   Surface          → --card / --popover   (#1e1f20)
+   On Surface       → --foreground         (#dee3e6)
+   Primary          → --primary            (#afe9ef)
+   On Primary       → --primary-foreground (#11646c — never white; 5.13:1, the tightest pair)
+   Secondary        → --accent             (#9fcbf2)
+   Secondary Cont.  → --secondary          (#0d3750)
+   Success          → --success            (#a2ecd8)
+   Outline          → --input              (#8a9296 — form controls, >=3:1)
+   Outline Variant  → --border / --muted   (#40484c — decorative only, <3:1)
 
-   All color tokens expressed as H S% L% so Tailwind hsl(var(--x)) works.
+   `--destructive`/`--warning` have no Figma-exported M3 Error/Warning scheme: values below
+   are DERIVED from the M3 baseline dark Error/Warning ramps, registered as a pending
+   product decision (see design.md Decision 1) — not blocking, 33 live consumers need a
+   value today.
+
+   `--nav`/`--cta*`/`--danger*` are transitional aliases kept for batch #1 live consumers.
+   They resolve via var() indirection to their M3 successor (never a duplicated triplet),
+   so the alias can never drift from its target and stays visible to grep for the
+   no-dead-CSS ledger (specs/frontend-design-system/spec.md, deletion recorded in Fase 9).
+
+   All color tokens expressed as H S% L% so Tailwind's hsl(var(--x)) wrapper works.
    ============================================================ */
 
 :root {
-  /* ---- Base ---- */
-  --background: 0 0% 100%;          /* #ffffff  */
-  --foreground: 210 26% 14%;        /* #18232e  */
+  /* ---- Base — Background / On Surface ---- */
+  --background: 0 0% 6%;              /* #0f0f0f */
+  --foreground: 203 14% 89%;          /* #dee3e6 On Surface */
 
-  /* ---- Card / Popover (same as background for now) ---- */
-  --card: 0 0% 100%;
-  --card-foreground: 210 26% 14%;
-  --popover: 0 0% 100%;
-  --popover-foreground: 210 26% 14%;
+  /* ---- Card / Popover — Surface ---- */
+  --card: 210 3% 12%;                 /* #1e1f20 Surface */
+  --card-foreground: 203 14% 89%;     /* On Surface */
+  --popover: 210 3% 12%;
+  --popover-foreground: 203 14% 89%;
 
-  /* ---- Primary (teal #0f7387) ---- */
-  --primary: 192 78% 29%;           /* #0f7387  */
-  --primary-foreground: 0 0% 100%;  /* white    */
+  /* ---- Primary ----
+   * Tightest on-colour pair in the system. The M3 hex pair #afe9ef/#11646c computes to
+   * 5.13:1, but these HSL components are rounded to whole degrees/percents and Tailwind
+   * ships `hsl(var(--x))`, so what actually renders is #aee9ef/#11676e — 4.92:1.
+   * Still clears the 4.5:1 normative floor, with 0.42 of margin. Every other on-colour
+   * pair sits between 6.2:1 and 14.8:1, so this is the one to re-measure if anyone
+   * retints the primary. `token-contrast.test.ts` asserts the shipped HSL, not the hex.
+   */
+  --primary: 186 67% 81%;             /* #afe9ef Primary */
+  --primary-foreground: 185 73% 25%;  /* #11646c On Primary — 4.92:1 shipped, never white */
 
-  /* ---- Secondary (teal-soft bg #e1f1f4) ---- */
-  --secondary: 192 40% 92%;         /* #e1f1f4  */
-  --secondary-foreground: 192 78% 21%;
+  /* ---- Secondary (Secondary Container bg / Secondary fg) ---- */
+  --secondary: 202 72% 18%;           /* #0d3750 Secondary Container */
+  --secondary-foreground: 208 76% 79%; /* #9fcbf2 Secondary */
 
-  /* ---- Muted (page bg #f4f6f7, muted-fg #586472) ---- */
-  --muted: 200 10% 96%;             /* #f4f6f7  */
-  --muted-foreground: 210 10% 37%;  /* #586472  */
+  /* ---- Muted (Surface Variant / On Surface Variant) ---- */
+  --muted: 200 9% 27%;                /* #40484c Surface Variant */
+  --muted-foreground: 270 11% 79%;    /* #cac4d0 On Surface Variant */
 
-  /* ---- Accent (bright teal #21a5bd — fills on navy) ---- */
-  --accent: 191 70% 43%;            /* #21a5bd  */
-  --accent-foreground: 0 0% 100%;
+  /* ---- Accent (Secondary fill / On Secondary text) ---- */
+  --accent: 208 76% 79%;              /* #9fcbf2 Secondary */
+  --accent-foreground: 202 74% 13%;   /* #09293b On Secondary */
 
-  /* ---- Destructive ---- */
-  --destructive: 0 72% 51%;
-  --destructive-foreground: 0 0% 100%;
+  /* ---- Destructive — DERIVED (M3 baseline dark Error scheme, no Figma export) ---- */
+  --destructive: 5 100% 84%;          /* #ffb4ab */
+  --destructive-foreground: 357 100% 21%; /* #690005 */
 
   /* ---- Border / Input / Ring ---- */
-  --border: 210 18% 88%;            /* #e3e8ec  */
-  --input: 210 18% 88%;
-  --ring: 192 78% 29%;              /* teal — matches --primary */
+  --border: 200 9% 27%;               /* #40484c Outline Variant — decorative only, <3:1 */
+  --input: 200 5% 56%;                /* #8a9296 Outline — form controls, >=3:1 */
+  --ring: 186 67% 81%;                /* Primary — high-contrast focus */
 
   /* ---- Radius ---- */
   --radius: 0.5rem;
 
-  /* ---- Semantic badges (SEPARATE from neutral muted) ---- */
-  --success: 142 55% 34%;
-  --success-foreground: 0 0% 100%;
-  --warning: 38 92% 45%;
-  --warning-foreground: 0 0% 100%;
-  --danger: 0 72% 51%;
-  --danger-foreground: 0 0% 100%;
+  /* ---- Semantic badges ---- */
+  --success: 164 66% 78%;             /* #a2ecd8 Success */
+  --success-foreground: 164 73% 20%;  /* #0e5844 On Success */
+  --warning: 41 85% 69%;              /* #f3c96b — DERIVED, amber tone-80 */
+  --warning-foreground: 37 100% 13%;  /* #432c00 — DERIVED, amber tone-20 */
+  --danger: var(--destructive);
+  --danger-foreground: var(--destructive-foreground);
 
-  /* ---- Brand extras ---- */
-  /* Navy header #143b54 */
-  --nav: 205 61% 20%;
-  --nav-foreground: 0 0% 100%;
-
-  /* Orange CTA #e5843c  hover #d16f27 */
-  --cta: 28 75% 56%;
-  --cta-foreground: 0 0% 100%;
-  --cta-hover: 26 65% 49%;
+  /* ---- Transitional aliases (batch #1 — see deletion ledger, Fase 9) ---- */
+  --nav: var(--card);
+  --nav-foreground: var(--card-foreground);
+  --cta: var(--primary);
+  --cta-foreground: var(--primary-foreground);
+  --cta-hover: 186 67% 72%;           /* DERIVED — Primary L-9, visible hover delta */
 }
 
 body {
