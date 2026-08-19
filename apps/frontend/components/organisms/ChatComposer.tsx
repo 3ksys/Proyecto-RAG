@@ -60,7 +60,7 @@ export function ChatComposer({
         placeholder="Escribí tu pregunta..."
         disabled={isDisabled}
         className={cn(
-          "flex-1 rounded-md border border-input px-3 py-2 text-sm",
+          "flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm",
           "focus:outline-none focus:ring-2 focus:ring-ring",
           "disabled:opacity-50 disabled:cursor-not-allowed"
         )}

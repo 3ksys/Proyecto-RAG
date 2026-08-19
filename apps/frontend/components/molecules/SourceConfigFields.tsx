@@ -87,7 +87,7 @@ function Field({ name, label, value = "", onChange, placeholder }: FieldProps) {
         value={value}
         onChange={onChange}
         placeholder={placeholder ?? label}
-        className="block w-full rounded-md border border-input px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
+        className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
       />
     </div>
   );

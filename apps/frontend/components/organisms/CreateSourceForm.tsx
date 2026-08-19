@@ -648,7 +648,7 @@ export function CreateSourceForm() {
             onChange={(e) => setName(e.target.value)}
             placeholder="Nombre de la fuente"
             aria-label="Name"
-            className="block w-full rounded-md border border-input px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
+            className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
           />
           {errors["name"] && (
             <p className="text-xs text-red-600" role="alert">
