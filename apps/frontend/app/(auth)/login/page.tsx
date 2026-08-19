@@ -10,8 +10,10 @@ import { login, devAutoLogin, type LoginErrorCode } from "@/lib/auth/oidc";
  * Design §2: token logic lives in lib/auth/, NOT in components.
  *
  * DEV/DEMO bypass: when NEXT_PUBLIC_DEV_AUTOLOGIN === "true", auto-authenticates
- * with the seeded local user (no interactive Keycloak screen) and lands on /chat.
- * Falls back to the manual button if the auto-login fails. Off by default.
+ * with the seeded local user (no interactive Keycloak screen) and lands on / (the
+ * same post-login destination as the real OIDC callback — lib/auth/oidc.ts's
+ * handleCallback). Falls back to the manual button if the auto-login fails. Off by
+ * default.
  */
 const DEV_AUTOLOGIN = process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true";
 
@@ -59,7 +61,7 @@ export default function LoginPage() {
       const ok = await devAutoLogin();
       if (cancelled) return;
       if (ok) {
-        router.replace("/chat");
+        router.replace("/");
       } else {
         setAutoLoginFailed(true);
       }
