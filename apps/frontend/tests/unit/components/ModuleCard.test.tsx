@@ -1,0 +1,71 @@
+/**
+ * ModuleCard.test.tsx — Strict TDD (RED first). Fase 7 (WU-7), task 7.5.
+ *
+ * Pure atom: `1885:21495` `card modulos - inicio`. Renders a link-card (icon chip +
+ * label + description) that navigates to `mod.href` (both batch #1 modules point to
+ * `/chat`, decisión zanjada 7 — design.md Decision 4).
+ *
+ * `Property 1=Variant2` (`1885:21496`) is implemented as hover/focus (elevation
+ * `m3-1` + outline emphasis) — an ASSUMPTION, not a confirmed Figma read (design.md
+ * open question, tasks.md Riesgos). This test only asserts the token-driven classes
+ * this assumption produces; it does NOT assert a specific fill/effect value that
+ * hasn't been confirmed in Figma.
+ *
+ * Spec requirement: module-card-navigates-to-chat
+ */
+
+import { describe, it, expect } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { Headset } from "lucide-react";
+import { ModuleCard } from "@/components/atoms/ModuleCard";
+
+describe("ModuleCard", () => {
+  // Scenario: activar cualquiera de las cards de módulo navega a /chat
+  // _Verificacion vitest:_ test_module_card_navigates_to_chat
+  it("test_module_card_navigates_to_chat", () => {
+    render(
+      <ModuleCard
+        label="Agente de Soporte"
+        description="Consultá la documentación oficial de NetSuite"
+        href="/chat"
+        icon={<Headset aria-hidden="true" />}
+      />
+    );
+
+    const link = screen.getByRole("link", { name: /Agente de Soporte/i });
+    expect(link).toHaveAttribute("href", "/chat");
+    expect(
+      screen.getByText("Consultá la documentación oficial de NetSuite")
+    ).toBeInTheDocument();
+  });
+
+  it("renders the passed icon", () => {
+    render(
+      <ModuleCard
+        label="Asistente de Proyecto"
+        description="Consultá la información específica de proyectos"
+        href="/chat"
+        icon={<Headset data-testid="module-icon" aria-hidden="true" />}
+      />
+    );
+
+    expect(screen.getByTestId("module-icon")).toBeInTheDocument();
+  });
+
+  // Property 1=Variant2 — assumed hover/focus (elevation m3-1 + outline emphasis).
+  // See file header: unverified in Figma, documented as an assumption.
+  it("carries hover/focus emphasis classes (elevation m3-1 + outline), per the documented assumption", () => {
+    render(
+      <ModuleCard
+        label="Agente de Soporte"
+        description="Consultá la documentación oficial de NetSuite"
+        href="/chat"
+        icon={<Headset aria-hidden="true" />}
+      />
+    );
+
+    const link = screen.getByRole("link", { name: /Agente de Soporte/i });
+    expect(link.className).toMatch(/hover:shadow-m3-1/);
+    expect(link.className).toMatch(/focus-visible:/);
+  });
+});
