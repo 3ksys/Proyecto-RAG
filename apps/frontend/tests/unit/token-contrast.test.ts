@@ -128,9 +128,9 @@ describe("token-contrast — M3 dark on-color pairs meet WCAG 2.1", () => {
     const primary = resolveToken(css, "primary");
     // NOTE: design.md's hex-space math (#afe9ef / #11646c) gives 5.13:1. The whole-number
     // "H S% L%" triplet actually shipped in globals.css (per Decision 1's own table, required
-    // so Tailwind's hsl(var(--x)) wrapper works) rounds that down to ~4.93:1 — still WCAG AA,
-    // just short of the 5.13 figure quoted as documentation. Asserting the real normative
-    // floor here (4.5:1, per frontend-design-system's m3-dark-root-tokens requirement)
+    // so Tailwind's hsl(var(--x)) wrapper works) rounds that down to 4.92:1 (4.924 unrounded)
+    // — still WCAG AA, just short of the 5.13 figure quoted as documentation. Asserting the
+    // real normative floor here (4.5:1, per frontend-design-system's m3-dark-root-tokens requirement)
     // rather than re-deriving 5.13 from hex, which the shipped CSS variable does not carry.
     expect(contrastRatio(onPrimary, primary)).toBeGreaterThanOrEqual(4.5);
   });

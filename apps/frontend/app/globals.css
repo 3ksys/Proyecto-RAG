@@ -10,7 +10,8 @@
    Surface          → --card / --popover   (#1e1f20)
    On Surface       → --foreground         (#dee3e6)
    Primary          → --primary            (#afe9ef)
-   On Primary       → --primary-foreground (#11646c — never white; 5.13:1, the tightest pair)
+   On Primary       → --primary-foreground (#11646c — never white; 4.92:1 shipped, the
+                      tightest pair — 5.13:1 in exact hex, see note below)
    Secondary        → --accent             (#9fcbf2)
    Secondary Cont.  → --secondary          (#0d3750)
    Success          → --success            (#a2ecd8)

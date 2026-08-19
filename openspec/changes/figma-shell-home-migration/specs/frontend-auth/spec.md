@@ -29,11 +29,16 @@ a mitad del flujo de trabajo en el chat.)
 #### Scenario: handleCallback extrae el token y llama setSession
 
 - GIVEN `UserManager.signinRedirectCallback` mockeado para resolver con
-  `{ access_token: 'tok-abc123', profile: { sub: 'u1' } }`
+  `{ id_token: 'tok-abc123', profile: { sub: 'u1' } }`
 - AND `authStore.setSession` espiado
 - WHEN `await handleCallback()`
-- THEN `authStore.setSession` es llamado con `'tok-abc123'`
-- _Verificacion vitest:_ `test_handle_callback_calls_set_session_with_access_token`
+- THEN `authStore.setSession` es llamado con `'tok-abc123'` (el `id_token`, no el
+  `access_token` — el backend valida `aud` + custom claims que solo trae el ID token
+  de Cognito; ver comentario en `lib/auth/oidc.ts::handleCallback`)
+- _Verificacion vitest:_ `test_handle_callback_calls_set_session_with_id_token`
+  (preexistente en `dev`, sin tocar por este cambio — ver `tasks.md` 8.1, "quedan sin
+  cambios"; esta prosa se corrige aquí porque este delta reescribe el requirement
+  completo y no debe perpetuar el nombre de verificación desactualizado)
 
 #### Scenario: handleCallback redirige a / tras exito
 
