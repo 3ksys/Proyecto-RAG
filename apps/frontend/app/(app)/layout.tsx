@@ -1,19 +1,30 @@
 /**
  * (app)/layout.tsx — Protected routes layout (AppShell organism).
  *
- * Renders the Tekiio app shell:
- *   - NAVY top bar (#143b54 via --nav token) with TEKIIO wordmark (teal) + AppNav
- *   - AuthGuard wraps children (redirects anon users to /login)
+ * Fase 6 (WU-6) rewrite — replaces the legacy 56px navy header with the Figma shell
+ * (design.md Decision 3): a 309px sidebar + a 54px topbar around every authenticated
+ * route.
  *
- * Design §2: AuthGuard redirects unauthenticated users to /login.
- * T1-20: navy header + TEKIIO wordmark + AppNav (Chat / Fuentes) + AuthGuard.
+ *   AuthGuard                              <- MOVED: now wraps chrome + content
+ *   └── div.flex.h-screen
+ *       ├── AppSidebarClient   w-[309px]   <- claims -> visibleModules
+ *       └── div.flex-1.flex-col
+ *           ├── AppTopBarClient  h-[54px]  <- identity (UserIdentityBlock + UserMenuClient)
+ *           └── main.flex-1.overflow-y-auto -> {children}
  *
- * AppNavClient (client component) injects usePathname into pure AppNav molecule.
+ * `AuthGuard` wrapping the WHOLE shell (not just `<main>`) is a deliberate threat-matrix
+ * fix, not a style choice: the chrome itself renders the authenticated user's module
+ * list and identity, so an anonymous visitor must never see it flash before the
+ * redirect fires (design.md, "Frontera de ruta/guard";
+ * `tests/unit/app/app-layout.test.tsx::test_shell_renders_nothing_when_not_authed`).
+ *
+ * The legacy `AppNavClient` (hardcoded [Chat, Fuentes] list) is REMOVED in this same
+ * commit — superseded by the module registry consumed through `AppSidebarClient`.
  */
 
 import AuthGuard from "@/components/organisms/AuthGuard";
-import { AppNavClient } from "@/components/molecules/AppNavClient";
-import { UserMenuClient } from "@/components/organisms/UserMenuClient";
+import { AppSidebarClient } from "@/components/organisms/AppSidebarClient";
+import { AppTopBarClient } from "@/components/organisms/AppTopBarClient";
 
 export default function AppLayout({
   children,
@@ -21,30 +32,14 @@ export default function AppLayout({
   children: React.ReactNode;
 }) {
   return (
-    <div className="min-h-screen flex flex-col bg-muted">
-      {/* Navy top bar */}
-      <header className="bg-nav text-nav-foreground h-14 flex items-center px-6 gap-6 shrink-0">
-        {/* TEKIIO wordmark — bright teal on navy */}
-        <span
-          className="text-accent font-display font-bold text-xl tracking-tight select-none"
-          aria-label="Tekiio"
-        >
-          TEKIIO
-        </span>
-
-        {/* Navigation */}
-        <AppNavClient />
-
-        {/* User menu — pushed to the right */}
-        <div className="ml-auto">
-          <UserMenuClient />
+    <AuthGuard>
+      <div className="flex h-screen">
+        <AppSidebarClient />
+        <div className="flex flex-1 flex-col">
+          <AppTopBarClient />
+          <main className="flex-1 overflow-y-auto">{children}</main>
         </div>
-      </header>
-
-      {/* Protected content */}
-      <AuthGuard>
-        <main className="flex-1">{children}</main>
-      </AuthGuard>
-    </div>
+      </div>
+    </AuthGuard>
   );
 }

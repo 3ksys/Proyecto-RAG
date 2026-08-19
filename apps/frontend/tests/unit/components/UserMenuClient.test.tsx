@@ -1,9 +1,10 @@
 /**
  * UserMenuClient.test.tsx — Strict TDD (RED first).
  *
- * Tests: renders nothing when !isAuthed; avatar initial from name, from email
- * (no name), from sub (no name/email); clicking avatar opens menu and shows
- * email/display name; clicking "Cerrar sesión" calls logout once; click-outside closes.
+ * Tests: renders nothing when !isAuthed; avatar INITIALS (2 chars, Fase 6 task 6.5/6.12
+ * — `getInitial` -> `getInitials`) from name, from email (no name), from sub (no
+ * name/email); clicking avatar opens menu and shows email/display name; clicking
+ * "Cerrar sesión" calls logout once; click-outside closes.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -76,17 +77,26 @@ describe("UserMenuClient — unauthenticated", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Scenario: avatar initial derivation
+// Scenario: avatar initials derivation (2 chars — Fase 6 generalization)
 // ---------------------------------------------------------------------------
 
-describe("UserMenuClient — avatar initial", () => {
+describe("UserMenuClient — avatar initials", () => {
+  it("test_avatar_initials_from_two_word_name", () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "María Rodríguez", email: "mr@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
+    expect(btn).toHaveTextContent("MR");
+  });
+
   it("test_avatar_initial_from_name", () => {
     mockUseAuth.mockReturnValue(
       makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
     );
     render(<UserMenuClient />);
     const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
-    expect(btn).toHaveTextContent("A");
+    expect(btn).toHaveTextContent("AG");
   });
 
   it("test_avatar_initial_from_email_when_no_name", () => {
@@ -95,14 +105,14 @@ describe("UserMenuClient — avatar initial", () => {
     );
     render(<UserMenuClient />);
     const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
-    expect(btn).toHaveTextContent("Z");
+    expect(btn).toHaveTextContent("ZE");
   });
 
   it("test_avatar_initial_from_sub_when_no_name_no_email", () => {
     mockUseAuth.mockReturnValue(makeAuthState({ sub: "mysub-user" }));
     render(<UserMenuClient />);
     const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
-    expect(btn).toHaveTextContent("M");
+    expect(btn).toHaveTextContent("MY");
   });
 });
 

@@ -2,8 +2,10 @@
  * UserMenuClient.tsx — Logged-in user indicator + logout, client component.
  *
  * Reads useAuth(); if !isAuthed → returns null (nothing rendered).
- * Shows a circular avatar button with the initial of (name ?? email ?? sub).
- * Clicking toggles a dropdown (align-right) showing display name, email, + logout.
+ * Shows a circular avatar button with the two-character INITIALS of
+ * (name ?? email ?? sub) (Fase 6 task 6.12 — `getInitial` -> `getInitials`, avatar
+ * "MR" per Figma's render). Clicking toggles a dropdown (align-right) showing
+ * display name, email, + logout.
  *
  * Design constraints:
  *  - Self-contained: useState + useRef + useEffect (no external dropdown lib)
@@ -12,29 +14,36 @@
  *  - Accessible: button, aria-expanded, aria-haspopup="menu", role="menu", focus-visible
  *  - Escape-to-close, click-outside closes
  *
- * Spec: T1-20 + user-menu task (feat/frontend-user-menu)
+ * `getDisplayName` is imported from `lib/auth/displayName.ts` (Fase 6 task 6.12) so
+ * this component and the shell topbar (`UserIdentityBlock`) never fork their own
+ * copy of the same derivation (design.md Decision 3).
+ *
+ * Spec: T1-20 + user-menu task (feat/frontend-user-menu); frontend-app-shell
+ * `navbar-replaces-legacy-header`
  */
 
 "use client";
 
 import { useState, useEffect, useRef } from "react";
 import { useAuth } from "@/lib/auth/useAuth";
+import { getDisplayName } from "@/lib/auth/displayName";
 
 /**
- * Derive the one-character avatar initial.
- * Priority: name → email → sub (always defined).
+ * Derive the two-character avatar initials from a display string.
+ *
+ * Two-or-more words (a name): first letter of the first two words (e.g.
+ * "María Rodríguez" -> "MR"). A single "word" (an email local part, a sub, or a
+ * one-word name): its first two characters (e.g. "zeus@tekiio.com" -> "ZE").
  */
-function getInitial(name?: string, email?: string, sub?: string): string {
-  const source = name ?? email ?? sub ?? "?";
-  return source.charAt(0).toUpperCase();
-}
+function getInitials(displayName: string): string {
+  const trimmed = displayName.trim();
+  if (!trimmed) return "?";
 
-/**
- * Derive the display label shown in the dropdown header.
- * Priority: name → email → sub.
- */
-function getDisplayName(name?: string, email?: string, sub?: string): string {
-  return name ?? email ?? sub ?? "";
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return (words[0].charAt(0) + words[1].charAt(0)).toUpperCase();
+  }
+  return trimmed.slice(0, 2).toUpperCase();
 }
 
 export function UserMenuClient() {
@@ -75,8 +84,8 @@ export function UserMenuClient() {
 
   if (!isAuthed || !claims) return null;
 
-  const initial = getInitial(claims.name, claims.email, claims.sub);
   const displayName = getDisplayName(claims.name, claims.email, claims.sub);
+  const initials = getInitials(displayName);
 
   return (
     <div ref={containerRef} className="relative">
@@ -97,7 +106,7 @@ export function UserMenuClient() {
           "focus-visible:ring-accent focus-visible:ring-offset-nav",
         ].join(" ")}
       >
-        {initial}
+        {initials}
       </button>
 
       {/* Dropdown panel */}
