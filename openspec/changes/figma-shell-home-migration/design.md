@@ -160,7 +160,7 @@ el chrome renderiza la lista de módulos del usuario — una fuga de informació
 | Componente | Destino |
 |---|---|
 | `molecules/AppNav.tsx` | **Generalizado, sigue puro**: `NavItem` gana `icon?: ReactNode`; nuevo `orientation?: "horizontal" \| "vertical"`. Ambos opcionales con los defaults actuales → los 8 tests existentes siguen en verde. Sus dos literales `text-white` mueren acá. |
-| `molecules/AppNavClient.tsx` | **Eliminado** — su lista hardcodeada `[Chat, Fuentes]` queda superada por el registro de módulos. No queda ningún huérfano. |
+| `molecules/AppNavClient.tsx` | **Eliminado** — su lista hardcodeada `[Chat, Fuentes]` queda superada por el registro de módulos para la entrada `Chat`. **Corrección (4R, hallazgo C2)**: la afirmación original de esta fila ("no queda ningún huérfano") era falsa — `Fuentes` (`/sources`) SÍ quedó huérfana, porque `MODULE_REGISTRY` solo tiene dos entradas y ambas apuntan a `/chat`; no hay ningún módulo `/sources` en este batch. `AppSidebarClient.tsx` restaura esa entrada de forma incondicional (no gateada por `visibleModules`, igual que en `AppNavClient.tsx`), preservando la afordancia preexistente sin fingir que `/sources` es un módulo del batch 1 — "gestión de fuentes" como módulo llega en un batch posterior. |
 | `organisms/UserMenuClient.tsx` | **Reutilizado**; solo `getInitial` → `getInitials` (2 caracteres, según el avatar `MR` del render). `getDisplayName` se extrae a `lib/auth/displayName.ts` para que el inicio y el topbar compartan una sola implementación. |
 | header de `(app)/layout.tsx` | **Eliminado en el mismo commit** que el nuevo shell (criterio de éxito). |
 
