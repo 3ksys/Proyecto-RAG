@@ -79,7 +79,7 @@ export default function LoginPage() {
           aria-label="Iniciando sesión automáticamente"
         >
           <div className="animate-spin mx-auto h-8 w-8 rounded-full border-4 border-primary border-t-transparent" />
-          <p className="mt-4 text-gray-600">Iniciando sesión…</p>
+          <p className="mt-4 text-muted-foreground">Iniciando sesión…</p>
         </div>
       </main>
     );

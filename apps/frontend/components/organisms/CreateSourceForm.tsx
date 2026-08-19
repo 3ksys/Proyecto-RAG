@@ -336,7 +336,7 @@ export function CreateSourceForm() {
   // No project selected yet — prompt the user to select one first
   if (!activeProjectId) {
     return (
-      <p className="text-sm text-gray-500 italic">
+      <p className="text-sm text-muted-foreground italic">
         Seleccioná un proyecto para continuar.
       </p>
     );
@@ -345,7 +345,7 @@ export function CreateSourceForm() {
   // RBAC: viewer cannot see the form at all (only shown when a project IS selected)
   if (!canWrite) {
     return (
-      <p className="text-sm text-gray-500">
+      <p className="text-sm text-muted-foreground">
         No tenés permisos para crear fuentes en este proyecto.
       </p>
     );
@@ -610,7 +610,7 @@ export function CreateSourceForm() {
 
   return (
     <div className="mx-auto max-w-lg">
-      <h2 className="mb-4 text-lg font-semibold text-gray-900">Crear fuente</h2>
+      <h2 className="mb-4 text-lg font-semibold text-foreground">Crear fuente</h2>
 
       {/* Success: show queued result WITHOUT polling */}
       {activeIsSuccess && activeData && (
@@ -637,7 +637,7 @@ export function CreateSourceForm() {
       <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4" data-testid="create-source-form">
         {/* Name field */}
         <div className="flex flex-col gap-1">
-          <label htmlFor="source-name" className="text-sm font-medium text-gray-700">
+          <label htmlFor="source-name" className="text-sm font-medium text-foreground">
             Nombre / Name
           </label>
           <input

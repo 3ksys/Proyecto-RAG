@@ -149,13 +149,13 @@ export function ChatPanel({ projectId, onContextChange }: ChatPanelProps) {
           <div className="self-end max-w-xl rounded-2xl bg-nav px-4 py-2 text-sm text-nav-foreground">
             {pendingQuestion}
           </div>
-          <div className="flex items-center gap-2 rounded-lg bg-white p-4 shadow-sm border border-gray-100">
+          <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
             <div className="flex gap-1">
-              <span className="h-2 w-2 animate-bounce rounded-full bg-gray-400 [animation-delay:0ms]" />
-              <span className="h-2 w-2 animate-bounce rounded-full bg-gray-400 [animation-delay:150ms]" />
-              <span className="h-2 w-2 animate-bounce rounded-full bg-gray-400 [animation-delay:300ms]" />
+              <span className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground [animation-delay:0ms]" />
+              <span className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground [animation-delay:150ms]" />
+              <span className="h-2 w-2 animate-bounce rounded-full bg-muted-foreground [animation-delay:300ms]" />
             </div>
-            <span className="text-xs text-gray-400">Procesando…</span>
+            <span className="text-xs text-muted-foreground">Procesando…</span>
           </div>
         </div>
       )}
