@@ -1,13 +1,17 @@
 /**
- * roleLabel.test.ts — WU-4 (Fase 4)
+ * roleLabel.test.ts — WU-4 (Fase 4), project-scoped semantics added in the 4R
+ * follow-up correction (finding F1).
  *
  * Maps the five RBAC roles delivered by the backend (enums.py / PRD §3.1) to Spanish
  * display labels. Figma's `Rol: Soporte técnico` is mock copy, not a sixth role — this
  * module renders the REAL role from claims, never an invented one (design.md Decision 4,
  * open question "Rol: Soporte técnico").
  *
- * Priority: role in the active project -> the user's single membership (when they belong
- * to exactly one project) -> omitted (null) when ambiguous or unrecognized.
+ * Project-scoped semantics (product decision now made): "Rol: X" is the user's role IN
+ * THE PROJECT THEY ARE CURRENTLY VIEWING. `activeProjectId` set -> a membership-checked
+ * role lookup for that project only, NEVER a fallback to another project's role.
+ * `activeProjectId` null (e.g. `inicio`) -> the user's single verified membership,
+ * membership-checked the same way. Omitted (null) otherwise.
  */
 
 import { describe, it, expect } from "vitest";
@@ -47,9 +51,21 @@ describe("roleLabel", () => {
     expect(roleLabel(claims, null)).toBe("Analista");
   });
 
-  it("falls back to the single membership when the active project has no role entry", () => {
+  it("never falls back to another project's role when the active project has no role entry (project-scoped)", () => {
+    // Active project is p-9; the user's only role is in p-1. Under project-scoped
+    // semantics, "Rol: QA" would be a lie about the project actually being viewed.
     const claims = makeClaims({ project_ids: ["p-1"], roles: { "p-1": "qa" } });
-    expect(roleLabel(claims, "p-9")).toBe("QA");
+    expect(roleLabel(claims, "p-9")).toBeNull();
+  });
+
+  it("returns null when the active project's role exists in the JWT but the user is not a member of it (RBAC parity with useCan/canDo)", () => {
+    // Mirrors useCan.ts's canDo: a JWT can carry roles[pid] for a project the user is
+    // not a member of; the backend denies that with 403 (AD-B6-4), so this must too.
+    const claims = makeClaims({
+      project_ids: ["p-1"],
+      roles: { "p-1": "qa", "p-9": "org_admin" },
+    });
+    expect(roleLabel(claims, "p-9")).toBeNull();
   });
 
   it("omits the label (null) when the user has more than one membership and no active-project match", () => {
@@ -63,6 +79,13 @@ describe("roleLabel", () => {
 
   it("returns null when claims is null", () => {
     expect(roleLabel(null, "p-1")).toBeNull();
+  });
+
+  it("omits the label when the sole role entry belongs to a project the user is not a member of and no active project is selected", () => {
+    // Same membership check as above, but on the no-active-project fallback path: a
+    // single role entry is not the same as a single VERIFIED membership.
+    const claims = makeClaims({ project_ids: ["p-1"], roles: { "p-9": "org_admin" } });
+    expect(roleLabel(claims, null)).toBeNull();
   });
 
   it("returns null for an unrecognized role instead of inventing a sixth role (fail closed)", () => {

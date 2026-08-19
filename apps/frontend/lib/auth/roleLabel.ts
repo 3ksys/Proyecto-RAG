@@ -7,6 +7,18 @@
  * renders through this map; an unrecognized role never falls through to that string
  * (design.md Decision 4, open question "Rol: Soporte técnico").
  *
+ * PROJECT-SCOPED SEMANTICS (product decision, 4R follow-up correction — finding F1):
+ * "Rol: X" is the user's role IN THE PROJECT THEY ARE CURRENTLY VIEWING, not a global
+ * identity attribute. Concretely:
+ *   - `activeProjectId` set -> the role for THAT project only, after a membership
+ *     check identical to `canDo`'s (`useCan.ts`, AD-B6-4 defense in depth — a JWT can
+ *     carry `roles[pid]` for a project the user is not a member of; the backend denies
+ *     it with 403). NEVER falls back to another project's role: if the user has no
+ *     verified role in the project being viewed, the label is omitted.
+ *   - `activeProjectId` null (the `inicio` screen has no active project by design) ->
+ *     falls back to the user's single VERIFIED membership (same membership check).
+ *     Zero or more than one verified membership omits the label.
+ *
  * Consumed by `UserIdentityBlock` (Fase 6) with `claims` + `activeProjectId`.
  */
 
@@ -21,23 +33,37 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 /**
- * Resolve the Spanish display label for the user's role.
+ * Resolve the Spanish display label for the user's role in the project they are
+ * CURRENTLY VIEWING.
  *
- * Priority: the role in `activeProjectId` -> the user's single membership (when they
- * belong to exactly one project) -> omitted (`null`) when ambiguous or unrecognized.
- * Never invents a role the backend didn't issue.
+ * `activeProjectId` set: a membership-checked role lookup for that project only — never
+ * a cross-project fallback. `activeProjectId` null (e.g. `inicio`): the user's single
+ * verified membership, membership-checked the same way. Anything else (an active
+ * project with no verified role, or zero/multiple verified memberships when none is
+ * selected, or an unrecognized role) resolves to `null`. Never invents a role the
+ * backend didn't issue.
  */
 export function roleLabel(claims: Claims | null, activeProjectId: string | null): string | null {
   if (!claims) return null;
 
-  const roleInActiveProject = activeProjectId ? claims.roles[activeProjectId] : undefined;
-  if (roleInActiveProject) {
-    return ROLE_LABELS[roleInActiveProject] ?? null;
+  if (activeProjectId) {
+    // Mirror `canDo`'s membership-before-role check (useCan.ts): never trust a role
+    // entry for a project the user isn't a member of.
+    if (!claims.project_ids.includes(activeProjectId)) return null;
+
+    const role = claims.roles[activeProjectId];
+    return role ? ROLE_LABELS[role] ?? null : null;
   }
 
-  const memberships = Object.values(claims.roles);
-  if (memberships.length === 1) {
-    return ROLE_LABELS[memberships[0]] ?? null;
+  // No active project selected: fall back to the single membership the user actually
+  // holds, membership-checked the same way — never a role for a project they don't
+  // belong to.
+  const verifiedRoles = claims.project_ids
+    .filter((projectId) => claims.roles[projectId])
+    .map((projectId) => claims.roles[projectId]);
+
+  if (verifiedRoles.length === 1) {
+    return ROLE_LABELS[verifiedRoles[0]] ?? null;
   }
 
   return null;
