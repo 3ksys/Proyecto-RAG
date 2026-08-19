@@ -141,3 +141,100 @@ describe("token-contrast — M3 dark on-color pairs meet WCAG 2.1", () => {
     expect(border).not.toEqual(input);
   });
 });
+
+// -----------------------------------------------------------------------------
+// 4R correction transaction — finding C1
+//
+// Every pair above is SOLID-on-SOLID (a "-foreground" token against its own paired
+// surface token). That makes this file structurally blind to an alpha-composited pair
+// — exactly the shape `AppNav.tsx`'s active nav item renders (`bg-accent/20` painted
+// over the sidebar rail's `bg-card`, per `AppSidebar.tsx`). Computing
+// `accent-foreground / accent` at full opacity (~9:1, see onColorPairs above) says
+// nothing about what actually reaches the screen once `/20` alpha is applied: the
+// review measured the REAL composited pair at 1.48:1, below even the 3:1 non-text
+// floor.
+//
+// This block closes that gap by reading `AppNav.tsx`'s and `AppSidebar.tsx`'s own
+// source, extracting the exact classes the active state renders today, and computing
+// the real composited contrast — so a regression back to `text-accent-foreground` (or
+// any other token substitution that fails to clear 4.5:1 against the composited
+// backdrop) fails this test again, instead of passing a solid-pair check that was
+// never measuring the pair the UI renders.
+// -----------------------------------------------------------------------------
+
+/** Alpha-composites `fg` over `bg` in sRGB (gamma) space — how browsers render CSS alpha. */
+function compositeOver(
+  fg: [number, number, number],
+  bg: [number, number, number],
+  alpha: number
+): [number, number, number] {
+  return [
+    fg[0] * alpha + bg[0] * (1 - alpha),
+    fg[1] * alpha + bg[1] * (1 - alpha),
+    fg[2] * alpha + bg[2] * (1 - alpha),
+  ];
+}
+
+function ratioFromLuminances(la: number, lb: number): number {
+  const lighter = Math.max(la, lb);
+  const darker = Math.min(la, lb);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+describe("token-contrast — alpha-composited pairs the UI actually renders (4R correction, finding C1)", () => {
+  it("test_appnav_active_state_composited_pair_meets_contrast_ratio: the text token AppNav.tsx applies to its active item, composited against bg-accent/20 painted over AppSidebar's bg-card rail, is >=4.5:1", () => {
+    const css = readFile("app/globals.css");
+    const appNavSource = readFile("components/molecules/AppNav.tsx");
+    const appSidebarSource = readFile("components/organisms/AppSidebar.tsx");
+
+    // AppSidebar.tsx must still be the backdrop this test assumes — fail loud instead
+    // of silently checking a stale pair if that ever changes.
+    if (!/bg-card\b/.test(appSidebarSource)) {
+      throw new Error(
+        "AppSidebar.tsx no longer paints its rail with bg-card — update this test's backdrop assumption."
+      );
+    }
+
+    // `isActive` appears twice in AppNav.tsx: once for `aria-current`, once for the
+    // className ternary. Only the second carries color classes — filter for it
+    // explicitly rather than taking the first (unrelated) match. A manual `exec` loop
+    // (not `matchAll` + spread) avoids TS2802 under this project's tsconfig target.
+    const ternaryRe = /isActive\s*\n?\s*\?\s*"([^"]+)"/g;
+    const candidates: string[] = [];
+    let ternaryMatch: RegExpExecArray | null;
+    while ((ternaryMatch = ternaryRe.exec(appNavSource)) !== null) {
+      candidates.push(ternaryMatch[1]);
+    }
+    const activeClassMatch = candidates.find((candidate) => /(?:^|\s)bg-/.test(candidate));
+    if (!activeClassMatch) {
+      throw new Error("Could not find AppNav.tsx's active-item className ternary.");
+    }
+    const activeClasses = activeClassMatch;
+
+    const bgAlphaMatch = activeClasses.match(/bg-([\w-]+)\/(\d+)/);
+    if (!bgAlphaMatch) {
+      throw new Error(
+        "AppNav.tsx's active state no longer uses an alpha-tinted bg-<token>/<alpha> class."
+      );
+    }
+    const [, bgTokenName, alphaPctRaw] = bgAlphaMatch;
+
+    const textTokenMatch = activeClasses.match(/text-([\w-]+)/);
+    if (!textTokenMatch) {
+      throw new Error("AppNav.tsx's active state no longer sets a text-<token> class.");
+    }
+    const [, textTokenName] = textTokenMatch;
+
+    const alpha = Number(alphaPctRaw) / 100;
+    const tintRgb = hslToRgb(resolveToken(css, bgTokenName));
+    const backdropRgb = hslToRgb(resolveToken(css, "card"));
+    const compositedBg = compositeOver(tintRgb, backdropRgb, alpha);
+    const compositedLuminance = relativeLuminance(compositedBg);
+
+    const textRgb = hslToRgb(resolveToken(css, textTokenName));
+    const textLuminance = relativeLuminance(textRgb);
+
+    const ratio = ratioFromLuminances(textLuminance, compositedLuminance);
+    expect(ratio).toBeGreaterThanOrEqual(4.5);
+  });
+});

@@ -75,7 +75,7 @@ export function AppNav({
             className={cn(
               "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
               isActive
-                ? "bg-accent/20 text-accent-foreground font-semibold"
+                ? "bg-accent/20 text-foreground font-semibold"
                 : "text-nav-foreground/70 hover:text-foreground hover:bg-accent/10"
             )}
           >
