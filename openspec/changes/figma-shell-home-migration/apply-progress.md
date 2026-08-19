@@ -6,12 +6,17 @@
 
 ## Estado general
 
-**Lote actual: 5 (corrective batch sobre hallazgos de `sdd-verify`).** Fases 0 a 9
+**Lote actual: 6 (transacción de corrección única del review 4R).** Fases 0 a 9
 completas desde el lote 4 — **52/52 tareas de `tasks.md` siguen `[x]`, sin cambios.**
-Este lote NO agrega fases nuevas; repara la fidelidad de escenario que `verify-report.md`
-marcó CRITICAL (Task D + Task E) y los 3 WARNING que marcó (Task F, Task G). Ver sección
-dedicada "Lote 5" al final del documento para el detalle completo, incluida la evidencia
-de mutación de Task E.
+Este lote NO agrega fases nuevas; repara los 3 CRITICAL (C1, C2, C3) y los 3 WARNING de
+integridad de tests (T1, T2, T3) del review 4R corroborado por dos lentes ciegos. Ver
+sección dedicada "Lote 6" al final del documento para el detalle completo, incluida la
+evidencia de mutación de cada hallazgo.
+
+**Lote 5 (corrective batch sobre hallazgos de `sdd-verify`, cerrado antes de este lote).**
+Reparó la fidelidad de escenario que `verify-report.md` marcó CRITICAL (Task D + Task E)
+y los 3 WARNING que marcó (Task F, Task G). Ver sección dedicada "Lote 5" para el detalle
+completo, incluida la evidencia de mutación de Task E.
 
 **Lote 4 (final de fases, cerrado antes de este lote).** Fases 0 a 9 completas —
 52/52 tareas marcadas `[x]` en `tasks.md`. Ese lote cerró la Fase 7 (Inicio), la Fase 8
@@ -986,3 +991,237 @@ numerada de fase; su alcance es exclusivamente la corrección de los hallazgos d
   del lote 4 (`Property 1=Variant2` sin verificar en Figma, asset del wordmark, tokens
   `--destructive`/`--warning` pendientes de sign-off, navegación manual pendiente) siguen
   vigentes sin cambios — ninguno es responsabilidad de este lote correctivo.
+
+## Lote 6 — transacción de corrección del review 4R (C1, C2, C3, T1, T2, T3)
+
+**Alcance**: exactamente los 3 CRITICAL y los 3 WARNING de integridad de tests
+corroborados por dos lentes ciegos. Nada cosmético, nada fuera de esta lista. `tasks.md`
+sigue en 52/52 `[x]` — este lote no reabre ninguna fase numerada.
+
+Modo: **Strict TDD.** Runner: `npm run test` (Vitest) desde `apps/frontend`. Para cada
+hallazgo: test que puede fallar (RED por la razón correcta) → fix → GREEN; donde el
+prompt nombró una mutación explícita, se aplicó, se registró RED, se restauró y se
+re-confirmó GREEN.
+
+### C1 — Item de nav activo ilegible (CRITICAL)
+
+**Causa raíz**: `AppNav.tsx` activo usaba `bg-accent/20 text-accent-foreground`. El
+riel del sidebar es `bg-card` (`#1e1f20`). Compuesto: `accent` (`#9fcbf2`) al 20% sobre
+`card` da `rgb(56,65,74)`; contra `accent-foreground` (`#09293b`) eso es **1.48:1** —
+verificado exactamente por el nuevo test, no solo por el cálculo manual del hallazgo.
+
+**Fix**: `components/molecules/AppNav.tsx` — el texto activo pasa a `text-foreground`
+(`#dee3e6`), un token ya existente en el propio archivo (usado en el estado `hover`),
+sin literal nuevo. Contra el mismo fondo compuesto da **~8.09:1**.
+
+**Gate nuevo (el entregable real, no solo el cambio de color)**: `tests/unit/token-contrast.test.ts`
+ganó un segundo `describe`. En vez de hardcodear qué token verificar, el test **lee el
+código fuente real** de `AppNav.tsx`/`AppSidebar.tsx` con regex (extrae el token
+`bg-<x>/<alpha>` y el token `text-<y>` del ternario `isActive` real, y confirma que
+`AppSidebar.tsx` sigue pintando con `bg-card`), compone `<x>` sobre `card` al alpha
+extraído, y exige `>=4.5:1` contra `<y>`. Esto acopla el test al código real: si alguien
+revierte a `text-accent-foreground`, el test vuelve a fallar solo, sin que nadie tenga
+que actualizar manualmente qué par verificar.
+
+**Evidencia RED→GREEN** (sin mutación nombrada — el propio código sin corregir fue la
+prueba): test escrito y corrido contra `AppNav.tsx` SIN modificar →
+`test_appnav_active_state_composited_pair_meets_contrast_ratio` **RED**
+(`expected 1.4798473260240719 to be greater than or equal to 4.5`, coincide exacto con
+el cálculo manual del hallazgo). Tras el fix → **GREEN** (13/13 en `token-contrast.test.ts`).
+
+### C2 — `/sources` sin links entrantes (CRITICAL) + corrección de `design.md:163`
+
+**Causa raíz**: el eliminado `AppNavClient.tsx` tenía la única entrada incondicional
+`{ href: "/sources", label: "Fuentes" }`. `MODULE_REGISTRY` tiene 2 entradas, ambas a
+`/chat` — `/sources` quedó huérfana. "Gestión de fuentes" es un módulo de un batch
+posterior, así que NO se agregó como card falsa de inicio.
+
+**Fix**: `components/organisms/AppSidebarClient.tsx` agrega `SOURCES_NAV_ITEM` (`href:
+"/sources"`, `label: "Fuentes"`, icono `Database` de `lucide-react`, ya dependencia
+existente — cero paquetes nuevos) de forma **incondicional**, después de los items de
+módulo filtrados por rol — preserva exactamente la afordancia previa (sin gatear por
+`visibleModules`, porque `app/(app)/sources/page.tsx` ya scopea acceso vía
+`claims.project_ids` internamente, no por rol de módulo).
+
+**`design.md:163` corregido**: la fila de la tabla de Decisión 3 afirmaba "No queda
+ningún huérfano" — falso, según probó el propio hallazgo. Corregida con nota explícita
+de la corrección 4R.
+
+**Test nuevo**: `tests/unit/components/AppSidebarClient.test.tsx` (archivo nuevo, 4
+tests) — falla si ninguna ruta del shell apunta a `/sources` (`test_sidebar_renders_sources_link_for_recognized_role`,
+`test_sidebar_renders_sources_link_even_without_a_recognized_role`).
+
+**Evidencia RED→GREEN**: los 4 tests corridos contra `AppSidebarClient.tsx` SIN
+modificar → **3/4 RED** (los 2 tests de `/sources` + el de "ambos módulos + Fuentes",
+por la razón correcta: `Unable to find an accessible element ... name /Fuentes/i`); el
+4to (fail-closed por rol) ya pasaba porque el filtrado por rol ya era correcto. Tras el
+fix → **4/4 GREEN**.
+
+### C3 — Sesión sin rol es un callejón silencioso (CRITICAL)
+
+**Causa raíz confirmada por lectura de código**: `roles_json` NO está en
+`requiredFields` de `stores/authStore.ts::setSession`, y el `catch` de su parseo no
+emitía ningún `console.*`. Una sesión sin rol reconocido rendía: saludo diciendo "Elegí
+un módulo para empezar", `ModuleCardList` retornando `null`, sidebar sin módulos — cero
+señal, logout como única acción visible.
+
+**Fix — degradación explícita, no el fail-closed (que es correcto y no se tocó)**:
+
+- `components/molecules/ModuleCardList.tsx`: `modules.length === 0` ya no retorna
+  `null` — renderiza un bloque `role="status"` con mensaje explícito ("No hay módulos
+  disponibles para tu cuenta todavía...").
+- `components/molecules/GreetingHeader.tsx`: nuevo prop opcional `hasModules` (default
+  `true`, preserva el copy original en cada caller/test preexistente). En `false`,
+  reemplaza "Elegí un módulo para empezar" por un mensaje explícito de cuenta sin
+  módulos asignados.
+- `components/organisms/HomeClient.tsx`: pasa `hasModules={modules.length > 0}`.
+- **Copy pendiente de revisión de producto/diseño** — texto funcional neutral, marcado
+  explícitamente como tal en los comentarios de ambos componentes, tal como pidió el
+  prompt.
+- `stores/authStore.ts::setSession`: el `catch` del parseo de `roles_json` y la rama
+  "parseó pero no es un objeto" ahora emiten `console.warn` (consistente con el
+  `console.error` ya existente de `rehydrateFromSessionStorage`), sin cambiar el
+  resultado fail-closed (`roles={}`). Deliberadamente NO se agregó warning para
+  `roles_json` ausente (`undefined`) — ese es el estado normal de ~15 archivos de test
+  no relacionados con RBAC (`AuthGuard.test.tsx`, `oidc.test.ts`, `useAuth.test.tsx`,
+  `client.test.ts`, entre otros); el hallazgo pide una señal sobre "el fallo de parseo
+  silenciado", no sobre la ausencia del claim. Cero SDK de telemetría (no existe en el
+  proyecto, no se agregó).
+
+**Tests nuevos/extendidos**: `ModuleCardList.test.tsx` (+1), `GreetingHeader.test.tsx`
+(+2), `HomeClient.test.tsx` (+1, integración real vía `authStore.setSession`),
+`authStore.test.ts` (+3: JSON malformado con warn, JSON válido no-objeto con warn, JSON
+válido SIN warn — control negativo).
+
+**Evidencia RED→GREEN**: los 3 tests de UI corridos contra el código sin modificar →
+**3/3 RED** por la razón correcta (`ModuleCardList`: `Unable to find role "status"`;
+`GreetingHeader`/`HomeClient`: el CTA "Elegí un módulo para empezar" seguía presente).
+Los 2 tests de `authStore.test.ts` sobre el warning → **2/2 RED**
+(`expected "warn" to be called with arguments... Number of calls: 0`). Tras los fixes →
+**GREEN en los 6**; el 7mo test (control negativo, JSON válido no debe advertir) pasó
+desde el inicio, como se esperaba. Confirmado sin regresión: `tests/unit/lib/auth/` +
+`tests/unit/lib/api/client.test.ts` completos → **75/75 passed**.
+
+### T1 — `home-page.test.tsx` no observaba el redirect que dice probar (WARNING, integridad de test)
+
+**Mutación nombrada, aplicada tal cual el prompt**: se comentó
+`router.replace("/login")` en `AuthGuard.tsx:36`. Corrida contra el test ORIGINAL (mock
+`useRouter: () => ({ replace: vi.fn(), push: vi.fn() })`, un spy fresco por render) →
+**el test siguió en VERDE** (2/2 passed) — confirma exactamente el defecto descrito: las
+3 aserciones solo comprobaban que nada renderizara, garantizado por `AuthGuard.tsx:64`
+(`return null`) sea cual sea el estado del redirect.
+
+**Fix**: `tests/unit/app/home-page.test.tsx` — `mockReplace` hoisted (mismo patrón que
+`tests/unit/lib/auth/AuthGuard.test.tsx`), `vi.useFakeTimers()` +
+`await act(vi.runAllTimers())` para vaciar el `setTimeout(0)` de `AuthGuard`, y nueva
+aserción `expect(mockReplace).toHaveBeenCalledWith("/login")`.
+
+**Evidencia**: restaurado `AuthGuard.tsx` → test corregido **GREEN** (2/2). Mutación
+re-aplicada sobre el test YA corregido → **RED**
+(`expected "vi.fn()" to be called with arguments: ['/login']. Number of calls: 0`).
+`AuthGuard.tsx` restaurado a su estado original (verificado por `git diff` — 0 líneas de
+diferencia neta) → **GREEN** de nuevo (confirmado junto con `AuthGuard.test.tsx`: 5/5).
+
+### T2 — Filtrado de rol del sidebar sin test fail-closed (WARNING, integridad de test)
+
+Cubierto por el mismo archivo nuevo de C2 (`AppSidebarClient.test.tsx`), test
+`test_sidebar_module_links_fail_closed_for_unrecognized_role`.
+
+**Mutación nombrada, aplicada tal cual el prompt**: `visibleModules(MODULE_REGISTRY,
+claims).map(...)` → `MODULE_REGISTRY.map(...)` en `AppSidebarClient.tsx`. Corrida →
+**RED** (`expect(...).not.toBeInTheDocument()` falló: "Agente de Soporte" apareció con
+una sesión sin rol reconocido). Restaurado el filtrado correcto (verificado por `git
+diff` — 0 líneas de diferencia neta) → **GREEN** (4/4).
+
+### T3 — El guardia de literales no guardaba lo que su título afirma (WARNING, integridad de test)
+
+**Causa raíz confirmada por grep de todo el repo**: el regex original solo cubría
+gray/white. `focus:border-indigo-500`/`focus:ring-indigo-500` (`SourceTypeSelector.tsx:66`,
+`SourceConfigFields.tsx:90,195`) y `focus:ring-blue-500` (`ProjectSelector.tsx:43`)
+pasaban sin ser detectados. `TARGET_FILES` estaba declarado y nunca referenciado (el
+propio test ya escaneaba TODO el repo, no solo esos 8 archivos). El segundo test
+comparaba `ALLOWLIST` (`{}`, declarado 11 líneas arriba) contra `[]` — no afirmaba nada
+sobre el código real.
+
+**Fix**:
+- Regex ampliado con `TOKEN_BACKED_PALETTE_FAMILIES = ["indigo", "blue"]` — exactamente
+  las 2 familias que el review encontró sin proteger, ambas con equivalente directo de
+  token (`--ring`). **Límite deliberado, documentado en el propio archivo**: `red`/`green`
+  también aparecen como literales en el repo (`login/page.tsx`, `ChatPanel.tsx`,
+  `CreateSourceForm.tsx` — banners de error/éxito preexistentes, no relacionados con los
+  2 hallazgos corroborados) — ampliar a la paleta completa de Tailwind es un no-objetivo
+  deliberado de esta corrección ("nada más", no relitigar).
+- Los 4 literales reemplazados por `focus:border-ring`/`focus:ring-ring` — el mismo
+  patrón que ya usan `components/ui/text-field.tsx` y `CreateSourceForm.tsx:651`.
+- `TARGET_FILES` eliminado (muerto, nunca referenciado).
+- Segundo test reescrito: `test_allowlist_entries_stay_accurate` ahora recorre cada
+  entrada de `ALLOWLIST` y confirma que la línea señalada TODAVÍA contiene el literal
+  que excusa (detecta entradas obsoletas) — significativo incluso con `ALLOWLIST` vacío.
+
+**Evidencia RED→GREEN**: regex ampliado corrido contra los 3 archivos SIN modificar →
+**RED** (`test_no_hardcoded_color_literals_remain` listó exactamente los 4 offenders:
+`SourceTypeSelector.tsx:66`, `ProjectSelector.tsx:43`, `SourceConfigFields.tsx:90`,
+`SourceConfigFields.tsx:195`). Tras reemplazar los 4 literales → **GREEN** (2/2 en
+`no-hardcoded-colors.test.ts`; 20/20 junto con los tests de componente de los 3
+archivos).
+
+### Work Unit Evidence — Lote 6
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | Por hallazgo: `token-contrast.test.ts` (13/13), `AppSidebarClient.test.tsx` + `AppSidebar.test.tsx` + `modules.test.ts` (8/8), `ModuleCardList`/`GreetingHeader`/`HomeClient`/`home-page` (14/14), `authStore.test.ts` (26/26), `home-page.test.tsx` + `AuthGuard.test.tsx` (5/5), `no-hardcoded-colors.test.ts` + tests de componente (20/20). Suite completa final: **63 archivos, 573 passed + 2 skipped (575), 0 failed** |
+| Runtime harness | 3 mutaciones nombradas aplicadas y revertidas con evidencia de `git diff` (0 diferencia neta): `AuthGuard.tsx:36` (T1), `AppSidebarClient.tsx` filtrado (T2). C1/C3/T3 no tenían mutación nombrada — el propio código sin corregir sirvió de RED, confirmado exacto contra los números del hallazgo (1.48:1, cero warnings, 4 offenders). `npm run build` (`next build`) como proxy de runtime harness — 11/11 páginas, sin error de tipo ni de build |
+| Frontera de rollback | 11 archivos de producción modificados (`AppNav.tsx`, `AppSidebarClient.tsx`, `ModuleCardList.tsx`, `GreetingHeader.tsx`, `HomeClient.tsx`, `stores/authStore.ts`, `SourceTypeSelector.tsx`, `SourceConfigFields.tsx`, `ProjectSelector.tsx`) + 1 archivo de diseño (`design.md`) + 7 archivos de test modificados + 1 archivo de test nuevo (`AppSidebarClient.test.tsx`). Cada hallazgo es reversible de forma independiente sin afectar a los demás — ningún archivo se comparte entre más de 2 hallazgos salvo `AppSidebarClient.tsx` (C2+T2, la misma pieza de código) |
+
+### TDD Cycle Evidence — Lote 6
+
+| Hallazgo | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| C1 | `token-contrast.test.ts` (nuevo describe) corrido contra `AppNav.tsx` sin modificar → RED exacto (1.4798473260240719 < 4.5) | 13/13 verdes tras cambiar `text-accent-foreground` → `text-foreground` | Ninguno |
+| C2 | `AppSidebarClient.test.tsx` (archivo nuevo) corrido contra `AppSidebarClient.tsx` sin modificar → 3/4 RED (sin link a `/sources`) | 4/4 verdes tras agregar `SOURCES_NAV_ITEM` incondicional | Ninguno |
+| C3 | `ModuleCardList`/`GreetingHeader`/`HomeClient` (nuevos tests) → 3/3 RED; `authStore.test.ts` (2 nuevos) → 2/2 RED (`console.warn` nunca llamado) | 6/6 verdes tras el empty state + los `console.warn` en `authStore.ts` | Ninguno |
+| T1 | Mutación nombrada (`router.replace` comentado) corrida contra el test ORIGINAL → permaneció VERDE (defecto confirmado). Test reescrito, mutación reaplicada → RED | GREEN tras restaurar `AuthGuard.tsx` (0 diff neto) | Ninguno |
+| T2 | Mutación nombrada (`MODULE_REGISTRY.map` sin filtrar) corrida contra `AppSidebarClient.test.tsx` ya con el fix de C2 → RED (`Agente de Soporte` visible sin rol) | GREEN tras restaurar `visibleModules(...)` (0 diff neto) | Ninguno |
+| T3 | Regex ampliado corrido contra los 3 archivos sin modificar → RED (4 offenders exactos) | 2/2 verdes tras reemplazar los 4 literales por `border-ring`/`ring-ring` | Ninguno — sustitución mecánica de clase |
+
+### Gate final del lote 6 (autoritativo, corrido en orden, una sola vez)
+
+Desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.** (se corrigió en el camino un TS2802 —
+   `matchAll` + spread en el nuevo test de `token-contrast.test.ts` requiere
+   `downlevelIteration`/target ES2015+, no habilitado en este `tsconfig.json`; resuelto
+   con un loop manual de `RegExp.exec`, sin cambiar la lógica del test).
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo con diff cero
+   contra `dev`) — idéntico a todos los lotes anteriores.
+3. `npm run test` (suite completa, sin filtro) → **63 archivos de test passed, 573
+   passed + 2 skipped (575 total), 0 failed.** +1 archivo (`AppSidebarClient.test.tsx`)
+   y +12 tests sobre la baseline del lote 5 (561 → 573), 0 regresiones.
+4. `npm run build` (`next build`) → **compiló exitosamente.** 11/11 páginas estáticas
+   generadas, sin ningún error nuevo ni de tipo ni de build.
+
+**Ningún gate se reporta en verde falsamente.**
+
+### Tareas pendientes tras el lote 6
+
+**Ninguna del alcance asignado.** Los 3 CRITICAL y los 3 WARNING de la transacción de
+corrección 4R están resueltos con evidencia RED→GREEN (y mutación donde el prompt la
+nombró explícitamente). `tasks.md` sigue en 52/52 — este lote no reabre ninguna tarea
+numerada de fase.
+
+### Riesgos / notas para el próximo lote (lote 6)
+
+- El copy de los dos mensajes de estado vacío (`ModuleCardList.tsx`, `GreetingHeader.tsx`)
+  es funcional/neutral, explícitamente pendiente de revisión de diseño/producto — no es
+  copy final aprobado.
+- `red`/`green` como literales de Tailwind siguen presentes en `login/page.tsx`,
+  `ChatPanel.tsx`, `CreateSourceForm.tsx` (banners de error/éxito) — deliberadamente
+  fuera del alcance de T3 (ver nota en el propio test). Candidato para un futuro
+  hallazgo/lote si alguna vez se decide migrarlos a `--destructive`/`--success`.
+- Los hallazgos preexistentes ya documentados en lotes anteriores (4 fallos E2E de
+  `app/(app)/chat/page.tsx`, `Property 1=Variant2` sin verificar en Figma, navegación
+  manual pendiente) siguen vigentes sin cambios — ninguno es responsabilidad de este
+  lote correctivo.
+- `lib/auth/roleLabel.ts` tiene un hallazgo separado, explícitamente excluido de esta
+  transacción por directiva del prompt ("awaits a product decision") — no tocado.
