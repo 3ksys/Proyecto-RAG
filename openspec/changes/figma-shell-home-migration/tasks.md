@@ -1,0 +1,347 @@
+# Tasks: migración de shell + inicio desde Figma (lote #2 de 5)
+
+> Espejo de Engram `sdd/figma-shell-home-migration/tasks`. Fuentes: `design.md` +
+> `specs/{frontend-design-system,frontend-app-shell,frontend-home,frontend-auth,frontend-e2e}/spec.md`.
+
+## Estrategia de entrega
+
+**Cambio único** (`single change`). Diseño de tokens, reemplazo del shell y aterrizaje de `inicio`
+son una sola intención de review — mutuamente dependientes e imposibles de probar por separado
+(el shell no compila sin los tokens; `inicio` no monta sin el shell). Este proyecto **no** usa un
+umbral de líneas para escalar el tier de review ni para forzar partición en PRs encadenados —
+la Unidad de Trabajo (WU) es el commit, no el PR.
+
+```text
+Decision needed before apply: No
+Chained PRs recommended: No
+Chain strategy: pending
+400-line budget risk: N/A — este proyecto no usa umbral de cantidad de líneas
+```
+
+**Cero dependencias npm nuevas** (Decisión 2 del design): ninguna tarea de este lote debe ejecutar
+`npm install`/`npm add`. Si una tarea pareciera necesitarlo, es una señal de alcance mal leído.
+
+### Corrección de configuración previa (bloqueante para `sdd-apply`)
+
+`openspec/config.yaml` declara `testing.test_runner: "uv run pytest"` — es el runner del
+**backend**. Este cambio es 100% frontend: `apps/frontend` usa `npm run test` (Vitest),
+`npm run typecheck`, `npm run lint`, `npm run test:e2e` (Playwright).
+
+- [x] 0.1 Modificar `openspec/config.yaml`: agregar bloque `testing.frontend` con
+      `test_runner: "npm run test"`, `typecheck: "npm run typecheck"`, `lint: "npm run lint"`,
+      `e2e: "npm run test:e2e"`, ejecutados desde `apps/frontend`. No tocar el bloque
+      `testing` del backend existente.
+      _No verificable por test automatizado — verificación manual: `sdd-apply` debe citar estos
+      comandos, nunca `uv run pytest`._
+
+## Mapa de cobertura requirement → tarea → archivo
+
+| Dominio | Requirement | Tarea(s) | Archivo(s) principal(es) |
+|---|---|---|---|
+| frontend-design-system | `m3-dark-root-tokens` | 1.4, 1.5 | `app/globals.css`, `tailwind.config.ts` |
+| frontend-design-system | `m3-error-warning-scheme-defined` | 1.2, 1.4 | `app/globals.css` |
+| frontend-design-system | `radius-typography-and-elevation-foundation` | 1.1, 1.5, 2.1, 2.2 | `tailwind.config.ts`, `app/layout.tsx` |
+| frontend-design-system | `transitional-token-aliasing` | 1.1, 1.4 | `app/globals.css` |
+| frontend-design-system | `no-hardcoded-color-literals` | 3.1, 3.2, 3.3 | 8 archivos (ver 3.2) |
+| frontend-design-system | `no-dead-css-ledger` | 1.3, 9.4 | `tests/unit/token-ledger.test.ts`, `specs/frontend-design-system/spec.md` |
+| frontend-design-system | `textfield-primitive-lands-adoption-deferred` | 5.1, 5.2, 5.3 | `components/ui/text-field.tsx` |
+| frontend-app-shell | `navbar-replaces-legacy-header` | 6.3, 6.7, 6.8 | `app/(app)/layout.tsx`, `components/organisms/AppTopBar*.tsx`, `components/molecules/UserIdentityBlock.tsx` |
+| frontend-app-shell | `sidebar-consultas-shell` | 6.2, 6.6 | `components/organisms/AppSidebar*.tsx` |
+| frontend-home | `root-route-renders-inicio` | 7.1, 7.2, 7.3, 7.4 | `app/page.tsx` (eliminar), `app/(app)/page.tsx` (crear) |
+| frontend-home | `home-greeting-and-module-grid` | 7.5, 7.8 | `components/molecules/GreetingHeader.tsx` |
+| frontend-home | `module-visibility-role-scoped` | 4.1, 4.2, 4.5, 4.6, 7.6, 7.9 | `lib/navigation/modules.ts`, `lib/auth/useCan.ts`, `components/molecules/ModuleCardList.tsx` |
+| frontend-home | `module-card-navigates-to-chat` | 7.7, 7.10 | `components/atoms/ModuleCard.tsx` |
+| frontend-auth (delta) | `auth-callback-intercambia-code-por-token` (MODIFIED) | 8.1, 8.2 | `lib/auth/oidc.ts` |
+| frontend-e2e (delta) | `shell-and-home-smoke` | 9.1, 9.2 | `tests/e2e/shell-and-home.spec.ts` |
+| frontend-e2e (delta) | `unauthenticated-root-redirects-to-login` | 9.3 | `tests/e2e/unauthenticated.spec.ts` |
+
+**Nota de reconciliación** — la prosa de `root-route-renders-inicio` referencia `app/page.tsx` como
+el archivo que renderiza `inicio`. `design.md` corrige esto (sección "Correcciones verificadas"):
+`/` está hoy **sin proteger** porque `app/page.tsx` vive fuera de `(app)/`; mover el contenido a
+`app/(app)/page.tsx` y **eliminar** `app/page.tsx` es la única forma de que `/` quede detrás de
+`AuthGuard` sin colisión de rutas. Las tareas 7.1–7.4 implementan la corrección del design, que
+satisface la intención conductual del requirement (raíz renderiza `inicio`, nunca el redirect).
+
+## Resumen de unidades de trabajo (commits dentro del cambio único)
+
+| WU | Objetivo | Comando de test enfocado | Runtime harness | Frontera de rollback | Depende de |
+|---|---|---|---|---|---|
+| 0 | Config de testing correcta | N/A — cambio de config | N/A | 1 archivo | — |
+| 1 | Fundación de tokens | `npm run test -- tokens token-contrast token-ledger` | N/A — solo estático | `globals.css` + `tailwind.config.ts` | — |
+| 2 | Cableado tipográfico | `npm run test -- root-layout` | N/A — solo estático | `app/layout.tsx` | 1 |
+| 3 | Parche de des-hardcodeo | `npm run test -- no-hardcoded-colors ChatPanel ChatComposer CreateSourceForm SourceConfigFields SourceTypeSelector ProjectSelector login-page` | N/A — sin cambio de comportamiento | 8 ediciones mecánicas de className | 1 |
+| 4 | Registro de módulos + `canDoAnywhere` + `displayName` + `roleLabel` | `npm run test -- modules useCan displayName roleLabel` | N/A — funciones puras, sin sitio de render | 4 archivos nuevos + 1 export aditivo | — |
+| 5 | Primitivo `TextField` | `npm run test -- text-field` | N/A — cero consumidores | 1 archivo nuevo | 1 |
+| 6 | Shell (layout, sidebar, topbar, `AppNav` generalizado, elimina `AppNavClient`) | `npm run test -- AppNav AppSidebar AppTopBar UserIdentityBlock UserMenuClient app-layout no-hardcoded-colors` | manual: `npm run dev` + navegar autenticado y anónimo | chrome de toda ruta autenticada; revert restaura el header de 56px | 1, 4 |
+| 7 | Inicio (`(app)/page.tsx`, elimina `app/page.tsx`, saludo, cards) | `npm run test -- root-layout home-page GreetingHeader ModuleCardList ModuleCard` | manual: `npm run dev` + `/` autenticado y anónimo | elimina archivos nuevos, restaura `app/page.tsx` | 6 |
+| 8 | Aterrizaje post-login → `/` | `npm run test -- oidc` | N/A — cubierto por E2E en WU-9 | 1 línea + 1 test | 7 |
+| 9 | Smoke E2E + auditoría de CSS muerto | `npm run test:e2e -- shell-and-home unauthenticated` | Playwright real (Chromium) | solo tests + tabla de registro de bajas | 6, 7, 8 |
+
+---
+
+## Fase 0: Configuración de testing
+
+- [x] 0.1 (ver arriba)
+
+## Fase 1 (WU-1): Fundación de tokens — `globals.css` + `tailwind.config.ts`
+
+RED (extender/crear tests, deben fallar contra el `:root` claro actual):
+
+- [x] 1.1 Extender `tests/unit/tokens.test.ts`: `test_root_tokens_use_correct_on_primary_value`,
+      escenario "no light literal remains", `test_transitional_tokens_alias_to_m3_successors`,
+      `test_error_warning_tokens_have_defined_dark_values`,
+      `test_radius_scale_includes_large_increased_and_full`,
+      `test_elevation_1_utility_combines_both_shadow_layers`.
+- [x] 1.2 Crear `tests/unit/token-contrast.test.ts`: parsea HSL de `globals.css`, computa ratio
+      WCAG; `test_error_warning_tokens_meet_contrast_ratio` + assert genérico ≥4.5:1 en todo par
+      on-color y ≥3:1 en `--input`.
+- [x] 1.3 Crear `tests/unit/token-ledger.test.ts`: `test_no_dead_css_all_tokens_have_live_consumer_or_ledger_entry`
+      (nombre propuesto — el spec no fija uno literal) — lee cada alias `--x: var(--y)` y exige
+      ≥1 consumidor `.tsx` vivo de su familia de clase Tailwind.
+
+GREEN:
+
+- [x] 1.4 Modificar `app/globals.css`: reemplazar el `:root` completo por el set M3 dark de la
+      tabla de Decisión 1 (`--background`…`--cta-hover`), aliases vía `var()` (nunca tripleta
+      duplicada), sin scope `.dark`.
+- [x] 1.5 Modificar `tailwind.config.ts`: agregar claves `fontSize` M3 (`headline-md/sm`,
+      `title-sm`, `body-lg/md/sm`, `label-lg/md`), `borderRadius['2xl']` (20px, sin `full`),
+      `boxShadow['m3-1']`.
+
+Verificar: `npm run test -- tokens token-contrast token-ledger`; `npm run typecheck`; `npm run lint`.
+
+## Fase 2 (WU-2): Cableado tipográfico — `app/layout.tsx`
+
+RED:
+
+- [x] 2.1 Extender `tests/unit/root-layout.test.tsx`: `test_layout_applies_wix_madefor_text_to_body`.
+
+GREEN:
+
+- [x] 2.2 Modificar `app/layout.tsx`: `Inter` → `Wix_Madefor_Text` en `--font-sans` (eje
+      variable, sin array `weight`); `Familjen_Grotesk` sin cambios.
+
+Verificar: `npm run test -- root-layout`; `npm run typecheck`; `npm run lint`.
+
+## Fase 3 (WU-3): Parche de des-hardcodeo (8 archivos, 30 ocurrencias)
+
+RED:
+
+- [x] 3.1 Crear `tests/unit/no-hardcoded-colors.test.ts`: `test_no_hardcoded_color_literals_remain`
+      sobre los 8 archivos de 3.2, con un allowlist explícito y comentado para
+      `components/molecules/AppNav.tsx:53,54` (`text-white` — fuera del alcance de este parche,
+      se elimina en Fase 6).
+
+GREEN:
+
+- [x] 3.2 Reemplazar literal→clase de token, sin cambio de markup/comportamiento, en:
+      `app/(app)/sources/page.tsx`, `app/(auth)/login/page.tsx`,
+      `components/atoms/SourceTypeSelector.tsx`, `components/molecules/ProjectSelector.tsx`,
+      `components/molecules/SourceConfigFields.tsx`, `components/organisms/ChatComposer.tsx`,
+      `components/organisms/ChatPanel.tsx`, `components/organisms/CreateSourceForm.tsx`.
+
+Verificar (regresión, sin editar los tests): `npm run test -- no-hardcoded-colors login-page
+SourceTypeSelector ProjectSelector SourceConfigFields ChatComposer ChatPanel CreateSourceForm`.
+_`app/(app)/sources/page.tsx` no tiene suite unitaria dedicada — su regresión la cubre
+`SourcesPanel.test.tsx` + el smoke E2E de Fase 9._
+
+## Fase 4 (WU-4): Registro de módulos + `canDoAnywhere` + `displayName` + `roleLabel`
+
+RED:
+
+- [x] 4.1 Crear `tests/unit/lib/navigation/modules.test.ts`:
+      `test_visible_modules_filters_by_can_do_anywhere_for_zero_one_and_many_memberships`.
+- [x] 4.2 Extender `tests/unit/lib/auth/useCan.test.ts`:
+      `test_can_do_anywhere_true_when_user_has_permission_in_any_project` (reutiliza `canDo`,
+      no duplica la tabla `ROLE_PERMISSIONS`).
+- [x] 4.3 Crear `tests/unit/lib/auth/displayName.test.ts`:
+      `test_display_name_priority_name_then_email_then_sub`.
+- [x] 4.4 Crear `tests/unit/lib/auth/roleLabel.test.ts`:
+      `test_role_label_maps_all_five_prd_roles_to_spanish_display` (org_admin, project_manager,
+      analyst, qa, viewer) + caso de fallback a membresía única + caso de omisión.
+
+GREEN:
+
+- [x] 4.5 Crear `lib/navigation/modules.ts`: `AppModule`, `MODULE_REGISTRY` (2 módulos,
+      `requires: "READ"`, ambos `href: "/chat"`), `visibleModules(registry, claims)`.
+- [x] 4.6 Modificar `lib/auth/useCan.ts`: agregar `canDoAnywhere(action, claims)` /
+      `useCanAnywhere(action)` (aditivo, llama al `canDo` existente sobre `claims.project_ids`).
+- [x] 4.7 Crear `lib/auth/displayName.ts`: extraer `getDisplayName` (hoy en `UserMenuClient.tsx`).
+- [x] 4.8 Crear `lib/auth/roleLabel.ts`: mapeo de los 5 roles a etiquetas en español.
+
+Verificar: `npm run test -- modules useCan displayName roleLabel`; `npm run typecheck`;
+`npm run lint`.
+
+## Fase 5 (WU-5): Primitivo `TextField` (adopción diferida)
+
+RED:
+
+- [x] 5.1 Crear `tests/unit/components/text-field.test.tsx`:
+      `test_text_field_primitive_renders_label_and_trailing_icon` + casos de
+      `aria-describedby`, `aria-invalid`, forwarding de `ref`.
+- [x] 5.2 En el mismo archivo: `test_text_field_primitive_not_imported_by_legacy_inputs` — grep
+      estático sobre `ChatPanel`, `ChatComposer`, `CreateSourceForm`, `SourceConfigFields`,
+      `DocumentsSidebar`, `DocSearchInput` para confirmar cero imports de `TextField`.
+
+GREEN:
+
+- [x] 5.3 Crear `components/ui/text-field.tsx` (nativo, sin Radix: `<input>` + label +
+      `aria-describedby` + icono trailing opcional + texto de apoyo opcional).
+
+Verificar: `npm run test -- text-field`; `npm run typecheck`; `npm run lint`.
+
+## Fase 6 (WU-6): Shell — layout, sidebar, topbar, `AppNav` generalizado
+
+RED:
+
+- [x] 6.1 Extender `tests/unit/AppNav.test.tsx`: casos nuevos para `icon` e
+      `orientation="vertical"`, sin tocar los 8 tests existentes (deben seguir en verde con los
+      defaults actuales).
+- [x] 6.2 Crear `tests/unit/AppSidebar.test.tsx`: `test_sidebar_consultas_renders_inicio_variant`
+      (wordmark, `TUS MÓDULOS`, un link por módulo visible, `aria-current`).
+- [x] 6.3 Crear `tests/unit/AppTopBar.test.tsx`: `test_navbar_renders_existing_role_literal`
+      (`authStore.claims.roles` → `analyst` ⇒ `Rol: analyst`/etiqueta, nunca un rol inventado).
+- [x] 6.4 Crear `tests/unit/components/UserIdentityBlock.test.tsx`: render puro `{name,
+      roleLabel}`.
+- [x] 6.5 Extender `tests/unit/components/UserMenuClient.test.tsx`: `getInitial` → `getInitials`
+      (2 caracteres, ej. avatar `MR`).
+- [x] 6.6 Crear `tests/unit/app/app-layout.test.tsx`: `test_shell_renders_nothing_when_not_authed`
+      (frontera de amenaza ruta/guard — `AuthGuard` envuelve todo el shell, ningún chrome
+      derivado de claims renderiza si `status !== "authed"`).
+
+GREEN:
+
+- [x] 6.7 Modificar `components/molecules/AppNav.tsx`: `NavItem.icon?: ReactNode`,
+      `orientation?: "horizontal" | "vertical"` (ambos opcionales); eliminar los 2 literales
+      `text-white` (líneas 53-54); actualizar `tests/unit/no-hardcoded-colors.test.ts` quitando
+      el allowlist temporal de 3.1 (queda vacío).
+- [x] 6.8 Eliminar `components/molecules/AppNavClient.tsx` (superado por el registro de
+      módulos; no tiene suite dedicada — confirmar por grep que no queda ningún import).
+- [x] 6.9 Crear `components/organisms/AppSidebar.tsx` + `AppSidebarClient.tsx`
+      (`tipo=inicio`, `w-[309px]`, plantilla estructural de `DocumentsSidebar`, sin
+      react-query).
+- [x] 6.10 Crear `components/organisms/AppTopBar.tsx` + `AppTopBarClient.tsx` (`h-[54px]`,
+      monta `UserIdentityBlock` + `UserMenuClient` reutilizado sin cambios).
+- [x] 6.11 Crear `components/molecules/UserIdentityBlock.tsx` (puro).
+- [x] 6.12 Modificar `components/organisms/UserMenuClient.tsx`: `getInitials`; consumir
+      `lib/auth/displayName.ts` en vez de su propia implementación inline.
+- [x] 6.13 Reescribir `app/(app)/layout.tsx`: `AuthGuard` pasa a envolver
+      `div.flex.h-screen > AppSidebarClient + div.flex-1.flex-col > (AppTopBarClient + main)`;
+      eliminar el header navy de 56px hardcodeado en el mismo commit.
+      _Scenario "header legacy se elimina junto con el nuevo navbar" no tiene verificación
+      vitest en el spec — se confirma por revisión del diff de este commit, no por test
+      automatizado._
+
+Verificar: `npm run test -- AppNav AppSidebar AppTopBar UserIdentityBlock UserMenuClient
+app-layout no-hardcoded-colors`; `npm run typecheck`; `npm run lint`.
+
+## Fase 7 (WU-7): Inicio — `(app)/page.tsx`, saludo, cards
+
+RED:
+
+- [x] 7.1 Extender `tests/unit/root-layout.test.tsx`: escenario "app/page.tsx ausente".
+- [x] 7.2 Crear `tests/unit/app/home-page.test.tsx`: `test_root_route_renders_inicio_not_redirect`,
+      `test_unauthenticated_root_visit_redirects_to_login`.
+- [x] 7.3 Crear `tests/unit/components/GreetingHeader.test.tsx`:
+      `test_home_greeting_interpolates_authenticated_user_name`.
+- [x] 7.4 Crear `tests/unit/components/ModuleCardList.test.tsx`:
+      `test_all_prd_roles_see_both_batch_one_module_cards`,
+      `test_missing_role_renders_zero_module_cards`, estado vacío.
+- [x] 7.5 Crear `tests/unit/components/ModuleCard.test.tsx`: `test_module_card_navigates_to_chat`
+      + hover/focus (`Property 1=Variant2`, ver Riesgos).
+
+GREEN:
+
+- [x] 7.6 Eliminar `app/page.tsx` (colisión de ruta obligatoria con `(app)/page.tsx`).
+- [x] 7.7 Crear `app/(app)/page.tsx` (server; sirve `/`, hereda shell + `AuthGuard`).
+- [x] 7.8 Crear `components/organisms/HomeClient.tsx` — **archivo inferido, no listado
+      literalmente en la tabla "Cambios de archivos" del design**; necesario porque
+      `(app)/page.tsx` es server y `claims`/`activeProjectId` viven en stores de cliente
+      (`authStore`/`projectStore`), simétrico a `AppSidebarClient`/`AppTopBarClient`. Compone
+      `claims → visibleModules → GreetingHeader + ModuleCardList`. Ver Riesgos.
+- [x] 7.9 Crear `components/molecules/GreetingHeader.tsx` (puro).
+- [x] 7.10 Crear `components/molecules/ModuleCardList.tsx` (puro).
+- [x] 7.11 Crear `components/atoms/ModuleCard.tsx` (Figma `1885:21495`; hover/focus = elevación
+      `m3-1` + énfasis de contorno).
+
+Verificar: `npm run test -- root-layout home-page GreetingHeader ModuleCardList ModuleCard`;
+`npm run typecheck`; `npm run lint`.
+
+## Fase 8 (WU-8): Aterrizaje post-login → `/`
+
+RED:
+
+- [x] 8.1 Actualizar `tests/unit/lib/auth/oidc.test.ts`: renombrar/actualizar el test existente
+      de redirect a `/chat` → `test_handle_callback_redirects_to_home_on_success`, asertando
+      `router.push('/')`. **No eliminar** — actualizar in place (la spec base ya cubre
+      `test_handle_callback_calls_set_session_with_access_token` y
+      `test_handle_callback_clears_store_and_redirects_on_error`, que quedan sin cambios).
+
+GREEN:
+
+- [x] 8.2 Modificar `lib/auth/oidc.ts`: `router.push("/chat")` → `router.push("/")` en
+      `handleCallback()`.
+
+Verificar: `npm run test -- oidc`; `npm run typecheck`; `npm run lint`.
+
+## Fase 9 (WU-9): Smoke E2E + auditoría de CSS muerto
+
+- [x] 9.1 Crear `tests/e2e/shell-and-home.spec.ts`:
+      `authenticated_user_sees_shell_and_home_on_root_route` (usa
+      `tests/e2e/helpers/auth.ts::loginAs('analyst', 'proj-1')`; verifica navbar +
+      `sidebar-consultas` + saludo + 2 cards).
+- [x] 9.2 En el mismo archivo: `module_card_activation_navigates_to_chat` (activar "Agente de
+      Soporte" ⇒ navega a `/chat`).
+- [x] 9.3 Extender `tests/e2e/unauthenticated.spec.ts`: `unauthenticated_root_visit_redirects_to_login`.
+- [x] 9.4 Actualizar `specs/frontend-design-system/spec.md` con la tabla de registro de bajas del
+      lote #1 (`| token | alias target | live consumers (file:line) | delete-when |`):
+      `--nav*` → baja en el lote #2 (`ChatPanel.tsx:125,149`); `--cta*` → baja cuando migren
+      `ChatComposer.tsx:74`, `CreateSourceForm.tsx:731`, `login/page.tsx:102`; `--danger*` →
+      baja cuando sus consumidores adopten `destructive`.
+      _No verificable por test automatizado — la invariante subyacente (`≥1 consumidor vivo`) la
+      exige `tests/unit/token-ledger.test.ts` (Fase 1); esta tarea es documentación consistente
+      con ese test, verificada por revisión, no por assertion._
+
+Verificar (comando final, una sola vez): `npm run test`; `npm run typecheck`; `npm run lint`;
+`npm run test:e2e`.
+
+---
+
+## Tareas sin verificación automatizada (explícitas)
+
+| Ítem | Cómo se verifica en su lugar |
+|---|---|
+| 0.1 config.yaml apunta a comandos npm | Revisión manual + que `sdd-apply` cite los comandos correctos |
+| 6.13 header legacy eliminado en el mismo commit que el navbar nuevo | Revisión del diff de ese commit (criterio de éxito del design, no un assert) |
+| 9.4 tabla de registro de bajas en el spec | Revisión editorial; la invariante real la exige `token-ledger.test.ts` |
+| Asset del wordmark del sidebar (pregunta abierta del design) | Fuera de alcance de tasks — pendiente de lectura en Figma antes de la Fase 6 |
+
+## Riesgos y huecos a confirmar antes/durante `sdd-apply`
+
+- **`components/organisms/HomeClient.tsx` (tarea 7.8) es inferido**, no aparece en la tabla
+  "Cambios de archivos" del design pese a estar en su diagrama de composición de la Decisión 4.
+  Confirmar el nombre/ubicación con el implementador antes de aterrizar la Fase 7; no bloquea la
+  secuencia porque el contrato (claims → `visibleModules` → contenido puro) ya está fijado.
+- **`Property 1=Variant2` de `ModuleCard`** (tarea 7.11) se implementa como hover/focus por
+  asunción del design, sin lectura confirmada de fills/efectos en Figma — pendiente en las
+  preguntas abiertas del design; si resulta ser "seleccionada" o "compacta" en vez de hover,
+  `ModuleCard` gana una prop y la tarea 7.5/7.11 se re-abre.
+- **Valores derivados de `--destructive`/`--warning`** (Fase 1) son decisión de producto con
+  aprobación de diseño pendiente — no bloqueante para este lote (33 consumidores necesitan un
+  valor hoy), pero el registro de bajas de la Fase 9 debe reflejar el estado "pendiente de
+  sign-off" si aún no se resolvió.
+- **`app/(app)/sources/page.tsx` no tiene suite unitaria dedicada** (Fase 3) — su regresión
+  depende de `SourcesPanel.test.tsx` + el smoke E2E de la Fase 9; si esa cobertura resulta
+  insuficiente en la práctica, agregar un test dedicado antes de cerrar la Fase 3.
+- **`components/molecules/AppNavClient.tsx` (tarea 6.8) no tiene test dedicado** encontrado en
+  el repo — su eliminación se confirma por grep de imports, no por una suite que falle.
+- Dependencias secuenciales genuinas (no de tamaño): Fase 6 depende de 1 y 4; Fase 7 depende de
+  6; Fase 8 depende de 7; Fase 9 depende de 6, 7 y 8 — un bloqueo en Fase 1 o 4 detiene todo el
+  shell y, en cascada, todo lo posterior. Fases 2, 3 y 5 son paralelas entre sí y con la 4 (todas
+  dependen solo de 1, salvo 4 que no depende de nada).
+
+## Orden de implementación recomendado
+
+`0 → 1 → {2, 3, 4, 5 en paralelo} → 6 → 7 → 8 → 9`. El orden respeta exactamente la tabla de
+dependencias de work units del design (`globals.css`/`tailwind.config.ts` antes que cualquier
+componente que consuma tokens; el shell antes que `inicio`, que monta dentro de él).

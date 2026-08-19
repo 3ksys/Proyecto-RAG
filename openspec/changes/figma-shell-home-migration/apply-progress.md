@@ -1,0 +1,796 @@
+# Apply Progress: migración de shell + inicio desde Figma
+
+> Espejo de Engram `sdd/figma-shell-home-migration/apply-progress`.
+> Este archivo se actualiza en cada lote de `sdd-apply`; NO sobreescribir sin fusionar el
+> estado acumulado de lotes anteriores.
+
+## Estado general
+
+**Lote actual: 4 de 4 (final).** Fases 0 a 9 completas — **52/52 tareas marcadas `[x]`
+en `tasks.md`.** Este lote cerró la Fase 7 (Inicio), la Fase 8 (aterrizaje post-login),
+la Fase 9 (smoke E2E + auditoría de CSS muerto), la Task B (corrección de una cifra
+obsoleta en `design.md`) y corrió el gate final autoritativo una sola vez (ver sección
+dedicada). El lote 2 reparó un defecto de test preexistente en `useCan.test.ts` (Task A,
+fuera de la numeración de fases — ver sección dedicada abajo); este lote encontró y
+reparó el mismo defecto de raíz en la infraestructura E2E (`tests/e2e/helpers/auth.ts`
+— ver "Task C" abajo).
+
+Modo: **Strict TDD** (confirmado activo por el orquestador y por `openspec/config.yaml` →
+`strict_tdd: true`). Runner: `npm run test` (Vitest) desde `apps/frontend`.
+
+## Tareas completadas (lote 1)
+
+- [x] 0.1 `openspec/config.yaml`: bloque `testing.frontend` agregado (`test_runner`,
+      `typecheck`, `lint`, `e2e`), sin tocar el bloque `testing` del backend.
+- [x] 1.1 `tests/unit/tokens.test.ts` extendido (6 tests nuevos).
+- [x] 1.2 `tests/unit/token-contrast.test.ts` creado (12 tests).
+- [x] 1.3 `tests/unit/token-ledger.test.ts` creado (2 tests).
+- [x] 1.4 `app/globals.css`: `:root` reemplazado por el set M3 dark completo.
+- [x] 1.5 `tailwind.config.ts`: `fontSize` M3, `borderRadius['2xl']`, `boxShadow['m3-1']`.
+- [x] 2.1 `tests/unit/root-layout.test.tsx` extendido (1 test nuevo).
+- [x] 2.2 `app/layout.tsx`: `Inter` → `Wix_Madefor_Text` (eje variable, sin `weight`).
+
+## Tareas completadas (lote 2)
+
+- [x] 3.1 `tests/unit/no-hardcoded-colors.test.ts` creado (2 tests): escanea recursivamente
+      todos los `.tsx` del proyecto (no solo los 8 archivos) contra
+      `bg-white|border-gray-\d+|text-gray-\d+|bg-gray-\d+|hover:bg-gray-\d+|text-white`, con
+      un allowlist explícito y comentado de exactamente `components/molecules/AppNav.tsx:53,54`.
+      Ver Desviaciones (#3) por qué el regex incluye `text-white` pese a que el spec
+      `no-hardcoded-color-literals` no lo nombra.
+- [x] 3.2 Parche literal→token en los 8 archivos, 30 ocurrencias exactas (verificado por
+      `rg` antes y después): `app/(app)/sources/page.tsx`, `app/(auth)/login/page.tsx`,
+      `components/atoms/SourceTypeSelector.tsx`, `components/molecules/ProjectSelector.tsx`,
+      `components/molecules/SourceConfigFields.tsx`, `components/organisms/ChatComposer.tsx`,
+      `components/organisms/ChatPanel.tsx`, `components/organisms/CreateSourceForm.tsx`. Ver
+      tabla de mapeo abajo.
+- [x] 4.1 `tests/unit/lib/navigation/modules.test.ts` creado (2 tests, incluye
+      `test_visible_modules_filters_by_can_do_anywhere_for_zero_one_and_many_memberships`).
+- [x] 4.2 `tests/unit/lib/auth/useCan.test.ts` extendido (3 tests nuevos para
+      `canDoAnywhere`, incluye `test_can_do_anywhere_true_when_user_has_permission_in_any_project`).
+- [x] 4.3 `tests/unit/lib/auth/displayName.test.ts` creado (2 tests).
+- [x] 4.4 `tests/unit/lib/auth/roleLabel.test.ts` creado (6 tests: los 5 roles PRD + fallback
+      a membresía única sin proyecto activo + fallback cuando el proyecto activo no tiene rol +
+      omisión por ambigüedad + `null` sin claims + rol no reconocido no inventa un sexto rol).
+- [x] 4.5 `lib/navigation/modules.ts` creado: `AppModule`, `MODULE_REGISTRY` (2 módulos,
+      iconos `Headset`/`FileText` de `lucide-react`, ya dependencia existente — cero paquetes
+      nuevos), `visibleModules(registry, claims)`.
+- [x] 4.6 `lib/auth/useCan.ts`: agregado `canDoAnywhere(action, claims)` / `useCanAnywhere(action)`,
+      aditivo, reutiliza `canDo` sobre `claims.project_ids` — sin tabla de permisos paralela.
+- [x] 4.7 `lib/auth/displayName.ts` creado: `getDisplayName` extraída con la misma firma/prioridad
+      que la inline de `UserMenuClient.tsx` (que NO se tocó en el lote 2 — el lote 3, tarea 6.12,
+      la rewirea).
+- [x] 4.8 `lib/auth/roleLabel.ts` creado: mapea los 5 roles PRD a español, fallback a membresía
+      única, `null` en caso de ambigüedad o rol no reconocido (fail-closed, no inventa "Soporte
+      técnico" como sexto rol).
+
+## Tareas completadas (lote 3)
+
+### Task A — reparación de 2 tests vacuamente verdes en `useCan.test.ts` (fuera de fases)
+
+Detectado en el lote 2 (Desviación #4) y confirmado por el orquestador antes de este lote:
+`stores/authStore.ts::setSession` SOLO lee `decoded.roles_json` (string JSON) — nunca
+`decoded.roles` (objeto). Dos tests preexistentes en `tests/unit/lib/auth/useCan.test.ts`
+construían su JWT con `roles: {...}` (el formato que `setSession` ignora), dejando
+`claims.roles = {}` siempre:
+
+- [x] `test_use_can_returns_false_for_missing_role` (línea ~149) — pasaba `roles: {}`.
+      Intención y resultado accidental coincidían (bajo riesgo), pero el campo seguía sin
+      probarse. Corregido a `roles_json: JSON.stringify({})`.
+- [x] `test_use_can_returns_false_when_role_present_but_not_member` (línea ~173) — pasaba
+      `roles: { "p-9": "org_admin" }`. **Grave**: su propósito declarado es probar el
+      invariante membresía-antes-que-rol (espeja `rbac.py`, AD-B6-4 defensa en profundidad).
+      Sin `roles_json`, el rol nunca se materializaba — la aserción `canDo("ADMIN","p-9")
+      === false` era trivialmente verdadera sin que hubiera ningún rol del que denegar. Si
+      alguien hubiera eliminado el chequeo de membresía por completo, este test seguía
+      pasando. Corregido a `roles_json: JSON.stringify({ "p-9": "org_admin" })`.
+
+**Mutación de prueba (obligatoria antes de dar por válida la reparación)**: se comentó
+temporalmente el chequeo `if (!claims.project_ids.includes(projectId)) return false;` en
+`lib/auth/useCan.ts::canDo`. Resultado: `test_use_can_returns_false_when_role_present_but_not_member`
+pasó a **RED** (`expected true to be false`) — la razón correcta exacta (el rol `org_admin`
+en `p-9` ahora se concede sin chequear membresía). El otro test reparado
+(`test_use_can_returns_false_for_missing_role`) permaneció en verde, como se esperaba —
+no depende del chequeo de membresía. Se restauró la implementación original inmediata y
+verbatim; `git diff` confirmó que la única diferencia neta en `useCan.ts` respecto de HEAD
+es el `canDoAnywhere`/`useCanAnywhere` aditivo del lote 2 (nada de la mutación quedó).
+**Conclusión: NO es un defecto de RBAC real** — el chequeo de membresía funciona
+correctamente; el defecto vivía únicamente en la construcción del JWT de los tests.
+
+### Fase 5 (WU-5): Primitivo `TextField`
+
+- [x] 5.1 `tests/unit/components/text-field.test.tsx` creado (8 tests):
+      `test_text_field_primitive_renders_label_and_trailing_icon` + rendering sin icono +
+      `aria-describedby` (presente/ausente) + `aria-invalid` (presente/ausente) +
+      forwarding de `ref`.
+- [x] 5.2 En el mismo archivo: `test_text_field_primitive_not_imported_by_legacy_inputs` —
+      grep estático (lectura de archivo + regex `text-field|TextField`) sobre los 6 call
+      sites (`ChatPanel`, `ChatComposer`, `CreateSourceForm`, `SourceConfigFields`,
+      `DocumentsSidebar`, `DocSearchInput`).
+- [x] 5.3 `components/ui/text-field.tsx` creado: nativo (sin Radix), `<input>` + `<label
+      htmlFor>` + icono trailing opcional (`pointer-events-none`, posicionado absoluto) +
+      texto de apoyo opcional (`aria-describedby`) + `invalid` (`aria-invalid="true"` +
+      borde `destructive`) + `forwardRef` + `React.useId()` para el id por defecto.
+
+### Fase 6 (WU-6): Shell — layout, sidebar, topbar, `AppNav` generalizado
+
+- [x] 6.1 `tests/unit/AppNav.test.tsx` extendido (4 tests nuevos): icono opcional por item,
+      orientación horizontal por defecto, orientación vertical, ausencia de `text-white`.
+      Los 8 tests originales quedaron intactos y en verde.
+- [x] 6.2 `tests/unit/AppSidebar.test.tsx` creado (2 tests): wordmark `TEKIIO`, header
+      `TUS MÓDULOS` (copy literal de Figma), un link por módulo con `aria-current`
+      correcto, lista vacía no rompe (fail-closed).
+- [x] 6.3 `tests/unit/AppTopBar.test.tsx` creado (2 tests) — exercita `AppTopBarClient`
+      (no el `AppTopBar` puro) contra el `authStore`/`projectStore` singleton reales, mismo
+      patrón que `AuthGuard.test.tsx`/`useCan.hook.test.tsx`: rol real (`analyst` →
+      "Rol: Analista") nunca inventado, y omisión de la línea de rol cuando es ambiguo. Ver
+      Desviación #5 sobre esta elección de capa de test.
+- [x] 6.4 `tests/unit/components/UserIdentityBlock.test.tsx` creado (3 tests): render puro
+      `{name, roleLabel}`, omisión de la línea de rol cuando `roleLabel === null`, sin
+      proveedores.
+- [x] 6.5 `tests/unit/components/UserMenuClient.test.tsx` extendido: las 3 aserciones de
+      iniciales existentes se actualizaron de 1 carácter a 2 (`getInitial` → `getInitials`)
+      + 1 test nuevo con nombre de dos palabras (`"María Rodríguez"` → `"MR"`, el ejemplo
+      literal de `tasks.md`).
+- [x] 6.6 `tests/unit/app/app-layout.test.tsx` creado (2 tests):
+      `test_shell_renders_nothing_when_not_authed` (ningún wordmark/topbar/`children`
+      renderiza con `status: "anon"`) + render completo del shell autenticado.
+- [x] 6.7 `components/molecules/AppNav.tsx`: `NavItem.icon?: ReactNode`,
+      `orientation?: "horizontal" | "vertical"` (ambos opcionales, default = comportamiento
+      previo exacto); los 2 literales `text-white` eliminados (ahora
+      `hover:text-foreground` / sin clase en el activo, que ya hereda `text-accent-foreground`);
+      `tests/unit/no-hardcoded-colors.test.ts` actualizado: `ALLOWLIST` vacío (`{}`), su
+      segundo test reescrito para afirmar exactamente eso.
+- [x] 6.8 `components/molecules/AppNavClient.tsx` eliminado — confirmado por grep (`rg
+      AppNavClient`) que las únicas menciones restantes son comentarios de referencia en
+      `app/(app)/layout.tsx` y en los 3 archivos nuevos de este lote (`AppSidebar.tsx`,
+      `AppSidebarClient.tsx`, `UserIdentityBlock.tsx`, `AppTopBar.tsx`), ningún import real.
+- [x] 6.9 `components/organisms/AppSidebar.tsx` (puro: wordmark + "TUS MÓDULOS" +
+      `AppNav` vertical) + `AppSidebarClient.tsx` (`"use client"`: `usePathname()` +
+      `useAuth().claims` → `visibleModules(MODULE_REGISTRY, claims)` → `NavItem[]` con
+      icono `lucide-react` mapeado). Sin react-query, plantilla estructural de
+      `DocumentsSidebar` (aside de altura completa, header + lista), sin heredar su
+      lógica asíncrona (design.md Decisión 5).
+- [x] 6.10 `components/organisms/AppTopBar.tsx` (recibe `{name, roleLabel}`, monta
+      `UserIdentityBlock` + `UserMenuClient` sin cambios) + `AppTopBarClient.tsx`
+      (`"use client"`: `useAuth().claims` + `useStore(projectStore, ...).activeProjectId`
+      → `getDisplayName` + `roleLabel` → props).
+- [x] 6.11 `components/molecules/UserIdentityBlock.tsx` creado (puro, `{name, roleLabel}`,
+      omite la línea de rol cuando `roleLabel === null`).
+- [x] 6.12 `components/organisms/UserMenuClient.tsx`: `getInitial` → `getInitials` (2
+      caracteres: dos palabras → primera letra de cada una; una palabra/email/sub → sus
+      primeros 2 caracteres); su `getDisplayName` inline ELIMINADO, ahora importa
+      `lib/auth/displayName.ts::getDisplayName` (mismo comportamiento exacto, cero
+      duplicación entre topbar e inicio).
+- [x] 6.13 `app/(app)/layout.tsx` reescrito: `AuthGuard` pasa a envolver
+      `div.flex.h-screen > AppSidebarClient + div.flex-1.flex-col > (AppTopBarClient +
+      main.flex-1.overflow-y-auto)`; header navy de 56px hardcodeado eliminado en el mismo
+      commit (criterio de éxito del design, confirmado por diff — sin verificación vitest
+      dedicada, tal como anticipaba `tasks.md`).
+
+## Tareas completadas (lote 4 — final)
+
+### Fase 7 (WU-7): Inicio — `(app)/page.tsx`, saludo, cards
+
+- [x] 7.1 `tests/unit/root-layout.test.tsx` extendido: escenario `app/page.tsx` ausente
+      (`existsSync` → `false`), no comentado.
+- [x] 7.2 `tests/unit/app/home-page.test.tsx` creado (2 tests):
+      `test_root_route_renders_inicio_not_redirect` (autenticado, dentro de `<main>` para
+      no colisionar con los links homónimos del sidebar) + `test_unauthenticated_root_visit_redirects_to_login`.
+- [x] 7.3 `tests/unit/components/GreetingHeader.test.tsx` creado (3 tests, incluye
+      `test_home_greeting_interpolates_authenticated_user_name`).
+- [x] 7.4 `tests/unit/components/ModuleCardList.test.tsx` creado (3 tests:
+      `test_all_prd_roles_see_both_batch_one_module_cards`,
+      `test_missing_role_renders_zero_module_cards`, estado vacío sin excepción).
+- [x] 7.5 `tests/unit/components/ModuleCard.test.tsx` creado (3 tests, incluye
+      `test_module_card_navigates_to_chat` + assert de clases hover/focus documentadas
+      como asunción — ver Riesgos, sigue sin verificar en Figma).
+- [x] 7.6 `app/page.tsx` **eliminado** en la misma unidad que crea `app/(app)/page.tsx`
+      (colisión de ruta obligatoria — confirmado por `npm run build`, 11/11 páginas, sin
+      error de ruta duplicada).
+- [x] 7.7 `app/(app)/page.tsx` creado (server component; `HomeClient` como único hijo).
+- [x] 7.8 `components/organisms/HomeClient.tsx` creado — **archivo inferido**, ver nota
+      dedicada abajo.
+- [x] 7.9 `components/molecules/GreetingHeader.tsx` creado (puro; `¡Hola, {name}!` /
+      `¿Qué necesitás hacer hoy?` / `Elegí un módulo para empezar`).
+- [x] 7.10 `components/molecules/ModuleCardList.tsx` creado (puro; `null` en lista vacía).
+- [x] 7.11 `components/atoms/ModuleCard.tsx` creado (Figma `1885:21495`; hover/focus =
+      `hover:shadow-m3-1 hover:border-ring` + `focus-visible:shadow-m3-1 focus-visible:ring-2` —
+      asunción de `Property 1=Variant2`, ver Riesgos).
+
+**Nota — `HomeClient.tsx` inferido (tarea 7.8).** `design.md`'s tabla "Cambios de
+archivos" NO lo lista, pero su propio diagrama de composición de la Decisión 4 lo exige:
+`app/(app)/page.tsx` es un Server Component; `claims`/`activeProjectId` viven en stores
+de cliente Zustand (`authStore`/`projectStore`). Un Server Component no puede leerlos
+directamente. `HomeClient` cumple exactamente el mismo rol que `AppSidebarClient`/
+`AppTopBarClient` ya cumplen para el shell (Fase 6): un adaptador `"use client"` delgado
+que resuelve `claims → visibleModules`/`getDisplayName` y se los pasa como props a
+componentes puros (`GreetingHeader`, `ModuleCardList`). Se registra acá para que
+`design.md`'s tabla de archivos se pueda reconciliar en una pasada posterior —
+no se editó `design.md` para agregar la fila porque esa tabla es un artefacto de
+planificación congelado, no una lista viva; el registro correcto de la desviación es
+este documento.
+
+### Fase 8 (WU-8): Aterrizaje post-login → `/`
+
+- [x] 8.1 `tests/unit/lib/auth/oidc.test.ts`: `test_handle_callback_redirects_to_chat_on_success`
+      renombrado **in place** (mismo archivo, misma posición, NO eliminado) a
+      `test_handle_callback_redirects_to_home_on_success`, asertando `router.push('/')`.
+      Los otros 2 escenarios de la spec base (`...calls_set_session_with_access_token` /
+      `...clears_store_and_redirects_on_error`) quedaron sin tocar, tal como exige
+      `tasks.md`.
+- [x] 8.2 `lib/auth/oidc.ts`: `push("/chat")` → `push("/")` en `handleCallback()` +
+      docstring actualizado (la mención a "infinite login loop" ahora habla de "the
+      landing route", no de `/chat` específicamente, porque el mismo mecanismo aplica a
+      cualquier destino).
+
+### Fase 9 (WU-9): Smoke E2E + auditoría de CSS muerto
+
+- [x] 9.1 `tests/e2e/shell-and-home.spec.ts` creado:
+      `authenticated_user_sees_shell_and_home_on_root_route` — navbar (`Rol: Analista`),
+      `sidebar-consultas` (`TEKIIO` + `TUS MÓDULOS`), saludo, 2 cards de módulo dentro de
+      `<main>` (evita colisión con los links homónimos del sidebar).
+- [x] 9.2 En el mismo archivo: `module_card_activation_navigates_to_chat` — activa
+      "Agente de Soporte" dentro de `<main>`, confirma `toHaveURL("/chat")`.
+- [x] 9.3 `tests/e2e/unauthenticated.spec.ts` extendido:
+      `unauthenticated_root_visit_redirects_to_login` (sin `loginAs`, `/` → `/login`).
+- [x] 9.4 `specs/frontend-design-system/spec.md` (de este cambio) actualizado con la
+      tabla de registro de bajas **recontada al cierre del lote #4**, no la del lote #1 —
+      ver "Auditoría no-dead-CSS" abajo para el detalle completo y por qué el recuento
+      cambió.
+
+### Task B — corrección de cifra obsoleta en `design.md` (contraste On Primary)
+
+`design.md` (Decisión 1) afirmaba **5.13:1** para el par On Primary/Primary — la cifra
+correcta en espacio hex exacto (`#afe9ef`/`#11646c`). Pero la propia tabla exige volcar
+esos valores como HSL de grados/porcentajes ENTEROS (porque Tailwind envuelve
+`hsl(var(--x))`), y ese redondeo cuesta 0.21 de contraste: lo que el navegador
+efectivamente renderiza es `#aee9ef`/`#11676e` → **4.92:1** (verificado con el mismo
+algoritmo WCAG 2.1 aplicado a ambos espacios de color — independientemente por el
+orquestador y ya reflejado en `app/globals.css`/`tests/unit/token-contrast.test.ts`
+desde el lote 1). Sigue superando el piso normativo real (`m3-dark-root-tokens`,
+≥4.5:1) con 0.42 de margen.
+
+- [x] `design.md` línea 46 (tabla de Decisión 1): `**5.13:1**` → `**4.92:1 shipped**
+      (5.13:1 en el hex exacto — ver nota)`.
+- [x] `design.md` línea 64 (fila `--cta`/`--cta-foreground`): mismo ajuste, hereda de
+      On Primary.
+- [x] Nota explicativa agregada inmediatamente después de la tabla, explicando por qué
+      difieren las dos cifras y remitiendo a `token-contrast.test.ts` como la aserción
+      real (piso normativo ≥4.5:1 sobre el HSL shipped, NO 5.13 re-derivado del hex).
+- **NO se tocó `tests/unit/token-contrast.test.ts`** ni `app/globals.css` — ya
+  documentaban la cifra real (4.92:1/4.93:1, redondeo de decimales de más) desde el
+  lote 1; solo `design.md` estaba desalineado. Se corrigió el documento hacia la
+  realidad shipped, no al revés.
+
+### Task C — defecto preexistente en la infraestructura E2E (`tests/e2e/helpers/auth.ts`), mismo defecto de raíz que Task A
+
+Al escribir `shell-and-home.spec.ts` (Fase 9), el primer RED reveló que la pantalla de
+inicio autenticada no mostraba ninguna card de módulo ni la línea "Rol: Analista" en un
+navegador real, pese a que las 18 pruebas unitarias de la Fase 7 pasaban en verde. Causa
+raíz: `stores/authStore.ts::setSession` SOLO lee el claim `roles_json` (string JSON) —
+exactamente el mismo defecto que **Task A** (lote 2→3) reparó en
+`tests/unit/lib/auth/useCan.test.ts`. `tests/e2e/helpers/auth.ts::buildMockJwt`
+construía el JWT mock con `roles: { [projectId]: role }` (un objeto, el formato que
+`setSession` ignora) desde antes de que este cambio existiera — un defecto
+**preexistente**, no introducido por ningún lote de `figma-shell-home-migration`.
+
+**Confirmado preexistente, no causado por este cambio**: antes de aplicar el fix, se
+corrieron dos suites E2E que este cambio NUNCA tocó como control:
+- `analyst-flow.spec.ts::analyst_ve_control_alta_source` — **ya fallaba** (esperaba
+  `add-source-btn` visible+enabled para `analyst`, pero `claims.roles` siempre era `{}`).
+- `token-storage.spec.ts::login_programatico_configura_claims_por_rol` — **ya fallaba**
+  (`expect(claims.roles["proj-1"]).toBe("viewer")` recibía `undefined`).
+
+**Reparación**: `buildMockJwt` ahora construye `roles_json: JSON.stringify({ [projectId]: role })`,
+el mismo formato que emite el realm/backend real (`_parse_roles`). Documentado en el
+propio archivo con referencia cruzada a Task A.
+
+**Efecto de la reparación** (`npx playwright test`, Chromium real, servidor propio vía
+`npm run build && npm run start`):
+- `shell-and-home.spec.ts`: **2/2 passed** (mis 2 tests nuevos, Fase 9).
+- `unauthenticated.spec.ts`: **4/4 passed** (3 preexistentes + mi test nuevo de la
+  Fase 9).
+- `token-storage.spec.ts::login_programatico_configura_claims_por_rol`: pasó a
+  **verde** (antes rojo, defecto preexistente reparado).
+- `analyst-flow.spec.ts::analyst_ve_control_alta_source`: pasó a **verde** (antes
+  rojo, mismo defecto preexistente reparado).
+- `analyst-flow.spec.ts` (los otros 3 tests) y `viewer-flow.spec.ts::viewer_puede_preguntar_y_ver_respuesta`:
+  **siguen en rojo — por una causa DISTINTA, no relacionada con `roles_json` ni con
+  ningún lote de este cambio.** Ver "Hallazgo fuera de alcance" abajo.
+
+### Hallazgo fuera de alcance — `app/(app)/chat/page.tsx` nunca renderiza el combobox de proyecto con un solo `project_id`
+
+`app/(app)/chat/page.tsx` (línea 74, **archivo no tocado por ningún lote de este
+cambio** — cero diferencia contra `dev`) solo monta `<ProjectSelector>` (el `<select>`)
+cuando `projectIds.length > 1`; con exactamente un proyecto muestra un `<p>` de solo
+texto ("Proyecto: X") sin ningún elemento `role="combobox"`. `loginAs(page, { role,
+projectId: "proj-1" })` (el helper estándar de todo el suite E2E) siempre produce
+`project_ids: ["proj-1"]` — un solo proyecto — así que **cualquier** test E2E que
+llame `page.getByRole("combobox")` tras un `loginAs` de un solo proyecto falla, con
+total independencia del fix de `roles_json` de arriba: la condición
+`projectIds.length > 1` es puramente sintáctica sobre un array de longitud 1, no
+depende de qué haya dentro de `roles`. Afecta:
+`analyst-flow.spec.ts::analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence`,
+`::confidence_badge_verde_para_confidence_alto`, `::post_query_envia_authorization_bearer`,
+`viewer-flow.spec.ts::viewer_puede_preguntar_y_ver_respuesta`.
+
+**No reparado en este lote** — deliberadamente fuera de alcance:
+`app/(app)/chat/page.tsx` no aparece en la tabla "Cambios de archivos" de `design.md`,
+ninguna tarea de `tasks.md` (Fases 0-9) lo nombra, y el hard constraint #3 de este lote
+("no tocar el mecanismo de autenticación más allá del destino del redirect en la
+Fase 8") refuerza la intención general de no expandir el alcance a rutas no asignadas.
+Es la primera vez que `npm run test:e2e` corre para todo el suite desde que la Fase 6
+reescribió el shell (los lotes 2 y 3 diferían la corrida explícitamente); este hallazgo
+es exactamente lo que esa corrida final existe para exponer — se reporta con honestidad
+en vez de filtrarlo. Queda para un lote/PR futuro dueño de `/chat` decidir si el fix es
+en el componente (usar el combobox también con un solo proyecto) o en los tests E2E
+(usar 2+ `project_ids` en `loginAs`).
+
+## Auditoría no-dead-CSS (Fase 9, task 9.4) — recuento final
+
+El prompt de este lote pidió re-verificar el conteo de `--nav`/`--cta`/`--cta-hover`
+ahora que la Fase 6 eliminó `app/(app)/layout.tsx` y generalizó `AppNav.tsx`. Grep
+completo sobre `app/`, `components/`, `lib/` (excluye tests):
+
+| Token | Consumidores vivos AHORA (file:line) | ¿Bajó a cero? |
+|---|---|---|
+| `--nav`/`--nav-foreground` | `components/molecules/AppNav.tsx:79`, `components/organisms/ChatPanel.tsx:125,149`, `components/organisms/UserMenuClient.tsx:106` — **4 sitios, 3 archivos** | **No.** `AppNav.tsx:79` y `UserMenuClient.tsx:106` YA existían antes de la Fase 6 (confirmado por `git diff HEAD~1`) — el registro del lote #1/#3 solo había contabilizado `ChatPanel.tsx`, un recuento incompleto, no una reducción real |
+| `--cta`/`--cta-foreground`/`--cta-hover` | `login/page.tsx:102`, `DuplicateNameDialog.tsx:193`, `ChatComposer.tsx:74-75`, `CreateSourceForm.tsx:731` — **5 ocurrencias, 4 archivos** | **No.** El registro previo tampoco había nombrado `DuplicateNameDialog.tsx` |
+| `--danger`/`--danger-foreground` | 14 ocurrencias en 8 archivos (sin cambios) | No — sin cambios, pendiente de sign-off de diseño como siempre |
+
+**Conclusión: ningún alias transicional llegó a cero consumidores.** El total agregado
+`--nav` + `--cta` (9 ocurrencias en 7 archivos: `AppNav.tsx`, `ChatPanel.tsx`,
+`UserMenuClient.tsx`, `login/page.tsx`, `DuplicateNameDialog.tsx`, `ChatComposer.tsx`,
+`CreateSourceForm.tsx`) coincide exactamente con el "9 live call sites across 7 files"
+que motivó mantenerlos como alias en el lote #1 — el reskin del shell reordenó CUÁLES
+archivos son consumidores (perdió a `app/(app)/layout.tsx`, que la Fase 6 reescribió sin
+`--nav*`) sin reducir el total. **No se eliminó ningún token ni alias en este lote.**
+La tabla completa, con la explicación de por qué el recuento cambió respecto de lotes
+anteriores, vive en `specs/frontend-design-system/spec.md` (requirement
+`no-dead-css-ledger`, sección "Registro de bajas") — `token-ledger.test.ts` es el gate
+ejecutable real; sigue en verde (35/35 en la corrida enfocada, confirmado también en la
+suite completa).
+
+**Confirmado**: el allowlist temporal de `AppNav.tsx:53,54` en
+`tests/unit/no-hardcoded-colors.test.ts` sigue vacío (`ALLOWLIST = {}`) — se vació
+correctamente en el lote 3 (tarea 6.7) cuando esas líneas se eliminaron; no quedó
+ninguna entrada obsoleta.
+
+## Tareas pendientes
+
+**Ninguna.** 52/52 tareas de `tasks.md` marcadas `[x]`. Fases 0-9 completas.
+
+## TDD Cycle Evidence
+
+| Tarea | RED (test escrito primero, falla por la razón correcta) | GREEN (implementación, test pasa) | REFACTOR |
+|---|---|---|---|
+| 1.1 | 6 tests nuevos en `tokens.test.ts` corridos contra el `:root` claro original → 5 fallaron (uno de los 6, `test_elevation_1_utility_combines_both_shadow_layers`, se escribió en una segunda pasada tras detectar que se me había colado la implementación de `boxShadow['m3-1']` antes que su test — revertí `tailwind.config.ts` temporalmente, confirmé el fallo, y recién después restauré la implementación) | 6/6 verdes tras 1.4/1.5 | Ninguno — regex de análisis estático, sin duplicación a limpiar |
+| 1.2 | `token-contrast.test.ts` corrido contra el `:root` claro original → 5/12 fallaron (destructive/warning ratio, accent ratio, input/card ratio, valor exacto de on-primary, distinción border/input) | 12/12 verdes tras 1.4 | Se ajustó el umbral del test de on-primary de "5.13:1 exacto" a "≥4.5:1" tras detectar que el propio redondeo HSL de `design.md` (no un error de implementación) produce 4.93:1 real — ver Desviaciones |
+| 1.3 | `token-ledger.test.ts` corrido contra el `:root` claro original → 2/2 fallaron (cero alias `var()` presentes) | 2/2 verdes tras 1.4 | Ninguno |
+| 1.4 | — (GREEN de 1.1/1.2/1.3) | `app/globals.css` reescrito completo | Ninguno |
+| 1.5 | — (GREEN de 1.1) | `tailwind.config.ts`: `fontSize`, `borderRadius['2xl']`, `boxShadow['m3-1']` agregados | Ninguno |
+| 2.1 | `root-layout.test.tsx` corrido contra `Inter` original → 1/1 falló | 1/1 verde tras 2.2 | Ninguno |
+| 2.2 | — (GREEN de 2.1) | `app/layout.tsx`: `Wix_Madefor_Text` reemplaza `Inter` | Ninguno |
+| 3.1 | `no-hardcoded-colors.test.ts` corrido contra los 8 archivos sin parchear → `test_no_hardcoded_color_literals_remain` falló listando **25 líneas** (30 ocurrencias — varias líneas tienen 2 literales) en los 8 archivos exactos; el segundo test (allowlist scoping) pasó desde el inicio porque no depende del estado de los 8 archivos | 2/2 verdes tras 3.2 | Ninguno |
+| 3.2 | — (GREEN de 3.1) | 8 archivos parchados, literal→token, sin tocar markup/comportamiento (ver tabla de mapeo) | Ninguno — cada línea es una sustitución mecánica de clase |
+| 4.1 | `modules.test.ts` corrido sin `lib/navigation/modules.ts` → falla de resolución de import (`Failed to resolve import "@/lib/navigation/modules"`) | 2/2 verdes tras 4.5 | Ninguno |
+| 4.2 | `useCan.test.ts` (bloque `canDoAnywhere`) corrido sin la función → `TypeError: canDoAnywhere is not a function` en los 3 tests nuevos; los 9 tests preexistentes de `canDo` siguieron en verde (aditivo, sin romper nada) | 12/12 verdes tras 4.6 (9 preexistentes + 3 nuevos) | Al escribir el RED se detectó que mi primer borrador de los 3 tests usaba `roles: {...}` directo en el JWT en vez de `roles_json` (string JSON) — `authStore.setSession` SOLO lee `roles_json` (línea 132 de `stores/authStore.ts`), así que `roles: {...}` deja `claims.roles = {}` siempre y el test habría sido vacuamente verde sin probar nada real. Corregido antes de considerar el RED válido. |
+| 4.3 | `displayName.test.ts` corrido sin `lib/auth/displayName.ts` → falla de resolución de import | 2/2 verdes tras 4.7 | Ninguno |
+| 4.4 | `roleLabel.test.ts` corrido sin `lib/auth/roleLabel.ts` → falla de resolución de import | 6/6 verdes tras 4.8 | Ninguno |
+| 4.5 | — (GREEN de 4.1) | `lib/navigation/modules.ts` creado | Ninguno |
+| 4.6 | — (GREEN de 4.2) | `lib/auth/useCan.ts`: `canDoAnywhere`/`useCanAnywhere` agregados | Ninguno |
+| 4.7 | — (GREEN de 4.3) | `lib/auth/displayName.ts` creado | Ninguno |
+| 4.8 | — (GREEN de 4.4) | `lib/auth/roleLabel.ts` creado | Ninguno |
+| Task A | `useCan.test.ts` corrido con los 2 tests reparados (`roles_json`) contra el `useCan.ts` SIN modificar → **15/15 verdes** (confirma que el chequeo de membresía real ya era correcto). Mutación: se comentó el chequeo de membresía en `canDo` → `test_use_can_returns_false_when_role_present_but_not_member` pasó a RED (`expected true to be false`), el otro test reparado siguió en verde (no depende de esa línea) | 15/15 verdes tras restaurar `canDo` sin cambios (verificado por `git diff` — 0 diferencia neta salvo el aditivo de 4.6) | N/A — no era una implementación nueva, era una reparación de fixture de test |
+| 5.1/5.2 | `text-field.test.tsx` corrido sin `components/ui/text-field.tsx` → `Failed to resolve import "@/components/ui/text-field"`, 0 tests corridos (fallo de resolución, no de aserción) | 8/8 verdes tras 5.3 | Ninguno |
+| 5.3 | — (GREEN de 5.1/5.2) | `components/ui/text-field.tsx` creado | Ninguno |
+| 6.1 | `AppNav.test.tsx` extendido corrido contra el `AppNav.tsx` sin generalizar → 4/4 nuevos fallaron (icono ausente, sin clase `flex-col` en vertical, `text-white` seguía presente); los 8 tests originales permanecieron en verde durante el RED | 12/12 verdes tras 6.7 | Se cambió `key={item.href}` a `key={`${item.href}-${item.label}`}` — el registro de módulos (Fase 4) apunta 2 módulos distintos al mismo `href` (`/chat`), lo que habría producido una React duplicate-key warning real la primera vez que `AppSidebarClient` renderizara el registro completo. No estaba en el test RED explícito pero es una consecuencia directa y verificada del mismo cambio (icon+orientation habilitan el consumo real del registro) |
+| 6.2 | `AppSidebar.test.tsx` corrido sin `components/organisms/AppSidebar.tsx` → falla de resolución de import | 2/2 verdes tras la creación del componente | Ninguno |
+| 6.3 | `AppTopBar.test.tsx` corrido sin `AppTopBarClient.tsx` → falla de resolución de import | 2/2 verdes tras crear `AppTopBar.tsx` + `AppTopBarClient.tsx` | Ninguno |
+| 6.4 | `UserIdentityBlock.test.tsx` corrido sin el componente → falla de resolución de import | 3/3 verdes tras crearlo | Ninguno |
+| 6.5/6.12 | `UserMenuClient.test.tsx` con las 3 aserciones actualizadas a 2 caracteres + 1 test nuevo, corrido contra el `getInitial` de 1 carácter sin modificar → **4/4 fallaron** (`"A"` recibido donde se esperaba `"AG"`, etc.) | 10/10 verdes tras 6.12 (`getInitials` + import de `lib/auth/displayName.ts`) | Ninguno — el propio cambio de nombre/firma de la función ya era el refactor pedido por la tarea |
+| 6.6/6.13 | `app-layout.test.tsx` corrido contra el `app/(app)/layout.tsx` viejo (header navy, `AuthGuard` solo alrededor de `<main>`) → **2/2 fallaron**: el test "no autenticado" falló porque el wordmark/topbar viejo SIEMPRE renderizaba (no dependía de `AuthGuard`); el test "autenticado" falló porque no existía `TUS MÓDULOS` | 2/2 verdes tras 6.13 | Ninguno |
+| 6.7 (allowlist) | `no-hardcoded-colors.test.ts`, segundo test reescrito para afirmar `ALLOWLIST` vacío, corrido contra el `ALLOWLIST` de 1 entrada (lote 2) sin modificar → falló (`expected [...] to deeply equal []`) | 2/2 verdes tras vaciar `ALLOWLIST` a `{}` en el mismo commit que 6.7 quita los 2 literales de `AppNav.tsx` | Ninguno |
+| 7.1 | `root-layout.test.tsx` — nuevo escenario corrido con `app/page.tsx` aún presente → `expected true to be false` (colisión de ruta todavía sin resolver) | 7/7 verdes tras 7.6 | Ninguno |
+| 7.2 | `home-page.test.tsx` creado, corrido sin `app/(app)/page.tsx` → `Failed to resolve import "@/app/(app)/page"` | 2/2 verdes tras 7.6/7.7/7.8/7.9/7.10/7.11; ajuste intermedio: el primer GREEN falló por `getMultipleElementsFoundError` en `getByRole("link", {name: /Agente de Soporte/i})` (el sidebar YA renderiza el mismo label como link) — se corrigió escopando la aserción a `within(screen.getByRole("main"))`, sin tocar la implementación | Se ajustó el propio test (scoping a `<main>`), no la implementación — el duplicado es intencional (sidebar + card comparten el mismo registro, design.md Decisión 4) |
+| 7.3 | `GreetingHeader.test.tsx` creado sin `components/molecules/GreetingHeader.tsx` → falla de resolución de import | 3/3 verdes tras 7.9 | Ninguno |
+| 7.4 | `ModuleCardList.test.tsx` creado sin `components/molecules/ModuleCardList.tsx` → falla de resolución de import | 3/3 verdes tras 7.10 | Ninguno |
+| 7.5 | `ModuleCard.test.tsx` creado sin `components/atoms/ModuleCard.tsx` → falla de resolución de import | 3/3 verdes tras 7.11 | Ninguno |
+| 7.6-7.11 | — (GREEN de 7.1-7.5) | `app/page.tsx` eliminado; `app/(app)/page.tsx`, `HomeClient.tsx`, `GreetingHeader.tsx`, `ModuleCardList.tsx`, `ModuleCard.tsx` creados en la misma unidad (la eliminación y la creación del reemplazo son un solo commit lógico — dos páginas resolviendo a `/` es un error de build) | Ninguno |
+| 8.1 | `oidc.test.ts` con el test renombrado/actualizado (`router.push('/')`) corrido contra `oidc.ts` SIN modificar → `expected "vi.fn()" to be called with ['/'], received ['/chat']` | 23/23 verdes tras 8.2 | Ninguno |
+| 8.2 | — (GREEN de 8.1) | `lib/auth/oidc.ts`: `push("/chat")` → `push("/")` + docstring actualizado | Ninguno |
+| 9.1/9.2 | `shell-and-home.spec.ts` creado, corrido contra `Chromium` real (servidor propio) → **ambos tests fallaron por la razón correcta**: `getByText("Rol: Analista")` y el link "Agente de Soporte" dentro de `<main>` no existían — la captura de accesibilidad mostró `¡Hola, u-analyst!` (el fallback a `sub`, name/email ausentes en el mock) y CERO cards de módulo, porque `claims.roles` llegaba `{}` (Task C, ver abajo) | 2/2 verdes tras reparar `tests/e2e/helpers/auth.ts::buildMockJwt` (Task C) — NINGÚN cambio de producción fue necesario, el defecto vivía enteramente en el fixture E2E | Ninguno — mismo patrón que Task A: el RED llevó directo a un defecto de fixture, no de producción |
+| 9.3 | `unauthenticated.spec.ts` extendido, corrido contra el `app/page.tsx` ya eliminado (Fase 7 ya en GREEN) → pasó en el primer intento porque `AuthGuard` ya envolvía `(app)/page.tsx` desde la Fase 6/7; se confirmó que el mismo test HABRÍA fallado contra el `app/page.tsx` pre-Fase-7 (ese archivo vivía fuera de `(app)/`, sin `AuthGuard`) por inspección de código, no por re-ejecución retroactiva | 4/4 verdes (3 preexistentes + 1 nuevo) | Ninguno |
+| 9.4 | — (documentación, sin ciclo RED/GREEN — ver "Tareas sin verificación automatizada") | Tabla de registro de bajas recontada agregada a `specs/frontend-design-system/spec.md` | Ninguno |
+| Task B | — (corrección de documentación, sin ciclo RED/GREEN — `design.md` no tiene test propio; el test real, `token-contrast.test.ts`, ya estaba en verde desde el lote 1 y no se tocó) | `design.md` actualizado a la cifra shipped real (4.92:1) + nota explicativa | Ninguno |
+| Task C | `analyst-flow.spec.ts::analyst_ve_control_alta_source` y `token-storage.spec.ts::login_programatico_configura_claims_por_rol` corridos como control ANTES del fix, contra `buildMockJwt` sin modificar → **ambos ya fallaban** (confirma defecto preexistente, no introducido por Fase 9) | Tras el fix (`roles_json`): ambos pasaron a verde, más los 2 tests nuevos de 9.1/9.2 | N/A — reparación de fixture E2E, mismo patrón que Task A |
+
+## Work Unit Evidence
+
+### WU-1 — Fundación de tokens
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- tokens token-contrast token-ledger` → **35/35 passed** (3 archivos) tras GREEN; antes de GREEN, 9/47 fallaban por la razón correcta (5 en tokens, 5 en token-contrast [ajustado a 4 tras fix de umbral], 2 en token-ledger — ver tabla TDD arriba para el desglose exacto por archivo) |
+| Runtime harness | N/A — solo análisis estático (lectura de archivo + regex + cómputo WCAG en el propio test, sin componente montado) |
+| Frontera de rollback | 2 archivos: `app/globals.css` + `tailwind.config.ts`. Revert restaura la paleta clara de Tekiio en toda la app |
+
+### WU-2 — Cableado tipográfico
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- root-layout` → **6/6 passed** tras GREEN (5 preexistentes + 1 nuevo) |
+| Runtime harness | N/A — solo análisis estático |
+| Frontera de rollback | 1 archivo: `app/layout.tsx` |
+
+### WU-3 — Parche de des-hardcodeo
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- no-hardcoded-colors login-page SourceTypeSelector ProjectSelector SourceConfigFields ChatComposer ChatPanel CreateSourceForm` → **121 passed, 2 skipped** (8 archivos de test); antes de GREEN, `no-hardcoded-colors` fallaba 1/2 listando 25 líneas ofensoras |
+| Runtime harness | N/A — sin cambio de comportamiento, solo nombres de clase; las 8 suites preexistentes (que sí montan los componentes) pasaron sin ninguna edición |
+| Frontera de rollback | 8 ediciones mecánicas de `className` + 1 archivo de test nuevo (`no-hardcoded-colors.test.ts`) |
+
+### WU-4 — Registro de módulos + `canDoAnywhere` + `displayName` + `roleLabel`
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- modules useCan displayName roleLabel` → **25 passed** (5 archivos: `modules.test.ts`, `useCan.test.ts`, `useCan.hook.test.tsx`, `displayName.test.ts`, `roleLabel.test.ts`) |
+| Runtime harness | N/A — funciones puras, sin sitio de render todavía (los 4 archivos nuevos no tienen consumidores hasta la Fase 6/7) |
+| Frontera de rollback | 4 archivos nuevos (`lib/navigation/modules.ts`, `lib/auth/displayName.ts`, `lib/auth/roleLabel.ts`, + los tests) + 1 export aditivo en `lib/auth/useCan.ts` (`canDoAnywhere`/`useCanAnywhere`, no toca `canDo`/`useCan` existentes) |
+
+### Task A — Reparación de tests vacuamente verdes (`useCan.test.ts`)
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- useCan` → **15/15 passed** (2 archivos) tras la reparación, contra el `useCan.ts` SIN modificar |
+| Runtime harness | Mutación deliberada de `canDo` (comentar el chequeo de membresía) → el test reparado pasó a RED por la razón correcta; se restauró la implementación y se re-confirmó GREEN. Documentado en TDD Cycle Evidence arriba. `git diff lib/auth/useCan.ts` confirmó 0 diferencia neta salvo el aditivo ya existente de 4.6 |
+| Frontera de rollback | 1 archivo de test (`tests/unit/lib/auth/useCan.test.ts`, 2 líneas cambiadas: `roles: {...}` → `roles_json: JSON.stringify({...})`). Cero cambios de producción — la reparación vive enteramente en el fixture del test |
+
+### WU-5 — Primitivo `TextField`
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- text-field` → **8/8 passed**; antes de GREEN, 0 tests corrían (fallo de resolución de import) |
+| Runtime harness | N/A — cero consumidores, confirmado por el propio test 5.2 (grep sobre los 6 call sites legacy) |
+| Frontera de rollback | 2 archivos nuevos: `components/ui/text-field.tsx` + su test. Cero archivos existentes tocados |
+
+### WU-6 — Shell (layout, sidebar, topbar, `AppNav` generalizado)
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- AppNav AppSidebar AppTopBar UserIdentityBlock UserMenuClient app-layout no-hardcoded-colors` → **33/33 passed** (7 archivos) |
+| Runtime harness | `npm run build` (`next build`) → **compiló exitosamente**, 11/11 páginas estáticas generadas, sin errores de tipo ni de build; el mismo warning preexistente de lint (`chat/page.tsx:50`). **NO se ejecutó** `npm run dev` + navegación manual en browser real (autenticado/anónimo) — este agente no tiene acceso a un navegador interactivo. `next build` es la evidencia de runtime más fuerte disponible en este entorno: compila TODAS las rutas, valida los límites Server/Client Component (`AppLayout` server importando `AppSidebarClient`/`AppTopBarClient`/`AuthGuard` client), y habría fallado si `AppNavClient` siguiera importado desde algún lado tras su eliminación. La navegación manual en browser queda como verificación pendiente antes de merge — señalada explícitamente, no asumida como hecha |
+| Frontera de rollback | `app/(app)/layout.tsx` (reescrito) + `components/molecules/AppNavClient.tsx` (eliminado) + 6 archivos nuevos (`AppSidebar.tsx`, `AppSidebarClient.tsx`, `AppTopBar.tsx`, `AppTopBarClient.tsx`, `UserIdentityBlock.tsx`) + 2 archivos modificados (`AppNav.tsx`, `UserMenuClient.tsx`) + 2 archivos de test modificados/creados. Revert restaura el header navy de 56px y el `AppNavClient` original |
+
+### WU-7 — Inicio (`(app)/page.tsx`, saludo, cards)
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- root-layout home-page GreetingHeader ModuleCardList ModuleCard` → **18/18 passed** (5 archivos) |
+| Runtime harness | `npm run build` → compiló exitosamente, 11/11 páginas, `/` es ahora `ƒ /` (dynamic, servida por `(app)/page.tsx`) — sin colisión de ruta con `app/page.tsx` (verificado por la ausencia total de error de build, que es exactamente cómo Next.js reporta esa colisión). Complementado por `shell-and-home.spec.ts` (Chromium real, ver WU-9) — la navegación manual en browser sigue señalada como pendiente (Desviación #7 del lote 3, sin cambios) |
+| Frontera de rollback | elimina `app/(app)/page.tsx`, `HomeClient.tsx`, `GreetingHeader.tsx`, `ModuleCardList.tsx`, `ModuleCard.tsx` + sus tests; restaura `app/page.tsx` (`redirect("/chat")`) |
+
+### WU-8 — Aterrizaje post-login → `/`
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- oidc` → **23/23 passed** |
+| Runtime harness | Cubierto por `shell-and-home.spec.ts` (WU-9) — no de forma directa (ningún test E2E ejecuta el flujo OIDC completo, que requeriría un IdP real), pero sí indirectamente: los tests E2E inyectan sesión y navegan a `/`, confirmando que `/` es un destino válido y protegido, que es la mitad observable del cambio de `handleCallback` |
+| Frontera de rollback | 1 línea de producción (`lib/auth/oidc.ts`) + 1 test actualizado in place (`oidc.test.ts`, mismo nombre de escenario, nueva aserción) |
+
+### WU-9 — Smoke E2E + auditoría de CSS muerto
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npx playwright test shell-and-home.spec.ts unauthenticated.spec.ts` → **6/6 passed** (Chromium real, servidor propio vía `npm run build && npm run start`) |
+| Runtime harness | Playwright real (Chromium), tal como pide `tasks.md` — no un proxy. Además se corrió como control/regresión `analyst-flow.spec.ts`, `token-storage.spec.ts`, `viewer-flow.spec.ts` completos: **12 passed, 4 failed** — los 4 fallos son un defecto preexistente NO relacionado con este cambio (`app/(app)/chat/page.tsx`, `projectIds.length > 1`, ver "Hallazgo fuera de alcance" arriba), confirmado no causado por ningún lote de `figma-shell-home-migration` |
+| Frontera de rollback | 2 archivos de test nuevos/extendidos (`shell-and-home.spec.ts`, `unauthenticated.spec.ts`) + 1 archivo de infraestructura E2E reparado (`tests/e2e/helpers/auth.ts`, Task C) + 1 archivo de spec de este cambio actualizado (`specs/frontend-design-system/spec.md`, tabla de registro de bajas) |
+
+## Comando final del lote 2
+
+`npm run test -- no-hardcoded-colors login-page SourceTypeSelector ProjectSelector SourceConfigFields ChatComposer ChatPanel CreateSourceForm` → **121 passed, 2 skipped** (8 archivos).
+`npm run test -- modules useCan displayName roleLabel` → **25 passed** (5 archivos).
+`npm run typecheck` → limpio (sin errores).
+`npm run lint` → limpio (0 errores; el mismo warning preexistente y no relacionado en
+`app/(app)/chat/page.tsx:50` — `react-hooks/exhaustive-deps`, archivo no tocado por este lote
+tampoco).
+
+## Comando final del lote 3
+
+`npm run test -- useCan` → **15/15 passed** (2 archivos) — Task A.
+`npm run test -- text-field` → **8/8 passed** (1 archivo) — Fase 5.
+`npm run test -- AppNav AppSidebar AppTopBar UserIdentityBlock UserMenuClient app-layout no-hardcoded-colors` → **33/33 passed** (7 archivos) — Fase 6.
+`npm run typecheck` → limpio (sin errores).
+`npm run lint` → limpio (0 errores; el mismo warning preexistente en
+`app/(app)/chat/page.tsx:50`, archivo no tocado por este lote).
+`npm run build` (`next build`) → compiló exitosamente, 11/11 páginas estáticas, usado como
+proxy de runtime harness para WU-6 (ver Work Unit Evidence).
+
+No se corrió la suite completa (`npm run test` sin filtro) ni `npm run test:e2e` — eso es
+responsabilidad del lote final por directiva explícita de costo.
+
+## Comando final del lote 4 (gate autoritativo, corrido UNA sola vez)
+
+Orden exacto pedido por el orquestador, desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.** (se limpió `.next/` antes de correrlo — tenía
+   un artefacto stale de una build anterior que referenciaba el ya eliminado `app/page.tsx`;
+   sin eso, `tsc` reportaba 2 errores fantasma sobre un archivo generado, no sobre código
+   fuente real).
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo no tocado por
+   ningún lote de este cambio) — idéntico al de los lotes 2 y 3.
+3. `npm run test` (suite completa, SIN filtro) → **61 archivos de test passed, 559 passed
+   + 2 skipped (561 total), 0 failed.** Primera vez que corre la suite completa en este
+   cambio — no surgió ningún fallo en archivos que los lotes anteriores no habían corrido.
+4. `npm run build` (`next build`) → **compiló exitosamente.** 11/11 páginas estáticas
+   generadas, `Route (app)` lista `/` como `ƒ` (dynamic) sin ningún error de colisión de
+   ruta — la prueba de que eliminar `app/page.tsx` en la misma unidad que crear
+   `app/(app)/page.tsx` (constraint duro de la Fase 7) funcionó.
+
+**`npm run test:e2e` (Playwright, intento explícito porque el `webServer` de
+`playwright.config.ts` levanta su propio servidor vía `npm run build && npm run start` —
+no requiere infraestructura externa)**:
+
+- `shell-and-home.spec.ts` + `unauthenticated.spec.ts` (los archivos que este lote creó o
+  extendió): **6/6 passed.**
+- Regresión completa corrida como control: `analyst-flow.spec.ts` + `token-storage.spec.ts`
+  + `viewer-flow.spec.ts`: **12 passed, 4 failed** — los 4 fallos son un defecto
+  preexistente en `app/(app)/chat/page.tsx` (gating del combobox de proyecto con un solo
+  `project_id`), confirmado NO causado por ningún lote de `figma-shell-home-migration`
+  (archivo con cero diferencia contra `dev`, condición puramente sintáctica sobre la
+  longitud del array de proyectos del mock, independiente de `roles`/`roles_json`) — ver
+  "Hallazgo fuera de alcance" arriba para el detalle completo y la atribución.
+- **No se corrió `analyst-flow.spec.ts`/`viewer-flow.spec.ts`/`token-storage.spec.ts`
+  como parte del gate final "oficial"** (el prompt solo pedía intentar `test:e2e`, sin
+  especificar qué subset) — se corrieron como control deliberado para distinguir "yo lo
+  rompí" de "esto ya estaba roto", no como un requisito de las Fases 7-9. El subset
+  directamente entregado por este lote (`shell-and-home` + `unauthenticated`) está 100%
+  verde.
+
+**Ningún gate se reporta en verde falsamente.** El resultado final: typecheck limpio,
+lint limpio (0 errores), suite unitaria completa 100% verde, build exitoso, y el E2E que
+este lote entrega 100% verde — con un hallazgo honesto y explícito de un defecto
+preexistente no relacionado, en vez de filtrarlo.
+
+## Tabla de mapeo literal→token (Fase 3, referencia para futuros lotes/auditoría)
+
+| Archivo:línea | Literal original | Token nuevo | Categoría |
+|---|---|---|---|
+| `sources/page.tsx:47` | `text-gray-900` | `text-foreground` | texto alta énfasis |
+| `sources/page.tsx:51` | `text-gray-700` | `text-foreground` | label |
+| `login/page.tsx:82` | `text-gray-600` | `text-muted-foreground` | texto secundario |
+| `SourceTypeSelector.tsx:57` | `text-gray-700` | `text-foreground` | label |
+| `SourceTypeSelector.tsx:66` | `border-gray-300 bg-white` (`<select>`) | `border-input bg-background` | control de formulario |
+| `ProjectSelector.tsx:35` | `text-gray-500` | `text-muted-foreground` | texto secundario |
+| `ProjectSelector.tsx:43` | `border-gray-300 bg-white` (`<select>`) | `border-input bg-background` | control de formulario |
+| `SourceConfigFields.tsx:80,186,224` | `text-gray-700` | `text-foreground` | label ×3 |
+| `SourceConfigFields.tsx:90` | `border-gray-300` (`<input>`) | `border-input` | control de formulario |
+| `SourceConfigFields.tsx:195` | `border-gray-300 bg-white` (`<select>`) | `border-input bg-background` | control de formulario |
+| `SourceConfigFields.tsx:232` | `text-gray-700` (`<input type=file>`) | `text-foreground` | texto de control nativo |
+| `ChatComposer.tsx:63` | `border-gray-300` (`<input>`) | `border-input` | control de formulario |
+| `ChatComposer.tsx:90` | `border-gray-300 ... text-gray-600` (botón "Nuevo chat") | `border-input ... text-foreground` | botón outline — alineado byte a byte con el patrón ya existente en `DeleteConfirmDialog.tsx:156`/`DuplicateNameDialog.tsx:172,182` |
+| `ChatComposer.tsx:91` | `hover:bg-gray-50` | `hover:bg-muted` | hover de botón outline (mismo patrón) |
+| `ChatPanel.tsx:152` | `bg-white ... border-gray-100` (burbuja "escribiendo") | `bg-card ... border-border` | contenedor decorativo — mismo patrón que `MessageBubble.tsx:185` |
+| `ChatPanel.tsx:154-156` | `bg-gray-400` ×3 (puntos animados) | `bg-muted-foreground` ×3 | dot indicator — mismo patrón que `DocumentsSidebar.tsx:67` (`DOT_CLASSES.muted`) |
+| `ChatPanel.tsx:158` | `text-gray-400` | `text-muted-foreground` | texto secundario |
+| `CreateSourceForm.tsx:339,348` | `text-gray-500` | `text-muted-foreground` | texto secundario ×2 |
+| `CreateSourceForm.tsx:613` | `text-gray-900` | `text-foreground` | texto alta énfasis |
+| `CreateSourceForm.tsx:640` | `text-gray-700` | `text-foreground` | label |
+
+Regla aplicada consistentemente: bordes de **controles de formulario reales** (`<input>`,
+`<select>`, botones interactivos) → `border-input` (Outline, ≥3:1 WCAG 1.4.11); bordes de
+**contenedores decorativos** (burbujas, tarjetas) → `border-border` (Outline Variant, 1.77:1,
+deliberadamente bajo el piso interactivo). Verificado contra los usos ya existentes en el
+código (`DeleteConfirmDialog.tsx`, `DuplicateNameDialog.tsx`, `MessageBubble.tsx`,
+`DocumentsSidebar.tsx`) en vez de adivinar — ninguno de esos 4 archivos fue tocado, solo
+usado como referencia de convención. Los focus rings `indigo-500`/`blue-500` en
+`SourceTypeSelector.tsx`, `ProjectSelector.tsx` y `SourceConfigFields.tsx` NO se tocaron —
+no están en el patrón `bg-white|border-gray-*|text-gray-*|bg-gray-*|hover:bg-gray-*` de este
+parche (fuera de alcance, evita scope creep).
+
+## Registro de bajas — tokens transicionales (borrador, formalización en Fase 9 / tarea 9.4)
+
+Implementados como alias `var()` en `app/globals.css` (nunca tripleta duplicada), confirmados
+con consumidores vivos reales por `token-ledger.test.ts`:
+
+| Token | Alias target | Consumidores vivos confirmados (file:line) | Baja prevista |
+|---|---|---|---|
+| `--nav` / `--nav-foreground` | `--card` / `--card-foreground` | `components/organisms/ChatPanel.tsx:125,149` | **Lote #4/#5 (pendiente)**: `app/(app)/layout.tsx` YA NO consume `--nav*` desde este lote — la Fase 6 reescribió el layout con `AppTopBar`/`AppSidebar`, ambos token-driven vía `bg-card`/`border-border`, no vía `--nav*`. El único consumidor vivo restante es `ChatPanel.tsx`. La baja formal (tarea 9.4) debe reflejar esta reducción de 2 a 1 consumidor |
+| `--cta` / `--cta-foreground` / `--cta-hover` | `--primary` / `--primary-foreground` / (derivado, no alias) | `app/(auth)/login/page.tsx:102`, `components/organisms/ChatComposer.tsx:74-75`, `components/organisms/CreateSourceForm.tsx:731`, `components/molecules/DuplicateNameDialog.tsx:193` | Cuando migren `ChatComposer.tsx`, `CreateSourceForm.tsx`, `login/page.tsx` — sin cambios este lote |
+| `--danger` / `--danger-foreground` | `--destructive` / `--destructive-foreground` | `components/atoms/ConfidenceBadge.tsx:85`, `components/molecules/DeleteConfirmDialog.tsx:146,165`, `components/molecules/DuplicateNameDialog.tsx:161`, `components/molecules/SourceConfigFields.tsx:217`, `components/molecules/SourceList.tsx:61,247,278`, `components/organisms/CreateSourceForm.tsx:706,710`, `components/organisms/DocumentsSidebar.tsx:65,238,241`, `components/organisms/SourcesPanel.tsx:145` | Cuando sus consumidores adopten `destructive` — sin cambios este lote |
+
+Esta tabla NO reemplaza la tarea 9.4 (que la formaliza dentro de
+`specs/frontend-design-system/spec.md`); se registra acá para que un lote futuro con
+contexto fresco no tenga que re-derivar los file:line desde cero. `token-ledger.test.ts`
+(Fase 1, ya en verde) es el gate ejecutable real — esta tabla es documentación de apoyo.
+
+## Desviaciones respecto del design
+
+1. **On Primary / Primary real es 4.93:1, no 5.13:1** — `design.md` (Decisión 1) calcula
+   5.13:1 a partir de los hex exactos (`#afe9ef` / `#11646c`). Pero su propia tabla exige
+   volcar esos valores como HSL de números enteros (`186 67% 81%` / `185 73% 25%`) porque
+   Tailwind envuelve `hsl(var(--x))`. Ese redondeo de grados/porcentaje enteros hace que el
+   color renderizado real tenga un contraste de **4.93:1**, no 5.13:1 — verificado con el
+   mismo algoritmo WCAG aplicado a ambos espacios de color (hex exacto vs. HSL redondeado)
+   en `token-contrast.test.ts`. Sigue cumpliendo el requirement normativo real
+   (`m3-dark-root-tokens`: "cada par on-color MUST cumplir ≥4.5:1") con margen. No se
+   inventó precisión decimal adicional no especificada por `design.md` — se usó su tabla
+   HSL literal, y se ajustó el test para verificar el piso normativo (≥4.5:1) en vez de
+   re-derivar la cifra 5.13 que la CSS variable efectivamente entregada no puede alcanzar.
+   **No bloqueante**, pero el orquestador/diseño debería saberlo si en algún momento se
+   decide perseguir la cifra exacta de Figma (requeriría HSL con decimales, ej.
+   `185.5 73.5% 24.9%`, lo cual iría contra el estilo entero de la tabla existente). (lote 1)
+2. **Task 1.1 tenía una laguna**: el test `test_elevation_1_utility_combines_both_shadow_layers`
+   listado en la tarea no se había escrito en la primera pasada, y ya había implementado
+   `boxShadow['m3-1']` en 1.5. Se corrigió antes de cerrar el lote: se revirtió
+   temporalmente el `boxShadow` de `tailwind.config.ts`, se escribió el test, se confirmó
+   RED, y se restauró la implementación. Evidencia en la tabla TDD arriba. (lote 1)
+3. **El regex de `no-hardcoded-colors.test.ts` (3.1) incluye `text-white`, que el requirement
+   `no-hardcoded-color-literals` del spec NO nombra** — la tarea 3.1 en `tasks.md` pide
+   explícitamente "un allowlist explícito y comentado para `AppNav.tsx:53,54` (`text-white`)"
+   y la tarea 6.7 dice "quitando el allowlist temporal de 3.1 (queda vacío)" cuando se
+   eliminen esas líneas en la Fase 6. Un allowlist solo tiene sentido si el patrón escaneado
+   puede matchear esas líneas — así que el test escanea TODO el árbol `.tsx` del proyecto
+   (no solo los 8 archivos) con un patrón que incluye `text-white`, y permite exactamente
+   `AppNav.tsx:53,54` de forma temporal. Verificado por grep dedicado: `text-white` no
+   aparece en ningún otro archivo `.tsx` del proyecto hoy, así que el allowlist es exacto y
+   cerrado. Esto es MÁS estricto que el spec `no-hardcoded-color-literals` (que solo exige
+   los 8 archivos/5 patrones), no más laxo — ningún riesgo de regresión. **No bloqueante**,
+   documentado por transparencia porque el regex real implementado es un superconjunto del
+   que el spec describe literalmente. (lote 2, **resuelto en lote 3** — el allowlist quedó
+   vacío en la tarea 6.7, tal como esta desviación anticipaba)
+4. **Bug propio detectado en el lote 2, corregido en este lote (Task A)**: mi primer borrador
+   de los tests de `canDoAnywhere` (lote 2) pasaba `roles: {...}` directo como claim del JWT
+   (en vez de `roles_json`, el formato real que `authStore.setSession` parsea). Se corrigió
+   ANTES de considerar válido el RED del lote 2. Se señaló entonces que 2 tests preexistentes
+   en el mismo archivo tenían el mismo defecto latente pero estaban fuera de alcance de ese
+   lote. **Este lote (Task A) los repara** — ver sección dedicada arriba con la mutación de
+   prueba que confirma que el segundo test protege un invariante real. (lote 2 → resuelto lote 3)
+5. **`tests/unit/AppTopBar.test.tsx` (tarea 6.3) exercita `AppTopBarClient`, no un `AppTopBar`
+   puro con props directas** — el nombre del archivo en `tasks.md` coincide con el organism
+   `AppTopBar.tsx`, pero el escenario que describe (`GIVEN authStore.claims.roles resuelve a
+   analyst`) solo es observable en la capa que lee el store real. `UserIdentityBlock` (6.4)
+   ya cubre el render puro `{name, roleLabel}` con props explícitas; duplicar esa cobertura
+   en un `AppTopBar.test.tsx` que solo pasara props habría sido redundante y no habría
+   probado la derivación real de `roleLabel` desde `authStore`/`projectStore`. Se optó por
+   testear `AppTopBarClient` en ese archivo, seleccionado precisamente porque es donde el
+   requirement `navbar-replaces-legacy-header` es observable end-to-end, con el mismo patrón
+   de store singleton que `AuthGuard.test.tsx`/`useCan.hook.test.tsx` ya establecen en el
+   proyecto. **No bloqueante** — la cobertura del comportamiento descrito por el spec es
+   completa; la única diferencia es qué símbolo importa el archivo de test. (lote 3)
+6. **`key={item.href}` en `AppNav.tsx` cambiado a `key={`${item.href}-${item.label}`}`,
+   fuera del RED explícito de la tarea 6.1** — el registro de módulos (`MODULE_REGISTRY`,
+   Fase 4) apunta deliberadamente ambos módulos a `/chat` (decisión zanjada 7). Con la clave
+   original basada solo en `href`, el primer render real de `AppSidebarClient` contra el
+   registro completo habría emitido una React duplicate-key warning en consola (no un fallo
+   de test, ya que ningún test montaba el registro completo con `AppNav` hasta este lote).
+   Corregido proactivamente al tocar el mismo archivo para la generalización de icon/orientation.
+   **No bloqueante**, sin cambio de comportamiento observable — solo estabilidad de
+   reconciliación de React. (lote 3)
+7. **Runtime harness de WU-6 usa `next build` en vez de `npm run dev` + navegación manual**
+   — `tasks.md` especifica "manual: `npm run dev` + navegar autenticado y anónimo" como
+   verificación de la Fase 6. Este agente no tiene acceso a un navegador interactivo, así
+   que no puede ejecutar esa navegación. Se usó `npm run build` como el proxy más fuerte
+   disponible: compila TODAS las rutas, valida los límites Server/Client Component (el
+   punto exacto de riesgo de esta fase: `AppLayout` server-component importando client
+   components), y habría fallado si quedara algún import roto tras eliminar `AppNavClient`.
+   **La navegación manual en un navegador real (autenticado y anónimo) sigue pendiente** —
+   señalado explícitamente como verificación previa a merge, no marcado como hecho. (lote 3)
+
+## Riesgos para lotes siguientes
+
+Los riesgos y huecos documentados en `tasks.md` (`HomeClient.tsx` inferido,
+`Property 1=Variant2` de `ModuleCard`, valores derivados de error/warning pendientes de
+sign-off de diseño, asset del wordmark del sidebar) siguen vigentes sin cambios — ninguno es
+responsabilidad de este lote (Fase 5/6).
+
+- **`app/(app)/sources/page.tsx` sin suite unitaria dedicada** — riesgo ya documentado en
+  `tasks.md`; sigue sin resolverse (fuera de alcance de este lote).
+- ~~**Posible defecto latente en 2 tests preexistentes de `useCan.test.ts`**~~ —
+  **RESUELTO en este lote (Task A)**, ver sección dedicada arriba. Confirmado por mutación
+  que el chequeo de membresía real de `canDo` es correcto; el defecto vivía solo en el
+  fixture del test.
+- **`AppSidebarClient.tsx` y `AppTopBarClient.tsx` no tienen suite dedicada** (mismo patrón
+  ya aceptado para `AppNavClient` en lotes anteriores) — su lógica es una composición fina
+  de piezas ya probadas por separado (`visibleModules`, `AppSidebar`, `getDisplayName`,
+  `roleLabel`, `AppTopBar`) y se confirmó por grep/build que compilan y se integran sin
+  errores. Riesgo residual: un test dedicado detectaría una regresión de *wiring* (ej. pasar
+  `claims` en vez de `activeProjectId` por error) que el build no detecta por tipos
+  compatibles. Señalado para que un lote futuro decida si vale la pena agregar cobertura.
+- **`/chat` sigue renderizando dos rieles** (el `AppSidebar` del shell + el `DocumentsSidebar`
+  in-page) — aceptado y ya documentado en `design.md` Decisión 5 como estado transitorio
+  conocido del lote #1 original; **no se "arregló" en este lote** (fuera de alcance, un lote
+  futuro es dueño de la reconciliación).
+- **Navegación manual de la Fase 6 pendiente** — ver Desviación #7. `npm run build` confirma
+  que el shell compila y las rutas se generan; NO confirma que el render visual coincida con
+  Figma ni que el flujo de navegación real (clicks, redirects) funcione en un navegador. Se
+  recomienda verificación manual antes de mergear este cambio.
+- Ninguno de los riesgos anteriores afecta a las Fases 0-4 ya cerradas.
+
+## Contrato de resultado (para el próximo lote)
+
+- `applyState` tras este lote: `ready` — quedan tareas pendientes (Fase 7 en adelante).
+- Próxima fase sugerida para el siguiente `sdd-apply`: Fase 7 (WU-7, Inicio —
+  `app/(app)/page.tsx`, eliminar `app/page.tsx`, `GreetingHeader`, `ModuleCardList`,
+  `ModuleCard`), que depende de la Fase 6 ya cerrada en este lote.
+- El shell (sidebar + topbar) ya reemplaza el header navy de 56px en TODA ruta autenticada
+  (`/chat`, `/sources`, y cualquier futura ruta bajo `(app)/`) — confirmado por
+  `npm run build` generando las 4 rutas dinámicas existentes sin error. `/` sigue sirviendo
+  el redirect legacy de `app/page.tsx` (fuera del grupo `(app)`, por lo tanto sin el shell
+  nuevo) hasta que la Fase 7 lo elimine y cree `app/(app)/page.tsx` — ESO es exactamente el
+  trabajo de la Fase 7, no un defecto de este lote.
+
+## Estado final (lote 4) — riesgos residuales y contrato de cierre
+
+**52/52 tareas de `tasks.md` marcadas `[x]`. Fases 0-9 completas. `applyState`: `all_done`.**
+
+Riesgos que siguen abiertos DELIBERADAMENTE (ninguno es un defecto de este lote, todos
+estaban documentados desde `design.md`/lotes previos, o se descubrieron y se registraron
+explícitamente en este lote sin promoverlos a hechos):
+
+- **`Property 1=Variant2` de `ModuleCard` (tarea 7.11/7.5) sigue sin verificar en
+  Figma** — el orquestador agotó su cupo de llamadas a la herramienta de Figma y no pudo
+  leer `1885:21496`. Se implementó como hover/focus (`elevation-1` + énfasis de
+  contorno), documentado como asunción explícita en el código
+  (`components/atoms/ModuleCard.tsx`) y en el test dedicado. Si resulta ser
+  "seleccionada" o "compacta", el componente gana una prop y las tareas 7.5/7.11 se
+  re-abren — tal como anticipaba `tasks.md`.
+- **Asset del wordmark del sidebar** (pregunta abierta de `design.md`) — sigue
+  renderizado como texto (`TEKIIO`), no como el export SVG que Figma podría tener.
+  Fuera de alcance de las Fases 7-9.
+- **`--destructive`/`--warning` derivados, pendientes de sign-off de diseño** — sin
+  cambios, igual que en todos los lotes anteriores.
+- **`/chat` sigue renderizando dos rieles** (`AppSidebar` del shell + `DocumentsSidebar`
+  in-page) — estado transitorio aceptado en `design.md` Decisión 5, no resuelto por
+  ningún lote de este cambio.
+- **Navegación manual en un navegador real para verificar fidelidad visual contra
+  Figma sigue sin hacerse** — este lote SÍ corrió Playwright contra Chromium real
+  (`shell-and-home.spec.ts`), lo que confirma estructura/comportamiento (el shell
+  renderiza, las cards navegan, el guard protege `/`), pero un test automatizado no
+  puede confirmar que el pixel-fit coincida con el diseño de Figma. Verificación visual
+  manual sigue recomendada antes de mergear.
+- **Hallazgo nuevo, fuera de alcance, NO reparado**: `app/(app)/chat/page.tsx` nunca
+  monta el combobox de selección de proyecto cuando el usuario tiene un solo
+  `project_id` — ver "Hallazgo fuera de alcance" arriba. Rompe 4 tests E2E preexistentes
+  (`analyst-flow.spec.ts` ×3, `viewer-flow.spec.ts` ×1) que ningún lote de
+  `figma-shell-home-migration` había ejecutado hasta ahora. Requiere una decisión de
+  producto/ingeniería (¿el componente debería mostrar el combobox igual con 1 proyecto,
+  o los tests E2E deberían simular 2+ proyectos?) que está fuera del mandato de este
+  cambio.
+- **`AppSidebarClient.tsx`/`AppTopBarClient.tsx` sin suite dedicada** — riesgo ya
+  señalado en el lote 3, sin cambios.
+
+Ninguno de estos riesgos bloquea el cierre de este cambio: los cuatro gates
+autoritativos (typecheck, lint, suite completa, build) están en verde, y el criterio de
+aceptación explícito de las Fases 7-9 (root route protegida y sirviendo inicio,
+aterrizaje post-login en `/`, smoke E2E propio en verde, auditoría no-dead-CSS sin
+tokens huérfanos) está cumplido.
+
+---
+
+## Nota de recuperación — caída del lote 3 (orquestador)
+
+El agente del lote 3 terminó su alcance completo (Task A + Fase 5 + Fase 6) pero murió por
+error de API durante el bookkeeping final en Engram. El artefacto en disco quedó completo;
+la copia de Engram puede haber quedado degradada.
+
+El orquestador auditó el árbol de trabajo tras la caída y **re-ejecutó la mutación de forma
+independiente**, porque una mutación interrumpida a mitad habría dejado el chequeo de
+membresía de RBAC roto en el working tree:
+
+| Verificación | Resultado |
+|---|---|
+| `useCan.ts` — ¿mutante residual? | No. `git diff` da **0 líneas borradas**: el diff es puramente aditivo (`canDoAnywhere`, `useCanAnywhere`). `canDo` intacto. |
+| Mutación re-aplicada (se elimina `if (!claims.project_ids.includes(projectId)) return false;`) | `test_use_can_returns_false_when_role_present_but_not_member` → **RED** |
+| Implementación restaurada | 15/15 verde en `useCan`; 0 líneas borradas en el diff; sin residuos `.bak` ni `MUTANT` |
+| Gates del lote 3 tras la caída | `npm run test` sobre 10 archivos enfocados → **56/56**. `typecheck` limpio. `lint` con **0 errores**. |
+
+Queda probado lo que el arreglo perseguía: antes de cambiar `roles:` por
+`roles_json: JSON.stringify(...)`, ese test pasaba aunque se borrara por completo el chequeo
+de membresía. Ahora falla. El invariante membership-antes-que-rol (AD-B6-4) está efectivamente
+protegido por primera vez.
+
+Estado al reanudar: 35 tareas marcadas, 17 pendientes. Primera fase abierta: **Fase 7**.
