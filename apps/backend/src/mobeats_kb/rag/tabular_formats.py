@@ -19,5 +19,10 @@ TABULAR_CONTENT_TYPES: frozenset[str] = frozenset(
         "application/json",
         # XLSX: one spreadsheet row projected per rendered line (ingest-xlsx-source-type).
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        # CSV: one row projected per rendered line, same C1 shape as XLSX
+        # (ingest-csv-source-type). Product decision P1 (NOT user-confirmed):
+        # the aggregation guard declines aggregate-style queries over CSV
+        # sources, consistent with JSON and XLSX.
+        "text/csv",
     }
 )

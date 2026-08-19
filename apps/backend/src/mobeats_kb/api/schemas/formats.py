@@ -48,6 +48,15 @@ _FORMAT_META: dict[str, tuple[str, tuple[str, ...]]] = {
         "Excel Spreadsheet (XLSX)",
         (".xlsx",),
     ),
+    # ingest-csv-source-type: added in the SAME commit as the matching
+    # parser_factory.py `_REGISTRY` entry — test_formats_contract.py's drift
+    # gate runs over the live registry and would fail on a registry key with
+    # no metadata even transiently. No `.tsv` extension entry (product
+    # decision P3, NOT user-confirmed) — `.tsv` stays unselectable in the
+    # frontend picker by deliberate omission; a `.tsv` file uploaded with
+    # `content_type="text/csv"` still parses correctly (tab is in the
+    # delimiter candidate set).
+    "text/csv": ("CSV Document", (".csv",)),
 }
 
 # review Unit 2 (RESIL-001): content_type -> the Settings attribute name for
@@ -66,6 +75,10 @@ _FORMAT_MAX_BYTES: dict[str, str] = {
     # ingest-xlsx-source-type: xlsx_max_upload_bytes (12 MiB) is tighter than
     # the global upload_max_bytes — same RESIL-001 rationale as json above.
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx_max_upload_bytes",
+    # ingest-csv-source-type: csv_max_upload_bytes (6 MiB, product decision
+    # P4, NOT user-confirmed) is tighter than the global upload_max_bytes —
+    # same RESIL-001 rationale as json/xlsx above.
+    "text/csv": "csv_max_upload_bytes",
 }
 
 

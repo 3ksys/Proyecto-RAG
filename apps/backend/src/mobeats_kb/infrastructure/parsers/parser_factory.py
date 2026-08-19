@@ -27,6 +27,7 @@ Nomenclature note (spec-authoritative — reconciled from spec vs tasks):
 from __future__ import annotations
 
 from mobeats_kb.infrastructure.parsers.base import Parser
+from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
 from mobeats_kb.infrastructure.parsers.docx_parser import DOCXParser
 from mobeats_kb.infrastructure.parsers.json_parser import JSONParser
 from mobeats_kb.infrastructure.parsers.pdf_parser import PDFParser
@@ -65,8 +66,9 @@ _TXT_PARSER = TXTParser()
 # (rag/ MUST NOT import infrastructure, so it is a hand-maintained pure frozenset, not a
 # live reference to _REGISTRY) classifies every entry here as TABULAR or NON-TABULAR for the
 # aggregate-query guard. tests/unit/rag/test_tabular_formats.py imports THIS registry and
-# fails if a new entry is in neither set. CSV is next on the roadmap — whoever registers it
-# HERE must also add a tabularity decision there (it is almost certainly tabular).
+# fails if a new entry is in neither set. CSV is registered below (ingest-csv-source-type)
+# with its own tabularity decision (product decision P1, NOT user-confirmed) already recorded
+# in rag/tabular_formats.py. Next on the roadmap: PPTX, then OCR.
 _REGISTRY: dict[str, Parser] = {
     "application/pdf": PDFParser(),
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": DOCXParser(),
@@ -93,6 +95,14 @@ _REGISTRY: dict[str, Parser] = {
     # delivers (CRITICAL-2 / RELI-001-lineage: test_text_parsers.py's
     # isinstance-pinned registry pair guards this exact entry).
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": XLSXParser(),
+    # ingest-csv-source-type: registered in the SAME commit as this format's
+    # api/schemas/formats.py _FORMAT_META + _FORMAT_MAX_BYTES entries
+    # (test_formats_contract.py's drift gate) AND rag/tabular_formats.py's
+    # TABULAR_CONTENT_TYPES entry (tests/unit/rag/test_tabular_formats.py's
+    # drift gate) — see design.md's File Changes table. No MIME aliases:
+    # a `.tsv` upload is out of scope (product decision P3, NOT
+    # user-confirmed) and stays unselectable in the frontend picker.
+    "text/csv": CSVParser(),
 }
 
 
