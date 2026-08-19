@@ -75,4 +75,15 @@ describe("ModuleCardList", () => {
     expect(screen.queryByText(/Agente de Soporte/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Asistente de Proyecto/i)).not.toBeInTheDocument();
   });
+
+  // 4R correction transaction, finding C3: an empty `modules` array used to render
+  // `null` — a session that decodes but has no visible module hit a completely silent
+  // dead end (greeting says "pick a module", zero cards, nothing explaining why). This
+  // asserts an explicit, discoverable empty state instead of a blank subtree.
+  it("test_empty_module_list_renders_explicit_empty_state (C3): shows a discoverable message instead of nothing", () => {
+    render(<ModuleCardList modules={[]} />);
+
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(/módulos/i);
+  });
 });

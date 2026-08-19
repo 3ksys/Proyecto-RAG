@@ -95,4 +95,27 @@ describe("HomeClient — claims -> visibleModules -> ModuleCardList integration"
 
     expect(screen.queryAllByRole("link")).toHaveLength(0);
   });
+
+  // 4R correction transaction, finding C3: before this fix, the roleless case above
+  // rendered a greeting telling the user to "pick a module" next to zero cards and no
+  // explanation — a silent dead end with logout as the only visible action. This wires
+  // the empty-state message through the real claims -> visibleModules integration.
+  it("test_roleless_session_shows_empty_state_not_silent_dead_end (C3): shows an explicit empty-state message and drops the misleading call-to-action", () => {
+    const jwt = makeJwt({
+      sub: "u-3",
+      org_id: "org-1",
+      project_ids: ["p-1", "p-2"],
+      roles_json: JSON.stringify({}),
+      name: "Cami",
+      jti: "jti-3",
+      exp: 9999999999,
+    });
+    authStore.getState().setSession(jwt);
+
+    render(<HomeClient />);
+
+    expect(screen.queryByText("Elegí un módulo para empezar")).not.toBeInTheDocument();
+    expect(screen.getByText(/no tiene módulos asignados/i)).toBeInTheDocument();
+    expect(screen.getByRole("status")).toBeInTheDocument();
+  });
 });

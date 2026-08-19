@@ -3,8 +3,18 @@
  *
  * Module-visibility filtering (`visibleModules`, role-scoped, design.md Decision 4)
  * is the caller's job (`HomeClient`) — this component only renders whatever list it
- * is given, fails closed by construction (an empty `modules` array renders nothing),
- * the same purity boundary `AppSidebar` establishes for its own nav list.
+ * is given, fails closed by construction, the same purity boundary `AppSidebar`
+ * establishes for its own nav list.
+ *
+ * 4R correction transaction (finding C3): an empty `modules` array used to render
+ * `null` — silently. Denying access when no module is visible is the correct,
+ * intentional fail-closed behavior; rendering NOTHING to explain it was the bug. A
+ * roleless/misprovisioned session hit a completely silent dead end: a greeting saying
+ * "pick a module", zero cards, no message, no log — logout was the only visible
+ * action. This now renders an explicit, discoverable empty state instead.
+ *
+ * NOTE: the empty-state copy below is functional, neutral wording — flagged as
+ * pending design/product copy review, per the correction transaction's own scope note.
  *
  * Spec requirement: module-visibility-role-scoped, home-greeting-and-module-grid
  */
@@ -17,7 +27,17 @@ interface ModuleCardListProps {
 }
 
 export function ModuleCardList({ modules }: ModuleCardListProps) {
-  if (modules.length === 0) return null;
+  if (modules.length === 0) {
+    return (
+      <div
+        role="status"
+        className="rounded-lg border border-dashed border-border p-6 text-body-md text-muted-foreground"
+      >
+        No hay módulos disponibles para tu cuenta todavía. Si creés que esto es un
+        error, contactá a un administrador para que te asigne acceso.
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-wrap gap-4">

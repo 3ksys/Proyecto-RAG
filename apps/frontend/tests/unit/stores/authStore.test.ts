@@ -411,3 +411,59 @@ describe("setSession — email and name extraction from OIDC ID token", () => {
     expect(store.getState().status).toBe("authed");
   });
 });
+
+// ---------------------------------------------------------------------------
+// 4R correction transaction, finding C3: `roles_json` is NOT in `requiredFields`, and
+// the try/catch around its parse used to fail COMPLETELY silently (a bare comment, no
+// console.*). That silence is part of what turned a roleless/misprovisioned session
+// into an operator-invisible dead end. `setSession` must still succeed and fail closed
+// (roles={}) — denying is correct — but the operator must now be able to see it
+// happened, consistent with the existing logged path this same file already covers
+// (`rehydrateFromSessionStorage` -> `console.error`, "setSession — explicit result").
+// ---------------------------------------------------------------------------
+
+describe("setSession — malformed roles_json is not silently swallowed (4R correction, finding C3)", () => {
+  it("test_malformed_roles_json_warns_and_fails_closed: invalid JSON in roles_json logs a console.warn and still authenticates with roles={}", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const jwt = makeJwt({
+      sub: "u-1",
+      org_id: "org-1",
+      project_ids: ["p-1"],
+      roles_json: "{not valid json",
+      jti: "jti-bad",
+      exp: 9999999999,
+    });
+
+    const result = store.getState().setSession(jwt);
+
+    expect(result).toEqual({ ok: true });
+    expect(store.getState().claims?.roles).toEqual({});
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("roles_json"));
+  });
+
+  it("test_non_object_roles_json_warns_and_fails_closed: roles_json parsing to a non-object logs a console.warn and still authenticates with roles={}", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const jwt = makeJwt({
+      sub: "u-1",
+      org_id: "org-1",
+      project_ids: ["p-1"],
+      roles_json: JSON.stringify(42),
+      jti: "jti-bad-2",
+      exp: 9999999999,
+    });
+
+    const result = store.getState().setSession(jwt);
+
+    expect(result).toEqual({ ok: true });
+    expect(store.getState().claims?.roles).toEqual({});
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("roles_json"));
+  });
+
+  it("test_valid_roles_json_does_not_warn: a well-formed roles_json object never triggers the warning", () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    store.getState().setSession(VALID_JWT);
+
+    expect(warnSpy).not.toHaveBeenCalled();
+  });
+});

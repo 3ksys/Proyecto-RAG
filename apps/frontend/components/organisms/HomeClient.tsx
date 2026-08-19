@@ -34,7 +34,7 @@ export function HomeClient() {
 
   return (
     <div className="flex flex-col gap-8 p-8">
-      <GreetingHeader name={name} />
+      <GreetingHeader name={name} hasModules={modules.length > 0} />
       <ModuleCardList modules={modules} />
     </div>
   );

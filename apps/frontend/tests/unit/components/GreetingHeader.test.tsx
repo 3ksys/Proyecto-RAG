@@ -35,4 +35,21 @@ describe("GreetingHeader", () => {
   it("renders without any store/provider — pure component", () => {
     expect(() => render(<GreetingHeader name="Ana" />)).not.toThrow();
   });
+
+  // 4R correction transaction, finding C3: "Elegí un módulo para empezar" next to an
+  // empty module grid is an active dead end — it tells the user to do something there
+  // is nothing to do. `hasModules` defaults to `true` so every test above (and every
+  // existing caller) keeps the exact prior copy untouched.
+  it("test_greeting_subtitle_reflects_empty_module_set (C3): swaps the call-to-action for an explicit empty-state message when hasModules is false", () => {
+    render(<GreetingHeader name="Mara" hasModules={false} />);
+
+    expect(screen.queryByText("Elegí un módulo para empezar")).not.toBeInTheDocument();
+    expect(screen.getByText(/no tiene módulos asignados/i)).toBeInTheDocument();
+  });
+
+  it("keeps the original call-to-action copy when hasModules is omitted (default true)", () => {
+    render(<GreetingHeader name="Mara" />);
+
+    expect(screen.getByText("Elegí un módulo para empezar")).toBeInTheDocument();
+  });
 });
