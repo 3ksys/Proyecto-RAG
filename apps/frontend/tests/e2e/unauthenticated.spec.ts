@@ -54,4 +54,19 @@ test.describe("unauthenticated access", () => {
       page.getByRole("button", { name: /iniciar sesión|sign in|login/i })
     ).toBeVisible();
   });
+
+  // Fase 9 (WU-9) — frontend-e2e (delta) unauthenticated-root-redirects-to-login.
+  // "/" used to be a bare redirect("/chat") OUTSIDE the (app) group (unprotected by
+  // construction). Since Fase 7 moved inicio to app/(app)/page.tsx, "/" is now behind
+  // AuthGuard like every other protected route — this closes that coverage gap.
+  // _Verificacion playwright:_ unauthenticated_root_visit_redirects_to_login
+  test("unauthenticated_root_visit_redirects_to_login", async ({ page }) => {
+    // No loginAs — browser has no token
+    await page.goto("/");
+
+    await expect(page).toHaveURL(/\/login/, { timeout: 10000 });
+    await expect(
+      page.getByRole("button", { name: /iniciar sesión|sign in|login/i })
+    ).toBeVisible();
+  });
 });
