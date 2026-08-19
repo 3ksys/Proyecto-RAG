@@ -61,7 +61,15 @@ lote posterior.
 - GIVEN una sesión autenticada como `viewer` y otra como `org_admin`
 - WHEN cada una renderiza la pantalla de inicio
 - THEN ambas ven exactamente las mismas dos cards de módulo
-- _Verificacion vitest:_ `test_all_prd_roles_see_both_batch_one_module_cards`
+- _Verificacion vitest:_ `test_visible_modules_filters_by_can_do_anywhere_for_zero_one_and_many_memberships`
+  (`tests/unit/lib/navigation/modules.test.ts`, selector puro sobre `Claims` reales con
+  rol `viewer`, el rol PRD de menor privilegio y por lo tanto el caso vinculante — los
+  cinco roles PRD otorgan READ sin excepción) y
+  `renders both module cards for an authenticated session with a recognized role`
+  (`tests/unit/components/HomeClient.test.tsx`, integración real
+  `authStore.setSession` → `visibleModules` → `ModuleCardList`, vía JWT con
+  `roles_json`). `tests/unit/components/ModuleCardList.test.tsx` NO verifica este
+  escenario — sus tests renderizan un array de módulos fijo, sin claims ni rol.
 
 #### Scenario: un rol ausente no ve ninguna card de módulo
 
@@ -69,7 +77,12 @@ lote posterior.
 - WHEN la pantalla de inicio renderiza
 - THEN renderizan cero cards de módulo, consistente con el comportamiento fail-closed de
   `useCan` ante claims ausentes
-- _Verificacion vitest:_ `test_missing_role_renders_zero_module_cards`
+- _Verificacion vitest:_ `test_visible_modules_filters_by_can_do_anywhere_for_zero_one_and_many_memberships`
+  (`tests/unit/lib/navigation/modules.test.ts`, caso de memberships múltiples sin ningún
+  rol reconocido) y
+  `renders zero module cards when the session has memberships but no recognized role`
+  (`tests/unit/components/HomeClient.test.tsx`, misma integración real que el escenario
+  anterior).
 
 ### Requirement: module-card-navigates-to-chat
 

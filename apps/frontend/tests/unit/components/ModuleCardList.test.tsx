@@ -1,13 +1,21 @@
 /**
  * ModuleCardList.test.tsx — Strict TDD (RED first). Fase 7 (WU-7), task 7.4.
+ * Test names corrected in the sdd-verify corrective batch (see apply-progress.md,
+ * Task D) — see note below.
  *
  * Pure molecule: renders one `ModuleCard` per module in `modules`. Module-visibility
  * filtering (`visibleModules`, role-scoped) is `HomeClient`'s job — this component
  * only renders whatever list it is given, the same purity boundary `AppSidebar`
  * already establishes for its own nav list (`tests/unit/AppSidebar.test.tsx`).
  *
- * Spec requirement: module-visibility-role-scoped (rendering half — the filtering
- * half is `tests/unit/lib/navigation/modules.test.ts`, Fase 4)
+ * These two tests exercise ONLY pure rendering of a fixed `modules` prop — no claims,
+ * no session, no role. They do NOT verify `module-visibility-role-scoped` (that
+ * requirement's role-filtering scenarios are verified by
+ * `tests/unit/lib/navigation/modules.test.ts` and
+ * `tests/unit/components/HomeClient.test.tsx`, per `specs/frontend-home/spec.md`).
+ * They previously carried `test_*` names copied from that spec's scenarios, which
+ * falsely implied role coverage this file never exercised — renamed here to describe
+ * what the test bodies actually assert.
  */
 
 import { describe, it, expect } from "vitest";
@@ -36,9 +44,12 @@ const BOTH_MODULES: AppModule[] = [
 ];
 
 describe("ModuleCardList", () => {
-  // Scenario: viewer y org_admin ven las mismas dos cards de módulo
-  // _Verificacion vitest:_ test_all_prd_roles_see_both_batch_one_module_cards
-  it("test_all_prd_roles_see_both_batch_one_module_cards", () => {
+  // Pure rendering: given a fixed 2-module list, renders one link card per module.
+  // Renamed from `test_all_prd_roles_see_both_batch_one_module_cards` — that name
+  // claimed role coverage this test never exercised (no claims, no session, a
+  // hardcoded array). Role-scoped visibility is verified by `modules.test.ts` and
+  // `HomeClient.test.tsx` instead.
+  it("renders a link card for each module in the given list", () => {
     render(<ModuleCardList modules={BOTH_MODULES} />);
 
     expect(
@@ -50,9 +61,10 @@ describe("ModuleCardList", () => {
     expect(screen.getAllByRole("link")).toHaveLength(2);
   });
 
-  // Scenario: un rol ausente no ve ninguna card de módulo
-  // _Verificacion vitest:_ test_missing_role_renders_zero_module_cards
-  it("test_missing_role_renders_zero_module_cards", () => {
+  // Pure rendering: given an empty list, renders zero link cards. Renamed from
+  // `test_missing_role_renders_zero_module_cards` — same reason as above, this test
+  // passes `modules={[]}` directly and never touches a role.
+  it("renders zero link cards when given an empty modules array", () => {
     render(<ModuleCardList modules={[]} />);
 
     expect(screen.queryAllByRole("link")).toHaveLength(0);
