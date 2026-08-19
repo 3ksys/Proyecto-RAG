@@ -6,13 +6,21 @@
 
 ## Estado general
 
-**Lote actual: 7 (lote correctivo pequeño, exactamente 2 hallazgos).** Fases 0 a 9
-completas desde el lote 4 — **52/52 tareas de `tasks.md` siguen `[x]`, sin cambios.**
-Este lote NO agrega fases nuevas ni reabre tareas numeradas; repara F1 (`roleLabel`
-project-scoped, decisión de producto ya tomada) y F2 (`AppNav` no debe marcar dos
-`aria-current="page"` simultáneos). Ver sección dedicada "Lote 7" al final del
-documento para el detalle completo, incluida la evidencia RED→GREEN y de mutación de
-cada hallazgo.
+**Lote actual: 8 (lote correctivo pequeño, exactamente 2 hallazgos, encontrados
+CORRIENDO la app en un navegador, no por ningún test).** Fases 0 a 9 completas desde
+el lote 4 — **52/52 tareas de `tasks.md` siguen `[x]`, sin cambios.** Este lote NO
+agrega fases nuevas ni reabre tareas numeradas; repara G1 (controles de formulario
+nativos sin fondo temático explícito — una CLASE de defecto, no una instancia — con
+un guard estático nuevo) y G2 (el bypass de auto-login de dev seguía aterrizando en
+`/chat` tras la Fase 8 mover el destino real a `/`). Ver sección dedicada "Lote 8" al
+final del documento para el detalle completo, incluida la evidencia RED→GREEN y de
+mutación de cada hallazgo.
+
+**Lote 7 (corrección puntual, 2 hallazgos, cerrado antes de este lote).** Reparó F1
+(`roleLabel` project-scoped, decisión de producto ya tomada) y F2 (`AppNav` no debe
+marcar dos `aria-current="page"` simultáneos). Ver sección dedicada "Lote 7" al final
+del documento para el detalle completo, incluida la evidencia RED→GREEN y de mutación
+de cada hallazgo.
 
 **Lote 6 (transacción de corrección única del review 4R, cerrado antes de este lote).**
 Reparó los 3 CRITICAL (C1, C2, C3) y los 3 WARNING de integridad de tests (T1, T2, T3)
@@ -1397,3 +1405,213 @@ exige el constraint de este lote).
 - No quedan hallazgos conocidos pendientes de una decisión de producto: F1 era el
   último. Los 16 hallazgos de legibilidad diferidos del review 4R siguen
   explícitamente fuera de alcance (directiva del prompt de este lote).
+
+## Lote 8 — corrección puntual (2 hallazgos encontrados en un navegador real: G1 fondo de controles nativos, G2 destino del auto-login de dev)
+
+**Alcance**: exactamente G1 y G2. `tasks.md` sigue en 52/52 `[x]` — este lote tampoco
+reabre ninguna tarea numerada. Modo: **Strict TDD.** Runner: `npm run test` (Vitest)
+desde `apps/frontend`. Cero dependencias npm nuevas. Cero commits (todo en el working
+tree, tal como exige el constraint de este lote). `app/(app)/chat/page.tsx` no se
+tocó (0 diferencia contra el estado previo) — fuera de alcance explícito.
+
+Ambos hallazgos fueron descubiertos corriendo la aplicación en un navegador, no por
+ningún test ni lente 4R — el propio prompt de este lote lo señala como el punto: son
+exactamente el tipo de defecto que una revisión de código o un test que no ejercita
+el runtime real no puede ver.
+
+### G1 — controles de formulario nativos sin fondo temático explícito (una CLASE de defecto)
+
+**Causa raíz confirmada en `ChatComposer.tsx:62-66`**: el `<input>` de la pregunta no
+declaraba ningún `bg-*`. Bajo el tema claro anterior el fondo por defecto del user
+agent (blanco) coincidía con la página; el flip a M3 dark lo dejó expuesto como una
+caja blanca sobre fondo oscuro en `/chat`. Ni `no-hardcoded-colors.test.ts` (busca un
+literal INCORRECTO ya escrito) ni `token-contrast.test.ts` (mide el contraste de un
+color que algún token declara) pueden detectar una AUSENCIA de declaración — ninguno
+de los dos vio nada mal escrito, porque no había nada mal escrito.
+
+**Barrido completo de los 7 archivos de producción con controles nativos** (grep
+`<input|<textarea|<select` sobre todo `apps/frontend`, confirmado exhaustivo — cero
+archivos adicionales):
+
+| Archivo:línea | Control | Resultado del barrido | Acción |
+|---|---|---|---|
+| `ChatComposer.tsx:56` (`<input>` pregunta) | text | Sin `bg-*` | **Reparado**: `+ bg-background` |
+| `SourceConfigFields.tsx:83` (`Field` interno — `folder_id`/`project_identifier`/`api_url`/`meeting_id`/`video_url`, 5 usos) | text | Sin `bg-*` | **Reparado**: `+ bg-background` |
+| `CreateSourceForm.tsx:643` (`<input id="source-name">`) | text | Sin `bg-*` | **Reparado**: `+ bg-background` |
+| `SourceTypeSelector.tsx` (`<select>`) | select | Ya tenía `bg-background` (Fase 3 / mapeo literal→token) | Sin cambios — ya resolvía correctamente |
+| `ProjectSelector.tsx` (`<select>`) | select | Ya tenía `bg-background` | Sin cambios — ya resolvía correctamente |
+| `DocSearchInput.tsx` (`<input>`) | text | Ya tenía `bg-background` | Sin cambios — ya resolvía correctamente |
+| `text-field.tsx` (`<input>`, primitivo con adopción diferida) | text | Ya tenía `bg-background` | Sin cambios — ya resolvía correctamente |
+| `SourceConfigFields.tsx:189` (`<select id="field-content_type">`, rama `manual`) | select | Ya tenía `bg-background` | Sin cambios — ya resolvía correctamente |
+| `SourceConfigFields.tsx:227` (`<input type="file" id="field-file">`, rama `manual`) | file | Sin `bg-*` propio en la etiqueta (solo `file:bg-primary/10`/`hover:file:bg-primary/20`, que pintan el `::file-selector-button`, no la caja del `<input>`) | **No reparado — allowlisted deliberadamente**: `<input type="file">` no tiene relleno de fondo de user-agent en ningún navegador evergreen (se renderiza como botón + texto sobre un fondo transparente, a diferencia de los inputs de tipo texto); muestra lo que sea que haya detrás en el DOM, que en esta app es el `bg-background` de la página varios ancestros arriba — hereda un fondo temático genuinamente, solo que no del padre inmediato |
+
+**Confirmado por `/sources` ya renderizando correctamente antes de este lote**, tal
+como anticipaba el prompt: `SourceTypeSelector.tsx` fue de hecho reparado en la Fase 3
+(mapeo literal→token, `border-gray-300 bg-white` → `border-input bg-background`), no
+en este lote.
+
+**El entregable real: el guard, no solo el fix** —
+`tests/unit/native-control-themed-background.test.ts` (archivo nuevo, 2 tests):
+escanea estáticamente cada `.tsx` del repo buscando aperturas de `<input>`/
+`<textarea>`/`<select>` y falla si alguna no resuelve a un `bg-*` temático explícito
+alcanzable desde su propia etiqueta (string plano o llamada `cn(...)` — ambas caen en
+el mismo texto de etiqueta capturado, sin necesidad de dos rutas de parseo).
+`file:bg-*`/`hover:file:bg-*` se excluye explícitamente del cómputo (pinta el botón
+del file input, nunca la caja del elemento).
+
+Detalles de implementación no triviales:
+- **Extracción de etiquetas multi-línea sin `matchAll`/`for...of`**: el `tsconfig.json`
+  de este proyecto no fija `target` (por lo tanto ES3 por defecto) ni
+  `downlevelIteration` — el mismo TS2802 que el lote 6 ya había encontrado con
+  `matchAll` en `token-contrast.test.ts`. Se usa un loop manual de `RegExp.exec`, como
+  en esa corrección.
+- **`onChange={(e) => ...}` no rompe el límite de la etiqueta**: cada control
+  controlado de este repo usa una arrow function inline en su handler, que contiene un
+  `>` (el de `=>`) ANTES del `>` real de cierre de la etiqueta. Una regex ingenua
+  `[\s\S]*?>` se detendría ahí. Se resolvió con la alternancia `(?:=>|[^>])*?>`
+  (consume `=>` como token de 2 caracteres antes de intentar terminar en un `>`
+  suelto) — deliberadamente SIN lookbehind, para no depender de ninguna garantía de
+  compatibilidad TS/target adicional.
+- **Falsos positivos de comentarios, encontrados en el primer RED**: la primera
+  versión (sin `stripComments`) marcó 4 líneas que NO son código — 2 líneas de JSDoc
+  en `SourceTypeSelector.tsx` que dicen literalmente "Renders a `<select>`..."/
+  "Controlled `<select>`...", 1 en `SourceConfigFields.tsx` ("...the `content_type`
+  `<select>`, sourced from...") y 1 en `CreateSourceForm.tsx` (el comentario RESIL-105
+  dice literalmente `<input type="file">`). Se agregó `stripComments()` (blanquea
+  `/* ... */` y `// ...` preservando cada salto de línea y offset de caracteres, para
+  que los números de línea reportados sigan siendo exactos) ANTES de escanear. Riesgo
+  aceptado y documentado en el propio archivo: un `//` dentro de un literal de URL
+  (`placeholder="https://openproject.example.com"`) se trata como comentario también,
+  pero verificado por grep que ninguna de esas líneas comparte línea física con un
+  límite de etiqueta o un `bg-*` real en este repo — inerte para este escaneo.
+- **Allowlist significativo, no el patrón vacuo `expect([]).toEqual([])`** que el
+  validador de fix-delta ya había señalado en `no-hardcoded-colors.test.ts:117-133`:
+  `test_allowlist_entries_stay_accurate` re-parsea la etiqueta real en la línea
+  allowlisted y falla si (a) ya no existe ninguna etiqueta ahí, (b) ahora SÍ resuelve a
+  un `bg-*` temático (la excepción ya no hace falta), o (c) ya no es un
+  `type="file"` (la razón documentada dejó de aplicar).
+
+**Evidencia RED→GREEN**: el test escrito y corrido contra los 3 archivos SIN
+modificar → **RED** listando exactamente
+`components/organisms/ChatComposer.tsx:56`,
+`components/molecules/SourceConfigFields.tsx:83`,
+`components/organisms/CreateSourceForm.tsx:643` (cero falsos positivos tras agregar
+`stripComments`; antes de esa corrección el RED intermedio había listado 4 líneas de
+comentario adicionales, confirmadas espurias por inspección y corregidas antes de
+aceptar el RED como válido). Tras los 3 fixes → **GREEN** (2/2 en el archivo nuevo).
+
+**Mutación de prueba (obligatoria), aplicada dos veces**:
+1. Se revirtió `bg-background` en `ChatComposer.tsx` (uno de los 3 controles recién
+   reparados) → `test_every_native_form_control_resolves_to_an_explicit_themed_background`
+   pasó a **RED** exacto (`components/organisms/ChatComposer.tsx:56`, la única línea
+   listada). Restaurado (`git diff --stat`: 1 inserción/1 eliminación neta, exactamente
+   el fix intencional, sin residuo) → **GREEN** de nuevo.
+2. Se cambió `type="file"` → `type="text"` en el input allowlisted de
+   `SourceConfigFields.tsx:227` (sin tocar su falta de `bg-*`) →
+   `test_allowlist_entries_stay_accurate` pasó a **RED** exacto (`... no longer a
+   type="file" input; the excusing reason no longer applies`) — confirma que el
+   segundo test SÍ depende del contenido real del archivo, no es una aserción vacua.
+   Restaurado (`git diff --stat`: 1/1 neto) → **GREEN** de nuevo.
+
+### G2 — el bypass de auto-login de dev seguía aterrizando en `/chat`
+
+**Causa raíz**: la Fase 8 (WU-8) movió el destino post-login real a `/` en
+`lib/auth/oidc.ts::handleCallback` (`push("/")`), pero `app/(auth)/login/page.tsx:62`
+(la rama `NEXT_PUBLIC_DEV_AUTOLOGIN`, gateada por env y apagada por defecto) seguía
+haciendo `router.replace("/chat")`. Dos caminos de login, dos destinos distintos — y
+el bypass de dev es exactamente cómo se ejercita la app localmente sin Keycloak, así
+que nunca llegaba al nuevo inicio. Ningún test lo detectó porque ese camino está
+gateado por env y apagado por defecto; los 8 tests preexistentes de
+`login-page.test.tsx` mockean `devAutoLogin` resuelto en `false` siempre, así que la
+rama `if (ok) { router.replace(...) }` nunca se ejecutaba en ningún test existente.
+
+**Fix** (`app/(auth)/login/page.tsx`): `router.replace("/chat")` →
+`router.replace("/")`. Comentario de cabecera del archivo actualizado para decir
+explícitamente que el bypass aterriza en el mismo destino que el callback real.
+
+**Test nuevo** (`tests/unit/app/login-page.test.tsx`, nuevo describe block): dado que
+`DEV_AUTOLOGIN` en esta página es una **const de módulo** evaluada UNA vez al importar
+(a diferencia de `lib/auth/oidc.ts::_isDevAutoLogin()`, que relee `process.env` en
+cada llamada — la misma asimetría que originó el hallazgo), ejercitar la rama activa
+exige `vi.resetModules()` + fijar `NEXT_PUBLIC_DEV_AUTOLOGIN="true"` ANTES de una
+reimportación fresca, más volver a tomar y sobrescribir el mock ya reejecutado de
+`devAutoLogin` (`vi.mocked(oidc.devAutoLogin).mockResolvedValue(true)`) — los 8 tests
+preexistentes que importan la página sin fijar el env var comparten una única
+generación de caché de módulos con `DEV_AUTOLOGIN` congelado en `false`, así que no se
+ven afectados. `waitFor` (patrón ya establecido en los tests de hooks de
+`lib/api/use*.ts` de este mismo repo) espera a que el efecto asíncrono resuelva antes
+de aserir sobre el mock de `replace`.
+
+**Evidencia RED→GREEN**: el test corrido contra `login/page.tsx` SIN modificar →
+**RED** exacto (`expected "vi.fn()" to be called with arguments: ['/'] ... received:
+['/chat']`). Los 11 tests preexistentes del archivo permanecieron en verde durante el
+RED (mock reset/env manipulados solo dentro del describe nuevo, en su propio
+`afterEach`). Tras el fix → **GREEN** (12/12 en el archivo).
+
+**Mutación de prueba (obligatoria)**: se revirtió `router.replace("/")` a
+`router.replace("/chat")` → **RED** idéntico al RED original. Restaurado (`git diff
+--stat` sobre `app/(auth)/login/page.tsx`: 5 inserciones/3 eliminaciones netas —
+coincide exactamente con el fix intencional, que también actualiza el comentario de
+cabecera; sin residuo de la mutación) → **GREEN** de nuevo (12/12).
+
+### Work Unit Evidence — Lote 8
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- login-page oidc native-control-themed-background no-hardcoded-colors ChatComposer SourceConfigFields CreateSourceForm SourceTypeSelector ProjectSelector DocSearchInput text-field` → **148 passed** (11 archivos), 0 fallos |
+| Runtime harness | N/A para ambos — G1 es análisis estático puro (lectura de archivo + regex, sin componente montado, tal como el resto de los guards `*-colors`/`*-contrast`/`*-ledger` de este cambio); G2 es lógica de efecto React ejercitada por `@testing-library/react` (`render` + `waitFor`) contra un mock async real de `devAutoLogin`, no un stub síncrono — cubre el camino asíncrono real del `useEffect`. `npm run build` (`next build`) corrido como gate final cubre además la compilación real de ambos archivos de producción tocados |
+| Frontera de rollback | G1: 3 archivos de producción (1 línea de `className` cada uno: `ChatComposer.tsx`, `SourceConfigFields.tsx`, `CreateSourceForm.tsx`) + 1 archivo de test nuevo (`native-control-themed-background.test.ts`). G2: 1 archivo de producción (`app/(auth)/login/page.tsx`, 1 línea de código + 1 comentario) + 1 archivo de test extendido (`login-page.test.tsx`). Cada hallazgo revierte de forma independiente sin afectar al otro — no comparten ningún archivo |
+
+### TDD Cycle Evidence — Lote 8
+
+| Hallazgo | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| G1 | Guard nuevo corrido contra los 3 controles sin modificar → RED exacto (3 offenders); RED intermedio previo (antes de `stripComments`) había listado 4 líneas de comentario espurias, corregidas antes de aceptar el RED | 2/2 verdes tras agregar `bg-background` a los 3 controles | Ninguno — sustitución mecánica de clase en cada uno de los 3 |
+| G1 (mutación 1) | `bg-background` revertido en `ChatComposer.tsx` → RED exacto (`ChatComposer.tsx:56`) | GREEN tras restaurar (`git diff --stat`: 1/1 neto) | N/A — evidencia de mutación |
+| G1 (mutación 2) | `type="file"` → `type="text"` en el input allowlisted → RED exacto en `test_allowlist_entries_stay_accurate` (razón obsoleta) | GREEN tras restaurar (`git diff --stat`: 1/1 neto) | N/A — evidencia de mutación, prueba que el allowlist no es vacuo |
+| G2 | Test nuevo corrido contra `login/page.tsx` sin modificar → RED exacto (`/chat` recibido donde se esperaba `/`) | 12/12 verdes tras el fix | Ninguno |
+| G2 (mutación) | `router.replace("/")` revertido a `router.replace("/chat")` → RED idéntico al original | GREEN tras restaurar (`git diff --stat`: 5/3 neto, coincide con el fix + comentario) | N/A — evidencia de mutación |
+
+### Gate final del lote 8 (autoritativo, corrido en orden, una sola vez)
+
+Desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.**
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo no tocado por
+   ningún lote de este cambio) — idéntico a todos los lotes anteriores.
+3. `npm run test` (suite completa, sin filtro) → **64 archivos de test passed, 579
+   passed + 2 skipped (581 total), 0 failed.** +1 archivo (`native-control-themed-background.test.ts`)
+   y +3 tests netos sobre la baseline del lote 7 (576 → 579: +2 en el archivo nuevo,
+   +1 neto en `login-page.test.tsx`), 0 regresiones.
+4. `npm run build` (`next build`) → **compiló exitosamente.** 11/11 páginas estáticas
+   generadas, sin ningún error nuevo ni de tipo ni de build.
+
+**Ningún gate se reporta en verde falsamente.**
+
+### Tareas pendientes tras el lote 8
+
+**Ninguna del alcance asignado.** G1 y G2 resueltos con evidencia RED→GREEN y
+mutación (doble mutación en G1: el fix y la exactitud del allowlist). `tasks.md`
+sigue en 52/52 — este lote no reabre ninguna tarea numerada de fase. Cero
+dependencias npm nuevas. Cero commits (todo en el working tree, tal como exige el
+constraint de este lote).
+
+### Riesgos / notas para el próximo lote (lote 8)
+
+- Los hallazgos preexistentes ya documentados en lotes anteriores (4 fallos E2E de
+  `app/(app)/chat/page.tsx` no tocado, `Property 1=Variant2` sin verificar en Figma,
+  navegación manual pendiente, copy de estados vacíos pendiente de diseño/producto,
+  `red`/`green` sin token en 3 archivos, las desviaciones de fidelidad visual de
+  Figma — centrado, bloque de identidad, layout de cards, asset del wordmark)
+  siguen vigentes sin cambios — ninguno es responsabilidad de este lote, y las
+  desviaciones de Figma están explícitamente fuera de alcance por directiva del
+  prompt de este lote (pendientes de revisión de diseño).
+- El nuevo guard `native-control-themed-background.test.ts` es un escaneo textual del
+  código fuente JSX, no una verificación de estilo computado sobre el DOM renderizado
+  — no puede ver un fondo aplicado solo vía un selector CSS del padre o una CSS
+  Module class. Hoy ningún control nativo del repo se estiliza así (confirmado por
+  grep antes de escribir el test), documentado en el propio archivo como el límite de
+  alcance a vigilar si eso cambia.
+- Los 16 hallazgos de legibilidad diferidos del review 4R siguen explícitamente fuera
+  de alcance (directiva del prompt de este lote, igual que en el lote 7).
