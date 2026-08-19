@@ -6,12 +6,19 @@
 
 ## Estado general
 
-**Lote actual: 6 (transacción de corrección única del review 4R).** Fases 0 a 9
+**Lote actual: 7 (lote correctivo pequeño, exactamente 2 hallazgos).** Fases 0 a 9
 completas desde el lote 4 — **52/52 tareas de `tasks.md` siguen `[x]`, sin cambios.**
-Este lote NO agrega fases nuevas; repara los 3 CRITICAL (C1, C2, C3) y los 3 WARNING de
-integridad de tests (T1, T2, T3) del review 4R corroborado por dos lentes ciegos. Ver
-sección dedicada "Lote 6" al final del documento para el detalle completo, incluida la
-evidencia de mutación de cada hallazgo.
+Este lote NO agrega fases nuevas ni reabre tareas numeradas; repara F1 (`roleLabel`
+project-scoped, decisión de producto ya tomada) y F2 (`AppNav` no debe marcar dos
+`aria-current="page"` simultáneos). Ver sección dedicada "Lote 7" al final del
+documento para el detalle completo, incluida la evidencia RED→GREEN y de mutación de
+cada hallazgo.
+
+**Lote 6 (transacción de corrección única del review 4R, cerrado antes de este lote).**
+Reparó los 3 CRITICAL (C1, C2, C3) y los 3 WARNING de integridad de tests (T1, T2, T3)
+del review 4R corroborado por dos lentes ciegos. Ver sección dedicada "Lote 6" al final
+del documento para el detalle completo, incluida la evidencia de mutación de cada
+hallazgo.
 
 **Lote 5 (corrective batch sobre hallazgos de `sdd-verify`, cerrado antes de este lote).**
 Reparó la fidelidad de escenario que `verify-report.md` marcó CRITICAL (Task D + Task E)
@@ -1225,3 +1232,168 @@ numerada de fase.
   lote correctivo.
 - `lib/auth/roleLabel.ts` tiene un hallazgo separado, explícitamente excluido de esta
   transacción por directiva del prompt ("awaits a product decision") — no tocado.
+  **Reparado en el lote 7** (F1) una vez tomada la decisión de producto — ver sección
+  "Lote 7" abajo.
+
+## Lote 7 — corrección puntual (2 hallazgos: F1 `roleLabel` project-scoped, F2 `AppNav` doble `aria-current`)
+
+**Alcance**: exactamente F1 y F2. `tasks.md` sigue en 52/52 `[x]` — este lote tampoco
+reabre ninguna tarea numerada. Modo: **Strict TDD.** Runner: `npm run test` (Vitest)
+desde `apps/frontend`.
+
+### F1 — `roleLabel` debe ser project-scoped (decisión de producto ya tomada)
+
+**Decisión de producto que zanja la ambigüedad**: "Rol: X" es el rol del usuario EN EL
+PROYECTO QUE ESTÁ VIENDO ACTUALMENTE, no un atributo de identidad global.
+
+**Defectos bajo esa semántica, confirmados en `lib/auth/roleLabel.ts`**:
+1. **Sin chequeo de membresía.** `canDo` (`lib/auth/useCan.ts:56`) chequea
+   `claims.project_ids.includes(projectId)` ANTES del rol — un JWT puede traer
+   `roles[pid]` de un proyecto del que el usuario no es miembro; el backend deniega eso
+   con 403 (AD-B6-4, defensa en profundidad). `roleLabel` se saltaba ese chequeo.
+2. **Fallback cross-project con un proyecto activo seleccionado.** Con
+   `project_ids: ["p-1"]`, `roles: {"p-1":"qa"}` y `activeProjectId = "p-9"`, la rama de
+   membresía única devolvía `"QA"` — un rol de p-9 que el usuario no tiene ahí. Bajo
+   semántica project-scoped eso es una mentira; con un proyecto seleccionado y sin rol
+   verificado en él, la respuesta correcta es `null`.
+
+**Fix** (`lib/auth/roleLabel.ts`):
+- `activeProjectId` seteado → chequeo de membresía primero
+  (`claims.project_ids.includes(activeProjectId)`), después lookup de rol para ESE
+  proyecto. Si cualquiera de los dos falla → `null`. Nunca cae a otro proyecto.
+- `activeProjectId` nulo → se mantiene el fallback de membresía única (necesario:
+  `inicio` no tiene proyecto activo por diseño y el frame de Figma igual muestra la
+  línea de rol ahí), pero ahora también membership-checked: se computa sobre
+  `claims.project_ids.filter(pid => claims.roles[pid])`, no sobre
+  `Object.values(claims.roles)` a secas (que contaba roles de proyectos ajenos como si
+  fueran membresía).
+- Comentario de cabecera del archivo actualizado con la semántica project-scoped
+  explícita — la ambigüedad sobrevivía porque el comentario anterior no decía si el
+  label era project-scoped o global.
+
+**Test reescrito/extendido** (`tests/unit/lib/auth/roleLabel.test.ts`, 6→8 tests):
+- El test que PINEABA el comportamiento incorrecto (línea 50-52 original:
+  `project_ids: ["p-1"]`, `roles: {"p-1":"qa"}`, activo `"p-9"`, esperaba `"QA"`) fue
+  reescrito para afirmar `null`.
+- Test nuevo: rol presente en `roles` para el proyecto activo pero el proyecto activo
+  NO está en `project_ids` (no-miembro) → `null` (paridad RBAC exacta con `useCan`).
+- Test nuevo: mismo caso de no-miembro pero en la rama SIN proyecto activo (única
+  entrada en `roles` pertenece a un proyecto del que no es miembro) → `null`.
+
+**Evidencia RED→GREEN (defecto original)**: los 3 tests nuevos/reescritos corridos
+contra el `roleLabel.ts` SIN modificar (revertido temporalmente a HEAD) → **3/3 RED**
+por la razón correcta (`"QA"` recibido donde se esperaba `null`; `"Administrador"`
+recibido donde se esperaba `null` en los 2 casos de no-miembro). Los 5 tests
+preexistentes permanecieron en verde. Tras el fix → **8/8 GREEN**.
+
+**Mutación (obligatoria, tal como pidió el prompt)**: se comentó el chequeo de
+membresía agregado (`if (!claims.project_ids.includes(activeProjectId)) return null;`)
+en la rama `activeProjectId` seteado. Corrida contra el test de no-miembro → **RED**
+(`expected 'Administrador' to be null`, recibido `"Administrador"` — el rol de un
+proyecto ajeno se concedía sin chequear membresía). Restaurado el chequeo (verificado
+por `git diff --stat`: 36 inserciones/10 eliminaciones netas, sin residuo de la
+mutación) → **GREEN de nuevo (8/8)**.
+
+**Regresión verificada**: `AppTopBar.test.tsx` + `UserIdentityBlock.test.tsx` (los
+únicos otros consumidores de `roleLabel`, además de `AppTopBarClient.tsx` en
+producción) → **5/5 passed**, sin cambios necesarios — sus fixtures ya usaban
+`activeProjectId` como miembro real.
+
+### F2 — dos items de nav afirmaban `aria-current="page"` simultáneamente
+
+**Causa raíz**: `AppNav.tsx` calculaba `isActive` por ítem de forma independiente
+(`activePath === item.href`) y aplicaba `aria-current={isActive ? "page" : undefined}`
+directamente. `MODULE_REGISTRY` (`lib/navigation/modules.ts`) tiene sus 2 entradas
+apuntando ambas a `/chat` (decisión zanjada 7) — en `/chat`, el destino de todas las
+module cards y del flujo principal, AMBOS renglones del sidebar terminaban con
+`aria-current="page"`. Eso es ARIA inválido: `aria-current="page"` identifica LA página
+actual, no un conjunto.
+
+**Fix** (`components/molecules/AppNav.tsx`): se computa `activeMatchCount` (cuántos
+items de la lista completa comparten `activePath`) UNA vez, antes del `.map`.
+`aria-current="page"` solo se aplica cuando `isActive && activeMatchCount === 1`; con
+match ambiguo (0 o >1), NINGÚN item lo lleva — no se elige el primero arbitrariamente
+(eso mentiría sobre en qué módulo está el usuario). El estilo visual "activo"
+(`bg-accent/20 text-foreground font-semibold`) se mantiene independiente y sigue
+resaltando TODOS los items que matchean, para no perder la afordancia de pestaña activa
+mientras la ambigüedad exista — decisión explícita, documentada en el comentario de
+cabecera del archivo junto con la nota de que esto se resuelve solo cuando el ruteo
+por módulo aterrice y los hrefs diverjan.
+
+**Test reescrito/extendido** (`tests/unit/AppSidebar.test.tsx`): el fixture usaba
+hrefs DISTINTOS (`/chat`, `/proyectos`), que contradice `MODULE_REGISTRY` (ambos
+`/chat`) — por eso el defecto nunca se detectó a este nivel. Fixture reemplazado por la
+forma real del registro (`["/chat","/chat"]`); la aserción original de
+`aria-current` (una sí, una no) se quitó de ese test porque ya no aplica bajo el
+fixture real, y se agregó un test nuevo dedicado
+(`test_sidebar_never_marks_more_than_one_item_current_when_hrefs_collide`) que afirma
+CERO elementos con `aria-current="page"` cuando los hrefs colisionan (ninguno de los
+dos links individualmente, y `container.querySelectorAll('[aria-current="page"]')`
+vacío).
+
+**Evidencia RED→GREEN (mutación = usar el fixture real contra el componente sin
+arreglar, tal como pidió el prompt)**: el test nuevo corrido con el fixture productivo
+contra `AppNav.tsx` revertido temporalmente a HEAD (sin el fix) → **RED**
+(`expected element not to have attribute: aria-current="page"`, recibido
+`aria-current="page"` en el primer link) — confirma exactamente que con el fixture
+viejo la aserción de exclusividad pasaba trivialmente, y con el fixture real falla
+contra el componente sin arreglar. Restaurado el fix → **GREEN** (`AppSidebar` 3/3,
+`AppNav` 12/12, `AppSidebarClient` 4/4 — 19/19 en conjunto).
+
+**Regresión verificada**: `token-contrast.test.ts` (que parsea por regex el propio
+código fuente de `AppNav.tsx` buscando el ternario `isActive ? "bg-...` para el
+hallazgo C1 del lote 6) y `no-hardcoded-colors.test.ts` → **15/15 passed** sin cambios
+— el nombre de variable `isActive` y la forma del ternario de className se preservaron
+intactos; solo se agregó una variable nueva (`isCurrentPage`) para `aria-current`.
+
+### Work Unit Evidence — Lote 7
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- roleLabel` → 8/8 passed. `npm run test -- AppSidebar AppNav` → 19/19 passed. `npm run test -- AppTopBar UserIdentityBlock` → 5/5 passed (regresión). `npm run test -- token-contrast no-hardcoded-colors` → 15/15 passed (regresión) |
+| Runtime harness | N/A — ambos hallazgos son lógica pura (`roleLabel`) o markup declarativo sin store/HTTP (`AppNav`), ya cubiertos por `npm run build` (ver gate final) como proxy de runtime |
+| Frontera de rollback | F1: 2 archivos (`lib/auth/roleLabel.ts`, su test). F2: 2 archivos (`components/molecules/AppNav.tsx`, `tests/unit/AppSidebar.test.tsx`). Cada hallazgo revierte de forma independiente sin afectar al otro — no comparten ningún archivo |
+
+### TDD Cycle Evidence — Lote 7
+
+| Hallazgo | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| F1 | Test reescrito/extendido corrido contra `roleLabel.ts` revertido a HEAD (sin el fix) → 3/3 RED exacto (`"QA"`/`"Administrador"` recibidos donde se esperaba `null`) | 8/8 verdes tras el fix (membership check + fallback membership-checked) | Ninguno |
+| F1 (mutación) | Chequeo de membresía comentado en la rama `activeProjectId` → RED en el test de no-miembro (`expected 'Administrador' to be null`) | GREEN tras restaurar (`git diff --stat`: 0 residuo de la mutación) | N/A — evidencia de mutación, no una implementación nueva |
+| F2 | Fixture productivo (`["/chat","/chat"]`) corrido contra `AppNav.tsx` revertido a HEAD (sin el fix) → RED exacto (`aria-current="page"` presente donde se esperaba ausente) | 19/19 verdes tras el fix (`activeMatchCount` + `isCurrentPage`) | Ninguno |
+
+### Gate final del lote 7 (autoritativo, corrido en orden, una sola vez)
+
+Desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.**
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo no tocado por
+   ningún lote de este cambio) — idéntico a todos los lotes anteriores.
+3. `npm run test` (suite completa, sin filtro) → **63 archivos de test passed, 576
+   passed + 2 skipped (578 total), 0 failed.** +3 tests sobre la baseline del lote 6
+   (573 → 576: +2 netos en `roleLabel.test.ts`, +1 neto en `AppSidebar.test.tsx`), 0
+   regresiones, mismo conteo de archivos (63 — ningún archivo nuevo, ambos hallazgos
+   viven en archivos ya existentes).
+4. `npm run build` (`next build`) → **compiló exitosamente.** 11/11 páginas estáticas
+   generadas, sin ningún error nuevo ni de tipo ni de build.
+
+**Ningún gate se reporta en verde falsamente.**
+
+### Tareas pendientes tras el lote 7
+
+**Ninguna del alcance asignado.** F1 y F2 resueltos con evidencia RED→GREEN y mutación
+según lo pedido. `tasks.md` sigue en 52/52 — este lote no reabre ninguna tarea numerada
+de fase. Cero dependencias npm nuevas. Cero commits (todo en el working tree, tal como
+exige el constraint de este lote).
+
+### Riesgos / notas para el próximo lote (lote 7)
+
+- Los hallazgos preexistentes ya documentados en lotes anteriores (4 fallos E2E de
+  `app/(app)/chat/page.tsx` no tocado, `Property 1=Variant2` sin verificar en Figma,
+  navegación manual pendiente, copy de estados vacíos pendiente de diseño/producto,
+  `red`/`green` sin token en 3 archivos) siguen vigentes sin cambios — ninguno es
+  responsabilidad de este lote.
+- No quedan hallazgos conocidos pendientes de una decisión de producto: F1 era el
+  último. Los 16 hallazgos de legibilidad diferidos del review 4R siguen
+  explícitamente fuera de alcance (directiva del prompt de este lote).
