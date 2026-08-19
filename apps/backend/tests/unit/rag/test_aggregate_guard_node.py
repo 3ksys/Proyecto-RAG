@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
+from mobeats_kb.rag.tabular_formats import TABULAR_CONTENT_TYPES
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -67,12 +68,22 @@ _XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 
 
 @pytest.mark.asyncio
-async def test_guard_declines_when_aggregate_intent_and_tabular_source() -> None:
-    """aggregate + tabular content_type -> guard_decision='decline'."""
+@pytest.mark.parametrize("content_type", sorted(TABULAR_CONTENT_TYPES))
+async def test_guard_declines_when_aggregate_intent_and_tabular_source(content_type: str) -> None:
+    """aggregate + tabular content_type -> guard_decision='decline'.
+
+    Parametrized over EVERY member of TABULAR_CONTENT_TYPES (spec csv-parser
+    scenario 12's decline half — ingest-csv-source-type post-apply-review
+    addendum) rather than hardcoding a single MIME: the guard's decline path
+    is a generic set-membership check, so this is the one place that
+    verifies it end-to-end for CSV specifically, not just XLSX — and the
+    next tabular format added is covered automatically, without anyone
+    needing to remember to add a case.
+    """
     from mobeats_kb.rag.nodes.aggregate_guard import make_aggregate_guard
 
     chunk = _chunk("c1", "src-1")
-    reader = _FakeSourceFormatReader(content_types={"src-1": _XLSX_MIME})
+    reader = _FakeSourceFormatReader(content_types={"src-1": content_type})
     guard = make_aggregate_guard(reader)
 
     state: dict[str, Any] = {"intent": "aggregate", "reranked_chunks": [chunk]}

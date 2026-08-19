@@ -23,6 +23,7 @@ Nomenclature (spec-authoritative set, reconciled from spec vs tasks):
 from __future__ import annotations
 
 import ast
+import logging
 import pathlib
 import sys
 
@@ -295,6 +296,609 @@ def test_list_supported_types_includes_xlsx_mime() -> None:
     from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
 
     assert _XLSX_MIME in ParserFactory().list_supported_types()
+
+
+# ===========================================================================
+# Requirement: csv-projection-bounds — RowProjectionBudget (task 1.1)
+#
+# Focused test command (tasks.md Suggested Work Units, PR 1):
+#   uv run pytest tests/unit/test_text_parsers.py -k csv_bounds -q
+# ===========================================================================
+
+
+def test_csv_bounds_charge_row_at_cap_does_not_raise() -> None:
+    from mobeats_kb.infrastructure.parsers.csv_bounds import RowProjectionBudget
+
+    budget = RowProjectionBudget(max_rows=2, max_columns=10, max_output_bytes=1000)
+    budget.charge_row()
+    budget.charge_row()  # exactly at cap — must not raise
+
+
+def test_csv_bounds_charge_row_over_cap_raises_naming_csv_max_rows() -> None:
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_bounds import RowProjectionBudget
+
+    budget = RowProjectionBudget(max_rows=1, max_columns=10, max_output_bytes=1000)
+    budget.charge_row()
+    with pytest.raises(ParseError, match="csv_max_rows"):
+        budget.charge_row()
+
+
+def test_csv_bounds_charge_width_at_cap_does_not_raise() -> None:
+    from mobeats_kb.infrastructure.parsers.csv_bounds import RowProjectionBudget
+
+    budget = RowProjectionBudget(max_rows=10, max_columns=5, max_output_bytes=1000)
+    budget.charge_width(5)  # exactly at cap
+    budget.charge_width(5)  # a FRESH row, not cumulative (D2) — must not raise either
+
+
+def test_csv_bounds_charge_width_over_cap_raises_naming_csv_max_columns() -> None:
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_bounds import RowProjectionBudget
+
+    budget = RowProjectionBudget(max_rows=10, max_columns=5, max_output_bytes=1000)
+    with pytest.raises(ParseError, match="csv_max_columns"):
+        budget.charge_width(6)
+
+
+def test_csv_bounds_charge_output_at_cap_does_not_raise() -> None:
+    """RISK-001 correction: the charge is len(fragment) * 4 (worst-case
+    retained bytes), not the UTF-8 encoded size — "hello" charges 20, not 5."""
+    from mobeats_kb.infrastructure.parsers.csv_bounds import RowProjectionBudget
+
+    budget = RowProjectionBudget(max_rows=10, max_columns=10, max_output_bytes=20)
+    budget.charge_output("hello")  # exactly 5 chars * 4 = 20, at cap
+
+
+def test_csv_bounds_charge_output_over_cap_raises_naming_csv_max_output_bytes() -> None:
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_bounds import RowProjectionBudget
+
+    budget = RowProjectionBudget(max_rows=10, max_columns=10, max_output_bytes=5)
+    with pytest.raises(ParseError, match="csv_max_output_bytes"):
+        budget.charge_output("this is definitely over five bytes")
+
+
+def test_csv_bounds_charge_output_is_cumulative_across_fragments() -> None:
+    """The output counter accumulates ACROSS fragments (design.md D6) rather
+    than checking each fragment against the cap in isolation."""
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_bounds import RowProjectionBudget
+
+    budget = RowProjectionBudget(max_rows=10, max_columns=10, max_output_bytes=40)
+    budget.charge_output("12345")  # 5 chars * 4 = 20 bytes, under cap alone
+    with pytest.raises(ParseError, match="csv_max_output_bytes"):
+        budget.charge_output("678901")  # 6 chars * 4 = +24 = 44 cumulative > 40
+
+
+def test_csv_bounds_counters_are_independent() -> None:
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_bounds import RowProjectionBudget
+
+    budget = RowProjectionBudget(max_rows=1, max_columns=1, max_output_bytes=4)
+    budget.charge_width(1)
+    budget.charge_output("x")  # 1 char * 4 = 4, exactly at cap
+    budget.charge_row()
+    with pytest.raises(ParseError, match="csv_max_rows"):
+        budget.charge_row()
+
+
+def test_csv_bounds_is_a_distinct_class_from_xlsx_bounds_projection_budget() -> None:
+    """design.md D1: a wrong-module import (xlsx_bounds.ProjectionBudget in
+    place of csv_bounds.RowProjectionBudget) must be visible in review, not
+    shape-compatible and silent — its ParseError messages name xlsx_max_*
+    settings, which would misdirect an operator debugging a CSV failure."""
+    from mobeats_kb.infrastructure.parsers.csv_bounds import RowProjectionBudget
+    from mobeats_kb.infrastructure.parsers.xlsx_bounds import ProjectionBudget
+
+    assert RowProjectionBudget is not ProjectionBudget
+    assert RowProjectionBudget.__name__ != ProjectionBudget.__name__
+
+
+def test_csv_bounds_charge_output_charges_retained_bytes_not_utf8_bytes() -> None:
+    """RISK-001 (review-risk CRITICAL 1, corroborated by execution): a
+    fragment containing an astral code point (>= U+10000) forces CPython's
+    PEP 393 string representation to UCS-4 for the ENTIRE string object — 4
+    bytes/char retained, not the ~1 byte/char its UTF-8 ENCODING would
+    suggest for otherwise-ASCII content. Measured (sys.getsizeof):
+    1,000,001 ASCII chars + 1 astral char -> retained 4,000,064 B vs UTF-8
+    encoded 1,000,004 B, a 4.00x gap. charge_output MUST charge the
+    worst-case RETAINED size, never the UTF-8 encoded size — otherwise a
+    single astral char in a repeated C1 header taints every line and the
+    charged total silently under-counts real resident memory by ~4x."""
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_bounds import RowProjectionBudget
+
+    astral_fragment = "a" * 999_999 + chr(0x10000)  # 1,000,000 chars, 1 astral
+    utf8_bytes = len(astral_fragment.encode("utf-8"))
+    assert utf8_bytes < 1_500_000, "sanity: UTF-8 encoding of this shape stays near 1x"
+
+    budget = RowProjectionBudget(max_rows=10, max_columns=10, max_output_bytes=1_500_000)
+    with pytest.raises(ParseError, match="csv_max_output_bytes"):
+        budget.charge_output(astral_fragment)
+
+
+# ===========================================================================
+# Requirement: csv-parser — registry resolution (RELI-001 lineage, task 3.1)
+# ===========================================================================
+
+_CSV_MIME = "text/csv"
+
+
+def test_parser_factory_returns_csv_parser_for_text_csv() -> None:
+    """ParserFactory resolves text/csv to a REAL CSVParser instance — not
+    merely truthy, not merely "a parser was returned". This exact gap
+    shipped once on JSON (RELI-001 lineage)."""
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+
+    factory = ParserFactory()
+    parser = factory.get_parser(_CSV_MIME)
+
+    assert isinstance(parser, CSVParser), (
+        f"{_CSV_MIME!r} must resolve to a CSVParser instance, got "
+        f"{type(parser).__name__!r} — a registry entry pointing at the wrong "
+        "parser would bypass the entire CSV memory bound while every "
+        "CSV-behaviour test (which never goes through the registry) stays green"
+    )
+
+
+def test_list_supported_types_includes_csv() -> None:
+    from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+
+    assert _CSV_MIME in ParserFactory().list_supported_types()
+
+
+# ===========================================================================
+# Requirement: csv-parser — decode, delimiter, header, projection (Phase 2)
+# ===========================================================================
+
+
+def test_csv_decode_reuses_txt_parser_never_duplicated(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CSVParser.parse() decodes by CALLING TXTParser().parse() — never a
+    duplicated decode path (design.md Technical Approach step 2;
+    txt_parser.py is never modified)."""
+    import mobeats_kb.infrastructure.parsers.csv_parser as csv_parser_module
+
+    calls: list[bytes] = []
+    original_parse = csv_parser_module.TXTParser.parse
+
+    def _spy_parse(self: object, raw: bytes) -> str:
+        calls.append(raw)
+        return original_parse(self, raw)
+
+    monkeypatch.setattr(csv_parser_module.TXTParser, "parse", _spy_parse)
+
+    raw = b"a,b\n1,2\n"
+    csv_parser_module.CSVParser().parse(raw)
+
+    assert calls == [raw], "CSVParser must decode via TXTParser().parse(), called exactly once"
+
+
+def test_csv_bom_is_stripped_from_first_header_label() -> None:
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = "﻿Producto,Precio\nWidget A,120\n".encode()
+    text = CSVParser().parse(raw)
+
+    first_line = text.split("\n")[0]
+    assert "﻿" not in first_line
+    assert first_line.startswith("Producto:")
+
+
+def test_csv_semicolon_delimiter_is_detected_via_sniffer() -> None:
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = b"Producto;Precio;Stock\nWidget A;120;45\n"
+    text = CSVParser().parse(raw)
+
+    assert text == "Producto: Widget A | Precio: 120 | Stock: 45."
+
+
+def test_csv_delimiter_detection_completes_fast_on_adversarial_backtracking_input() -> None:
+    """RISK-003 (review-risk CRITICAL 2, corroborated by execution): the
+    prior implementation used csv.Sniffer().sniff(), whose regex-based
+    heuristic backtracks catastrophically on a crafted sample — measured
+    13.72s-15.25s on '-"a' * 21845 (a 65,535-char sample, matching the
+    sniff window's own size). CSVParser.parse() runs synchronously inside
+    the async worker (application/use_cases/ingest_document.py), with
+    max_jobs=1 (a documented incident already exists in this repo for a
+    synchronous section blocking the event loop and defeating
+    job_timeout, migration 20260816_0001) — 64 KiB of upload bought over
+    13 seconds of exclusive worker time. The replacement detector is O(n),
+    allocation-light, no regex, and must complete near-instantly on this
+    exact adversarial shape."""
+    import time
+
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    attack_row = '-"a' * 21845
+    newline = chr(10)
+    raw = (attack_row + newline + attack_row + newline).encode()
+
+    t0 = time.perf_counter()
+    try:
+        CSVParser().parse(raw)
+    except Exception:  # noqa: BLE001 — outcome doesn't matter, only elapsed time
+        pass
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 2.0, (
+        f"delimiter detection took {elapsed:.2f}s on the adversarial sample — "
+        "csv.Sniffer's regex backtracking measured 13.72-15.25s on this exact "
+        "shape before the fix"
+    )
+
+
+def test_csv_sniff_failure_falls_back_to_comma_and_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Task-must-exist #6: the log is MANDATORY and PRIMARY — observable via
+    caplog with otel_enabled=False (its actual default in code, chart, and
+    dev profile). A span attribute alone would be invisible here."""
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = b"onlyonecolumn\nrow one\nrow two\n"
+
+    with caplog.at_level(logging.WARNING, logger="mobeats_kb.parsers.csv"):
+        text = CSVParser().parse(raw)
+
+    assert any("delimiter" in r.getMessage().lower() for r in caplog.records), (
+        "expected a WARNING log documenting the delimiter fallback; got: "
+        f"{[r.getMessage() for r in caplog.records]}"
+    )
+    assert text, "the fallback-to-comma file must still parse successfully"
+
+
+def test_csv_genuine_single_column_prose_still_ingests() -> None:
+    """D4's consistency requirement: a genuine one-column CSV, split on the
+    (fallback) comma, is NOT flagged mis-delimited because no OTHER
+    candidate delimiter yields a consistent width across every probe row —
+    unlike a mis-detected semicolon export, which would."""
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = b"onlyonecolumn\nrow one\nrow two\n"
+    text = CSVParser().parse(raw)
+    lines = text.split("\n")
+
+    assert len(lines) == 3
+    assert all(line.endswith(".") for line in lines)
+
+
+def test_csv_assert_not_mis_delimited_raises_when_active_yields_one_field_but_alternate_consistent() -> (
+    None
+):
+    """D4, product decision P2 (working assumption, NOT user-confirmed): the
+    active delimiter yields exactly one field on every probe row, but
+    semicolon would yield a CONSISTENT 2-field width on every row — the
+    discriminator that tells a mis-detected semicolon export apart from a
+    genuine one-column file. Tests ``_assert_not_mis_delimited`` DIRECTLY
+    (not end-to-end through a forced-Sniffer-failure) — post-RISK-003 fix,
+    detection no longer goes through ``csv.Sniffer`` at all, so this is
+    also a MORE targeted test: it isolates D4's own logic from whichever
+    delimiter ``_detect_delimiter`` happens to pick for a given sample."""
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_parser import _assert_not_mis_delimited
+
+    probe_rows = [["Producto;Precio"], ["Widget;120"], ["Gadget;50"]]
+    sample = "Producto;Precio\nWidget;120\nGadget;50\n"
+
+    with pytest.raises(ParseError) as exc_info:
+        _assert_not_mis_delimited(probe_rows, sample, ",")
+
+    message = str(exc_info.value)
+    assert "," in message
+    assert ";" in message
+
+
+def test_csv_detect_delimiter_ignores_delimiter_characters_inside_quotes() -> None:
+    """The frequency-count detector must not misread a delimiter character
+    embedded INSIDE a quoted value as an extra occurrence of the real
+    delimiter — otherwise a legitimate semicolon-delimited file whose
+    values contain a quoted embedded semicolon would be misdetected."""
+    from mobeats_kb.infrastructure.parsers.csv_parser import _detect_delimiter
+
+    sample = 'Producto;Descripcion\n"Widget A";"Special; Edition"\n"Gadget B";"Standard; Edition"\n'
+    assert _detect_delimiter(sample) == ";"
+
+
+@pytest.mark.parametrize("delimiter", [";", "\t", "|"])
+def test_csv_delimiter_detection_survives_a_quoted_multiline_cell(delimiter: str) -> None:
+    """SCOPED-001 (scoped-fix-validator, confirmed by execution): a valid,
+    delimiter-consistent CSV whose quoted cell spans a physical newline
+    must still be detected correctly. Resetting quote-tracking state per
+    PHYSICAL line (sample.splitlines()), rather than per LOGICAL row,
+    desyncs the quote state across the embedded newline: the real
+    delimiter scores 0 on one physical line and the all-or-nothing
+    consistency rule discards it entirely — even though the very
+    ParseError this bug used to raise ('CSV appears mis-delimited')
+    named the SAME delimiter as the consistent alternative in its own
+    message. Parametrized over the three non-comma candidates: comma's
+    own version of this bug is invisible because comma also happens to
+    be the fallback delimiter."""
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    d = delimiter
+    row1 = "Producto" + d + "Descripcion" + d + "Precio"
+    row2 = '"Widget A"' + d + '"Line one' + chr(10) + 'Line two"' + d + "120"
+    row3 = '"Gadget B"' + d + '"Standard"' + d + "50"
+    raw = (row1 + chr(10) + row2 + chr(10) + row3 + chr(10)).encode()
+
+    text = CSVParser().parse(raw)
+
+    assert "Widget A" in text
+    assert ("Line one" + chr(10) + "Line two") in text
+    assert "Gadget B" in text
+
+
+def test_csv_detect_delimiter_drops_a_truncated_trailing_line() -> None:
+    """SCOPED-001 secondary trigger: `sample = text[:65_536]` can truncate
+    mid-row, and since `probe_lines = lines[:10]`, a wide CSV averaging
+    ~6.5 KiB/row keeps that PARTIAL tail line inside the probe window —
+    it scores fewer delimiters than every complete line, and the
+    all-or-nothing consistency rule discards the real delimiter. A
+    sample whose last line is a probable partial (cut mid-row, no
+    trailing newline, fewer delimiters than every other line) must still
+    detect correctly by dropping that trailing line."""
+    from mobeats_kb.infrastructure.parsers.csv_parser import _detect_delimiter
+
+    complete_lines = chr(10).join("a;b;c" for _ in range(9))
+    # Trailing PARTIAL line: cut mid-row (missing the third field and the
+    # terminating newline) — simulates `sample = text[:N]` slicing mid-row.
+    sample = complete_lines + chr(10) + "a;b"
+
+    assert _detect_delimiter(sample) == ";"
+
+
+def test_csv_header_detected_via_type_inference_over_following_rows() -> None:
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = b"Producto,Precio\nWidget A,120\nGadget,50\n"
+    text = CSVParser().parse(raw)
+
+    assert text == "Producto: Widget A | Precio: 120.\nProducto: Gadget | Precio: 50."
+
+
+def test_csv_all_text_no_mismatch_column_falls_back_to_column_letters() -> None:
+    """Zero mismatch columns (design.md D5's tie/no-evidence rule) — row 1
+    is rendered as DATA, every column falls back to its letter label
+    (accepted-cost fallback)."""
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = b"Nombre,Apellido\nJuan,Perez\nAna,Gomez\n"
+    text = CSVParser().parse(raw)
+    lines = text.split("\n")
+
+    assert lines[0] == "A: Nombre | B: Apellido."
+    assert lines[1] == "A: Juan | B: Perez."
+    assert lines[2] == "A: Ana | B: Gomez."
+
+
+def test_csv_numeric_first_row_is_never_misclassified_as_header() -> None:
+    """Decision-rule predicate 2: row 1 with ANY numeric/date cell can NEVER
+    be a header, regardless of later rows."""
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = b"1,2\n3,4\n5,6\n"
+    text = CSVParser().parse(raw)
+    lines = text.split("\n")
+
+    assert lines[0] == "A: 1 | B: 2."
+
+
+def test_csv_ragged_row_wider_than_header_falls_back_to_column_letters_for_extra_columns() -> None:
+    """Mirrors XLSX CRITICAL 4: a row WIDER than the header falls back to
+    _column_letter for every column past the header's own width."""
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = b"Producto,Precio\nWidget A,120,45\n"
+    text = CSVParser().parse(raw)
+    lines = text.split("\n")
+
+    assert lines[0] == "Producto: Widget A | Precio: 120 | C: 45."
+
+
+def test_csv_quoted_field_spanning_two_lines_is_one_logical_row() -> None:
+    """The classic CSV trap: a quoted field spanning two physical lines with
+    an embedded delimiter is ONE logical row, rendered on ONE output line.
+
+    Includes a numeric contrast column (Precio) so header detection (D5)
+    succeeds — this test's own concern is the multi-line quoted field, not
+    header inference, which test_csv_header_detected_via_type_inference_
+    over_following_rows covers separately."""
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = b'Producto,Precio,Descripcion\n"Widget A",120,"Line one, with comma\nLine two"\n'
+    text = CSVParser().parse(raw)
+
+    assert text == (
+        "Producto: Widget A | Precio: 120 | Descripcion: Line one, with comma\nLine two."
+    )
+    assert text.count("Producto:") == 1, (
+        "the multi-line quoted field must render as ONE logical row, not two"
+    )
+
+
+def test_csv_c1_line_format_exact_with_terminal_period() -> None:
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = b"Producto,Precio,Stock\nWidget A,120,45\n"
+    text = CSVParser().parse(raw)
+
+    assert text == "Producto: Widget A | Precio: 120 | Stock: 45."
+
+
+def test_csv_c1_terminal_punctuation_lets_chunking_service_snap_boundaries_to_row_edges() -> None:
+    """Mirrors test_xlsx_parser.py's own test of the same property — the
+    trailing '.' is load-bearing cross-module coupling with
+    ChunkingService._find_sentence_boundary, not decoration."""
+    from mobeats_kb.application.services.chunking import ChunkingService
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    header = "Producto,Precio"
+    rows = "\n".join(f"Item{i},{i}" for i in range(200))
+    raw = f"{header}\n{rows}\n".encode()
+
+    text = CSVParser().parse(raw)
+    service = ChunkingService(chunk_size=100, overlap_ratio=0.10)
+    chunks = service.chunk(text)
+
+    assert len(chunks) > 1, "fixture must be sized to force multiple chunks"
+    for i, piece in enumerate(chunks[:-1]):
+        assert piece.rstrip()[-1:] == ".", (
+            f"chunk {i} does not end at a row boundary: {piece[-60:]!r} — the C1 "
+            "terminal period is the ONLY signal ChunkingService uses to snap a "
+            "chunk boundary to a row edge"
+        )
+
+
+def test_csv_output_cap_charges_per_fragment_not_per_line(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Load-bearing (task-must-exist #5, design.md D6): the output cap fires
+    the moment CUMULATIVE FRAGMENT bytes cross it — never after a whole
+    line/row has been materialized. A per-LINE charge would let peak
+    overshoot the cap by one full C1 line (a single adversarial line can be
+    2.86 MiB, design.md's verified 750x amplification shape); a per-fragment
+    charge bounds the overshoot to one in-flight fragment."""
+    import mobeats_kb.infrastructure.parsers.csv_bounds as csv_bounds_module
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    charged_fragments: list[str] = []
+    original_charge_output = csv_bounds_module.RowProjectionBudget.charge_output
+
+    def _spy_charge_output(self: object, fragment: str) -> None:
+        charged_fragments.append(fragment)
+        original_charge_output(self, fragment)
+
+    monkeypatch.setattr(csv_bounds_module.RowProjectionBudget, "charge_output", _spy_charge_output)
+    monkeypatch.setenv("CSV_MAX_OUTPUT_BYTES", "40")
+    get_settings.cache_clear()
+
+    n_columns = 50
+    header = ",".join(f"col_{i}" for i in range(n_columns))
+    row = ",".join(f"value_{i}" for i in range(n_columns))
+    raw = f"{header}\n{row}\n".encode()
+
+    with pytest.raises(ParseError, match="csv_max_output_bytes"):
+        CSVParser().parse(raw)
+
+    assert charged_fragments, "charge_output must be called at least once before raising"
+    largest_charge = max(len(f.encode("utf-8")) for f in charged_fragments)
+    assert largest_charge < 100, (
+        f"the largest single charge_output() call was {largest_charge} bytes — "
+        f"a per-LINE charge would pass the WHOLE {n_columns}-column row (many "
+        "hundreds of bytes) in ONE call; a per-FRAGMENT charge keeps every "
+        f"individual call small. Charged fragments: {charged_fragments!r}"
+    )
+
+
+def test_csv_unterminated_quote_consumes_rest_of_file_and_raises_parse_error() -> None:
+    """The classic CSV malformed-input shape: an unterminated opening quote
+    makes csv.reader buffer the rest of the file as one field — this is how
+    csv.Error naturally surfaces for CSV (design.md D9), mapped to
+    ParseError naming csv_max_field_chars, never a bare csv.Error escaping."""
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = ('A,B\n1,"unterminated' + ("x" * 140_000) + "\n2,3\n").encode()
+
+    with pytest.raises(ParseError, match="csv_max_field_chars"):
+        CSVParser().parse(raw)
+
+
+def test_csv_max_upload_bytes_cap_raises_naming_only_its_own_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    monkeypatch.setenv("CSV_MAX_UPLOAD_BYTES", "5")
+    get_settings.cache_clear()
+
+    raw = b"A,B,C,D,E,F\n"
+    with pytest.raises(ParseError, match="csv_max_upload_bytes"):
+        CSVParser().parse(raw)
+
+
+def test_csv_max_rows_cap_raises_naming_only_its_own_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    monkeypatch.setenv("CSV_MAX_ROWS", "2")
+    get_settings.cache_clear()
+
+    raw = b"A,B\n1,2\n3,4\n5,6\n"
+    with pytest.raises(ParseError, match="csv_max_rows") as exc_info:
+        CSVParser().parse(raw)
+    assert "csv_max_columns" not in str(exc_info.value)
+    assert "csv_max_output_bytes" not in str(exc_info.value)
+
+
+def test_csv_max_columns_cap_raises_naming_only_its_own_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    monkeypatch.setenv("CSV_MAX_COLUMNS", "2")
+    get_settings.cache_clear()
+
+    raw = b"A,B,C\n1,2,3\n"
+    with pytest.raises(ParseError, match="csv_max_columns") as exc_info:
+        CSVParser().parse(raw)
+    assert "csv_max_rows" not in str(exc_info.value)
+    assert "csv_max_output_bytes" not in str(exc_info.value)
+
+
+def test_csv_max_output_bytes_cap_raises_naming_only_its_own_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mobeats_kb.api.settings import get_settings
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    monkeypatch.setenv("CSV_MAX_OUTPUT_BYTES", "5")
+    get_settings.cache_clear()
+
+    raw = b"Producto,Precio\nWidget A,120\n"
+    with pytest.raises(ParseError, match="csv_max_output_bytes") as exc_info:
+        CSVParser().parse(raw)
+    assert "csv_max_rows" not in str(exc_info.value)
+    assert "csv_max_columns" not in str(exc_info.value)
+
+
+def test_csv_max_field_chars_cap_raises_naming_only_its_own_setting() -> None:
+    from mobeats_kb.infrastructure.parsers.base import ParseError
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    raw = ("A,B\n1," + ("x" * 140_000) + "\n").encode()
+    with pytest.raises(ParseError, match="csv_max_field_chars") as exc_info:
+        CSVParser().parse(raw)
+    assert "csv_max_rows" not in str(exc_info.value)
+    assert "csv_max_columns" not in str(exc_info.value)
+
+
+def test_csv_legitimate_mid_size_file_within_every_cap_parses_successfully() -> None:
+    from mobeats_kb.infrastructure.parsers.csv_parser import CSVParser
+
+    header = "Producto,Precio,Stock"
+    rows = "\n".join(f"Item{i},{i * 10},{i}" for i in range(100))
+    raw = f"{header}\n{rows}\n".encode()
+
+    text = CSVParser().parse(raw)
+    lines = text.split("\n")
+
+    assert len(lines) == 100
+    assert lines[0] == "Producto: Item0 | Precio: 0 | Stock: 0."
+    assert lines[-1] == "Producto: Item99 | Precio: 990 | Stock: 99."
 
 
 # ===========================================================================
