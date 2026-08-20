@@ -17,6 +17,12 @@
  * same correction — the fail-closed module filtering and the always-on `/sources` link
  * both needed their own coverage; see that file's header for why).
  *
+ * Lote 9 (visual-fidelity correction against Figma `1868:2726`, no behaviour change):
+ * module icons bump from `h-4 w-4` to `h-5 w-5` — the prompt's "larger icons" note is
+ * scoped to "sidebar module items" specifically. `SOURCES_NAV_ITEM`'s icon is
+ * deliberately left untouched at `h-4 w-4` — the prompt's own instruction for
+ * `/sources` is "leave it exactly as it is" (a separate, pending product decision).
+ *
  * Spec requirement: sidebar-consultas-shell
  */
 
@@ -50,7 +56,7 @@ export function AppSidebarClient() {
       return {
         href: mod.href,
         label: mod.label,
-        icon: <Icon className="h-4 w-4" aria-hidden="true" />,
+        icon: <Icon className="h-5 w-5" aria-hidden="true" />,
       };
     }
   );

@@ -25,6 +25,15 @@
  * cleanly once per-module routing lands and the hrefs diverge — every href becomes
  * unique and both signals coincide again.
  *
+ * Lote 9 (visual-fidelity correction against Figma `1868:2726`, no behaviour change):
+ * vertical orientation (the sidebar's only consumer — `AppSidebar`, confirmed by grep,
+ * horizontal has zero production call sites today) gets more generous per-item padding
+ * and inter-item gap (`gap-3 px-4 py-2.5` / `gap-2` vs. horizontal's original
+ * `gap-2 px-3 py-1.5` / `gap-1`, unchanged) — the prompt's "sidebar module items are
+ * more generously spaced" note. Larger icons are the caller's job (icon size is a
+ * `NavItem.icon` node, not something `AppNav` itself controls) — see
+ * `AppSidebarClient.tsx`.
+ *
  * Spec: T1-18/T1-19 — AppNav pure molecule; frontend-app-shell `sidebar-consultas-shell`
  * Props: items (NavItem[]), activePath (string) — pure, no side effects.
  */
@@ -76,7 +85,7 @@ export function AppNav({
       className={cn(
         "flex gap-1",
         orientation === "vertical"
-          ? "flex-col items-stretch"
+          ? "flex-col items-stretch gap-2"
           : "flex-row items-center",
         className
       )}
@@ -94,7 +103,8 @@ export function AppNav({
             href={item.href}
             aria-current={isCurrentPage ? "page" : undefined}
             className={cn(
-              "flex items-center gap-2 px-3 py-1.5 rounded-md text-sm font-medium transition-colors",
+              "flex items-center rounded-md text-sm font-medium transition-colors",
+              orientation === "vertical" ? "gap-3 px-4 py-2.5" : "gap-2 px-3 py-1.5",
               isActive
                 ? "bg-accent/20 text-foreground font-semibold"
                 : "text-nav-foreground/70 hover:text-foreground hover:bg-accent/10"
