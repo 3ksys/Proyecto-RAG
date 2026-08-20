@@ -6,13 +6,13 @@
 
 ## Estado general
 
-**Lote actual: 12 (transacción de corrección del sweep `review-reliability` sobre
-`373e3ab..HEAD`, findings F1-F4, no bloqueantes).** Ver la sección "Lote 12" al final de
-este archivo para la evidencia completa. Fases 0 a 9 completas desde el lote 4 —
-**52/52 tareas de `tasks.md` siguen `[x]`, sin cambios**; lotes 10 y 11 fueron
-correctivos (decisiones de producto y deuda de documentación respectivamente, sin
-reabrir numeración); lote 12 es otra transacción de corrección, tampoco reabre
-numeración. Este resumen de lote 9 se conserva sin editar debajo por fidelidad
+**Lote actual: 15 (transacción de corrección del sweep `review-reliability` FINAL
+sobre el delta completo sin cubrir, findings F1-F4, no bloqueantes, + registro de
+RELI3-005).** Ver la sección "Lote 15" al final de este archivo para la evidencia
+completa. Fases 0 a 9 completas desde el lote 4 — **52/52 tareas de `tasks.md` siguen
+`[x]`, sin cambios**; lotes 10-15 fueron todos correctivos (decisiones de producto,
+deuda de documentación, y 4 transacciones de corrección de reviews sucesivas), ninguno
+reabre la numeración de fases. Este resumen de lote 9 se conserva sin editar debajo por fidelidad
 histórica — este lote NO agrega fases nuevas ni reabre
 tareas numeradas; el inicio ya renderizaba correctamente en CONDUCTA (módulos por rol,
 estado vacío, guard, aria — todo verificado en lotes anteriores), pero no coincidía
@@ -2824,3 +2824,246 @@ nuevas. Sin commits, sin ramas — todo en el árbol de trabajo. No se tocó
   geometría inset del topbar, `Property 1=Variant2` sin verificar, radio del chip sin
   confirmar en Figma, 4 fallos E2E preexistentes de `chat/page.tsx`) siguen vigentes
   sin cambios — ninguno es responsabilidad de este lote.
+
+---
+
+## Lote 15 — transacción de corrección del sweep `review-reliability` FINAL sobre el
+## delta completo sin cubrir (F1-F4) + registro de RELI3-005
+
+Un sweep `review-reliability` final sobre el delta completo sin cubrir devolvió 0
+BLOCKER, 0 CRITICAL y 5 filas `info`. Confirmó limpio el ítem de mayor riesgo del
+propio cambio — el `makeJwt` compartido es byte-equivalente a las 12 copias
+eliminadas, y `tsxScan` escanea el mismo set de archivos que las copias que
+reemplazó —, **refutó una afirmación que el orquestador había hecho con confianza**
+(F1, ver abajo, verificada de forma independiente por este agente antes de aplicar el
+fix), y encontró un defecto preexistente fuera de alcance de este cambio (RELI3-005),
+que se registra explícitamente en vez de repararse.
+
+Baseline al empezar: 65 archivos, 593 passed + 2 skipped, 0 failed · typecheck limpio ·
+lint 0 errores (1 warning preexistente en `chat/page.tsx:50`) · build 8 rutas.
+
+### F1 — `tests/unit/helpers/jwt.ts`: el guard de compilación era más débil que su
+### propia documentación (WARNING)
+
+La cabecera afirmaba que un `roles` bare era "impossible to express" a través de
+`JwtTestClaims`. **Eso era falso, y se verificó de forma independiente antes de tocar
+código** (no se confió ciegamente en la afirmación del prompt): TypeScript's
+excess-property-check solo aplica a un objeto literal FRESCO pasado directamente a
+`makeJwt`. Un payload `const`-bound primero — la convención que YA usa el consumidor
+más grande, `tests/unit/stores/authStore.test.ts:20-30` (`const VALID_PAYLOAD = {...}`
+→ `makeJwt(VALID_PAYLOAD)`) — deja de ser "fresco" en el punto de la llamada, así que
+el excess-property-check nunca corre sobre él.
+
+**Verificación independiente (probe temporal, `tests/unit/helpers/__tmp_probe.ts`,
+eliminado tras la verificación)** contra el `JwtTestClaims` SIN modificar:
+- literal fresco (`makeJwt({ sub: "u-1", roles: {} })`) → **`error TS2353`** (el guard
+  funciona).
+- payload `const`-bound (`const constPayload = {...}; makeJwt(constPayload)`) →
+  **compila limpio** (el guard no hace nada) — confirma exactamente la refutación del
+  lens.
+
+**Fix verificado**: agregado `roles?: never;` a `JwtTestClaims`. Re-corrido el mismo
+probe contra el `JwtTestClaims` YA con el campo → **ambas formas ahora fallan**: el
+literal fresco sigue dando `TS2353` (excess-property, sin cambios); el payload
+`const`-bound ahora falla con **`error TS2345: Argument of type '{ sub: string; roles:
+{}; }' is not assignable to parameter of type 'JwtTestClaims'. Types of property
+'roles' are incompatible.`** — el mensaje exacto que anticipaba el prompt, confirmado
+carácter por carácter salvo que TypeScript reporta el tipo destino como `undefined`
+(no `never`) porque `roles?: never` se normaliza a `never | undefined` — sigue siendo
+el mismo mecanismo (ningún valor real es asignable).
+
+**Test de regresión a nivel de tipos** (nuevo archivo, `tests/unit/helpers/jwt.test.ts`,
+`test_jwt_test_claims_rejects_roles_even_when_const_bound`): construye un payload
+`const`-bound con `roles: {}` y le pone un `@ts-expect-error` a la línea
+`makeJwt(payloadWithBareRoles)`. `@ts-expect-error` falla la compilación si la línea
+siguiente deja de ser un error — así que `npm run typecheck` es el mecanismo de
+enforcement real, no `npm run test` (el test en sí es trivial en runtime,
+`expect(true).toBe(true)`).
+
+**Verificación RED/GREEN del propio test de regresión** (obligatoria antes de darlo por
+válido): se quitó `roles?: never` temporalmente de `JwtTestClaims` (comentario
+`TEMP-REMOVED-FOR-RED-VERIFICATION`) → `npm run typecheck` → **RED exacto**:
+`tests/unit/helpers/jwt.test.ts(29,5): error TS2578: Unused '@ts-expect-error'
+directive.` (el payload `const`-bound vuelve a compilar limpio sin el campo, así que el
+`@ts-expect-error` queda sin usar — TypeScript lo marca como error). Restaurado
+`roles?: never` → **GREEN**: `npm run typecheck` limpio, 0 errores.
+
+Cabecera del archivo corregida: ya no afirma que el excess-property-check por sí solo
+alcanza; describe los dos mecanismos (excess-property-check para literales frescos +
+`roles?: never` para el resto) y remite al test de regresión por nombre completo.
+
+### F2 — `lib/auth/displayName.ts:20-24`: un cambio de contrato sin test (WARNING)
+
+El cuerpo usa checks de TRUTHINESS (`if (name) return name; if (email) return
+email.split("@")[0];`), no `?? `/`!== undefined`. Esa distinción solo importa para un
+input PRESENTE-pero-VACÍO: con `name === ""` el resultado real ya era `""` con `??`
+mal recordado, correcto con truthiness (cae a `email`); análogamente para
+`email === ""` (cae a `sub`). El comportamiento nuevo (correcto — un IdP que emite
+`name: ""` no debe renderizar `¡Hola, !` con un avatar `"?"`en `GreetingHeader`,
+`UserMenuClient`, y `UserIdentityBlock` a la vez) **ya estaba implementado**, pero sin
+ningún test propio: las 3 pruebas existentes en `displayName.test.ts` solo pasaban
+`undefined`, nunca `""` — la mutación que se queda en verde era restaurar
+`if (name !== undefined)`/`if (email !== undefined)`.
+
+**Tests nuevos agregados** (`displayName.test.ts`):
+- `test_display_name_treats_empty_name_as_absent_falls_back_to_email_local_part`:
+  `getDisplayName("", "mara@example.com", "u-1")` → `"mara"`.
+- `test_display_name_treats_empty_email_as_absent_falls_back_to_sub`:
+  `getDisplayName(undefined, "", "u-1")` → `"u-1"`.
+- `test_display_name_all_present_but_empty_falls_back_to_sub`:
+  `getDisplayName("", "", "u-1")` → `"u-1"`.
+
+**GREEN (antes de la mutación)**: `npm run test -- displayName` → **6 passed (6)**
+contra la implementación truthiness sin modificar.
+
+**Mutación de prueba (obligatoria, real)**: restaurado
+`if (name !== undefined) return name; if (email !== undefined) return
+email.split("@")[0];` → `npm run test -- displayName` → **RED exacto: 3 failed | 3
+passed (6)** — los 3 tests nuevos fallan por la razón correcta (`expected '' to be
+'mara'`, `expected '' to be 'u-1'` ×2); los 3 preexistentes (que solo pasan
+`undefined`) siguen en verde, confirmando que la mutación es invisible sin los tests
+nuevos. Restaurado el truthiness check → **GREEN: 6 passed (6)**.
+
+Cabeceras de `displayName.ts` y `displayName.test.ts` corregidas: ya no afirman
+`"name" still wins when present (unchanged)` (falso para `name === ""`); ahora
+documentan explícitamente el comportamiento de truthiness y remiten a los 3 tests
+nuevos.
+
+### F3 — `tests/unit/helpers/jwt.ts:17-21`: la cabecera de la nueva API compartida ya
+### era falsa (WARNING)
+
+Afirmaba que 4 fixtures estaban "DELIBERATELY NOT migrated here … each with its OWN
+local `makeJwt` copy" y que "a separate batch owns correcting those four". El lote 14
+migró los 4 (`AuthGuard.test.tsx`, `oidc.test.ts`, `client.test.ts`,
+`useAuth.test.tsx`); un grep de todo el repo confirma que no queda ningún fixture
+`makeJwt` con `roles` bare en ningún archivo (`grep -rn "roles:" tests --include="*.ts*"
+| grep -v roles_json` solo devuelve ocurrencias de `roles: {...}` sobre `Claims`
+construidos DIRECTAMENTE — vía `makeClaims`, no `makeJwt` — en `roleLabel.test.ts`,
+`modules.test.ts`, `ChatPageLayout.test.tsx`, `UserMenuClient.test.tsx` y
+`authStore.test.ts`, todos ajenos a `JwtTestClaims`).
+
+Corregida en la MISMA edición que cierra F1 (mismo archivo, misma sección de
+cabecera): ahora describe el HEAD real — 12/12 call sites migrados, cero copias
+locales — en vez de un backlog de remediación que ya no existe.
+
+### F4 — `tests/unit/lib/auth/useCan.test.ts:243-247`: un guard que dispara sobre
+### código legítimo (SUGGESTION)
+
+`test_use_can_anywhere_hook_is_not_exported` afirmaba `"useCanAnywhere" in
+useCanModule === false`. Su intención declarada era atrapar el hook "volviendo sin
+uso" — pero no puede distinguir usado de no-usado: reintroducirlo CON consumidores de
+producción también pone el test en rojo. Bloquea trabajo futuro legítimo sin probar
+nada sobre una decisión de autorización, y es el único test de una suite de permisos
+que afirma forma de módulo en vez de una decisión de acceso.
+
+**Decisión: eliminado, no reemplazado.** Un chequeo de export no usado es territorio
+de lint/análisis estático (`next lint`, `ts-prune`), no de test unitario — un guard de
+export muerto que dispara sobre código legítimo es peor que ningún guard. El bloque
+`describe`/`it` se eliminó completo; el comentario que documentaba la decisión del
+lote 13 (finding #7, por qué se eliminó `useCanAnywhere` originalmente) se conservó y
+extendió para documentar también por qué este guard de seguimiento se elimina ahora.
+Ningún reemplazo se agregó: el archivo prueba `canDo`/`canDoAnywhere` (decisiones de
+acceso reales), no la forma del módulo.
+
+**Verificación tras el fix**: `npm run test -- useCan` → **15 passed (15)** (2
+archivos, `useCan.test.ts` + `useCan.hook.test.tsx`), sin regresión.
+
+### Registrado, NO reparado — RELI3-005
+
+El lens notó que los campos tipados de `JwtTestClaims` hacen **inexpresables** fixtures
+de claims **type-malformed** a través del builder compartido, y que esto importa por
+un **gap de robustez de producción preexistente que el propio lens marcó explícitamente
+fuera de este delta**: `stores/authStore.ts:163` hace
+`project_ids: decoded.project_ids as string[]` **sin ningún chequeo `Array.isArray`**,
+e `isClaimAbsent` (línea 72) trata cualquier string no vacío como presente. Así, un
+claim Cognito `custom:project_ids` entregado como el STRING CSV `"p-1,p-2"` (en vez de
+un array real) pasa la validación de campos requeridos de `setSession` sin error y
+llega a `authed` con `claims.project_ids` siendo un STRING — y
+`lib/auth/useCan.ts::canDoAnywhere` línea 99 (`claims.project_ids.some(...)`)
+**lanza** `TypeError: claims.project_ids.some is not a function` (los strings no
+tienen `.some`), la primera vez que `inicio` (Fase 7) invoca `canDoAnywhere`.
+
+**Reproducción exacta**: un JWT cuyo claim `project_ids` decodifica a `"p-1,p-2"`
+(string) en vez de `["p-1", "p-2"]` (array) — `isClaimAbsent("p-1,p-2")` es `false`
+(no está vacío), así que `setSession` lo acepta como válido; el primer render de
+`inicio` que llama `canDoAnywhere` explota con el `TypeError` de arriba.
+
+**NO reparado aquí** — es un problema de robustez del contrato backend/IdP,
+explícitamente fuera de alcance de este cambio (`figma-shell-home-migration` no toca
+`authStore.ts` más allá de lo ya zanjado en lotes anteriores), y merece su propia
+decisión de diseño sobre DÓNDE vive la validación de forma del claim (¿en
+`setSession`? ¿en un schema de validación compartido entre frontend y el contrato del
+backend?) — no una reparación puntual escondida dentro de una transacción de
+corrección de otro cambio.
+
+**Sobre si el builder compartido podría expresar este fixture sin debilitar la
+garantía de F1**: no, y no debería. `JwtTestClaims.project_ids?: string[]` ya es
+tipado; asignarle un string (`project_ids: "p-1,p-2"`) sería un error de tipos igual
+de real que el que F1 cierra para `roles`, así que el builder actual NO puede (ni debe)
+expresar este fixture malformado. Si un cambio futuro dueño de esta reparación
+necesita reproducirlo en un test, la opción que preserva F1 es un builder de fixtures
+SEPARADO, explícitamente etiquetado como "malformado" (payload tipado `unknown` a
+propósito, en su propio archivo) — nunca relajar `JwtTestClaims` en el archivo
+compartido para permitir esto. No implementado en este lote.
+
+### TDD Cycle Evidence — Lote 15
+
+| Hallazgo | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| F1 guard `roles?: never` | Probe temporal confirma el gap ANTES del fix: literal fresco → `TS2353`; `const`-bound → compila limpio (refuta la cabecera vieja). Tras el fix, mutación real (quitar `roles?: never`) → `npm run typecheck` → `TS2578: Unused '@ts-expect-error' directive` en `jwt.test.ts:29` | `roles?: never` agregado → `npm run typecheck` limpio, 0 errores; ambas formas (literal fresco y `const`-bound) fallan con el error correcto en el probe | Cabecera de `jwt.ts` reescrita — describe los 2 mecanismos reales en vez de sobreestimar el excess-property-check |
+| F2 empty-string en `displayName` | 3 tests nuevos corridos contra la implementación SIN modificar → 6/6 verdes (comportamiento ya correcto, solo sin pin). Mutación real (`if (name !== undefined)`/`if (email !== undefined)`) → RED exacto 3 failed/3 passed (6) | Restaurado el truthiness check → 6 passed (6) | Cabeceras de `displayName.ts`/`displayName.test.ts` corregidas (ya no afirman "unchanged" para `name`) |
+| F3 cabecera falsa de `jwt.ts` | N/A — corrección de documentación pura, sin comportamiento; verificada por grep de todo el repo (0 fixtures `makeJwt` con `roles` bare) | Cabecera reescrita en la misma edición que F1 | Ninguno |
+| F4 guard `useCanAnywhere` eliminado | N/A — eliminación de test, no hay RED/GREEN de producción; verificación es que el resto de la suite sigue verde | `npm run test -- useCan` → 15 passed (15) tras la eliminación | Comentario de cabecera extendido para documentar la decisión de eliminación (lote 13 + lote 15) |
+
+### Work Unit Evidence — Lote 15
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- jwt.test` → 1 passed (1) (F1, nuevo archivo). `npm run test -- displayName` → 6 passed (6) (F2). `npm run test -- useCan` → 15 passed (15) (F4). `npm run typecheck` corrido 3 veces (baseline con probe, con mutación RED de F1, GREEN final) — números exactos documentados por hallazgo arriba |
+| Runtime harness | N/A para los 4 hallazgos — F1 es un guard de tipos puro (su propio "runtime" es `tsc`); F2 son funciones puras sin componente montado (ya cubiertas por `GreetingHeader.test.tsx`/`UserMenuClient.test.tsx`/`UserIdentityBlock.test.tsx` para el camino de integración, sin cambios de esos archivos en este lote); F3 es documentación; F4 es una eliminación de test, no de producción. `npm run build` (gate final) es la única evidencia de runtime de este lote |
+| Frontera de rollback | 4 archivos modificados: `tests/unit/helpers/jwt.ts` (cabecera + campo `roles?: never`), `lib/auth/displayName.ts` (cabecera únicamente — el cuerpo de la función NO cambió), `tests/unit/lib/auth/displayName.test.ts` (+3 tests +cabecera), `tests/unit/lib/auth/useCan.test.ts` (-1 test, comentario extendido). 1 archivo nuevo: `tests/unit/helpers/jwt.test.ts` (regresión de tipos de F1). Revert de cualquiera de los 5 es independiente — ninguno toca código de otro hallazgo ni de otro lote |
+
+### Gate final del lote 15 (autoritativo, corrido en orden, una sola vez)
+
+Desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.**
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo no tocado) —
+   idéntico a todos los lotes anteriores.
+3. `npm run test` (suite completa, sin filtro) → **66 archivos de test passed, 596
+   passed + 2 skipped (598 total), 0 failed.** +3 sobre el baseline (593 → 596): +1
+   (`jwt.test.ts`, F1) +3 (`displayName.test.ts`, F2) -1 (`useCan.test.ts`, F4) = neto
+   +3. 0 regresiones.
+4. `npm run build` (`next build`) → **compiló exitosamente.** 8 rutas listadas (`/`,
+   `/_not-found`, `/api/health`, `/auth/callback`, `/chat`, `/login`, `/logout`,
+   `/sources`), sin ningún error nuevo de tipo ni de build.
+
+**Ningún gate se reporta en verde falsamente.**
+
+### Cambios del lote 15
+
+4 archivos modificados + 1 archivo nuevo (`git diff --stat` + `git status --short`):
+**73 inserciones, 34 eliminaciones** en los 4 archivos modificados
+(`lib/auth/displayName.ts`: 14/-; `tests/unit/helpers/jwt.ts`: 41/-;
+`tests/unit/lib/auth/displayName.test.ts`: 24/-; `tests/unit/lib/auth/useCan.test.ts`:
+28/-) + `tests/unit/helpers/jwt.test.ts` nuevo (37 líneas). Muy por debajo del
+presupuesto de revisión de 400 líneas. Cero dependencias npm nuevas. Sin commits, sin
+ramas — todo en el árbol de trabajo. No se tocó `app/(app)/chat/page.tsx`, ni ninguna
+decisión ya zanjada de lotes anteriores.
+
+### Riesgos / notas
+
+- F1 es la única refutación real de este lote: el orquestador había afirmado con
+  confianza que el guard viejo cerraba el caso, y no era cierto. Se verificó de forma
+  independiente ANTES de aplicar el fix (probe temporal, eliminado tras confirmar) —
+  no se confió en la afirmación sin evidencia propia.
+- RELI3-005 queda como el único hallazgo de este sweep con superficie de producción
+  real sin reparar — registrado con ubicación exacta (`authStore.ts:163`,
+  `useCan.ts:99`), forma de reproducción exacta, y una nota explícita de que el
+  builder compartido NO debe relajarse para expresarlo. Es responsabilidad de un
+  cambio futuro, no de este.
+- Todos los riesgos residuales de lotes anteriores (asset del wordmark, geometría
+  inset del topbar, `Property 1=Variant2` sin verificar, radio del chip sin confirmar
+  en Figma, 4 fallos E2E preexistentes de `chat/page.tsx`) siguen vigentes sin
+  cambios — ninguno es responsabilidad de este lote.

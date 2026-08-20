@@ -610,3 +610,83 @@ Verificar (comando final, corrido una sola vez, en orden): `npm run typecheck`;
 
 Ver `sdd/figma-shell-home-migration/apply-progress` (lote 14) para la evidencia TDD
 completa, la Work Unit Evidence, y los números exactos de gate.
+
+---
+
+## Lote 15 (correctivo): transacción de corrección del review `review-reliability`
+## final (F1-F4) + registro de RELI3-005
+
+Disparado por un sweep `review-reliability` final sobre el delta completo sin cubrir
+(0 BLOCKER, 0 CRITICAL, 5 filas `info`). Confirmó limpio el ítem de mayor riesgo — el
+`makeJwt` compartido es byte-equivalente a las 12 copias eliminadas, y `tsxScan` escanea
+el mismo set de archivos —, refutó una afirmación del orquestador (ver F1), y encontró
+un defecto preexistente fuera de alcance (RELI3-005, registrado, no reparado).
+
+- [x] F1 `tests/unit/helpers/jwt.ts::JwtTestClaims` — el guard de compilación era más
+      débil que su propia documentación: el excess-property-check de TypeScript solo
+      rechaza un `roles` bare en un objeto literal FRESCO; un payload `const`-bound (la
+      convención de `tests/unit/stores/authStore.test.ts`) lo sorteaba sin error.
+      Agregado `roles?: never;` — cierra ambas formas (`TS2345`, "Types of property
+      'roles' are incompatible"). Test de regresión de tipos nuevo,
+      `tests/unit/helpers/jwt.test.ts::test_jwt_test_claims_rejects_roles_even_when_const_bound`,
+      con `@ts-expect-error` sobre la llamada `const`-bound: `npm run typecheck` es el
+      mecanismo de enforcement. Verificado quitando `roles?: never` temporalmente →
+      `npm run typecheck` falla exacto en esa línea (`TS2578: Unused '@ts-expect-error'
+      directive`); restaurado → limpio. Cabecera del archivo corregida para describir lo
+      que realmente se aplica y por qué mecanismo.
+- [x] F2 `lib/auth/displayName.ts` — la firma priority-chain usa checks de TRUTHINESS
+      (`if (name)`, `if (email)`), no `?? `/`!== undefined`; esa distinción solo importa
+      para un input presente-pero-VACÍO (`name === ""`, el shape real de un IdP
+      Keycloak/Cognito sin given/family name). El comportamiento nuevo ya estaba
+      implementado pero SIN test propio — las 3 pruebas existentes solo pasaban
+      `undefined`. Agregados 3 tests nuevos en `displayName.test.ts` para los casos de
+      string vacío. Mutación real: restaurado `if (name !== undefined)`/
+      `if (email !== undefined)` → RED exacto (3/6 failed, razón correcta); restaurado
+      el truthiness check → GREEN (6/6). Cabeceras de `displayName.ts` y
+      `displayName.test.ts` corregidas (ya no afirman "`name` still wins when present
+      (unchanged)").
+- [x] F3 `tests/unit/helpers/jwt.ts` — la cabecera afirmaba que 4 fixtures seguían
+      "DELIBERATELY NOT migrated" con sus propias copias locales de `makeJwt` y que "a
+      separate batch owns correcting those four". El lote 14 ya migró las 4; un grep
+      completo del repo no encuentra ningún fixture `makeJwt` con `roles` bare.
+      Reescrita para describir el HEAD real (12/12 call sites migrados, cero copias
+      locales) — corregida en la misma edición que cierra F1 (mismo archivo, misma
+      sección de cabecera).
+- [x] F4 `tests/unit/lib/auth/useCan.test.ts:243-247` —
+      `test_use_can_anywhere_hook_is_not_exported` afirmaba `"useCanAnywhere" in
+      useCanModule === false`, pero no distingue "no usado" de "usado": reintroducir el
+      hook CON consumidores de producción reales también pone el test en rojo, por la
+      misma razón que una reintroducción sin consumidores. Bloquea trabajo futuro
+      legítimo sin probar nada sobre una decisión de autorización — un test de
+      permisos que afirma forma de módulo, no una decisión de acceso. **Eliminado**
+      (no reemplazado): un chequeo de export no usado es territorio de lint/análisis
+      estático (`next lint`, `ts-prune`), no de test unitario; este archivo prueba
+      decisiones de acceso (`canDo`/`canDoAnywhere`), no la forma del módulo.
+
+**Registrado, NO reparado — RELI3-005** (defecto preexistente, fuera de alcance de
+este cambio): `stores/authStore.ts:163` hace
+`project_ids: decoded.project_ids as string[]` sin ningún chequeo `Array.isArray`, y
+`isClaimAbsent` (línea 72) trata cualquier string no vacío como presente. Un claim
+Cognito `custom:project_ids` entregado como el string CSV `"p-1,p-2"` (en vez de un
+array real) llega a `authed` con `claims.project_ids` siendo un STRING, y
+`lib/auth/useCan.ts::canDoAnywhere` (línea 99, `claims.project_ids.some(...)`) lanza
+`TypeError: claims.project_ids.some is not a function` — los strings no tienen
+`.some`. Reproducción exacta: un JWT con `project_ids: "p-1,p-2"` (string, no array)
+pasa la validación de campos requeridos de `setSession` sin error, y la primera
+llamada a `canDoAnywhere` desde `inicio` (Fase 7) explota. Es un problema de
+robustez de contrato con el backend/IdP, no de este cambio — merece su propia
+decisión sobre dónde vive la validación de forma del claim (¿`setSession`? ¿un
+schema de validación compartido?). El builder compartido (`JwtTestClaims`) SIGUE sin
+poder expresar un fixture deliberadamente mal formado para reproducir esto en un test
+— sus campos son tipados (`project_ids?: string[]`), así que asignarle un string
+también sería un error de tipos. Si se quisiera reproducir esto vía el builder
+compartido sin debilitar la garantía de F1, la opción sería un segundo builder de
+fixtures explícitamente "malformado" (tipo `unknown` a propósito) en un archivo
+aparte — NO relajar `JwtTestClaims`. No implementado aquí; queda para el cambio
+dueño de esta reparación.
+
+Verificar (comando final, corrido una sola vez, en orden): `npm run typecheck`;
+`npm run lint`; `npm run test` (suite completa); `npm run build`.
+
+Ver `sdd/figma-shell-home-migration/apply-progress` (lote 15) para la evidencia TDD
+completa, la Work Unit Evidence, y los números exactos de gate.
