@@ -2060,3 +2060,50 @@ tal como pidió el prompt), ni ninguno de los 16 hallazgos de legibilidad diferi
   del topbar, `Property 1=Variant2` sin verificar, radio del chip sin confirmar en
   Figma, 4 fallos E2E preexistentes de `chat/page.tsx`, 16 hallazgos de legibilidad
   diferidos) siguen vigentes sin cambios — ninguno es responsabilidad de este lote.
+
+---
+
+## Lote 11 — cierre de la deuda de documentación (orquestador)
+
+Dos huecos que el paso de specs detectó al leer el historial completo, y que existían
+porque el orquestador aplicó ese trabajo directamente en vez de delegarlo.
+
+### Trabajo que aterrizó sin entrada propia en este archivo
+
+Ambos ya estaban en el código, comentados y con test, pero sin registro acá:
+
+| Trabajo | Archivos | Verificación |
+|---|---|---|
+| Logo real de Tekiio en el sidebar | `components/atoms/TekiioWordmark.tsx` (nuevo), `components/organisms/AppSidebar.tsx` | `getByRole("img", { name: "Tekiio" })` en `AppSidebar.test.tsx` y `shell-and-home.spec.ts` |
+| Topbar sin superficie propia + inset del diseño | `components/organisms/AppTopBar.tsx`, `app/(app)/layout.tsx` | sin test automatizado: `jsdom` no tiene motor de layout |
+
+**Trampa de procedencia del logo, para quien venga después.** El SVG de origen es un asset
+de CO-BRANDING: `tekiio + ORACLE NetSuite`. Se verificó renderizándolo antes de usarlo. Solo
+se conservan los 8 paths del lockup de Tekiio; todo lo que vive a partir de x≈276 (el glifo
+`+`, "ORACLE", "NetSuite" y un tercer bloque de texto) es marca de Oracle y no tiene nada que
+hacer en el chrome de esta app. **No "restaurar" el set completo de paths.** El cian
+`#27b7c7` es literal a propósito — el tema no debe poder recolorear una marca.
+
+**Geometría del topbar.** Gutters de 24px laterales y 16px arriba, del frame `1868:2726`.
+Desvío deliberado: la instancia del navbar mide 1572 dentro de un área de 1612, lo que deja
+24 a la izquierda y 16 a la derecha, mientras la región de abajo es simétrica 24/24. Esos 8px
+se leen como deriva del archivo de diseño y no como intención, así que ambos quedaron en 24.
+
+### Corrección de una afirmación falsa en el contrato
+
+`root-route-renders-inicio` (`specs/frontend-home/spec.md`) decía que `app/page.tsx` MUST
+renderizar inicio y que las visitas anónimas a `/` seguirían siendo redirigidas por el
+`AuthGuard` existente. **Las dos afirmaciones eran falsas.** El archivo se borró en la Fase 7,
+y estaba FUERA del grupo `(app)`, así que nunca pasaba por el guard — el mismo error que
+tenía su propio comentario de código y que el review 4R identificó.
+
+El requirement ahora nombra `app/(app)/page.tsx`, explica que la UBICACIÓN es la frontera de
+seguridad y no un detalle de organización, y declara que la garantía para `/` es NUEVA en
+este cambio en vez de presentarla como preexistente.
+
+### Estado de los specs tras el paso
+
+36 tests citados en las líneas `_Verificacion_` de las cuatro specs; **0 inexistentes**,
+verificado por grep contra `apps/frontend/tests`. Dos scenarios quedan declaradamente sin
+verificación automatizada (geometría del topbar y centrado del inicio): `jsdom` no tiene
+motor de layout, y se prefiere decirlo antes que inventar un nombre de test.

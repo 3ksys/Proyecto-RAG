@@ -20,7 +20,15 @@ es dark-only). `tailwind.config.ts` MUST espejar cada clave reemplazada. Mapeo:
 `--secondary` → `#9fcbf2` / foreground `#09293b`; `--success` → `#a2ecd8` /
 foreground `#0e5844`; `--muted`/`--border`/`--input` → Outline `#8a9296` /
 Outline Variant `#40484c`. Ningún valor de la paleta clara MUST quedar alcanzable. Cada
-par on-color MUST cumplir un contraste ≥4.5:1.
+par on-color MUST cumplir un contraste ≥4.5:1 — incluidos los pares
+ALPHA-COMPUESTOS que la UI efectivamente renderiza (p.ej. `bg-accent/20` pintado
+sobre `bg-card`), no solo el par sólido subyacente: medir únicamente el par sólido
+(`accent-foreground`/`accent` ~9:1) es exactamente cómo el ítem de nav activo
+ilegible (1.48:1 real, hallazgo 4R C1) pasó el gate anterior sin detectarse. El gate
+de contraste para estos pares MUST leer el código fuente real del componente (regex
+sobre la clase `bg-<x>/<alpha>` y el token `text-<y>` que aplica), no hardcodear qué
+par corresponde verificar — así una regresión (volver a `text-accent-foreground`)
+rompe el test solo, sin que nadie deba actualizar manualmente qué comparar.
 
 #### Scenario: los tokens raíz llevan el valor correcto de On Primary
 
@@ -34,6 +42,14 @@ par on-color MUST cumplir un contraste ≥4.5:1.
 - GIVEN el bloque `:root` completo
 - WHEN se busca por grep los valores claros previos a la migración (fondo blanco, azul marino `#143b54`)
 - THEN no se encuentra ninguna coincidencia
+
+#### Scenario: el par alfa-compuesto del ítem de nav activo cumple el piso de contraste real
+
+- GIVEN el ternario `isActive` real de `AppNav.tsx` (`bg-<x>/<alpha>` + `text-<y>`)
+  compuesto sobre el `bg-card` real de `AppSidebar.tsx`
+- WHEN se computa el contraste del color resultante
+- THEN es ≥4.5:1 — no el ~9:1 del par sólido subyacente sin componer
+- _Verificacion vitest:_ `test_appnav_active_state_composited_pair_meets_contrast_ratio: the text token AppNav.tsx applies to its active item, composited against bg-accent/20 painted over AppSidebar's bg-card rail, is >=4.5:1` (`token-contrast.test.ts`)
 
 ### Requirement: m3-error-warning-scheme-defined
 
@@ -66,7 +82,11 @@ propia: el `Full` de M3 (1000px, píldora) y el `rounded-full` nativo de Tailwin
 son visualmente idénticos a cualquier tamaño real de elemento, de modo que una override
 custom sería config muerta — prohibida por el criterio no-dead-CSS de este mismo cambio
 (ver `no-dead-css-ledger`). Los componentes que necesiten la píldora usan el
-`rounded-full` nativo. `app/layout.tsx`
+`rounded-full` nativo. El radio de 12px (`xl`, M3 Medium) que usan el chip de icono de
+la card de módulo y el avatar del menú es una elección razonada dentro de la escala
+M3 ya existente, no una medida confirmada en Figma — `get_metadata` no devuelve radios
+de esquina y no existe una medición Figma que la sobreescriba; a revisar si una lectura
+futura confirma un valor distinto. `app/layout.tsx`
 MUST cambiar la fuente de cuerpo/labels de `Inter` a `Wix_Madefor_Text` (via
 `next/font/google`, verificada como disponible en Next 14.2.35 — no hace falta
 fallback local), conservando `Familjen_Grotesk` para el texto display. `M3/Elevation Light/1`
@@ -194,3 +214,68 @@ existentes (`ChatPanel`, `ChatComposer`, `CreateSourceForm`,
 - GIVEN los seis call sites existentes
 - WHEN se inspecciona el diff de este lote
 - THEN ninguno de ellos importa ni renderiza `TextField`
+
+### Requirement: native-control-themed-background
+
+Todo control de formulario nativo (`<input>`, `<textarea>`, `<select>`) MUST resolver
+a un `bg-*` temático explícito alcanzable desde su propia etiqueta. La ausencia total
+de una declaración de fondo es un defecto de la MISMA CLASE que un literal
+hardcodeado incorrecto — el control queda dependiendo implícitamente de que el fondo
+por defecto del user-agent coincida con el tema, que es exactamente cómo un `<input>`
+sin `bg-*` se convirtió en una caja blanca sobre fondo oscuro tras el flip a M3 dark.
+Un control MAY quedar exceptuado (allowlisted) solo cuando genuinamente hereda un
+fondo temático de un ancestro (p.ej. `<input type="file">`, que no pinta fondo de
+user-agent en ningún navegador evergreen); la excepción MUST quedar comentada con su
+razón real, y el gate MUST re-verificar que esa razón sigue aplicando — no una entrada
+obsoleta.
+
+#### Scenario: cada control nativo resuelve a un fondo temático explícito o está exceptuado
+
+- GIVEN cada apertura de `<input>`/`<textarea>`/`<select>` en el repo
+- WHEN se escanea estáticamente su etiqueta
+- THEN cada una resuelve a un `bg-*` temático o figura en el allowlist
+- _Verificacion vitest:_ `test_every_native_form_control_resolves_to_an_explicit_themed_background` (`tests/unit/native-control-themed-background.test.ts`)
+
+#### Scenario: las entradas del allowlist siguen siendo válidas
+
+- GIVEN una entrada del allowlist
+- WHEN se re-analiza la línea señalada
+- THEN la razón documentada (p.ej. seguir siendo `type="file"`) sigue aplicando; si ya
+  no aplica, el test falla
+- _Verificacion vitest:_ `test_allowlist_entries_stay_accurate`
+
+### Requirement: aria-current-exclusivity
+
+A lo sumo un elemento de navegación MUST llevar `aria-current="page"` — identifica LA
+página actual, no un conjunto. Cuando el href activo es ambiguo (más de un ítem
+visible comparte el mismo destino — hoy el caso en `/chat`, donde ambos módulos del
+batch #1 apuntan al mismo lugar), NINGÚN ítem lo lleva; MUST NOT elegirse el primero
+arbitrariamente, porque eso afirmaría falsamente en qué módulo está el usuario. El
+estilo visual de "activo" se mantiene independiente del atributo ARIA y sigue
+resaltando todos los ítems que matchean mientras la ambigüedad exista.
+
+#### Scenario: ningún ítem lleva aria-current cuando el match es ambiguo
+
+- GIVEN dos ítems de navegación que comparten el mismo href activo
+- WHEN el sidebar renderiza
+- THEN ningún elemento del DOM lleva `aria-current="page"`
+- _Verificacion vitest:_ `test_sidebar_never_marks_more_than_one_item_current_when_hrefs_collide` (`AppSidebar.test.tsx`)
+
+### Requirement: brand-mark-tokenization-exception
+
+`TekiioWordmark` MUST usar el color de marca `#27b7c7` como literal, nunca un token —
+la marca es la EXCEPCIÓN documentada a la tokenización: el tema no debe poder
+recolorear un logo. Las letras del wordmark usan `currentColor` porque son
+tipografía, no chroma de marca — el caller las controla. El SVG fuente es un asset de
+co-branding "tekiio + ORACLE NetSuite"; solo los 8 paths del lockup Tekiio propio se
+conservan (la marca cian más t-e-k-i-i-o). Un futuro mantenedor MUST NOT "restaurar"
+el set completo de paths — el `+`, "ORACLE", "NetSuite" son marca ajena sin lugar en
+el chrome de esta app.
+
+#### Scenario: el wordmark expone el nombre accesible "Tekiio"
+
+- GIVEN `TekiioWordmark`
+- WHEN renderiza
+- THEN expone `role="img"` con nombre accesible `"Tekiio"` — el contrato es el nombre
+  accesible, no el tratamiento visual (que puede cambiar sin romper consumidores)
+- _Verificacion vitest:_ `test_sidebar_consultas_renders_inicio_variant` (`AppSidebar.test.tsx`, asserts `getByRole("img", { name: "Tekiio" })`)
