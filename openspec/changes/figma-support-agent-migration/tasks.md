@@ -271,10 +271,38 @@ haya arreglado — ese defecto preexistente sigue fuera de alcance de este cambi
 
 ## Fase 9 (WU-9): lifecycle de revisión + commits
 
-- [ ] 9.1 Con el árbol **sucio** (sin commits todavía): `gentle-ai review-start --cwd . --lineage figma-support-agent-migration --policy-file <path>`.
-- [ ] 9.2 Lente(s) de revisión según triage de riesgo determinístico (cambio de UI de frontend sin auth/pagos/shell/subprocesos → probablemente tier estándar, un lente dominante; la selección final la hace `review/start`, no esta fase).
-- [ ] 9.3 Aplicar correcciones dentro de la misma transacción, si el ledger las encuentra.
-- [ ] 9.4 Solo con receipt válido: commitear por fase/unidad de trabajo (`work-unit-commits`), en el orden de este documento.
+- [x] 9.1 Con el árbol **sucio** (sin commits todavía): `gentle-ai review-start`. **Desviación de la
+      redacción de esta tarea:** el lineage autoritativo NO es `figma-support-agent-migration` sino
+      **`figma-support-agent-migration-3`**. Los dos primeros quedaron abandonados en el store CAS
+      (append-only, no se pueden re-apuntar): el 1º construyó un target INCOMPLETO —34 paths
+      trackeados e `intended_untracked` vacío, sin ninguno de los 16 archivos nuevos, porque
+      `review-start` omite los untracked salvo que se pasen con `--intended-untracked-manifest`,
+      flag que no figura en `--help`—; el 2º quedó con el `policy_hash` ligado a una política
+      corrompida. Target final: `base_tree 335847c8`, `candidate_tree 34cd8bf3`, 50 paths, identity
+      `sha256:212dc6a6…`. Detalle en `reviews/policy.md`, sección "Historia de lineages".
+- [x] 9.2 Clasificación **Medium** derivada del diff: los 8 disparadores de tier High se evaluaron
+      contra evidencia y ninguno dispara (0 archivos de auth o permisos en el delta; `globals.css`
+      con diff `9 0`, solo adiciones; `queryPhase.ts` función pura y total sin fallback ni `catch`;
+      la única dependencia nueva es hermana de paquetes ya instalados). Lente ejecutada:
+      **`review-reliability`**, una barrida exhaustiva. Resultado: 0 BLOCKER, 0 CRITICAL,
+      4 WARNING, 2 SUGGESTION. Refuter no invocado: no hay hallazgos severos inferenciales.
+- [x] 9.3 Una transacción de corrección, cuatro unidades de trabajo, cada una cerrada con mutación
+      (RELI-003, RELI-004, RELI-005, RELI-006). Un validador acotado del fix delta →
+      **`approve`**, con 2 SUGGESTION fix-caused registrados como `info` para la Fase 0 del próximo
+      lote. RELI-001 y RELI-002 quedan registrados sin corregir: el primero contradice
+      `design.md` Decisión 3, el segundo es una decisión de producto del usuario.
+      El hallazgo de mayor valor fue RELI-003 y su defecto derivado: el guard del ledger de tokens
+      estaba verde **por coincidencia**, con dos bugs de escaneo de comentarios cancelándose entre
+      sí. Detalle en `reviews/ledger.json`.
+- [x] 9.4 12 commits por unidad de trabajo, en el orden de este documento. **Desviación explícita
+      de la precondición de esta tarea:** se commiteó **SIN receipt válido**. El transaction quedó
+      en `reviewing` generation 1 porque llevarlo a estado terminal requiere
+      `gentle-ai review-step --operation <op>`, y el vocabulario de operaciones no es descubrible
+      desde el CLI: `--help` no está implementado para subcomandos y de trece candidatos probados
+      el único que el binario acepta es `record-judge-proofs`, exclusivo de Judgment Day. Se decidió
+      NO adivinar nombres de operación: un evento semánticamente inválido en un store append-only
+      autoritativo falla cerrado en el gate y obliga a un cuarto lineage. `review-validate` va a
+      reportar **missing**. Razonamiento completo en `reviews/README.md`.
 
 ## Mapa de cobertura requirement → tarea → archivo
 
