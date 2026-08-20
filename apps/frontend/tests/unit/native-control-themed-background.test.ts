@@ -1,5 +1,9 @@
 /**
  * native-control-themed-background.test.ts — corrective batch lote 8, finding G1.
+ * Lote 12 (`review-reliability` findings F2, F3): `hasThemedBackground` now rejects
+ * ANY variant-prefixed `bg-*` (not just `file:`), and the sweep test asserts a floor
+ * on how many native controls it actually scanned, so a scope regression can't hide
+ * behind a vacuous `expect([]).toEqual([])`. Both changes are documented in place below.
  *
  * Guards a CLASS of defect that neither `no-hardcoded-colors.test.ts` nor
  * `token-contrast.test.ts` can see: a native form control (`<input>`, `<textarea>`,
@@ -19,10 +23,14 @@
  * confirm each resolves to an explicit themed `bg-*` utility reachable from its own
  * className — whether a plain string literal or a `cn(...)` call; both land in the
  * same captured tag text, so no separate parsing path is needed for either shape.
- * `file:bg-*` / `hover:file:bg-*` (the Tailwind file-input-button pseudo-element
- * variant) does NOT count: it paints the browser's `::file-selector-button`, never
- * the `<input>` element's own box — see the allowlist entry below for why that
- * specific case is nonetheless fine.
+ * Any `bg-*` occurrence carrying a Tailwind variant prefix (`file:bg-*`,
+ * `hover:bg-*`, `disabled:bg-*`, `dark:bg-*`, etc.) does NOT count as a themed
+ * background (review lote 12, finding F2 — a control whose ONLY `bg-*` is
+ * variant-prefixed still has no background in its resting state, the exact defect
+ * this guard exists to catch). `file:` / `hover:file:` is the one case that gets its
+ * own allowlist entry instead of being treated as a defect: it paints the browser's
+ * `::file-selector-button` pseudo-element, never the `<input>` element's own box —
+ * see the allowlist entry below for why that specific case is nonetheless fine.
  *
  * Scope: this is a textual scan of JSX source, not a rendered-DOM/computed-style
  * check — it cannot see a background applied only via a parent CSS selector or a CSS
@@ -83,15 +91,29 @@ function lineNumberAt(content: string, index: number): number {
  */
 const TAG_RE = /<(?:input|textarea|select)\b(?:=>|[^>])*?>/g;
 
-/** A `bg-*` Tailwind utility is themed background, UNLESS it is the `file:` (or
- * `hover:file:`, etc.) pseudo-element variant, which paints the file-input button,
- * never the input element's own box. */
+/**
+ * A `bg-*` Tailwind utility counts as a themed background ONLY when it is
+ * UNCONDITIONAL — i.e. it applies to the control's own resting-state box with no
+ * Tailwind variant prefix in front of it. A variant-prefixed occurrence (`file:bg-*`,
+ * `hover:bg-*`, `disabled:bg-*`, `dark:bg-*`, ...) does NOT count: either it paints a
+ * pseudo-element rather than the element's own box (`file:`, `hover:file:` — the
+ * file-input-button case), or it only applies conditionally (on hover, on disabled, in
+ * dark mode), which means the control's RESTING state still has no background of its
+ * own and still falls back to the browser's user-agent default — the exact defect this
+ * guard exists to catch (review lote 12, finding F2; proof: `ChatComposer.tsx`'s input
+ * mutated from `bg-background` to `hover:bg-background` used to pass this guard).
+ *
+ * Detection: every Tailwind variant prefix ends in `:` immediately before the utility
+ * it modifies (`hover:bg-x`, `dark:hover:bg-x`, `file:bg-x`), so checking the single
+ * character right before the match start is sufficient — no need to enumerate variant
+ * names.
+ */
 function hasThemedBackground(tagText: string): boolean {
   const re = /\bbg-[\w./-]+/g;
   let match: RegExpExecArray | null;
   while ((match = re.exec(tagText)) !== null) {
     const start = match.index;
-    if (tagText.slice(Math.max(0, start - 5), start) !== "file:") {
+    if (tagText.charAt(start - 1) !== ":") {
       return true;
     }
   }
@@ -177,12 +199,14 @@ describe("native-control-themed-background — G1 guard (no UA-default colour le
 
   it("test_every_native_form_control_resolves_to_an_explicit_themed_background", () => {
     const offenders: string[] = [];
+    let totalControlsScanned = 0;
 
     for (const absPath of allTsxFiles) {
       const rel = relPath(absPath);
       const content = readFileSync(absPath, "utf-8");
 
       for (const tag of findControlTags(content)) {
+        totalControlsScanned++;
         if (hasThemedBackground(tag.text)) continue;
         if (findAllowlistEntry(rel, tag.line)) continue;
         offenders.push(`${rel}:${tag.line}`);
@@ -190,6 +214,19 @@ describe("native-control-themed-background — G1 guard (no UA-default colour le
     }
 
     expect(offenders).toEqual([]);
+
+    // Anchor (review lote 12, finding F3). `offenders` starts empty and is only ever
+    // APPENDED to, so a scope regression in `collectTsxFiles`/`EXCLUDED_DIRS` (e.g.
+    // accidentally excluding `components/`, where every native control in this repo
+    // lives) would make the assertion above a vacuous `expect([]).toEqual([])` — green
+    // for having scanned nothing. Floor set to 5: today's real count is exactly 9
+    // (`SourceTypeSelector.tsx`, `ui/text-field.tsx`, `CreateSourceForm.tsx`,
+    // `ChatComposer.tsx`, `SourceConfigFields.tsx` x3 incl. the allowlisted `file`
+    // input, `DocSearchInput.tsx`, `ProjectSelector.tsx` — verified by grep before
+    // writing this floor), so 5 tolerates a couple of controls being removed or
+    // refactored away without forcing churn on this test, while still catching a
+    // full-scope regression, which drops the count to 0.
+    expect(totalControlsScanned).toBeGreaterThanOrEqual(5);
   });
 
   it("test_allowlist_entries_stay_accurate", () => {

@@ -27,6 +27,13 @@
  * STRING), never a bare `roles` field — see `HomeClient.test.tsx`'s header for why
  * that distinction matters in this codebase.
  *
+ * Lote 12 (review-reliability finding F4): `test_sidebar_no_longer_renders_sources_link`
+ * was a pure absence check — a silently no-op fixture (session never applied, or the
+ * `roles_json` field regressing to `roles`) looked identical to a correct one. It now
+ * ALSO asserts both module links ARE present, proven load-bearing with two real
+ * mutations (`roles_json:` -> `roles:`, and dropping the `setSession(jwt)` call): both
+ * turned the new assertions RED before being reverted.
+ *
  * Spec requirement: sidebar-consultas-shell, module-visibility-role-scoped
  */
 
@@ -73,6 +80,20 @@ describe("AppSidebarClient", () => {
     expect(
       screen.queryByRole("link", { name: /Fuentes/i })
     ).not.toBeInTheDocument();
+
+    // Positive anchor (review lote 12, finding F4): this is a pure absence check, so a
+    // silently no-op fixture (a malformed session that never actually authenticates,
+    // or a role field the store doesn't read) would look identical to a correct one —
+    // both render nothing named "Fuentes". Asserting BOTH module links ARE present
+    // makes the fixture load-bearing: it fails loudly if `setSession` above stops
+    // applying, or if the `roles_json` field name (the exact defect behind six earlier
+    // false-greens in this suite) regresses back to a bare `roles` field.
+    expect(
+      screen.getByRole("link", { name: /Agente de Soporte/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("link", { name: /Asistente de Proyecto/i })
+    ).toBeInTheDocument();
   });
 
   it("test_sidebar_module_links_fail_closed_for_unrecognized_role (T2): hides both module links when the session has memberships but no recognized role", () => {
