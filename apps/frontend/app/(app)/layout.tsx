@@ -35,7 +35,19 @@ export default function AppLayout({
     <AuthGuard>
       <div className="flex h-screen">
         <AppSidebarClient />
-        <div className="flex flex-1 flex-col">
+        {/*
+          Gutters come from the Figma frame (`1868:2726`): the navbar instance sits at
+          x=24, y=16 inside the 1612-wide content area, and the region below it at x=24.
+          So: 24px side gutters (`px-6`) and a 16px top inset (`pt-4`) — the topbar floats
+          rather than spanning edge to edge.
+
+          One deliberate deviation: the navbar instance is 1572 wide, which leaves 24px on
+          the left but only 16px on the right, while the content region below it is
+          symmetric at 24/24. That 8px asymmetry reads as a drift in the design file, not
+          an intention, so both are aligned to 24px here. Revisit if a Figma measurement
+          says otherwise.
+        */}
+        <div className="flex flex-1 flex-col px-6 pt-4">
           <AppTopBarClient />
           <main className="flex-1 overflow-y-auto">{children}</main>
         </div>

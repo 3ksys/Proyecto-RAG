@@ -33,7 +33,11 @@ export function AppTopBar({ name, roleLabel, className }: AppTopBarProps) {
   return (
     <header
       className={cn(
-        "flex h-[54px] shrink-0 items-center justify-end gap-3 border-b border-border bg-card px-6",
+        // No surface of its own: in Figma the topbar is transparent over the page
+        // background, not a distinct bar. The `bg-card` + `border-b` it used to carry
+        // made it read as a separate band the design does not have. Height and inset
+        // come from the frame geometry — see the header comment.
+        "flex h-[54px] shrink-0 items-center justify-end gap-3",
         className
       )}
     >
