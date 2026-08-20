@@ -282,6 +282,24 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
       within(menu).queryByText(/Roles y permisos/i)
     ).not.toBeInTheDocument();
   });
+
+  it("test_user_menu_closes_after_clicking_gestion_de_fuentes (F1, review lote 12): the panel must not survive the client-side navigation to /sources — (app) is a shared route group, so app/(app)/layout.tsx -> AppTopBarClient -> UserMenuClient is NOT remounted by the transition, and a stale open===true would overlay the destination page", async () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    const sourcesLink = within(menu).getByRole("menuitem", {
+      name: /Gestión de fuentes/i,
+    });
+
+    await userEvent.click(sourcesLink);
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+  });
 });
 
 // ---------------------------------------------------------------------------

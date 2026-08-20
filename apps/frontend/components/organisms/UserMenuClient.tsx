@@ -38,6 +38,14 @@
  * light-on-dark-text `bg-accent`/`text-accent-foreground` fill — two consistent
  * treatments instead of a third ad-hoc one, verified >=4.5:1 in `token-contrast.test.ts`.
  *
+ * Lote 12 (correctivo, `review-reliability` F1) — the "Gestión de fuentes" link now
+ * closes the menu on click (`onClick={() => setOpen(false)}`). Before this, the only
+ * auto-close paths were click-outside and Escape; a same-route-group client-side
+ * transition (`/sources` shares `(app)` with every other page) does NOT remount
+ * `app/(app)/layout.tsx` -> `AppTopBarClient` -> `UserMenuClient`, so `open === true`
+ * survived the navigation and the dropdown overlaid the destination page. Guarded by
+ * `test_user_menu_closes_after_clicking_gestion_de_fuentes`.
+ *
  * Spec: T1-20 + user-menu task (feat/frontend-user-menu); frontend-app-shell
  * `navbar-replaces-legacy-header`
  */
@@ -165,6 +173,7 @@ export function UserMenuClient() {
             <Link
               href="/sources"
               role="menuitem"
+              onClick={() => setOpen(false)}
               className={[
                 "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
                 "text-popover-foreground hover:bg-accent/10",
