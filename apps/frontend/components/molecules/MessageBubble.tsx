@@ -7,13 +7,33 @@
  *     [source: X] / [source_url: X] markers replaced by teal <sup> [n] chips
  *     (raw "[source: X]" never shown, raw "**" / "##" never shown)
  *   - sources as numbered SourceGroupList cards (deduped by URL, 1-based index)
- *   - ConfidenceBadge + UsageBadge
+ *     — inline ONLY when no drawer is wired (see Fase 8 note below)
+ *   - ConfidenceBadge + UsageBadge (unless `actions` is provided — see below)
  *   - "Sin contexto de fuentes" notice when confidence===0 && sources===[] && answer!=null
  *
- * Tasks: T1-12, T1-23, T3-04
+ * Fase 7 (WU-7b) additive props (design.md Decisión 3 — "sin props = DOM de hoy",
+ * every prior consumer/test keeps working unmodified):
+ *   - `onOpenSources?`: turns the pill from a plain `<span>` into a `<button>` that
+ *     calls back (`ChatPanel` opens the single `SourcesDrawer` mounted at its root —
+ *     Decisión 4). Omitted => today's non-interactive pill.
+ *   - `actions?`: when provided, REPLACES the `ConfidenceBadge`+`UsageBadge` row
+ *     entirely instead of rendering alongside it. `ChatPanel` passes
+ *     `AnswerFeedbackControls` here, whose own ⓘ tooltip already re-presents the same
+ *     confidence/usage data (Decisión 6) — showing both rows would duplicate the same
+ *     information. Omitted => today's badge row.
+ *
+ * Fase 8 closes the gap Fase 7 declared: the inline `SourceGroupList` is now
+ * SUPPRESSED whenever `onOpenSources` is wired. Those numbered cards are the
+ * drawer's content, so rendering both showed the same sources twice. Figma's
+ * "Respondido" state (`1873:18676`) shows ONLY the collapsed
+ * "Fundamentado en N fuentes >" affordance in the bubble. Without the prop the
+ * cards still render inline — "sin props = DOM de hoy" holds unchanged.
+ *
+ * Tasks: T1-12, T1-23, T3-04, Fase 7 (WU-7b) 7.3
  * Spec: render-answer-y-sources-como-citaciones + frontera-arquitectonica-componentes-puros
- *       R-CT-01, R-CT-02, R-ST-02
- * Props: answer, sources, confidence — pure, no store access, no HTTP.
+ *       R-CT-01, R-CT-02, R-ST-02, answer-sources-drawer-opens-without-new-fetch
+ * Props: answer, sources, confidence, usage?, onOpenSources?, actions? — pure, no store
+ * access, no HTTP.
  */
 
 import React from "react";
@@ -33,6 +53,10 @@ interface MessageBubbleProps {
   confidence: number | null;
   /** Generation token usage + estimated USD cost. null/undefined → badge not shown. */
   usage?: QueryUsage | null;
+  /** Turns the "Fundamentado en N fuentes" pill into a button (Fase 7/WU-7b). */
+  onOpenSources?: () => void;
+  /** Replaces the ConfidenceBadge+UsageBadge row when provided (Fase 7/WU-7b). */
+  actions?: React.ReactNode;
 }
 
 /**
@@ -167,7 +191,14 @@ function makeMarkdownComponents(sources: QuerySource[]): Components {
  * render a "Sin contexto de fuentes" notice (muted style).
  * A sourced answer (sources.length > 0) must NOT show this notice.
  */
-export function MessageBubble({ answer, sources, confidence, usage }: MessageBubbleProps) {
+export function MessageBubble({
+  answer,
+  sources,
+  confidence,
+  usage,
+  onOpenSources,
+  actions,
+}: MessageBubbleProps) {
   // R-ST-02: "Sin contexto de fuentes" — no KB context was found
   const noContext = confidence === 0 && sources.length === 0 && answer !== null;
   const hasSources = sources.length > 0;
@@ -183,15 +214,27 @@ export function MessageBubble({ answer, sources, confidence, usage }: MessageBub
 
   return (
     <div className="flex flex-col gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
-      {/* "Fundamentado en N fuentes" pill — ABOVE answer, only when sources > 0 */}
-      {hasSources && (
-        <span
-          data-testid="fuentes-pill"
-          className="inline-flex w-fit items-center rounded-full bg-success/15 px-3 py-0.5 text-xs font-medium text-success"
-        >
-          {pilLabel}
-        </span>
-      )}
+      {/* "Fundamentado en N fuentes" pill — ABOVE answer, only when sources > 0.
+          onOpenSources omitted => plain span (today's DOM); provided => button that
+          opens the SourcesDrawer (Fase 7/WU-7b, design.md Decisión 3/4). */}
+      {hasSources &&
+        (onOpenSources ? (
+          <button
+            type="button"
+            data-testid="fuentes-pill"
+            onClick={onOpenSources}
+            className="inline-flex w-fit items-center gap-1 rounded-full bg-success/15 px-3 py-0.5 text-xs font-medium text-success hover:bg-success/25 transition-colors"
+          >
+            {pilLabel} ›
+          </button>
+        ) : (
+          <span
+            data-testid="fuentes-pill"
+            className="inline-flex w-fit items-center rounded-full bg-success/15 px-3 py-0.5 text-xs font-medium text-success"
+          >
+            {pilLabel}
+          </span>
+        ))}
 
       {/* Answer — rendered as markdown with citation chips inline */}
       <div className="prose prose-sm max-w-none text-foreground leading-relaxed">
@@ -211,14 +254,19 @@ export function MessageBubble({ answer, sources, confidence, usage }: MessageBub
         </p>
       )}
 
-      {/* Confidence + usage badges */}
-      <div className="flex flex-wrap items-center gap-2">
-        <ConfidenceBadge confidence={confidence} />
-        <UsageBadge usage={usage ?? null} />
-      </div>
+      {/* Confidence + usage badges — replaced entirely by `actions` when provided
+          (Fase 7/WU-7b, design.md Decisión 3/6) */}
+      {actions ?? (
+        <div className="flex flex-wrap items-center gap-2">
+          <ConfidenceBadge confidence={confidence} />
+          <UsageBadge usage={usage ?? null} />
+        </div>
+      )}
 
-      {/* Source citations — numbered cards, deduplicated by document URL */}
-      <SourceGroupList sources={sources} />
+      {/* Source citations — numbered cards, deduplicated by document URL.
+          Suppressed when `onOpenSources` is wired: those cards are the drawer's
+          content, and rendering both would show the same sources twice. */}
+      {!onOpenSources && <SourceGroupList sources={sources} />}
     </div>
   );
 }
