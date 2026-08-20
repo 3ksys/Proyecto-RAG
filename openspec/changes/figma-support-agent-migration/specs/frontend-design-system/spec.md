@@ -115,6 +115,53 @@ es necesaria por esas dos bajas en sí mismas.
 (Previamente: `hasLiveConsumer` no reconocía modificadores de opacidad ni prefijos de variante,
 lo que podía reportar un token con consumidor real como huérfano.)
 
+El chequeo MUST ignorar los **comentarios** al decidir si un token tiene consumidor vivo, y al
+extraer los alias declarados. Una mención en prosa no es un consumidor: `ChatPanel.tsx` nombra
+`bg-nav` dos veces en comentarios, justamente para explicar que deliberadamente NO usa ese token,
+y `globals.css` documenta la forma `--x: var(--y);` dentro de un comentario de cabecera. Sin el
+strip, lo primero mantiene vivo un token muerto y lo segundo hace extraer un alias fantasma que
+ninguna CSS declara — y el fantasma quedaba satisfecho por otra mención en comentario
+(`centre-x` en `HomeClient.tsx`), así que dos defectos se cancelaban entre sí y el gate quedaba
+verde por coincidencia.
+
+Además, el gate MUST afirmar la implicación en **ambas direcciones**. Afirmar solo que los tokens
+ledgereados no aterrizaron deja el converso sin cubrir: un token puede aterrizar sin consumidor
+y sin entrada de ledger con todos los gates verdes. Todo token que aterriza MUST tener un
+consumidor real, o MUST estar registrado con su razón en una lista explícita de aterrizados sin
+consumidor.
+
+#### Registro de bajas (recuento tras el lote #2a)
+
+`tests/unit/token-ledger.test.ts` es el gate ejecutable real; esta tabla es documentación de
+apoyo, recontada al cierre de este lote. Reemplaza el recuento del lote #1: D1 borró
+`DocumentsSidebar.tsx` y D7 retiró el uso de `--nav`/`--nav-foreground` de `ChatPanel.tsx`, así
+que cinco de las referencias que la tabla anterior listaba como vivas ya no existen.
+
+| Token | Alias target | Consumidores vivos (file:line) | Baja prevista |
+|---|---|---|---|
+| `--nav` / `--nav-foreground` | `--card` / `--card-foreground` | `components/molecules/AppNav.tsx:110` (`text-nav-foreground/70`), `components/organisms/UserMenuClient.tsx:137` (`focus-visible:ring-offset-nav`) | **No es candidato a baja todavía** — 2 consumidores en 2 archivos, bajó de 4 en 3: las dos ocurrencias de `ChatPanel.tsx` (antes 125 y 149) las retiró D7. Baja cuando `AppNav.tsx` y `UserMenuClient.tsx` migren a `--card`/`--card-foreground` directamente — sin fecha asignada, fuera de alcance de este cambio |
+| `--cta` / `--cta-foreground` / `--cta-hover` | `--primary` / `--primary-foreground` / (derivado) | `app/(auth)/login/page.tsx:104`, `components/molecules/DuplicateNameDialog.tsx:193`, `components/organisms/ChatComposer.tsx:92,93`, `components/organisms/CreateSourceForm.tsx:622,731` | **No es candidato a baja todavía** — 6 ocurrencias en 4 archivos. Los mismos 4 archivos que el recuento anterior; las líneas se movieron por el reskin del composer. Baja cuando los cuatro migren a `--primary`/`--primary-foreground` |
+| `--danger` / `--danger-foreground` | `--destructive` / `--destructive-foreground` | `components/atoms/ConfidenceBadge.tsx:85`, `components/molecules/DeleteConfirmDialog.tsx:146,165`, `components/molecules/DuplicateNameDialog.tsx:161`, `components/molecules/SourceConfigFields.tsx:217`, `components/molecules/SourceList.tsx:61,247,278`, `components/organisms/CreateSourceForm.tsx:706,710`, `components/organisms/SourcesPanel.tsx:145` | 11 ocurrencias en 7 archivos, bajó de 14 en 8: las tres de `DocumentsSidebar.tsx` (65/238/241) desaparecieron con el archivo. Baja cuando sus consumidores adopten `destructive` directamente |
+
+**Total `--nav`/`--cta`: 8 ocurrencias vivas en 6 archivos** (`AppNav.tsx`, `UserMenuClient.tsx`,
+`login/page.tsx`, `DuplicateNameDialog.tsx`, `ChatComposer.tsx`, `CreateSourceForm.tsx`).
+
+#### Scenario: una mención en un comentario no cuenta como consumidor vivo
+
+- **GIVEN** un token cuyas únicas apariciones textuales están dentro de comentarios
+- **WHEN** `hasLiveConsumer` lo evalúa
+- **THEN** lo reporta como huérfano, no como vivo
+- _Verificación vitest:_ `test_has_live_consumer_ignores_comments` y
+  `test_extract_aliases_ignores_documented_examples`
+
+#### Scenario: un token que aterriza sin consumidor y sin razón registrada falla el gate
+
+- **GIVEN** el set de tokens que este lote aterrizó
+- **WHEN** el gate evalúa cada uno
+- **THEN** cada uno tiene un consumidor real, o una razón registrada explícita
+- _Verificación vitest:_ `test_every_landed_batch_2a_token_has_a_consumer_or_a_recorded_reason` y
+  `test_landed_without_consumer_exemptions_are_neither_stale_nor_empty`
+
 #### Scenario: el grep confirma cero tokens huérfanos después de este lote
 
 - **GIVEN** el set de tokens completo una vez que aterriza este lote
