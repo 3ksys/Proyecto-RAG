@@ -3,7 +3,10 @@
  *
  * Spec: spinner-durante-loading, render-answer-y-sources-como-citaciones,
  *       caso-sin-contexto-renderiza-answer-backend-con-badge-gris-o-rojo,
- *       api-error-rfc7807-dispara-toast
+ *       api-error-rfc7807-dispara-toast, user-question-bubble-uses-accent-token-pair,
+ *       empty-state-renders-icon-copy-and-suggestion-chips,
+ *       answer-sources-drawer-opens-without-new-fetch,
+ *       feedback-confirmation-is-an-announced-live-region-not-a-tooltip
  *
  * Tests:
  *   test_spinner_visible_when_is_pending_true
@@ -14,10 +17,43 @@
  *   test_api_error_500_shows_toast_with_detail
  *   test_network_error_shows_generic_toast
  *   test_no_component_file_imports_lib_api_client
+ *   test_processing_bubble_renders_spinner_atom_not_animated_dots
+ *   test_at_most_one_role_status_element_while_pending
+ *   test_empty_phase_mounts_empty_query_state (Fase 7)
+ *   test_user_question_bubble_uses_accent_token_pair_not_nav (Fase 7)
+ *   test_clicking_a_messages_pill_opens_drawer_with_only_that_messages_sources (Fase 7)
+ *   test_follow_up_chips_use_captured_design_copy_not_the_t3_09_placeholder (Fase 7)
+ *   test_feedback_confirmation_and_processing_spinner_together_never_exceed_one_role_status (Fase 7)
+ *
+ * Fase 4 (WU-5) pulled forward a narrow slice of what tasks.md assigns to Fase 7 (WU-7b):
+ * once `ChatComposer` stops owning a `Spinner` (its submit button no longer renders one —
+ * see ChatComposer.tsx), something in this tree MUST still show one while `isPending`, or
+ * `test_spinner_visible_when_is_pending_true` above would regress with zero `role="status"`
+ * elements. The "Procesando" row now renders the `Spinner` atom (no more `animate-bounce`
+ * dots) gated on `isPending` alone via `deriveQueryPhase` — design.md Decision 3's
+ * precedence rule keeps `test_spinner_visible_when_is_pending_true` green unmodified (it
+ * never sends a question, so `pendingQuestion === null`, but the row is gated on the phase,
+ * not on `pendingQuestion`).
+ *
+ * Fase 7 (WU-7b) wires everything that pull-forward left out: EmptyQueryState, the single
+ * SourcesDrawer, the feedback controls, and the bg-accent user bubble.
+ *
+ * THE INTEGRATION RISK: wiring feedback into ChatPanel means `AnswerFeedbackControls`'
+ * own `role="status"` confirmation (Decision 7: persists indefinitely once voted, never
+ * auto-dismisses) and the transcript's processing Spinner (gated only on
+ * `queryPhase === "processing"`) can now legitimately coexist — nothing previously
+ * prevented it, because feedback was never wired into this tree before this batch. The
+ * unit-level tests in `ChatPanel.test.tsx` (this file, Spinner-only) and
+ * `AnswerFeedbackControls.test.tsx` (confirmation-only) each guard their OWN side and
+ * cannot see this. `test_feedback_confirmation_and_processing_spinner_together_never_
+ * exceed_one_role_status` below is the integration-level test that owns the composition:
+ * vote on an answered message, then submit a follow-up so processing begins, and assert
+ * `getAllByRole("status")` never exceeds 1 at any point. It is what actually exercises
+ * `AnswerFeedbackControls`' new `suppressConfirmation` prop end-to-end.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
 
@@ -89,6 +125,108 @@ async function submitQuestion(question: string) {
   await user.click(screen.getByRole("button", { name: /enviar/i }));
 }
 
+/**
+ * openInfoTooltip — Fase 7 (WU-7b). Once `ChatPanel` wires `AnswerFeedbackControls` as
+ * `MessageBubble`'s `actions`, confidence/usage are no longer directly visible — they
+ * live inside the ⓘ control's tooltip (design.md Decision 6), closed by default. The
+ * pre-existing `tabular-aggregation-guard`/aggregate-refusal tests below assert
+ * confidence-label text that used to render unconditionally; they now open the
+ * tooltip first, isolating exactly the condition each was written to cover
+ * (retrieval_agreement/confidence fallback), not the new "where is it shown" concern.
+ */
+async function openInfoTooltip() {
+  const infoButton = screen.getByRole("button", { name: /confianza y consumo/i });
+  fireEvent.focus(infoButton);
+  return screen.findByRole("tooltip");
+}
+
+/**
+ * mockHookWithSequentialResponses — Fase 7 (WU-7b). Like `mockHookWithAsyncSubmit`, but
+ * resolves a DIFFERENT response on each successive `mutate()` call.
+ *
+ * A naive "call `mockHookWithAsyncSubmit(secondResponse)` again between two submits"
+ * does NOT work here: `ChatPanel` only re-renders (and re-destructures a fresh `mutate`
+ * from `useQueryKnowledge(...)`) when ITS OWN state changes — typing into
+ * `ChatComposer` only re-renders that child, not `ChatPanel`. So the SECOND submit's
+ * click handler still closes over the FIRST render's `mutate` reference, i.e. the
+ * FIRST mock's `stableMutate`, resolving the FIRST response again. This mirrors
+ * production faithfully in the opposite direction: TanStack's real `mutate` is stable
+ * across renders too, but a real fetch always resolves whatever the network actually
+ * returned for THAT call — the mock needs the same call-time (not render-time)
+ * resolution, which this ONE stable `mutate` (reading from a mutable index) provides.
+ */
+function mockHookWithSequentialResponses(responses: QueryResponse[]) {
+  let callIndex = 0;
+  const latestOnSuccessRef: { current?: (data: QueryResponse) => void } = {};
+  const stableMutate = () => {
+    const response = responses[Math.min(callIndex, responses.length - 1)];
+    callIndex += 1;
+    Promise.resolve().then(() => latestOnSuccessRef.current?.(response));
+  };
+
+  vi.mocked(useQueryKnowledge).mockImplementation(
+    (options?: { onSuccess?: (data: QueryResponse) => void }) => {
+      latestOnSuccessRef.current = options?.onSuccess;
+      return {
+        mutate: stableMutate,
+        isPending: false,
+        isSuccess: false,
+        data: undefined,
+        error: null,
+        reset: vi.fn(),
+      } as unknown as ReturnType<typeof useQueryKnowledge>;
+    }
+  );
+}
+
+/**
+ * mockHookWithManuallyResolvedPending — Fase 7 (WU-7b). Unlike
+ * `mockHookWithAsyncSubmit` (whose `isPending` is hard-coded `false` forever, because it
+ * only needs to prove the SETTLED post-answer state), this mock actually flips
+ * `isPending` to `true` the instant `mutate()` is called — reactively, via a real
+ * `useState` living inside the mock hook implementation (a valid pattern: React does
+ * not care which literal function textually contains a `useState()` call, only that it
+ * runs in a stable position during the OWNING component's — ChatPanel's — render).
+ *
+ * The test controls exactly WHEN the pending phase ends by calling the returned
+ * `resolve(data)` function itself — no timer, no microtask race. This is required by
+ * the integration test below: it needs to assert `role="status"` counts WHILE
+ * `isPending === true` is still true, which an auto-resolving microtask mock cannot
+ * guarantee (by the time `await user.click(...)` returns, a microtask may have already
+ * flushed).
+ */
+function mockHookWithManuallyResolvedPending() {
+  const stateRef: {
+    setIsPending: ((v: boolean) => void) | null;
+    onSuccess?: (data: QueryResponse) => void;
+  } = { setIsPending: null };
+
+  function useMockHook(options?: { onSuccess?: (data: QueryResponse) => void }) {
+    const [isPending, setIsPending] = React.useState(false);
+    stateRef.setIsPending = setIsPending;
+    stateRef.onSuccess = options?.onSuccess;
+    return {
+      mutate: () => setIsPending(true),
+      isPending,
+      isSuccess: false,
+      data: undefined,
+      error: null,
+      reset: vi.fn(),
+    } as unknown as ReturnType<typeof useQueryKnowledge>;
+  }
+
+  vi.mocked(useQueryKnowledge).mockImplementation(
+    useMockHook as unknown as typeof useQueryKnowledge
+  );
+
+  return {
+    resolve(data: QueryResponse) {
+      stateRef.setIsPending?.(false);
+      stateRef.onSuccess?.(data);
+    },
+  };
+}
+
 const FULL_RESPONSE: QueryResponse = {
   answer: "Un acorde es un conjunto de notas.",
   sources: [{ source_url: "s3://bucket/doc.pdf", chunk_index: 1 }],
@@ -121,13 +259,44 @@ describe("ChatPanel", () => {
     expect(submitBtn).toBeDisabled();
   });
 
-  it("test_spinner_hidden_when_response_received", () => {
+  it("test_spinner_hidden_when_response_received", async () => {
+    const user = userEvent.setup();
     mockHook({ isPending: false, isSuccess: true, data: FULL_RESPONSE });
     render(<ChatPanel projectId="p1" />);
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
-    // Submit button enabled
+
+    // Submit is enabled once the composer has content — spec
+    // composer-submit-disabled-while-question-is-empty ALSO disables it while the
+    // question is empty, so this pre-existing assertion (originally checking only that
+    // isPending doesn't disable it) types a question first, isolating the condition it
+    // was written to cover.
+    const input = screen.getByRole("textbox", { name: /pregunta/i });
+    await user.type(input, "una pregunta");
     const submitBtn = screen.getByRole("button", { name: /enviar|send|submit/i });
     expect(submitBtn).not.toBeDisabled();
+  });
+
+  // Scenario: la burbuja de Procesando usa el átomo Spinner, no puntos animados
+  // _Verificación vitest:_ test_processing_bubble_renders_spinner_atom_not_animated_dots
+  it("test_processing_bubble_renders_spinner_atom_not_animated_dots", () => {
+    mockHook({ isPending: true });
+    const { container } = render(<ChatPanel projectId="p1" />);
+
+    // The Spinner atom carries role="status" — assert it renders, and that the old
+    // three-dot `animate-bounce` indicator is gone from the DOM entirely.
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(container.querySelectorAll(".animate-bounce")).toHaveLength(0);
+  });
+
+  // Scenario: nunca hay más de un role="status" simultáneo mientras isPending
+  // _Verificación vitest:_ test_at_most_one_role_status_element_while_pending
+  it("test_at_most_one_role_status_element_while_pending", () => {
+    mockHook({ isPending: true });
+    render(<ChatPanel projectId="p1" />);
+
+    // ChatComposer no longer mounts its own Spinner in the submit button once the
+    // transcript's "Procesando" row shows one — at most one role="status" total.
+    expect(screen.getAllByRole("status")).toHaveLength(1);
   });
 
   // TODO(deuda, ver CHANGELOG): pre-existente rota. El mock del hook (isSuccess+data) no produce
@@ -320,8 +489,10 @@ describe("ChatPanel", () => {
 
     await waitFor(() => expect(screen.getByText("respuesta")).toBeInTheDocument());
     // 0.85 -> "Alta" branch; if it fell back to confidence=0.1 it would show "Baja".
-    expect(screen.getByText(/Alta/i)).toBeInTheDocument();
-    expect(screen.getByText(/0\.85/)).toBeInTheDocument();
+    // Fase 7 (WU-7b): confidence now lives inside the ⓘ tooltip — see openInfoTooltip.
+    const tooltip = await openInfoTooltip();
+    expect(tooltip).toHaveTextContent(/Alta/i);
+    expect(tooltip).toHaveTextContent(/0\.85/);
   });
 
   it("test_only_retrieval_agreement_present_confidence_undefined_no_throw", async () => {
@@ -338,8 +509,9 @@ describe("ChatPanel", () => {
     await expect(submitQuestion("otra pregunta")).resolves.not.toThrow();
 
     await waitFor(() => expect(screen.getByText("respuesta nueva")).toBeInTheDocument());
-    expect(screen.getByText(/Media/i)).toBeInTheDocument();
-    expect(screen.getByText(/0\.50/)).toBeInTheDocument();
+    const tooltip = await openInfoTooltip();
+    expect(tooltip).toHaveTextContent(/Media/i);
+    expect(tooltip).toHaveTextContent(/0\.50/);
   });
 
   it("test_only_confidence_present_retrieval_agreement_undefined_falls_back_no_throw", async () => {
@@ -358,8 +530,9 @@ describe("ChatPanel", () => {
 
     await waitFor(() => expect(screen.getByText("respuesta vieja")).toBeInTheDocument());
     // Must fall back to confidence=0.2 -> "Baja" branch, not crash and not "Sin dato".
-    expect(screen.getByText(/Baja/i)).toBeInTheDocument();
-    expect(screen.queryByText(/Sin dato/i)).not.toBeInTheDocument();
+    const tooltip = await openInfoTooltip();
+    expect(tooltip).toHaveTextContent(/Baja/i);
+    expect(tooltip).not.toHaveTextContent(/Sin dato/i);
   });
 
   // -------------------------------------------------------------------------
@@ -384,8 +557,149 @@ describe("ChatPanel", () => {
     await submitQuestion("¿Cuál es el total de débitos del período?");
 
     await waitFor(() => expect(screen.getByText(DECLINE_TEXT)).toBeInTheDocument());
-    expect(screen.getByText(/Sin dato/i)).toBeInTheDocument();
+    const tooltip = await openInfoTooltip();
+    expect(tooltip).toHaveTextContent(/Sin dato/i);
     expect(screen.queryAllByRole("link")).toHaveLength(0);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // Fase 7 (WU-7b) — wiring EmptyQueryState, the drawer, feedback, the accent bubble
+  // -------------------------------------------------------------------------
+
+  it("test_empty_phase_mounts_empty_query_state", () => {
+    mockHook({ isPending: false });
+    render(<ChatPanel projectId="p1" />);
+
+    // EmptyQueryState's own verbatim copy (Fase 5/WU-6) — proves it is actually
+    // mounted by ChatPanel, not just unit-tested in isolation.
+    expect(
+      screen.getByText("Escribí tu consulta para empezar.")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "¿Cómo configuro una nota de crédito en NetSuite?"
+      )
+    ).toBeInTheDocument();
+  });
+
+  // The test above only proves the molecule is MOUNTED. The suggestion chips are the
+  // only action a first-time visitor has before typing anything, and until now nothing
+  // exercised the wiring from a chip to the real mutation: EmptyQueryState's own test
+  // calls onSubmit with a vi.fn(), and no E2E clicks a chip. An inert callback here
+  // would leave the whole suite green (RELI-004).
+  it("test_clicking_an_empty_state_suggestion_chip_reaches_mutate_with_that_question", async () => {
+    const user = userEvent.setup();
+    const mutate = vi.fn();
+    mockHook({ isPending: false, mutate });
+    render(<ChatPanel projectId="p1" />);
+
+    const prompt = "¿NetSuite tiene una función de conciliación bancaria?";
+    await user.click(screen.getByRole("button", { name: prompt }));
+
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(mutate).toHaveBeenCalledWith({ project_id: "p1", question: prompt });
+  });
+
+  it("test_user_question_bubble_uses_accent_token_pair_not_nav", async () => {
+    mockHookWithAsyncSubmit(FULL_RESPONSE);
+    render(<ChatPanel projectId="p1" />);
+    await submitQuestion("una pregunta de prueba");
+
+    await waitFor(() =>
+      expect(screen.getByText("una pregunta de prueba")).toBeInTheDocument()
+    );
+    const bubble = screen.getByText("una pregunta de prueba");
+    expect(bubble).toHaveClass("bg-accent", "text-accent-foreground");
+    expect(bubble.className).not.toMatch(/\bbg-nav\b/);
+    expect(bubble.className).not.toMatch(/text-nav-foreground/);
+  });
+
+  it("test_clicking_a_messages_pill_opens_drawer_with_only_that_messages_sources", async () => {
+    const user = userEvent.setup();
+    mockHookWithSequentialResponses([
+      {
+        answer: "primera respuesta",
+        sources: [{ source_url: "s3://bucket/one.pdf", chunk_index: 0 }],
+        status: "ok",
+        confidence: 0.9,
+        usage: null,
+      },
+      {
+        answer: "segunda respuesta",
+        sources: [{ source_url: "s3://bucket/two.pdf", chunk_index: 0 }],
+        status: "ok",
+        confidence: 0.9,
+        usage: null,
+      },
+    ]);
+    render(<ChatPanel projectId="p1" />);
+    await submitQuestion("primera pregunta");
+    await waitFor(() =>
+      expect(screen.getByText("primera respuesta")).toBeInTheDocument()
+    );
+
+    // Second answer — different sources — becomes the LATEST message.
+    await submitQuestion("segunda pregunta");
+    await waitFor(() =>
+      expect(screen.getByText("segunda respuesta")).toBeInTheDocument()
+    );
+
+    // Open the FIRST message's drawer — must show one.pdf, never two.pdf.
+    const pills = screen.getAllByRole("button", { name: /fundamentado en 1 fuente/i });
+    expect(pills).toHaveLength(2);
+    await user.click(pills[0]);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("one.pdf");
+    expect(dialog).not.toHaveTextContent("two.pdf");
+  });
+
+  it("test_follow_up_chips_use_captured_design_copy_not_the_t3_09_placeholder", async () => {
+    mockHookWithAsyncSubmit(FULL_RESPONSE);
+    render(<ChatPanel projectId="p1" />);
+    await submitQuestion("una pregunta");
+    await waitFor(() =>
+      expect(screen.getByText(FULL_RESPONSE.answer as string)).toBeInTheDocument()
+    );
+
+    // Captured copy (reference/figma-context.md, `1873:18714`/`18715`/`18716`).
+    expect(
+      screen.getByText(
+        "¿Cómo se configura la conciliación bancaria en NetSuite?"
+      )
+    ).toBeInTheDocument();
+    // The old T3-09 placeholder copy MUST be gone.
+    expect(
+      screen.queryByText(/¿Podés ampliar esta respuesta con más detalle\?/)
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_feedback_confirmation_and_processing_spinner_together_never_exceed_one_role_status", async () => {
+    const user = userEvent.setup();
+    const control = mockHookWithManuallyResolvedPending();
+    render(<ChatPanel projectId="p1" />);
+
+    // Round-trip #1 — lands an answered message in history.
+    await submitQuestion("primera pregunta");
+    act(() => control.resolve(FULL_RESPONSE));
+    await waitFor(() =>
+      expect(screen.getByText(FULL_RESPONSE.answer as string)).toBeInTheDocument()
+    );
+    expect(screen.queryAllByRole("status")).toHaveLength(0);
+
+    // Vote on the now-answered message — mounts FeedbackConfirmation's role="status".
+    await user.click(screen.getByRole("button", { name: "Marcar como útil" }));
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+
+    // Send a follow-up — isPending flips true (the transcript's Spinner mounts a
+    // SECOND role="status" candidate) WHILE message #1's confirmation is still
+    // mounted (Decision 7: it never auto-dismisses). This is the exact composition
+    // no prior unit-level test could see — ChatPanel is where feedback and the
+    // Spinner first coexist.
+    await submitQuestion("segunda pregunta");
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    // ...and it is the Spinner, not the (suppressed) confirmation, that survives.
+    expect(screen.getByRole("status")).toHaveAccessibleName(/procesando/i);
   });
 });

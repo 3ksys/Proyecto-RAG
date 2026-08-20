@@ -80,7 +80,19 @@ test.describe("viewer flow", () => {
       timeout: 10000,
     });
 
-    // ConfidenceBadge is visible (confidence 0.0 -> Baja/red, not hidden)
+    // ConfidenceBadge now lives inside the ⓘ ("Confianza y consumo") tooltip
+    // (design.md Decisión 6 of `figma-support-agent-migration`, Fase 8/WU-8) — this
+    // assertion has the exact same defect Decisión 6 already documented for
+    // `analyst-flow.spec.ts`, just in a file that batch's own task list (8.6) did not
+    // name. Fixed here too so it does not become a silent trap once the pre-existing
+    // `projectIds.length > 1` combobox gate (the cause this test fails on today) is
+    // eventually fixed and this line becomes reachable.
+    await page.getByRole("button", { name: "Confianza y consumo" }).focus();
     await expect(page.getByTestId("confidence-badge")).toBeVisible();
+    // confidence 0.0 -> Baja/red, not hidden
+    await expect(page.getByTestId("confidence-badge")).toHaveAttribute(
+      "data-variant",
+      "low"
+    );
   });
 });

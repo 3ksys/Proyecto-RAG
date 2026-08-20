@@ -1,0 +1,60 @@
+/**
+ * EmptyQueryState.tsx — Pure molecule component.
+ *
+ * Fase 5 (WU-6). Renders when `ChatPanel` has no history and no pending question (Figma
+ * `1873:18619`): an icon chip, two lines of copy, and 3 suggestion chips laid out 2-over-1
+ * via `FollowUpChips`'s `layout="two-plus-one"` (design.md Decision 3 reuse table — this
+ * molecule composes it rather than building a parallel chip).
+ *
+ * The icon Figma names `manage_search` (a magnifying glass with a checkmark) has no
+ * lucide-react match by that exact name; `SearchCheck` is the closest visual analog
+ * already available in the dependency the codebase already uses (no new npm package).
+ *
+ * PURE: no hooks, no store reads, no HTTP calls. Wiring this into `ChatPanel`'s empty
+ * phase is Fase 7 (WU-7b) — out of scope here; this batch lands the molecule with its own
+ * tests only.
+ *
+ * Spec: empty-state-renders-icon-copy-and-suggestion-chips
+ */
+
+import { SearchCheck } from "lucide-react";
+import { FollowUpChips } from "@/components/molecules/FollowUpChips";
+
+const SUGGESTION_PROMPTS = [
+  "¿Cómo configuro una nota de crédito en NetSuite?",
+  "¿Qué pasos sigo para dar de alta un nuevo usuario?",
+  "¿NetSuite tiene una función de conciliación bancaria?",
+];
+
+interface EmptyQueryStateProps {
+  onSubmit: (question: string) => void;
+}
+
+export function EmptyQueryState({ onSubmit }: EmptyQueryStateProps) {
+  return (
+    <div className="flex flex-col items-center gap-4 py-10 text-center">
+      <span
+        data-testid="empty-state-icon"
+        aria-hidden="true"
+        className="flex h-11 w-11 items-center justify-center rounded-full bg-secondary text-secondary-foreground"
+      >
+        <SearchCheck className="h-5 w-5" />
+      </span>
+
+      <div className="flex flex-col gap-1">
+        <p className="text-sm font-medium text-foreground">
+          Escribí tu consulta para empezar.
+        </p>
+        <p className="text-sm text-muted-foreground">
+          Preguntá lo que quieras sobre la documentación oficial de NetSuite.
+        </p>
+      </div>
+
+      <FollowUpChips
+        prompts={SUGGESTION_PROMPTS}
+        onPick={onSubmit}
+        layout="two-plus-one"
+      />
+    </div>
+  );
+}

@@ -65,6 +65,8 @@ const config: Config = {
           foreground: "hsl(var(--cta-foreground))",
           hover: "hsl(var(--cta-hover))",
         },
+        /* Batch #2a addition (design.md Decision 2, row 1) */
+        "on-secondary-container": "hsl(var(--on-secondary-container))",
       },
       borderRadius: {
         lg: "var(--radius)",
@@ -72,6 +74,12 @@ const config: Config = {
         sm: "calc(var(--radius) - 4px)",
         xl: "calc(var(--radius) + 4px)",
         "2xl": "calc(var(--radius) + 12px)",
+        /* Batch #2a additions (design.md Decision 2, rows 4/5) — M3 Corner/Large and
+         * Corner/Extra-large. Named with an explicit "m3-" prefix instead of renumbering
+         * the t-shirt scale (already skewed — 2xl = 20px = Large-increased): 16/28
+         * don't fit without inverting shipped consumers. */
+        "m3-lg": "16px",
+        "m3-xl": "28px",
       },
       fontFamily: {
         sans: ["var(--font-sans)", "system-ui", "sans-serif"],
@@ -86,9 +94,20 @@ const config: Config = {
         "body-sm": ["0.75rem", { lineHeight: "1rem", fontWeight: "400" }],
         "label-lg": ["0.875rem", { lineHeight: "1.25rem", fontWeight: "500" }],
         "label-md": ["0.75rem", { lineHeight: "1rem", fontWeight: "500" }],
+        /* Batch #2a additions (design.md Decision 2, rows 9/10/11) — M3 Static/Title
+         * Large, Title Medium, Label Small. fontWeight follows the same "Medium" =
+         * 500 mapping the existing label-lg/label-md entries already use; letter
+         * spacing (tracking) is not modeled in this scale, consistent with every
+         * other entry above. */
+        "title-lg": ["1.375rem", { lineHeight: "1.75rem", fontWeight: "500" }],
+        "title-md": ["1rem", { lineHeight: "1.5rem", fontWeight: "500" }],
+        "label-sm": ["0.6875rem", { lineHeight: "1rem", fontWeight: "500" }],
       },
       boxShadow: {
         "m3-1": "0 1px 3px 1px #00000026, 0 1px 2px 0 #0000004D",
+        /* Batch #2a addition (design.md Decision 2, row 12) — M3 Elevation Light/2.
+         * Consumer: the sources drawer panel (Fase 6/WU-7a). */
+        "m3-2": "0 2px 6px 2px #00000026, 0 1px 2px 0 #0000004D",
       },
       keyframes: {
         "accordion-down": {

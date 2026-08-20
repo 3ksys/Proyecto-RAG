@@ -99,6 +99,15 @@
   --cta: var(--primary);
   --cta-foreground: var(--primary-foreground);
   --cta-hover: 186 67% 72%;           /* DERIVED — Primary L-9, visible hover delta */
+
+  /* ---- Batch #2a addition (design.md Decision 2, row 1) ----
+   * Schemes/On Secondary Container #c7e1f1. Pairs with --accent-foreground (#09293b,
+   * On Secondary) for ~11.1:1 (token-contrast.test.ts asserts the shipped HSL, not the
+   * hex — same rounding note as --primary above). Consumer: the numbered badge on the
+   * source card (Fase 6/WU-7a); 6 other tokens captured in this batch are NOT landed —
+   * see the ledger in token-ledger.test.ts (design.md Decision 2).
+   */
+  --on-secondary-container: 203 60% 86%; /* #c7e1f1 On Secondary Container */
 }
 
 body {

@@ -1,0 +1,174 @@
+{
+  "schema": "gentle-ai.review-ledger/v1",
+  "lineage_id": "figma-support-agent-migration-3",
+  "target_identity": "sha256:212dc6a679ddbf62cedeeac2462d8d9c965dcc2eb305f00fb93325d7e3dc0bd9",
+  "tier": "medium",
+  "lenses_run": [
+    "reliability"
+  ],
+  "sweeps": 1,
+  "severe_findings": 0,
+  "refuter_invoked": false,
+  "refuter_reason": "Sin hallazgos severos. El refuter existe para hallazgos severos inferenciales; 0 BLOCKER y 0 CRITICAL significa que no hay candidatos.",
+  "correction_transactions": 1,
+  "correction_scope": "Solo filas info. Ninguna fila severa exigia correccion; las cuatro corregidas son mejoras de deteccion de regresiones y cobertura, cada una cerrada con mutacion.",
+  "findings": [
+    {
+      "id": "RELI-001",
+      "lens": "reliability",
+      "location": "apps/frontend/components/molecules/MessageBubble.tsx:230-237,259-264,269",
+      "severity": "WARNING",
+      "claim": "Tres ramas de MessageBubble quedan inalcanzables en produccion tras este delta (el pill como span, la fila por defecto ConfidenceBadge+UsageBadge y el SourceGroupList inline), y varias aserciones de sus tests ejercitan exactamente esa configuracion muerta.",
+      "failure_scenario": "El unico consumidor de produccion de MessageBubble es ChatPanel (ChatPanel.tsx:201-219), que siempre pasa onOpenSources y actions. Con esos props el pill se renderiza como button, actions reemplaza la fila de badges, y la condicion del SourceGroupList inline nunca evalua a true. Una regresion en el render de las tarjetas inline, del span del pill o de la fila de badges seguiria siendo detectada por MessageBubble.test.tsx sin que ningun usuario pudiera verla.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/frontend/components/molecules/MessageBubble.tsx:220-237",
+        "apps/frontend/components/molecules/MessageBubble.tsx:259-264",
+        "apps/frontend/components/molecules/MessageBubble.tsx:269",
+        "apps/frontend/components/organisms/ChatPanel.tsx:201-219",
+        "grep de importadores de MessageBubble: solo ChatPanel.tsx mas 2 archivos de test"
+      ],
+      "status": "info",
+      "outcome": "registrado, no corregido",
+      "orchestrator_note": "Hallazgo legitimo y de origen conocido: la condicion `!onOpenSources` la introdujo el propio orquestador al cerrar el gap de fuentes duplicadas antes del review. Cambio una duplicacion visible por una rama muerta con tests verdes. Cerrarlo exige volver requeridas las props onOpenSources y actions y borrar las ramas sin props junto con sus tests, lo cual CONTRADICE design.md Decision 3 (sin props = DOM de hoy). Revertir una decision de diseno registrada excede el alcance de una transaccion de correccion acotada y es una decision del usuario. Queda para un cambio downstream."
+    },
+    {
+      "id": "RELI-002",
+      "lens": "reliability",
+      "location": "apps/frontend/app/(app)/chat/page.tsx:16-22",
+      "severity": "WARNING",
+      "claim": "El delta elimina dos capacidades visibles al usuario (busqueda de fuentes del proyecto por nombre y filtrado por tipo de fuente) y justifica la baja afirmando que la exploracion completa de fuentes vive en /sources, pero /sources no expone ningun campo de busqueda ni ningun control de filtro por tipo.",
+      "failure_scenario": "Un usuario que en /chat filtraba la lista de documentos escribiendo en DocSearchInput, o que aislaba los documentos de un tipo con SourceFilterChips, no tiene ninguna ruta equivalente despues del cambio. La capacidad desaparece sin reemplazo y sin ningun test que asegure la equivalencia declarada.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/frontend/app/(app)/chat/page.tsx:16-22",
+        "openspec/changes/figma-support-agent-migration/proposal.md:106-107",
+        "apps/frontend/app/(app)/sources/page.tsx monta ProjectSelector, CreateSourceForm y SourcesPanel",
+        "grep de input, search y Buscar en SourcesPanel.tsx y molecules/SourceList.tsx: sin coincidencias; SourceList solo muestra un BADGE de tipo (TYPE_LABELS), no un filtro"
+      ],
+      "status": "info",
+      "outcome": "registrado, decision de producto pendiente",
+      "orchestrator_note": "Verificado de forma independiente por el orquestador: /sources lista fuentes, no las busca ni las filtra. La justificacion escrita en chat/page.tsx y en el proposal es falsa en la parte de buscar y filtrar. No es comportamiento incorrecto sino alcance de producto, asi que WARNING es la severidad correcta y no bloquea. Requiere decision del usuario: aceptar la perdida o restituir la capacidad en /sources en un cambio propio."
+    },
+    {
+      "id": "RELI-003",
+      "lens": "reliability",
+      "location": "apps/frontend/tests/unit/token-ledger.test.ts:50-53",
+      "severity": "WARNING",
+      "claim": "hasLiveConsumer evaluaba el contenido completo del archivo, comentarios incluidos, asi que una mencion en prosa contaba como consumidor vivo de un token y podia mantener CSS muerto con el guard verde.",
+      "failure_scenario": "ChatPanel.tsx menciona bg-nav dos veces en prosa (linea 25 en el JSDoc del archivo y linea 198 en un comentario JSX), ambas para explicar que deliberadamente NO usa ese token, y no renderiza ninguna clase -nav. Si un lote posterior retirara los dos consumidores reales del alias --nav (AppNav.tsx:110 y UserMenuClient.tsx:137), el token quedaria como CSS muerto y el guard seguiria pasando por esas menciones en comentarios.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/frontend/tests/unit/token-ledger.test.ts:51 (antes del fix)",
+        "apps/frontend/components/organisms/ChatPanel.tsx:25",
+        "apps/frontend/components/organisms/ChatPanel.tsx:198",
+        "apps/frontend/components/molecules/AppNav.tsx:110",
+        "apps/frontend/components/organisms/UserMenuClient.tsx:137"
+      ],
+      "status": "fixed",
+      "outcome": "fixed",
+      "fix": "stripComments mas hasLiveConsumerInText en token-ledger.test.ts, aplicado tanto en hasLiveConsumer como en extractAliases. Se eliminan comentarios de bloque y lineas cuyo trim empieza en // o en *; el // a mitad de linea se deja intacto a proposito para no truncar una linea con una URL y perder con ella una clase real.",
+      "tdd_evidence": "RED real antes del fix: hasLiveConsumer('nav', [ChatPanel.tsx]) devolvia true con AssertionError expected true to be false. GREEN despues: 8 de 8 en el archivo. Mutacion que prueba que el guard sostiene peso: al retirar los dos consumidores reales (text-nav-foreground/70 en AppNav y ring-offset-nav en UserMenuClient) el guard reporta exactamente 2 huerfanos y 3 tests fallan; restaurado desde backup con cp, 8 de 8 verde.",
+      "second_defect_exposed": "El strip destapo un segundo defecto latente en el mismo guard que la lente no pidio: globals.css:33 contiene el texto literal `--x: var(--y);` DENTRO de un comentario, como ejemplo de documentacion de la forma exacta que extractAliases matchea, asi que extractAliases venia reportando un alias fantasma x hacia y. Pasaba desapercibido porque HomeClient.tsx:20 menciona centre-x en otro comentario, lo que satisfacia hasLiveConsumer para ese fantasma. Dos bugs de escaneo de comentarios cancelandose entre si y dejando el guard verde por coincidencia. Corregido con el mismo strip en extractAliases mas el test nombrado test_extract_aliases_ignores_documented_examples."
+    },
+    {
+      "id": "RELI-004",
+      "lens": "reliability",
+      "location": "apps/frontend/components/organisms/ChatPanel.tsx:189",
+      "severity": "WARNING",
+      "claim": "El cableado EmptyQueryState onSubmit igual a handleSubmit no tenia ninguna verificacion de integracion: ningun test de ChatPanel ni ningun E2E hacia click en un chip de sugerencia del estado vacio.",
+      "failure_scenario": "Con un callback inerte o un prop renombrado sin actualizar el consumidor, los tres chips de sugerencia — la unica accion disponible para quien entra por primera vez a /chat antes de escribir nada — dejarian de enviar la consulta y la suite completa seguiria verde: el test del molecule ejercita onSubmit con un vi.fn y el test de ChatPanel solo verificaba presencia de copy.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/frontend/components/organisms/ChatPanel.tsx:189",
+        "apps/frontend/tests/unit/EmptyQueryState.test.tsx:67-78 (onSubmit es un vi.fn)",
+        "ningun test E2E interactua con los chips: analyst-flow.spec.ts y viewer-flow.spec.ts escriben en el input y presionan Enter"
+      ],
+      "status": "fixed",
+      "outcome": "fixed",
+      "fix": "Nuevo test de integracion test_clicking_an_empty_state_suggestion_chip_reaches_mutate_with_that_question en tests/unit/ChatPanel.test.tsx: hace click en el chip real y afirma mutate llamado una vez con project_id y question exactos.",
+      "tdd_evidence": "Mutacion: cambiar el cableado a onSubmit igual a callback vacio hace fallar EXACTAMENTE este test (1 failed, 20 passed, 2 skipped) mientras el test propio de EmptyQueryState queda verde, que es precisamente el hueco descrito. Restaurado desde backup con cp, 21 passed y 2 skipped."
+    },
+    {
+      "id": "RELI-005",
+      "lens": "reliability",
+      "location": "apps/frontend/components/molecules/SourceGroupList.tsx:47-54,123,130-134",
+      "severity": "SUGGESTION",
+      "claim": "El prop publico nuevo showHeading no tenia ninguna cobertura: ningun test lo pasaba ni verificaba su efecto observable, y la asercion del drawer que parecia cubrirlo pasaba igual con cualquiera de los dos valores.",
+      "failure_scenario": "Si showHeading dejara de suprimir el rotulo, SourcesDrawer mostraria el titulo Fuentes seguido inmediatamente por Fuentes (3). Ningun test fallaba: SourcesDrawer.test.tsx:74 usaba getByText('Fuentes'), que por coincidencia exacta de cadena solo matchea el titulo y nunca Fuentes (3), de modo que la asercion era identica con showHeading true o false.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "grep de showHeading en apps/frontend: solo SourceGroupList.tsx y SourcesDrawer.tsx, ningun archivo bajo tests/",
+        "apps/frontend/tests/unit/SourcesDrawer.test.tsx:74 (antes del fix)"
+      ],
+      "status": "fixed",
+      "outcome": "fixed",
+      "fix": "Dos tests nuevos en SourceGroupList.test.tsx (showHeading por defecto true renderiza el rotulo; showHeading false lo suprime SIN perder las tarjetas) mas una asercion en SourcesDrawer.test.tsx que ancla la supresion con un regex sobre Fuentes (N).",
+      "tdd_evidence": "Mutacion: cambiar la condicion del rotulo a true hace fallar 2 tests, el nuevo del molecule Y el del drawer que antes pasaba vacuamente. Restaurado desde backup con cp, 13 de 13 verde."
+    },
+    {
+      "id": "RELI-006",
+      "lens": "reliability",
+      "location": "apps/frontend/tests/unit/components/text-field.test.tsx:130-134",
+      "severity": "SUGGESTION",
+      "claim": "Una de las tres entradas de LEGACY_INPUT_FILES era vacua: components/organisms/ChatPanel.tsx no contiene ningun input ni ningun campo artesanal, asi que el contrato declarado del guard invertido era falso para esa entrada, y la aritmetica documentada la presentaba como exacta.",
+      "failure_scenario": "El guard invertido afirma impedir que tres call sites con input artesanal adopten TextField. Para ChatPanel.tsx la asercion no puede fallar por la razon que su nombre declara: el archivo no renderiza ningun input, su campo vive en ChatComposer.tsx, que ya adopto TextField. Quien use el guard como inventario de deuda de adopcion concluye que ChatPanel tiene un input pendiente de migrar cuando no lo tiene.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/frontend/tests/unit/components/text-field.test.tsx:130-131 (antes del fix)",
+        "grep de TextField, text-field e input en ChatPanel.tsx: 0 coincidencias",
+        "git show e973a9e de ChatPanel.tsx: 0 coincidencias, la entrada fue vacua desde su origen, no la volvio vacua este lote",
+        "apps/frontend/components/organisms/ChatComposer.tsx:78-86"
+      ],
+      "status": "fixed",
+      "outcome": "fixed",
+      "fix": "Entrada de ChatPanel.tsx retirada de LEGACY_INPUT_FILES (quedan 2: CreateSourceForm y SourceConfigFields), aritmetica del comentario corregida a 6 menos 1 migrado menos 2 borrados menos 1 vacuo igual 2, y guard companero nuevo test_every_legacy_input_entry_actually_has_a_hand_rolled_input que impide que una entrada vacua vuelva a entrar.",
+      "tdd_evidence": "RED del guard companero antes de retirar la entrada, nombrando exactamente components/organisms/ChatPanel.tsx (renders no input). GREEN despues: 11 de 11 en el archivo."
+    },
+    {
+      "id": "FIXVAL-001",
+      "lens": "scoped-fix-validator",
+      "location": "apps/frontend/tests/unit/components/text-field.test.tsx:175",
+      "severity": "SUGGESTION",
+      "claim": "El guard nuevo llama readFileSync sin try/catch, a diferencia de su hermano, que envuelve la lectura a proposito para reportar una entrada obsoleta como fallo de asercion legible.",
+      "failure_scenario": "Si una ruta de LEGACY_INPUT_FILES se borra en un lote posterior, el guard aborta con una excepcion ENOENT no capturada en lugar de fallar con el mensaje de entrada obsoleta del hermano. Sigue quedando en rojo, asi que no hay verde falso; solo se pierde el diagnostico.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/frontend/tests/unit/components/text-field.test.tsx:151-157",
+        "apps/frontend/tests/unit/components/text-field.test.tsx:174-179"
+      ],
+      "status": "info",
+      "outcome": "registrado para la Fase 0 del proximo lote",
+      "orchestrator_note": "Fix-caused: lo introdujo la correccion de RELI-006. No se corrige acá porque la transaccion de correccion es unica y el validador acotado ya emitio su veredicto sobre ESTE delta; agregar lineas ahora dejaria el approve cubriendo un delta distinto del aprobado."
+    },
+    {
+      "id": "FIXVAL-002",
+      "lens": "scoped-fix-validator",
+      "location": "apps/frontend/tests/unit/components/text-field.test.tsx:176",
+      "severity": "SUGGESTION",
+      "claim": "El guard nuevo evalua el regex de input sobre el contenido CRUDO del archivo, de modo que una mencion dentro de un comentario cuenta como campo artesanal real: la misma clase de defecto que RELI-003 corrigio en el guard de tokens.",
+      "failure_scenario": "Una futura entrada cuyo archivo solo nombre input en prosa pasaria como no vacua y el inventario de deuda de adopcion volveria a mentir. La forma existe hoy en el corpus: CreateSourceForm.tsx:440 nombra un input de tipo file dentro de un comentario. Sin impacto actual porque ese mismo archivo tiene un input real en la linea 643 y SourceConfigFields tambien.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/frontend/components/organisms/CreateSourceForm.tsx:440",
+        "apps/frontend/components/organisms/CreateSourceForm.tsx:643",
+        "apps/frontend/tests/unit/components/text-field.test.tsx:176"
+      ],
+      "status": "info",
+      "outcome": "registrado para la Fase 0 del proximo lote",
+      "orchestrator_note": "Fix-caused y algo vergonzoso: es el MISMO bug de escaneo de comentarios que acabo de corregir en el guard de tokens, reintroducido en el guard companero que escribi para cerrar RELI-006. El arreglo son dos lineas (reusar stripComments). Se difiere por la misma razon que FIXVAL-001, y se corrige en la Fase 0 del proximo lote, que es exactamente el patron con el que la Fase 0 de #2a corrigio los guards que la tanda #1 dejo rotos."
+    }
+  ],
+  "evidence": {
+    "typecheck": "clean",
+    "lint": "0 errors, 1 pre-existing warning (app/(app)/chat/page.tsx:51, react-hooks/exhaustive-deps)",
+    "unit": "70 files, 634 passed + 2 skipped, 0 failed (627 antes de la correccion; +7 tests)",
+    "e2e": "12 passed / 4 failed, identico al control de Fase 0 por test y por causa; no re-ejecutado tras la correccion porque el fix delta toca UNICAMENTE archivos de test unitarios",
+    "mutations_verified": 4,
+    "mutation_revert_method": "cp desde backup, nunca git checkout: en un arbol sin commitear git checkout destruye trabajo no commiteado junto con la mutacion",
+    "fix_validation": "approve, 0 hallazgos fix-caused severos, 2 SUGGESTION registrados como info; las 4 afirmaciones de mutacion del ledger fueron verificadas como plausibles contra el codigo"
+  },
+  "coverage_note": "Barrido exhaustivo unico de la lente reliability sobre el diff de los 34 paths trackeados mas lectura integra de los 16 archivos nuevos. Verificado y DESCARTADO como hallazgo por la lente: lib/chat/queryPhase.test.ts SI se ejecuta (vitest.config.ts:11 usa include con **/*.test.{ts,tsx} sin restriccion de directorio); la precedencia processing sobre answered esta protegida y su inversion rompe tests; el invariante de un unico role=status mientras isPending se sostiene en ChatPanel; el contrato sin props igual a DOM de hoy de MessageBubble se cumple en las cuatro combinaciones; SourcesDrawer no dispara ningun fetch y su test lo verifica con un spy sobre fetch; ningun test borrado era cobertura unica de comportamiento que siga en produccion. NO verificable por lectura estatica: comportamiento del tooltip Radix ante interaccion tactil, fidelidad visual y disposiciones 2 sobre 1 (jsdom sin motor de layout), y el estado vacio del propio SourcesDrawer con sources vacio, hoy inalcanzable porque el pill exige al menos una fuente.",
+  "scoped_fix_validations": 1,
+  "scoped_fix_validation_verdict": "approve"
+}

@@ -1,0 +1,221 @@
+  <section id="1873:18618" name="Agente de Soporte" x="-872" y="2803" width="13131" height="2930">
+    <frame id="1873:18619" name="tus consultas" x="143" y="347" width="1920" height="916">
+      <frame id="1873:18620" name="modelo - pregunta - checklist" x="308" y="0" width="1612" height="916">
+        <instance id="1873:20220" name="navbar" x="24" y="16" width="1572" height="54" />
+        <frame id="1890:24844" name="Frame 1000003133" x="24" y="86" width="1564" height="732">
+          <frame id="1890:24845" name="Frame 7" x="760" y="263.5" width="44" height="44">
+            <instance id="1890:24846" name="manage_search" x="10" y="10" width="24" height="24" />
+          </frame>
+          <frame id="1890:24847" name="Frame 1000003096" x="555.5" y="323.5" width="453" height="53">
+            <text id="1890:24848" name="Escribí tu consulta para empezar." x="68" y="0" width="317" height="28" />
+            <text id="1890:24849" name="Preguntá lo que quieras sobre la documentación oficial de NetSuite." x="0" y="33" width="453" height="20" />
+          </frame>
+          <frame id="1890:24850" name="Frame 1000003129" x="187" y="392.5" width="1190" height="76">
+            <instance id="1890:24851" name="Input chip" x="171.5" y="0" width="411" height="32" />
+            <instance id="1890:24852" name="Input chip" x="602.5" y="0" width="416" height="32" />
+            <instance id="1890:24853" name="Input chip" x="378" y="44" width="434" height="32" />
+          </frame>
+        </frame>
+        <frame id="1873:18633" name="Frame 1000003105" x="24" y="834" width="1564" height="50">
+          <instance id="1873:18634" name="Text field" x="0" y="0" width="1446" height="50" />
+          <instance id="1873:18635" name="Button" x="1462" y="1" width="102" height="48" />
+        </frame>
+      </frame>
+      <instance id="1873:18636" name="sidebar-consultas" x="0" y="0" width="309" height="916" />
+    </frame>
+    <frame id="1873:18637" name="tus consultas" x="2139" y="347" width="1920" height="916">
+      <frame id="1873:18638" name="modelo - pregunta - checklist" x="308" y="0" width="1612" height="916">
+        <instance id="1885:20833" name="navbar" x="24" y="16" width="1572" height="54" />
+        <frame id="1890:24861" name="Frame 1000003134" x="24" y="86" width="1564" height="732">
+          <frame id="1890:24862" name="Frame 7" x="760" y="263.5" width="44" height="44">
+            <instance id="1890:24863" name="manage_search" x="10" y="10" width="24" height="24" />
+          </frame>
+          <frame id="1890:24864" name="Frame 1000003096" x="555.5" y="323.5" width="453" height="53">
+            <text id="1890:24865" name="Escribí tu consulta para empezar." x="68" y="0" width="317" height="28" />
+            <text id="1890:24866" name="Preguntá lo que quieras sobre la documentación oficial de NetSuite." x="0" y="33" width="453" height="20" />
+          </frame>
+          <frame id="1890:24867" name="Frame 1000003129" x="187" y="392.5" width="1190" height="76">
+            <instance id="1890:24868" name="Input chip" x="171.5" y="0" width="411" height="32" />
+            <instance id="1890:24869" name="Input chip" x="602.5" y="0" width="416" height="32" />
+            <instance id="1890:24870" name="Input chip" x="378" y="44" width="434" height="32" />
+          </frame>
+        </frame>
+        <frame id="1873:18651" name="Frame 1000003105" x="24" y="834" width="1564" height="50">
+          <instance id="1873:18652" name="Text field" x="0" y="0" width="1446" height="50" />
+          <instance id="1873:18653" name="Button" x="1462" y="1" width="102" height="48" />
+        </frame>
+      </frame>
+      <instance id="1873:18654" name="sidebar-consultas" x="0" y="0" width="309" height="916" />
+    </frame>
+    <frame id="1873:18655" name="tus consultas" x="4135" y="347" width="1920" height="916">
+      <frame id="1873:18656" name="modelo - pregunta - checklist" x="308" y="0" width="1612" height="916">
+        <instance id="1873:20227" name="navbar" x="24" y="16" width="1572" height="54" />
+        <frame id="1873:18657" name="Frame 1000003104" x="24" y="86" width="1564" height="732">
+          <frame id="1873:18666" name="Frame 1000003107" x="0" y="0" width="1564" height="44">
+            <frame id="1873:18667" name="Frame 1000003106" x="1109" y="0" width="455" height="44">
+              <text id="1873:18668" name="Input text" x="20" y="10" width="415" height="24" />
+            </frame>
+          </frame>
+          <frame id="1873:18669" name="Frame 1000003108" x="0" y="60" width="1564" height="27">
+            <instance id="1873:18670" name="Loading 2" x="710.5" y="0" width="27" height="27" />
+            <text id="1873:18671" name="Procesando..." x="745.5" y="1.5" width="108" height="24" />
+          </frame>
+        </frame>
+        <frame id="1873:18672" name="Frame 1000003106" x="24" y="834" width="1564" height="50">
+          <instance id="1873:18673" name="Text field" x="0" y="0" width="1446" height="50" />
+          <instance id="1873:18674" name="Button" x="1462" y="1" width="102" height="48" />
+        </frame>
+      </frame>
+      <instance id="1873:18675" name="sidebar-consultas" x="0" y="0" width="309" height="916" />
+    </frame>
+    <frame id="1873:18676" name="tus consultas" x="6113" y="347" width="1920" height="916">
+      <frame id="1873:18677" name="modelo - pregunta - checklist" x="308" y="0" width="1612" height="916">
+        <instance id="1875:20241" name="navbar" x="24" y="16" width="1572" height="54" />
+        <frame id="1873:18686" name="Frame 1000003104" x="24" y="78" width="1564" height="748">
+          <frame id="1873:18687" name="Frame 1000003107" x="0" y="-68" width="1564" height="44">
+            <frame id="1873:18688" name="Frame 1000003106" x="1109" y="0" width="455" height="44">
+              <text id="1873:18689" name="Input text" x="20" y="10" width="415" height="24" />
+            </frame>
+          </frame>
+          <frame id="1873:18690" name="Frame 1000003108" x="0" y="-8" width="1564" height="684">
+            <frame id="1873:18691" name="Frame 1000003107" x="0" y="0" width="1039" height="684">
+              <text id="1873:18692" name="Input text" x="20" y="10" width="999" height="48" />
+              <frame id="1873:18693" name="Frame 1000003111" x="20" y="70" width="999" height="48">
+                <text id="1873:18694" name="Input text" x="0" y="0" width="999" height="48" />
+                <instance id="1873:18695" name="Badges" x="273" y="29" width="16" height="16" />
+              </frame>
+              <frame id="1873:18696" name="Frame 1000003110" x="20" y="130" width="999" height="144">
+                <text id="1873:18697" name="Input text" x="0" y="0" width="999" height="144" />
+                <instance id="1873:18698" name="Badges" x="70" y="124" width="16" height="16" />
+              </frame>
+              <frame id="1873:18699" name="Frame 1000003112" x="20" y="286" width="999" height="216">
+                <text id="1873:18700" name="Input text" x="0" y="0" width="999" height="216" />
+                <instance id="1873:18701" name="Badges" x="660" y="198" width="16" height="16" />
+              </frame>
+              <frame id="1873:18702" name="Frame 1000003113" x="20" y="514" width="999" height="96">
+                <text id="1873:18703" name="Input text" x="0" y="0" width="999" height="96" />
+                <instance id="1873:18704" name="Badges" x="504" y="77" width="16" height="16" />
+              </frame>
+              <frame id="1873:18705" name="Frame 1000003114" x="20" y="622" width="999" height="20">
+                <instance id="1873:18706" name="Icon" x="0" y="0" width="20" height="20" />
+                <text id="1873:18707" name="Input text" x="26" y="0" width="199" height="20" />
+                <instance id="1873:18708" name="chevron_right" x="231" y="2" width="16" height="16" />
+              </frame>
+              <frame id="1873:18709" name="Frame 1000003176" x="20" y="654" width="999" height="20">
+                <instance id="1873:18710" name="thumb_up" x="0" y="0" width="20" height="20" />
+                <instance id="1873:18711" name="thumb_down" x="36" y="0" width="20" height="20" />
+                <instance id="1873:18712" name="info" x="72" y="0" width="20" height="20" />
+              </frame>
+            </frame>
+          </frame>
+          <frame id="1873:18713" name="Frame 1000003129" x="0" y="692" width="1564" height="32">
+            <instance id="1873:18714" name="Input chip" x="20" y="0" width="461" height="32" />
+            <instance id="1873:18715" name="Input chip" x="501" y="0" width="419" height="32" />
+            <instance id="1873:18716" name="Input chip" x="940" y="0" width="458" height="32" />
+          </frame>
+        </frame>
+        <frame id="1873:18717" name="Frame 1000003106" x="24" y="834" width="1564" height="50">
+          <instance id="1873:18718" name="Text field" x="0" y="0" width="1446" height="50" />
+          <instance id="1873:18719" name="Button" x="1462" y="1" width="102" height="48" />
+        </frame>
+      </frame>
+      <instance id="1873:18720" name="sidebar-consultas" x="0" y="0" width="309" height="916" />
+    </frame>
+    <frame id="1873:18721" name="renombrar - tus consultas" x="9216" y="347" width="1920" height="916">
+      <frame id="1873:18722" name="modelo - pregunta - checklist" x="308" y="0" width="1612" height="916">
+        <instance id="1875:20303" name="navbar" x="24" y="16" width="1572" height="54" />
+        <frame id="1878:20331" name="Frame 1000003104" x="24" y="78" width="1564" height="748">
+          <frame id="1878:20332" name="Frame 1000003107" x="0" y="-68" width="1564" height="44">
+            <frame id="1878:20333" name="Frame 1000003106" x="1109" y="0" width="455" height="44">
+              <text id="1878:20334" name="Input text" x="20" y="10" width="415" height="24" />
+            </frame>
+          </frame>
+          <frame id="1878:20335" name="Frame 1000003108" x="0" y="-8" width="1564" height="684">
+            <frame id="1878:20336" name="Frame 1000003107" x="0" y="0" width="1039" height="684">
+              <text id="1878:20337" name="Input text" x="20" y="10" width="999" height="48" />
+              <frame id="1878:20338" name="Frame 1000003111" x="20" y="70" width="999" height="48">
+                <text id="1878:20339" name="Input text" x="0" y="0" width="999" height="48" />
+                <instance id="1878:20340" name="Badges" x="273" y="29" width="16" height="16" />
+              </frame>
+              <frame id="1878:20341" name="Frame 1000003110" x="20" y="130" width="999" height="144">
+                <text id="1878:20342" name="Input text" x="0" y="0" width="999" height="144" />
+                <instance id="1878:20343" name="Badges" x="70" y="124" width="16" height="16" />
+              </frame>
+              <frame id="1878:20344" name="Frame 1000003112" x="20" y="286" width="999" height="216">
+                <text id="1878:20345" name="Input text" x="0" y="0" width="999" height="216" />
+                <instance id="1878:20346" name="Badges" x="660" y="198" width="16" height="16" />
+              </frame>
+              <frame id="1878:20347" name="Frame 1000003113" x="20" y="514" width="999" height="96">
+                <text id="1878:20348" name="Input text" x="0" y="0" width="999" height="96" />
+                <instance id="1878:20349" name="Badges" x="504" y="77" width="16" height="16" />
+              </frame>
+              <frame id="1878:20350" name="Frame 1000003114" x="20" y="622" width="999" height="20">
+                <instance id="1878:20351" name="Icon" x="0" y="0" width="20" height="20" />
+                <text id="1878:20352" name="Input text" x="26" y="0" width="199" height="20" />
+                <instance id="1878:20353" name="chevron_right" x="231" y="2" width="16" height="16" />
+              </frame>
+              <frame id="1878:20354" name="Frame 1000003176" x="20" y="654" width="999" height="20">
+                <instance id="1878:20355" name="thumb_up" x="0" y="0" width="20" height="20" />
+                <instance id="1878:20356" name="thumb_down" x="36" y="0" width="20" height="20" />
+                <instance id="1878:20357" name="info" x="72" y="0" width="20" height="20" />
+              </frame>
+            </frame>
+          </frame>
+          <frame id="1878:20358" name="Frame 1000003129" x="0" y="692" width="1564" height="32">
+            <instance id="1878:20359" name="Input chip" x="20" y="0" width="461" height="32" />
+            <instance id="1878:20360" name="Input chip" x="501" y="0" width="419" height="32" />
+            <instance id="1878:20361" name="Input chip" x="940" y="0" width="458" height="32" />
+          </frame>
+        </frame>
+        <frame id="1873:18760" name="Frame 1000003106" x="24" y="834" width="1564" height="50">
+          <instance id="1873:18761" name="Text field" x="0" y="0" width="1446" height="50" />
+          <instance id="1873:18762" name="Button" x="1462" y="1" width="102" height="48" />
+        </frame>
+      </frame>
+      <instance id="1873:18763" name="sidebar-consultas" x="0" y="0" width="309" height="916" />
+    </frame>
+    <frame id="1873:18764" name="fuentes" x="8074" y="347" width="489" height="916">
+      <frame id="1873:18765" name="Frame 1000003175" x="24" y="24" width="441" height="80">
+        <frame id="1873:18766" name="Frame 1000003128" x="0" y="0" width="441" height="32">
+          <text id="1873:18767" name="Fuentes" x="0" y="0" width="82" height="32" />
+          <instance id="1873:18768" name="close" x="417" y="4" width="24" height="24" />
+        </frame>
+        <text id="1873:18769" name="Estos son los fragmentos que la IA utilizó para construir la respuesta" x="0" y="40" width="441" height="40" />
+      </frame>
+      <frame id="1873:18770" name="Frame 1000003120" x="24" y="124" width="441" height="792">
+        <instance id="1873:18771" name="fuentes" x="0" y="0" width="441" height="74" />
+        <instance id="1873:18772" name="fuentes" x="0" y="86" width="441" height="74" />
+        <instance id="1873:18773" name="fuentes" x="0" y="172" width="441" height="54" />
+        <instance id="1873:18774" name="fuentes" x="0" y="238" width="441" height="94" />
+        <instance id="1873:18775" name="fuentes" x="0" y="344" width="441" height="74" />
+        <instance id="1873:18776" name="fuentes" x="0" y="430" width="441" height="74" />
+        <instance id="1873:18777" name="fuentes" x="0" y="516" width="441" height="54" />
+        <instance id="1873:18778" name="fuentes" x="0" y="582" width="441" height="94" />
+        <instance id="1873:18779" name="fuentes" x="0" y="688" width="441" height="94" />
+        <instance id="1873:18780" name="fuentes" x="0" y="794" width="441" height="94" />
+        <rounded-rectangle id="1873:18781" name="Rectangle 1" x="0" y="900" width="454" height="25" />
+      </frame>
+    </frame>
+    <frame id="1873:18782" name="fuentes" x="8600" y="347" width="481" height="208">
+      <symbol id="1873:18783" name="Property 1=Default" x="20" y="20" width="441" height="74" />
+      <symbol id="1873:18792" name="Property 1=Variant2" x="20" y="114" width="441" height="74" />
+    </frame>
+    <frame id="1873:18805" name="fragmento tooltip" x="6113" y="288" width="348" height="36">
+      <instance id="1873:18806" name="Plain Tooltip" x="0" y="0" width="348" height="28" />
+    </frame>
+    <frame id="1873:18807" name="thumb up tooltip" x="6461" y="1387" width="131" height="36">
+      <instance id="1873:18808" name="Plain Tooltip" x="0" y="0" width="131" height="28" />
+    </frame>
+    <frame id="1873:18809" name="info consumo tooltip" x="6461" y="1320" width="348" height="36">
+      <instance id="1873:18810" name="Plain Tooltip" x="0" y="0" width="348" height="28" />
+    </frame>
+    <frame id="1873:18811" name="thumb down tooltip" x="6461" y="1446" width="193" height="36">
+      <instance id="1873:18812" name="Plain Tooltip" x="0" y="0" width="193" height="28" />
+    </frame>
+    <frame id="1873:18813" name="info tooltip" x="6461" y="1505" width="792" height="36">
+      <instance id="1873:18814" name="Plain Tooltip" x="0" y="0" width="792" height="28" />
+    </frame>
+    <frame id="1873:18815" name="toast feedback" x="6779" y="1370" width="342" height="94">
+      <instance id="1873:18816" name="Rich Tooltip" x="0" y="30" width="312" height="64" />
+    </frame>
+  </section>

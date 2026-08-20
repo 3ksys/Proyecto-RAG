@@ -2,7 +2,7 @@
  * MessageBubble.test.tsx — Strict TDD (RED first)
  *
  * Spec: render-answer-y-sources-como-citaciones + frontera-arquitectonica-componentes-puros
- * Tasks: T1-11 (RED: grouping test), T1-22 (RED: sin-contexto label)
+ * Tasks: T1-11 (RED: grouping test), T1-22 (RED: sin-contexto label), Fase 7 (WU-7b) 7.1/7.3
  * Tests:
  *   test_message_bubble_renders_answer_text
  *   test_message_bubble_renders_one_citation_per_source
@@ -10,10 +10,15 @@
  *   test_message_bubble_deduplicates_sources_into_groups (T1-11)
  *   test_message_bubble_shows_sin_contexto_when_confidence_zero_no_sources (T1-22)
  *   test_message_bubble_no_sin_contexto_when_has_sources (T1-22)
+ *   test_pill_is_a_plain_span_when_onOpenSources_omitted (Fase 7 — "sin props = DOM de hoy")
+ *   test_pill_becomes_a_button_and_calls_onOpenSources_when_provided (Fase 7)
+ *   test_actions_prop_replaces_the_confidence_and_usage_badge_row (Fase 7)
+ *   test_without_actions_the_confidence_and_usage_badge_row_still_renders (Fase 7)
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
 
 describe("MessageBubble", () => {
@@ -136,5 +141,89 @@ describe("MessageBubble", () => {
     expect(
       screen.queryByText(/sin contexto de fuentes/i)
     ).not.toBeInTheDocument();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Fase 7 (WU-7b) — additive props onOpenSources?/actions? (design.md Decisión 3)
+  // "Sin props = DOM de hoy": every test above (none pass these props) must keep
+  // passing unmodified — that is the additive contract itself, not a new test.
+  // ---------------------------------------------------------------------------
+
+  it("test_pill_is_a_plain_span_when_onOpenSources_omitted", () => {
+    render(
+      <MessageBubble
+        answer="resp"
+        sources={[{ source_url: "s3://b/a.pdf", chunk_index: 0 }]}
+        confidence={0.5}
+      />
+    );
+    const pill = screen.getByTestId("fuentes-pill");
+    expect(pill.tagName).toBe("SPAN");
+    expect(screen.queryByRole("button", { name: /fundamentado/i })).not.toBeInTheDocument();
+  });
+
+  it("test_pill_becomes_a_button_and_calls_onOpenSources_when_provided", async () => {
+    const user = userEvent.setup();
+    const onOpenSources = vi.fn();
+    render(
+      <MessageBubble
+        answer="resp"
+        sources={[
+          { source_url: "s3://b/a.pdf", chunk_index: 0 },
+          { source_url: "s3://b/b.pdf", chunk_index: 1 },
+        ]}
+        confidence={0.5}
+        onOpenSources={onOpenSources}
+      />
+    );
+    const pill = screen.getByTestId("fuentes-pill");
+    expect(pill.tagName).toBe("BUTTON");
+    expect(pill).toHaveTextContent(/Fundamentado en 2 fuentes/);
+
+    await user.click(pill);
+    expect(onOpenSources).toHaveBeenCalledTimes(1);
+  });
+
+  // The inline numbered-card list is the DRAWER's content. Figma's "Respondido"
+  // state (`1873:18676`) shows ONLY the collapsed "Fundamentado en N fuentes >"
+  // affordance in the bubble — the cards live behind the drawer. Wiring
+  // `onOpenSources` is precisely the signal that a drawer exists to hold them, so
+  // it is what suppresses the inline list; without the prop the cards still render
+  // (asserted above), preserving "sin props = DOM de hoy" (design.md Decisión 3).
+  it("test_inline_source_cards_are_suppressed_when_onOpenSources_is_wired", () => {
+    render(
+      <MessageBubble
+        answer="resp"
+        sources={[
+          { source_url: "s3://b/a.pdf", chunk_index: 0 },
+          { source_url: "s3://b/b.pdf", chunk_index: 1 },
+        ]}
+        confidence={0.5}
+        onOpenSources={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("fuentes-pill")).toBeInTheDocument();
+    expect(screen.queryAllByTestId("source-group")).toHaveLength(0);
+    expect(screen.queryByText(/^Fuentes \(\d+\)$/)).not.toBeInTheDocument();
+  });
+
+  it("test_actions_prop_replaces_the_confidence_and_usage_badge_row", () => {
+    render(
+      <MessageBubble
+        answer="resp"
+        sources={[]}
+        confidence={0.8}
+        usage={null}
+        actions={<div data-testid="custom-actions">acciones de feedback</div>}
+      />
+    );
+    expect(screen.getByTestId("custom-actions")).toBeInTheDocument();
+    expect(screen.queryByTestId("confidence-badge")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("usage-badge")).not.toBeInTheDocument();
+  });
+
+  it("test_without_actions_the_confidence_and_usage_badge_row_still_renders", () => {
+    render(<MessageBubble answer="resp" sources={[]} confidence={0.8} />);
+    expect(screen.getByTestId("confidence-badge")).toBeInTheDocument();
   });
 });

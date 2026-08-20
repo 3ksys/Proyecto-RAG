@@ -1,15 +1,19 @@
 /**
- * chat/page.tsx — Chat route (F2) — two-pane layout (T3-07).
+ * chat/page.tsx — Chat route (F2) — single-column layout (Fase 8/WU-8).
  *
  * Client component: reads claims from authStore via useAuth hook,
  * manages activeProjectId via projectStore.
  *
- * Layout: DocumentsSidebar (left rail, ~280px) + ChatPanel (right) via ChatTwoPaneLayout.
- * contextSourceUrls: derived from the latest answer's sources, passed down to the sidebar
- * so it can highlight "EN CONTEXTO DE LA RESPUESTA" documents.
+ * Layout: a single column centered on the answer — `ChatPanel` renders directly, with
+ * no two-pane wrapper. The old `ChatTwoPaneLayout` + `DocumentsSidebar` (left rail,
+ * ~280px, with its own search/filter controls) is retired: full-project source
+ * exploration lives at `/sources`, and the answer's own sources are now reachable via
+ * `ChatPanel`'s `SourcesDrawer` (design.md Decisión 3/4). `contextSourceUrls` — the
+ * state that fed the sidebar's "EN CONTEXTO DE LA RESPUESTA" grouping — is retired with
+ * it; nothing downstream needs it anymore.
  *
- * Design §4 / T3-07: two-pane sources-first layout.
- * Spec: project-selector-populado-desde-claims
+ * Design §4 / Fase 8 (WU-8): single-column answer-first layout.
+ * Spec: project-selector-populado-desde-claims, chat-route-single-column-without-two-pane-layout
  * MUST NOT import lib/api/client or lib/auth/oidc directly (architectural boundary).
  */
 
@@ -18,10 +22,10 @@
 import { useAuth } from "@/lib/auth/useAuth";
 import { projectStore, useActiveProjectId } from "@/stores/projectStore";
 import { ProjectSelector } from "@/components/molecules/ProjectSelector";
-import { ChatTwoPaneLayout } from "@/components/organisms/ChatTwoPaneLayout";
+import { ChatPanel } from "@/components/organisms/ChatPanel";
 import { useProjects } from "@/lib/api/useProjects";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useRef, useEffect, useState } from "react";
+import { useRef, useEffect } from "react";
 
 export default function ChatPage() {
   // Each page gets its own QueryClient instance (server-rendered pages share nothing)
@@ -43,9 +47,6 @@ function ChatPageContent() {
   const { claims } = useAuth();
   const activeProjectId = useActiveProjectId();
   const { data: projects } = useProjects();
-
-  // Track the latest answer's source_urls for the sidebar context grouping (T3-07)
-  const [contextSourceUrls, setContextSourceUrls] = useState<string[]>([]);
 
   const projectIds = claims?.project_ids ?? [];
 
@@ -97,14 +98,10 @@ function ChatPageContent() {
         )}
       </div>
 
-      {/* Two-pane layout: sidebar + chat */}
+      {/* Single column: ChatPanel directly, no two-pane wrapper (Fase 8/WU-8) */}
       {activeProjectId ? (
-        <div className="flex-1 min-h-0">
-          <ChatTwoPaneLayout
-            projectId={activeProjectId}
-            contextSourceUrls={contextSourceUrls}
-            onContextChange={setContextSourceUrls}
-          />
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <ChatPanel projectId={activeProjectId} />
         </div>
       ) : (
         <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">

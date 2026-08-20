@@ -1,17 +1,30 @@
 /**
  * ChatComposer.tsx — Connected organism for the question input area.
  *
- * Renders the text input and submit button.
- * Pure-ish: receives isPending and onSubmit as props (ChatPanel connects it to the hook).
- * This keeps the atom/molecule/organism hierarchy clean and makes ChatComposer testable.
+ * Renders the question field (via the shared `TextField` primitive, D5) and the submit
+ * button. Pure-ish: receives isPending and onSubmit as props (ChatPanel connects it to the
+ * hook). This keeps the atom/molecule/organism hierarchy clean and makes ChatComposer
+ * testable.
  *
- * Spec: spinner-durante-loading
+ * The `Spinner` that used to live inside the submit button moved to `ChatPanel`'s
+ * "Procesando" row in the transcript (Fase 4/WU-5, pulled forward from what tasks.md
+ * assigns to Fase 7/WU-7b) — removing it here without a home elsewhere would leave zero
+ * `role="status"` elements while `isPending`. See design.md Decision 3 for the invariant:
+ * exactly one `role="status"` per phase.
+ *
+ * The composer's own phase (`idle | typing | disabled`) is derived locally, not stored —
+ * design.md Decision 3: it is state that already exists (`question` length, `isPending`,
+ * `disabled`), not a parallel source of truth.
+ *
+ * Spec: spinner-durante-loading, chat-composer-adopts-textfield-primitive,
+ *       composer-submit-disabled-while-question-is-empty,
+ *       new-chat-button-retained-as-documented-transitional-deviation
  */
 
 "use client";
 
 import { useState } from "react";
-import { Spinner } from "@/components/atoms/Spinner";
+import { TextField } from "@/components/ui/text-field";
 import { cn } from "@/lib/utils";
 
 interface ChatComposerProps {
@@ -26,7 +39,8 @@ interface ChatComposerProps {
 
 /**
  * ChatComposer — question input + submit button (+ optional "new chat").
- * Submit is disabled while isPending or when disabled prop is true.
+ * Submit is disabled while isPending, when disabled prop is true, or while the (trimmed)
+ * question is empty.
  */
 export function ChatComposer({
   isPending,
@@ -38,12 +52,20 @@ export function ChatComposer({
   const [question, setQuestion] = useState("");
 
   const isDisabled = isPending || disabled;
+  const trimmedQuestion = question.trim();
+  // Composer phase (local, derived — design.md Decision 3). Not exported: this composer
+  // has no other consumer, unlike the transcript's `deriveQueryPhase` (lib/chat/queryPhase.ts).
+  const composerPhase: "idle" | "typing" | "disabled" = isDisabled
+    ? "disabled"
+    : trimmedQuestion.length > 0
+      ? "typing"
+      : "idle";
+  const isSubmitDisabled = composerPhase !== "typing";
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    const trimmed = question.trim();
-    if (!trimmed || isDisabled) return;
-    onSubmit(trimmed);
+    if (!trimmedQuestion || isDisabled) return;
+    onSubmit(trimmedQuestion);
     setQuestion("");
   }
 
@@ -53,23 +75,19 @@ export function ChatComposer({
       className="flex items-center gap-2"
       aria-label="Formulario de pregunta"
     >
-      <input
-        type="text"
+      <TextField
+        label="Pregunta"
+        labelHidden
         value={question}
         onChange={(e) => setQuestion(e.target.value)}
         placeholder="Escribí tu pregunta..."
         disabled={isDisabled}
-        className={cn(
-          "flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm",
-          "focus:outline-none focus:ring-2 focus:ring-ring",
-          "disabled:opacity-50 disabled:cursor-not-allowed"
-        )}
-        aria-label="Pregunta"
+        containerClassName="flex-1"
       />
 
       <button
         type="submit"
-        disabled={isDisabled}
+        disabled={isSubmitDisabled}
         className={cn(
           "inline-flex items-center gap-2 rounded-md bg-cta px-4 py-2 text-sm font-medium text-cta-foreground",
           "hover:bg-cta-hover focus:outline-none focus:ring-2 focus:ring-ring",
@@ -77,10 +95,12 @@ export function ChatComposer({
         )}
         aria-label="Enviar"
       >
-        {isPending ? <Spinner label="Procesando consulta..." /> : null}
         Enviar
       </button>
 
+      {/* TODO(#2b): "＋ Nuevo chat" is retained as a documented transitional deviation.
+          Figma's composer (1873:18633) only models `Text field` + `Button`; the equivalent
+          "+ Nueva consulta" action lives in the sidebar deferred to lote #2b. */}
       {onNewChat ? (
         <button
           type="button"

@@ -66,17 +66,29 @@ test.describe("analyst flow", () => {
       page.getByText("Un acorde es la combinacion de tres o mas notas")
     ).toBeVisible({ timeout: 10000 });
 
-    // Verify source_url is rendered (the link text contains the URL)
+    // Sources now live behind the "Fundamentado en N fuentes" affordance, which opens
+    // a drawer (design.md Decisión 3/4, Fase 6/7). The previous assertions here expected
+    // a link with accessible name "{sourceUrl} [#{chunkIndex}]" — a format ONLY produced
+    // by `components/molecules/SourceCitation.tsx`, a component with ZERO production
+    // consumers (MessageBubble has always rendered its own internal `CitationChip` for
+    // inline citations, never `SourceCitation` — confirmed by reading the code, true
+    // since before this whole change started). `SourceCitation.tsx` was deleted in Fase 8
+    // (WU-8) as dead code; this assertion is updated to the format the app actually
+    // renders (`SourceGroupList`'s numbered card: document title + fragment count),
+    // same original intent — verify the source is visible with its citation detail.
+    await page.getByRole("button", { name: /Fundamentado en 1 fuente/ }).click();
+    const sourcesDialog = page.getByRole("dialog");
+    await expect(sourcesDialog).toBeVisible();
     await expect(
-      page.getByRole("link", { name: /s3:\/\/mobeats-kb\/teoria-musical\.pdf/ })
+      sourcesDialog.getByRole("link", { name: /teoria-musical\.pdf/ })
     ).toBeVisible();
+    await expect(sourcesDialog.getByText("1 fragmento")).toBeVisible();
+    await page.keyboard.press("Escape");
 
-    // Verify chunk_index is rendered (part of the source citation link text)
-    await expect(
-      page.getByRole("link", { name: /#2/ })
-    ).toBeVisible();
-
-    // Verify confidence badge shows 0.82
+    // Confidence now lives inside the ⓘ ("Confianza y consumo") tooltip (design.md
+    // Decisión 6), not visible by default — focus opens it (Radix opens on keyboard
+    // focus with no hover delay; design.md/tooltip.tsx verified against the real source).
+    await page.getByRole("button", { name: "Confianza y consumo" }).focus();
     await expect(page.getByTestId("confidence-badge")).toBeVisible();
     await expect(page.getByTestId("confidence-badge")).toContainText("0.82");
   });
@@ -105,7 +117,12 @@ test.describe("analyst flow", () => {
     await questionInput.press("Enter");
     await confidenceQueryResponse;
 
-    // Wait for the response and verify badge content
+    // Confidence lives inside the ⓘ tooltip now (design.md Decisión 6) — open it
+    // before checking the badge underneath.
+    const infoButton = page.getByRole("button", { name: "Confianza y consumo" });
+    await expect(infoButton).toBeVisible({ timeout: 10000 });
+    await infoButton.focus();
+
     const badge = page.getByTestId("confidence-badge");
     await expect(badge).toBeVisible({ timeout: 10000 });
     await expect(badge).toHaveAttribute("data-variant", "high", { timeout: 10000 });

@@ -126,4 +126,51 @@ describe("Tekiio token layer — tailwind.config.ts", () => {
     expect(config).toMatch(/"label-lg":\s*\["0\.875rem",\s*\{\s*lineHeight:\s*"1\.25rem",\s*fontWeight:\s*"500"\s*\}\]/);
     expect(config).toMatch(/"label-md":\s*\["0\.75rem",\s*\{\s*lineHeight:\s*"1rem",\s*fontWeight:\s*"500"\s*\}\]/);
   });
+
+  it("test_elevation_2_utility_combines_both_shadow_layers: boxShadow['m3-2'] combines both M3/Elevation Light/2 layers (design.md Decision 2, row 12 — drawer panel)", () => {
+    expect(config).toMatch(/0 2px 6px 2px #00000026/);
+    expect(config).toMatch(/0 1px 2px 0 #0000004D/);
+  });
+});
+
+describe("Tekiio token layer — batch #2a landed tokens (design.md Decision 2)", () => {
+  let css: string;
+  let config: string;
+
+  beforeAll(() => {
+    css = readFile("app/globals.css");
+    config = readFile("tailwind.config.ts");
+  });
+
+  it("test_batch_2a_landed_tokens_resolve_to_captured_figma_values: each of the 7 landed tokens (design.md Decision 2 rows 1, 4, 5, 9, 10, 11, 12) resolves to its captured figma-context.md value", () => {
+    // Row 1 — Schemes/On Secondary Container #c7e1f1 → --on-secondary-container + Tailwind color
+    expect(css).toMatch(/--on-secondary-container:\s*203\s+60%\s+86%/);
+    expect(config).toMatch(
+      /["']?on-secondary-container["']?:\s*["']hsl\(var\(--on-secondary-container\)\)["']/
+    );
+
+    // Row 4 — Corner/Large 16 → borderRadius["m3-lg"]
+    expect(config).toMatch(/"m3-lg":\s*["']16px["']/);
+
+    // Row 5 — Corner/Extra-large 28 → borderRadius["m3-xl"]
+    expect(config).toMatch(/"m3-xl":\s*["']28px["']/);
+
+    // Row 9 — Static/Title Large 22/28 → fontSize["title-lg"] (anti-drift seam, no consumer yet)
+    expect(config).toMatch(
+      /"title-lg":\s*\["1\.375rem",\s*\{\s*lineHeight:\s*"1\.75rem",\s*fontWeight:\s*"500"\s*\}\]/
+    );
+
+    // Row 10 — Static/Title Medium 16/24 → fontSize["title-md"]
+    expect(config).toMatch(
+      /"title-md":\s*\["1rem",\s*\{\s*lineHeight:\s*"1\.5rem",\s*fontWeight:\s*"500"\s*\}\]/
+    );
+
+    // Row 11 — Static/Label Small 11/16 → fontSize["label-sm"]
+    expect(config).toMatch(
+      /"label-sm":\s*\["0\.6875rem",\s*\{\s*lineHeight:\s*"1rem",\s*fontWeight:\s*"500"\s*\}\]/
+    );
+
+    // Row 12 — M3/Elevation Light/2 → boxShadow["m3-2"]
+    expect(config).toMatch(/"m3-2":\s*["']0 2px 6px 2px #00000026,\s*0 1px 2px 0 #0000004D["']/);
+  });
 });

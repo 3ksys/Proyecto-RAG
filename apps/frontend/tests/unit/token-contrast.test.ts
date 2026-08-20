@@ -113,6 +113,12 @@ describe("token-contrast — M3 dark on-color pairs meet WCAG 2.1", () => {
     { label: "success-foreground / success", fg: "success-foreground", bg: "success", minRatio: 4.5 },
     { label: "muted-foreground / background", fg: "muted-foreground", bg: "background", minRatio: 4.5 },
     { label: "input / card (Surface) — WCAG 1.4.11 non-text UI component", fg: "input", bg: "card", minRatio: 3 },
+    {
+      label: "accent-foreground / on-secondary-container (batch #2a, D2 row 1 — numbered badge on the source card)",
+      fg: "accent-foreground",
+      bg: "on-secondary-container",
+      minRatio: 4.5,
+    },
   ];
 
   it.each(onColorPairs)("$label is >= $minRatio:1", ({ fg, bg, minRatio }) => {
