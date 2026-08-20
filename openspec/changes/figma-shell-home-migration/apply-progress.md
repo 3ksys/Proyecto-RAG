@@ -6,15 +6,30 @@
 
 ## Estado general
 
-**Lote actual: 8 (lote correctivo pequeño, exactamente 2 hallazgos, encontrados
-CORRIENDO la app en un navegador, no por ningún test).** Fases 0 a 9 completas desde
-el lote 4 — **52/52 tareas de `tasks.md` siguen `[x]`, sin cambios.** Este lote NO
-agrega fases nuevas ni reabre tareas numeradas; repara G1 (controles de formulario
-nativos sin fondo temático explícito — una CLASE de defecto, no una instancia — con
-un guard estático nuevo) y G2 (el bypass de auto-login de dev seguía aterrizando en
-`/chat` tras la Fase 8 mover el destino real a `/`). Ver sección dedicada "Lote 8" al
-final del documento para el detalle completo, incluida la evidencia RED→GREEN y de
-mutación de cada hallazgo.
+**Lote actual: 9 (corrección de fidelidad visual contra Figma `1868:2726`, layout y
+presentación únicamente).** Fases 0 a 9 completas desde el lote 4 — **52/52 tareas de
+`tasks.md` siguen `[x]`, sin cambios.** Este lote NO agrega fases nuevas ni reabre
+tareas numeradas; el inicio ya renderizaba correctamente en CONDUCTA (módulos por rol,
+estado vacío, guard, aria — todo verificado en lotes anteriores), pero no coincidía
+visualmente con el frame de Figma lado a lado. Corrige exactamente 7 desvíos
+enumerados por el prompt de este lote: centrado del bloque saludo+cards, bloque de
+identidad arriba-a-la-derecha del topbar (junto al avatar), centrado del contenido de
+cada card + chip de icono cuadrado (no círculo) con relleno oscuro de token existente,
+tipografía de card más grande, espaciado/iconos del sidebar más generosos, y la flecha
+de affordance al pie de cada card. El asset del wordmark y la entrada "Fuentes" del
+sidebar quedan explícitamente sin tocar (fuera de alcance por directiva del prompt).
+Ver sección dedicada "Lote 9" al final del documento para el detalle completo,
+incluida la evidencia RED→GREEN de las 2 aserciones que sí admiten un test real y la
+justificación honesta de por qué el resto del lote es presentación pura sin test
+posible.
+
+**Lote 8 (corrección puntual, 2 hallazgos, cerrado antes de este lote).** Reparó G1
+(controles de formulario nativos sin fondo temático explícito — una CLASE de defecto,
+no una instancia — con un guard estático nuevo) y G2 (el bypass de auto-login de dev
+seguía aterrizando en `/chat` tras la Fase 8 mover el destino real a `/`), ambos
+encontrados corriendo la app en un navegador real, no por ningún test. Ver sección
+dedicada "Lote 8" al final del documento para el detalle completo, incluida la
+evidencia RED→GREEN y de mutación de cada hallazgo.
 
 **Lote 7 (corrección puntual, 2 hallazgos, cerrado antes de este lote).** Reparó F1
 (`roleLabel` project-scoped, decisión de producto ya tomada) y F2 (`AppNav` no debe
@@ -1615,3 +1630,171 @@ constraint de este lote).
   alcance a vigilar si eso cambia.
 - Los 16 hallazgos de legibilidad diferidos del review 4R siguen explícitamente fuera
   de alcance (directiva del prompt de este lote, igual que en el lote 7).
+
+## Lote 9 — corrección de fidelidad visual contra Figma `1868:2726` (layout y presentación, sin cambio de conducta)
+
+**Alcance**: exactamente los 7 desvíos que el prompt de este lote enumeró, derivados
+de una medición `get_metadata` real del frame `1868:2726` ("inicio - soporte",
+1920×916) que el orquestador extrajo — este agente no tiene herramientas Figma (cuota
+agotada) y trabajó desde esas medidas como fuente autoritativa, sin adivinar ningún
+valor. `tasks.md` sigue en 52/52 `[x]` — este lote tampoco reabre ninguna tarea
+numerada. Modo: **Strict TDD.** Runner: `npm run test` (Vitest) desde `apps/frontend`.
+Cero dependencias npm nuevas (`ArrowRight` es un ícono más del `lucide-react` ya
+instalado). Cero commits (todo en el working tree). `app/(app)/chat/page.tsx` no se
+tocó. Conducta, ruteo, RBAC, la lógica del estado vacío, `aria-current` y `roleLabel`
+quedan exactamente como estaban — cero cambios ahí, confirmado por el propio diff
+(ningún archivo de `lib/`, `stores/`, ni ningún test de esas áreas aparece en la lista
+de archivos tocados de este lote).
+
+**Explícitamente NO tocado, por directiva del prompt**: el asset del wordmark/logo
+(Figma muestra un isotipo + "tekiio" en minúsculas; el build sigue mostrando el texto
+"TEKIIO" — el SVG no se pudo descargar por la misma cuota de Figma agotada, y
+aproximarlo a mano con un SVG dibujado o un icon-font está prohibido explícitamente).
+La entrada "Fuentes" del sidebar (ausente en Figma pero deliberadamente presente en el
+build — es el único link de entrada a `/sources`, restaurado en la corrección 4R
+hallazgo C2; una decisión de producto separada sigue pendiente sobre cómo debería
+presentarse) — su icono se dejó literalmente en `h-4 w-4` sin tocar, ver nota en
+`AppSidebarClient.tsx` más abajo.
+
+### Los 7 desvíos, uno por uno
+
+| # | Desvío Figma vs. build previo | Archivo(s) | Acción |
+|---|---|---|---|
+| 1 | Saludo + cards sin centrar (izquierda/arriba en vez de centrado horizontal Y vertical en la región bajo el topbar) | `components/organisms/HomeClient.tsx` | `flex flex-col gap-8 p-8` → `flex min-h-full flex-col items-center justify-center gap-10 p-8` |
+| 2 | Bloque de identidad arriba-a-la-IZQUIERDA, solo el avatar a la derecha | `components/organisms/AppTopBar.tsx`, `components/molecules/UserIdentityBlock.tsx` | Topbar: `justify-between` → `justify-end gap-3` (agrupa identidad+avatar). Bloque: agrega `items-end text-right` (ambas líneas alineadas a la derecha, pegadas al avatar) |
+| 3 | Contenido de card sin centrar, sin flecha de affordance | `components/atoms/ModuleCard.tsx` | Agrega `items-center text-center` a todo el link; agrega `<ArrowRight>` (`lucide-react`) pineado al pie con `mt-auto` dentro de un `min-h-[207px]` (alto real de Figma) |
+| 4 | Chip de icono: círculo claro (`rounded-full bg-accent`) en vez de cuadrado redondeado oscuro | `components/atoms/ModuleCard.tsx` | `rounded-full bg-accent text-accent-foreground h-10 w-10` → `rounded-xl bg-secondary text-secondary-foreground h-12 w-12` — `--secondary` (Secondary Container, `#0d3750`) verificado contra `app/globals.css` como el token existente más cercano al chip oscuro de Figma; cero token nuevo, cero literal de color |
+| 5 | Tipografía de card más chica que Figma | `components/atoms/ModuleCard.tsx` | Título: `text-title-sm` (14/20/600) → `text-headline-sm` (24/32, sin peso propio — cero conflicto de cascada con el `font-semibold` explícito que ya llevaba). Descripción: `text-body-sm` (12/16/400) → `text-body-md` (14/20/400) |
+| 6 | Ítems del sidebar poco espaciados, iconos chicos | `components/molecules/AppNav.tsx`, `components/organisms/AppSidebarClient.tsx` | `AppNav` (orientación vertical, el único consumidor real de producto — confirmado por grep): gap/padding por ítem `gap-2 px-3 py-1.5` → `gap-3 px-4 py-2.5`, gap entre ítems `gap-1` → `gap-2`. Orientación horizontal (sin consumidores de producto hoy) queda bit a bit intacta. Iconos de MÓDULO en `AppSidebarClient` `h-4 w-4` → `h-5 w-5` — el icono de "Fuentes" queda deliberadamente sin tocar |
+| 7 | El saludo ya era un bloque de dos líneas + subtítulo (sin desvío de contenido) — pero estaba sin centrar | `components/molecules/GreetingHeader.tsx` | Agrega `items-center text-center` al contenedor; cero cambio de copy/estructura (ya cumplía "dos líneas + subtítulo") |
+
+También: `components/molecules/ModuleCardList.tsx` — la fila de cards pasa de
+`flex flex-wrap gap-4` (16px, sin centrar) a `flex flex-wrap justify-center gap-8`
+(32px — Figma: `832 - 400*2 = 32`), y el ancho de cada card de un `280px` ad-hoc a
+`400px` (`sm:w-[400px]`, el ancho real de Figma). Esto es parte del desvío #1/#3 pero
+vive en un archivo propio.
+
+**Deliberadamente NO tocado, dentro del propio alcance de los 7 puntos**: la
+geometría del propio topbar (Figma lo muestra como una barra *inset*, flotante, con
+margen de 24px, no *full-bleed*) se usó únicamente como dato de apoyo para derivar la
+matemática de centrado del punto #1 — el prompt nunca la listó como uno de los 7
+desvíos a corregir, así que `AppTopBar.tsx` sigue siendo una barra edge-to-edge con
+`border-b`. Señalado explícitamente para que no se confunda con un desvío ignorado.
+
+### Por qué la mayoría de este lote es presentación pura sin test posible
+
+`jsdom` (el entorno de Vitest) **no calcula layout real** — no hay motor de caja, no
+hay medidas de posición ni de tamaño. Un test que afirmara `className` contiene
+`"items-center"` o `"justify-center"` no verificaría que algo se vea centrado; solo
+repetiría, en una segunda ubicación, la misma cadena de texto que ya está en el
+componente — exactamente el patrón que el prompt de este lote pidió no fabricar. Por
+esa razón, los desvíos #1, #2 (la mitad de agrupamiento/alineación), #3 (el centrado
+del contenido), #4, #5, #6 y #7 **no tienen ni un test nuevo dedicado a su geometría o
+sus clases de Tailwind** — se verifican por revisión del diff, no por assertion, y se
+reportan acá sin disfrazarlo de cobertura real.
+
+Dos piezas de este lote SÍ son observables sin necesitar layout, y llevan test real:
+
+1. **La flecha de affordance EXISTE en cada card** — esto es un hecho estructural (un
+   elemento está presente o no en el árbol), no una posición. Verificable con
+   `getByTestId`/`getAllByTestId`, sin depender de layout.
+2. **El bloque de identidad renderiza nombre-antes-que-rol** — un hecho de orden de
+   texto/DOM, también observable sin layout (`container.textContent` + `indexOf`).
+
+### Evidencia RED→GREEN (real, no sintética — revirtiendo el archivo de producción real)
+
+Dado que la implementación de `ModuleCard.tsx` ya se había escrito al momento de
+escribir el test de la flecha, la evidencia RED se obtuvo revirtiendo el archivo real
+(vía `Write`, contenido idéntico al de git HEAD, no un mock) a su versión previa a
+este lote, corriendo el test, y luego restaurando la versión nueva — más fuerte que
+una mutación sintética porque es literalmente el estado pre-lote real:
+
+- **RED** (`npm run test -- ModuleCard ModuleCardList`, con `ModuleCard.tsx` revertido
+  a la versión previa a este lote — sin `ArrowRight`, sin `data-testid`): **2 failed |
+  7 passed (9)**. Los 2 fallos son EXACTAMENTE los 2 tests nuevos
+  (`ModuleCard.test.tsx::"renders a right-arrow affordance..."` y
+  `ModuleCardList.test.tsx::"renders the arrow affordance in every card..."`), ambos
+  por `TestingLibraryElementError: Unable to find an element by: [data-testid="module-card-arrow"]`
+  — la razón correcta exacta. Los 7 tests preexistentes de ambos archivos permanecieron
+  en verde durante el RED (aditivo, sin romper nada).
+- **GREEN** (`ModuleCard.tsx` restaurado a la versión de este lote): **11 archivos
+  passed, 46 tests passed** (`ModuleCard ModuleCardList GreetingHeader
+  UserIdentityBlock AppTopBar AppSidebar AppSidebarClient AppNav app-layout home-page
+  HomeClient`) — cero regresión en ningún archivo tocado por este lote.
+
+Para el test de orden `UserIdentityBlock::"renders the name before the role line, in
+that order"`: **no hay ciclo RED→GREEN posible ni honesto de fabricar uno.** El orden
+`name` → `Rol: {roleLabel}` en el JSX de `UserIdentityBlock.tsx` **ya era correcto
+antes de este lote** — este lote solo agregó `items-end text-right` (alineación), sin
+reordenar los elementos. El test es cobertura genuina de un hecho de comportamiento
+que nunca antes tuvo una assertion dedicada, no la reparación de un defecto — se
+declara así explícitamente en vez de simular una mutación que no existió.
+
+### Work Unit Evidence — Lote 9
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- ModuleCard ModuleCardList GreetingHeader UserIdentityBlock AppTopBar AppSidebar AppSidebarClient AppNav app-layout home-page HomeClient` → **11 archivos passed, 46 tests passed**, tras GREEN. Ver RED→GREEN arriba para el desglose por archivo antes de GREEN |
+| Runtime harness | `npm run build` (`next build`) → gate final, ver abajo. Cubre la compilación real de los 8 archivos de producción tocados y confirma que `ArrowRight` resuelve como export válido de `lucide-react`. `npm run test:e2e -- shell-and-home` NO se corrió en este lote (no lo pide el prompt; los 4 gates finales solicitados son typecheck/lint/test/build, no e2e) — `tests/e2e/shell-and-home.spec.ts` no depende de ninguna clase de layout específica (solo `getByText`/`getByRole` sobre contenido visible), así que no se anticipa regresión, pero queda sin ejecutar explícitamente en este lote |
+| Frontera de rollback | 8 archivos de producción (1 línea de comentario de cabecera + clases `className` cada uno, ninguno con lógica nueva salvo el `<ArrowRight>` de `ModuleCard.tsx`): `HomeClient.tsx`, `AppTopBar.tsx`, `UserIdentityBlock.tsx`, `ModuleCard.tsx`, `AppNav.tsx`, `AppSidebarClient.tsx`, `GreetingHeader.tsx`, `ModuleCardList.tsx`. + 3 archivos de test extendidos (`ModuleCard.test.tsx`, `ModuleCardList.test.tsx`, `UserIdentityBlock.test.tsx`, +3 tests netos). Revert restaura exactamente el layout del lote 8 sin afectar ningún otro lote — ningún archivo de `lib/`, `stores/`, rutas, o E2E fue tocado |
+
+### TDD Cycle Evidence — Lote 9
+
+| Cambio | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| Flecha de affordance (`ModuleCard`/`ModuleCardList`) | `ModuleCard.tsx` revertido a la versión previa a este lote, corrido contra los 2 tests nuevos → **RED exacto**: `Unable to find an element by: [data-testid="module-card-arrow"]` en ambos archivos, 7 tests preexistentes permanecieron verdes | 46/46 verdes (11 archivos) tras restaurar `ModuleCard.tsx` con `<ArrowRight data-testid="module-card-arrow">` | Ninguno |
+| Orden nombre→rol (`UserIdentityBlock`) | No aplica — el orden ya era correcto antes de este lote (solo cambió la alineación CSS, no el orden de los elementos); ver nota dedicada arriba, declarado explícitamente en vez de fabricar un RED que no existió | Test nuevo pasa contra la implementación de este lote (`items-end text-right`, mismo orden JSX que antes) | N/A |
+| Centrado saludo+cards, agrupamiento identidad+avatar, chip cuadrado/oscuro, tipografía de card, espaciado/iconos del sidebar | No aplica — presentación pura, sin assertion posible en `jsdom` (ver sección dedicada arriba) | N/A — verificado por revisión del diff, no por test | N/A |
+
+### Gate final del lote 9 (autoritativo, corrido en orden, una sola vez)
+
+Desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.**
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo no tocado por
+   ningún lote de este cambio) — idéntico a todos los lotes anteriores.
+3. `npm run test` (suite completa, sin filtro) → **64 archivos de test passed, 582
+   passed + 2 skipped (584 total), 0 failed.** +3 tests netos sobre la baseline del
+   lote 8 (579 → 582: +1 en `ModuleCard.test.tsx`, +1 en `ModuleCardList.test.tsx`, +1
+   en `UserIdentityBlock.test.tsx`), 0 archivos nuevos (todas extensiones de archivos
+   existentes), 0 regresiones.
+4. `npm run build` (`next build`) → **compiló exitosamente.** 11/11 páginas estáticas
+   generadas, sin ningún error nuevo ni de tipo ni de build; `ArrowRight` de
+   `lucide-react` resuelve correctamente en el bundle de producción.
+
+**Ningún gate se reporta en verde falsamente.**
+
+### Tareas pendientes tras el lote 9
+
+**Ninguna del alcance asignado.** Los 7 desvíos enumerados por el prompt fueron
+corregidos. `tasks.md` sigue en 52/52 — este lote no reabre ninguna tarea numerada de
+fase. Cero dependencias npm nuevas. Cero commits.
+
+### Riesgos / notas para el próximo lote (lote 9)
+
+- **El asset del wordmark sigue pendiente** — Figma muestra un isotipo + "tekiio" en
+  minúsculas; el build sigue mostrando el texto "TEKIIO". Requiere que la cuota de
+  Figma se recupere para descargar el SVG real; explícitamente fuera de alcance de
+  este lote, no aproximado a mano.
+- **La geometría inset/flotante del propio topbar (24px de margen, no edge-to-edge)
+  no se tocó** — el prompt de este lote solo usó esa medida como apoyo matemático
+  para el centrado del contenido, no como uno de los 7 desvíos a corregir. Si un
+  lote futuro decide que el topbar en sí también debe ser una barra flotante con
+  margen, es un cambio estructural nuevo (afecta `app/(app)/layout.tsx` y
+  `AppTopBar.tsx` simultáneamente), no una continuación mecánica de este lote.
+- **`Property 1=Variant2` de `ModuleCard` sigue sin verificar en Figma** (riesgo ya
+  documentado desde la Fase 7) — el chip cuadrado/oscuro y la tipografía más grande
+  de este lote son ortogonales a esa duda (afectan el estado por defecto de la card,
+  no el hover/focus), así que no la resuelven ni la modifican.
+- **El radio exacto del chip de icono (`rounded-xl`, 12px) es una elección dentro de
+  la escala M3 existente, no una medida confirmada en Figma** — el dump de
+  `get_metadata` no incluye radios de esquina; si una lectura futura de Figma
+  confirma un valor distinto, es un ajuste de una sola clase, no una reapertura de
+  este lote.
+- Los hallazgos preexistentes ya documentados en lotes anteriores (4 fallos E2E de
+  `app/(app)/chat/page.tsx` no tocado, navegación manual pendiente, copy de estados
+  vacíos pendiente de diseño/producto, `red`/`green` sin token en 3 archivos) siguen
+  vigentes sin cambios — ninguno es responsabilidad de este lote.
+- Los 16 hallazgos de legibilidad diferidos del review 4R siguen explícitamente fuera
+  de alcance (directiva del prompt de este lote, igual que en los lotes 7 y 8).
