@@ -9,6 +9,12 @@
  * is a self-contained client component (reads its own `useAuth()`), so composing it
  * here does not require this file to declare `"use client"`.
  *
+ * Lote 9 (visual-fidelity correction against Figma `1868:2726`, no behaviour change):
+ * `UserIdentityBlock` and `UserMenuClient` are grouped together at the topbar's right
+ * edge (`justify-end gap-3`) — Figma renders the identity block immediately left of
+ * the avatar, both right-aligned, not spread to opposite ends (`justify-between`, the
+ * prior layout, which put the identity block on the far LEFT with nothing else there).
+ *
  * Spec requirement: navbar-replaces-legacy-header
  * Design: design.md Decision 3
  */
@@ -27,7 +33,7 @@ export function AppTopBar({ name, roleLabel, className }: AppTopBarProps) {
   return (
     <header
       className={cn(
-        "flex h-[54px] shrink-0 items-center justify-between border-b border-border bg-card px-6",
+        "flex h-[54px] shrink-0 items-center justify-end gap-3 border-b border-border bg-card px-6",
         className
       )}
     >

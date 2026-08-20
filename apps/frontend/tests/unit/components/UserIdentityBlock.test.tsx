@@ -32,4 +32,20 @@ describe("UserIdentityBlock", () => {
       render(<UserIdentityBlock name="Zeus" roleLabel="QA" />)
     ).not.toThrow();
   });
+
+  // Lote 9 (visual-fidelity correction against Figma `1868:2726`): Figma renders the
+  // identifier on the first line and "Rol: X" on a second, smaller/dimmer line —
+  // never the reverse. Asserted via DOM text order (an observable fact), not a
+  // className string.
+  it("renders the name before the role line, in that order", () => {
+    const { container } = render(
+      <UserIdentityBlock name="Ana García" roleLabel="Analista" />
+    );
+
+    const text = container.textContent ?? "";
+    const nameIndex = text.indexOf("Ana García");
+    const roleIndex = text.indexOf("Rol: Analista");
+    expect(nameIndex).toBeGreaterThanOrEqual(0);
+    expect(roleIndex).toBeGreaterThan(nameIndex);
+  });
 });
