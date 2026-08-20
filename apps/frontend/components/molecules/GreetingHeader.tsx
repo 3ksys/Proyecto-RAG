@@ -18,6 +18,10 @@
  * NOTE: the empty-state copy below is functional, neutral wording — flagged as
  * pending design/product copy review, per the correction transaction's own scope note.
  *
+ * Lote 9 (visual-fidelity correction against Figma `1868:2726`, no behaviour/copy
+ * change): the block is centred (`items-center text-center`) — the frame's greeting
+ * sits centred inside the region below the topbar, not left-aligned as before.
+ *
  * Spec requirement: home-greeting-and-module-grid
  */
 
@@ -29,7 +33,7 @@ interface GreetingHeaderProps {
 
 export function GreetingHeader({ name, hasModules = true }: GreetingHeaderProps) {
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col items-center gap-1 text-center">
       <h1 className="text-headline-md font-display font-semibold text-foreground">
         ¡Hola, {name}!
       </h1>

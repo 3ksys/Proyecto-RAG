@@ -68,4 +68,20 @@ describe("ModuleCard", () => {
     expect(link.className).toMatch(/hover:shadow-m3-1/);
     expect(link.className).toMatch(/focus-visible:/);
   });
+
+  // Lote 9 (visual-fidelity correction against Figma `1868:2726`): the card is missing
+  // a bottom-of-card right-arrow affordance entirely in the prior build. This asserts
+  // the element EXISTS — an observable structural fact, not a className string.
+  it("renders a right-arrow affordance (Figma bottom-of-card affordance, absent before this batch)", () => {
+    render(
+      <ModuleCard
+        label="Agente de Soporte"
+        description="Consultá la documentación oficial de NetSuite"
+        href="/chat"
+        icon={<Headset aria-hidden="true" />}
+      />
+    );
+
+    expect(screen.getByTestId("module-card-arrow")).toBeInTheDocument();
+  });
 });

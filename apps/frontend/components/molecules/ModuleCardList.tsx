@@ -16,6 +16,12 @@
  * NOTE: the empty-state copy below is functional, neutral wording — flagged as
  * pending design/product copy review, per the correction transaction's own scope note.
  *
+ * Lote 9 (visual-fidelity correction against Figma `1868:2726`, no behaviour change):
+ * the row is centred (`justify-center`, was left-aligned) and the gap between cards
+ * moves from `gap-4` (16px) to `gap-8` (32px) — Figma's own cards row measures
+ * `x=366 width=832` for two 400px cards, so `832 - 400*2 = 32`. Card width moves from
+ * an ad-hoc `280px` to Figma's own `400px` at the `sm` breakpoint and up.
+ *
  * Spec requirement: module-visibility-role-scoped, home-greeting-and-module-grid
  */
 
@@ -40,7 +46,7 @@ export function ModuleCardList({ modules }: ModuleCardListProps) {
   }
 
   return (
-    <div className="flex flex-wrap gap-4">
+    <div className="flex flex-wrap justify-center gap-8">
       {modules.map((mod) => {
         const Icon = mod.icon;
         return (
@@ -50,7 +56,7 @@ export function ModuleCardList({ modules }: ModuleCardListProps) {
             description={mod.description}
             href={mod.href}
             icon={<Icon className="h-5 w-5" aria-hidden="true" />}
-            className="w-full sm:w-[280px]"
+            className="w-full sm:w-[400px]"
           />
         );
       })}

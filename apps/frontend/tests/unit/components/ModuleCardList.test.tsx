@@ -86,4 +86,13 @@ describe("ModuleCardList", () => {
     expect(screen.getByRole("status")).toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent(/módulos/i);
   });
+
+  // Lote 9 (visual-fidelity correction against Figma `1868:2726`): every rendered
+  // card must carry the bottom-of-card arrow affordance, not just a single card in
+  // isolation (complements `ModuleCard.test.tsx`'s single-card assertion).
+  it("renders the arrow affordance in every card, one per module", () => {
+    render(<ModuleCardList modules={BOTH_MODULES} />);
+
+    expect(screen.getAllByTestId("module-card-arrow")).toHaveLength(2);
+  });
 });
