@@ -200,7 +200,7 @@ Four failing E2E specs caused by `app/(app)/chat/page.tsx:75`'s `projectIds.leng
 
 ### Change Folder Structure (archived)
 
-Path: `openspec/changes/archive/2026-08-20-figma-shell-home-migration/`
+Path: `openspec/changes/archive/figma-shell-home-migration/`
 
 Contents (as of archive date):
 - `proposal.md` — Initial proposal, scope, capabilities
@@ -345,4 +345,4 @@ Ready for batch #2 to begin.
 ---
 
 *Archive created: 2026-08-20 by SDD archive executor*
-*Provenance: `openspec/changes/figma-shell-home-migration/` → `openspec/changes/archive/2026-08-20-figma-shell-home-migration/`*
+*Provenance: `openspec/changes/figma-shell-home-migration/` → `openspec/changes/archive/figma-shell-home-migration/`*
