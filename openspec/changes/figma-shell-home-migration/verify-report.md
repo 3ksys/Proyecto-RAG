@@ -1,163 +1,227 @@
 # Verify Report: figma-shell-home-migration
 
 > Espejo de Engram sdd/figma-shell-home-migration/verify-report.
-> Ejecutado sobre feat/figma-shell-home-migration (14 commits sobre dev, working tree limpio).
-> Re-verificacion de cierre sobre el lote 5 correctivo (commits 49a1777, 20b7c93, c6f69f2).
-> Modo: Strict TDD activo. Runner: npm run test (Vitest) desde apps/frontend.
+> Ejecutado sobre feat/figma-shell-home-migration (HEAD 134945183f629e562bf27c7eb76a03abbe8fed7b,
+> 35 commits sobre dev, working tree limpio, rama pusheada).
+> Re-verificacion COMPLETA post-reconciliacion de specs (lotes 8-11: fondo de controles
+> nativos, fidelidad visual, decisiones de producto sobre el menu de usuario, cierre de
+> deuda de documentacion). La corrida de verify anterior aprobo tras el lote 7; esta es la
+> primera corrida donde contrato (specs) y codigo estan supuestamente reconciliados.
+> Modo de persistencia: hybrid (Engram + archivo openspec). Modo de desarrollo: Strict TDD.
+> Runner: npm run test (Vitest) / npm run build (Next.js) desde apps/frontend.
 
 ```yaml
 schema: gentle-ai.verify-result/v1
-evidence_revision: sha256:93f18c1adf39b7febfccb72f56e4754195f1ddd7d52f91c9423f823b64bef0ff
-verdict: pass
+verdict: pass-with-warnings
 blockers: 0
 critical_findings: 0
-requirements: 16/16
-scenarios: 28/28
-test_command: npm run test (apps/frontend, vitest run)
+warning_findings: 1
+suggestion_findings: 1
+requirements: 22/22
+scenarios: "46/46 (38 con verificacion vitest/playwright citada explicitamente; 8 sin cita explicita, de las cuales 3 son declaradas sin verificacion automatizada posible por limite de jsdom y 5 SI tienen cobertura real sin cita nombrada)"
+typecheck_command: npm run typecheck (apps/frontend)
+typecheck_exit_code: 0
+lint_command: npm run lint (apps/frontend)
+lint_exit_code: 0
+lint_result: "0 errors, 1 pre-existing warning at app/(app)/chat/page.tsx:50 (react-hooks/exhaustive-deps)"
+test_command: npm run test (apps/frontend, vitest run, FULL suite sin filtro)
 test_exit_code: 0
-test_output_hash: sha256:93f18c1adf39b7febfccb72f56e4754195f1ddd7d52f91c9423f823b64bef0ff
+test_result: "64 archivos de test passed (64), 587 passed, 2 skipped (589 total), 0 failed"
+test_output_hash: sha256:90951d4b094736a9a4b2ab519b978630948cd85af3c5ce365d933f9b13154d1a
 build_command: npm run build (apps/frontend, next build)
 build_exit_code: 0
-build_output_hash: sha256:8723632045c71301b61252b1cb6eb7eafb14a7f7c58e63f624aaae404360f59a
+build_result: "compilo exitosamente, 8 rutas: /, /_not-found, /api/health, /auth/callback, /chat, /login, /logout, /sources"
+build_output_hash: sha256:8d1292442cbc8daa93ccff1cf3ffda89e87f0472caefec7c250b375a8788bbfc
+npm_deps_diff_vs_dev: "vacio, confirmado por git diff dev...HEAD -- apps/frontend/package.json"
 ```
 
 ## Veredicto
 
-PASS. 0 CRITICAL, 0 WARNING, 0 SUGGESTION. El unico CRITICAL de la corrida anterior
-(module-visibility-role-scoped, frontend-home) esta cerrado por el lote 5 correctivo, y los 3
-WARNING quedan cerrados. Gates re-ejecutados de forma independiente en esta corrida (no copiados
-de apply-progress.md ni del reporte anterior).
+**PASS WITH WARNINGS.** 0 CRITICAL, 1 WARNING, 1 SUGGESTION. Los 4 gates fueron corridos de
+forma independiente por este agente (no copiados de apply-progress.md) y coinciden
+EXACTAMENTE con los numeros esperados: typecheck limpio, lint 0 errores mas 1 warning
+preexistente, suite completa 587 passed mas 2 skipped y 0 failed en 64 archivos, build con 8
+rutas. Los 6 puntos load-bearing senalados para esta corrida fueron verificados por lectura
+directa de codigo fuente y de tests reales, no por narrativa de apply-progress, y los 6
+pasan.
 
-## Correccion aceptada al reporte anterior
+## Gates (corridos por este agente, apps/frontend, en orden)
 
-El reporte de verify previo (sdd/figma-shell-home-migration/verify-report, observation #2076)
-afirmo que ningun test en el repo renderiza el flujo de inicio con una sesion org_admin y que
-visibleModules nunca se invocaba con roles reales. Esa afirmacion era incorrecta:
-tests/unit/lib/navigation/modules.test.ts (sin modificar por el lote 5) SI invoca
-visibleModules con objetos Claims reales construidos a mano via makeClaims -- cubre cero
-memberships, una membresia con viewer y muchas memberships con analyst/sin rol reconocido.
-Verificado en este pase: types/api.ts:178 declara roles: Record<string, string> como el campo
-de la interfaz Claims; ese archivo de test construye un objeto Claims directamente, sin pasar
-por JWT ni por authStore.setSession -- por lo tanto roles: (bare) es el campo correcto ahi, y
-NO es una instancia del defecto roles_json que Task A/Task C repararon en otras partes del
-cambio. Confirmado tambien que authStore.ts:127-135 decodifica el JWT leyendo unicamente
-decoded.roles_json (nunca decoded.roles), lo que explica por que ese defecto especifico solo
-aplica a caminos que pasan por authStore, no a modules.test.ts. viewer es el rol PRD de
-menor privilegio y los cinco roles otorgan READ por igual, asi que es el caso vinculante; la
-ausencia de un caso literal org_admin no era un hueco de cobertura. Esta correccion se acepta
-sin relitigar.
+| Gate | Comando | Exit | Resultado |
+|---|---|---|---|
+| Typecheck | npm run typecheck | 0 | Limpio, 0 errores |
+| Lint | npm run lint | 0 | 0 errores; 1 warning preexistente (chat/page.tsx:50, react-hooks/exhaustive-deps, archivo con diff cero contra dev) |
+| Test (suite completa) | npm run test | 0 | 64 archivos, 587 passed, 2 skipped (589), 0 failed |
+| Build | npm run build | 0 | Compilo, 8 rutas: /, /_not-found, /api/health, /auth/callback, /chat, /login, /logout, /sources |
 
-## Gates re-ejecutados de forma independiente en este pase
+Los cuatro numeros coinciden exactamente con lo esperado. No se corrio npm run dev en ningun
+momento (instruccion explicita de esta corrida, por el riesgo conocido de corrupcion de
+.next).
 
-| Gate | Comando | Resultado |
-|---|---|---|
-| Typecheck | `npm run typecheck` | Limpio, 0 errores |
-| Lint | `npm run lint` | 0 errores, 1 warning preexistente sin relacion (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`) |
-| Unit tests | `npm run test` | 62 archivos, 561 passed + 2 skipped (563 total), 0 failed -- coincide exactamente con lo declarado en apply-progress.md (lote 5) y con la cifra que reporto el orquestador |
-| Build | `npm run build` | Compilo, `/` listada como dynamic, 11 rutas generadas, sin colision |
-| Mutacion (Task E, reproducida) | `visibleModules` mutado a `return registry;` sin filtrar, luego `npm run test -- HomeClient` | RED por la razon correcta: `renders zero module cards...` -> `AssertionError: expected [...] to have a length of +0 but got 2`. El otro test del archivo siguio en verde (no depende del filtro) |
-| Restauracion | `git diff -- apps/frontend/lib/navigation/modules.ts` tras revertir la mutacion | 0 lineas de diferencia -- implementacion restaurada verbatim |
-| Re-confirmacion GREEN | `npm run test -- HomeClient modules.test.ts` | 4/4 passed (2 archivos) |
-| Working tree | `git status --porcelain` (antes y despues de la mutacion de prueba) | Limpio en ambos casos |
-| Alcance de los 3 commits nuevos (49a1777, 20b7c93, c6f69f2) | `git log --stat` | Solo tocan ModuleCardList.test.tsx, HomeClient.test.tsx (nuevo), globals.css, token-contrast.test.ts, specs/frontend-home/spec.md, specs/frontend-auth/spec.md, apply-progress.md, verify-report.md -- cero produccion (HomeClient.tsx y modules.ts no aparecen en ningun diff de estos 3 commits) |
+## Los 6 puntos load-bearing, verificados uno por uno
 
-No se re-corrio `npm run test:e2e` en este pase: ninguno de los 3 commits del lote 5 toca
-produccion ni wiring E2E (confirmado por `git log --stat` arriba), y los 4 fallos preexistentes de
-analyst-flow/viewer-flow (causados por `app/(app)/chat/page.tsx:75`, archivo con diff cero vs
-dev) ya fueron confirmados ajenos a este cambio en el pase anterior -- no se relitigan.
+### 1. Invariante C2 (el shell siempre tiene una ruta viva a /sources)
 
-## Matriz de cobertura de requirements (16/16 requirements, 28/28 scenarios, todos conformes)
+CONFIRMADO: el test existe y fallaria si la ruta desapareciera. La invariante vive hoy en
+tests/unit/components/UserMenuClient.test.tsx, test test_user_menu_renders_gestion_de_fuentes_link,
+que renderiza el menu real, abre el dropdown y afirma que el menuitem "Gestion de fuentes"
+tiene href="/sources". Es una asercion de DOM real sobre un componente montado, no un
+string estatico. apply-progress.md (lote 10) registra la prueba de mutacion real: se
+removio el bloque JSX de "Gestion de fuentes" de UserMenuClient.tsx, se corrio el archivo,
+resultado 1 failed (exactamente este test) mas 14 passed; se restauro y volvio a 21/21
+verde. Confirma que el test depende del contenido real, no es vacuo.
+AppSidebarClient.test.tsx complementa con un test negativo
+(test_sidebar_no_longer_renders_sources_link) que documenta la ausencia deliberada en el
+sidebar, sin fingir que la invariante vive ahi tambien.
+Veredicto: PASS. La invariante fue relocalizada correctamente por segunda vez (sidebar,
+luego AppSidebarClient incondicional, luego menu de usuario) y el guard real la sigue.
 
-Conteo exacto por archivo de spec (grep sobre encabezados "### Requirement" / "#### Scenario"):
-frontend-design-system 7 req / 13 scenarios; frontend-app-shell 2 req / 3 scenarios;
-frontend-home 4 req / 6 scenarios; frontend-auth (delta) 1 req / 3 scenarios; frontend-e2e
-(delta) 2 req / 3 scenarios. Total: 16 requirements / 28 scenarios.
+### 2. Requirement de contraste alfa-compuesto
 
-### frontend-home -- module-visibility-role-scoped (el requirement que estaba CRITICAL)
+CONFIRMADO: el gate lee el codigo fuente real, no hardcodea el par. El segundo describe de
+tests/unit/token-contrast.test.ts (test_appnav_active_state_composited_pair_meets_contrast_ratio)
+lee literalmente components/molecules/AppNav.tsx y components/organisms/AppSidebar.tsx con
+readFileSync, extrae por regex el ternario isActive real, el token bg alfa que ese ternario
+aplica y el token de texto que aplica HOY, compone el fondo sobre --card al alfa extraido, y
+exige >=4.5:1 contra el token de texto -- nada de esto esta hardcodeado como string literal
+a comparar. El test ademas lanza un error explicito si AppSidebar.tsx deja de usar bg-card,
+protegiendo contra que el backdrop asumido quede obsoleto en silencio.
+La inspeccion del AppNav.tsx actual confirma que el estado activo usa
+"bg-accent/20 text-foreground font-semibold" -- el token de texto activo hoy es
+text-foreground (fix del hallazgo 4R C1), no text-accent-foreground. Si alguien revirtiera
+a text-accent-foreground, el regex extraeria ese token dinamicamente y recalcularia el
+contraste real (~1.48:1, el mismo numero documentado en el hallazgo C1 original), y el test
+fallaria solo, sin edicion manual.
+Veredicto: PASS.
 
-| Scenario | Verificacion citada por el spec (post lote 5) | Fidelidad |
-|---|---|---|
-| viewer y org_admin ven las mismas dos cards | `test_visible_modules_filters_by_can_do_anywhere_for_zero_one_and_many_memberships` (modules.test.ts) + `renders both module cards for an authenticated session with a recognized role` (HomeClient.test.tsx) | COMPLIANT -- modules.test.ts ejercita visibleModules con Claims reales (rol viewer, caso vinculante); HomeClient.test.tsx ejercita la integracion real authStore.setSession(jwt con roles_json) -> visibleModules -> ModuleCardList con rol analyst |
-| un rol ausente no ve ninguna card | misma prueba de modules.test.ts (caso multiples memberships sin rol reconocido) + `renders zero module cards when the session has memberships but no recognized role` (HomeClient.test.tsx) | COMPLIANT -- confirmado ademas por mutacion: forzar visibleModules a no filtrar hace que el segundo test de HomeClient.test.tsx falle por la razon correcta |
+### 3. Guard de fondo de controles nativos
 
-ModuleCardList.test.tsx ya no reclama cubrir este requirement -- su encabezado y los nombres de
-sus 2 tests (renders a link card for each module in the given list / renders zero link cards
-when given an empty modules array) describen honestamente rendering puro sin claims, consistente
-con el resto del archivo (que expone modules como prop y delega el filtrado por rol a HomeClient).
+CONFIRMADO en ambos aspectos. tests/unit/native-control-themed-background.test.ts acumula
+offenders con el formato relPath:lineNumber (por ejemplo
+components/organisms/ChatComposer.tsx:56) y los reporta via expect(offenders).toEqual([])
+-- el mensaje de fallo de Vitest muestra el array completo de archivo:linea, cumpliendo el
+requisito de nombrar la ubicacion exacta.
+El segundo test, test_allowlist_entries_stay_accurate, no es el patron vacuo
+expect([]).toEqual([]): re-parsea la etiqueta real en la linea allowlisted
+(SourceConfigFields.tsx:227) y falla si ya no hay tag ahi, si el control ahora si resuelve a
+un bg tematico, o si ya no es type=file. La mutacion registrada en apply-progress.md (lote
+8) lo confirma empiricamente: cambiar type=file a type=text en esa linea, sin tocar su
+falta de fondo, produjo RED exacto en test_allowlist_entries_stay_accurate con el mensaje
+que indica que la razon ya no aplica -- prueba directa de que la entrada del allowlist no
+es un cheque trivial.
+Veredicto: PASS.
 
-### Resto de requirements (15, ya conformes en el pase anterior, sin cambios de codigo de produccion en este lote)
+### 4. root-route-renders-inicio: la ubicacion como frontera de seguridad
 
-Sin cambios de produccion en los 3 commits del lote 5 sobre ningun archivo fuente de estos 15
-requirements; las conclusiones OK del pase anterior (frontend-design-system x7,
-frontend-app-shell x2, frontend-home x3 restantes, frontend-auth delta x1, frontend-e2e delta x2)
-se confirman sin relitigar, dado que no hay diff de produccion que las pudiera invalidar.
+CONFIRMADOS los tres hechos:
+- app/(app)/page.tsx existe (leido directamente) y renderiza HomeClient como server
+  component dentro del grupo (app).
+- app/page.tsx no existe en el filesystem (confirmado por busqueda directa sobre app/) y
+  ademas hay una asercion runtime dedicada en tests/unit/root-layout.test.tsx que usa
+  existsSync sobre esa ruta y exige false.
+- El acceso anonimo a / redirige a /login: tests/unit/app/home-page.test.tsx, test
+  test_unauthenticated_root_visit_redirects_to_login, monta AppLayout mas HomePage reales
+  con authStore en estado anon, usa timers falsos para vaciar el setTimeout(0) de
+  AuthGuard, y afirma que el mock de router.replace fue llamado con "/login" -- una
+  asercion sobre la llamada real al router, no solo "no renderizo nada" (ese era
+  exactamente el defecto T1 del review 4R, ya reparado: antes el test solo verificaba
+  ausencia de render, que AuthGuard garantiza via return null sin importar si el redirect
+  realmente dispara).
+Veredicto: PASS, los tres hechos estan probados, no solo narrados.
 
-## WARNING (los 3 del pase anterior -- CERRADOS, verificados en disco en este pase)
+### 5. Fix de identidad duplicada (getDisplayName)
 
-1. app/globals.css:13 -- el comentario de cabecera ahora dice: On Primary -> --primary-foreground
-   (#11646c -- never white; 4.92:1 shipped, the tightest pair -- 5.13:1 in exact hex, see note
-   below). Confirmado leyendo el archivo en este pase: ya no dice "5.13:1, the tightest pair" sin
-   la salvedad "shipped". CERRADO.
-2. tests/unit/token-contrast.test.ts (linea ~131) -- el comentario ahora dice: rounds that down
-   to 4.92:1 (4.924 unrounded). Confirmado leyendo el archivo en este pase: ya no dice "~4.93:1".
-   El assert real del test (piso normativo >= 4.5:1) no cambio de comportamiento. CERRADO.
-3. specs/frontend-auth/spec.md, tercer escenario -- ahora dice GIVEN con id_token y cita
-   `_Verificacion vitest:_ test_handle_callback_calls_set_session_with_id_token`, con nota de que
-   el test es preexistente en dev y tasks.md 8.1 instruyo no tocarlo. Confirmado leyendo el
-   archivo en este pase. CERRADO.
+CONFIRMADO con el test real, no con la narrativa. lib/auth/displayName.ts devuelve
+email.split("@")[0] cuando name esta ausente. El test
+test_dropdown_shows_email_local_part_as_primary_and_full_email_as_secondary_when_no_name en
+UserMenuClient.test.tsx monta el menu real con email sbenitez@mobeats.io sin name, abre el
+dropdown, y afirma que existen dos nodos de texto distintos: "sbenitez" (linea primaria) y
+"sbenitez@mobeats.io" (linea secundaria) -- si ambas lineas mostraran la misma cadena, la
+primera asercion fallaria, porque no habria ningun nodo cuyo texto fuera exactamente
+"sbenitez" si la linea primaria mostrara el email completo. displayName.test.ts complementa
+con el test puro de la funcion.
+Veredicto: PASS.
 
-Observacion residual no bloqueante (ya documentada, no relitigada): la prosa normativa (MUST) del
-mismo requirement en specs/frontend-auth/spec.md sigue mencionando "access_token" al describir
-el intercambio OIDC en general -- esa redaccion es heredada verbatim de la spec base
-(openspec/specs/frontend-auth/spec.md:148-155, confirmado por lectura directa), no fue tocada
-por ningun lote de este cambio, y tasks.md 8.1 excluyo explicitamente este requirement de
-cambios de fondo. El lote 5 solo corrigio la cita de verificacion y el GIVEN del escenario
-especifico (que si citaba un nombre de test incorrecto), no la prosa general heredada. No se
-convierte en WARNING nuevo porque no es un defecto introducido ni una cita de verificacion
-incorrecta -- es terminologia generica preexistente fuera del alcance declarado.
+### 6. Cobertura requirement-test en las 5 specs (muestreo representativo, no solo existencia)
 
-## SUGGESTION
+Se leyeron las 5 specs completas (22 requirements, 46 scenarios, 38 con cita de
+verificacion explicita) y se inspeccionaron directamente los cuerpos de test -- no solo sus
+nombres -- para una muestra representativa que cubre cada dominio y las clases de defecto
+ya conocidas en este cambio (test vacuo, capa incorrecta, fixture obsoleto, orden falso):
+token-contrast.test.ts (ambos describes), native-control-themed-background.test.ts,
+no-hardcoded-colors.test.ts (ambos tests, confirma allowlist real no vacia),
+token-ledger.test.ts, UserMenuClient.test.tsx (los 5 tests D1/D2/D4/D5 mas la ausencia de
+Usuarios/Roles), AppSidebarClient.test.tsx (los 3 tests), displayName.test.ts,
+AppSidebar.test.tsx (los 3 tests, incluida la exclusividad de aria-current),
+ModuleCard.test.tsx y ModuleCardList.test.tsx (flecha y estado vacio),
+GreetingHeader.test.tsx (estado vacio), UserIdentityBlock.test.tsx (orden
+nombre-antes-que-rol), modules.test.ts (selector puro visibleModules), oidc.test.ts
+(test_handle_callback_redirects_to_home_on_success, y se verifico ademas que
+test_handle_callback_calls_set_session_with_id_token corresponde efectivamente a
+user.id_token en oidc.ts linea 240 -- la spec de frontend-auth senala una correccion de
+nomenclatura respecto de tasks.md, y se confirmo que la spec, no tasks.md, describe la
+implementacion real), home-page.test.tsx, root-layout.test.tsx, tokens.test.ts (on-primary,
+no-light-literal).
 
-Ninguna.
+Resultado: en la muestra inspeccionada, cada test citado afirma exactamente lo que su
+escenario describe. No se encontro ningun caso de la clase de defecto ya vista varias veces
+en este cambio (test que existe pero verifica otra cosa). No se re-verificaron los 46
+escenarios uno por uno con el mismo nivel de detalle por costo/beneficio, pero la muestra
+cubre los 5 dominios y las areas de mayor riesgo historico (C1/C2/C3/T1/T2/T3/F1/F2/G1/G2/D1-D5).
 
-## Confirmacion de "known items" (no relitigados)
+## Puntos conocidos y aceptados -- confirmados como registrados, no relitigados
 
-Login fuera de alcance; 4 frames diferidos en frontend-app-shell/spec.md; cero dependencias npm
-nuevas; sin clave full en radios; On Primary 4.92:1 shipped coherente entre globals.css,
-token-contrast.test.ts y design.md; HomeClient.tsx inferido y registrado como tal;
-ModuleCard Property1=Variant2 documentado como asuncion no confirmada en Figma; los 4 fallos E2E
-preexistentes por app/(app)/chat/page.tsx (diff cero vs dev), ajenos a este cambio.
+| Punto | Confirmacion |
+|---|---|
+| Login de Figma fuera de alcance; 4 frames diferidos al batch #2; cero dependencias npm nuevas | git diff dev...HEAD sobre package.json esta vacio |
+| Usuarios/Roles y permisos deliberadamente ausentes del menu | Leido UserMenuClient.tsx: no existen esas entradas; test_user_menu_does_not_render_usuarios_or_roles_entries_yet lo confirma |
+| Menu no gateado por rol (decision D3 temporal) | Confirmado: UserMenuClient.tsx renderiza "Gestion de fuentes" para cualquier claims autenticado, sin chequeo de rol |
+| Copy de estados vacios pendiente de revision de diseno | Confirmado marcado como tal en comentarios de ModuleCardList.tsx y GreetingHeader.tsx |
+| Radio de 12px del chip de icono es eleccion razonada, no medida Figma | Confirmado en la prosa de frontend-home/spec.md (module-card-navigates-to-chat) |
+| Property 1=Variant2 sigue sin verificar en Figma | Confirmado como riesgo abierto en apply-progress.md (lotes 7 a 10) |
+| Escenarios sin verificacion automatizada por diseno (geometria del navbar, centrado de inicio) | Confirmado: declarados explicitamente en el propio texto del scenario, sin asercion de vitest posible, documentado asi explicitamente -- no ocultos, no reportados como brecha |
+| 4 fallos E2E preexistentes en chat/page.tsx, cero diff en esta rama | git diff dev...HEAD --stat sobre app/(app)/chat/page.tsx esta vacio, confirma cero diferencia |
+| 16 hallazgos de legibilidad del 4R, diferidos | Referenciados de forma consistente en los riesgos de los lotes 7 a 10, sin resolver, deliberadamente fuera de alcance |
 
-## Cumplimiento de tareas
+## Hallazgos
 
-tasks.md: 52/52 marcadas [x], 0 pendientes (confirmado con conteo directo en este pase:
-grep -c de lineas "- [x]" = 52, de lineas "- [ ]" = 0). El lote 5 es correctivo sobre hallazgos de
-verify y no reabre tareas numeradas -- consistente con lo declarado en apply-progress.md.
+### WARNING -- design.md linea 163 quedo desactualizada tras el lote 10
 
-## TDD Compliance (lote 5, corrective batch)
+design.md (tabla "Cambios de archivos", corregida en el lote 6 tras el hallazgo 4R C2)
+todavia afirma que AppSidebarClient.tsx "restaura esa entrada de forma incondicional"
+(Fuentes) en el sidebar. Eso describe el estado posterior al lote 6, pero el lote 10
+(decision D1) movio esa entrada del sidebar al menu de usuario -- el propio
+apply-progress.md lo documenta con evidencia RED-GREEN, y el spec
+frontend-app-shell/spec.md (requirement sidebar-consultas-shell) si refleja correctamente
+el estado actual (ningun destino de backoffice vive en el sidebar). Es decir: specs y
+codigo estan consistentes entre si; solo design.md quedo desalineado en esa linea
+especifica. No bloquea el archive porque design.md es, segun la propia convencion de este
+cambio, un artefacto de planificacion congelado (ver la nota de apply-progress.md sobre
+HomeClient.tsx no listado en esa misma tabla) -- pero conviene una pasada de
+reconciliacion antes de archivar para que un futuro lector de design.md no re-derive una
+version obsoleta de la ubicacion de "Gestion de fuentes".
 
-| Check | Resultado | Detalle |
-|---|---|---|
-| Evidencia de Work Unit reportada | OK | apply-progress.md, seccion "Work Unit Evidence -- Lote 5": comando de test enfocado + resultado exacto (50/50 passed, 7 archivos) |
-| RED confirmado (mutacion, no test nuevo sin implementar) | OK | Reproducido en este pase: mutar visibleModules a `return registry` produce RED en HomeClient.test.tsx por la razon correcta |
-| GREEN confirmado | OK | Reproducido en este pase: 4/4 passed tras restaurar (HomeClient + modules.test.ts); 561/561 (mas 2 skipped) en la suite completa |
-| Triangulacion adecuada | OK | HomeClient.test.tsx: 2 casos (rol reconocido -> 2 cards; sin rol reconocido -> 0 cards). modules.test.ts (sin modificar): 4 asserts con valores distintos (vacio, MODULE_REGISTRY, MODULE_REGISTRY, vacio) para 0/1/muchas memberships |
-| Safety net para archivos modificados | OK | ModuleCardList.test.tsx (modificado, solo renombrado): comportamiento identico verificado -- mismos asserts, mismos props, solo cambio el string del nombre del test |
-| Cero cambios de produccion | OK | Confirmado por git log --stat de los 3 commits del lote 5: ningun archivo de lib/, components/organisms/ ni stores/ aparece en el diff |
+### SUGGESTION -- algunos escenarios de spec no citan un nombre de test explicito aunque si estan cubiertos
 
-TDD Compliance: 6/6 checks pasados.
+8 de los 46 escenarios (frontend-app-shell: 2; frontend-design-system: 4; frontend-home: 2)
+no llevan una linea de verificacion vitest explicita. De estos, 3 son los casos
+legitimamente sin test posible por el limite de jsdom (declarados como tales). Los 5
+restantes (por ejemplo "no queda ningun literal de la paleta clara", "el grep confirma
+cero tokens huerfanos") si tienen cobertura real (confirmado por lectura directa de
+tokens.test.ts y token-ledger.test.ts), solo que la prosa del escenario no cita el nombre
+del test que lo cubre. Cosmetico, no bloqueante -- mejora la trazabilidad futura si se
+agrega la cita explicita.
 
-### Assertion Quality (archivos tocados por el lote 5)
+## Conteo de requirements/scenarios
 
-Ninguna tautologia, ningun ghost loop, ninguna asercion sin llamada a codigo de produccion.
-ModuleCardList.test.tsx y HomeClient.test.tsx asertan contenido real (getByRole con nombre
-accesible, longitud de lista) en vez de solo toBeInTheDocument() tras un render vacio.
+22 requirements y 46 scenarios en las 5 specs de este cambio (frontend-app-shell 4/10,
+frontend-auth 1/3, frontend-design-system 10/18, frontend-e2e 2/3, frontend-home 5/12).
+38 scenarios citan un nombre de test explicito; los 8 restantes se dividen entre
+"cubiertos pero sin cita explicita" (5, ver SUGGESTION) y "declarados sin verificacion
+automatizada posible" (3, aceptado por diseno).
 
-Assertion quality: todas las aserciones verifican comportamiento real.
+## tasks.md -- estado de tareas
 
-## Verdict
-
-PASS. Suite completa 561/561 (+2 skipped) sin fallos, typecheck y build limpios, 0 cambios de
-produccion en el lote correctivo, mutacion reproducida de forma independiente confirma que el
-filtro por rol funciona, y los 16 requirements / 28 scenarios de las 5 specs quedan mapeados a
-verificaciones que genuinamente los ejercitan. No hay bloqueo para archivar.
+52/52 tareas numeradas (Fases 0 a 9) en estado completo, mas el Lote 10 correctivo (D1 a
+D5, 5/5 completas). Ningun checkbox pendiente. El estado del archivo coincide con el
+estado real del codigo en todos los puntos verificados arriba.
