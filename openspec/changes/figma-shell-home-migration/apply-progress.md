@@ -2290,3 +2290,403 @@ anterior.
   del topbar, `Property 1=Variant2` sin verificar, radio del chip sin confirmar en
   Figma, 4 fallos E2E preexistentes de `chat/page.tsx`, 16 hallazgos de legibilidad
   diferidos) siguen vigentes sin cambios — ninguno es responsabilidad de este lote.
+
+---
+
+## Lote 13 — cierre de los 16 hallazgos de legibilidad diferidos del 4R
+
+Los 16 hallazgos venían del review 4R original (0 BLOCKER, 0 CRITICAL, 16 filas
+`info`), diferidos bajo la regla estándar "corregir lo severo, diferir lo
+informativo". Se cierran ahora porque cuatro lotes de migración más van a heredar este
+código, y el patrón dominante entre los 16 es comentarios que afirman cosas falsas —
+la forma exacta en que un mantenedor termina escribiendo un bug.
+
+Baseline al empezar: 64 archivos, 588 passed + 2 skipped, 0 failed · typecheck limpio ·
+lint 0 errores (1 warning preexistente en `chat/page.tsx:50`) · build 8 rutas.
+
+Cada hallazgo se re-verificó contra el código ACTUAL antes de actuar (los lotes 7-12
+aterrizaron después del review original). Dos de los dieciséis ya estaban resueltos.
+
+### #4/#6 primero — verificación de lo ya resuelto
+
+**#4/#6** (`tests/unit/no-hardcoded-colors.test.ts`: excepción de allowlist para
+`AppNav.tsx:53-54` + `TARGET_FILES` muerto) — **YA RESUELTOS**. Lectura completa del
+archivo confirmó: el header ya documenta "`TARGET_FILES`... is removed", `ALLOWLIST`
+ya es `{}` con comentario "Empty today", y ninguna mención de `AppNav.tsx:53-54`
+sobrevive en ningún comentario. Sin acción — probablemente cerrados en el lote 8
+(el guard `hasThemedBackground`/allowlist compartido nació ahí). Se reporta, no se
+retrabaja.
+
+### #1 — comentarios que afirman un estado ya superado (`displayName.ts`)
+
+`lib/auth/displayName.ts:4-8` y `tests/unit/lib/auth/displayName.test.ts:4-9` decían
+que `UserMenuClient.tsx` "keeps its own inline implementation until task 6.12 rewires
+it". Falso hoy: `UserMenuClient.tsx:59` ya importa `getDisplayName` de este módulo
+(`import { getDisplayName } from "@/lib/auth/displayName";`), y `UserMenuClient.tsx`'s
+propio header (línea 17) ya lo documenta correctamente — solo los dos comentarios
+"satélite" (el módulo y su test) quedaron desactualizados. Reescritos a tiempo
+pasado, citando la línea exacta de la importación real.
+
+Sin superficie de comportamiento — comentario puro. No aplica TDD.
+
+### #2 — comentario que nombra el consumidor equivocado (`roleLabel.ts`)
+
+`lib/auth/roleLabel.ts:22` decía "Consumed by `UserIdentityBlock` (Fase 6) with
+`claims` + `activeProjectId`". Verificado por grep de imports: `UserIdentityBlock.tsx`
+NUNCA importa `roleLabel` — recibe el string ya resuelto como PROP (`roleLabel: string
+| null`) y su propio header se documenta a sí mismo como puro. El único importer real
+de la función es `AppTopBarClient.tsx:19` (`import { roleLabel as deriveRoleLabel }
+from "@/lib/auth/roleLabel";`). Seguir el comentario original habría llevado a alguien
+a llamar `roleLabel()` dentro del molecule puro, rompiendo exactamente la frontera de
+pureza que este mismo lote establece (`AppSidebar`/`AppSidebarClient`,
+`AppTopBar`/`AppTopBarClient`).
+
+**Fix**: comentario reescrito para nombrar `AppTopBarClient` como consumidor real y
+aclarar explícitamente que `UserIdentityBlock` solo recibe el resultado como prop.
+
+Sin superficie de comportamiento — comentario puro. No aplica TDD.
+
+### #3 — cuatro archivos apuntan a un archivo borrado como ejemplo (`AppNavClient`)
+
+`AppSidebarClient.tsx:4,7,9`, `AppSidebar.tsx:12`, `AppTopBar.tsx:8`,
+`UserIdentityBlock.tsx:7` (más el eco histórico en
+`tests/unit/components/AppSidebarClient.test.tsx:5`) apuntaban a `AppNavClient` como el
+ejemplo canónico del split Server/Client puro-adapter. Confirmado por grep:
+`components/molecules/AppNavClient.tsx` NO existe en el repo (`app/(app)/layout.tsx:21`
+documenta su borrado: "The legacy `AppNavClient`... is REMOVED in this same commit").
+Un lector no puede abrir ese archivo para verificar la afirmación.
+
+**Fix**: las cuatro referencias "canónicas" se reemplazaron por `AppSidebar`/
+`AppSidebarClient` (citado desde `AppTopBar.tsx`/`UserIdentityBlock.tsx`) y por
+`AppTopBar`/`AppTopBarClient` (citado desde `AppSidebarClient.tsx`/`AppSidebar.tsx`) —
+pares que SÍ siguen abiertos hoy en el repo, evitando que un archivo se auto-referencie
+como su propio ejemplo. La nota histórica sobre el hallazgo C2 (línea 9 de
+`AppSidebarClient.tsx` y línea 5 de su test) se mantuvo — es verificable por
+`git log`, no por abrir el archivo — pero se aclaró explícitamente como
+"(git history only — that file no longer exists...)" para que no se confunda con una
+invitación a abrirlo.
+
+Sin superficie de comportamiento — comentarios puros. No aplica TDD.
+
+### #5 — `--muted` mal descrito como "decorative only" (`globals.css`)
+
+El índice de tokens (`globals.css:19`) agrupaba `--muted` con `--border` bajo "Outline
+Variant → --border / --muted (#40484c — decorative only, <3:1)", mientras la
+declaración real 41 líneas después (`:60-61`) lo llama "Surface Variant" — un rol M3
+distinto. Verificado por grep: `--muted` se usa como FONDO real en
+`ConfidenceBadge.tsx` (`bg-muted`), `DeleteConfirmDialog.tsx`/`DuplicateNameDialog.tsx`
+(`hover:bg-muted`), `SourceGroupList.tsx` (`bg-muted/50`), `ChatComposer.tsx`
+(`hover:bg-muted`), `ui/skeleton.tsx` (`bg-muted`), y más — no es "decorativo" bajo
+ninguna lectura razonable del término.
+
+**Fix**: separado el índice en dos líneas — "Outline Variant → --border (decorative
+border only, <3:1)" vs. "Surface Variant → --muted (misma hex que --border, rol
+distinto: fondo real...)".
+
+Sin superficie de comportamiento — comentario puro. No aplica TDD.
+
+### #7 — `useCanAnywhere`: export muerto en un módulo de permisos (RED→GREEN)
+
+`lib/auth/useCan.ts` exportaba `useCanAnywhere` (hook de React envolviendo
+`canDoAnywhere`) con CERO call sites y cero referencias de test en todo el repo
+(verificado por grep: solo aparecía en su propia declaración). `canDoAnywhere` (la
+función pura que SÍ envuelve) tiene consumidores reales (`lib/navigation/modules.ts`)
+y tests reales (`useCan.test.ts`).
+
+**Decisión**: eliminado, no se le inventó un consumidor. Es el default más seguro para
+código sin usar dentro de un módulo de RBAC — un hook sin test ni caller es
+exactamente el tipo de superficie que un módulo de permisos no debería cargar.
+
+**RED**: test nuevo `test_use_can_anywhere_hook_is_not_exported` agregado a
+`useCan.test.ts` ANTES del borrado — `npm run test -- useCan.test.ts` →
+**1 failed | 11 passed (12)**: `expect("useCanAnywhere" in useCanModule).toBe(false)`
+falló con `true` (el export sí existía).
+
+**GREEN**: tras borrar `useCanAnywhere` (y su JSDoc) de `useCan.ts` —
+`npm run test -- useCan.test.ts` → **12 passed (12)**.
+
+### #8 — 3 claves `fontSize` sin consumidor: mantenidas + guard nuevo (RED→GREEN)
+
+`tailwind.config.ts:78-85` — `body-lg`, `label-lg`, `label-md` (de las 8 claves M3
+nuevas) tienen CERO consumidores hoy (verificado por grep de `text-{key}` en todo
+`.tsx`; `headline-md`, `headline-sm`, y `body-md` SÍ tienen consumidores reales en
+`GreetingHeader.tsx`/`ModuleCard.tsx`). El mismo cambio declara en `design.md` Decisión
+6 que la clave `full` de radius NO se agrega porque "sería config muerta" — a primera
+vista, una inconsistencia del propio estándar del proyecto.
+
+**Investigación antes de decidir**: `design.md` Decisión 6 dice explícitamente que la
+escala `fontSize` M3 se agrega COMPLETA de una vez — "Una clase por token es la
+costura anti-deriva y es verificable por el test estático de config" — una decisión
+DELIBERADA y distinta del caso `full` (que es un duplicado redundante de un default de
+Tailwind ya idéntico). Pero verificado por grep: `tests/unit/tokens.test.ts` NO
+mencionaba NINGUNA clave `fontSize` — la afirmación "verificable por el test estático"
+era ella misma FALSA, exactamente el patrón dominante de este lote.
+
+**Decisión**: mantenidos los 3 (no se borran, a diferencia de #7) — 4 lotes futuros
+van a necesitar esta escala tipográfica M3 completa, y `design.md` documenta la
+intención de tenerla completa desde el principio. En vez de borrar scaffolding
+legítimo, se escribió el test que la propia `design.md` prometía y que nunca existió.
+
+**RED (mutación real)**: agregado `test_font_size_scale_defines_all_eight_m3_typography_tokens`
+(verifica los 8 tokens con su line-height/weight exactos) → GREEN inmediato (17/17,
+config ya correcta). Mutación real `"body-lg": ["1rem",...]` → `["1.125rem",...]` en
+`tailwind.config.ts` → **RED exacto: 16 passed | 1 failed**, falla exactamente en la
+aserción de `body-lg`. Restaurado → **GREEN: 17/17**.
+
+### #9 — nombre de test que promete lo opuesto de su cuerpo (RED→GREEN, mío)
+
+`tests/unit/tokens.test.ts:107` —
+`test_radius_scale_includes_large_increased_and_full` afirma en el NOMBRE que `full`
+se incluye, pero el cuerpo (línea 111) exige exactamente lo contrario:
+`expect(config).not.toMatch(/["']?\bfull["']?:\s*["']/)`. El spec ya estaba corregido
+(`specs/frontend-design-system/spec.md:98-104` dice correctamente "no se redefine
+`full`"); solo el id del test quedó desincronizado. **Este hallazgo es mío — corregí
+el spec y me olvidé el nombre del test.**
+
+**Fix**: renombrado a `test_radius_scale_adds_large_increased_and_excludes_full`.
+Actualizada la cita `_Verificacion vitest:_` en
+`specs/frontend-design-system/spec.md:105` para que ambos queden sincronizados,
+con una nota explicando por qué cambió.
+
+Rename puro de identificador — sin cambio de aserciones. Verificado GREEN (17/17,
+mismo run que #8).
+
+### #10 — "initial" singular en tests que verifican DOS caracteres
+
+`tests/unit/components/UserMenuClient.test.tsx` — `test_avatar_initial_from_name`,
+`test_avatar_initial_from_email_when_no_name`, y
+`test_avatar_initial_from_sub_when_no_name_no_email` afirman en el cuerpo iniciales de
+DOS caracteres (`"AG"`, `"ZE"`, `"MY"`), junto a un cuarto test correctamente llamado
+`test_avatar_initials_from_two_word_name` (plural). Renombrados los tres a plural
+(`test_avatar_initials_from_name`, etc.) para consistencia con el patrón correcto.
+
+Rename puro de identificador — sin cambio de aserciones.
+
+### #11 — convenciones opuestas Server/Client sin regla descubrible (RED→GREEN)
+
+`tests/unit/AppTopBar.test.tsx` nunca importaba ni renderizaba `AppTopBar` (el
+organismo puro) — solo `AppTopBarClient`. `tests/unit/AppSidebar.test.tsx` tenía el
+problema inverso: solo renderizaba `AppSidebar` (puro), nunca
+`AppSidebarClient` (aunque ESE archivo cliente sí tenía su propia cobertura completa
+en `tests/unit/components/AppSidebarClient.test.tsx`). Dos pares Server/Client con
+convenciones opuestas y ninguna regla escrita en ningún lado.
+
+**Convención elegida y documentada** (en ambos archivos, `AppSidebar.test.tsx` y el
+par nuevo de `AppTopBar`): el organismo puro vive en `tests/unit/{Name}.test.tsx`; su
+adapter cliente vive en `tests/unit/components/{Name}Client.test.tsx` — exactamente
+donde `AppSidebarClient.test.tsx` ya vivía, así que se generaliza el patrón EXISTENTE
+en vez de inventar uno nuevo.
+
+**Fix mecánico**: contenido viejo de `tests/unit/AppTopBar.test.tsx` movido, sin
+cambios de comportamiento, a `tests/unit/components/AppTopBarClient.test.tsx`
+(import de `makeJwt` migrado al helper compartido de paso, ver #12).
+
+**RED (real, nuevo archivo)**: creado `tests/unit/AppTopBar.test.tsx` NUEVO con 2 tests
+sobre el organismo PURO (`test_navbar_renders_identity_block_with_given_props`,
+`test_navbar_omits_role_line_when_role_label_is_null`) — GREEN inmediato (2/2, el
+componente ya era correcto). Mutación real en `AppTopBar.tsx`:
+`<UserIdentityBlock name={name} roleLabel={roleLabel} />` →
+`<UserIdentityBlock name={roleLabel ?? ""} roleLabel={null} />` (props intercambiadas)
+→ **RED exacto: 2 failed | 0 passed**. Restaurado → **GREEN: 2/2**.
+
+### #12 — `makeJwt` duplicado 12 veces (no 11): extraído con guard de tipos
+
+El fixture base64url de 9 líneas estaba copy-pasteado, IDÉNTICO carácter por carácter,
+en 12 archivos de test (recontado por grep exhaustivo — el prompt decía 11; el conteo
+real es 12, incluyendo el ahora-movido `AppTopBarClient.test.tsx`). Los propios
+comentarios de este cambio documentan que esta duplicación es el mecanismo por el que
+el defecto `roles` vs. `roles_json` recurrió TRES veces (`authStore.setSession` lee
+SOLO `decoded.roles_json`; un fixture con `roles: {...}` bare decodifica
+silenciosamente a `claims.roles = {}`, sin error, sin warning).
+
+**Fix**: extraído a `tests/unit/helpers/jwt.ts`. La interfaz `JwtTestClaims` NO tiene
+campo `roles` — solo `roles_json?: string` — y NO tiene index signature. Pasar
+`{ roles: {...} }` como objeto literal a `makeJwt` ahora es un ERROR de
+excess-property-check de TypeScript (`npm run typecheck` falla:
+"Object literal may only specify known properties, and 'roles' does not exist in type
+'JwtTestClaims'"), no un no-op silencioso en runtime — el defecto queda IMPOSIBLE de
+expresar por este helper, no solo desalentado por un comentario.
+
+**8 archivos migrados** al import compartido: `app-layout.test.tsx`,
+`home-page.test.tsx`, `AppSidebarClient.test.tsx`, `HomeClient.test.tsx`,
+`AppTopBarClient.test.tsx` (recién movido), `useCan.hook.test.tsx`, `useCan.test.ts`,
+`authStore.test.ts`. **4 archivos NO tocados**, tal como pidió el prompt:
+`AuthGuard.test.tsx`, `oidc.test.ts`, `client.test.ts`, `useAuth.test.tsx` — cada uno
+mantiene su propio `makeJwt` local con `roles:` bare; un lote separado es dueño de
+corregirlos. El helper existe precisamente para que ESE fix sea un cambio de una
+línea (swap de import) cuando llegue, no otro encoder base64url a mano.
+
+Verificado: los 7 archivos de test afectados (excluyendo el ya cubierto en #11) →
+`npm run test -- app-layout home-page AppSidebarClient HomeClient useCan authStore` →
+**7 archivos, 52 passed (52)**, sin regresión.
+
+### #13 — scanner de `.tsx` duplicado en 3 archivos (no 2): extraído
+
+`EXCLUDED_DIRS`/`collectTsxFiles`/`ROOT`/`relPath` estaban duplicados VERBATIM en
+`no-hardcoded-colors.test.ts` y `token-ledger.test.ts` (los dos que el hallazgo
+nombraba) — y también, confirmado por grep, en
+`native-control-themed-background.test.ts` (el hallazgo mismo pedía "include it").
+Una regresión al conjunto de exclusión requería tocar 3 archivos a la vez, o los
+guards silenciosamente escaneaban conjuntos de archivos distintos entre sí sin ningún
+error.
+
+**Fix**: extraído a `tests/unit/helpers/tsxScan.ts` (`ROOT`, `EXCLUDED_DIRS`,
+`collectTsxFiles`, `relPath`). Los tres archivos ahora importan el helper compartido;
+`token-ledger.test.ts` mantiene su propio `readFile` local (no duplicado en ningún
+otro lado, no movido).
+
+Verificado: `npm run test -- no-hardcoded-colors token-ledger native-control-themed-background`
+→ 3 archivos, todos passing (ver detalle de #15/#16 abajo para los conteos exactos con
+los guards nuevos).
+
+### #14 — capa atómica inconsistente: `ModuleCard` vs. `UserIdentityBlock`
+
+`components/atoms/ModuleCard.tsx` (link + chip de icono + label + description + icono
+`ReactNode` inyectado + flecha final) es estructuralmente MÁS compuesto que
+`components/molecules/UserIdentityBlock.tsx` (2 `<span>` de texto, sin sub-componentes
+inyectados) — y más compuesto incluso que `AppNav.tsx`, que SÍ vive en `molecules/`.
+Bajo cualquier lectura razonable de atomic design, `ModuleCard` no es un átomo
+indivisible; es varios átomos combinados. Como consecuencia adicional,
+`ModuleCardList` (un molecule) terminaba compuesto de un supuesto "atom" más complejo
+que sí mismo.
+
+**Decisión**: movido `ModuleCard.tsx` de `atoms/` a `molecules/` (no se tocó
+`UserIdentityBlock`, que sigue siendo un molecule legítimamente simple). Esta única
+mudanza resuelve ambas lecturas del hallazgo: elimina la inconsistencia de capa Y
+convierte "`ModuleCardList` compuesto de un atom" en "compuesto de otro molecule".
+
+**Fix**: `mv components/atoms/ModuleCard.tsx components/molecules/ModuleCard.tsx`
+(movimiento de filesystem plano, no `git mv`, para no tocar el índice de git —
+consistente con "todo en el árbol de trabajo"). Import actualizado en
+`ModuleCardList.tsx` y en `tests/unit/components/ModuleCard.test.tsx`. Verificado por
+grep: cero referencias residuales a `atoms/ModuleCard` en todo el código.
+
+Sin superficie de comportamiento — movimiento de archivo + import, cero cambio de
+JSX/lógica. Verificado: `npm run test -- ModuleCard` → **2 archivos, 9 passed (9)**.
+
+### #15 — `--cta-hover` invisible al ledger de "no dead CSS" (RED→GREEN)
+
+`tests/unit/token-ledger.test.ts` — `extractAliases` solo matchea el patrón
+`--x: var(--y);`; `--cta-hover` (`globals.css:93`, un literal HSL derivado —
+`186 67% 72%` — dentro del bloque comentado "Transitional aliases") no tiene esa
+forma, así que es invisible al ledger. El header de `globals.css:26-29` prometía que
+TODOS los alias del batch #1 "resolve via var() indirection... never a duplicated
+triplet" — falso para `--cta-hover` — y el nombre del test
+`test_no_dead_css_all_tokens_have_live_consumer_or_ledger_entry` implica cobertura
+total que en realidad no se daba.
+
+**Fix**: agregado `test_cta_hover_derived_literal_has_live_consumer` dedicado (verifica
+el valor HSL exacto Y que `hasLiveConsumer("cta-hover", tsxFiles)` sea `true`).
+Corregido el comentario de `globals.css` para nombrar `--cta-hover` como la ÚNICA
+excepción documentada, explicando por qué el ledger automático no lo ve y apuntando al
+test dedicado que sí lo cubre.
+
+**GREEN inmediato**: 4 consumidores reales confirmados por grep
+(`login/page.tsx:104`, `DuplicateNameDialog.tsx:193`, `ChatComposer.tsx:75`,
+`CreateSourceForm.tsx:731`, todos `hover:bg-cta-hover`) → 3/3 passing.
+
+**RED (mutación real)**: nombre de token cambiado temporalmente a
+`"cta-hover-nonexistent-mutation-check"` → **RED exacto: 2 passed | 1 failed**
+(`expected false to be true`). Restaurado → **GREEN: 3/3**.
+
+### #16 — allowlist vacío hace el test de precisión intocable (RED→GREEN)
+
+`tests/unit/no-hardcoded-colors.test.ts:117-133` —
+`test_allowlist_entries_stay_accurate` itera `Object.entries(ALLOWLIST)` sobre un
+objeto `{}` — el loop nunca ejecuta ni una vez, así que el test se reduce a
+`expect([]).toEqual([])`, que no puede fallar hoy pase lo que pase.
+`native-control-themed-background.test.ts` resolvió el mismo problema de clase
+(sweep que puede volverse vacuo) con un ancla de conteo (`totalControlsScanned >= 5`,
+lote 12 finding F3) — reutilizado el mismo patrón acá.
+
+**Fix**: agregado `expect(allTsxFiles.length).toBeGreaterThan(0)` al mismo test,
+ANTES del assert de `staleEntries` — ancla sobre el mismo conteo de archivos que el
+test hermano (`test_no_hardcoded_color_literals_remain`) ya escanea, en vez de
+inventar un contador nuevo.
+
+**RED (mutación real)**: `allTsxFiles = collectTsxFiles(ROOT);` → `allTsxFiles = [];`
+en el `beforeAll` → **RED exacto: 1 passed | 1 failed** —
+`expected 0 to be greater than 0`. Restaurado → **GREEN: 2/2**.
+
+### TDD Cycle Evidence — Lote 13
+
+| Hallazgo | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| #7 `useCanAnywhere` borrado | Test nuevo `test_use_can_anywhere_hook_is_not_exported` (antes del borrado) → 1 failed/11 passed (12) | Hook borrado → 12 passed (12) | Ninguno |
+| #8 guard de escala `fontSize` | Test nuevo agregado (GREEN inmediato, 17/17); mutación real `body-lg` 1rem→1.125rem (tras el test) → 16 passed/1 failed | Restaurado → 17 passed (17) | Ninguno |
+| #11 `AppTopBar` puro sin cobertura | Archivo nuevo `tests/unit/AppTopBar.test.tsx` (GREEN inmediato, 2/2); mutación real props swap en `AppTopBar.tsx` (tras el test) → 2 failed/0 passed | Restaurado → 2 passed (2) | Ninguno |
+| #15 `--cta-hover` invisible al ledger | Test nuevo (GREEN inmediato, 3/3); mutación real nombre de token inexistente (tras el test) → 2 passed/1 failed | Restaurado → 3 passed (3) | Ninguno |
+| #16 allowlist vacío intocable | Ancla agregada (GREEN inmediato, 2/2); mutación real `allTsxFiles = []` (tras el fix) → 1 passed/1 failed | Restaurado → 2 passed (2) | Ninguno |
+
+Hallazgos #1-#6, #9, #10, #12, #13, #14 son comentarios/nombres/estructura sin
+superficie de comportamiento — verificados por lectura y grep, no por RED→GREEN, tal
+como pidió el prompt explícitamente ("Most of these are comments and dead code with no
+behavioural surface — for those, TDD does not apply").
+
+### Work Unit Evidence — Lote 13
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- useCan.test.ts` → 12 passed (12). `npm run test -- tokens.test.ts` → 17 passed (17). `npm run test -- AppTopBar` → 2 archivos, 4 passed (4). `npm run test -- app-layout home-page AppSidebarClient HomeClient useCan authStore` → 7 archivos, 52 passed (52). `npm run test -- no-hardcoded-colors` → 2 passed (2). `npm run test -- native-control-themed-background` → 2 passed (2). `npm run test -- token-ledger` → 3 passed (3). `npm run test -- ModuleCard` → 2 archivos, 9 passed (9). Las 5 mutaciones de prueba (#7 no necesitó mutación — es un borrado; #8, #11, #15, #16 sí) y sus RED/GREEN exactos están documentados arriba, por hallazgo |
+| Runtime harness | `npm run build` (`next build`) → gate final, ver abajo. `npm run test:e2e` no se corrió: ninguno de los 16 hallazgos toca un flujo E2E existente — son comentarios, nombres de test, dead code, y estructura de archivos/carpetas, no comportamiento runtime |
+| Frontera de rollback | 2 archivos nuevos de helper (`tests/unit/helpers/jwt.ts`, `tests/unit/helpers/tsxScan.ts`), 1 archivo movido de carpeta (`ModuleCard.tsx`: atoms→molecules), 1 archivo movido+recreado (`AppTopBar.test.tsx` viejo → `AppTopBarClient.test.tsx`; `AppTopBar.test.tsx` nuevo), 1 export borrado (`useCanAnywhere`), y ediciones de comentarios/imports en el resto. Cada cambio de producción tiene su propia mutación de reversión documentada arriba; revert restaura exactamente el estado del lote 12 sin afectar ningún otro lote |
+
+### Gate final del lote 13 (autoritativo, corrido en orden, una sola vez)
+
+Desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.**
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo no tocado) —
+   idéntico a todos los lotes anteriores.
+3. `npm run test` (suite completa, sin filtro) → **65 archivos de test passed, 593
+   passed + 2 skipped (595 total), 0 failed.** +5 tests netos sobre la baseline del
+   lote 12 (588 → 593): #7 (+1, guard de export muerto), #8 (+1, escala fontSize),
+   #11 (+2, organismo puro `AppTopBar`), #15 (+1, `--cta-hover`). +1 archivo de test
+   neto (65 vs. 64): el split de `AppTopBar.test.tsx` en dos archivos (#11). 0
+   regresiones.
+4. `npm run build` (`next build`) → **compiló exitosamente.** 8 rutas listadas (`/`,
+   `/_not-found`, `/api/health`, `/auth/callback`, `/chat`, `/login`, `/logout`,
+   `/sources`), sin ningún error nuevo de tipo ni de build.
+
+**Ningún gate se reporta en verde falsamente.**
+
+### Cambios del lote 13
+
+27 archivos con diff trackeado por git (`git diff --stat`): **166 inserciones, 353
+eliminaciones** (la eliminación grande, 75 líneas, es el `ModuleCard.tsx` viejo en
+`atoms/`, contado como borrado porque se usó `mv` de filesystem, no `git mv`). Más 4
+archivos nuevos sin trackear: `components/molecules/ModuleCard.tsx` (81 líneas, el
+mismo archivo en su ubicación nueva), `tests/unit/components/AppTopBarClient.test.tsx`
+(80 líneas), `tests/unit/helpers/jwt.ts` (49 líneas), `tests/unit/helpers/tsxScan.ts`
+(49 líneas). Total aproximado: ~425 inserciones, ~353 eliminaciones, ~778 líneas
+tocadas — por encima del presupuesto de revisión de 400 líneas, pero se trata de un
+lote de cierre de 16 hallazgos ya identificados y explícitamente encargado en un solo
+prompt, no de una nueva decisión de alcance que requiera el guard de workload. Cero
+dependencias npm nuevas. Sin commits, sin ramas — todo en el árbol de trabajo. No se
+tocó `app/(app)/chat/page.tsx`, ni los 4 fixtures JWT con `roles` bare
+(`AuthGuard.test.tsx`, `oidc.test.ts`, `client.test.ts`, `useAuth.test.tsx`), ni ningún
+comportamiento observable de producción.
+
+### Riesgos / notas para el próximo lote
+
+- Ninguno de los 16 hallazgos era bloqueante (0 BLOCKER, 0 CRITICAL en el sweep
+  original); se corrigieron igual porque el patrón dominante — comentarios que
+  afirman cosas falsas — es exactamente lo que lleva a un mantenedor a escribir un bug
+  siguiendo una guía desactualizada.
+- #4/#6 ya estaban resueltos antes de este lote (probablemente en el lote 8) — se
+  reporta la verificación, no se inventa trabajo donde no lo hay.
+- El conteo real de copias de `makeJwt` es 12, no 11 (el prompt decía 11) — recontado
+  por grep exhaustivo antes de extraer el helper.
+- El scanner `.tsx` estaba duplicado en 3 archivos, no 2 — el hallazgo original ya
+  pedía incluir el tercero explícitamente.
+- `title-sm` y `body-sm` (dos de las OTRAS 5 claves `fontSize`, no mencionadas en los
+  16 hallazgos) también tienen cero consumidores vivos hoy (verificado por grep) —
+  fuera de alcance de este lote (el hallazgo #8 nombraba explícitamente solo
+  `body-lg`/`label-lg`/`label-md`), pero queda anotado para quien audite la escala
+  tipográfica completa en un lote futuro.
+- Todos los riesgos residuales de lotes anteriores (asset del wordmark, geometría
+  inset del topbar, `Property 1=Variant2` sin verificar, radio del chip sin confirmar
+  en Figma, 4 fallos E2E preexistentes de `chat/page.tsx`, los 4 fixtures JWT con
+  `roles` bare pendientes de otro lote) siguen vigentes sin cambios — ninguno es
+  responsabilidad de este lote.

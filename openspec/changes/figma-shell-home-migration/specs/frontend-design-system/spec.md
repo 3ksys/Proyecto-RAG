@@ -102,7 +102,9 @@ un box-shadow ad hoc.
 - THEN existe la clave `2xl` resolviendo a 20px (`calc(var(--radius) + 12px)`)
 - AND NO existe ninguna clave `full` propia, porque duplicaría el `rounded-full`
   nativo de Tailwind y sería config muerta
-- _Verificacion vitest:_ `test_radius_scale_includes_large_increased_and_full`
+- _Verificacion vitest:_ `test_radius_scale_adds_large_increased_and_excludes_full` (lote
+  13, finding #9 del review 4R: el nombre anterior prometía lo opuesto del cuerpo del
+  test — decía "includes... full" cuando la aserción exige que `full` NO exista)
 
 #### Scenario: el texto de cuerpo se renderiza en Wix Madefor Text
 
