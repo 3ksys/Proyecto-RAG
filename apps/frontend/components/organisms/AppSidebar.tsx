@@ -3,10 +3,11 @@
  *
  * Renders the shell's left rail (Figma `1868:17121`, variant `tipo=inicio`, 309x916):
  * wordmark + "TUS MÓDULOS" section header + one `AppNav` (vertical) entry per module
- * the caller passes in. Deliberately independent of `DocumentsSidebar` (design.md
- * Decision 5) — used only as a structural template (full-height `<aside>` with a
- * header and a list), not extended in place: different content model (modules vs.
- * project sources), no react-query, no async states.
+ * the caller passes in. Deliberately independent of the old /chat two-pane sidebar
+ * (`DocumentsSidebar`, deleted in Fase 8/WU-8 of `figma-support-agent-migration` —
+ * design.md Decision 5) — used only as a structural template (full-height `<aside>`
+ * with a header and a list), not extended in place: different content model (modules
+ * vs. project sources), no react-query, no async states.
  *
  * Pure — module-visibility filtering (`visibleModules`) happens in `AppSidebarClient`,
  * the same way `AppTopBar` stays pure and `AppTopBarClient` injects the identity
