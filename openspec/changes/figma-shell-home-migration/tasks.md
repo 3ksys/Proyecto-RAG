@@ -559,3 +559,54 @@ Verificar (comando final, corrido una sola vez, en orden): `npm run typecheck`;
 
 Ver `sdd/figma-shell-home-migration/apply-progress` (lote 13) para la evidencia TDD
 completa (RED→GREEN por archivo), la Work Unit Evidence, y los números exactos de gate.
+
+---
+
+## Lote 14 (correctivo): últimos dos diferidos — fixtures JWT bare `roles` (RISK-002) +
+## literales `red`/`green` (T3)
+
+- [x] G1 Migrados los 4 fixtures JWT restantes (`AuthGuard.test.tsx`, `oidc.test.ts`,
+      `client.test.ts`, `useAuth.test.tsx`) al helper compartido
+      `tests/unit/helpers/jwt.ts` (import `@/tests/unit/helpers/jwt`), eliminando sus
+      copias locales de `makeJwt`. Cada `roles: { "p-1": "analyst" }` bare se convirtió a
+      `roles_json: JSON.stringify({ "p-1": "analyst" })`, preservando la misma intención
+      (mismo par proyecto→rol). **Ninguno de los 4 archivos asertaba nada sobre
+      `claims.roles`** — confirmado leyendo los 4 archivos completos antes de tocarlos —
+      así que el fixture roto (silenciosamente `{}`) nunca produjo un falso verde: la
+      suite focalizada de los 4 archivos (76 tests) y la suite completa (593
+      passed + 2 skipped) dan el MISMO resultado antes y después del fix. El
+      comportamiento de ningún test cambió porque ninguno dependía de la premisa "sin
+      roles" — RISK-002 queda cerrado sin sorpresas de comportamiento.
+- [x] G2 Tokenizados los literales `red`/`green` de Tailwind restantes:
+      - `app/(auth)/login/page.tsx:97` (banner de error de login) →
+        `border-destructive/30 bg-destructive/10 text-destructive` (único cambio
+        permitido en esa sección, literal→token, sin reestructurar).
+      - `components/organisms/ChatPanel.tsx:167` (toast de error) →
+        `bg-destructive/10 border-destructive/30 text-destructive`.
+      - `components/organisms/CreateSourceForm.tsx:618-687` (banner de éxito al crear
+        fuente + 3 mensajes de validación `role="alert"`) → contenedor a
+        `border-success/30 bg-success/10`, los 4 textos internos (`text-green-800/700/600`,
+        una sola escala) a `text-success`; los 3 `text-red-600` de validación a
+        `text-destructive`.
+      - Mapeo por significado: mensajes de error → `destructive` (NO `danger`,
+        el alias transicional que el propio lote #9 ya marcó para baja — usar `danger`
+        en consumidores nuevos habría ido en contra de esa migración); confirmaciones de
+        éxito → `success`. `CreateSourceForm.tsx:706-710` ya usaba `danger` de un lote
+        previo — no se tocó (no es un literal).
+      - Sin necesidad de allowlist: los 4 tokens (`destructive`/`success` +
+        `-foreground`) cubren los 10 literales encontrados.
+- [x] G3 `tests/unit/no-hardcoded-colors.test.ts` ampliado: `TOKEN_BACKED_PALETTE_FAMILIES`
+      pasa de `["indigo", "blue"]` a `["indigo", "blue", "red", "green"]`. Mutación real
+      (no sintética): con el regex ya ampliado, se reintrodujo el literal original en
+      `components/organisms/ChatPanel.tsx:167` → RED exacto (`offenders` = exactamente
+      `["components/organisms/ChatPanel.tsx:167"]`, 1 failed/1 passed) → se restauró el
+      token → GREEN (2/2). Antes de tocar los 3 componentes, el regex ya ampliado
+      también se corrió contra el código sin migrar y devolvió exactamente los 10
+      offenders esperados (los mismos 10 `file:line` de G2), confirmando que el guard
+      caza literales de producción reales, no un caso sintético.
+
+Verificar (comando final, corrido una sola vez, en orden): `npm run typecheck`;
+`npm run lint`; `npm run test` (suite completa); `npm run build`.
+
+Ver `sdd/figma-shell-home-migration/apply-progress` (lote 14) para la evidencia TDD
+completa, la Work Unit Evidence, y los números exactos de gate.

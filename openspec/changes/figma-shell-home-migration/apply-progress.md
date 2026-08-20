@@ -2690,3 +2690,137 @@ comportamiento observable de producción.
   en Figma, 4 fallos E2E preexistentes de `chat/page.tsx`, los 4 fixtures JWT con
   `roles` bare pendientes de otro lote) siguen vigentes sin cambios — ninguno es
   responsabilidad de este lote.
+
+---
+
+## Lote 14 — últimos dos diferidos: fixtures JWT bare `roles` (RISK-002) + literales
+## `red`/`green` de Tailwind (T3)
+
+Cierra los 2 últimos ítems diferidos identificados por el sweep 4R original (finding
+RISK-002, los 4 fixtures que el lote 13 dejó explícitamente sin tocar) y por su
+corrección T3 (los literales `red`/`green` fuera de alcance de ese momento).
+
+Baseline al empezar: 65 archivos, 593 passed + 2 skipped, 0 failed · typecheck limpio ·
+lint 0 errores (1 warning preexistente en `chat/page.tsx:50`) · build 8 rutas.
+
+### G1 — migración de los 4 fixtures JWT restantes al helper compartido
+
+`AuthGuard.test.tsx`, `oidc.test.ts`, `client.test.ts`, `useAuth.test.tsx` cada uno
+tenía su propia copia local de 9 líneas de `makeJwt` (base64url a mano) y construía el
+payload con `roles: { "p-1": "analyst" }` — un objeto bare que `authStore.setSession`
+descarta silenciosamente (solo lee `decoded.roles_json`, un STRING). Los 4 se
+migraron al import `@/tests/unit/helpers/jwt` (mismo alias que ya usan los 8 archivos
+migrados en el lote 13), eliminando sus copias locales de `makeJwt`, y cada
+`roles: {...}` se convirtió a `roles_json: JSON.stringify({...})` con el mismo par
+proyecto→rol.
+
+**Verificación de premisa (obligatoria antes de tocar código)**: se leyeron los 4
+archivos completos buscando cualquier aserción sobre `claims.roles`. Ninguno de los
+4 la tiene — ninguno testea RBAC, permisos, ni nada derivado de `roles`. El fixture
+roto nunca produjo un falso verde en la práctica; los 4 archivos son "primed, not
+broken" tal como anticipó el prompt.
+
+**Confirmación de que ningún comportamiento cambió**: `npm run test -- AuthGuard
+oidc.test client.test useAuth.test` → **8 archivos de test, 76 passed (76)**, tanto
+para efectos de conteo de archivos coincidentes por el glob de vitest. La suite
+completa antes y después: **65 archivos, 593 passed + 2 skipped, 0 failed** en ambos
+casos — mismo número exacto. Ningún test pasó a rojo al recibir roles reales por
+primera vez, porque ninguno dependía de la premisa "sin roles". RISK-002 queda cerrado
+sin sorpresas: no hubo un test cuya premisa fuera accidental.
+
+### G2 — tokenización de los literales `red`/`green` restantes
+
+Mapeo por significado (no por tono), leyendo el contexto de cada literal:
+
+| Archivo:línea | Literal viejo | Rol | Token nuevo |
+|---|---|---|---|
+| `app/(auth)/login/page.tsx:97` | `border-red-300 bg-red-50 text-red-800` | Banner de error de login (`role="alert"`) | `border-destructive/30 bg-destructive/10 text-destructive` |
+| `components/organisms/ChatPanel.tsx:167` | `bg-red-50 border-red-200 text-red-700` | Toast de error del chat (`role="alert"`) | `bg-destructive/10 border-destructive/30 text-destructive` |
+| `CreateSourceForm.tsx:618` | `border-green-200 bg-green-50` | Contenedor del banner de éxito (`role="status"`) | `border-success/30 bg-success/10` |
+| `CreateSourceForm.tsx:621,624,627,631` | `text-green-800`/`text-green-700` (x2)/`text-green-600` | 4 textos internos del mismo banner de éxito (una sola escala semántica, sin token equivalente por matiz) | `text-success` (los 4) |
+| `CreateSourceForm.tsx:654,679,687` | `text-red-600` (x3) | 3 mensajes de validación `role="alert"` | `text-destructive` (los 3) |
+
+Decisión explícita: los mensajes de error usan `destructive`, **no** `danger` — `danger`
+es el alias transicional que el propio lote #9 (tarea 9.4 del ledger) ya marcó para
+baja ("`--danger*` → baja cuando sus consumidores adopten `destructive`"). Agregar
+consumidores nuevos a un alias que se está eliminando habría ido en contra de esa
+migración ya decidida. `CreateSourceForm.tsx:706-710` ya usaba `danger` de un lote
+previo a este cambio — no es un literal, no se tocó.
+
+Sin necesidad de allowlist: los 10 literales encontrados se resuelven completamente con
+`destructive`/`success` (ya existentes en `app/globals.css` y `tailwind.config.ts`,
+sin cambios en ninguno de los dos).
+
+### G3 — ampliación del guard `no-hardcoded-colors.test.ts`
+
+`TOKEN_BACKED_PALETTE_FAMILIES` pasa de `["indigo", "blue"]` a
+`["indigo", "blue", "red", "green"]`. Docstring del archivo actualizado: la nota que
+decía que `red`/`green` eran "a deliberate non-goal" se corrige a "deliberately
+deferred... NOT declared permanently out of scope", reflejando que este lote cierra
+esa deferral exactamente como estaba anotada en tasks.md Fase 9.
+
+**Verificación de que el regex ampliado caza literales reales (antes de tocar los 3
+componentes)**: con el regex ya ampliado pero el código de producción todavía sin
+migrar, `npm run test -- no-hardcoded-colors` → **1 failed | 1 passed (2)**,
+`offenders` = exactamente los 10 `file:line` de la tabla de G2 (ni uno más, ni uno
+menos). Confirma que el guard detecta literales de producción reales, no un caso
+sintético.
+
+**Mutación de prueba (real, no sintética, tras migrar los 3 componentes)**: se
+reintrodujo el literal original en `components/organisms/ChatPanel.tsx:167`
+(`bg-red-50 border-red-200 text-red-700`). Corrida → **RED exacto: 1 failed | 1 passed
+(2)**, `offenders` = exactamente `["components/organisms/ChatPanel.tsx:167"]`.
+Restaurado el token → **GREEN: 2 passed (2)**.
+
+### TDD Cycle Evidence — Lote 14
+
+| Ítem | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| G1 fixtures JWT | N/A — no hay comportamiento nuevo que fallar primero; el prompt pidió verificar la premisa, no escribir un test nuevo. Verificación: los 4 archivos no asertan `claims.roles` (leído completo) | Migración al helper + `roles_json` → `npm run test -- AuthGuard oidc.test client.test useAuth.test` → 76 passed (76); suite completa 593 passed + 2 skipped (idéntico al baseline) | Ninguno |
+| G3 guard `red`/`green` | Regex ampliado ANTES de tocar producción → `no-hardcoded-colors` → 1 failed/1 passed (2), 10 offenders exactos (tabla G2). Mutación tras el fix: literal reintroducido en `ChatPanel.tsx:167` → 1 failed/1 passed (2), offender exacto `ChatPanel.tsx:167` | Literales migrados / token restaurado → 2 passed (2) en ambos casos | Docstring del archivo actualizado (scope boundary corregida) |
+
+### Work Unit Evidence — Lote 14
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- AuthGuard oidc.test client.test useAuth.test` → 76 passed (76). `npm run test -- no-hardcoded-colors ChatPanel CreateSourceForm login` → 95 passed + 2 skipped (97). Mutación de guard documentada arriba con su RED/GREEN exacto |
+| Runtime harness | `npm run build` (`next build`) → gate final, ver abajo. No aplica un harness E2E dedicado: G1 no cambia comportamiento observable (confirmado) y G2/G3 son clases CSS sin lógica — cubiertas por el guard estático y por los tests unitarios existentes de cada componente |
+| Frontera de rollback | 4 archivos de test migrados (G1): `AuthGuard.test.tsx`, `oidc.test.ts`, `client.test.ts`, `useAuth.test.tsx` — revert restaura las copias locales de `makeJwt` sin afectar ningún otro archivo. 3 archivos de producción (G2): `login/page.tsx` (1 línea), `ChatPanel.tsx` (1 línea), `CreateSourceForm.tsx` (7 líneas) — cada cambio es una sustitución de clases, reversible independientemente. 1 archivo de test (G3): `no-hardcoded-colors.test.ts` — revert restaura el alcance `indigo`/`blue` sin afectar los otros 7 archivos |
+
+### Gate final del lote 14 (autoritativo, corrido en orden, una sola vez)
+
+Desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.**
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo no tocado) —
+   idéntico a todos los lotes anteriores.
+3. `npm run test` (suite completa, sin filtro) → **65 archivos de test passed, 593
+   passed + 2 skipped (595 total), 0 failed.** Mismo número EXACTO que el baseline —
+   0 tests nuevos, 0 tests eliminados, 0 regresiones (G1 migra fixtures sin agregar
+   aserciones; G2/G3 no agregan tests, amplían un array y un docstring).
+4. `npm run build` (`next build`) → **compiló exitosamente.** 8 rutas listadas (`/`,
+   `/_not-found`, `/api/health`, `/auth/callback`, `/chat`, `/login`, `/logout`,
+   `/sources`), sin ningún error nuevo de tipo ni de build.
+
+**Ningún gate se reporta en verde falsamente.**
+
+### Cambios del lote 14
+
+8 archivos modificados (`git diff --stat`): **30 inserciones, 82 eliminaciones**
+(la eliminación neta viene de borrar las 4 copias locales de `makeJwt`, ~9 líneas
+c/u). Muy por debajo del presupuesto de revisión de 400 líneas. Cero dependencias npm
+nuevas. Sin commits, sin ramas — todo en el árbol de trabajo. No se tocó
+`app/(app)/chat/page.tsx`, ni ninguna decisión ya zanjada de lotes anteriores.
+
+### Riesgos / notas
+
+- Ninguno de los 2 ítems tenía superficie de comportamiento nueva que requiriera un
+  test RED sintético: G1 es un fix de fixture cuya corrección se verifica por
+  ausencia de cambio (confirmado con números exactos, no por inspección visual); G3
+  ya tenía guard existente, solo se amplió su alcance.
+- Con este lote se cierran los 2 últimos diferidos conocidos del sweep 4R original
+  (RISK-002 y T3). Los riesgos residuales sin relación con el 4R (asset del wordmark,
+  geometría inset del topbar, `Property 1=Variant2` sin verificar, radio del chip sin
+  confirmar en Figma, 4 fallos E2E preexistentes de `chat/page.tsx`) siguen vigentes
+  sin cambios — ninguno es responsabilidad de este lote.
