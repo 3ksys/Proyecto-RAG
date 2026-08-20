@@ -1,5 +1,11 @@
 /**
- * ModuleCard.tsx — Pure atom. Figma `1885:21495` `card modulos - inicio`.
+ * ModuleCard.tsx — Pure molecule. Figma `1885:21495` `card modulos - inicio`.
+ *
+ * MOVED from `components/atoms/` (lote 13, finding #14 of the 4R readability
+ * follow-up): a link wrapper + icon chip + label + description + a trailing icon is
+ * several atoms combined, not a single indivisible UI primitive — it never belonged
+ * in `atoms/`. `ModuleCardList` (the molecule that renders one of these per visible
+ * module) now composes another molecule instead of a mis-tiered "atom".
  *
  * A link-card: icon chip + label + description, navigating to `href` when
  * activated (click or keyboard) — both batch #1 modules point to `/chat`

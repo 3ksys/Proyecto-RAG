@@ -25,7 +25,7 @@
  * Spec requirement: module-visibility-role-scoped, home-greeting-and-module-grid
  */
 
-import { ModuleCard } from "@/components/atoms/ModuleCard";
+import { ModuleCard } from "@/components/molecules/ModuleCard";
 import type { AppModule } from "@/lib/navigation/modules";
 
 interface ModuleCardListProps {

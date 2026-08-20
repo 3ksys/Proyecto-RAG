@@ -1,9 +1,11 @@
 /**
  * ModuleCard.test.tsx — Strict TDD (RED first). Fase 7 (WU-7), task 7.5.
  *
- * Pure atom: `1885:21495` `card modulos - inicio`. Renders a link-card (icon chip +
- * label + description) that navigates to `mod.href` (both batch #1 modules point to
- * `/chat`, decisión zanjada 7 — design.md Decision 4).
+ * Pure molecule (MOVED from `components/atoms/`, lote 13 finding #14 — a link wrapper
+ * + icon chip + label + description + trailing icon is several atoms combined, not a
+ * single indivisible primitive): `1885:21495` `card modulos - inicio`. Renders a
+ * link-card (icon chip + label + description) that navigates to `mod.href` (both
+ * batch #1 modules point to `/chat`, decisión zanjada 7 — design.md Decision 4).
  *
  * `Property 1=Variant2` (`1885:21496`) is implemented as hover/focus (elevation
  * `m3-1` + outline emphasis) — an ASSUMPTION, not a confirmed Figma read (design.md
@@ -17,7 +19,7 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { Headset } from "lucide-react";
-import { ModuleCard } from "@/components/atoms/ModuleCard";
+import { ModuleCard } from "@/components/molecules/ModuleCard";
 
 describe("ModuleCard", () => {
   // Scenario: activar cualquiera de las cards de módulo navega a /chat
