@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import { useAuth } from "@/lib/auth/useAuth";
+import { makeJwt } from "@/tests/unit/helpers/jwt";
 
 // Mock oidc.ts to prevent real OIDC calls
 vi.mock("@/lib/auth/oidc", () => ({
@@ -17,19 +18,11 @@ vi.mock("@/lib/auth/oidc", () => ({
   silentRenew: vi.fn().mockResolvedValue(undefined),
 }));
 
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" }))
-    .replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
-  const body = btoa(JSON.stringify(payload))
-    .replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
-  return `${header}.${body}.fake-signature`;
-}
-
 const VALID_JWT = makeJwt({
   sub: "u-1",
   org_id: "org-1",
   project_ids: ["p-1"],
-  roles: { "p-1": "analyst" },
+  roles_json: JSON.stringify({ "p-1": "analyst" }),
   jti: "jti-xyz",
   exp: 9999999999,
 });
