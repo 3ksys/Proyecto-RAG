@@ -6,9 +6,14 @@
 
 ## Estado general
 
-**Lote actual: 9 (corrección de fidelidad visual contra Figma `1868:2726`, layout y
-presentación únicamente).** Fases 0 a 9 completas desde el lote 4 — **52/52 tareas de
-`tasks.md` siguen `[x]`, sin cambios.** Este lote NO agrega fases nuevas ni reabre
+**Lote actual: 12 (transacción de corrección del sweep `review-reliability` sobre
+`373e3ab..HEAD`, findings F1-F4, no bloqueantes).** Ver la sección "Lote 12" al final de
+este archivo para la evidencia completa. Fases 0 a 9 completas desde el lote 4 —
+**52/52 tareas de `tasks.md` siguen `[x]`, sin cambios**; lotes 10 y 11 fueron
+correctivos (decisiones de producto y deuda de documentación respectivamente, sin
+reabrir numeración); lote 12 es otra transacción de corrección, tampoco reabre
+numeración. Este resumen de lote 9 se conserva sin editar debajo por fidelidad
+histórica — este lote NO agrega fases nuevas ni reabre
 tareas numeradas; el inicio ya renderizaba correctamente en CONDUCTA (módulos por rol,
 estado vacío, guard, aria — todo verificado en lotes anteriores), pero no coincidía
 visualmente con el frame de Figma lado a lado. Corrige exactamente 7 desvíos
@@ -2107,3 +2112,181 @@ este cambio en vez de presentarla como preexistente.
 verificado por grep contra `apps/frontend/tests`. Dos scenarios quedan declaradamente sin
 verificación automatizada (geometría del topbar y centrado del inicio): `jsdom` no tiene
 motor de layout, y se prefiere decirlo antes que inventar un nombre de test.
+
+---
+
+## Lote 12 — transacción de corrección del sweep `review-reliability` (F1-F4)
+
+Un sweep `review-reliability` sobre `373e3ab..HEAD` devolvió 0 BLOCKER, 0 CRITICAL y 4
+filas no bloqueantes. También reportó, con evidencia, que NO pudo encontrar un séptimo
+test vacuo — los 6 encontrados antes en este cambio ya bindean. Tres de las cuatro filas
+comparten el mismo tema: **un guard que se puede sortear no es un guard**, así que se
+corrigen aunque son no bloqueantes.
+
+Baseline al empezar: 64 archivos, 587 passed + 2 skipped, 0 failed · typecheck limpio ·
+lint 0 errores (1 warning preexistente en `chat/page.tsx:50`) · build 8 rutas.
+
+### F1 — el menú de usuario quedaba abierto tras navegar (WARNING)
+
+`components/organisms/UserMenuClient.tsx`. El link `Gestión de fuentes`
+(`role="menuitem"`) no tenía `onClick` que cerrara el menú. Las únicas rutas de
+auto-cierre eran click-afuera (`mousedown` en `document`, que retorna temprano si el
+target está DENTRO de `containerRef` — el menuitem está dentro) y Escape. Como
+`/sources` y `/` comparten el grupo de rutas `(app)`, `app/(app)/layout.tsx` ->
+`AppTopBarClient` -> `UserMenuClient` NO se remonta en la transición cliente, así que
+`open === true` sobrevivía a la navegación y el panel quedaba superpuesto sobre la
+página destino.
+
+**Fix**: `onClick={() => setOpen(false)}` en el `<Link href="/sources">`.
+
+**RED**: test nuevo `test_user_menu_closes_after_clicking_gestion_de_fuentes` en
+`UserMenuClient.test.tsx` (dentro del describe "Gestión de fuentes (D1, relocated C2)")
+escrito ANTES del fix — `npm run test -- UserMenuClient` → **1 failed | 15 passed
+(16)**: el menú seguía en el DOM (`role="menu"` seguía presente) tras el click en el
+link, exactamente la razón esperada.
+
+**GREEN**: tras agregar el `onClick` → `npm run test -- UserMenuClient` → **16 passed
+(16)**, 0 regresión. (jsdom emite `Not implemented: navigation to another Document` al
+clickear el `<a>` real del `<Link>` — ruido esperado de jsdom, no un fallo de test.)
+
+### F2 — `hasThemedBackground` aceptaba fondos con prefijo de variante (SUGGESTION, pero reabre el defecto que el guard existe para atrapar)
+
+`tests/unit/native-control-themed-background.test.ts`. El helper aceptaba CUALQUIER
+ocurrencia de `bg-*` y solo rechazaba la variante `file:`, así que un control cuyo ÚNICO
+fondo fuera condicional (`hover:bg-*`, `disabled:bg-*`, `dark:bg-*`) pasaba el guard
+mientras su estado de REPOSO seguía cayendo al blanco del user-agent — exactamente el
+defecto que el guard G1 (lote 8) existe para atrapar.
+
+**Fix**: `hasThemedBackground` ahora solo cuenta una ocurrencia de `bg-*` como fondo
+temático si el carácter INMEDIATAMENTE anterior al match NO es `:` (todo prefijo de
+variante Tailwind termina en `:` justo antes de la utilidad que modifica —
+`hover:bg-x`, `dark:bg-x`, `file:bg-x` — así que un solo chequeo de carácter alcanza,
+sin necesidad de enumerar nombres de variante). El mecanismo de allowlist para
+controles que legítimamente heredan un fondo (`SourceConfigFields.tsx:227`, `type="file"`)
+no cambia.
+
+**Verificación tras el fix (sin mutación)**: `npm run test -- native-control-themed-background`
+→ **2 passed (2)** — el fix no introduce falsos positivos contra el código real.
+
+**Mutación de prueba (real, no sintética)**: `ChatComposer.tsx` línea 63,
+`bg-background` → `hover:bg-background` (los 5 caracteres previos a `bg-` pasan de ser
+`nput ` a `over:`, exactamente el caso que la implementación vieja no distinguía de
+`file:`). Corrida → **RED exacto: 1 failed | 1 passed (2)** —
+`AssertionError: expected [ Array(1) ] to deeply equal []`, offender
+`components/organisms/ChatComposer.tsx:56` (línea del tag tras el strip de
+comentarios). Restaurado `ChatComposer.tsx` → **GREEN: 2 passed (2)**.
+
+### F3 — el sweep de offenders no tenía ancla probando que escaneó algo (SUGGESTION)
+
+`tests/unit/native-control-themed-background.test.ts`. `offenders` arranca vacío y solo
+se le hace `push`; nada afirmaba que el recorrido encontró algún control. Una regresión
+de alcance convierte todo el sweep en un `expect([]).toEqual([])` vacuo.
+
+**Fix**: contador `totalControlsScanned` incrementado por cada tag de control
+encontrado (antes de los `continue` de themed/allowlist), con
+`expect(totalControlsScanned).toBeGreaterThanOrEqual(5)` al final del test. Conteo real
+verificado por grep antes de elegir el piso: exactamente **9** controles nativos hoy en
+7 archivos — `SourceTypeSelector.tsx:61`, `ui/text-field.tsx:64`,
+`CreateSourceForm.tsx:643`, `ChatComposer.tsx:56`, `SourceConfigFields.tsx:83/189/227`
+(227 allowlisted), `DocSearchInput.tsx:24`, `ProjectSelector.tsx:42`. Piso puesto en 5
+(no en 9): tolera que se quiten o refactoricen un par de controles sin forzar cambios en
+este test en cada edición, pero sigue atrapando una regresión de alcance total (que
+baja el conteo a 0).
+
+**Verificación tras el fix (sin mutación)**: `npm run test -- native-control-themed-background`
+→ **2 passed (2)**, `totalControlsScanned === 9` sobre el piso de 5.
+
+**Mutación de prueba (real, no sintética)**: agregado `"components"` a `EXCLUDED_DIRS`
+(el directorio donde viven los 9 controles). Corrida → **RED exacto: 1 failed | 1
+passed (2)** — `AssertionError: expected 0 to be greater than or equal to 5`. Restaurado
+`EXCLUDED_DIRS` → **GREEN: 2 passed (2)**.
+
+### F4 — el test de ausencia del sidebar pasaba sin importar su propia fixture (SUGGESTION)
+
+`tests/unit/components/AppSidebarClient.test.tsx`,
+`test_sidebar_no_longer_renders_sources_link` (D1). Era un check de ausencia puro, así
+que una fixture silenciosamente no-op (sesión que nunca se aplica de verdad, o un
+nombre de campo que el store no lee) se veía idéntica a una correcta — ambas no
+renderizan nada llamado "Fuentes".
+
+**Fix**: agregadas, en el MISMO test, dos aserciones positivas — ambos links de módulo
+(`Agente de Soporte`, `Asistente de Proyecto`) SÍ están presentes.
+
+**Verificación tras el fix (sin mutación)**: `npm run test -- AppSidebarClient` →
+**3 passed (3)**.
+
+**Mutación de prueba 1 (real)**: `roles_json:` → `roles:` en el JWT de la fixture (el
+defecto exacto de nombre de campo detrás de los 6 falsos-verdes anteriores en esta
+suite — ver `authStore.ts`: sin `roles_json`, `claims.roles` queda `{}`, `canDo()` niega
+todo). Corrida → **RED exacto: 1 failed | 2 passed (3)** —
+`getByRole("link", { name: /Agente de Soporte/i })` no encuentra nada (`<nav>` vacío,
+solo el título "TUS MÓDULOS"). Restaurado `roles_json:` → **GREEN: 3 passed (3)**.
+
+**Mutación de prueba 2 (real)**: eliminada la línea
+`authStore.getState().setSession(jwt)`. Corrida → **RED exacto: 1 failed | 2 passed
+(3)**, misma aserción fallida por la misma razón (`claims` nunca se puebla). Restaurada
+la línea → **GREEN: 3 passed (3)**.
+
+### TDD Cycle Evidence — Lote 12
+
+| Hallazgo | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| F1 cierre del menú al navegar | `test_user_menu_closes_after_clicking_gestion_de_fuentes` escrito antes del fix → 1 failed/15 passed (16) | `onClick={() => setOpen(false)}` agregado → 16 passed (16) | Ninguno |
+| F2 `hasThemedBackground` rechaza cualquier variante | Mutación real `bg-background` -> `hover:bg-background` en `ChatComposer.tsx` (tras el fix) → 1 failed/1 passed (2), offender `ChatComposer.tsx:56` | Restaurado → 2 passed (2) | Ninguno |
+| F3 ancla de piso del sweep | Mutación real `EXCLUDED_DIRS += "components"` (tras el fix) → 1 failed/1 passed (2), `0 >= 5` falla | Restaurado → 2 passed (2) | Ninguno |
+| F4 aserción positiva load-bearing | Mutación real 1 `roles_json:` -> `roles:` → 1 failed/2 passed (3); mutación real 2, elimina `setSession(jwt)` → 1 failed/2 passed (3) (ambas tras agregar las aserciones) | Restauradas ambas → 3 passed (3) cada vez | Ninguno |
+
+### Work Unit Evidence — Lote 12
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- UserMenuClient` → 16 passed (16). `npm run test -- native-control-themed-background` → 2 passed (2). `npm run test -- AppSidebarClient` → 3 passed (3). Las 4 mutaciones de prueba y sus RED/GREEN exactos están documentados arriba, por hallazgo |
+| Runtime harness | `npm run build` (`next build`) → gate final, ver abajo. `npm run test:e2e` no se corrió: ninguno de los 4 hallazgos toca un flujo E2E existente (el cierre del menú al click es un detalle de interacción cliente cubierto por el test unitario nuevo; los otros 3 son guards de test estático) |
+| Frontera de rollback | 1 archivo de producción: `components/organisms/UserMenuClient.tsx` (1 línea `onClick` + comentario de cabecera). 3 archivos de test: `tests/unit/components/UserMenuClient.test.tsx` (+1 test), `tests/unit/native-control-themed-background.test.ts` (fix de `hasThemedBackground` + ancla `totalControlsScanned`, ambos comentados), `tests/unit/components/AppSidebarClient.test.tsx` (+2 aserciones en un test existente + nota de cabecera). Revert restaura exactamente el estado del lote 11 sin afectar ningún otro lote; `ChatComposer.tsx` y `EXCLUDED_DIRS`/`roles_json:`/`setSession(jwt)` fueron mutados y restaurados dentro de esta misma sesión — ningún cambio neto queda en esos puntos |
+
+### Gate final del lote 12 (autoritativo, corrido en orden, una sola vez)
+
+Desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.**
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo no tocado) —
+   idéntico a todos los lotes anteriores.
+3. `npm run test` (suite completa, sin filtro) → **64 archivos de test passed, 588
+   passed + 2 skipped (590 total), 0 failed.** +1 test neto sobre la baseline del lote
+   11 (587 → 588): `UserMenuClient.test.tsx` gana 1 test (F1); F2, F3 y F4 modifican
+   aserciones DENTRO de tests existentes, sin agregar tests nuevos. 0 archivos nuevos,
+   0 regresiones.
+4. `npm run build` (`next build`) → **compiló exitosamente.** 8 rutas listadas (`/`,
+   `/_not-found`, `/api/health`, `/auth/callback`, `/chat`, `/login`, `/logout`,
+   `/sources`), sin ningún error nuevo de tipo ni de build.
+
+**Ningún gate se reporta en verde falsamente.**
+
+### Cambios del lote 12
+
+1 archivo de producción modificado: `components/organisms/UserMenuClient.tsx` (+
+comentario de cabecera documentando F1). 3 archivos de test modificados:
+`tests/unit/components/UserMenuClient.test.tsx` (+1 test neto),
+`tests/unit/native-control-themed-background.test.ts` (`hasThemedBackground` +
+ancla `totalControlsScanned`, 0 tests nuevos, 2 assertions nuevas en tests
+existentes), `tests/unit/components/AppSidebarClient.test.tsx` (+2 aserciones en un
+test existente + nota de cabecera). Diff total: **4 archivos, 93 inserciones, 8
+eliminaciones** (`git diff --stat`), muy por debajo del presupuesto de revisión de 400
+líneas. Cero dependencias npm nuevas. Sin commits, sin ramas — todo en el árbol de
+trabajo. No se tocó `app/(app)/chat/page.tsx`, ni ninguna de las decisiones ya zanjadas
+(menú sin gating por rol, `Usuarios`/`Roles y permisos` diferidos al lote #5, radio del
+chip, copy del estado vacío), ni los 16 hallazgos de legibilidad diferidos del 4R
+anterior.
+
+### Riesgos / notas para el próximo lote
+
+- Los 4 hallazgos de este lote eran no bloqueantes (0 BLOCKER, 0 CRITICAL en el sweep);
+  se corrigieron igual porque compartían el patrón "guard sorteable" que es el tema
+  central de todo este cambio.
+- El review confirmó que NO encontró un séptimo test vacuo — los 6 hallados
+  anteriormente en este cambio ya bindean (ver lotes 8, 9, 10 para su historial).
+- Todos los riesgos residuales de lotes anteriores (asset del wordmark, geometría inset
+  del topbar, `Property 1=Variant2` sin verificar, radio del chip sin confirmar en
+  Figma, 4 fallos E2E preexistentes de `chat/page.tsx`, 16 hallazgos de legibilidad
+  diferidos) siguen vigentes sin cambios — ninguno es responsabilidad de este lote.

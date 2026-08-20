@@ -396,3 +396,37 @@ Verificar (comando final, corrido una sola vez, en orden): `npm run typecheck`;
 
 Ver `sdd/figma-shell-home-migration/apply-progress` (lote 10) para la evidencia TDD
 completa (RED→GREEN por archivo), la Work Unit Evidence, y los números exactos de gate.
+
+---
+
+## Lote 12 (correctivo): transacción de corrección del sweep `review-reliability`
+
+Disparado por un sweep `review-reliability` sobre `373e3ab..HEAD` (0 BLOCKER, 0
+CRITICAL, 4 filas no bloqueantes). Las cuatro comparten el mismo tema — un guard que
+se puede sortear no es un guard — y se corrigen aunque son no bloqueantes.
+
+- [x] F1 El menú de usuario ya cierra al hacer click en "Gestión de fuentes"
+      (`UserMenuClient.tsx`): `onClick={() => setOpen(false)}` en el `<Link>`. Antes,
+      las únicas rutas de auto-cierre eran click-afuera y Escape; como `/sources`
+      comparte el grupo de rutas `(app)` con el resto del shell, la transición
+      cliente-a-cliente NO remonta `AppTopBarClient`/`UserMenuClient`, así que
+      `open === true` sobrevivía a la navegación y el panel quedaba superpuesto sobre
+      `/sources`. Test nuevo `test_user_menu_closes_after_clicking_gestion_de_fuentes`
+      en `UserMenuClient.test.tsx`.
+- [x] F2 `hasThemedBackground` (helper de
+      `tests/unit/native-control-themed-background.test.ts`) ahora rechaza CUALQUIER
+      `bg-*` con prefijo de variante Tailwind (`hover:`, `disabled:`, `dark:`, `file:`,
+      etc.), no solo `file:`. Antes, un control cuyo ÚNICO `bg-*` fuera condicional
+      pasaba el guard mientras su estado de reposo seguía cayendo al blanco del
+      user-agent — exactamente el defecto que este guard existe para atrapar.
+- [x] F3 El sweep de offenders ahora exige un piso de controles nativos escaneados
+      (`totalControlsScanned >= 5`, hoy el conteo real es 9) para que una regresión de
+      alcance (p.ej. excluir `components/` del escaneo) no pueda esconderse detrás de
+      un `expect([]).toEqual([])` vacío.
+- [x] F4 `test_sidebar_no_longer_renders_sources_link` (D1) ahora TAMBIÉN afirma que
+      ambos links de módulo SÍ están presentes, para que la sesión de la fixture sea
+      load-bearing en vez de un check de ausencia puro.
+
+Los 4 hallazgos se verificaron con mutaciones reales de producción (RED→GREEN, no
+sintéticas) — ver `sdd/figma-shell-home-migration/apply-progress` (lote 12) para la
+evidencia TDD completa por hallazgo y los números exactos de gate.
