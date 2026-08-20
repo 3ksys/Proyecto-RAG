@@ -5,13 +5,15 @@
  * Figma's `Text field` structure (`1873:18829`): label → content (label text + input)
  * → optional trailing icon → optional supporting text below.
  *
- * This batch lands the primitive with tests only. It is intentionally NOT imported by
- * the six hand-rolled input call sites (`ChatPanel`, `ChatComposer`, `CreateSourceForm`,
- * `SourceConfigFields`, `DocumentsSidebar`, `DocSearchInput`) — see
- * `tests/unit/components/text-field.test.tsx` for the guard that keeps it that way.
+ * Adoption is DEFERRED for most call sites. `ChatComposer.tsx` adopted it in Fase 4
+ * (WU-5, D5) via the `labelHidden` prop below; `ChatPanel`, `CreateSourceForm` and
+ * `SourceConfigFields` remain hand-rolled — see `tests/unit/components/text-field.test.tsx`
+ * for the guard that keeps it that way. (`DocumentsSidebar`/`DocSearchInput` also stayed
+ * deferred, but stopped counting once D1 deleted both outright in Fase 8/WU-8.)
  *
- * Spec requirement: textfield-primitive-lands-adoption-deferred
- * Design: design.md Decision 2
+ * Spec requirement: textfield-primitive-lands-adoption-deferred (MODIFIED),
+ *                   textfield-supports-visually-hidden-label
+ * Design: design.md Decision 2, Decision 8
  */
 
 import * as React from "react";
@@ -30,6 +32,13 @@ export interface TextFieldProps
   invalid?: boolean;
   /** className applied to the outer wrapper (label + input + supporting text). */
   containerClassName?: string;
+  /**
+   * Visually hides the label (`sr-only`) while preserving the accessible name via
+   * `htmlFor`. Default behaviour (label always visible) is unchanged when omitted.
+   *
+   * Spec: textfield-supports-visually-hidden-label
+   */
+  labelHidden?: boolean;
 }
 
 export const TextField = React.forwardRef<HTMLInputElement, TextFieldProps>(
@@ -42,6 +51,7 @@ export const TextField = React.forwardRef<HTMLInputElement, TextFieldProps>(
       id,
       className,
       containerClassName,
+      labelHidden = false,
       ...inputProps
     },
     ref
@@ -56,7 +66,10 @@ export const TextField = React.forwardRef<HTMLInputElement, TextFieldProps>(
       <div className={cn("flex flex-col gap-1", containerClassName)}>
         <label
           htmlFor={inputId}
-          className="text-sm font-medium text-foreground"
+          className={cn(
+            "text-sm font-medium text-foreground",
+            labelHidden && "sr-only"
+          )}
         >
           {label}
         </label>
