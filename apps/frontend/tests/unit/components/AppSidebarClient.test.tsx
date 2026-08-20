@@ -1,14 +1,19 @@
 /**
- * AppSidebarClient.test.tsx — 4R correction transaction (findings C2, T2).
+ * AppSidebarClient.test.tsx — 4R correction transaction (findings C2, T2); RELOCATED
+ * in the lote-10 corrective batch (D1).
  *
- * C2: the deleted `AppNavClient.tsx` carried the only unconditional
+ * History: the deleted `AppNavClient.tsx` carried the only unconditional
  * `{ href: "/sources", label: "Fuentes" }` nav entry in the repo. The shell rewrite
  * (Fase 6) replaced it with `MODULE_REGISTRY`-driven items, which has exactly two
- * entries, both pointing at `/chat` — `/sources` lost every inbound link. "Gestión de
- * fuentes" is a LATER batch's module (not part of `MODULE_REGISTRY` yet), so this does
- * NOT add a fake module card; it restores the pre-existing sidebar affordance
- * `AppSidebarClient` is the one remaining nav surface for. This test fails if no route
- * in the shell points at `/sources`.
+ * entries, both pointing at `/chat` — `/sources` lost every inbound link. The 4R
+ * correction (finding C2) restored it as an unconditional sidebar entry.
+ *
+ * Lote 10 (product decision D1): the Figma user-menu frame shows "Gestión de fuentes"
+ * as a MENU entry, not a sidebar entry — the sidebar renders ONLY `visibleModules(...)`.
+ * The C2 invariant ("the shell always has a live route to `/sources`") is NOT deleted
+ * with the sidebar entry; it is RELOCATED to `UserMenuClient.test.tsx`
+ * (`test_user_menu_renders_gestion_de_fuentes_link (D1, relocated C2)`). This file keeps
+ * only a regression guard proving the sidebar no longer duplicates that affordance.
  *
  * T2: every existing test/E2E scenario that mounts the sidebar uses a session with a
  * recognized role, for which `visibleModules(MODULE_REGISTRY, claims)` and the raw
@@ -52,7 +57,7 @@ beforeEach(() => {
 });
 
 describe("AppSidebarClient", () => {
-  it("test_sidebar_renders_sources_link_for_recognized_role (C2): restores the /sources affordance the shell rewrite dropped", () => {
+  it("test_sidebar_no_longer_renders_sources_link (D1): 'Gestión de fuentes' moved out of the sidebar into the user menu — see UserMenuClient.test.tsx for the relocated C2 guard", () => {
     const jwt = makeJwt({
       sub: "u-1",
       org_id: "org-1",
@@ -65,29 +70,9 @@ describe("AppSidebarClient", () => {
 
     render(<AppSidebarClient />);
 
-    expect(screen.getByRole("link", { name: /Fuentes/i })).toHaveAttribute(
-      "href",
-      "/sources"
-    );
-  });
-
-  it("test_sidebar_renders_sources_link_even_without_a_recognized_role (C2): the affordance is not gated by module visibility", () => {
-    const jwt = makeJwt({
-      sub: "u-2",
-      org_id: "org-1",
-      project_ids: ["p-1"],
-      roles_json: JSON.stringify({}),
-      jti: "jti-2",
-      exp: 9999999999,
-    });
-    authStore.getState().setSession(jwt);
-
-    render(<AppSidebarClient />);
-
-    expect(screen.getByRole("link", { name: /Fuentes/i })).toHaveAttribute(
-      "href",
-      "/sources"
-    );
+    expect(
+      screen.queryByRole("link", { name: /Fuentes/i })
+    ).not.toBeInTheDocument();
   });
 
   it("test_sidebar_module_links_fail_closed_for_unrecognized_role (T2): hides both module links when the session has memberships but no recognized role", () => {
@@ -111,7 +96,7 @@ describe("AppSidebarClient", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("test_sidebar_module_links_render_for_recognized_role: both module links render alongside /sources", () => {
+  it("test_sidebar_module_links_render_for_recognized_role: both module links render, and ONLY the two modules (D1: no /sources entry)", () => {
     const jwt = makeJwt({
       sub: "u-4",
       org_id: "org-1",
@@ -130,7 +115,6 @@ describe("AppSidebarClient", () => {
     expect(
       screen.getByRole("link", { name: /Asistente de Proyecto/i })
     ).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Fuentes/i })).toBeInTheDocument();
-    expect(screen.getAllByRole("link")).toHaveLength(3);
+    expect(screen.getAllByRole("link")).toHaveLength(2);
   });
 });
