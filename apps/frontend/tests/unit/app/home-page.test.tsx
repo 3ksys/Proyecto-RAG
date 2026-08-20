@@ -129,6 +129,6 @@ describe("app/(app)/page — inicio at /", () => {
     expect(
       screen.queryByRole("link", { name: /Agente de Soporte/i })
     ).not.toBeInTheDocument();
-    expect(screen.queryByText("TEKIIO")).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Tekiio" })).not.toBeInTheDocument();
   });
 });

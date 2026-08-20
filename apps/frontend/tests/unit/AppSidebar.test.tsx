@@ -35,7 +35,7 @@ describe("AppSidebar", () => {
     render(<AppSidebar items={items} activePath="/chat" />);
 
     // Wordmark
-    expect(screen.getByText("TEKIIO")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
 
     // "TUS MÓDULOS" section header (Figma copy, literal)
     expect(screen.getByText("TUS MÓDULOS")).toBeInTheDocument();
@@ -69,7 +69,7 @@ describe("AppSidebar", () => {
   it("renders zero nav links when given an empty module list (fail closed)", () => {
     render(<AppSidebar items={[]} activePath="/chat" />);
 
-    expect(screen.getByText("TEKIIO")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
     expect(screen.queryAllByRole("link")).toHaveLength(0);
   });
 });

@@ -65,7 +65,7 @@ describe("app/(app)/layout — shell", () => {
 
     // No sidebar wordmark, no topbar identity, no page content — AuthGuard wraps
     // the WHOLE shell, so status !== 'authed' renders null/spinner for everything.
-    expect(screen.queryByText("TEKIIO")).not.toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: "Tekiio" })).not.toBeInTheDocument();
     expect(screen.queryByText("TUS MÓDULOS")).not.toBeInTheDocument();
     expect(screen.queryByTestId("protected-content")).not.toBeInTheDocument();
     expect(
@@ -82,7 +82,7 @@ describe("app/(app)/layout — shell", () => {
       </AppLayout>
     );
 
-    expect(screen.getByText("TEKIIO")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
     expect(screen.getByText("TUS MÓDULOS")).toBeInTheDocument();
     expect(screen.getByTestId("protected-content")).toBeInTheDocument();
   });

@@ -15,6 +15,7 @@
  * Design: design.md Decision 3, Decision 5
  */
 
+import { TekiioWordmark } from "@/components/atoms/TekiioWordmark";
 import { AppNav, type NavItem } from "@/components/molecules/AppNav";
 import { cn } from "@/lib/utils";
 
@@ -33,12 +34,7 @@ export function AppSidebar({ items, activePath, className }: AppSidebarProps) {
       )}
     >
       <div className="flex items-center px-6 py-5">
-        <span
-          className="select-none font-display text-xl font-bold tracking-tight text-accent"
-          aria-label="Tekiio"
-        >
-          TEKIIO
-        </span>
+        <TekiioWordmark height={28} className="select-none text-foreground" />
       </div>
 
       <div className="px-6 pb-2">

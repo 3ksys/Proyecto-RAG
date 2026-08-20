@@ -33,7 +33,7 @@ test.describe("shell and home — root route", () => {
     await expect(page.getByText("Rol: Analista")).toBeVisible({ timeout: 15000 });
 
     // sidebar-consultas: wordmark + section header.
-    await expect(page.getByText("TEKIIO")).toBeVisible();
+    await expect(page.getByRole("img", { name: "Tekiio" })).toBeVisible();
     await expect(page.getByText("TUS MÓDULOS")).toBeVisible();
 
     // inicio greeting headline.
