@@ -345,3 +345,54 @@ Verificar (comando final, una sola vez): `npm run test`; `npm run typecheck`; `n
 `0 → 1 → {2, 3, 4, 5 en paralelo} → 6 → 7 → 8 → 9`. El orden respeta exactamente la tabla de
 dependencias de work units del design (`globals.css`/`tailwind.config.ts` antes que cualquier
 componente que consuma tokens; el shell antes que `inicio`, que monta dentro de él).
+
+---
+
+## Lote 10 (correctivo): decisiones de producto sobre el menú de usuario
+
+Disparado por comparar la app corriendo contra el frame de Figma con el menú de usuario
+ABIERTO — reveló que el menú es una superficie de NAVEGACIÓN (Gestión de fuentes / Usuarios /
+Roles y permisos / separador / Cerrar sesión), no solo una tarjeta de identidad, y que el
+sidebar de Figma contiene ÚNICAMENTE los 2 módulos (sin Fuentes).
+
+- [x] D1 Mover "Gestión de fuentes" del sidebar al menú de usuario. Eliminado
+      `SOURCES_NAV_ITEM` de `AppSidebarClient.tsx` (el sidebar renderiza SOLO
+      `visibleModules(...)`). Agregado `Gestión de fuentes` → `/sources` a
+      `UserMenuClient.tsx` con icono líder `FileSearch` (lucide-react, ya dependencia).
+      La invariante C2 (4R) — "el shell siempre tiene una ruta viva a `/sources`" — NO se
+      eliminó junto con el link del sidebar: se RELOCALIZÓ a
+      `UserMenuClient.test.tsx::test_user_menu_renders_gestion_de_fuentes_link`.
+      Probado con mutación real (no sintética): se removió el bloque del menú, se corrió
+      el guard relocalizado → RED exacto (1 failed, los 14 restantes de
+      `UserMenuClient.test.tsx` en verde); se restauró → GREEN (21/21 en
+      `UserMenuClient AppSidebarClient displayName`). **`Usuarios` y `Roles y permisos`
+      están en el Figma pero DELIBERADAMENTE DIFERIDOS al lote #5** (rutas usuarios +
+      roles y permisos) — no se agregan acá porque no existen sus rutas todavía.
+- [x] D2 `getDisplayName` cae al LOCAL PART del email (antes de `@`), no a la dirección
+      completa, cuando `name` está ausente. `name` sigue ganando cuando está presente; el
+      fallback a `sub` no cambia. Corrige el defecto de identidad duplicada: la línea
+      primaria del menú ahora es `sbenitez` (local part) mientras la secundaria sigue
+      siendo `sbenitez@mobeats.io` (email completo) — dos strings distintos, verificado
+      con test dedicado (`test_dropdown_shows_email_local_part_as_primary_and_full_email_as_secondary_when_no_name`).
+      `getInitials` no necesitó cambios: sobre un local part de una sola "palabra" sigue
+      tomando sus primeros 2 caracteres, mismo resultado que antes (verificado, no
+      asumido).
+- [x] D3 (decisión, sin tarea de código): el menú NO se scopea por rol en este lote.
+      Todo usuario autenticado ve "Gestión de fuentes" sin importar su rol — decisión de
+      producto explícita y temporal, no un descuido. Se scopeará cuando los lotes #4/#5
+      (usuarios, roles y permisos) aterricen.
+- [x] D4 "Cerrar sesión" deja de ser `text-destructive`; ahora usa el color neutro del
+      popover (`text-popover-foreground`) + icono `LogOut` (lucide-react) al final del
+      texto (trailing). Cerrar sesión no es una acción destructiva.
+- [x] D5 El avatar del menú reutiliza el MISMO par de contenedor M3 que ya usa el chip de
+      icono de `ModuleCard` — `bg-secondary` (Secondary Container `#0d3750`) +
+      `text-secondary-foreground` (Secondary `#9fcbf2`) — en vez de su fill claro previo
+      (`bg-accent`/`text-accent-foreground`). El par YA estaba cubierto en
+      `token-contrast.test.ts` (`secondary-foreground / secondary`, `onColorPairs`); no
+      hizo falta agregar cobertura nueva. Ratio real medido: **7.45:1** (≥4.5:1 exigido).
+
+Verificar (comando final, corrido una sola vez, en orden): `npm run typecheck`;
+`npm run lint`; `npm run test` (suite completa); `npm run build`.
+
+Ver `sdd/figma-shell-home-migration/apply-progress` (lote 10) para la evidencia TDD
+completa (RED→GREEN por archivo), la Work Unit Evidence, y los números exactos de gate.

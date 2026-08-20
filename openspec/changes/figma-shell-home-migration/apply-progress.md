@@ -1798,3 +1798,265 @@ fase. Cero dependencias npm nuevas. Cero commits.
   vigentes sin cambios — ninguno es responsabilidad de este lote.
 - Los 16 hallazgos de legibilidad diferidos del review 4R siguen explícitamente fuera
   de alcance (directiva del prompt de este lote, igual que en los lotes 7 y 8).
+
+---
+
+## Lote 10 (correctivo) — 5 decisiones de producto sobre el menú de usuario
+
+Disparado por comparar la app corriendo contra el frame de Figma con el menú de usuario
+(el dropdown del avatar en el topbar) ABIERTO. Ese frame reveló que el menú es una
+superficie de NAVEGACIÓN, no solo una tarjeta de identidad — de arriba a abajo: `Gestión
+de fuentes` (icono de documento con lupa), `Usuarios` (icono de personas), `Roles y
+permisos` (icono de candado), un separador, `Cerrar sesión` (color neutro, icono de
+salida al final). Y el sidebar de Figma contiene ÚNICAMENTE los 2 módulos — sin
+`Fuentes` — no es una omisión del diseño, los destinos de backoffice viven en el menú.
+
+Ninguna fase numerada (0-9) se reabrió. `tasks.md` gana una sección nueva "Lote 10" con
+5 ítems D1-D5, todos `[x]`.
+
+### D1 — "Gestión de fuentes" se muda del sidebar al menú de usuario
+
+`components/organisms/AppSidebarClient.tsx`: se elimina `SOURCES_NAV_ITEM` (y el import
+de `Database` de lucide-react que ya no se usa) — el sidebar ahora renderiza
+EXCLUSIVAMENTE `visibleModules(MODULE_REGISTRY, claims)`, sin ningún ítem inyectado a
+mano. `components/organisms/UserMenuClient.tsx` gana una entrada `Gestión de fuentes` →
+`/sources` con icono líder `FileSearch` (lucide-react — verificado como export real de
+la versión instalada, `1.23.0`, antes de importar; cero dependencia npm nueva).
+
+**La invariante C2 (4R) sobrevive la mudanza — no se borró con ella.** El hallazgo C2
+original decía: "el shell siempre debe tener una ruta viva a `/sources`", y esa garantía
+vivía en `AppSidebarClient.test.tsx` (`test_sidebar_renders_sources_link_for_recognized_role`,
+`test_sidebar_renders_sources_link_even_without_a_recognized_role`). Ambos tests se
+ELIMINARON de ese archivo (porque afirman algo que la Figma dice que ya no es cierto) y
+la invariante se RELOCALIZÓ, no se perdió, a
+`UserMenuClient.test.tsx::test_user_menu_renders_gestion_de_fuentes_link (D1, relocated C2)`,
+que afirma `getByRole("menuitem", {name: /Gestión de fuentes/i})` tiene
+`href="/sources"`. `AppSidebarClient.test.tsx` gana en su lugar un test negativo
+(`test_sidebar_no_longer_renders_sources_link`) que documenta la ausencia deliberada, y
+el test de conteo de links (`test_sidebar_module_links_render_for_recognized_role`) pasa
+de esperar 3 links (2 módulos + Fuentes) a esperar 2 (solo los módulos).
+
+**Prueba de mutación real de la invariante relocalizada** (no sintética — sobre el
+archivo de producción real, mismo método que el lote 9):
+
+1. Se removió el bloque JSX de `Gestión de fuentes` de `UserMenuClient.tsx` (vía
+   `Edit`, dejando un comentario placeholder).
+2. `npm run test -- UserMenuClient` → **RED exacto: 1 failed | 14 passed (15)** — el
+   único fallo es `test_user_menu_renders_gestion_de_fuentes_link`, por
+   `TestingLibraryElementError: Unable to find an accessible element with the role "menuitem" and name /Gestión de fuentes/i`
+   — la razón correcta exacta. Los 14 tests restantes del archivo (incluidos los otros
+   4 nuevos de este lote) permanecieron en verde.
+3. Se restauró el bloque exacto (mismo JSX, mismo `data-testid`).
+4. `npm run test -- UserMenuClient AppSidebarClient displayName` → **GREEN: 3 archivos
+   passed, 21 tests passed**, cero regresión.
+
+**Solo se agrega `Gestión de fuentes`.** `Usuarios` y `Roles y permisos` están
+visiblemente en el frame de Figma del menú, pero sus rutas (`/usuarios`, `/roles` o
+equivalente) NO EXISTEN todavía — llegan con el lote #5 (usuarios + roles y permisos).
+Un ítem de menú que apunta a un 404 es peor que uno ausente. Registrado acá
+explícitamente para que un lote futuro no tenga que redescubrir que el Figma ya los
+muestra: cuando el lote #5 aterrice esas rutas, agregar sus dos entradas a
+`UserMenuClient.tsx` (con iconos `Users` y `Lock`/`LockKeyhole` de lucide-react,
+ambos ya verificados como exports reales de la versión instalada) es la continuación
+mecánica pendiente, no un rediseño.
+
+Además se agregó un separador visual (`<div className="my-1 border-t border-border" />`)
+entre `Gestión de fuentes` y `Cerrar sesión`, matching el divisor que el frame de Figma
+muestra en esa misma posición.
+
+### D2 — El fallback de nombre usa el LOCAL PART del email, no la dirección completa
+
+`lib/auth/displayName.ts::getDisplayName(name, email, sub)` devolvía el email COMPLETO
+cuando `name` faltaba, lo que renderizaba `¡Hola, sbenitez@mobeats.io!` en el saludo y
+duplicaba el email en las dos líneas del menú (línea primaria = `getDisplayName(...)` =
+email completo; línea secundaria = `claims.email` = el mismo email completo — la MISMA
+cadena de texto dos veces).
+
+Cambio: `email.split("@")[0]` en vez de `email` cuando `name` está ausente. `name` sigue
+ganando cuando está presente (sin cambios); el fallback a `sub` no cambia (un `sub` no
+es un email, no tiene `@` que partir).
+
+**El defecto de identidad duplicada SÍ se resolvió como se predijo — verificado, no
+asumido.** Test nuevo
+(`UserMenuClient.test.tsx::test_dropdown_shows_email_local_part_as_primary_and_full_email_as_secondary_when_no_name`)
+monta el menú con `email: "sbenitez@mobeats.io"` y sin `name`, abre el dropdown, y
+afirma que existen DOS elementos de texto DISTINTOS: `"sbenitez"` (línea primaria) y
+`"sbenitez@mobeats.io"` (línea secundaria) — si ambas líneas mostraran la misma cadena,
+`getByText("sbenitez")` fallaría (no hay un nodo cuyo `textContent` sea exactamente
+`"sbenitez"`, solo uno con `"sbenitez@mobeats.io"`), lo cual es exactamente lo que pasó
+en el RED (ver Work Unit Evidence).
+
+`getInitials` se revisó explícitamente en vez de asumir que seguía funcionando: sobre
+`"zeus@tekiio.com"` (el fixture existente de `test_avatar_initial_from_email_when_no_name`),
+el nuevo `getDisplayName` devuelve `"zeus"` (antes devolvía `"zeus@tekiio.com"`).
+`getInitials("zeus")` sigue siendo una sola "palabra" (`words.length === 1`), así que
+toma sus primeros 2 caracteres → `"ZE"` — EXACTAMENTE el mismo resultado que antes del
+cambio. El test existente no necesitó modificarse porque su premisa (2 caracteres desde
+un string de una sola palabra) no se movió; se confirmó corriendo la suite, no
+asumiendo.
+
+### D3 — Scoping por rol del menú: decisión explícita de NO HACERLO ahora
+
+Registrado como decisión de producto, no como tarea de código. El menú muestra
+`Gestión de fuentes` a TODO usuario autenticado sin importar su rol
+(`org_admin`/`project_manager`/`analyst`/`qa`/`viewer`) — es una elección deliberada y
+temporal, no un descuido. Se scopeará por rol cuando los lotes #4 (usuarios) y #5
+(roles y permisos) aterricen sus propias reglas de RBAC para estas rutas de backoffice.
+Ningún test de este lote afirma gating por rol sobre el ítem del menú — sería una
+afirmación falsa hoy.
+
+### D4 — "Cerrar sesión" deja de ser destructivo
+
+`components/organisms/UserMenuClient.tsx`: el botón de logout pasa de
+`text-destructive hover:bg-destructive/10 focus-visible:ring-destructive` a
+`text-popover-foreground hover:bg-accent/10 focus-visible:ring-ring` (el mismo
+tratamiento neutro que gana también la nueva entrada `Gestión de fuentes`, para que
+ambos ítems del menú compartan un solo lenguaje visual). Gana un icono `LogOut`
+(lucide-react) al FINAL del texto (`Cerrar sesión` primero, icono después — layout
+`flex items-center justify-between`), matching el Figma. Test nuevo
+(`test_cerrar_sesion_is_neutral_not_destructive`) afirma que la clase ya NO contiene
+`text-destructive` y que el icono (`data-testid="user-menu-logout-icon"`) existe dentro
+del botón.
+
+### D5 — El avatar reutiliza el par de contenedor M3 ya usado por el chip de módulo
+
+`components/organisms/UserMenuClient.tsx`: el botón del avatar pasa de
+`bg-accent text-accent-foreground` (círculo claro con texto oscuro — el fill invertido
+que el prompt señaló como incorrecto contra la Figma) a `bg-secondary
+text-secondary-foreground` — EL MISMO par que `ModuleCard.tsx` ya usa para su chip de
+icono cuadrado (`rounded-xl bg-secondary text-secondary-foreground`, introducido en el
+lote 9). Dos tratamientos consistentes en vez de un tercero ad-hoc.
+
+**Contraste medido, no asumido.** `secondary` = `202 72% 18%` (Secondary Container,
+`#0d3750`), `secondary-foreground` = `208 76% 79%` (Secondary, `#9fcbf2`). Ratio WCAG
+real (mismo algoritmo que `token-contrast.test.ts`, recalculado con un script Node
+aparte para esta verificación): **7.4502:1** — muy por encima del piso de 4.5:1
+exigido. **Este par YA estaba cubierto en `token-contrast.test.ts`** (fila
+`{ label: "secondary-foreground / secondary", fg: "secondary-foreground", bg: "secondary", minRatio: 4.5 }`
+dentro de `onColorPairs`, agregada en la Fase 1) — no hizo falta agregar cobertura
+nueva, solo confirmar que el prompt lo pedía ("if the pair is not already covered
+there, add it") y que efectivamente ya lo estaba. `npm run test -- token-contrast` se
+corrió explícitamente tras el cambio para confirmar cero regresión (7 archivos, 36
+tests passed junto con `AppTopBar HomeClient GreetingHeader UserIdentityBlock
+ModuleCard`).
+
+### Por qué D5 no necesitó test nuevo, a diferencia de D1/D2/D4
+
+D5 es un cambio de IDENTIDAD DE TOKEN (qué par de clases Tailwind usa el avatar), no de
+layout — a diferencia de las clases de centrado del lote 9, una assertion de
+`className` aquí SÍ verifica algo real y no fabricado: qué token consume el componente,
+un hecho estructural observable en `jsdom` sin necesitar motor de caja. Por eso se
+agregó igual un test dedicado
+(`UserMenuClient.test.tsx::test_avatar_uses_secondary_container_pair`) que afirma
+`bg-secondary`/`text-secondary-foreground` presentes y `bg-accent`/`text-accent-foreground`
+ausentes — mismo patrón que `ModuleCard.test.tsx` ya usa para sus propias clases
+`hover:shadow-m3-1`/`focus-visible:`.
+
+### Evidencia RED → GREEN por archivo (real, TDD estricto)
+
+`npm run test -- UserMenuClient AppSidebarClient displayName`, ANTES de tocar
+producción (solo tests escritos/modificados):
+
+**RED exacto — 8 failed | 13 passed (21)**:
+
+| Test | Razón exacta del fallo |
+|---|---|
+| `AppSidebarClient::test_sidebar_no_longer_renders_sources_link` | El sidebar SEGUÍA renderizando el link "Fuentes" (`SOURCES_NAV_ITEM` aún presente) |
+| `AppSidebarClient::test_sidebar_module_links_render_for_recognized_role` | `getAllByRole("link")` devolvía 3 elementos, se esperaban 2 |
+| `UserMenuClient::test_avatar_uses_secondary_container_pair` (D5) | El botón seguía teniendo `bg-accent`, no `bg-secondary` |
+| `UserMenuClient::test_dropdown_shows_email_local_part_as_primary_and_full_email_as_secondary_when_no_name` (D2) | `getByText("sbenitez")` no encontraba ningún nodo — la línea primaria mostraba `"sbenitez@mobeats.io"` completo |
+| `UserMenuClient::test_cerrar_sesion_is_neutral_not_destructive` (D4) | `className` seguía conteniendo `text-destructive`; faltaba `data-testid="user-menu-logout-icon"` |
+| `UserMenuClient::test_user_menu_renders_gestion_de_fuentes_link` (D1) | `TestingLibraryElementError: Unable to find an accessible element with the role "link"` (no existía ninguna entrada) |
+| `displayName::test_display_name_priority_name_then_email_local_part_then_sub` (D2) | `getDisplayName(undefined, "mara@example.com", "u-1")` devolvía `"mara@example.com"`, se esperaba `"mara"` |
+| `displayName::test_display_name_email_fallback_strips_domain` (D2) | `getDisplayName(undefined, "sbenitez@mobeats.io", "u-1")` devolvía la dirección completa |
+
+Nota: el test `test_user_menu_renders_gestion_de_fuentes_link` originalmente usaba
+`getByRole("link", ...)`; tras implementar la entrada con `role="menuitem"` explícito
+(mismo patrón que "Cerrar sesión" ya usaba, para que ambos ítems del menú compartan
+semántica ARIA de menú), el query se corrigió a `getByRole("menuitem", ...)` — un
+ajuste de la aserción, no del comportamiento probado.
+
+**GREEN, tras los 4 cambios de producción** (`displayName.ts`, `AppSidebarClient.tsx`,
+`UserMenuClient.tsx` ×1 archivo con 3 cambios D1/D4/D5): `npm run test -- UserMenuClient
+AppSidebarClient displayName` → **3 archivos passed, 21 tests passed**, cero
+regresión. Verificación cruzada adicional (consumidores de `getDisplayName` y del par
+`secondary`): `npm run test -- token-contrast AppTopBar HomeClient GreetingHeader
+UserIdentityBlock ModuleCard` → **7 archivos passed, 36 tests passed**.
+
+### TDD Cycle Evidence — Lote 10
+
+| Cambio | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| D1 mover Fuentes del sidebar al menú + relocalizar guard C2 | `test_sidebar_no_longer_renders_sources_link`, `test_sidebar_module_links_render_for_recognized_role` (2 links), `test_user_menu_renders_gestion_de_fuentes_link` → 3 de los 8 fallos RED de arriba | Los 3 pasan tras eliminar `SOURCES_NAV_ITEM` y agregar la entrada al menú | Ninguno |
+| D1 (mutación de la invariante relocalizada) | Bloque JSX de `Gestión de fuentes` removido manualmente de `UserMenuClient.tsx` → **RED exacto: 1 failed \| 14 passed (15)**, único fallo = el guard relocalizado | Bloque restaurado → **21/21 verdes** (`UserMenuClient AppSidebarClient displayName`) | N/A |
+| D2 fallback a local part | `test_display_name_priority_name_then_email_local_part_then_sub`, `test_display_name_email_fallback_strips_domain`, `test_dropdown_shows_email_local_part_as_primary_and_full_email_as_secondary_when_no_name` → 3 de los 8 fallos RED | Los 3 pasan tras `email.split("@")[0]` en `displayName.ts` | Ninguno |
+| D4 logout neutro + icono trailing | `test_cerrar_sesion_is_neutral_not_destructive` → 1 de los 8 fallos RED | Pasa tras quitar `text-destructive` y agregar `<LogOut data-testid="user-menu-logout-icon">` | Ninguno |
+| D5 avatar par M3 | `test_avatar_uses_secondary_container_pair` → 1 de los 8 fallos RED | Pasa tras `bg-accent text-accent-foreground` → `bg-secondary text-secondary-foreground` | Ninguno |
+| D3 (sin código) | N/A — decisión de producto, sin test que afirme gating por rol | N/A | N/A |
+
+### Work Unit Evidence — Lote 10
+
+| Evidencia | Valor |
+|---|---|
+| Comando de test enfocado y resultado exacto | `npm run test -- UserMenuClient AppSidebarClient displayName` → RED inicial 8 failed/13 passed (21) → GREEN final 3 archivos passed, 21 tests passed. Verificación cruzada: `npm run test -- token-contrast AppTopBar HomeClient GreetingHeader UserIdentityBlock ModuleCard` → 7 archivos passed, 36 tests passed |
+| Runtime harness | `npm run build` (`next build`) → gate final, ver abajo. `npm run test:e2e` NO se corrió (no lo piden los gates finales de este lote; los E2E existentes que tocan `/sources` navegan con `page.goto("/sources")` directo, no clickeando un link del sidebar, así que no dependen de dónde vive el link — confirmado por grep antes de omitir la corrida) |
+| Frontera de rollback | 4 archivos de producción: `lib/auth/displayName.ts` (1 función), `components/organisms/AppSidebarClient.tsx` (elimina 1 constante + 1 import), `components/organisms/UserMenuClient.tsx` (3 cambios: avatar D5, entrada D1, logout D4). + 3 archivos de test (`displayName.test.ts`, `AppSidebarClient.test.tsx`, `UserMenuClient.test.tsx`). Revert restaura exactamente el estado del lote 9 sin afectar ningún otro lote — ningún archivo de `lib/navigation/`, `stores/`, rutas, E2E, o `app/(app)/chat/page.tsx` fue tocado |
+
+### Gate final del lote 10 (autoritativo, corrido en orden, una sola vez)
+
+Desde `apps/frontend`:
+
+1. `npm run typecheck` → **limpio, 0 errores.**
+2. `npm run lint` → **0 errores.** 1 warning preexistente sin relación
+   (`app/(app)/chat/page.tsx:50`, `react-hooks/exhaustive-deps`, archivo no tocado) —
+   idéntico a todos los lotes anteriores.
+3. `npm run test` (suite completa, sin filtro) → **64 archivos de test passed, 587
+   passed + 2 skipped (589 total), 0 failed.** +5 tests netos sobre la baseline del
+   lote 9 (582 → 587): `displayName.test.ts` 2→3 (+1, un test renombrado in place +
+   uno nuevo agregado), `AppSidebarClient.test.tsx` 4→3 (−1: 2 eliminados por
+   obsolescencia, 1 agregado), `UserMenuClient.test.tsx` 10→15 (+5 nuevos). Suma:
+   +1 −1 +5 = **+5**, verificado contra la corrida enfocada de estos 3 archivos
+   (16 tests antes → 21 tests después). 0 archivos nuevos (todas extensiones/
+   eliminaciones dentro de archivos existentes), 0 regresiones.
+4. `npm run build` (`next build`) → **compiló exitosamente.** 8 rutas listadas (`/`,
+   `/_not-found`, `/api/health`, `/auth/callback`, `/chat`, `/login`, `/logout`,
+   `/sources`), sin ningún error nuevo ni de tipo ni de build; `FileSearch` y `LogOut`
+   de `lucide-react` resuelven correctamente en el bundle de producción.
+
+**Ningún gate se reporta en verde falsamente.**
+
+### Cambios del lote 10
+
+4 archivos de producción modificados: `lib/auth/displayName.ts`,
+`components/organisms/AppSidebarClient.tsx`, `components/organisms/UserMenuClient.tsx`
+(+ su comentario de cabecera actualizado documentando D1-D5). 3 archivos de test
+modificados: `tests/unit/lib/auth/displayName.test.ts` (+1 test neto),
+`tests/unit/components/AppSidebarClient.test.tsx` (−1 test neto: 2 eliminados por
+obsolescencia, 1 agregado), `tests/unit/components/UserMenuClient.test.tsx` (+5 tests).
+Cero dependencias npm nuevas (`FileSearch`/`LogOut` ya vienen con `lucide-react@1.23.0`,
+verificado por `require` antes de importar). Sin commits, sin ramas — todo en el árbol
+de trabajo. No se tocó `app/(app)/chat/page.tsx`, ni la geometría full-bleed/inset del
+topbar, ni el radio de 12px del chip de icono (ambos siguen sin decidir por el usuario,
+tal como pidió el prompt), ni ninguno de los 16 hallazgos de legibilidad diferidos.
+
+### Riesgos / notas para el próximo lote
+
+- **`Usuarios` y `Roles y permisos` visibles en el Figma del menú, ausentes del build**
+  — deliberado, documentado arriba (D1) y en `tasks.md`. El lote #5 debe agregar ambas
+  entradas a `UserMenuClient.tsx` cuando sus rutas existan; sus iconos lucide más
+  cercanos (`Users`, `Lock`/`LockKeyhole`) ya están verificados como exports reales de
+  la versión instalada, así que ese lote futuro no necesita repetir esa verificación.
+- **D3 es una decisión temporal, no una omisión** — el menú no gatea por rol hoy;
+  cuando #4/#5 aterricen, esto necesita revisarse explícitamente (no asumir que sigue
+  siendo correcto mostrar Gestión de fuentes a todo rol una vez existan roles con menos
+  privilegios de backoffice).
+- **La entrada `Gestión de fuentes` usa `role="menuitem"` en un `<Link>` (`<a>`)**, no
+  un `role="link"` implícito — decisión deliberada para que ambos ítems accionables del
+  menú (`Gestión de fuentes`, `Cerrar sesión`) compartan la misma semántica ARIA
+  (`role="menu"` con hijos `menuitem`), en vez de mezclar `link` y `menuitem` dentro del
+  mismo `[role="menu"]`. No hay un test de auditoría de a11y genérico en el repo que
+  esto pudiera romper (confirmado por grep antes del cambio).
+- Todos los riesgos residuales de lotes anteriores (asset del wordmark, geometría inset
+  del topbar, `Property 1=Variant2` sin verificar, radio del chip sin confirmar en
+  Figma, 4 fallos E2E preexistentes de `chat/page.tsx`, 16 hallazgos de legibilidad
+  diferidos) siguen vigentes sin cambios — ninguno es responsabilidad de este lote.
