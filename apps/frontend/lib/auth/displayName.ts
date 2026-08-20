@@ -11,13 +11,19 @@
  * address (e.g. `¡Hola, sbenitez@mobeats.io!` in the greeting) and duplicated it on
  * both lines of the user menu (this same value as the primary line, `claims.email`
  * verbatim as the secondary line). The email fallback now returns only the LOCAL PART
- * (everything before `@`) so the two menu lines are genuinely distinct strings.
- * `name` still wins when present; the `sub` fallback is unchanged (a `sub` carries no
- * `@` to split).
+ * (everything before `@`) so the two menu lines are genuinely distinct strings. The
+ * `sub` fallback is unchanged (a `sub` carries no `@` to split).
+ *
+ * Lote 15 (correction, finding F2): the priority chain checks TRUTHINESS
+ * (`if (name)`, `if (email)`), not presence (`?? `/`!== undefined`). A present-but-EMPTY
+ * `name` or `email` (e.g. an IdP emitting `name: ""` when given/family name is unset)
+ * falls through to the next priority instead of rendering an empty string — see
+ * `tests/unit/lib/auth/displayName.test.ts` for the pinned empty-string cases.
  */
 
 /**
- * Derive the display label for a user. Priority: name -> email local part -> sub -> "".
+ * Derive the display label for a user. Priority: name -> email local part -> sub -> "",
+ * treating an empty string as absent at every step (not merely `undefined`).
  */
 export function getDisplayName(name?: string, email?: string, sub?: string): string {
   if (name) return name;

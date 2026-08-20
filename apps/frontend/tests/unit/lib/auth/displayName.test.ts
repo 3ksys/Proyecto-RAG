@@ -12,9 +12,15 @@
  * `¡Hola, sbenitez@mobeats.io!` in the greeting and duplicated the full email on both
  * lines of the user menu (primary line = `getDisplayName(...)`, secondary line =
  * `claims.email` directly). The fallback now returns only the LOCAL PART (everything
- * before `@`) so the two menu lines are two genuinely distinct strings. `name` still
- * wins when present (unchanged); the `sub` fallback is unchanged — a `sub` is not an
- * email and has no `@` to split.
+ * before `@`) so the two menu lines are two genuinely distinct strings. The `sub`
+ * fallback is unchanged — a `sub` is not an email and has no `@` to split.
+ *
+ * Lote 15 (correction, finding F2): the priority chain uses TRUTHINESS checks
+ * (`if (name)`, `if (email)`), not `?? `/`!== undefined`. That distinction only shows up
+ * for a PRESENT-BUT-EMPTY input: an IdP that emits `name: ""` (unset given/family name)
+ * used to render `¡Hola, !` with `??`; with truthiness it correctly falls through to the
+ * email local part. The two empty-string tests below pin that behavior — the mutation
+ * that stays green without them is reverting to `??`/`!== undefined`.
  */
 
 import { describe, it, expect } from "vitest";
@@ -34,5 +40,17 @@ describe("getDisplayName", () => {
 
   it("returns an empty string when name, email, and sub are all absent", () => {
     expect(getDisplayName(undefined, undefined, undefined)).toBe("");
+  });
+
+  it("test_display_name_treats_empty_name_as_absent_falls_back_to_email_local_part (F2): an IdP emitting name: '' must not render an empty greeting", () => {
+    expect(getDisplayName("", "mara@example.com", "u-1")).toBe("mara");
+  });
+
+  it("test_display_name_treats_empty_email_as_absent_falls_back_to_sub (F2): mirrors the empty-name case one level down the priority chain", () => {
+    expect(getDisplayName(undefined, "", "u-1")).toBe("u-1");
+  });
+
+  it("test_display_name_all_present_but_empty_falls_back_to_sub (F2): both name and email empty, sub is the only usable value", () => {
+    expect(getDisplayName("", "", "u-1")).toBe("u-1");
   });
 });
