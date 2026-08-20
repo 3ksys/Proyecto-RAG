@@ -263,3 +263,57 @@ describe("token-ledger — the guard must not count prose as a consumer (RELI-00
     expect(hasLiveConsumer("nav", [userMenu!])).toBe(true);
   });
 });
+
+/**
+ * The 7 tokens design.md Decision 2 marked "Aterriza" (rows 1, 4, 5, 9, 10, 11, 12).
+ *
+ * Each key is also the suffix of the Tailwind utility it produces
+ * (`bg-on-secondary-container`, `rounded-m3-xl`, `text-title-lg`, `shadow-m3-2`, ...), so
+ * `hasLiveConsumer` — which matches `[\w-]*-<key>` — works unchanged for all seven.
+ */
+const BATCH_2A_LANDED_KEYS = [
+  "on-secondary-container",
+  "m3-lg",
+  "m3-xl",
+  "title-lg",
+  "title-md",
+  "label-sm",
+  "m3-2",
+];
+
+/**
+ * Landed keys that deliberately have NO consumer yet, each with the reason on record.
+ *
+ * The spec (`m3-batch2a-token-additions`) allows a captured token to land only with a real
+ * verified consumer, and requires any token without one to be recorded with its reason.
+ * `BATCH_2A_LEDGER` covers the tokens that did NOT land; this covers the inverse case.
+ */
+const LANDED_WITHOUT_CONSUMER: Record<string, string> = {
+  "title-lg":
+    "costura anti-deriva: aterriza sin consumidor a proposito, con el precedente de body-lg y " +
+    "label-lg del lote #1 (design.md Decision 2 fila 9). Su consumidor llega con el correctivo " +
+    "de ModuleCard, que necesita Static/Title Large 22px para el titulo de la card.",
+};
+
+describe("token-ledger — landed batch #2a tokens (VER-001)", () => {
+  let tsxFiles: string[];
+
+  beforeAll(() => {
+    tsxFiles = collectTsxFiles(ROOT);
+  });
+
+  it("test_every_landed_batch_2a_token_has_a_consumer_or_a_recorded_reason: the ledger guard only ever asserted that the NON-landed tokens stayed out; nothing asserted the converse, so a token could land with no consumer and no ledger entry and every gate stayed green (VER-001)", () => {
+    const orphans = BATCH_2A_LANDED_KEYS.filter(
+      (key) => !hasLiveConsumer(key, tsxFiles) && !(key in LANDED_WITHOUT_CONSUMER)
+    );
+    expect(orphans).toEqual([]);
+  });
+
+  it("test_landed_without_consumer_exemptions_are_neither_stale_nor_empty: an exemption for a key that HAS gained a consumer is stale bookkeeping, and an empty reason is not a record", () => {
+    for (const [key, reason] of Object.entries(LANDED_WITHOUT_CONSUMER)) {
+      expect(BATCH_2A_LANDED_KEYS).toContain(key);
+      expect(reason.trim().length).toBeGreaterThan(0);
+      expect(hasLiveConsumer(key, tsxFiles)).toBe(false);
+    }
+  });
+});
