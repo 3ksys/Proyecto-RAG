@@ -14,6 +14,14 @@
  * distinct-href fixture never exercised the resulting `aria-current="page"` collision.
  * The fixture below now mirrors the real registry shape.
  *
+ * Test-file convention (lote 13, finding #11 of the 4R readability follow-up): the
+ * pure organism's test lives at `tests/unit/{Name}.test.tsx` (this file); its client
+ * adapter's test lives at `tests/unit/components/{Name}Client.test.tsx` — see
+ * `tests/unit/components/AppSidebarClient.test.tsx`. `AppTopBar`/`AppTopBarClient`
+ * follow the same split (`tests/unit/AppTopBar.test.tsx` /
+ * `tests/unit/components/AppTopBarClient.test.tsx`) — previously `AppTopBar.test.tsx`
+ * only ever rendered `AppTopBarClient`, the inverse of this file's old gap.
+ *
  * Spec requirement: sidebar-consultas-shell
  */
 

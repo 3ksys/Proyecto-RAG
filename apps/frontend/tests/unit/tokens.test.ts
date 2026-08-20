@@ -104,7 +104,7 @@ describe("Tekiio token layer — tailwind.config.ts", () => {
     expect(config).toMatch(/borderRadius/);
   });
 
-  it("test_radius_scale_includes_large_increased_and_full: adds the missing 2xl (Large-increased, 20px) entry, and does not redefine 'full' as a dead override of Tailwind's already-identical rounded-full default", () => {
+  it("test_radius_scale_adds_large_increased_and_excludes_full: adds the missing 2xl (Large-increased, 20px) entry, and does not redefine 'full' as a dead override of Tailwind's already-identical rounded-full default", () => {
     expect(config).toMatch(/["']?2xl["']?:\s*["']calc\(var\(--radius\)\s*\+\s*12px\)["']/);
     // M3 "Full" (1000px pill) and Tailwind's built-in `rounded-full` (9999px) are visually
     // identical at any real element size — a custom `full` key would be dead config.
@@ -114,5 +114,16 @@ describe("Tekiio token layer — tailwind.config.ts", () => {
   it("test_elevation_1_utility_combines_both_shadow_layers: boxShadow['m3-1'] combines both M3/Elevation Light/1 layers", () => {
     expect(config).toMatch(/0 1px 3px 1px #00000026/);
     expect(config).toMatch(/0 1px 2px 0 #0000004D/);
+  });
+
+  it("test_font_size_scale_defines_all_eight_m3_typography_tokens: every M3 typography token named in design.md Decision 6 has its own fontSize class with the documented line-height/weight (lote 13, finding #8 — `body-lg`/`label-lg`/`label-md` have zero .tsx consumers today, deliberately kept as the anti-drift seam design.md describes; this test is what makes that 'verificable por el test estático de config' claim actually true instead of aspirational)", () => {
+    expect(config).toMatch(/"headline-md":\s*\["1\.75rem",\s*\{\s*lineHeight:\s*"2\.25rem"\s*\}\]/);
+    expect(config).toMatch(/"headline-sm":\s*\["1\.5rem",\s*\{\s*lineHeight:\s*"2rem"\s*\}\]/);
+    expect(config).toMatch(/"title-sm":\s*\["0\.875rem",\s*\{\s*lineHeight:\s*"1\.25rem",\s*fontWeight:\s*"600"\s*\}\]/);
+    expect(config).toMatch(/"body-lg":\s*\["1rem",\s*\{\s*lineHeight:\s*"1\.5rem",\s*fontWeight:\s*"400"\s*\}\]/);
+    expect(config).toMatch(/"body-md":\s*\["0\.875rem",\s*\{\s*lineHeight:\s*"1\.25rem",\s*fontWeight:\s*"400"\s*\}\]/);
+    expect(config).toMatch(/"body-sm":\s*\["0\.75rem",\s*\{\s*lineHeight:\s*"1rem",\s*fontWeight:\s*"400"\s*\}\]/);
+    expect(config).toMatch(/"label-lg":\s*\["0\.875rem",\s*\{\s*lineHeight:\s*"1\.25rem",\s*fontWeight:\s*"500"\s*\}\]/);
+    expect(config).toMatch(/"label-md":\s*\["0\.75rem",\s*\{\s*lineHeight:\s*"1rem",\s*fontWeight:\s*"500"\s*\}\]/);
   });
 });

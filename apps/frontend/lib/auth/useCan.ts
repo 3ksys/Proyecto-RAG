@@ -98,12 +98,3 @@ export function canDoAnywhere(action: Action, claims: Claims | null): boolean {
   if (!claims) return false;
   return claims.project_ids.some((projectId) => canDo(action, projectId, claims));
 }
-
-/**
- * React hook wrapper for `canDoAnywhere`. Same shape as `useCan`, no active project
- * required.
- */
-export function useCanAnywhere(action: Action): boolean {
-  const claims = useStore(authStore, (s) => s.claims);
-  return canDoAnywhere(action, claims);
-}

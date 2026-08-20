@@ -109,7 +109,7 @@ describe("UserMenuClient — avatar initials", () => {
     expect(btn).toHaveTextContent("MR");
   });
 
-  it("test_avatar_initial_from_name", () => {
+  it("test_avatar_initials_from_name", () => {
     mockUseAuth.mockReturnValue(
       makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
     );
@@ -118,7 +118,7 @@ describe("UserMenuClient — avatar initials", () => {
     expect(btn).toHaveTextContent("AG");
   });
 
-  it("test_avatar_initial_from_email_when_no_name", () => {
+  it("test_avatar_initials_from_email_when_no_name", () => {
     mockUseAuth.mockReturnValue(
       makeAuthState({ email: "zeus@tekiio.com" })
     );
@@ -127,7 +127,7 @@ describe("UserMenuClient — avatar initials", () => {
     expect(btn).toHaveTextContent("ZE");
   });
 
-  it("test_avatar_initial_from_sub_when_no_name_no_email", () => {
+  it("test_avatar_initials_from_sub_when_no_name_no_email", () => {
     mockUseAuth.mockReturnValue(makeAuthState({ sub: "mysub-user" }));
     render(<UserMenuClient />);
     const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
