@@ -615,20 +615,20 @@ export function CreateSourceForm() {
       {/* Success: show queued result WITHOUT polling */}
       {activeIsSuccess && activeData && (
         <div
-          className="mb-4 rounded-md border border-green-200 bg-green-50 p-4"
+          className="mb-4 rounded-md border border-success/30 bg-success/10 p-4"
           role="status"
         >
-          <p className="text-sm font-medium text-green-800">
+          <p className="text-sm font-medium text-success">
             Fuente creada correctamente
           </p>
-          <p className="mt-1 text-sm text-green-700">
+          <p className="mt-1 text-sm text-success">
             ID: <span className="font-mono">{activeData.source_id}</span>
           </p>
-          <p className="mt-1 text-sm text-green-700">
+          <p className="mt-1 text-sm text-success">
             Estado:{" "}
             <span className="font-mono font-medium">{activeData.status}</span>{" "}
             {activeData.status === "queued" && (
-              <span className="text-xs text-green-600">(En cola)</span>
+              <span className="text-xs text-success">(En cola)</span>
             )}
           </p>
         </div>
@@ -651,7 +651,7 @@ export function CreateSourceForm() {
             className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
           />
           {errors["name"] && (
-            <p className="text-xs text-red-600" role="alert">
+            <p className="text-xs text-destructive" role="alert">
               {errors["name"]}
             </p>
           )}
@@ -676,7 +676,7 @@ export function CreateSourceForm() {
         {/* Config field errors */}
         {REQUIRED_CONFIG_FIELDS[sourceType].map((field) =>
           errors[field] ? (
-            <p key={field} className="text-xs text-red-600" role="alert">
+            <p key={field} className="text-xs text-destructive" role="alert">
               {errors[field]}
             </p>
           ) : null
@@ -684,7 +684,7 @@ export function CreateSourceForm() {
 
         {/* manual: file-presence error (the file lives outside REQUIRED_CONFIG_FIELDS) */}
         {isManual && errors["file"] && (
-          <p className="text-xs text-red-600" role="alert">
+          <p className="text-xs text-destructive" role="alert">
             {errors["file"]}
           </p>
         )}

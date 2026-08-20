@@ -1,6 +1,7 @@
 /**
  * no-hardcoded-colors.test.ts — WU-3 (Fase 3), widened in the 4R correction transaction
- * (finding T3).
+ * (finding T3), widened again in lote 14 (item B) to close the `red`/`green` gap that
+ * transaction deliberately deferred.
  *
  * Guards the literal->token patch (design.md Decision 1, spec `no-hardcoded-color-literals`):
  * no `.tsx` file in the repo may keep a hardcoded light-mode color literal (`bg-white`,
@@ -14,15 +15,14 @@
  * `focus:ring-blue-500` shipping in `SourceTypeSelector.tsx`, `SourceConfigFields.tsx`
  * (x2), and `ProjectSelector.tsx` — all four now replaced with the `--ring` token
  * (`focus:border-ring focus:ring-ring`, the exact pattern `components/ui/text-field.tsx`
- * and `CreateSourceForm.tsx:651` already use). `indigo`/`blue` are added to the palette
- * family list below because those are the two families the review found unprotected,
- * both with that direct token equivalent.
+ * and `CreateSourceForm.tsx:651` already use). `indigo`/`blue` were added to the palette
+ * family list because those were the two families that review found unprotected, both
+ * with a direct token equivalent — `red`/`green` were deliberately deferred at that time
+ * ("nothing else" scope boundary), NOT declared permanently out of scope.
  *
- * Deliberate scope boundary: `red`/`green` literals also exist elsewhere in the repo
- * (e.g. error/success banners in `login/page.tsx`, `ChatPanel.tsx`, `CreateSourceForm.tsx`)
- * — pre-existing, unrelated to the two corroborated findings this correction addresses,
- * and explicitly out of scope ("nothing else" — do not re-litigate settled decisions).
- * Widening to the full Tailwind palette is a deliberate non-goal here.
+ * Lote 14 (item B) closes that deferral: `red`/`green` literals in `login/page.tsx`,
+ * `ChatPanel.tsx`, and `CreateSourceForm.tsx` are migrated to `--destructive`/`--success`,
+ * and `red`/`green` join the palette family list below so they cannot come back silently.
  *
  * `TARGET_FILES` (a dead, unreferenced list of the original 8 migrated files) is removed:
  * this test already scans every `.tsx` file in the repo, not just those 8, so the list
@@ -41,9 +41,9 @@ import { ROOT, collectTsxFiles, relPath } from "@/tests/unit/helpers/tsxScan";
 /**
  * Tailwind palette families — beyond the always-checked gray/white pair — that have a
  * direct token equivalent in `app/globals.css`. See the file-level scope note above for
- * why this list is exactly {indigo, blue} and not the full Tailwind palette.
+ * why this list is exactly {indigo, blue, red, green}.
  */
-const TOKEN_BACKED_PALETTE_FAMILIES = ["indigo", "blue"];
+const TOKEN_BACKED_PALETTE_FAMILIES = ["indigo", "blue", "red", "green"];
 
 const HARDCODED_LITERAL_RE = new RegExp(
   "bg-white|border-gray-\\d+|text-gray-\\d+|bg-gray-\\d+|hover:bg-gray-\\d+|text-white|" +
@@ -69,7 +69,7 @@ describe("no-hardcoded-colors — WU-3 literal-to-token patch", () => {
     allTsxFiles = collectTsxFiles(ROOT);
   });
 
-  it("test_no_hardcoded_color_literals_remain: no .tsx file carries an un-allowlisted gray/white/indigo/blue literal", () => {
+  it("test_no_hardcoded_color_literals_remain: no .tsx file carries an un-allowlisted gray/white/indigo/blue/red/green literal", () => {
     const offenders: string[] = [];
 
     for (const absPath of allTsxFiles) {

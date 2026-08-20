@@ -164,7 +164,7 @@ export function ChatPanel({ projectId, onContextChange }: ChatPanelProps) {
       {error && !isPending && !is401(error) && (
         <div
           role="alert"
-          className="rounded-md bg-red-50 border border-red-200 p-3 text-sm text-red-700"
+          className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive"
         >
           {resolveErrorMessage(error)}
         </div>

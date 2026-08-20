@@ -94,7 +94,7 @@ export default function LoginPage() {
         {errorKey && (
           <p
             role="alert"
-            className="mx-auto mb-4 max-w-sm rounded border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-800"
+            className="mx-auto mb-4 max-w-sm rounded border border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive"
           >
             {t(errorKey)}
           </p>
