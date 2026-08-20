@@ -1,15 +1,16 @@
 # Spec: frontend-auth
 
-> **Producido al archivar.** Esta spec es el resultado del merge de los deltas de dos cambios,
+> **Producido al archivar.** Esta spec es el resultado del merge de los deltas de tres cambios,
 > aplicados en este orden:
 >
 > ```
-> bloque-6-frontend  →  sources-debt-paydown
+> bloque-6-frontend  →  sources-debt-paydown  →  figma-shell-home-migration
 > ```
 >
 > `bloque-6-frontend` aportó 10 requirements (`ADDED`). `sources-debt-paydown` aportó 1 bloque
-> `MODIFIED` sobre `api-client-adjunta-bearer-y-maneja-errores-http`. No hay bloques `REMOVED`. Los
-> otros 9 requirements de la base se transcriben **verbatim** — ningún cambio de agosto los toca.
+> `MODIFIED` sobre `api-client-adjunta-bearer-y-maneja-errores-http`. `figma-shell-home-migration` aportó un segundo bloque
+> `MODIFIED` sobre el mismo `auth-callback-intercambia-code-por-token` para cambiar el redirect de `/chat` a `/` (pantalla de inicio).
+> No hay bloques `REMOVED`. Los otros 9 requirements de la base se transcriben **verbatim** — ningún cambio de agosto los toca.
 >
 > **AVISO DE DELTA DESTRUCTIVO** (regla `openspec/config.yaml:66` — "Advertir antes de mergear
 > deltas destructivos"): ese bloque `MODIFIED` conserva los 4 scenarios de la base y agrega 2, pero
@@ -39,6 +40,7 @@
 |---|---|---|---|
 | `bloque-6-frontend` | base | §F1 "Auth OIDC PKCE"; AD-B6-1..5; Riesgos R1, R6 | 10 `ADDED` |
 | `sources-debt-paydown` | 2.º | `design.md` — D1, D2, D3, D4 | 1 `MODIFIED` |
+| `figma-shell-home-migration` | 3.º | `design.md` — Decisión 4 (aterrizaje a `/` en lugar de `/chat`) | 1 `MODIFIED` (aplicado al mismo `auth-callback-intercambia-code-por-token`) |
 | | | **Total** | **10 requirements** |
 
 ### Mapa requirement → origen
@@ -46,7 +48,7 @@
 | # | Requirement | Origen final | Resolución |
 |---|---|---|---|
 | 1 | `oidc-login-redirecta-a-keycloak` | `openspec/changes/bloque-6-frontend/specs/frontend-auth/spec.md:49` | intacto |
-| 2 | `auth-callback-intercambia-code-por-token` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:79` | intacto |
+| 2 | `auth-callback-intercambia-code-por-token` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:79` → `MODIFIED` por `openspec/changes/figma-shell-home-migration/specs/frontend-auth/spec.md:10` | redirect cambiado: `/chat` → `/` (aterrizaje a pantalla de inicio con lanzador de módulos) |
 | 3 | `token-en-memoria-nunca-localStorage` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:118` | intacto |
 | 4 | `jwt-decodificado-a-claims` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:163` | intacto |
 | 5 | `silent-renew-antes-del-vencimiento` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:195` | intacto |
@@ -145,39 +147,53 @@ en `sessionStorage`.
 
 ### Requirement: auth-callback-intercambia-code-por-token
 
-`app/auth/callback/page.tsx` MUST invocar `lib/auth/oidc.handleCallback()` al montarse.
-`handleCallback()` MUST llamar `UserManager.signinRedirectCallback()` para intercambiar
-el `code` por el `access_token` usando el `code_verifier` PKCE almacenado en
-`sessionStorage` por `oidc-client-ts`. MUST extraer el `access_token` del `User` retornado
-y llamar `authStore.setSession(token)`. Una vez completado el intercambio, MUST redirigir
-al usuario a `/chat` usando `router.push('/chat')` (Next.js App Router). MUST NOT exponer
-el `access_token` en la URL ni en `localStorage`. Si `signinRedirectCallback` lanza,
-MUST limpiar el store (`authStore.clear()`) y redirigir a `/login?error=callback_failed`.
+`app/auth/callback/page.tsx` MUST invocar `lib/auth/oidc.handleCallback()` al
+montarse. `handleCallback()` MUST llamar `UserManager.signinRedirectCallback()`
+para intercambiar el `code` por el `access_token` usando el `code_verifier` PKCE
+almacenado en `sessionStorage` por `oidc-client-ts`. MUST extraer el
+`access_token` del `User` retornado y llamar
+`authStore.setSession(token)`. Una vez completado el intercambio, MUST redirigir
+al usuario a `/` (la pantalla de inicio) usando `router.push('/')`
+(Next.js App Router) — no a `/chat`. MUST NOT exponer el `access_token` en
+la URL ni en `localStorage`. Si `signinRedirectCallback` lanza, MUST
+limpiar el store (`authStore.clear()`) y redirigir a
+`/login?error=callback_failed`.
+
+(Previously: redirigía a `/chat` via `router.push('/chat')`. Cambiado
+porque `figma-shell-home-migration` convierte `/` en la pantalla de aterrizaje
+con el lanzador de módulos; el flujo de entrada principal debe aterrizar ahí, no
+a mitad del flujo de trabajo en el chat.)
 
 #### Scenario: handleCallback extrae el token y llama setSession
 
-- **GIVEN** `UserManager.signinRedirectCallback` mockeado para resolver con
-  `{ access_token: 'tok-abc123', profile: { sub: 'u1' } }`
-- **AND** `authStore.setSession` espiado
-- **WHEN** `await handleCallback()`
-- **THEN** `authStore.setSession` es llamado con `'tok-abc123'`
-- _Verificacion vitest:_ `test_handle_callback_calls_set_session_with_access_token`
+- GIVEN `UserManager.signinRedirectCallback` mockeado para resolver con
+  `{ id_token: 'tok-abc123', profile: { sub: 'u1' } }`
+- AND `authStore.setSession` espiado
+- WHEN `await handleCallback()`
+- THEN `authStore.setSession` es llamado con `'tok-abc123'` (el `id_token`, no el
+  `access_token` — el backend valida `aud` + custom claims que solo trae el ID token
+  de Cognito; ver comentario en `lib/auth/oidc.ts::handleCallback`)
+- _Verificacion vitest:_ `test_handle_callback_calls_set_session_with_id_token`
+  (preexistente en `dev`, sin tocar por este cambio — ver `tasks.md` 8.1, "quedan sin
+  cambios"; esta prosa se corrige aquí porque este delta reescribe el requirement
+  completo y no debe perpetuar el nombre de verificación desactualizado)
 
-#### Scenario: handleCallback redirige a /chat tras exito
+#### Scenario: handleCallback redirige a / tras exito
 
-- **GIVEN** callback exitoso (signinRedirectCallback resuelve)
-- **AND** `router.push` espiado
-- **WHEN** `await handleCallback()`
-- **THEN** `router.push` es llamado con `'/chat'`
-- _Verificacion vitest:_ `test_handle_callback_redirects_to_chat_on_success`
+- GIVEN un callback exitoso (`signinRedirectCallback` resuelve)
+- AND `router.push` espiado
+- WHEN `await handleCallback()`
+- THEN `router.push` es llamado con `'/'`
+- _Verificacion vitest:_ `test_handle_callback_redirects_to_home_on_success`
 
 #### Scenario: handleCallback limpia el store y redirige a /login en error
 
-- **GIVEN** `UserManager.signinRedirectCallback` mockeado para rechazar con `new Error('invalid_grant')`
-- **AND** `authStore.clear` espiado
-- **WHEN** `await handleCallback()`
-- **THEN** `authStore.clear` es llamado
-- **AND** `router.push` es llamado con `'/login?error=callback_failed'`
+- GIVEN `UserManager.signinRedirectCallback` mockeado para rechazar con
+  `new Error('invalid_grant')`
+- AND `authStore.clear` espiado
+- WHEN `await handleCallback()`
+- THEN `authStore.clear` es llamado
+- AND `router.push` es llamado con `'/login?error=callback_failed'`
 - _Verificacion vitest:_ `test_handle_callback_clears_store_and_redirects_on_error`
 
 ---
