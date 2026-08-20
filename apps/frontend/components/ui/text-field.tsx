@@ -80,7 +80,7 @@ export const TextField = React.forwardRef<HTMLInputElement, TextFieldProps>(
             aria-invalid={invalid ? "true" : undefined}
             aria-describedby={supportingTextId}
             className={cn(
-              "block w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring",
+              "block w-full rounded-m3-xl border border-input bg-background px-3 py-2 text-sm text-foreground shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring",
               trailingIcon && "pr-9",
               invalid &&
                 "border-destructive focus:border-destructive focus:ring-destructive",
