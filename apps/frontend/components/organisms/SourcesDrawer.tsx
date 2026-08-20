@@ -1,0 +1,83 @@
+/**
+ * SourcesDrawer.tsx — Pure, controlled organism. Fase 6 (WU-7a), design.md Decisión 4.
+ *
+ * Renders the "Fuentes" panel (`1873:18764`, 489×916) over the existing
+ * `components/ui/sheet.tsx` (Radix `Dialog`). Fully controlled: `{ sources, open,
+ * onOpenChange }`. The caller (`ChatPanel`, Fase 7/WU-7b) owns WHICH message's sources
+ * are shown and WHEN it opens — this component neither fetches nor renders the
+ * "Fundamentado en N fuentes ›" affordance itself, because exactly ONE drawer is
+ * mounted at `ChatPanel`'s root (a Sheet is modal, so only one can be open at a time)
+ * while N messages each have their own affordance button.
+ *
+ * Cero fetch: `sources` is whatever the caller already has in memory
+ * (`msg.response.sources`); this reuses `SourceGroupList`/`groupSources`, the same pure
+ * helper `MessageBubble` already uses.
+ *
+ * Focus return on close (Escape or the X button): Radix's `Dialog.Content` (the modal
+ * variant `SheetContent` uses) ALWAYS calls `event.preventDefault()` on its own
+ * `onCloseAutoFocus` and then `context.triggerRef.current?.focus()` — but
+ * `context.triggerRef` is only populated by an actual `<SheetTrigger>` child, which this
+ * component deliberately does not render (no single trigger belongs to a drawer shared
+ * by every message). Left alone, closing the drawer would focus nothing. `SheetContent`
+ * forwards `onOpenAutoFocus`/`onCloseAutoFocus` straight to Radix's `Dialog.Content`, so
+ * this component captures `document.activeElement` at the exact moment Radix's own
+ * mount-autofocus event fires (before it moves focus into the dialog) and restores it
+ * at the exact moment Radix's own unmount-autofocus event fires — using the same public
+ * extension points Radix itself uses for a `<SheetTrigger>`, not a private ref hack.
+ * Verified by reading `@radix-ui/react-dialog` and `@radix-ui/react-focus-scope` source
+ * directly (this batch has no MCP access to Radix's docs either).
+ *
+ * Spec: answer-sources-drawer-opens-without-new-fetch,
+ *       source-drawer-card-exposes-rest-and-hover-focus-states
+ */
+
+"use client";
+
+import { useRef } from "react";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet";
+import { SourceGroupList } from "@/components/molecules/SourceGroupList";
+import type { QuerySource } from "@/types/api";
+
+export interface SourcesDrawerProps {
+  sources: QuerySource[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}
+
+export function SourcesDrawer({ sources, open, onOpenChange }: SourcesDrawerProps) {
+  const triggerRef = useRef<HTMLElement | null>(null);
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        className="shadow-m3-2 overflow-y-auto"
+        onOpenAutoFocus={() => {
+          // Do NOT preventDefault — Radix still moves focus into the dialog as usual.
+          // Just remember what had focus right before that happens (see file header).
+          triggerRef.current = document.activeElement as HTMLElement | null;
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          triggerRef.current?.focus();
+        }}
+      >
+        <SheetHeader>
+          <SheetTitle>Fuentes</SheetTitle>
+          <SheetDescription>
+            Estos son los fragmentos que la IA utilizó para construir la respuesta
+          </SheetDescription>
+        </SheetHeader>
+        <div className="mt-4">
+          {/* showHeading=false: the SheetTitle above already says "Fuentes" */}
+          <SourceGroupList sources={sources} showHeading={false} />
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}
