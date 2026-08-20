@@ -10,8 +10,8 @@
  * shown rather than its wording (wording lives in messages/*.json).
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
 import "@testing-library/jest-dom/vitest";
 
 // ---------------------------------------------------------------------------
@@ -93,5 +93,42 @@ describe("LoginPage — failure reason from the callback", () => {
     await renderLogin("error=no_access");
 
     expect(screen.getByRole("button")).toBeInTheDocument();
+  });
+});
+
+// -----------------------------------------------------------------------------
+// Dev auto-login bypass — corrective batch lote 8, finding G2.
+//
+// `NEXT_PUBLIC_DEV_AUTOLOGIN` is read into a MODULE-LEVEL const in
+// `app/(auth)/login/page.tsx` (`const DEV_AUTOLOGIN = process.env...`), evaluated
+// ONCE at import time — unlike `lib/auth/oidc.ts`'s own `_isDevAutoLogin()`, which
+// re-reads the env var on every call. The other tests in this file always import the
+// page with the env var unset, so `DEV_AUTOLOGIN` is frozen `false` for the whole
+// module-cache generation they share. Exercising the bypass branch requires setting
+// the env var BEFORE a fresh import — `vi.resetModules()` is what forces that
+// re-evaluation (and also re-runs the `@/lib/auth/oidc` mock factory above, so the
+// fresh `devAutoLogin` mock is grabbed and overridden after the reset, not before).
+// -----------------------------------------------------------------------------
+describe("LoginPage — dev auto-login destination (G2)", () => {
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_DEV_AUTOLOGIN;
+    vi.resetModules();
+  });
+
+  it("replaces to / on a successful auto-login — the same post-login destination as the real OIDC callback (lib/auth/oidc.ts::handleCallback), not /chat", async () => {
+    process.env.NEXT_PUBLIC_DEV_AUTOLOGIN = "true";
+    vi.resetModules();
+
+    const oidc = await import("@/lib/auth/oidc");
+    vi.mocked(oidc.devAutoLogin).mockResolvedValue(true);
+
+    searchParams = new URLSearchParams();
+    const { default: LoginPage } = await import("@/app/(auth)/login/page");
+    render(<LoginPage />);
+
+    await waitFor(() => {
+      expect(replaceMock).toHaveBeenCalledWith("/");
+    });
+    expect(replaceMock).not.toHaveBeenCalledWith("/chat");
   });
 });

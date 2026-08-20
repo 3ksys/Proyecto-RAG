@@ -32,7 +32,7 @@ export function ProjectSelector({
 }: ProjectSelectorProps) {
   if (projectIds.length === 0) {
     return (
-      <p className="text-sm text-gray-500 italic">
+      <p className="text-sm text-muted-foreground italic">
         No hay proyectos asignados
       </p>
     );
@@ -40,7 +40,7 @@ export function ProjectSelector({
 
   return (
     <select
-      className="rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+      className="rounded-md border border-input bg-background px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-ring"
       value={activeProjectId ?? ""}
       onChange={(e) => onSelect(e.target.value)}
       aria-label="Seleccionar proyecto"

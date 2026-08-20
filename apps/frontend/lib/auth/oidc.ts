@@ -209,13 +209,19 @@ export async function devRenew(): Promise<boolean> {
 /**
  * Handles the OIDC redirect callback (app/auth/callback page).
  * Exchanges the authorization code for an access token (PKCE).
- * On success: calls authStore.setSession(token) and navigates to /chat.
+ * On success: calls authStore.setSession(token) and navigates to / (inicio).
  * On failure: navigates to /login?error=<code> — see LoginErrorCode.
  *
- * It navigates to /chat ONLY when the store actually went 'authed'. Pushing /chat
- * with an 'anon' store is what created the infinite login loop: AuthGuard immediately
- * replaced back to /login, the IdP session was still valid so the next attempt came
- * straight back here, and nothing ever said why.
+ * It navigates to / ONLY when the store actually went 'authed'. Pushing the landing
+ * route with an 'anon' store is what created the infinite login loop: AuthGuard
+ * immediately replaced back to /login, the IdP session was still valid so the next
+ * attempt came straight back here, and nothing ever said why.
+ *
+ * frontend-auth (delta) MODIFIED requirement auth-callback-intercambia-code-por-token
+ * (figma-shell-home-migration Fase 8): the landing target moved from /chat to / —
+ * `/` is now the inicio module launcher, not a bare redirect, so the main entry flow
+ * lands there instead of mid-workflow in chat. Batches #2/#3 of the migration are
+ * free to change this again if the entry point moves once more.
  */
 export async function handleCallback(
   push: (path: string) => void = (path) => {
@@ -239,7 +245,7 @@ export async function handleCallback(
       return;
     }
 
-    push("/chat");
+    push("/");
   } catch (err) {
     // The code exchange itself failed — a DIFFERENT problem from a token without
     // claims, and it must not be collapsed into the same message.

@@ -8,14 +8,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import { useCan } from "@/lib/auth/useCan";
-
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" }))
-    .replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
-  const body = btoa(JSON.stringify(payload))
-    .replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
-  return `${header}.${body}.fake-signature`;
-}
+import { makeJwt } from "@/tests/unit/helpers/jwt";
 
 function makeJwtWithRole(projectId: string, role: string): string {
   return makeJwt({

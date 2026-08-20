@@ -1,9 +1,29 @@
 /**
  * UserMenuClient.test.tsx — Strict TDD (RED first).
  *
- * Tests: renders nothing when !isAuthed; avatar initial from name, from email
- * (no name), from sub (no name/email); clicking avatar opens menu and shows
- * email/display name; clicking "Cerrar sesión" calls logout once; click-outside closes.
+ * Tests: renders nothing when !isAuthed; avatar INITIALS (2 chars, Fase 6 task 6.5/6.12
+ * — `getInitial` -> `getInitials`) from name, from email (no name), from sub (no
+ * name/email); clicking avatar opens menu and shows email/display name; clicking
+ * "Cerrar sesión" calls logout once; click-outside closes.
+ *
+ * Lote 10 (corrective batch — product decisions D1/D2/D4/D5 from the Figma frame with
+ * the user menu OPEN):
+ *
+ * D1 — the menu is a NAVIGATION surface, not just an identity card. It gains a
+ * "Gestión de fuentes" entry (`/sources`). This is the RELOCATED C2 guard: the
+ * `AppSidebarClient.tsx` unconditional `/sources` link (4R finding C2) moved here — the
+ * shell must never lose its only route to `/sources` again. `Usuarios` / `Roles y
+ * permisos` are Figma-visible but DELIBERATELY DEFERRED to batch #5 (routes don't exist
+ * yet); NOT added here.
+ * D2 — `getDisplayName` now falls back to the email's local part, not the full address
+ * (see `lib/auth/displayName.ts`). This closes the duplicated-identity defect: before
+ * this batch, a nameless session showed the SAME full email string on both the primary
+ * and secondary line of the menu.
+ * D4 — "Cerrar sesión" is neutral (not `text-destructive`) and gains a trailing exit
+ * icon — logging out is not a destructive action.
+ * D5 — the avatar reuses the SAME M3 container pair the module-card icon chip already
+ * uses (`bg-secondary`/`text-secondary-foreground`, Secondary Container `#0d3750` on
+ * Secondary `#9fcbf2`), replacing the previous light-on-dark-text `bg-accent` fill.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -76,33 +96,60 @@ describe("UserMenuClient — unauthenticated", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Scenario: avatar initial derivation
+// Scenario: avatar initials derivation (2 chars — Fase 6 generalization)
 // ---------------------------------------------------------------------------
 
-describe("UserMenuClient — avatar initial", () => {
-  it("test_avatar_initial_from_name", () => {
+describe("UserMenuClient — avatar initials", () => {
+  it("test_avatar_initials_from_two_word_name", () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "María Rodríguez", email: "mr@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
+    expect(btn).toHaveTextContent("MR");
+  });
+
+  it("test_avatar_initials_from_name", () => {
     mockUseAuth.mockReturnValue(
       makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
     );
     render(<UserMenuClient />);
     const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
-    expect(btn).toHaveTextContent("A");
+    expect(btn).toHaveTextContent("AG");
   });
 
-  it("test_avatar_initial_from_email_when_no_name", () => {
+  it("test_avatar_initials_from_email_when_no_name", () => {
     mockUseAuth.mockReturnValue(
       makeAuthState({ email: "zeus@tekiio.com" })
     );
     render(<UserMenuClient />);
     const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
-    expect(btn).toHaveTextContent("Z");
+    expect(btn).toHaveTextContent("ZE");
   });
 
-  it("test_avatar_initial_from_sub_when_no_name_no_email", () => {
+  it("test_avatar_initials_from_sub_when_no_name_no_email", () => {
     mockUseAuth.mockReturnValue(makeAuthState({ sub: "mysub-user" }));
     render(<UserMenuClient />);
     const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
-    expect(btn).toHaveTextContent("M");
+    expect(btn).toHaveTextContent("MY");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario (D5): avatar reuses the module-card icon chip's M3 container pair
+// ---------------------------------------------------------------------------
+
+describe("UserMenuClient — avatar fill (D5)", () => {
+  it("test_avatar_uses_secondary_container_pair: bg-secondary/text-secondary-foreground, not the previous light bg-accent fill", () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    const btn = screen.getByRole("button", { name: /abrir menú de usuario/i });
+    expect(btn.className).toMatch(/\bbg-secondary\b/);
+    expect(btn.className).toMatch(/\btext-secondary-foreground\b/);
+    expect(btn.className).not.toMatch(/\bbg-accent\b/);
+    expect(btn.className).not.toMatch(/\btext-accent-foreground\b/);
   });
 });
 
@@ -143,6 +190,21 @@ describe("UserMenuClient — dropdown visibility", () => {
     const menu = screen.getByRole("menu");
     expect(within(menu).getByText("u-007")).toBeInTheDocument();
   });
+
+  it("test_dropdown_shows_email_local_part_as_primary_and_full_email_as_secondary_when_no_name (D2): the two lines are distinct strings, no duplicated identity", async () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ email: "sbenitez@mobeats.io" })
+    );
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    // Primary line: local part only, never the full address.
+    expect(within(menu).getByText("sbenitez")).toBeInTheDocument();
+    // Secondary line: still the full email — the two lines are distinct strings.
+    expect(within(menu).getByText("sbenitez@mobeats.io")).toBeInTheDocument();
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -164,6 +226,79 @@ describe("UserMenuClient — logout", () => {
     await userEvent.click(logoutBtn);
 
     expect(mockLogout).toHaveBeenCalledTimes(1);
+  });
+
+  it("test_cerrar_sesion_is_neutral_not_destructive (D4): logging out is not a destructive action — neutral colour, trailing exit icon", async () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const logoutBtn = screen.getByRole("menuitem", { name: /cerrar sesión/i });
+
+    expect(logoutBtn.className).not.toMatch(/text-destructive/);
+    expect(
+      within(logoutBtn).getByTestId("user-menu-logout-icon")
+    ).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Scenario (D1, relocated C2): "Gestión de fuentes" navigation entry
+// ---------------------------------------------------------------------------
+
+describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
+  it("test_user_menu_renders_gestion_de_fuentes_link: the shell always keeps a live route to /sources — relocated from AppSidebarClient", async () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    const sourcesLink = within(menu).getByRole("menuitem", {
+      name: /Gestión de fuentes/i,
+    });
+    expect(sourcesLink).toHaveAttribute("href", "/sources");
+    expect(
+      within(sourcesLink).getByTestId("user-menu-sources-icon")
+    ).toBeInTheDocument();
+  });
+
+  it("test_user_menu_does_not_render_usuarios_or_roles_entries_yet: Usuarios/Roles y permisos are deferred to batch #5 (routes do not exist yet)", async () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    expect(within(menu).queryByText(/^Usuarios$/i)).not.toBeInTheDocument();
+    expect(
+      within(menu).queryByText(/Roles y permisos/i)
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_user_menu_closes_after_clicking_gestion_de_fuentes (F1, review lote 12): the panel must not survive the client-side navigation to /sources — (app) is a shared route group, so app/(app)/layout.tsx -> AppTopBarClient -> UserMenuClient is NOT remounted by the transition, and a stale open===true would overlay the destination page", async () => {
+    mockUseAuth.mockReturnValue(
+      makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
+    );
+    render(<UserMenuClient />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /abrir menú de usuario/i })
+    );
+    const menu = screen.getByRole("menu");
+    const sourcesLink = within(menu).getByRole("menuitem", {
+      name: /Gestión de fuentes/i,
+    });
+
+    await userEvent.click(sourcesLink);
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
   });
 });
 

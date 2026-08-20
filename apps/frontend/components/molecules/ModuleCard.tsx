@@ -1,0 +1,81 @@
+/**
+ * ModuleCard.tsx — Pure molecule. Figma `1885:21495` `card modulos - inicio`.
+ *
+ * MOVED from `components/atoms/` (lote 13, finding #14 of the 4R readability
+ * follow-up): a link wrapper + icon chip + label + description + a trailing icon is
+ * several atoms combined, not a single indivisible UI primitive — it never belonged
+ * in `atoms/`. `ModuleCardList` (the molecule that renders one of these per visible
+ * module) now composes another molecule instead of a mis-tiered "atom".
+ *
+ * A link-card: icon chip + label + description, navigating to `href` when
+ * activated (click or keyboard) — both batch #1 modules point to `/chat`
+ * (decisión zanjada 7, design.md Decision 4). Uses `next/link` so keyboard
+ * activation (Enter on a focused link) works with zero extra wiring, the same
+ * way `AppNav`'s items do.
+ *
+ * `Property 1=Variant2` (`1885:21496`) is implemented as hover/focus — elevation
+ * `elevation-1` (design.md Decision 6, `boxShadow['m3-1']`) + outline emphasis via
+ * `ring`. This is an ASSUMPTION (design.md open question, tasks.md Riesgos): the
+ * orchestrator could not confirm the variant's actual fills/effects in Figma. If it
+ * turns out to be a "selected" or "compact" state instead, this component gains a
+ * prop — do not silently promote this assumption to a confirmed spec.
+ *
+ * Lote 9 (visual-fidelity correction against Figma `1868:2726`, no behaviour change):
+ * content is centred (`items-center text-center`, matching the frame's centred chip/
+ * title/description), the icon chip is a rounded SQUARE (`rounded-xl`, not a circle)
+ * filled with `bg-secondary`/`text-secondary-foreground` (Secondary Container, the
+ * closest existing token to the dark chip fill Figma renders — verified against
+ * `app/globals.css` before picking it; no new token, no colour literal), the title
+ * moves from `text-title-sm` to `text-headline-sm` (still `font-semibold`, and
+ * `headline-sm` bakes in no conflicting fontWeight of its own, so the two utilities
+ * never race for the same CSS property) and the description from `text-body-sm` to
+ * `text-body-md` — both bigger, matching the prompt's "card typography is larger"
+ * note. A trailing `ArrowRight` (lucide-react, already a dependency — zero new npm
+ * packages) is pinned to the bottom via `mt-auto` inside the card's fixed
+ * `min-h-[207px]` (Figma's own card height), reproducing the bottom-of-card arrow
+ * affordance the prior build was missing entirely.
+ *
+ * Spec requirement: module-card-navigates-to-chat
+ */
+
+import Link from "next/link";
+import { ArrowRight } from "lucide-react";
+import { cn } from "@/lib/utils";
+
+interface ModuleCardProps {
+  label: string;
+  description: string;
+  href: string;
+  icon: React.ReactNode;
+  className?: string;
+}
+
+export function ModuleCard({ label, description, href, icon, className }: ModuleCardProps) {
+  return (
+    <Link
+      href={href}
+      className={cn(
+        "flex min-h-[207px] flex-col items-center gap-3 rounded-2xl border border-border bg-card p-6 text-center",
+        "shadow-sm transition-shadow",
+        // Property 1=Variant2 assumption — see file header.
+        "hover:shadow-m3-1 hover:border-ring",
+        "focus-visible:outline-none focus-visible:shadow-m3-1 focus-visible:ring-2 focus-visible:ring-ring",
+        className
+      )}
+    >
+      <span
+        className="flex h-12 w-12 items-center justify-center rounded-xl bg-secondary text-secondary-foreground"
+        aria-hidden="true"
+      >
+        {icon}
+      </span>
+      <span className="text-headline-sm font-semibold text-foreground">{label}</span>
+      <span className="text-body-md text-muted-foreground">{description}</span>
+      <ArrowRight
+        aria-hidden="true"
+        data-testid="module-card-arrow"
+        className="mt-auto h-5 w-5 text-muted-foreground"
+      />
+    </Link>
+  );
+}

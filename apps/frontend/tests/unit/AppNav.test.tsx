@@ -90,4 +90,58 @@ describe("AppNav", () => {
     const sourcesLink = screen.getByRole("link", { name: /Fuentes/i });
     expect(sourcesLink).toHaveAttribute("aria-current", "page");
   });
+
+  // -------------------------------------------------------------------------
+  // Fase 6 (WU-6): generalization — `icon` and `orientation` are both OPTIONAL,
+  // default behavior (no icon, horizontal) must stay exactly as tested above.
+  // -------------------------------------------------------------------------
+
+  it("test_appnav_renders_optional_icon_per_item", () => {
+    const itemsWithIcons = [
+      {
+        href: "/chat",
+        label: "Chat",
+        icon: <span data-testid="chat-icon">i</span>,
+      },
+      { href: "/sources", label: "Fuentes" },
+    ];
+    render(<AppNav items={itemsWithIcons} activePath="/chat" />);
+
+    expect(screen.getByTestId("chat-icon")).toBeInTheDocument();
+    // The item without an icon prop still renders fine — icon is optional
+    expect(
+      screen.getByRole("link", { name: /Fuentes/i })
+    ).toBeInTheDocument();
+  });
+
+  it("test_appnav_defaults_to_horizontal_orientation_when_omitted", () => {
+    const { container } = render(
+      <AppNav items={defaultItems} activePath="/chat" />
+    );
+    const nav = container.querySelector("nav");
+    expect(nav?.className).toMatch(/flex-row|items-center/);
+    expect(nav?.className).not.toMatch(/flex-col/);
+  });
+
+  it("test_appnav_renders_vertical_orientation_when_requested", () => {
+    const { container } = render(
+      <AppNav
+        items={defaultItems}
+        activePath="/chat"
+        orientation="vertical"
+      />
+    );
+    const nav = container.querySelector("nav");
+    expect(nav?.className).toMatch(/flex-col/);
+    // Both links still render regardless of orientation
+    expect(screen.getAllByRole("link")).toHaveLength(2);
+  });
+
+  it("test_appnav_no_longer_uses_hardcoded_text_white_literal", () => {
+    render(<AppNav items={defaultItems} activePath="/chat" />);
+    const chatLink = screen.getByRole("link", { name: /Chat/i });
+    const sourcesLink = screen.getByRole("link", { name: /Fuentes/i });
+    expect(chatLink.className).not.toMatch(/text-white/);
+    expect(sourcesLink.className).not.toMatch(/text-white/);
+  });
 });

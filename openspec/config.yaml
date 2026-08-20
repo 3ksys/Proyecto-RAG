@@ -35,6 +35,13 @@ testing:
     linter: true        # ruff
     type_checker: true  # mypy strict
     formatter: true     # ruff format
+  frontend:
+    reason: apps/frontend es 100% Next.js + Vitest + Playwright — el runner de arriba (uv run pytest) es exclusivo del backend
+    detected: 2026-08-19
+    test_runner: "npm run test"     # Vitest, ejecutado desde apps/frontend
+    typecheck: "npm run typecheck"  # tsc --noEmit, ejecutado desde apps/frontend
+    lint: "npm run lint"            # next lint, ejecutado desde apps/frontend
+    e2e: "npm run test:e2e"         # Playwright, ejecutado desde apps/frontend
 
 rules:
   proposal:

@@ -2,39 +2,78 @@
  * UserMenuClient.tsx — Logged-in user indicator + logout, client component.
  *
  * Reads useAuth(); if !isAuthed → returns null (nothing rendered).
- * Shows a circular avatar button with the initial of (name ?? email ?? sub).
- * Clicking toggles a dropdown (align-right) showing display name, email, + logout.
+ * Shows a circular avatar button with the two-character INITIALS of
+ * (name ?? email local part ?? sub) (Fase 6 task 6.12 — `getInitial` -> `getInitials`,
+ * avatar "MR" per Figma's render). Clicking toggles a dropdown (align-right) showing
+ * display name, email, a "Gestión de fuentes" navigation entry, and logout.
  *
  * Design constraints:
  *  - Self-contained: useState + useRef + useEffect (no external dropdown lib)
  *  - No new dependencies (no shadcn add, no new radix pkg)
- *  - Styled with Tekiio tokens: avatar bg-accent on navy header; dropdown bg-popover
+ *  - Styled with Tekiio tokens: dropdown bg-popover
  *  - Accessible: button, aria-expanded, aria-haspopup="menu", role="menu", focus-visible
  *  - Escape-to-close, click-outside closes
  *
- * Spec: T1-20 + user-menu task (feat/frontend-user-menu)
+ * `getDisplayName` is imported from `lib/auth/displayName.ts` (Fase 6 task 6.12) so
+ * this component and the shell topbar (`UserIdentityBlock`) never fork their own
+ * copy of the same derivation (design.md Decision 3).
+ *
+ * Lote 10 (corrective batch — the Figma frame with the user menu OPEN revealed it is a
+ * NAVIGATION surface, not just an identity card):
+ *
+ * D1 — the menu gains a "Gestión de fuentes" entry (`/sources`, leading `FileSearch`
+ * icon). This RELOCATES the 4R finding-C2 guard that used to live on
+ * `AppSidebarClient.tsx`'s unconditional `/sources` link — the Figma sidebar carries
+ * ONLY the two modules, so that link moved here instead of being deleted outright. The
+ * Figma frame also shows `Usuarios` and `Roles y permisos` in this same menu, but their
+ * routes do not exist yet (they land with batches #4/#5) — DELIBERATELY NOT ADDED here;
+ * a menu item pointing at a 404 is worse than an absent one.
+ * D3 — role gating of this menu is explicitly NOT done in this batch (product
+ * decision): every authenticated user sees "Gestión de fuentes" regardless of role,
+ * pending batches #4/#5. Known, temporary, documented — not an oversight.
+ * D4 — "Cerrar sesión" is neutral (`text-destructive` removed) with a trailing `LogOut`
+ * icon — logging out is not a destructive action.
+ * D5 — the avatar reuses the SAME M3 container pair the module-card icon chip already
+ * uses (`bg-secondary`/`text-secondary-foreground`), replacing the previous
+ * light-on-dark-text `bg-accent`/`text-accent-foreground` fill — two consistent
+ * treatments instead of a third ad-hoc one, verified >=4.5:1 in `token-contrast.test.ts`.
+ *
+ * Lote 12 (correctivo, `review-reliability` F1) — the "Gestión de fuentes" link now
+ * closes the menu on click (`onClick={() => setOpen(false)}`). Before this, the only
+ * auto-close paths were click-outside and Escape; a same-route-group client-side
+ * transition (`/sources` shares `(app)` with every other page) does NOT remount
+ * `app/(app)/layout.tsx` -> `AppTopBarClient` -> `UserMenuClient`, so `open === true`
+ * survived the navigation and the dropdown overlaid the destination page. Guarded by
+ * `test_user_menu_closes_after_clicking_gestion_de_fuentes`.
+ *
+ * Spec: T1-20 + user-menu task (feat/frontend-user-menu); frontend-app-shell
+ * `navbar-replaces-legacy-header`
  */
 
 "use client";
 
 import { useState, useEffect, useRef } from "react";
+import Link from "next/link";
+import { FileSearch, LogOut } from "lucide-react";
 import { useAuth } from "@/lib/auth/useAuth";
+import { getDisplayName } from "@/lib/auth/displayName";
 
 /**
- * Derive the one-character avatar initial.
- * Priority: name → email → sub (always defined).
+ * Derive the two-character avatar initials from a display string.
+ *
+ * Two-or-more words (a name): first letter of the first two words (e.g.
+ * "María Rodríguez" -> "MR"). A single "word" (an email local part, a sub, or a
+ * one-word name): its first two characters (e.g. "zeus@tekiio.com" -> "ZE").
  */
-function getInitial(name?: string, email?: string, sub?: string): string {
-  const source = name ?? email ?? sub ?? "?";
-  return source.charAt(0).toUpperCase();
-}
+function getInitials(displayName: string): string {
+  const trimmed = displayName.trim();
+  if (!trimmed) return "?";
 
-/**
- * Derive the display label shown in the dropdown header.
- * Priority: name → email → sub.
- */
-function getDisplayName(name?: string, email?: string, sub?: string): string {
-  return name ?? email ?? sub ?? "";
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length >= 2) {
+    return (words[0].charAt(0) + words[1].charAt(0)).toUpperCase();
+  }
+  return trimmed.slice(0, 2).toUpperCase();
 }
 
 export function UserMenuClient() {
@@ -75,8 +114,8 @@ export function UserMenuClient() {
 
   if (!isAuthed || !claims) return null;
 
-  const initial = getInitial(claims.name, claims.email, claims.sub);
   const displayName = getDisplayName(claims.name, claims.email, claims.sub);
+  const initials = getInitials(displayName);
 
   return (
     <div ref={containerRef} className="relative">
@@ -88,16 +127,17 @@ export function UserMenuClient() {
         aria-haspopup="menu"
         aria-label="Abrir menú de usuario"
         className={[
-          // Circle: teal/accent background on the navy header
+          // Circle: Secondary Container pair (D5) — same treatment as the module-card
+          // icon chip (`ModuleCard.tsx`), not a third ad-hoc fill.
           "w-8 h-8 rounded-full flex items-center justify-center",
-          "bg-accent text-accent-foreground",
+          "bg-secondary text-secondary-foreground",
           "font-semibold text-sm select-none cursor-pointer",
           // Focus ring
           "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
           "focus-visible:ring-accent focus-visible:ring-offset-nav",
         ].join(" ")}
       >
-        {initial}
+        {initials}
       </button>
 
       {/* Dropdown panel */}
@@ -128,8 +168,33 @@ export function UserMenuClient() {
             )}
           </div>
 
-          {/* Logout */}
+          {/* Gestión de fuentes — D1, relocated C2 guard (see file header) */}
           <div className="px-2 pt-2">
+            <Link
+              href="/sources"
+              role="menuitem"
+              onClick={() => setOpen(false)}
+              className={[
+                "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                "text-popover-foreground hover:bg-accent/10",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "cursor-pointer",
+              ].join(" ")}
+            >
+              <FileSearch
+                className="h-4 w-4"
+                aria-hidden="true"
+                data-testid="user-menu-sources-icon"
+              />
+              Gestión de fuentes
+            </Link>
+          </div>
+
+          {/* Separator — D1: matches the Figma menu's divider above "Cerrar sesión" */}
+          <div className="my-1 border-t border-border" />
+
+          {/* Logout — D4: neutral colour (not destructive), trailing exit icon */}
+          <div className="px-2 pb-2">
             <button
               type="button"
               role="menuitem"
@@ -137,13 +202,18 @@ export function UserMenuClient() {
                 void logout();
               }}
               className={[
-                "w-full text-left text-sm px-2 py-1.5 rounded",
-                "text-destructive hover:bg-destructive/10",
-                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-destructive",
+                "w-full flex items-center justify-between gap-2 text-left text-sm px-2 py-1.5 rounded",
+                "text-popover-foreground hover:bg-accent/10",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 "cursor-pointer",
               ].join(" ")}
             >
               Cerrar sesión
+              <LogOut
+                className="h-4 w-4"
+                aria-hidden="true"
+                data-testid="user-menu-logout-icon"
+              />
             </button>
           </div>
         </div>

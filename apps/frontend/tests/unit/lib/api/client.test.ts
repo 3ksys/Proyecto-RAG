@@ -17,6 +17,7 @@ import {
   ApiTimeoutError,
   DEFAULT_TIMEOUT_MS,
 } from "@/lib/api/client";
+import { makeJwt } from "@/tests/unit/helpers/jwt";
 
 // ---------------------------------------------------------------------------
 // Mock oidc silentRenew — we don't want real network calls
@@ -30,27 +31,11 @@ vi.mock("@/lib/auth/oidc", () => ({
   handleCallback: vi.fn(),
 }));
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" }))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  const body = btoa(JSON.stringify(payload))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  return `${header}.${body}.fake-signature`;
-}
-
 const VALID_JWT = makeJwt({
   sub: "u-1",
   org_id: "org-1",
   project_ids: ["p-1"],
-  roles: { "p-1": "analyst" },
+  roles_json: JSON.stringify({ "p-1": "analyst" }),
   jti: "jti-xyz",
   exp: 9999999999,
 });

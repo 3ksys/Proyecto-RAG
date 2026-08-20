@@ -12,6 +12,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { authStore } from "@/stores/authStore";
+import { makeJwt } from "@/tests/unit/helpers/jwt";
 
 // ---------------------------------------------------------------------------
 // Mock oidc-client-ts
@@ -42,27 +43,11 @@ vi.mock("oidc-client-ts", () => {
   };
 });
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" }))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  const body = btoa(JSON.stringify(payload))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  return `${header}.${body}.fake-signature`;
-}
-
 const VALID_JWT = makeJwt({
   sub: "u-1",
   org_id: "org-1",
   project_ids: ["p-1"],
-  roles: { "p-1": "analyst" },
+  roles_json: JSON.stringify({ "p-1": "analyst" }),
   jti: "jti-xyz",
   exp: 9999999999,
 });
@@ -71,7 +56,7 @@ const NEW_JWT = makeJwt({
   sub: "u-1",
   org_id: "org-1",
   project_ids: ["p-1"],
-  roles: { "p-1": "analyst" },
+  roles_json: JSON.stringify({ "p-1": "analyst" }),
   jti: "jti-new",
   exp: 9999999998,
 });
@@ -127,8 +112,12 @@ describe("handleCallback", () => {
     expect(setSessionSpy).toHaveBeenCalledWith(VALID_JWT);
   });
 
-  // Scenario: handleCallback redirige a /chat tras exito
-  it("test_handle_callback_redirects_to_chat_on_success", async () => {
+  // Scenario: handleCallback redirige a / tras exito
+  // frontend-auth (delta) MODIFIED requirement auth-callback-intercambia-code-por-token:
+  // the post-login landing moved from /chat to / (figma-shell-home-migration Fase 8) — /
+  // is now the inicio module launcher, not a bare redirect, so the main entry flow must
+  // land there instead of mid-workflow in chat.
+  it("test_handle_callback_redirects_to_home_on_success", async () => {
     mockSigninRedirectCallback.mockResolvedValueOnce({
       id_token: VALID_JWT,
       profile: { sub: "u-1" },
@@ -139,7 +128,7 @@ describe("handleCallback", () => {
     const { handleCallback } = await import("@/lib/auth/oidc");
     await handleCallback(pushMock);
 
-    expect(pushMock).toHaveBeenCalledWith("/chat");
+    expect(pushMock).toHaveBeenCalledWith("/");
   });
 
   // Scenario: handleCallback limpia el store y redirige a /login en error

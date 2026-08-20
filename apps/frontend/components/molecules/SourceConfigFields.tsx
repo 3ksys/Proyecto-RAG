@@ -77,7 +77,7 @@ interface FieldProps {
 function Field({ name, label, value = "", onChange, placeholder }: FieldProps) {
   return (
     <div className="flex flex-col gap-1">
-      <label htmlFor={`field-${name}`} className="text-sm font-medium text-gray-700">
+      <label htmlFor={`field-${name}`} className="text-sm font-medium text-foreground">
         {label}
       </label>
       <input
@@ -87,7 +87,7 @@ function Field({ name, label, value = "", onChange, placeholder }: FieldProps) {
         value={value}
         onChange={onChange}
         placeholder={placeholder ?? label}
-        className="block w-full rounded-md border border-gray-300 px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+        className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
       />
     </div>
   );
@@ -183,7 +183,7 @@ export function SourceConfigFields({
       return (
         <div className="flex flex-col gap-3">
           <div className="flex flex-col gap-1">
-            <label htmlFor="field-content_type" className="text-sm font-medium text-gray-700">
+            <label htmlFor="field-content_type" className="text-sm font-medium text-foreground">
               Tipo de contenido
             </label>
             <select
@@ -192,7 +192,7 @@ export function SourceConfigFields({
               value={values["content_type"] ?? ""}
               onChange={handleContentTypeChange}
               disabled={formats.length === 0 || formatsLoading}
-              className="block w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 disabled:cursor-not-allowed disabled:opacity-60"
+              className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
             >
               {/* D13 safety net: an option matching "" is now STRUCTURAL,
                   not conditional on an empty registry, so an undetermined
@@ -221,7 +221,7 @@ export function SourceConfigFields({
           </div>
 
           <div className="flex flex-col gap-1">
-            <label htmlFor="field-file" className="text-sm font-medium text-gray-700">
+            <label htmlFor="field-file" className="text-sm font-medium text-foreground">
               Archivo
             </label>
             <input
@@ -229,7 +229,7 @@ export function SourceConfigFields({
               name="file"
               type="file"
               onChange={handleFileInputChange}
-              className="block w-full text-sm text-gray-700 file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-2 file:text-sm file:font-medium file:text-primary hover:file:bg-primary/20"
+              className="block w-full text-sm text-foreground file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-2 file:text-sm file:font-medium file:text-primary hover:file:bg-primary/20"
             />
             {selectedFileName && (
               <p className="text-xs text-muted-foreground">Archivo elegido: {selectedFileName}</p>

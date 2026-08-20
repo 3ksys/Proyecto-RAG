@@ -71,10 +71,24 @@ const config: Config = {
         md: "calc(var(--radius) - 2px)",
         sm: "calc(var(--radius) - 4px)",
         xl: "calc(var(--radius) + 4px)",
+        "2xl": "calc(var(--radius) + 12px)",
       },
       fontFamily: {
         sans: ["var(--font-sans)", "system-ui", "sans-serif"],
         display: ["var(--font-display)", "sans-serif"],
+      },
+      fontSize: {
+        "headline-md": ["1.75rem", { lineHeight: "2.25rem" }],
+        "headline-sm": ["1.5rem", { lineHeight: "2rem" }],
+        "title-sm": ["0.875rem", { lineHeight: "1.25rem", fontWeight: "600" }],
+        "body-lg": ["1rem", { lineHeight: "1.5rem", fontWeight: "400" }],
+        "body-md": ["0.875rem", { lineHeight: "1.25rem", fontWeight: "400" }],
+        "body-sm": ["0.75rem", { lineHeight: "1rem", fontWeight: "400" }],
+        "label-lg": ["0.875rem", { lineHeight: "1.25rem", fontWeight: "500" }],
+        "label-md": ["0.75rem", { lineHeight: "1rem", fontWeight: "500" }],
+      },
+      boxShadow: {
+        "m3-1": "0 1px 3px 1px #00000026, 0 1px 2px 0 #0000004D",
       },
       keyframes: {
         "accordion-down": {

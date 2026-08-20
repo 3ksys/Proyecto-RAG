@@ -336,7 +336,7 @@ export function CreateSourceForm() {
   // No project selected yet — prompt the user to select one first
   if (!activeProjectId) {
     return (
-      <p className="text-sm text-gray-500 italic">
+      <p className="text-sm text-muted-foreground italic">
         Seleccioná un proyecto para continuar.
       </p>
     );
@@ -345,7 +345,7 @@ export function CreateSourceForm() {
   // RBAC: viewer cannot see the form at all (only shown when a project IS selected)
   if (!canWrite) {
     return (
-      <p className="text-sm text-gray-500">
+      <p className="text-sm text-muted-foreground">
         No tenés permisos para crear fuentes en este proyecto.
       </p>
     );
@@ -610,25 +610,25 @@ export function CreateSourceForm() {
 
   return (
     <div className="mx-auto max-w-lg">
-      <h2 className="mb-4 text-lg font-semibold text-gray-900">Crear fuente</h2>
+      <h2 className="mb-4 text-lg font-semibold text-foreground">Crear fuente</h2>
 
       {/* Success: show queued result WITHOUT polling */}
       {activeIsSuccess && activeData && (
         <div
-          className="mb-4 rounded-md border border-green-200 bg-green-50 p-4"
+          className="mb-4 rounded-md border border-success/30 bg-success/10 p-4"
           role="status"
         >
-          <p className="text-sm font-medium text-green-800">
+          <p className="text-sm font-medium text-success">
             Fuente creada correctamente
           </p>
-          <p className="mt-1 text-sm text-green-700">
+          <p className="mt-1 text-sm text-success">
             ID: <span className="font-mono">{activeData.source_id}</span>
           </p>
-          <p className="mt-1 text-sm text-green-700">
+          <p className="mt-1 text-sm text-success">
             Estado:{" "}
             <span className="font-mono font-medium">{activeData.status}</span>{" "}
             {activeData.status === "queued" && (
-              <span className="text-xs text-green-600">(En cola)</span>
+              <span className="text-xs text-success">(En cola)</span>
             )}
           </p>
         </div>
@@ -637,7 +637,7 @@ export function CreateSourceForm() {
       <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4" data-testid="create-source-form">
         {/* Name field */}
         <div className="flex flex-col gap-1">
-          <label htmlFor="source-name" className="text-sm font-medium text-gray-700">
+          <label htmlFor="source-name" className="text-sm font-medium text-foreground">
             Nombre / Name
           </label>
           <input
@@ -648,10 +648,10 @@ export function CreateSourceForm() {
             onChange={(e) => setName(e.target.value)}
             placeholder="Nombre de la fuente"
             aria-label="Name"
-            className="block w-full rounded-md border border-input px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
+            className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
           />
           {errors["name"] && (
-            <p className="text-xs text-red-600" role="alert">
+            <p className="text-xs text-destructive" role="alert">
               {errors["name"]}
             </p>
           )}
@@ -676,7 +676,7 @@ export function CreateSourceForm() {
         {/* Config field errors */}
         {REQUIRED_CONFIG_FIELDS[sourceType].map((field) =>
           errors[field] ? (
-            <p key={field} className="text-xs text-red-600" role="alert">
+            <p key={field} className="text-xs text-destructive" role="alert">
               {errors[field]}
             </p>
           ) : null
@@ -684,7 +684,7 @@ export function CreateSourceForm() {
 
         {/* manual: file-presence error (the file lives outside REQUIRED_CONFIG_FIELDS) */}
         {isManual && errors["file"] && (
-          <p className="text-xs text-red-600" role="alert">
+          <p className="text-xs text-destructive" role="alert">
             {errors["file"]}
           </p>
         )}

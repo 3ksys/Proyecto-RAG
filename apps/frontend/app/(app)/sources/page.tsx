@@ -44,11 +44,11 @@ function SourcesPageContent() {
 
   return (
     <main className="flex min-h-screen flex-col p-8">
-      <h1 className="mb-6 text-2xl font-bold text-gray-900">Gestión de fuentes</h1>
+      <h1 className="mb-6 text-2xl font-bold text-foreground">Gestión de fuentes</h1>
 
       {/* Project selector — populated from JWT claims, mirrors chat/page.tsx */}
       <section aria-label="Selección de proyecto" className="mb-6">
-        <label className="block text-sm font-medium text-gray-700 mb-1">
+        <label className="block text-sm font-medium text-foreground mb-1">
           Proyecto activo
         </label>
         <ProjectSelector

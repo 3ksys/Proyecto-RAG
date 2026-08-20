@@ -36,6 +36,19 @@ export interface LoginAsOptions {
  * jwtDecode reads the base64url-decoded payload — it does NOT verify the signature.
  * We build a minimal RS256-shaped token: header.payload.fakesig
  * Claims mirror the frozen `Claims` type in types/api.ts.
+ *
+ * Pre-existing bug fixed here (figma-shell-home-migration Fase 9): the realm + the
+ * backend (`_parse_roles`) emit the claim as `roles_json` — a JSON STRING (e.g.
+ * '{"proj-1":"analyst"}') — NOT an object `roles`. `authStore.setSession` ONLY reads
+ * `decoded.roles_json` (see stores/authStore.ts) and never `decoded.roles`, so a mock
+ * token built with a bare `roles` object always decoded to `claims.roles = {}`. This
+ * was silently swallowing every RBAC-gated E2E assertion — surfaced when Fase 9's new
+ * `shell-and-home.spec.ts` was the first suite to depend on role-scoped rendering
+ * (module visibility, role label) end-to-end. Confirmed pre-existing and NOT caused by
+ * this batch: `analyst_ve_control_alta_source` (analyst-flow.spec.ts) and
+ * `login_programatico_configura_claims_por_rol` (token-storage.spec.ts) were ALREADY
+ * red before this fix — same root cause Task A fixed for the unit-test fixtures in
+ * `tests/unit/lib/auth/useCan.test.ts` (batch #3).
  */
 export function buildMockJwt(options: LoginAsOptions): string {
   const {
@@ -52,7 +65,7 @@ export function buildMockJwt(options: LoginAsOptions): string {
     sub,
     org_id: orgId,
     project_ids: [projectId],
-    roles: { [projectId]: role },
+    roles_json: JSON.stringify({ [projectId]: role }),
     jti,
     exp: now + 86400, // 24 hours — genuinely outlasts any suite run; silent-renew never arms mid-suite
     iat: now,

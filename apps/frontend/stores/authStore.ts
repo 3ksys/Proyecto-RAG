@@ -128,6 +128,13 @@ export function createAuthStore() {
       // JSON (p.ej. '{"proj-1":"analyst"}'), NO un objeto `roles`. Hay que parsearlo; si se
       // lee decoded.roles queda SIEMPRE {} → useCan() niega todo → los controles de WRITE
       // quedan invisibles (analyst-local no puede escribir). Parseo defensivo (fail-closed).
+      //
+      // 4R correction transaction (finding C3): fail-closed (roles={}) is the correct
+      // behavior on a malformed claim — but this used to do it in complete silence (a bare
+      // comment, no console.*), which is part of what turned a misprovisioned session into
+      // an operator-invisible dead end. console.warn here is consistent with the existing
+      // logged path below (rehydrateFromSessionStorage -> console.error) without changing
+      // the fail-closed outcome itself.
       let roles: Record<string, string> = {};
       const rolesJson = decoded.roles_json;
       if (typeof rolesJson === "string") {
@@ -137,9 +144,16 @@ export function createAuthStore() {
             roles = Object.fromEntries(
               Object.entries(parsed).map(([k, v]) => [String(k), String(v)]),
             );
+          } else {
+            console.warn(
+              `[auth] roles_json claim parsed to a non-object value, discarded (fail-closed, roles={}): ${rolesJson}`,
+            );
           }
         } catch {
           // claim malformado → sin roles (fail-closed)
+          console.warn(
+            `[auth] roles_json claim is malformed JSON, discarded (fail-closed, roles={}): ${rolesJson}`,
+          );
         }
       }
 

@@ -10,8 +10,10 @@ import { login, devAutoLogin, type LoginErrorCode } from "@/lib/auth/oidc";
  * Design §2: token logic lives in lib/auth/, NOT in components.
  *
  * DEV/DEMO bypass: when NEXT_PUBLIC_DEV_AUTOLOGIN === "true", auto-authenticates
- * with the seeded local user (no interactive Keycloak screen) and lands on /chat.
- * Falls back to the manual button if the auto-login fails. Off by default.
+ * with the seeded local user (no interactive Keycloak screen) and lands on / (the
+ * same post-login destination as the real OIDC callback — lib/auth/oidc.ts's
+ * handleCallback). Falls back to the manual button if the auto-login fails. Off by
+ * default.
  */
 const DEV_AUTOLOGIN = process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true";
 
@@ -59,7 +61,7 @@ export default function LoginPage() {
       const ok = await devAutoLogin();
       if (cancelled) return;
       if (ok) {
-        router.replace("/chat");
+        router.replace("/");
       } else {
         setAutoLoginFailed(true);
       }
@@ -79,7 +81,7 @@ export default function LoginPage() {
           aria-label="Iniciando sesión automáticamente"
         >
           <div className="animate-spin mx-auto h-8 w-8 rounded-full border-4 border-primary border-t-transparent" />
-          <p className="mt-4 text-gray-600">Iniciando sesión…</p>
+          <p className="mt-4 text-muted-foreground">Iniciando sesión…</p>
         </div>
       </main>
     );
@@ -92,7 +94,7 @@ export default function LoginPage() {
         {errorKey && (
           <p
             role="alert"
-            className="mx-auto mb-4 max-w-sm rounded border border-red-300 bg-red-50 px-4 py-2 text-sm text-red-800"
+            className="mx-auto mb-4 max-w-sm rounded border border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive"
           >
             {t(errorKey)}
           </p>
