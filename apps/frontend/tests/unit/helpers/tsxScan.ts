@@ -28,6 +28,16 @@ export const EXCLUDED_DIRS = new Set([
 
 /** Recursively collects .tsx files under apps/frontend, skipping build/test/dependency dirs. */
 export function collectTsxFiles(dir: string): string[] {
+  return collectFilesByExtensions(dir, [".tsx"]);
+}
+
+/**
+ * Recursively collects files whose name ends with any of `extensions` under `dir`,
+ * skipping the same build/test/dependency dirs `collectTsxFiles` skips (batch #2a,
+ * design.md Decision 1 — the no-light-mode-tokens guard scans `.tsx`/`.ts`/`.css`,
+ * not just `.tsx`, so it needs this generic form instead of duplicating the walk).
+ */
+export function collectFilesByExtensions(dir: string, extensions: string[]): string[] {
   const entries = readdirSync(dir);
   let files: string[] = [];
   for (const entry of entries) {
@@ -35,8 +45,8 @@ export function collectTsxFiles(dir: string): string[] {
     const full = join(dir, entry);
     const stat = statSync(full);
     if (stat.isDirectory()) {
-      files = files.concat(collectTsxFiles(full));
-    } else if (entry.endsWith(".tsx")) {
+      files = files.concat(collectFilesByExtensions(full, extensions));
+    } else if (extensions.some((ext) => entry.endsWith(ext))) {
       files.push(full);
     }
   }

@@ -3,10 +3,14 @@
  *
  * `components/ui/text-field.tsx` is a NEW primitive (no Radix counterpart) built from
  * Figma's text-field structure (`1873:18829`): label, content, optional trailing icon,
- * optional supporting text. Landed with adoption DEFERRED (design.md Decision 2) — the
- * six hand-rolled input call sites are NOT touched in this batch.
+ * optional supporting text. Landed with adoption DEFERRED (design.md Decision 2).
  *
- * Spec requirement: textfield-primitive-lands-adoption-deferred
+ * Fase 4 (WU-5) adopted `TextField` in `ChatComposer.tsx` (D5) — it left the deferred list
+ * below. `ChatPanel`, `CreateSourceForm`, `SourceConfigFields`, `DocumentsSidebar` and
+ * `DocSearchInput` remain hand-rolled; the last two are deleted in Fase 8 (WU-8/D1), which
+ * trims them from the list in the same unit as the deletion.
+ *
+ * Spec requirement: textfield-primitive-lands-adoption-deferred (MODIFIED)
  */
 
 import { readFileSync } from "fs";
@@ -84,34 +88,95 @@ describe("TextField", () => {
     expect(ref.current).toBeInstanceOf(HTMLInputElement);
     expect(ref.current).toBe(screen.getByLabelText("Con ref"));
   });
+
+  // Scenario: la opcion oculta el label visualmente sin perder el nombre accesible
+  // _Verificacion vitest:_ test_text_field_hides_label_visually_while_preserving_accessible_name
+  it("test_text_field_hides_label_visually_while_preserving_accessible_name", () => {
+    render(<TextField label="Pregunta" labelHidden />);
+
+    const input = screen.getByRole("textbox", { name: /pregunta/i });
+    expect(input).toBeInTheDocument();
+
+    const label = screen.getByText("Pregunta");
+    expect(label.tagName).toBe("LABEL");
+    expect(label.className).toMatch(/sr-only/);
+  });
+
+  it("test_text_field_label_stays_visible_by_default_when_labelHidden_is_omitted", () => {
+    render(<TextField label="Nombre" />);
+
+    const label = screen.getByText("Nombre");
+    expect(label.className).not.toMatch(/sr-only/);
+  });
 });
 
 // ---------------------------------------------------------------------------
-// Scenario: los inputs artesanales existentes quedan intactos (adopción diferida)
-// _Verificacion vitest:_ test_text_field_primitive_not_imported_by_legacy_inputs
+// Scenario: los call sites artesanales restantes quedan intactos
+// _Verificacion vitest:_ test_text_field_primitive_not_imported_by_remaining_legacy_inputs
 // ---------------------------------------------------------------------------
 
-/** The six hand-rolled input call sites `TextField` MUST NOT be adopted by yet. */
+/**
+ * The remaining hand-rolled input call sites `TextField` MUST NOT be adopted by yet.
+ *
+ * The list shrinks in this batch for three independent reasons (design.md/spec.md,
+ * requirement `textfield-primitive-lands-adoption-deferred`, MODIFIED): `ChatComposer.tsx`
+ * left it in Fase 4 (WU-5) because it adopted `TextField` (D5); `DocumentsSidebar.tsx` and
+ * `DocSearchInput.tsx` leave it here in Fase 8 (WU-8) because D1 deletes both files
+ * outright — not because they migrated; and `ChatPanel.tsx` leaves because its entry was
+ * VACUOUS from the start (RELI-003 review finding RELI-006) — that file renders no input
+ * at all, its composer field has always lived in `ChatComposer.tsx`. Verified against
+ * e973a9e: zero `<input`/`TextField` matches in ChatPanel.tsx before this batch either.
+ *
+ * 6 original entries − 1 migrated − 2 deleted − 1 vacuous = the 2 that remain:
+ * `CreateSourceForm.tsx` and `SourceConfigFields.tsx`. The companion guard
+ * `test_every_legacy_input_entry_actually_has_a_hand_rolled_input` keeps a vacuous entry
+ * from creeping back in.
+ *
+ * Spec: textfield-primitive-lands-adoption-deferred (MODIFIED)
+ */
 const LEGACY_INPUT_FILES = [
-  "components/organisms/ChatPanel.tsx",
-  "components/organisms/ChatComposer.tsx",
   "components/organisms/CreateSourceForm.tsx",
   "components/molecules/SourceConfigFields.tsx",
-  "components/organisms/DocumentsSidebar.tsx",
-  "components/molecules/DocSearchInput.tsx",
 ];
 
 describe("TextField adoption deferred", () => {
-  it("test_text_field_primitive_not_imported_by_legacy_inputs", () => {
+  it("test_text_field_primitive_not_imported_by_remaining_legacy_inputs", () => {
     const offenders: string[] = [];
 
     for (const relPath of LEGACY_INPUT_FILES) {
-      const content = readFileSync(resolve(ROOT, relPath), "utf-8");
+      // A listed file that no longer exists would be a stale LEGACY_INPUT_FILES entry —
+      // this guard MUST report the gap as a clean assertion failure, not crash with an
+      // uncaught fs exception pointing nowhere near the actual cause (Fase 0/WU-1 fix,
+      // exercised for real by D1's deletions until this batch trimmed the list).
+      let content: string;
+      try {
+        content = readFileSync(resolve(ROOT, relPath), "utf-8");
+      } catch {
+        offenders.push(`${relPath} (file not found — stale LEGACY_INPUT_FILES entry)`);
+        continue;
+      }
       if (/text-field|TextField/.test(content)) {
         offenders.push(relPath);
       }
     }
 
     expect(offenders).toEqual([]);
+  });
+
+  it("test_every_legacy_input_entry_actually_has_a_hand_rolled_input: an entry whose file renders no input asserts nothing, so the list cannot be read as an inventory of adoption debt (RELI-006)", () => {
+    // This guard is INVERTED: it enforces NON-adoption. An entry for a file that has no
+    // hand-rolled input can never fail for the reason its name declares, and it misleads
+    // anyone reading the list as remaining migration work. `ChatPanel.tsx` was such an
+    // entry from the moment the list was written — its input has always lived in
+    // `ChatComposer.tsx`, which adopted `TextField` in Fase 4 (verified against e973a9e:
+    // zero `<input`/`TextField` matches in ChatPanel.tsx before this batch too).
+    const vacuous: string[] = [];
+    for (const relPath of LEGACY_INPUT_FILES) {
+      const content = readFileSync(resolve(ROOT, relPath), "utf-8");
+      if (!/<input/.test(content)) {
+        vacuous.push(`${relPath} (renders no input — the entry asserts nothing)`);
+      }
+    }
+    expect(vacuous).toEqual([]);
   });
 });
