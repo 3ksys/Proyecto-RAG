@@ -1,12 +1,12 @@
 /**
  * displayName.test.ts — WU-4 (Fase 4)
  *
- * Extracted from `UserMenuClient.tsx`'s inline `getDisplayName` so the topbar
+ * Extracted from `UserMenuClient.tsx`'s (former) inline `getDisplayName` so the topbar
  * (`UserIdentityBlock`, Fase 6) and the home greeting (`GreetingHeader`, Fase 7) share a
  * single implementation instead of forking it (design.md Decision 3).
  *
- * This batch only CREATES the module — `UserMenuClient.tsx` keeps its own inline copy
- * until task 6.12 rewires it to consume this one (design.md "Cambios de archivos").
+ * This module was created first; `UserMenuClient.tsx` imports it since task 6.12
+ * (design.md "Cambios de archivos") — it no longer keeps its own inline copy.
  *
  * Lote 10 (product decision D2): falling back to the raw email rendered
  * `¡Hola, sbenitez@mobeats.io!` in the greeting and duplicated the full email on both

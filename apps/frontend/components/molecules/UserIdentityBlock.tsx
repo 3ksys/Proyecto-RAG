@@ -4,7 +4,8 @@
  * Renders the navbar's identity block: the authenticated user's display name plus
  * an optional "Rol: <label>" line. Pure — no store reads, no hooks; `AppTopBarClient`
  * derives `name`/`roleLabel` (via `lib/auth/displayName.ts` / `lib/auth/roleLabel.ts`)
- * and passes them in as props, the same purity boundary `AppNav`/`AppNavClient` use.
+ * and passes them in as props, the same purity boundary `AppSidebar`/`AppSidebarClient`
+ * use (see that still-open pair for a live example).
  *
  * `roleLabel === null` means the derivation was ambiguous or the role is unrecognized
  * (design.md Decision 4) — the line is OMITTED, never a fabricated role.

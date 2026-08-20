@@ -5,7 +5,8 @@
  * Decision 3). Mounts `UserIdentityBlock` (pure, receives `name`/`roleLabel` as props)
  * plus the already-token-driven `UserMenuClient` reused UNCHANGED. Takes no hooks of
  * its own — `AppTopBarClient` derives `name`/`roleLabel` from the real stores and
- * passes them in, the same purity boundary `AppNav`/`AppNavClient` use. `UserMenuClient`
+ * passes them in, the same purity boundary `AppSidebar`/`AppSidebarClient` use (see
+ * that still-open pair for a live example). `UserMenuClient`
  * is a self-contained client component (reads its own `useAuth()`), so composing it
  * here does not require this file to declare `"use client"`.
  *

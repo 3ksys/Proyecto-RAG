@@ -16,7 +16,10 @@
    Secondary Cont.  → --secondary          (#0d3750)
    Success          → --success            (#a2ecd8)
    Outline          → --input              (#8a9296 — form controls, >=3:1)
-   Outline Variant  → --border / --muted   (#40484c — decorative only, <3:1)
+   Outline Variant  → --border             (#40484c — decorative border only, <3:1)
+   Surface Variant  → --muted              (#40484c — same hex as --border, different
+                      role: a real background surface, e.g. `bg-muted`/`hover:bg-muted`
+                      on badges, dialog buttons, and the chat composer — NOT decorative)
 
    `--destructive`/`--warning` have no Figma-exported M3 Error/Warning scheme: values below
    are DERIVED from the M3 baseline dark Error/Warning ramps, registered as a pending
@@ -24,9 +27,14 @@
    value today.
 
    `--nav`/`--cta*`/`--danger*` are transitional aliases kept for batch #1 live consumers.
-   They resolve via var() indirection to their M3 successor (never a duplicated triplet),
-   so the alias can never drift from its target and stays visible to grep for the
-   no-dead-CSS ledger (specs/frontend-design-system/spec.md, deletion recorded in Fase 9).
+   Every one of them resolves via var() indirection to its M3 successor (never a
+   duplicated triplet) EXCEPT `--cta-hover`: no existing M3 token equals "Primary L-9"
+   (the hover-state delta), so it is a DERIVED literal instead. `token-ledger.test.ts`'s
+   `extractAliases` only matches the `--x: var(--y);` shape, so it cannot see
+   `--cta-hover` — that token's live-consumer requirement is asserted by its own
+   dedicated test instead (`test_cta_hover_derived_literal_has_live_consumer`), so it
+   still stays visible to the no-dead-CSS ledger (specs/frontend-design-system/spec.md,
+   deletion recorded in Fase 9) even though it is not a var()-aliased entry.
 
    All color tokens expressed as H S% L% so Tailwind's hsl(var(--x)) wrapper works.
    ============================================================ */

@@ -1,11 +1,11 @@
 /**
  * lib/auth/displayName.ts — shared display-name derivation.
  *
- * Extracted from the inline `getDisplayName` in `UserMenuClient.tsx` so the topbar
- * (`UserIdentityBlock`, Fase 6) and the home greeting (`GreetingHeader`, Fase 7) don't
- * fork their own copies (design.md Decision 3). `UserMenuClient.tsx` keeps its own inline
- * implementation until task 6.12 rewires it to import this one — this batch only creates
- * the shared module.
+ * Extracted from the inline `getDisplayName` that used to live in `UserMenuClient.tsx`
+ * so the topbar (`UserIdentityBlock`, Fase 6) and the home greeting (`GreetingHeader`,
+ * Fase 7) don't fork their own copies (design.md Decision 3). `UserMenuClient.tsx` no
+ * longer keeps its own copy: task 6.12 rewired it to import this module
+ * (`UserMenuClient.tsx:59`).
  *
  * Lote 10 (product decision D2): falling back to the raw `email` rendered the FULL
  * address (e.g. `¡Hola, sbenitez@mobeats.io!` in the greeting) and duplicated it on

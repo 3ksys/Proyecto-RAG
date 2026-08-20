@@ -19,7 +19,11 @@
  *     falls back to the user's single VERIFIED membership (same membership check).
  *     Zero or more than one verified membership omits the label.
  *
- * Consumed by `UserIdentityBlock` (Fase 6) with `claims` + `activeProjectId`.
+ * Consumed by `AppTopBarClient` (Fase 6) with `claims` + `activeProjectId`; the result
+ * (a plain `string | null`) is then passed down to the pure `UserIdentityBlock` as a
+ * PROP named `roleLabel` — that molecule never imports or calls this function itself
+ * (it stays free of hooks/store reads, the purity boundary `AppSidebar`/
+ * `AppSidebarClient` also follow).
  */
 
 import type { Claims } from "@/types/api";

@@ -9,7 +9,8 @@
  * project sources), no react-query, no async states.
  *
  * Pure — module-visibility filtering (`visibleModules`) happens in `AppSidebarClient`,
- * the same way `AppNav` stays pure and `AppNavClient` injects `usePathname`.
+ * the same way `AppTopBar` stays pure and `AppTopBarClient` injects the identity
+ * derivation (see that still-open pair for a live example of the same split).
  *
  * Spec requirement: sidebar-consultas-shell
  * Design: design.md Decision 3, Decision 5

@@ -1,14 +1,17 @@
 /**
  * AppSidebarClient.tsx — Thin client adapter for AppSidebar.
  *
- * Mirrors `AppNavClient`'s role for `AppNav`: injects the two things the pure
- * `AppSidebar` organism cannot read itself — `usePathname()` and the user's visible
- * modules (`claims` -> `visibleModules`, design.md Decision 4). Keeps `AppSidebar`
- * free of hooks/store reads (purity boundary), same as `AppNav`/`AppNavClient`.
+ * Thin client adapter for `AppSidebar`: injects the two things the pure organism
+ * cannot read itself — `usePathname()` and the user's visible modules (`claims` ->
+ * `visibleModules`, design.md Decision 4). Keeps `AppSidebar` free of hooks/store
+ * reads (purity boundary) — the same split `AppTopBar`/`AppTopBarClient` follow (see
+ * that pair for another live, still-open example of this convention).
  *
- * History (4R correction, finding C2): the deleted `AppNavClient.tsx` carried the only
- * unconditional `{ href: "/sources", label: "Fuentes" }` entry in the repo; it was
- * restored here, unconditionally, after the role-scoped module items.
+ * History (4R correction, finding C2): a NOW-DELETED `AppNavClient.tsx` used to carry
+ * the only unconditional `{ href: "/sources", label: "Fuentes" }` entry in the repo
+ * (git history only — that file no longer exists, superseded by the module registry);
+ * the invariant it protected was restored here, unconditionally, after the
+ * role-scoped module items.
  *
  * Lote 10 (product decision D1): the Figma frame with the user menu OPEN shows
  * "Gestión de fuentes" as a MENU entry (`UserMenuClient.tsx`), not a sidebar entry —
