@@ -232,17 +232,17 @@ describe("canDoAnywhere", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Dead-code guard (lote 13, finding #7 of the 4R readability follow-up): this module
-// used to also export `useCanAnywhere`, a React-hook wrapper around `canDoAnywhere`
-// with ZERO call sites and zero test references anywhere in the repo — an untested
-// hook shipping inside a permissions module. Deleted (the safer default for unused
-// code in an RBAC module) rather than given a speculative consumer. This test pins
-// that decision: if it ever comes back unused, this guard catches it again.
+// Lote 13 (finding #7 of the 4R readability follow-up) removed `useCanAnywhere`, an
+// unused React-hook wrapper around `canDoAnywhere`, and added a module-shape guard
+// here to pin that decision.
+//
+// Lote 15 (correction, finding F4) removed that guard again. It asserted
+// `"useCanAnywhere" in useCanModule === false`, which cannot distinguish "unused" from
+// "used": re-adding the hook WITH real production consumers turns this test red too,
+// for exactly the same reason as a legitimate re-introduction with zero consumers. A
+// permissions-suite test that fails on legitimate future work while proving nothing
+// about an authorization decision is worse than no test — an unused-export check is a
+// lint/dead-code-analysis concern (`next lint`, `ts-prune`, etc.), not a unit-test
+// concern. No replacement guard was added: this file's job is testing access
+// decisions (`canDo`/`canDoAnywhere`), not module shape.
 // ---------------------------------------------------------------------------
-
-describe("useCanAnywhere (dead code, removed)", () => {
-  it("test_use_can_anywhere_hook_is_not_exported: the unused React-hook wrapper stays deleted", async () => {
-    const useCanModule = await import("@/lib/auth/useCan");
-    expect("useCanAnywhere" in useCanModule).toBe(false);
-  });
-});
