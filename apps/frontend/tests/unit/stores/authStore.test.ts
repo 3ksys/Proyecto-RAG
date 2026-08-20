@@ -9,24 +9,13 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { createAuthStore, type AuthStore } from "@/stores/authStore";
+import { makeJwt } from "@/tests/unit/helpers/jwt";
 import type { StoreApi } from "zustand";
 
 // ---------------------------------------------------------------------------
 // Helpers — build valid JWTs with arbitrary payloads (no real signature needed;
 // jwt-decode does NOT verify signatures, it only base64-decodes the payload).
 // ---------------------------------------------------------------------------
-
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" }))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  const body = btoa(JSON.stringify(payload))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  return `${header}.${body}.fake-signature`;
-}
 
 const VALID_PAYLOAD = {
   sub: "u-1",

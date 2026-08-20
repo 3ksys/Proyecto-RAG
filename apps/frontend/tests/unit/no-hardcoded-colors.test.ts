@@ -27,38 +27,16 @@
  * `TARGET_FILES` (a dead, unreferenced list of the original 8 migrated files) is removed:
  * this test already scans every `.tsx` file in the repo, not just those 8, so the list
  * never did anything.
+ *
+ * `ROOT`/`EXCLUDED_DIRS`/`collectTsxFiles`/`relPath` moved to
+ * `tests/unit/helpers/tsxScan.ts` (lote 13, finding #13 of the 4R readability
+ * follow-up) — they used to be duplicated verbatim here, in `token-ledger.test.ts`,
+ * and in `native-control-themed-background.test.ts`.
  */
 
-import { readFileSync, readdirSync, statSync } from "fs";
-import { join, resolve } from "path";
-
-const ROOT = resolve(__dirname, "..", "..");
-
-const EXCLUDED_DIRS = new Set([
-  "node_modules",
-  ".next",
-  "tests",
-  "coverage",
-  "playwright-report",
-  "test-results",
-]);
-
-/** Recursively collects .tsx files under apps/frontend, skipping build/test/dependency dirs. */
-function collectTsxFiles(dir: string): string[] {
-  const entries = readdirSync(dir);
-  let files: string[] = [];
-  for (const entry of entries) {
-    if (EXCLUDED_DIRS.has(entry)) continue;
-    const full = join(dir, entry);
-    const stat = statSync(full);
-    if (stat.isDirectory()) {
-      files = files.concat(collectTsxFiles(full));
-    } else if (entry.endsWith(".tsx")) {
-      files.push(full);
-    }
-  }
-  return files;
-}
+import { readFileSync } from "fs";
+import { resolve } from "path";
+import { ROOT, collectTsxFiles, relPath } from "@/tests/unit/helpers/tsxScan";
 
 /**
  * Tailwind palette families — beyond the always-checked gray/white pair — that have a
@@ -83,10 +61,6 @@ const HARDCODED_LITERAL_RE = new RegExp(
  * it points at.
  */
 const ALLOWLIST: Record<string, number[]> = {};
-
-function relPath(absPath: string): string {
-  return absPath.split(ROOT + "\\").join("").split(ROOT + "/").join("").replace(/\\/g, "/");
-}
 
 describe("no-hardcoded-colors — WU-3 literal-to-token patch", () => {
   let allTsxFiles: string[];
@@ -128,6 +102,15 @@ describe("no-hardcoded-colors — WU-3 literal-to-token patch", () => {
         }
       }
     }
+
+    // Anchor (lote 13, finding #16 — same pattern `native-control-themed-background.test.ts`
+    // uses for its own scanned-count anchor). ALLOWLIST is legitimately empty today (zero
+    // exceptions), so the loop above never runs and `expect(staleEntries).toEqual([])`
+    // alone would reduce to a permanent, un-failable `expect([]).toEqual([])` — it would
+    // stay green even if a scope regression (e.g. `EXCLUDED_DIRS` swallowing every real
+    // directory) silently zeroed out `allTsxFiles`. Anchoring on the same file count the
+    // sibling test scans keeps this test load-bearing instead of a permanent no-op.
+    expect(allTsxFiles.length).toBeGreaterThan(0);
 
     expect(staleEntries).toEqual([]);
   });

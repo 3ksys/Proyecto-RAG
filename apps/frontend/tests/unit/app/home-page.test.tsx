@@ -16,6 +16,7 @@ import { resolve } from "path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, within, act } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
+import { makeJwt } from "@/tests/unit/helpers/jwt";
 
 // 4R correction transaction, finding T1: a fresh `vi.fn()` per render made `replace`
 // unobservable — every assertion below could only ever see "nothing rendered", which
@@ -32,18 +33,6 @@ vi.mock("next/navigation", () => ({
 // Import AFTER the mock is set up
 import AppLayout from "@/app/(app)/layout";
 import HomePage from "@/app/(app)/page";
-
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" }))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  const body = btoa(JSON.stringify(payload))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  return `${header}.${body}.fake-signature`;
-}
 
 const VALID_JWT = makeJwt({
   sub: "u-1",

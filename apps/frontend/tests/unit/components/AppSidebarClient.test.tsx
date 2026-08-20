@@ -2,7 +2,8 @@
  * AppSidebarClient.test.tsx — 4R correction transaction (findings C2, T2); RELOCATED
  * in the lote-10 corrective batch (D1).
  *
- * History: the deleted `AppNavClient.tsx` carried the only unconditional
+ * History: a NOW-DELETED `AppNavClient.tsx` (git history only — superseded by the
+ * module registry, no longer in the repo) carried the only unconditional
  * `{ href: "/sources", label: "Fuentes" }` nav entry in the repo. The shell rewrite
  * (Fase 6) replaced it with `MODULE_REGISTRY`-driven items, which has exactly two
  * entries, both pointing at `/chat` — `/sources` lost every inbound link. The 4R
@@ -41,22 +42,11 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import { AppSidebarClient } from "@/components/organisms/AppSidebarClient";
+import { makeJwt } from "@/tests/unit/helpers/jwt";
 
 vi.mock("next/navigation", () => ({
   usePathname: () => "/",
 }));
-
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" }))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  const body = btoa(JSON.stringify(payload))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  return `${header}.${body}.fake-signature`;
-}
 
 beforeEach(() => {
   sessionStorage.clear();

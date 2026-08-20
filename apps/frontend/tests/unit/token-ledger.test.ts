@@ -6,41 +6,24 @@
  * >=1 live `.tsx` consumer of its Tailwind class family. When the last consumer of a token
  * migrates away, this test fails — forcing the deletion-ledger entry (design.md Decision 1,
  * tasks.md Fase 9 / task 9.4) instead of letting the token rot silently.
+ *
+ * `ROOT`/`EXCLUDED_DIRS`/`collectTsxFiles` moved to `tests/unit/helpers/tsxScan.ts`
+ * (lote 13, finding #13 of the 4R readability follow-up) — they used to be duplicated
+ * verbatim here, in `no-hardcoded-colors.test.ts`, and in
+ * `native-control-themed-background.test.ts`.
+ *
+ * `extractAliases` only matches the `--x: var(--y);` shape, so `--cta-hover` (a
+ * DERIVED literal, not a var() alias — see `app/globals.css`'s header) is invisible to
+ * it. It is still a batch #1 transitional value, so its live-consumer requirement is
+ * asserted by its own dedicated test below instead (lote 13, finding #15).
  */
 
-import { readFileSync, readdirSync, statSync } from "fs";
-import { join, resolve } from "path";
-
-const ROOT = resolve(__dirname, "../..");
-
-const EXCLUDED_DIRS = new Set([
-  "node_modules",
-  ".next",
-  "tests",
-  "coverage",
-  "playwright-report",
-  "test-results",
-]);
+import { readFileSync } from "fs";
+import { resolve } from "path";
+import { ROOT, collectTsxFiles } from "@/tests/unit/helpers/tsxScan";
 
 function readFile(rel: string): string {
   return readFileSync(resolve(ROOT, rel), "utf-8");
-}
-
-/** Recursively collects .tsx files under apps/frontend, skipping build/test/dependency dirs. */
-function collectTsxFiles(dir: string): string[] {
-  const entries = readdirSync(dir);
-  let files: string[] = [];
-  for (const entry of entries) {
-    if (EXCLUDED_DIRS.has(entry)) continue;
-    const full = join(dir, entry);
-    const stat = statSync(full);
-    if (stat.isDirectory()) {
-      files = files.concat(collectTsxFiles(full));
-    } else if (entry.endsWith(".tsx")) {
-      files.push(full);
-    }
-  }
-  return files;
 }
 
 /** Extracts every `--name: var(--target);` alias declared in the :root block. */
@@ -85,5 +68,10 @@ describe("token-ledger — no dead CSS", () => {
     expect(aliases.length).toBeGreaterThan(0);
     const orphans = aliases.filter((a) => !hasLiveConsumer(a.name, tsxFiles));
     expect(orphans).toEqual([]);
+  });
+
+  it("test_cta_hover_derived_literal_has_live_consumer: --cta-hover is a DERIVED literal (not a var() alias, so extractAliases cannot see it) but is still a batch #1 transitional value and must keep >=1 live consumer (lote 13, finding #15)", () => {
+    expect(css).toMatch(/--cta-hover:\s*186\s+67%\s+72%/);
+    expect(hasLiveConsumer("cta-hover", tsxFiles)).toBe(true);
   });
 });

@@ -10,23 +10,12 @@
 import { describe, it, expect, beforeEach } from "vitest";
 import { createAuthStore, type AuthStore } from "@/stores/authStore";
 import { canDo, canDoAnywhere } from "@/lib/auth/useCan";
+import { makeJwt } from "@/tests/unit/helpers/jwt";
 import type { StoreApi } from "zustand";
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-function makeJwt(payload: Record<string, unknown>): string {
-  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" }))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  const body = btoa(JSON.stringify(payload))
-    .replace(/=/g, "")
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_");
-  return `${header}.${body}.fake-signature`;
-}
 
 function makeJwtWithRole(projectId: string, role: string): string {
   return makeJwt({
@@ -239,5 +228,21 @@ describe("canDoAnywhere", () => {
     const claims = store.getState().claims;
 
     expect(canDoAnywhere("READ", claims)).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Dead-code guard (lote 13, finding #7 of the 4R readability follow-up): this module
+// used to also export `useCanAnywhere`, a React-hook wrapper around `canDoAnywhere`
+// with ZERO call sites and zero test references anywhere in the repo — an untested
+// hook shipping inside a permissions module. Deleted (the safer default for unused
+// code in an RBAC module) rather than given a speculative consumer. This test pins
+// that decision: if it ever comes back unused, this guard catches it again.
+// ---------------------------------------------------------------------------
+
+describe("useCanAnywhere (dead code, removed)", () => {
+  it("test_use_can_anywhere_hook_is_not_exported: the unused React-hook wrapper stays deleted", async () => {
+    const useCanModule = await import("@/lib/auth/useCan");
+    expect("useCanAnywhere" in useCanModule).toBe(false);
   });
 });

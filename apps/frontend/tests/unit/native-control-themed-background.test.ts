@@ -38,42 +38,16 @@
  * utilities on the element itself (confirmed by grep across `apps/frontend` before
  * writing this test: exactly 7 production `.tsx` files carry a native
  * `<input>`/`<select>`, none carry a `<textarea>`), so that gap is not live today.
+ *
+ * `ROOT`/`EXCLUDED_DIRS`/`collectTsxFiles`/`relPath` moved to
+ * `tests/unit/helpers/tsxScan.ts` (lote 13, finding #13 of the 4R readability
+ * follow-up) — they used to be duplicated verbatim here, in
+ * `no-hardcoded-colors.test.ts`, and in `token-ledger.test.ts`.
  */
 
-import { readFileSync, readdirSync, statSync } from "fs";
-import { join, resolve } from "path";
-
-const ROOT = resolve(__dirname, "..", "..");
-
-const EXCLUDED_DIRS = new Set([
-  "node_modules",
-  ".next",
-  "tests",
-  "coverage",
-  "playwright-report",
-  "test-results",
-]);
-
-/** Recursively collects .tsx files under apps/frontend, skipping build/test/dependency dirs. */
-function collectTsxFiles(dir: string): string[] {
-  const entries = readdirSync(dir);
-  let files: string[] = [];
-  for (const entry of entries) {
-    if (EXCLUDED_DIRS.has(entry)) continue;
-    const full = join(dir, entry);
-    const stat = statSync(full);
-    if (stat.isDirectory()) {
-      files = files.concat(collectTsxFiles(full));
-    } else if (entry.endsWith(".tsx")) {
-      files.push(full);
-    }
-  }
-  return files;
-}
-
-function relPath(absPath: string): string {
-  return absPath.split(ROOT + "\\").join("").split(ROOT + "/").join("").replace(/\\/g, "/");
-}
+import { readFileSync } from "fs";
+import { resolve } from "path";
+import { ROOT, collectTsxFiles, relPath } from "@/tests/unit/helpers/tsxScan";
 
 function lineNumberAt(content: string, index: number): number {
   return content.slice(0, index).split("\n").length;
