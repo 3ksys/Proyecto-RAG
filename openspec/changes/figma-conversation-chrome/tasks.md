@@ -229,10 +229,10 @@ Depends on: 2, 5, 6. Files: `apps/frontend/components/organisms/AppSidebar.tsx` 
 Independent. Files: `apps/frontend/components/organisms/AppTopBar.tsx` (modified),
 `apps/frontend/tests/unit/AppTopBar.test.tsx` (modified)
 
-- [ ] 8.1 RED — `test_app_top_bar_left_slot_does_not_regress_justify_end_grouping`: render with a
+- [x] 8.1 RED — `test_app_top_bar_left_slot_does_not_regress_justify_end_grouping`: render with a
       dummy `leftSlot`, assert identity block + avatar stay adjacent at the right and the container
       keeps `justify-end`, never `justify-between`. Run — confirm FAIL (no `leftSlot` prop yet).
-- [ ] 8.2 GREEN — Add `leftSlot?: React.ReactNode`, rendered with `mr-auto`; keep `justify-end`
+- [x] 8.2 GREEN — Add `leftSlot?: React.ReactNode`, rendered with `mr-auto`; keep `justify-end`
       (`AppTopBar.tsx:41`) — do not switch to `justify-between` (forbidden by name in the spec).
       Rerun — confirm green.
 
@@ -249,13 +249,13 @@ replacement rename entry point; this trigger is an inference from the spec text,
 Figma-verified affordance. Implemented to the spec below, but cheap to change if the user rules
 otherwise.
 
-- [ ] 9.1 RED — `test_navbar_renders_active_conversation_title_in_left_slot`,
+- [x] 9.1 RED — `test_navbar_renders_active_conversation_title_in_left_slot`,
       `test_activating_navbar_title_switches_to_edit_mode`,
       `test_navbar_renders_no_title_before_first_conversation_is_created`,
       `test_navbar_conversation_title_renders_fallback_title_verbatim_in_english`, plus the
       `AppTopBarClient.test.tsx` composition assertion (leftSlot receives the organism on a
       conversation route). Run both files — confirm FAIL (component doesn't exist).
-- [ ] 9.2 GREEN — Implement the `tipo=solo nombre` display: keyboard-reachable activation with an
+- [x] 9.2 GREEN — Implement the `tipo=solo nombre` display: keyboard-reachable activation with an
       accessible name describing the rename action, switching local state to edit mode (built in
       Unit 10); renders nothing on `?new=1` with no adopted conversation; renders the fallback
       verbatim. Wire into `AppTopBarClient.tsx`'s `leftSlot` on conversation routes. Rerun — confirm
@@ -266,18 +266,18 @@ otherwise.
 Depends on: 9, 3. Files: `apps/frontend/components/organisms/ConversationTitleClient.tsx`
 (extended), `apps/frontend/tests/unit/components/ConversationTitleClient.test.tsx` (extended)
 
-- [ ] 10.1 RED — `test_navbar_rename_enter_commits_new_title`,
+- [x] 10.1 RED — `test_navbar_rename_enter_commits_new_title`,
       `test_navbar_rename_blur_commits_edited_title`,
       `test_navbar_rename_escape_cancels_without_request`,
       `test_navbar_rename_empty_title_cancels_instead_of_erroring`,
       `test_navbar_rename_input_caps_at_eighty_characters`,
       `test_committed_rename_reorders_conversation_to_top_of_sidebar_list`. Run — confirm all FAIL.
-- [ ] 10.2 GREEN — Build `tipo=editar nombre` on `components/ui/text-field.tsx`: Enter/blur call
+- [x] 10.2 GREEN — Build `tipo=editar nombre` on `components/ui/text-field.tsx`: Enter/blur call
       `useRenameConversation().mutate`; Escape reverts to `solo nombre` with the pre-edit title, no
       request; an empty/whitespace title after trim cancels the same way; cap input at 80 chars.
       Reorder-to-top is a consequence of Unit 4's invalidation + the backend's `updated_at DESC`,
       asserted here as an integration scenario. Rerun — confirm green.
-- [ ] 10.3 MUTATION (mandatory) — Make Escape (or the empty-title guard) fall through to `mutate()`
+- [x] 10.3 MUTATION (mandatory) — Make Escape (or the empty-title guard) fall through to `mutate()`
       anyway. Rerun the Escape and empty-title tests — both MUST fail red (a cancel path that
       silently commits is a data change the user did not ask for). Restore.
 

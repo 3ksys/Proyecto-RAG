@@ -505,3 +505,44 @@ change.
 ### Final slice 2 state
 
 107 targeted tests passing plus 2 pre-existing documented skips; `npm run typecheck` 0 errors.
+
+## Slice 3 — the apply agent died mid-run; the orchestrator finished it
+
+The slice 3 agent terminated on a NETWORK error (`ENOTFOUND`), not a work failure. Its last message
+reported ten tests green and said it was about to run the guards, typecheck and the mandatory
+mutation. So the code landed but **the mandatory mutation had never run**, and units 8-9 were ticked
+while all of unit 10 was left unticked even though its implementation was present in
+`ConversationTitleClient.tsx`.
+
+That combination is the dangerous one: green tests, no mutation evidence, and the agent's own note
+that "all 10 pass on first real implementation attempt". Ten tests passing on the first attempt is
+precisely the vacuity pattern that hit slice 2, where four of ten new tests in one unit passed for
+the wrong reason.
+
+### Mutation 10.3, run by the orchestrator — and split in two
+
+The task asked for one mutation. Escape and the empty-title guard are two DISTINCT cancel paths, so
+each was mutated separately; one mutation covering both would leave the other path unproven.
+
+**A — Escape falls through to commit.** `cancelEdit()` in the Escape branch replaced with
+`commitOrCancel(draft)`. `diff -q` confirmed the file changed. Result: RED on
+`test_navbar_rename_escape_cancels_without_request`, message
+`AssertionError: expected "vi.fn()" to not be called at all, but actually been called 1 times`.
+Reverted with `cp`, verified byte-identical.
+
+**B — the empty-title guard removed.** The `if (trimmed === "") { cancelEdit(); return; }` block
+deleted. `diff -q` confirmed the change. Result: RED on
+`test_navbar_rename_empty_title_cancels_instead_of_erroring`, same assertion message. Reverted with
+`cp`, verified byte-identical.
+
+Both reds were checked by MESSAGE, not colour — the rule this change added after the orchestrator's
+own false red in slice 2. Each names the behaviour under test and reports the mutation firing, so
+both cancel paths are genuinely covered. The other eight tests stayed green under both mutations,
+which is the expected shape: each mutation is precisely targeted rather than breaking the suite.
+
+### What this cost, and the durable lesson
+
+A background agent dying mid-run leaves work that LOOKS finished: typecheck clean, tests green,
+checkboxes partly ticked. The missing piece was invisible in every signal except the agent's own
+final sentence. **When an agent fails, do not read its tree state as its verdict** — reconcile the
+checkboxes against the code, and re-run whatever evidence step it announced but never reached.
