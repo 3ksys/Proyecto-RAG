@@ -36,40 +36,40 @@ Chain strategy: feature-branch-chain
 
 ## Phase 1: Foundation types and pure logic (PR 1)
 
-- [ ] 1.1 RED — `apps/frontend/tests/unit/types/api.test.ts`: add
+- [x] 1.1 RED — `apps/frontend/tests/unit/types/api.test.ts`: add
   `test_conversation_turn_type_has_nullable_answer_and_both_confidence_fields` asserting
   `Conversation`, `ConversationDetail`, `ConversationTurn` shapes and `QueryRequest.conversation_id`
   / `QueryResponse.conversation_id`/`message_id` compile-time via a type-level fixture (fails: types
   don't exist yet). Req: `types-api-includes-conversation-and-query-identity-fields`.
-- [ ] 1.2 GREEN — `apps/frontend/types/api.ts`: add `Conversation`, `ConversationDetail`,
+- [x] 1.2 GREEN — `apps/frontend/types/api.ts`: add `Conversation`, `ConversationDetail`,
   `ConversationTurn` interfaces and extend `QueryRequest`/`QueryResponse` with
   `conversation_id`/`message_id` per spec.
-- [ ] 1.3 RED — `apps/frontend/tests/unit/queryPhase.test.ts`: add
+- [x] 1.3 RED — `apps/frontend/tests/unit/queryPhase.test.ts`: add
   `test_history_loading_phase_suppresses_empty_state` (isHistoryLoading=true, historyLength=0 →
   expects `"loading"`, not `"empty"`) and `test_at_most_one_role_status_element_while_pending`
   re-verified for `"loading"`. Fails: no `"loading"` member yet. Req:
   `history-loading-phase-suppresses-empty-state`.
-- [ ] 1.4 GREEN — `apps/frontend/lib/chat/queryPhase.ts`: add `"loading"` to `QueryPhase`, add
+- [x] 1.4 GREEN — `apps/frontend/lib/chat/queryPhase.ts`: add `"loading"` to `QueryPhase`, add
   `isHistoryLoading` to `DeriveQueryPhaseInput`, return `"loading"` when
   `isHistoryLoading && !isPending` before the `historyLength` check.
-- [ ] 1.5 MUTATION (mandatory — guard surface) — mutate `queryPhase.ts` line 4 (`if (isHistoryLoading...) return "loading"`)
+- [x] 1.5 MUTATION (mandatory — guard surface) — mutate `queryPhase.ts` line 4 (`if (isHistoryLoading...) return "loading"`)
   to `return "empty"` and confirm 1.3's new test fails; this proves the test actually pins the
   branch, not just the `"loading"` string literal existing somewhere.
-- [ ] 1.6 RED — `apps/frontend/tests/unit/useConversationTurns.test.ts` (new): mocked `apiClient` GET
+- [x] 1.6 RED — `apps/frontend/tests/unit/useConversationTurns.test.ts` (new): mocked `apiClient` GET
   `/projects/{id}/conversations/{cid}` returns turns; assert hook exposes `{data, isLoading}`
   mapped to `ConversationDetail`. Req: `conversation-turns-load-from-server-on-mount`.
-- [ ] 1.7 GREEN — `apps/frontend/lib/api/useConversationTurns.ts` (new, template
+- [x] 1.7 GREEN — `apps/frontend/lib/api/useConversationTurns.ts` (new, template
   `useSources.ts:24-36`): `useQuery(["conversation", projectId, conversationId], ...)`.
-- [ ] 1.8 RED — `apps/frontend/tests/unit/useLatestConversation.test.ts` (new): mocked `apiClient`
+- [x] 1.8 RED — `apps/frontend/tests/unit/useLatestConversation.test.ts` (new): mocked `apiClient`
   GET `/projects/{id}/conversations?limit=1`; empty list → hook exposes `null` without throwing.
   Req: `bare-chat-resumes-latest-conversation`.
-- [ ] 1.9 GREEN — `apps/frontend/lib/api/useLatestConversation.ts` (new): `useQuery` over
+- [x] 1.9 GREEN — `apps/frontend/lib/api/useLatestConversation.ts` (new): `useQuery` over
   `?limit=1`, returns first item or `null`.
-- [ ] 1.10 RED — `apps/frontend/tests/unit/useQueryKnowledge.test.ts`: add
+- [x] 1.10 RED — `apps/frontend/tests/unit/useQueryKnowledge.test.ts`: add
   `test_use_query_knowledge_sends_conversation_id_null_for_new_conversation` and
   `test_follow_up_question_reuses_active_conversation_id`. Req:
   `query-request-response-carries-conversation-and-message-id`.
-- [ ] 1.11 GREEN — `apps/frontend/lib/api/useQueryKnowledge.ts`: extend `QueryInput` with
+- [x] 1.11 GREEN — `apps/frontend/lib/api/useQueryKnowledge.ts`: extend `QueryInput` with
   `conversation_id: string | null`, include it in the POST body (lines 44-58).
 
 ## Phase 2: ChatPanel rewrite (PR 2, depends on Phase 1)
