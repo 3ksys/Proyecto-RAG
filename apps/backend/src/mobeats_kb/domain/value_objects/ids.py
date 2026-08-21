@@ -102,3 +102,55 @@ class UserId:
 
     def __str__(self) -> str:
         return self.value
+
+
+@dataclass(frozen=True)
+class ConversationId:
+    """Identifier for a Conversation (a per-person Q/A thread inside a project)."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if not self.value:
+            raise ValueError("ConversationId cannot be empty")
+
+    @classmethod
+    def generate(cls) -> ConversationId:
+        """Generate a new random ConversationId."""
+        return cls(value=str(uuid.uuid4()))
+
+    def __str__(self) -> str:
+        return self.value
+
+
+@dataclass(frozen=True)
+class ConversationMessageId:
+    """Identifier for a single turn (one question + its answer) of a Conversation.
+
+    A SEPARATE id type from ``ConversationId`` even though both are UUID v4
+    strings: ``ConversationMessage.id`` and ``ConversationMessage.conversation_id``
+    sit next to each other in the same INSERT, and the composite foreign key
+    ``(conversation_id, org_id, owner_sub)`` only rejects a swap when the parent
+    id is wrong — swapping the two in a WHERE clause would silently match
+    nothing. Distinct types make the swap a type error instead.
+
+    Deliberately NOT covered by the change's task list, which mentions only
+    ``ConversationId``; see the recorded deviation. It exists because every other
+    entity in ``domain/entities/`` types its own id with its own value object
+    (``Chunk.id: ChunkId``), and ``owner_sub`` is the ONE id-shaped field left
+    untyped, for the separate reason recorded in ``Conversation``'s docstring.
+    """
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if not self.value:
+            raise ValueError("ConversationMessageId cannot be empty")
+
+    @classmethod
+    def generate(cls) -> ConversationMessageId:
+        """Generate a new random ConversationMessageId."""
+        return cls(value=str(uuid.uuid4()))
+
+    def __str__(self) -> str:
+        return self.value

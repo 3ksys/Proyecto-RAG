@@ -1,0 +1,907 @@
+"""Unit tests: ``ConversationRepositoryPort`` — shape, projection narrowness, purity.
+
+Spec: conversation-persistence
+  §puerto-de-conversacion-corre-dentro-de-transaccion-ajena
+  §proyecciones-frozen-angostas-sin-exponer-identidad-ni-transcripcion
+Design: Decision 8 (seven methods, five projections, and an explicit list of
+what a projection MUST NEVER expose)
+
+Precedent for this file's shape: ``tests/unit/test_retrieval_port.py`` — pure
+structural inspection, NO database, NO asyncpg, NO containers.
+
+STRICT TDD: written FIRST (RED), then ``ports/conversation_repository_port.py``
+is created (GREEN).
+
+WHY PROJECTION NARROWNESS IS TESTED BY FIELD NAME
+-------------------------------------------------
+It is a live security precedent, not style. ``ActiveSourceRef`` omits ``config``
+because ``config`` can hold an ``api_key`` for an ``openproject`` source. The
+conversation analogue is ``owner_sub``: an IdP subject identifies one real
+person across systems, and handing it back to a client both turns a listing into
+a directory of internal identifiers and gives anyone who finds ANY write path
+the exact literal string needed to satisfy the policy's WITH CHECK. Asserting on
+``dataclasses.fields`` — not on a hand-maintained comment — is what makes adding
+the field back a test failure.
+
+ONE ``sqlalchemy`` IMPORT, AND IT IS NOT A DATABASE
+---------------------------------------------------
+``sqlalchemy.exc`` is imported so the Fase 4 section can BUILD a wrapped driver
+error (``DBAPIError`` carrying a SQLSTATE) and assert that the adapter translates
+23505 and only 23505. Constructing an exception object opens no connection, needs
+no driver and starts no container: everything in this file still runs in
+milliseconds with nothing installed but the package itself.
+"""
+
+from __future__ import annotations
+
+import ast
+import dataclasses
+import inspect
+import pathlib
+from datetime import UTC, datetime
+
+import pytest
+from sqlalchemy import exc as sa_exc
+
+from mobeats_kb.ports.conversation_repository_port import (
+    ConversationDetail,
+    ConversationRef,
+    ConversationRepositoryPort,
+    ConversationSummary,
+    ConversationTurn,
+    ConversationTurnConflictError,
+    InsertedMessageRef,
+)
+
+_BACKEND_DIR = pathlib.Path(__file__).resolve().parents[2]
+_SRC = _BACKEND_DIR / "src" / "mobeats_kb"
+_PORT_PATH = _SRC / "ports" / "conversation_repository_port.py"
+_DOMAIN_PATHS = (
+    _SRC / "domain" / "entities" / "conversation.py",
+    _SRC / "domain" / "value_objects" / "ids.py",
+)
+
+#: Every projection the port exposes. Enumerated ONCE so a sixth projection
+#: added without a test is a visible omission rather than an invisible one.
+_ALL_PROJECTIONS = (
+    ConversationRef,
+    InsertedMessageRef,
+    ConversationSummary,
+    ConversationTurn,
+    ConversationDetail,
+)
+
+#: The seven methods of Decision 8.
+_EXPECTED_METHODS = frozenset(
+    {
+        "find_own",
+        "insert_conversation",
+        "insert_message",
+        "touch",
+        "list_own",
+        "get_own_detail",
+        "rename",
+    }
+)
+
+#: Modules that must never appear in an import line of the domain modules.
+_FORBIDDEN_IN_DOMAIN = ("sqlalchemy", "asyncpg", "mobeats_kb.infrastructure")
+
+
+def _import_lines(path: pathlib.Path) -> list[str]:
+    """Return only the import STATEMENT lines of ``path``.
+
+    Same technique as the precedent
+    ``test_lint_imports_retriever_does_not_import_infrastructure``: comments and
+    docstrings that mention a forbidden module (this file's own docstrings do)
+    must not produce a false positive.
+    """
+    source = path.read_text(encoding="utf-8")
+    return [line for line in source.splitlines() if line.lstrip().startswith(("import ", "from "))]
+
+
+# ---------------------------------------------------------------------------
+# Requirement: puerto-de-conversacion-corre-dentro-de-transaccion-ajena
+# ---------------------------------------------------------------------------
+
+
+def test_conversation_repository_port_is_abstract_with_seven_methods() -> None:
+    """Decision 8: exactly seven abstract async methods, no more, no fewer."""
+    assert inspect.isabstract(ConversationRepositoryPort)
+    assert set(ConversationRepositoryPort.__abstractmethods__) == _EXPECTED_METHODS, (
+        "the port must declare exactly the seven methods of Decision 8; got "
+        f"{sorted(ConversationRepositoryPort.__abstractmethods__)}"
+    )
+    for name in sorted(_EXPECTED_METHODS):
+        method = getattr(ConversationRepositoryPort, name)
+        assert inspect.iscoroutinefunction(method), f"{name} must be async"
+
+
+def test_conversation_repository_port_cannot_be_instantiated() -> None:
+    with pytest.raises(TypeError):
+        ConversationRepositoryPort()  # type: ignore[abstract]
+
+
+def test_every_port_method_repeats_the_transaction_lifecycle_contract() -> None:
+    """The lifecycle contract is repeated in EVERY method docstring, on purpose.
+
+    Spec: "El contrato de ciclo de vida MUST repetirse en el docstring de cada
+    método". One shared sentence on the class is what lets a reader implement
+    method six without ever seeing it — and the failure mode (an adapter that
+    commits, or sets the GUC itself) turns tenant isolation from a property of
+    the composition root into something every adapter has to remember.
+    """
+    for name in sorted(_EXPECTED_METHODS):
+        doc = inspect.getdoc(getattr(ConversationRepositoryPort, name)) or ""
+        lowered = doc.lower()
+        assert "already-open transaction" in lowered, (
+            f"{name}'s docstring must state it runs inside an already-open transaction"
+        )
+        assert "owns the transaction lifecycle" in lowered, (
+            f"{name}'s docstring must state the caller owns the transaction lifecycle"
+        )
+
+
+def test_conversation_turn_conflict_error_is_an_exception() -> None:
+    """The 23505 translation exists in the PORT, so the router can map it to 409.
+
+    Without a port-level exception a double submit on
+    ``UNIQUE (conversation_id, turn_index)`` reaches the client as a 500 — a
+    double click should not page anyone.
+    """
+    assert issubclass(ConversationTurnConflictError, Exception)
+
+
+def test_lint_imports_conversation_domain_stays_pure() -> None:
+    """Spec §Scenario: la capa de dominio sigue pura.
+
+    Source-line inspection rather than a subprocess (precedent:
+    ``tests/unit/rag/test_retriever_node.py``): this runs in milliseconds inside
+    the unit suite, so it fails next to the change that caused it instead of
+    later in a CI lint step.
+    """
+    for path in _DOMAIN_PATHS:
+        assert path.exists(), f"{path} not found"
+        for line in _import_lines(path):
+            for forbidden in _FORBIDDEN_IN_DOMAIN:
+                assert forbidden not in line, (
+                    f"{path.name} MUST NOT import {forbidden} — domain purity contract "
+                    f"(pyproject.toml import-linter). Offending line: {line!r}"
+                )
+
+
+def test_lint_imports_conversation_port_types_connection_under_type_checking() -> None:
+    """``sqlalchemy`` MUST NOT appear in the port at all — not even under TYPE_CHECKING.
+
+    Spec §Scenario: el puerto no rompe los contratos de import-linter. The
+    scenario's ACCEPTANCE is "``uv run lint-imports`` exit code 0"; the
+    mechanism the design proposed for it (guard the import with
+    ``TYPE_CHECKING``) does not achieve it, so this test pins the acceptance
+    rather than the mechanism.
+
+    MEASURED, not assumed: with ``from sqlalchemy.ext.asyncio import
+    AsyncConnection`` inside ``if TYPE_CHECKING:``, ``uv run lint-imports``
+    reported
+
+        mobeats_kb.ports is not allowed to import sqlalchemy:
+        -   mobeats_kb.ports.conversation_repository_port -> sqlalchemy (l.61)
+
+    import-linter 2.11 / grimp 3.14 collect type-checking-only imports like any
+    other, and ``exclude_type_checking_imports`` is one session-wide switch
+    (default ``False``) that would relax all three contracts for the whole
+    package. So the connection type belongs to the adapter, in the layer that is
+    allowed to import the SDK.
+
+    Every import node is checked — module level AND every nested block —
+    because the distinction that mattered in the design turns out not to exist
+    for the linter. Parsed with ``ast`` so a docstring mentioning
+    ``sqlalchemy`` (this file has several) cannot produce a false positive, and
+    reported by source line so the failure names the offending statement.
+    """
+    source = _PORT_PATH.read_text(encoding="utf-8")
+    lines = source.splitlines()
+    tree = ast.parse(source, filename=str(_PORT_PATH))
+
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Import | ast.ImportFrom):
+            continue
+        rendered = lines[node.lineno - 1].strip()
+        assert "sqlalchemy" not in rendered, (
+            f"{_PORT_PATH.name}:{node.lineno} imports sqlalchemy — this breaks "
+            f"`uv run lint-imports` (the ports purity contract) whether or not the import "
+            f"sits under `if TYPE_CHECKING:`, and with it the hexagonal boundary. The "
+            f"connection type belongs to the adapter. Offending line: {rendered!r}"
+        )
+
+    assert "TYPE_CHECKING" in source, (
+        "the port is still expected to guard its domain-entity imports with TYPE_CHECKING "
+        "(the SourceRepositoryPort precedent); if that block disappeared, re-check what "
+        "this module now imports at runtime"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Requirement: proyecciones-frozen-angostas-sin-exponer-identidad-ni-transcripcion
+# ---------------------------------------------------------------------------
+
+
+def test_conversation_list_item_exposes_only_id_title_updated_at_message_count() -> None:
+    """Spec §Scenario: la proyección de listado expone exactamente cuatro campos."""
+    names = {f.name for f in dataclasses.fields(ConversationSummary)}
+    assert names == {"id", "title", "updated_at", "message_count"}, (
+        f"ConversationSummary must expose exactly those four fields, got {sorted(names)}"
+    )
+
+
+def test_conversation_projections_never_expose_owner_sub_or_org_id() -> None:
+    """Spec §Scenario: ninguna proyección expone owner_sub ni org_id."""
+    for projection in _ALL_PROJECTIONS:
+        names = {f.name for f in dataclasses.fields(projection)}
+        leaked = names & {"owner_sub", "org_id"}
+        assert not leaked, (
+            f"{projection.__name__} exposes {sorted(leaked)} — an IdP subject identifies a "
+            f"real person across systems and a tenant id is a fact the client must not "
+            f"learn or echo back (Decision 8)"
+        )
+
+
+def test_conversation_projections_are_frozen() -> None:
+    """Spec §Scenario: las proyecciones son inmutables."""
+    instances = (
+        ConversationRef(id="c1"),
+        InsertedMessageRef(id="m1", turn_index=0),
+        ConversationSummary(id="c1", title="t", updated_at=_A_DATETIME, message_count=1),
+        _a_turn(),
+        ConversationDetail(id="c1", title="t", updated_at=_A_DATETIME, turns=(_a_turn(),)),
+    )
+    for instance in instances:
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            instance.id = "mutated"  # type: ignore[misc]
+
+
+def test_conversation_detail_orders_turns_as_an_immutable_sequence() -> None:
+    """``turns`` is a tuple: the ASC ordering contract cannot be re-sorted in place."""
+    annotations = {f.name: f.type for f in dataclasses.fields(ConversationDetail)}
+    assert "tuple" in str(annotations["turns"]), (
+        f"ConversationDetail.turns must be a tuple (ordered, immutable), got "
+        f"{annotations['turns']!r}"
+    )
+
+
+def test_inserted_message_ref_carries_the_server_assigned_turn_index() -> None:
+    """``turn_index`` is computed by the server, so the caller can only read it back.
+
+    Base 0 for the first turn (``COALESCE(MAX(m.turn_index) + 1, 0)``), which is
+    why the projection's type is a plain ``int`` and 0 is a valid value rather
+    than a sentinel.
+    """
+    names = {f.name for f in dataclasses.fields(InsertedMessageRef)}
+    assert names == {"id", "turn_index"}
+    assert InsertedMessageRef(id="m1", turn_index=0).turn_index == 0
+
+
+def test_conversation_ref_carries_only_the_id() -> None:
+    """Decision 8: a projection that has no field cannot filter it wrongly."""
+    assert {f.name for f in dataclasses.fields(ConversationRef)} == {"id"}
+
+
+# ---------------------------------------------------------------------------
+# Local builders (kept at the bottom: they are scaffolding, not assertions)
+# ---------------------------------------------------------------------------
+
+_A_DATETIME = datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
+
+
+def _a_turn() -> ConversationTurn:
+    return ConversationTurn(
+        id="m1",
+        turn_index=0,
+        question="q",
+        answer=None,
+        confidence=None,
+        retrieval_agreement=None,
+        sources=[],
+        usage=None,
+        created_at=_A_DATETIME,
+    )
+
+
+# ===========================================================================
+# Fase 4 (U4) — the ADAPTER, tested where a container is not required
+#
+# `test_conversation_persistence_rls.py` is where the adapter's SQL meets real
+# Postgres and real policies. Everything below is what can be proven WITHOUT
+# one, and each item is here because it would otherwise have no non-skippable
+# guard at all:
+#
+#   4.1  the adapter never commits, never rolls back, never sets a GUC — a
+#        statement/lifecycle spy sees this directly, and it is the port's whole
+#        lifecycle contract.
+#   4.3  `insert_message` RAISES when RETURNING produced no row. This is the
+#        detector for the worst failure mode in the change (a silent no-op
+#        INSERT answering 200 with an empty message id), and it is pure
+#        control flow — no database needed to exercise it.
+#   4.9a the `message_count` SHAPE guard. Declared honestly: a correlated
+#        scalar subquery and a `LEFT JOIN ... GROUP BY` return IDENTICAL rows,
+#        so no assertion over results can tell them apart. This is a guard over
+#        the SQL text, not a performance proof.
+#   4.8a the turn-window SHAPE guard, same caveat: `DESC` + reverse and plain
+#        `ASC` differ only when turns > limit, which needs seeded rows. The
+#        behavioural proof is `test_detail_window_is_the_most_recent_turns_not_
+#        the_oldest` (integration).
+# ===========================================================================
+
+
+class _FakeResult:
+    """The two accessors the adapter uses on a SQLAlchemy result."""
+
+    def __init__(self, rows: list[tuple[object, ...]]) -> None:
+        self._rows = rows
+
+    def fetchone(self) -> tuple[object, ...] | None:
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self) -> list[tuple[object, ...]]:
+        return list(self._rows)
+
+
+class _RecordingConnection:
+    """Duck-typed ``AsyncConnection`` that records statements and lifecycle calls.
+
+    ``commit``/``rollback``/``begin`` are present ON PURPOSE: an adapter that
+    called them would fail against a mock that lacked them only with an
+    ``AttributeError``, which is a less specific failure than the contract
+    violation this is meant to name.
+    """
+
+    def __init__(self, results: list[list[tuple[object, ...]]] | None = None) -> None:
+        self._results: list[list[tuple[object, ...]]] = list(results or [])
+        self.statements: list[str] = []
+        self.params: list[object] = []
+        self.lifecycle: list[str] = []
+
+    async def execute(self, statement: object, parameters: object = None) -> _FakeResult:
+        self.statements.append(str(statement))
+        self.params.append(parameters)
+        rows = self._results.pop(0) if self._results else []
+        return _FakeResult(rows)
+
+    async def commit(self) -> None:
+        self.lifecycle.append("commit")
+
+    async def rollback(self) -> None:
+        self.lifecycle.append("rollback")
+
+    async def begin(self) -> None:
+        self.lifecycle.append("begin")
+
+    async def close(self) -> None:
+        self.lifecycle.append("close")
+
+
+_ORG = "11111111-1111-1111-1111-111111111111"
+_PROJECT = "22222222-2222-2222-2222-222222222222"
+_CONVERSATION = "33333333-3333-3333-3333-333333333333"
+_MESSAGE = "44444444-4444-4444-4444-444444444444"
+_OWNER = "auth0|owner-a"
+
+
+def _a_conversation() -> object:
+    from mobeats_kb.domain.entities.conversation import Conversation
+    from mobeats_kb.domain.value_objects.ids import ConversationId, OrgId, ProjectId
+
+    return Conversation(
+        id=ConversationId(_CONVERSATION),
+        org_id=OrgId(_ORG),
+        project_id=ProjectId(_PROJECT),
+        owner_sub=_OWNER,
+        title="Onboarding",
+        created_at=_A_DATETIME,
+        updated_at=_A_DATETIME,
+    )
+
+
+def _a_message() -> object:
+    from mobeats_kb.domain.entities.conversation import ConversationMessage
+    from mobeats_kb.domain.value_objects.ids import (
+        ConversationId,
+        ConversationMessageId,
+        OrgId,
+    )
+
+    return ConversationMessage(
+        id=ConversationMessageId(_MESSAGE),
+        org_id=OrgId(_ORG),
+        owner_sub=_OWNER,
+        conversation_id=ConversationId(_CONVERSATION),
+        question="what is a chord?",
+        created_at=_A_DATETIME,
+        answer="a set of notes",
+        confidence=0.78,
+        retrieval_agreement=0.78,
+        sources=({"id": "c1", "text": "..."},),
+        usage={"total_tokens": 42},
+    )
+
+
+async def _exercise_every_method(conn: _RecordingConnection) -> None:
+    """Call all seven port methods once, with canned rows for each."""
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+    await repo.find_own(_CONVERSATION, _PROJECT)
+    await repo.insert_conversation(_a_conversation())  # type: ignore[arg-type]
+    await repo.insert_message(_a_message())  # type: ignore[arg-type]
+    await repo.touch(_CONVERSATION, _PROJECT)
+    await repo.list_own(_PROJECT, 20)
+    await repo.get_own_detail(_CONVERSATION, _PROJECT, 50, None)
+    await repo.rename(_CONVERSATION, _PROJECT, "New title")
+
+
+def _canned_results() -> list[list[tuple[object, ...]]]:
+    """One result set per statement, in the order ``_exercise_every_method`` issues them."""
+    return [
+        [(_CONVERSATION,)],  # find_own
+        [(_CONVERSATION,)],  # insert_conversation RETURNING id::text
+        [(_MESSAGE, 0)],  # insert_message RETURNING id::text, turn_index
+        [(_CONVERSATION,)],  # touch RETURNING id::text
+        [(_CONVERSATION, "Onboarding", _A_DATETIME, 3)],  # list_own
+        [(_CONVERSATION, "Onboarding", _A_DATETIME)],  # get_own_detail header
+        [(_MESSAGE, 0, "q", "a", 0.5, 0.5, [], None, _A_DATETIME)],  # get_own_detail page
+        [(_CONVERSATION, "New title", _A_DATETIME, 3)],  # rename
+    ]
+
+
+async def test_conversation_repository_never_commits_or_rollbacks() -> None:
+    """spec §puerto-de-conversacion-corre-dentro-de-transaccion-ajena.
+
+    All seven methods run inside a transaction the CALLER owns. A commit here
+    would publish a partially-written turn while the router still believes it can
+    fail the request; a rollback here would silently discard the caller's other
+    work in the same transaction. Neither may happen — so the spy exposes both
+    and asserts nothing touched them.
+    """
+    conn = _RecordingConnection(_canned_results())
+    await _exercise_every_method(conn)
+    assert conn.lifecycle == [], (
+        f"the adapter MUST NOT drive the transaction lifecycle; it called: {conn.lifecycle!r}"
+    )
+    assert len(conn.statements) == 8, (
+        f"expected 8 statements for the 7 methods (the detail read is header + page); "
+        f"got {len(conn.statements)}: {conn.statements!r}"
+    )
+
+
+async def test_conversation_repository_does_not_set_tenant_guc() -> None:
+    """spec §puerto-de-conversacion-corre-dentro-de-transaccion-ajena.
+
+    The GUCs are armed once by the composition root. If an adapter set them
+    itself, tenant isolation would stop being a property of the router and start
+    depending on every adapter remembering — and on every adapter agreeing about
+    WHICH identity to use.
+    """
+    conn = _RecordingConnection(_canned_results())
+    await _exercise_every_method(conn)
+    offenders = [
+        sql
+        for sql in conn.statements
+        if "set_config" in sql.lower()
+        or "set local" in sql.lower()
+        or "app.current_" in sql.lower()
+    ]
+    assert offenders == [], (
+        f"the adapter MUST NOT set any tenant GUC; these statements do: {offenders!r}"
+    )
+
+
+async def test_insert_message_raises_when_returning_yields_no_row() -> None:
+    """Task 4.3 — the detector for the worst failure mode in this change.
+
+    ``insert_message`` is an ``INSERT ... SELECT``. The aggregate
+    ``COALESCE(MAX(m.turn_index) + 1, 0)`` is what makes the source SELECT yield
+    exactly one row for a conversation that has no turns yet. Drop the aggregate
+    and the SELECT returns ZERO rows for a brand-new conversation, so the INSERT
+    inserts nothing and RETURNING produces nothing — and a caller reading
+    ``row[0]`` off a ``None`` either crashes with an obscure ``TypeError`` or,
+    if written defensively, answers HTTP 200 with an empty message id and no
+    turn stored anywhere.
+
+    So the empty RETURNING MUST be an explicit, loud failure. This assertion is
+    what makes the integration mutation in task 4.7 fail for its declared reason
+    instead of by accident.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[]])  # the INSERT ... SELECT matched nothing
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    with pytest.raises(RuntimeError, match="turn_index"):
+        await repo.insert_message(_a_message())  # type: ignore[arg-type]
+
+
+async def test_insert_message_reports_the_server_assigned_turn_index() -> None:
+    """Triangulation for the test above: the happy path must read BOTH columns back.
+
+    Without this, an implementation that always raised would satisfy the no-row
+    test. ``turn_index`` 0 is a legitimate value (base 0), so it is asserted
+    explicitly rather than through a truthiness check.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_MESSAGE, 0)]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    ref = await repo.insert_message(_a_message())  # type: ignore[arg-type]
+
+    assert ref.id == _MESSAGE, "the id MUST come from RETURNING, not be echoed from the entity"
+    assert ref.turn_index == 0, (
+        "turn_index 0 is the first turn of a conversation, not a missing value"
+    )
+
+
+def test_list_conversations_sql_counts_with_correlated_subquery_not_group_by() -> None:
+    """Task 4.9a — trap 2, and a SHAPE guard, which is all it can honestly be.
+
+    A correlated scalar subquery and a ``LEFT JOIN conversation_messages ...
+    GROUP BY`` produce the SAME ROWS. No assertion over returned data can
+    distinguish them, and with three fixture rows they are equally fast, which
+    is exactly why the wrong one would ship unnoticed.
+
+    What differs is the PLAN. Grouping has to aggregate EVERY conversation the
+    owner has in the project before ``ORDER BY updated_at DESC LIMIT`` can be
+    applied, discarding the ordering
+    ``ix_conversations_owner_activity (org_id, owner_sub, project_id,
+    updated_at DESC)`` already provides. With the subquery the planner can walk
+    the index in order, cut at LIMIT, and count only the surviving rows.
+
+    This test therefore asserts the SQL TEXT. It is mutation-provable (rewrite
+    the constant to a GROUP BY and it fails) and it is NOT a performance proof;
+    the plan assertion lives in the integration file and needs >= 200 seeded
+    rows plus ``SET LOCAL enable_seqscan = off`` to mean anything.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _LIST_CONVERSATIONS_SQL,
+    )
+
+    sql = str(_LIST_CONVERSATIONS_SQL)
+    normalized = " ".join(sql.split()).lower()
+
+    assert "group by" not in normalized, (
+        f"_LIST_CONVERSATIONS_SQL MUST NOT aggregate before the LIMIT. Got: {sql!r}"
+    )
+    assert "join" not in normalized, (
+        f"the count MUST come from a correlated subquery, not a join. Got: {sql!r}"
+    )
+    assert "(select count(*) from conversation_messages" in normalized, (
+        f"expected a correlated scalar subquery counting conversation_messages. Got: {sql!r}"
+    )
+    assert "m.conversation_id = c.id" in normalized, (
+        f"the subquery MUST correlate on the outer conversation's id, otherwise it counts every "
+        f"turn in the table. Got: {sql!r}"
+    )
+    assert "order by c.updated_at desc" in normalized, (
+        f"the listing order is activity, descending — the tuple the index exists for. Got: {sql!r}"
+    )
+
+
+def test_list_turns_sql_reads_the_most_recent_page_descending() -> None:
+    """Task 4.8a — trap 1, also a SHAPE guard and labelled as one.
+
+    The port's contract says ``ConversationDetail.turns`` is ``turn_index`` ASC.
+    Getting there with ``ORDER BY turn_index ASC LIMIT`` opens a long
+    conversation at its OLDEST turns; the page a chat needs is the newest one.
+    So the SQL reads DESC and the adapter reverses.
+
+    A test with fewer turns than ``limit`` passes either way — which is why the
+    behavioural proof is the integration scenario with 3 turns and ``limit=2``.
+    This one only pins the shape so a refactor cannot quietly flip it.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _LIST_TURNS_SQL,
+    )
+
+    normalized = " ".join(str(_LIST_TURNS_SQL).split()).lower()
+    assert "order by turn_index desc" in normalized, (
+        f"_LIST_TURNS_SQL MUST read the page DESC (newest first) and let the adapter reverse it. "
+        f"Got: {str(_LIST_TURNS_SQL)!r}"
+    )
+    assert "limit :limit" in normalized, f"the page MUST be bounded. Got: {str(_LIST_TURNS_SQL)!r}"
+
+
+def test_list_turns_sql_applies_before_as_a_null_tolerant_exclusive_predicate() -> None:
+    """W6 — the SHAPE half of the ``before`` cursor, and labelled as one.
+
+    ``before`` is optional, so it is expressed as a NULL-tolerant predicate rather
+    than by branching into a second statement: one constant, one plan. This guard
+    is what makes deleting that predicate a red build WITHOUT Docker — it used to
+    check only ``ORDER BY`` and ``LIMIT``, so the deletion was silent everywhere.
+
+    ``<`` and not ``<=``: the cursor is EXCLUSIVE, which is what lets a client pass
+    the ``min(turn_index)`` of the page it holds without re-reading that turn. The
+    behavioural proof, edges included, is
+    ``test_detail_before_cursor_pages_backwards_through_the_turns``.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _LIST_TURNS_SQL,
+    )
+
+    raw = str(_LIST_TURNS_SQL)
+    normalized = " ".join(raw.split()).lower()
+
+    assert "turn_index < cast(:before as integer)" in normalized, (
+        f"_LIST_TURNS_SQL MUST filter turns STRICTLY below the bound :before parameter. Got: {raw!r}"
+    )
+    assert "cast(:before as integer) is null or" in normalized, (
+        f"the predicate MUST tolerate a NULL cursor, so an absent 'before' returns the full window "
+        f"instead of an empty page. Got: {raw!r}"
+    )
+    assert "turn_index <= " not in normalized, (
+        f"the cursor is EXCLUSIVE; an inclusive one re-serves the turn the client already has. "
+        f"Got: {raw!r}"
+    )
+
+
+async def test_get_own_detail_binds_before_as_a_parameter_on_both_shapes() -> None:
+    """The cursor reaches SQL as a BOUND parameter, for a real value and for ``None``.
+
+    Same reasoning as ``limit``: a value interpolated into the statement text
+    would be an injection surface and would also defeat plan reuse. ``None`` is
+    asserted too, because the NULL-tolerant predicate only works if ``None`` is
+    actually bound rather than dropped from the mapping.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    header = [(_CONVERSATION, "Onboarding", _A_DATETIME)]
+    turns = [("m1", 0, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME)]
+
+    for cursor in (7, None):
+        conn = _RecordingConnection([list(header), list(turns)])
+        repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+        await repo.get_own_detail(_CONVERSATION, _PROJECT, 5, cursor)
+
+        page_params = conn.params[-1]
+        assert isinstance(page_params, dict), f"expected a parameter mapping, got {page_params!r}"
+        assert "before" in page_params, (
+            f"'before' MUST be bound even when it is None; parameters were {page_params!r}"
+        )
+        assert page_params["before"] == cursor, (
+            f"expected before={cursor!r} bound, got {page_params['before']!r}"
+        )
+        if cursor is not None:
+            assert str(cursor) not in conn.statements[-1], (
+                f"the cursor MUST NOT be interpolated into the statement text: "
+                f"{conn.statements[-1]!r}"
+            )
+
+
+async def test_get_own_detail_returns_turns_in_ascending_order() -> None:
+    """The other half of task 4.8a: the adapter actually reverses the DESC page.
+
+    The canned rows arrive DESC (2, 1, 0) exactly as Postgres would hand them
+    over, and the projection MUST come out ASC. Without this, the SQL shape
+    guard above would be satisfied by an adapter that forgot to reverse and
+    returned the newest turn first.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    header = [(_CONVERSATION, "Onboarding", _A_DATETIME)]
+    turns_desc = [
+        ("m3", 2, "q3", "a3", 0.5, 0.5, [], None, _A_DATETIME),
+        ("m2", 1, "q2", "a2", 0.5, 0.5, [], None, _A_DATETIME),
+        ("m1", 0, "q1", "a1", 0.5, 0.5, [], None, _A_DATETIME),
+    ]
+    conn = _RecordingConnection([header, turns_desc])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    detail = await repo.get_own_detail(_CONVERSATION, _PROJECT, 3, None)
+
+    assert detail is not None
+    assert [t.turn_index for t in detail.turns] == [0, 1, 2], (
+        f"turns MUST be handed to the caller in ASC order; got "
+        f"{[t.turn_index for t in detail.turns]!r}"
+    )
+    assert isinstance(detail.turns, tuple), "turns MUST be an immutable tuple"
+
+
+async def test_get_own_detail_returns_none_when_no_visible_conversation() -> None:
+    """Unknown and foreign are the same answer, and the router turns it into 404.
+
+    The header read comes back empty (RLS filtered it, or it never existed), so
+    the adapter MUST return ``None`` and MUST NOT go on to read the turn page —
+    a second statement here would be a read of turns whose parent the caller
+    cannot see.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    detail = await repo.get_own_detail(_CONVERSATION, _PROJECT, 50, None)
+
+    assert detail is None
+    assert len(conn.statements) == 1, (
+        f"MUST NOT read the turn page once the header is invisible; issued {conn.statements!r}"
+    )
+
+
+def test_insert_message_sql_numbers_the_turn_with_the_aggregate() -> None:
+    """Task 4.7a — trap 3's SHAPE half, and the reason the detector in 4.3 is not empty.
+
+    ``COALESCE(MAX(m.turn_index) + 1, 0)`` carries TWO jobs:
+
+    1. It numbers the turn server-side, base 0, so no caller can compute the
+       index in Python and widen the race the ``UNIQUE (conversation_id,
+       turn_index)`` constraint exists to close.
+    2. Being an AGGREGATE with no GROUP BY, it makes the source SELECT return
+       EXACTLY ONE ROW even when the WHERE matches nothing — which is the case
+       for the FIRST turn of a brand-new conversation. Replace it with a
+       constant and that SELECT returns zero rows for a new conversation, the
+       INSERT stores nothing, and the endpoint answers 200 with an empty message
+       id.
+
+    This is a guard over the SQL TEXT. The behavioural proof needs Postgres
+    (``test_insert_message_into_brand_new_conversation_persists_turn_zero``);
+    what this one buys is a check that runs on every commit, with no container,
+    and that fails the moment the aggregate is edited out.
+
+    RED WAS OBSERVED BY MUTATING THE REAL TREE (the technique task 0.1 used):
+    the aggregate was replaced with the literal ``0`` in
+    ``_INSERT_MESSAGE_SQL``, this test was written against that tree and failed
+    naming the offending statement, and the aggregate was then restored.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        _INSERT_MESSAGE_SQL,
+    )
+
+    sql = str(_INSERT_MESSAGE_SQL)
+    normalized = " ".join(sql.split()).lower()
+
+    assert "coalesce(max(m.turn_index) + 1, 0)" in normalized, (
+        "the turn number MUST come from COALESCE(MAX(m.turn_index) + 1, 0). Without the aggregate "
+        "the source SELECT yields ZERO rows for a conversation with no turns yet and the INSERT is "
+        f"a silent no-op. Got: {sql!r}"
+    )
+    assert "insert into conversation_messages" in normalized and " select " in normalized, (
+        f"expected an INSERT ... SELECT so the index is computed inside the statement. Got: {sql!r}"
+    )
+    assert "group by" not in normalized, (
+        f"a GROUP BY would reintroduce the zero-row case the aggregate exists to avoid. Got: {sql!r}"
+    )
+    assert "returning" in normalized and "turn_index" in normalized.split("returning")[-1], (
+        f"turn_index is server-assigned, so it MUST be read back in RETURNING. Got: {sql!r}"
+    )
+
+
+class _FakeOrig(Exception):
+    """Stands in for the driver exception SQLAlchemy wraps, carrying a SQLSTATE."""
+
+    def __init__(self, sqlstate: str) -> None:
+        super().__init__(f"driver error, SQLSTATE {sqlstate}")
+        self.sqlstate = sqlstate
+
+
+class _RaisingConnection:
+    """A connection whose ``execute`` always raises a wrapped driver error."""
+
+    def __init__(self, sqlstate: str) -> None:
+        self._sqlstate = sqlstate
+
+    async def execute(self, statement: object, parameters: object = None) -> object:
+        raise sa_exc.DBAPIError.instance(
+            statement="INSERT ...",
+            params={},
+            orig=_FakeOrig(self._sqlstate),
+            dbapi_base_err=Exception,
+        )
+
+
+async def test_insert_message_translates_unique_violation_into_conflict_error() -> None:
+    """The 409 half of the double-submit story, WITHOUT a container.
+
+    The RACE that produces a duplicate ``turn_index`` needs two concurrent
+    transactions and is documented as uncovered in
+    ``tests/integration/test_conversation_persistence_rls.py``. The
+    TRANSLATION, though, is pure control flow: SQLSTATE 23505 has to become
+    ``ConversationTurnConflictError`` so the router can answer 409. Left
+    untranslated, a double click surfaces as a 500 with a traceback and pages
+    somebody.
+
+    Same treatment ``source_repository.py`` gives 55P03.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    repo = PostgresConversationRepository(_RaisingConnection("23505"))  # type: ignore[arg-type]
+    with pytest.raises(ConversationTurnConflictError):
+        await repo.insert_message(_a_message())  # type: ignore[arg-type]
+
+
+async def test_insert_message_does_not_swallow_other_database_errors() -> None:
+    """Triangulation: only 23505 is translated, everything else propagates.
+
+    A blanket ``except DBAPIError`` that returned a conflict would turn a
+    connection failure, a WITH CHECK violation (RLS refusing a forged
+    ``owner_sub``) or a foreign-key error into a polite 409 — telling the caller
+    "you clicked twice" when the truth is that the write was refused. 23514 is
+    a check violation and MUST come out as itself.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    repo = PostgresConversationRepository(_RaisingConnection("23514"))  # type: ignore[arg-type]
+    with pytest.raises(sa_exc.DBAPIError):
+        await repo.insert_message(_a_message())  # type: ignore[arg-type]
+
+
+async def test_find_own_returns_none_when_the_row_is_not_visible() -> None:
+    """The branch every 404 in this change depends on.
+
+    ``find_own`` answers ``None`` for BOTH "no such conversation" and "somebody
+    else's conversation" — RLS makes the two indistinguishable and the caller MUST
+    answer 404 for both, because a 403 would confirm the row exists.
+
+    Worth a container-free test because the alternative failure is quiet: an
+    adapter that returned an empty ``ConversationRef`` instead of ``None`` would
+    make every `if ref is None` check downstream false, so ``POST /query`` would
+    accept a foreign ``conversation_id``, spend the LLM on it, and then fail on a
+    foreign-key violation — or worse, succeed against a conversation the caller
+    cannot see.
+
+    RED WAS OBSERVED BY MUTATION on the real tree: ``return None`` was changed to
+    ``return ConversationRef(id="")``, this test failed, and it was restored.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    ref = await repo.find_own(_CONVERSATION, _PROJECT)
+
+    assert ref is None, (
+        f"an invisible conversation MUST be reported as None, not as an empty projection; got "
+        f"{ref!r}. Anything truthy here defeats every `is None` check that produces the 404."
+    )
+    assert len(conn.statements) == 1, "exactly one SELECT, and no FOR UPDATE follow-up"
+    assert "for update" not in conn.statements[0].lower(), (
+        "find_own MUST NOT take a row lock: it is followed by a 5-30 s generation that would hold "
+        f"it. Statement: {conn.statements[0]!r}"
+    )
+
+
+async def test_find_own_returns_the_canonical_id_from_the_row() -> None:
+    """Triangulation: the visible case reads the id BACK from the matched row.
+
+    Without this, an adapter that always returned ``None`` would satisfy the test
+    above. The id asserted is the one the row carried, not the one passed in —
+    RISK-001.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[("canonical-id-from-row",)]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    ref = await repo.find_own(_CONVERSATION, _PROJECT)
+
+    assert ref is not None
+    assert ref.id == "canonical-id-from-row", (
+        f"the id MUST come from the matched row, never be echoed from the caller's string; got "
+        f"{ref.id!r}"
+    )
