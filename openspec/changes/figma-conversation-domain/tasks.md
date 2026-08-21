@@ -188,7 +188,9 @@ SEEN, never when it was merely expected to hold.
   `app/(app)/chat/page.tsx:44` on the `projectIds` expression. Verified PRE-EXISTING: the diff
   `origin/dev..HEAD` does not touch that initialization. Warnings do not fail `next lint`.
 - [x] 4.1b `npm run typecheck` — PASS, 0 errors.
-- [ ] 4.1c Full vitest suite — **NOT observed green locally; delegated to CI as the instrument.**
+- [x] 4.1c Full vitest suite — **CLOSED by CI: `test:frontend` PASSED on pipeline #8607** (merge
+  commit `0fb9c4c` into `dev`), alongside `lint:frontend`. This confirms the local failures were
+  machine saturation and not regressions. Original local finding, kept for the record:
   Two consecutive `npx vitest run --coverage` runs failed DIFFERENT file sets (4, then 12), every
   failure being `Test timed out in 5000ms` rather than an assertion. The same specs pass in
   isolation (5 files, 123 passed / 2 skipped), including two the change never touched
@@ -205,7 +207,14 @@ SEEN, never when it was merely expected to hold.
   slice; the guard came in with `bca8fdc`. **CI does not run Playwright for the frontend**
   (`.gitlab/ci/lint.yml` runs lint+typecheck, `.gitlab/ci/test.yml` runs `npm test`), so these do
   not gate the pipeline. Not made worse by this change; left declared rather than papered over.
-- [ ] 4.3 80% coverage gate — **UNCONFIRMED locally.** `coverage/` was never written because both
+- [ ] 4.3 80% coverage gate — **STILL OPEN, and not for the reason this task assumed.** The gate is
+  enforced by NOBODY: `npm test` is `vitest run` with no `--coverage`, and no `.gitlab/ci` job adds
+  it, so the thresholds in `vitest.config.ts` never execute in CI. (The coverage-exclusion comments
+  in `.gitlab/ci/test.yml:118-172` justify dropping `--cov` from the BACKEND memory job, where
+  instrumenting tests that measure peak memory and wall clock is counterproductive by definition —
+  they are not a blanket decision about frontend coverage.) So this task cannot be closed by running
+  a pipeline; closing it requires deciding whether the frontend threshold should be enforced at all,
+  and if so wiring `--coverage` into `test:frontend`. Local detail that still applies: `coverage/` was never written because both
   runs failed before the reporter emitted, and no `json-summary` reporter is configured, so the
   number exists only in run stdout and there is no artifact to read after the fact. Deferred to CI
   with 4.1c.
