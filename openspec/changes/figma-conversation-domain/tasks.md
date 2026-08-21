@@ -74,67 +74,67 @@ Chain strategy: feature-branch-chain
 
 ## Phase 2: ChatPanel rewrite (PR 2, depends on Phase 1)
 
-- [ ] 2.1 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
+- [x] 2.1 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
   `test_chat_panel_loads_turns_from_server_on_mount` and
   `test_open_sources_uses_string_turn_id` (mocked `useConversationTurns` returning two turns with
   string ids). Req: `conversation-turns-load-from-server-on-mount`.
-- [ ] 2.2 GREEN — `apps/frontend/components/organisms/ChatPanel.tsx`: accept optional
+- [x] 2.2 GREEN — `apps/frontend/components/organisms/ChatPanel.tsx`: accept optional
   `conversationId?: string | null` prop (line 126-128); change `ChatMessage.id` to `string`
   (line 99-103); replace `useState<ChatMessage[]>([])` (line 131) with
   `useConversationTurns(projectId, conversationId)` seeding initial history; change
   `openSourcesForMessageId` to `string | null` (line 137); change `feedback` to
   `Record<string, "up" | "down">` (line 140); replace `id: Date.now()` (line 147) with the
   server's `message_id` from the mutation response.
-- [ ] 2.3 MUTATION (mandatory — id-type migration guard) — in the rewritten `openMessage` lookup
+- [x] 2.3 MUTATION (mandatory — id-type migration guard) — in the rewritten `openMessage` lookup
   (was line 184, `history.find((m) => m.id === openSourcesForMessageId)`), mutate the comparison to
   coerce both sides to `Number(...)` before comparing; confirm 2.1's string-id test fails (a stale
   numeric coercion would silently match turn `"2"` against turn `2` or match nothing) — this proves
   the test exercises the string comparison, not just the type annotation.
-- [ ] 2.4 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
+- [x] 2.4 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
   `test_at_most_one_role_status_element_while_pending` case for the new `"loading"` phase and
   `test_bare_chat_with_no_conversations_renders_empty_state`. Req:
   `history-loading-phase-suppresses-empty-state`, `bare-chat-resumes-latest-conversation`.
-- [ ] 2.5 GREEN — `apps/frontend/components/organisms/ChatPanel.tsx`: when `conversationId` prop is
+- [x] 2.5 GREEN — `apps/frontend/components/organisms/ChatPanel.tsx`: when `conversationId` prop is
   absent, call `useLatestConversation(projectId)` first (D2, resume-latest); pass
   `isHistoryLoading` into `deriveQueryPhase`; render `EmptyQueryState` only when phase is `"empty"`.
-- [ ] 2.6 MUTATION (mandatory — guard surface, loading phase in the panel) — mutate the
+- [x] 2.6 MUTATION (mandatory — guard surface, loading phase in the panel) — mutate the
   `isHistoryLoading` argument passed to `deriveQueryPhase` in `ChatPanel.tsx` to a hardcoded
   `false`; confirm 2.4's `EmptyQueryState`-absent-during-fetch assertion fails (proves the wiring,
   not just the pure function, gates the flash).
-- [ ] 2.7 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
+- [x] 2.7 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
   `test_null_answer_turn_shows_question_and_retry_control` (turn with `answer: null`) asserting the
   question renders, a failure indicator renders, a retry control exists, and no `role="alert"`
   appears for that turn alone. Req: `null-answer-turn-renders-retry-affordance`.
-- [ ] 2.8 GREEN — `apps/frontend/components/organisms/ChatPanel.tsx`: in the history-mapping block
+- [x] 2.8 GREEN — `apps/frontend/components/organisms/ChatPanel.tsx`: in the history-mapping block
   (was lines 192-230), branch on `msg.response.answer === null` to render the question, a
   "no se pudo generar una respuesta" indicator, and a retry button calling
   `handleSubmit(msg.question)` instead of `MessageBubble`.
-- [ ] 2.9 MUTATION (mandatory — guard surface, null-answer rendering) — mutate the null-answer
+- [x] 2.9 MUTATION (mandatory — guard surface, null-answer rendering) — mutate the null-answer
   branch condition in `ChatPanel.tsx` from `msg.response.answer === null` to
   `msg.response.answer === undefined`; confirm 2.7's test fails, proving the test exercises the
   `null` sentinel the backend actually emits (RAG failure), not merely "falsy answer".
-- [ ] 2.10 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
+- [x] 2.10 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
   `test_409_conflict_shows_toast_and_refetches_turns` (mocked `useQueryKnowledge` rejecting with
   `ApiError{status:409, detail:'Conflict.'}`). Req: `turn-conflict-shows-generic-toast-and-refetches`.
-- [ ] 2.11 GREEN — `apps/frontend/components/organisms/ChatPanel.tsx`: reuse the existing
+- [x] 2.11 GREEN — `apps/frontend/components/organisms/ChatPanel.tsx`: reuse the existing
   `role="alert"` error block (was lines 247-254) for 409 without special-casing the message, and
   call the conversation-turns query's `refetch()` in the mutation's `onError` when `status === 409`.
-- [ ] 2.12 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
+- [x] 2.12 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
   `test_new_chat_detaches_conversation_id_instead_of_clearing_local_state` asserting the next
   `useQueryKnowledge` call after "＋ Nuevo chat" carries `conversation_id: null`.
   `apps/frontend/tests/unit/ChatComposer.test.tsx`: replace the `TODO(#2b)` assertion (line 179)
   with `test_new_chat_button_placement_deviation_reanchored_to_slice_a`. Req:
   `new-chat-button-detaches-conversation-transitional-deviation`.
-- [ ] 2.13 GREEN — `apps/frontend/components/organisms/ChatPanel.tsx`: `handleNewChat` (was lines
+- [x] 2.13 GREEN — `apps/frontend/components/organisms/ChatPanel.tsx`: `handleNewChat` (was lines
   172-178) stops clearing `history`/`feedback`/`openSourcesForMessageId`; instead resets the active
   `conversation_id` ref to `null` and lets the next `/query` create a new conversation.
   `apps/frontend/components/organisms/ChatComposer.tsx` (line 101): remove `TODO(#2b)`, add a
   comment naming the sidebar "+ Nueva consulta" action in slice (a) as the placement replacement.
-- [ ] 2.14 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
+- [x] 2.14 RED — `apps/frontend/tests/unit/ChatPanel.test.tsx`: add
   `test_reload_preserves_answer_but_loses_feedback_vote_declared_deviation` (feedback keyed by
   string turn id, remounted panel shows `feedback[turnId] === null`/undefined).
   Req: `answer-feedback-persists-in-memory-only-declared-deviation`.
-- [ ] 2.15 GREEN — confirm `ChatPanel.tsx`'s `feedback` state (already `Record<string,...>` from
+- [x] 2.15 GREEN — confirm `ChatPanel.tsx`'s `feedback` state (already `Record<string,...>` from
   2.2) is component-local and NOT seeded from server data on mount — no production change expected
   beyond 2.2; if the RED test in 2.14 fails for a different reason, fix only the state-seeding path.
 
