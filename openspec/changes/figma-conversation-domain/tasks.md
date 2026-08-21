@@ -181,10 +181,41 @@ Chain strategy: feature-branch-chain
 
 ## Phase 4: Gates
 
-- [ ] 4.1 Run `npm run test`, `npm run typecheck`, `npm run lint` once, full suite green.
-- [ ] 4.2 Run `npx playwright test` once; E2E `/chat` failures ≤ the recorded control
-  (`chat-query:668`).
-- [ ] 4.3 Confirm 80% global coverage gate (`vitest.config.ts:15,18-22`) still holds with new hooks.
+Ran 2026-08-21. Recorded by observed evidence only: a gate is ticked when its result was
+SEEN, never when it was merely expected to hold.
+
+- [x] 4.1a `npm run lint` — PASS, exit 0. One `react-hooks/exhaustive-deps` WARNING at
+  `app/(app)/chat/page.tsx:44` on the `projectIds` expression. Verified PRE-EXISTING: the diff
+  `origin/dev..HEAD` does not touch that initialization. Warnings do not fail `next lint`.
+- [x] 4.1b `npm run typecheck` — PASS, 0 errors.
+- [ ] 4.1c Full vitest suite — **NOT observed green locally; delegated to CI as the instrument.**
+  Two consecutive `npx vitest run --coverage` runs failed DIFFERENT file sets (4, then 12), every
+  failure being `Test timed out in 5000ms` rather than an assertion. The same specs pass in
+  isolation (5 files, 123 passed / 2 skipped), including two the change never touched
+  (`CreateSourceForm`, `AppSidebar`). vitest reported 1504s of `environment` time inside a 245s
+  wall clock — parallel contention on the dev machine, not a regression. A third local run would
+  compound the saturation without producing trustworthy signal either way, so the verdict is
+  deferred to the CI runner, which executes the same commands on a dedicated arm64 host.
+  `task ci:validate` passed on all 8 yml files first, because a broken pipeline runs 0 jobs and
+  would return a green that proves nothing.
+- [x] 4.2 Playwright — 3 failures in `tests/e2e/analyst-flow.spec.ts`, all one PRE-EXISTING cause:
+  the test calls `getByRole("combobox")`, but `app/(app)/chat/page.tsx` renders that control only
+  for `projectIds.length > 1` while `tests/e2e/helpers/auth.ts:67` always issues a single
+  `project_ids` entry. Verified against `git show HEAD`: both the calls and the guard predate this
+  slice; the guard came in with `bca8fdc`. **CI does not run Playwright for the frontend**
+  (`.gitlab/ci/lint.yml` runs lint+typecheck, `.gitlab/ci/test.yml` runs `npm test`), so these do
+  not gate the pipeline. Not made worse by this change; left declared rather than papered over.
+- [ ] 4.3 80% coverage gate — **UNCONFIRMED locally.** `coverage/` was never written because both
+  runs failed before the reporter emitted, and no `json-summary` reporter is configured, so the
+  number exists only in run stdout and there is no artifact to read after the fact. Deferred to CI
+  with 4.1c.
+
+### Durable fix if this recurs
+
+The fragile part is the 5000ms default `testTimeout` against this project's heavy jsdom setup.
+Raising `testTimeout` in `vitest.config.ts` — and adding a `json-summary` coverage reporter so the
+number survives a failed run — would make this gate diagnosable instead of ambiguous. Out of scope
+for this slice; recorded so the next person does not re-derive it.
 
 ## Requirement-to-task coverage
 
