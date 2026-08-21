@@ -201,7 +201,22 @@ test:frontend:
     # npm install (NO ci): el lock (generado en Windows) no trae los optionals de linux-arm64
     # → npm ci falla. npm install resuelve por plataforma. Ver el comment en lint:frontend.
     - npm install --no-audit --no-fund
-    - npm test
+    # `npm run test:coverage` (no `npm test`): los umbrales de 80% de vitest.config.ts
+    # solo se ejecutan con --coverage. Sin esto el gate estaba declarado y no regia:
+    # medido el 2026-08-21, el frontend estaba en 92.09% statements / 85.31% branches
+    # sin que nada lo verificara. El tracer cuesta tiempo — cuanto, lo mide este job;
+    # NO se cita el 3x del backend, que sale de otro comando y otra suite.
+    - npm run test:coverage
+  coverage: '/^Lines\s*:\s*(\d+\.?\d*)%/'
+  artifacts:
+    when: always
+    expire_in: 1 week
+    paths:
+      - apps/frontend/coverage/coverage-summary.json
+    reports:
+      coverage_report:
+        coverage_format: cobertura
+        path: apps/frontend/coverage/cobertura-coverage.xml
   needs:
     - job: lint:frontend
       optional: true
