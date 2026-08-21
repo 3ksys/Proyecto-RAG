@@ -367,3 +367,191 @@ passed / 2 skipped (pre-existing, unrelated), 78 total.
   acceptance bar) only.
 - Did not start any container/backend — frontend-only, vitest needs neither.
 - Did not commit — tree left dirty for the orchestrator to commit per work unit.
+
+# Phase 3 (client unification, spec-correction verification, E2E — PR 3)
+
+## Work unit 1 — single QueryClient (3.1-3.3)
+
+- RED: added `test_chat_page_does_not_mount_a_nested_query_client_provider` to
+  `ChatPage.test.tsx` (asserts `page.tsx`'s source contains no `QueryClientProvider`,
+  `new QueryClient(`, or `@tanstack/react-query` import). Ran
+  `npx vitest run tests/unit/ChatPage.test.tsx` — 2 failed / 2 passed: the new test
+  failed as expected, but a PRE-EXISTING, undisclosed test in the same file
+  (`test_chat_page_renders_chat_panel_directly_without_documents_sidebar`) ALSO failed,
+  for an unrelated reason — `ChatPanel`'s Phase-1-added `useLatestConversation` (a real
+  `useQuery` call) throws "No QueryClient set" because this test file's `@tanstack/
+  react-query` mock replaces `QueryClientProvider` with a bare passthrough (no real
+  context) and never mocked the new hook. This was latent debt from Phase 1/2, never
+  exercised until this file rendered `ChatPanel` for the first time since those hooks
+  landed — not something this task introduced. Fixed by adding
+  `vi.mock("@/lib/api/useConversationTurns")` and
+  `vi.mock("@/lib/api/useLatestConversation")` (same style as the existing
+  `useQueryKnowledge` mock) to `ChatPage.test.tsx`. Re-ran — only the new test failed
+  (RED confirmed for the right reason).
+- Added a new `apps/frontend/tests/unit/providers.test.tsx` (RED):
+  `test_root_query_client_has_stale_time_and_mutations_retry_false`, mounting
+  `Providers` with a probe child that reads `useQueryClient().getDefaultOptions()`.
+  Ran `npx vitest run tests/unit/providers.test.tsx` — failed as expected
+  (`mutationsRetry` was `undefined`, `staleTime` already correct).
+- GREEN: `app/providers.tsx` — added `mutations: { retry: false }` to the root
+  `QueryClient`'s `defaultOptions`. `app/(app)/chat/page.tsx` — removed the nested
+  `QueryClient`/`QueryClientProvider` entirely; `ChatPage` now renders
+  `<ChatPageContent />` directly (relies on the root provider from
+  `app/(app)/layout.tsx`).
+- Ran `npx vitest run tests/unit/ChatPage.test.tsx tests/unit/providers.test.tsx` —
+  2 files, 5 passed. `npm run typecheck` — 0 errors.
+
+## Work unit 2 — citation-wording verification (3.4-3.6)
+
+- 3.4: `MessageBubble.test.tsx`'s `test_message_bubble_renders_one_citation_per_source`
+  already covered the dedup-into-`SourceGroupList` scenario but had no negative
+  assertion for the literal "Fuente #N" text. Added
+  `expect(screen.queryByText(/Fuente #1/)).not.toBeInTheDocument()` (+ `#2`). Ran
+  `npx vitest run tests/unit/MessageBubble.test.tsx tests/unit/SourceGroupList.test.tsx`
+  — passed immediately (24/24). Non-vacuity proof (mandatory since it passed on first
+  run): backed up `SourceGroupList.tsx` (sha256 recorded), mutated the title span to
+  render a literal "Fuente #{n}: {title}" string, reran the targeted test — failed
+  exactly on the new assertion (found a span containing "Fuente #1: a.pdf"),
+  confirming the assertion is load-bearing. Reverted with `cp` from the pre-mutation
+  backup; `diff -q` confirmed byte-identical; reran — 24/24 green again.
+- 3.5: Read `ChatPanel.test.tsx`'s
+  `test_aggregate_refusal_renders_decline_with_neutral_badge_no_citations_no_toast` —
+  already asserts the decline text visible, the confidence tooltip shows "Sin dato",
+  `screen.queryAllByRole("link")` has length 0, and no `role="alert"`. Confirmed both
+  `CitationChip` (in `components/molecules/MessageBubble.tsx`) and `SourceGroupList`'s
+  card render as `<a>` elements (implicit `role="link"`), so a zero-link count already
+  covers "zero source-group, zero cite-chip-*" — no gap. The two no-context/
+  null-confidence tests (`test_no_context_case_renders_backend_answer_and_zero_
+  confidence_badge`, `test_null_confidence_renders_sin_dato_badge`) are `it.skip` with
+  an explicit pre-existing "deuda" comment (mock shape mismatch, not a rendering gap)
+  — these are the documented "2 skips" debt from the batch instructions, not touched.
+- 3.6: **not needed.** No gap was found in 3.4/3.5; no production code was touched for
+  this work unit beyond the reverted mutation-and-revert cycle above.
+
+## Work unit 3 — E2E conversation stubs + analyst flow (3.7-3.9)
+
+Environment: Chromium 1223 was pre-installed (`npx playwright --version` -> 1.60.0).
+`playwright.config.ts`'s `webServer.command` (`npm run build && npm run start`) timed
+out at its own 180s ceiling in this sandbox, so the flow used was: `npm run build`
+(succeeded, ~40s) then `NEXT_PUBLIC_E2E_TEST=true npm run start &` (backgrounded,
+verified up via `curl http://localhost:3000/chat` -> 200), then ran Playwright against
+that already-running server. This required temporarily flipping
+`playwright.config.ts`'s `reuseExistingServer: false` -> `true` (backed up first,
+sha256-verified byte-identical after `cp`-revert at the end of this work unit — the
+committed file is untouched).
+
+- RED (3.7): added `mock_backend_intercepts_conversation_get_routes` to
+  `analyst-flow.spec.ts`, listening for `page.on("response")` events matching
+  `/conversations`, navigating to `/chat`, and asserting a 200 response for the list
+  route (GET .../conversations?limit=1). Ran
+  `npx playwright test analyst-flow -g "mock_backend_intercepts_conversation_get_routes"`
+  — **RED confirmed**: `listResponse?.status` was `undefined` (no matching response at
+  all — today's mock stubs only `**/query` and `**/projects/*/sources`).
+  - Note: the test's first draft also asserted via `page.getByRole("combobox")` for
+    project selection, matching the OTHER pre-existing tests in this file. That
+    version failed for the WRONG reason (combobox never renders — see below), so it
+    was rewritten to wait for the composer's question input instead (a single-project
+    token auto-selects via `chat/page.tsx`'s own effect; no combobox needed for 1
+    project). This is disclosed because the first RED was for the wrong assertion, not
+    the intended one.
+- GREEN (3.8): added `mockConversationEndpoints` to `mock-backend.ts`, plus
+  `conversation_id`/`message_id` fields (default `conv-mock-001`/`msg-mock-001`) to
+  `mockQueryEndpoint`'s response and `QueryMockOptions`. First implementation
+  registered a single ambiguous route pattern for both GET routes — debugged via
+  `page.on("requestfailed")`, which showed the detail request
+  (GET .../conversations/conv-mock-001) actually fired but hit real DNS
+  (net::ERR_NAME_NOT_RESOLVED against a real AWS ELB hostname baked into the test
+  build's env) because Playwright's glob `*` does not cross `/`, so a pattern ending
+  in `conversations*` alone never matched the `/conv-mock-001` suffix. Fixed by
+  registering TWO patterns (one for the list, one with an extra `/*` segment for the
+  detail route) pointing at one shared handler function that dispatches on
+  `url.pathname` (list vs detail) rather than relying on registration order. Reran the
+  RED test — **GREEN**: both list and detail responses captured as 200.
+- GREEN (3.9): `analyst-flow.spec.ts`'s
+  `analyst_login_oidc_pregunta_ve_respuesta_con_fuentes_y_confidence` already used the
+  "Fundamentado en N fuentes" pill + drawer (a prior Fase 8 correction, confirmed by
+  its own inline comment — not new work here). Added `mockConversationEndpoints(page)`
+  to its setup (needed now that `ChatPanel` calls the two conversation GET routes on
+  mount) and asserted the parsed `/query` response JSON's `conversation_id`/
+  `message_id` are truthy.
+  - **Could not reach GREEN on this specific test** — disclosed, not hidden. Running
+    `npx playwright test analyst-flow -g "analyst_login_oidc_..."` fails at
+    `await expect(projectSelector).toBeVisible()` (a `getByRole("combobox")` lookup),
+    the SAME failure mode and SAME line/step as on the pre-3.7 baseline (confirmed by
+    running the untouched original test before any Phase 3 edits — identical
+    stack/line). Root cause: `chat/page.tsx`'s pre-existing (unchanged by this batch —
+    confirmed via `git show HEAD:.../page.tsx | grep projectIds.length`) conditional
+    only renders a select combobox when `projectIds.length > 1`; this file's mock JWT
+    (`loginAs`) always issues exactly one `project_ids` entry, so the combobox never
+    renders in this flow, and it never has for the older tests either. This predates
+    this batch. This matches the Phase-4 task's own framing (a known/tracked E2E
+    control count, `chat-query:668`) — not something task 3.9 named or asked me to
+    fix, and fixing the page's project-selector rendering rule is out of this batch's
+    scope. Ran the full file to characterize impact: `npx playwright test
+    analyst-flow` -> **2 passed, 3 failed** — all 3 failures are this SAME
+    pre-existing combobox issue (`analyst_login_oidc_pregunta_ve_respuesta_con_
+    fuentes_y_confidence`, `confidence_badge_verde_para_confidence_alto`,
+    `post_query_envia_authorization_bearer`); the 2 passes are
+    `analyst_ve_control_alta_source` (never uses the combobox on /chat) and this work
+    unit's own new `mock_backend_intercepts_conversation_get_routes` (rewritten to not
+    need it). The 3.9 code change itself (the conversation_id/message_id assertion +
+    `mockConversationEndpoints` call) is syntactically exercised and typechecks; it is
+    simply never reached at runtime by this one test, blocked by the unrelated
+    pre-existing bug above.
+- `npm run typecheck` after this work unit — 0 errors.
+- Reverted `playwright.config.ts` to its backed-up original; `diff -q` confirmed
+  byte-identical. Stopped the backgrounded `npm run start` process (killed the PID
+  bound to port 3000, confirmed via `curl` timing out afterward).
+
+## Work unit 4 — chat/page.tsx docblock / VER-007 (3.10-3.11)
+
+- RED: added `test_chat_page_docblock_does_not_claim_search_capability_at_sources` to
+  `ChatPage.test.tsx` (extracts the file's leading doc-comment block via regex,
+  asserts it contains none of "search"/"filter"/"buscar"/"filtrar", case-insensitive).
+  Ran `npx vitest run tests/unit/ChatPage.test.tsx` — failed as expected: the existing
+  docblock's "DocumentsSidebar (left rail, ~280px, with its own search/filter
+  controls)" phrase matched.
+- GREEN: rewrote the docblock to drop "search/filter controls" entirely and describe
+  only what exists today — /sources is "browsing only, no query-refinement controls of
+  its own", per-answer sources via `SourcesDrawer`. First GREEN attempt still failed:
+  the rewritten docblock's own Spec line named the requirement
+  `chat-page-comment-does-not-claim-removed-search-capability`, whose slug contains
+  the literal substring "search" — the assertion doesn't distinguish requirement-slug
+  prose from narrative prose, so it matched too. Removed that one line from the
+  docblock (the requirement is still traceable from tasks.md/spec.md) — re-ran,
+  passed.
+- Ran `npx vitest run tests/unit/ChatPage.test.tsx tests/unit/providers.test.tsx` — 2
+  files, 6 passed. `npm run typecheck` — 0 errors.
+
+## Final combined run for Phase 3 (targeted set + mandatory cross-cutting guards)
+
+`npx vitest run tests/unit/ChatPage.test.tsx tests/unit/providers.test.tsx
+tests/unit/MessageBubble.test.tsx tests/unit/SourceGroupList.test.tsx
+tests/unit/ChatPanel.test.tsx tests/unit/token-ledger.test.ts
+tests/unit/no-light-mode-tokens.test.ts tests/unit/token-contrast.test.ts
+tests/unit/components/text-field.test.tsx` — 9 files, **94 passed / 2 skipped** (the 2
+skips are the pre-existing "deuda" no-context tests named in 3.5 above — not new, not
+counted as failures).
+
+`npm run typecheck` — **0 errors** (unchanged acceptance bar).
+
+## What was NOT done in Phase 3, and why
+
+- Did not run the full vitest suite, `npm run lint`, or the full Playwright suite —
+  explicitly Phase 4 scope per the batch instructions.
+- Did not fix the pre-existing single-project combobox bug in `chat/page.tsx` (blocks
+  3 of 5 `analyst-flow.spec.ts` tests, see work unit 3) — not named by any Phase 3
+  task, predates this batch, and is the kind of control-count E2E failure Phase 4's
+  task 4.2 explicitly budgets for (`chat-query:668`).
+- Did not touch the two pre-existing `it.skip` no-context/null-confidence
+  `ChatPanel.test.tsx` tests (documented debt, explicitly out of scope per the batch
+  instructions).
+- Did not commit — tree left dirty for the orchestrator, per work-unit boundaries:
+  (1) `providers.tsx` + `chat/page.tsx` [3.1-3.3], (2) `MessageBubble.test.tsx`
+  [3.4-3.6, no production change], (3) `mock-backend.ts` + `analyst-flow.spec.ts`
+  [3.7-3.9], (4) `chat/page.tsx` docblock + `ChatPage.test.tsx` [3.10-3.11]. Note unit
+  4 touches the same `chat/page.tsx` file as unit 1 (different regions — the header
+  comment vs. the provider wiring) — flagged here since the instructions asked to
+  keep units separable and this is the one overlap.
+- Stopped at 3.11 as instructed; did not run Phase 4 gates (full suite/typecheck/lint
+  run once, Playwright full run, coverage gate).

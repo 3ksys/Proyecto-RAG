@@ -140,40 +140,41 @@ Chain strategy: feature-branch-chain
 
 ## Phase 3: Client unification, spec-correction verification, E2E (PR 3)
 
-- [ ] 3.1 RED — `apps/frontend/tests/unit/ChatPage.test.tsx`: add
+- [x] 3.1 RED — `apps/frontend/tests/unit/ChatPage.test.tsx`: add
   `test_chat_page_does_not_mount_a_nested_query_client_provider`. Req:
   `single-query-client-for-app`.
-- [ ] 3.2 RED — `apps/frontend/tests/unit/providers.test.tsx` (new): assert root `QueryClient`
+- [x] 3.2 RED — `apps/frontend/tests/unit/providers.test.tsx` (new): assert root `QueryClient`
   `defaultOptions` include `mutations: { retry: false }` alongside existing
   `queries: { staleTime: 60_000 }`.
-- [ ] 3.3 GREEN — `apps/frontend/app/(app)/chat/page.tsx` (lines 32-43): remove the nested
+- [x] 3.3 GREEN — `apps/frontend/app/(app)/chat/page.tsx` (lines 32-43): remove the nested
   `QueryClient`/`QueryClientProvider`. `apps/frontend/app/providers.tsx` (lines 29-34): add
   `mutations: { retry: false }` to the existing `defaultOptions`.
-- [ ] 3.4 VERIFY — `apps/frontend/tests/unit/MessageBubble.test.tsx`: confirm/add an assertion that
+- [x] 3.4 VERIFY — `apps/frontend/tests/unit/MessageBubble.test.tsx`: confirm/add an assertion that
   no DOM node contains the literal "Fuente #1"/"Fuente #3" text (scenario: "cada fuente deduplicada
   produce una tarjeta ... sin 'Fuente #N'"). Req: `render-answer-y-sources-como-citaciones`.
-- [ ] 3.5 VERIFY — `apps/frontend/tests/unit/ChatPanel.test.tsx`: confirm/add assertions for the
+- [x] 3.5 VERIFY — `apps/frontend/tests/unit/ChatPanel.test.tsx`: confirm/add assertions for the
   aggregate-refusal case (zero `source-group`, zero `cite-chip-*`, no toast) and the
   no-context/null-confidence badge cases already described in spec scenarios. Req:
   `aggregate-refusal-renderiza-rechazo-con-badge-neutral`,
   `caso-sin-contexto-renderiza-answer-backend-con-badge-gris-o-rojo`.
-- [ ] 3.6 GREEN (only if 3.4/3.5 uncover a gap) — fix the specific `MessageBubble.tsx` or
+- [x] 3.6 GREEN (only if 3.4/3.5 uncover a gap) — fix the specific `MessageBubble.tsx` or
   `SourceGroupList.tsx` render path the failing assertion points to; do not touch unrelated markup.
-- [ ] 3.7 RED — `apps/frontend/tests/e2e/fixtures/mock-backend.ts`: current stubs are `**/query`
+  (No gap found — not needed; see apply-progress.md.)
+- [x] 3.7 RED — `apps/frontend/tests/e2e/fixtures/mock-backend.ts`: current stubs are `**/query`
   (line 42) and `**/projects/*/sources` (line 67) only; add a Playwright test in
   `apps/frontend/tests/e2e/analyst-flow.spec.ts` asserting `GET /projects/*/conversations` and
   `GET /projects/*/conversations/*` are intercepted (fails: 404/unhandled today). Req:
   `e2e-mock-backend-stubs-conversation-routes`.
-- [ ] 3.8 GREEN — `apps/frontend/tests/e2e/fixtures/mock-backend.ts`: add the two conversation GET
+- [x] 3.8 GREEN — `apps/frontend/tests/e2e/fixtures/mock-backend.ts`: add the two conversation GET
   route stubs, returning fixtures matching `conversation-endpoints` contract shapes.
-- [ ] 3.9 GREEN — `apps/frontend/tests/e2e/analyst-flow.spec.ts`: update the existing analyst flow
+- [x] 3.9 GREEN — `apps/frontend/tests/e2e/analyst-flow.spec.ts`: update the existing analyst flow
   assertion to accept a source reachable either inline or via the "Fundamentado en N fuentes" pill,
   and assert the mock `/query` response includes `conversation_id`/`message_id`. Req:
   `e2e-flujo-chat-completo-analyst`.
-- [ ] 3.10 RED — `apps/frontend/tests/unit/ChatPage.test.tsx`: add
+- [x] 3.10 RED — `apps/frontend/tests/unit/ChatPage.test.tsx`: add
   `test_chat_page_docblock_does_not_claim_search_capability_at_sources` asserting the file's header
   comment contains neither "search"/"buscar" nor "filter"/"filtrar" tied to `/sources`.
-- [ ] 3.11 GREEN — `apps/frontend/app/(app)/chat/page.tsx` (lines 8-13): rewrite the docblock to
+- [x] 3.11 GREEN — `apps/frontend/app/(app)/chat/page.tsx` (lines 8-13): rewrite the docblock to
   describe only shipped capability (full-project source exploration at `/sources` without
   search/filter; per-answer sources via `SourcesDrawer`). Req:
   `chat-page-comment-does-not-claim-removed-search-capability`.
