@@ -61,7 +61,7 @@ resume-latest target of a subsequent bare `/chat` visit.
 
 `lib/api/useConversations.ts` MUST export a `useConversations(projectId: string | null)` hook,
 modelled on `useSources.ts:24-36`, using TanStack Query's `useQuery` with key
-`["conversations", projectId]`. It MUST call `client.get<Conversation[]>('/projects/{projectId}/conversations')`
+`["conversations", projectId]`. It MUST call `apiClient<ListConversationsResponse>('/projects/{projectId}/conversations')`
 (`Conversation` from `types/api.ts`) when `projectId` is non-null, and MUST NOT fetch when
 `projectId` is `null` (`enabled: !!projectId`). It MUST expose `{ data, isLoading, error }`.
 
@@ -70,14 +70,14 @@ modelled on `useSources.ts:24-36`, using TanStack Query's `useQuery` with key
 - GIVEN `vi.mock('../../lib/api/client')` capturing the request
 - AND the hook mounted with `renderHook(() => useConversations('proj-1'))`
 - WHEN the query settles
-- THEN `client.get` was called with `/projects/proj-1/conversations`
+- THEN `apiClient` was called with `/projects/proj-1/conversations`
 - _Verification vitest:_ `test_use_conversations_fetches_list_for_active_project`
 
 #### Scenario: the hook does not fetch when there is no active project
 
 - GIVEN `renderHook(() => useConversations(null))`
 - WHEN the hook mounts
-- THEN `client.get` is never called
+- THEN `apiClient` is never called
 - _Verification vitest:_ `test_use_conversations_disabled_without_active_project_id`
 
 ---
@@ -86,7 +86,7 @@ modelled on `useSources.ts:24-36`, using TanStack Query's `useQuery` with key
 
 `lib/api/useRenameConversation.ts` MUST export a `useRenameConversation(projectId: string)` hook,
 modelled on `useDeleteSource.ts:69-89`, using TanStack Query's `useMutation`. It MUST call
-`client.patch('/projects/{projectId}/conversations/{conversationId}', { title })`
+`apiClient('/projects/{projectId}/conversations/{conversationId}', { method: 'PATCH', body: { title } })`
 (`PATCH /projects/{pid}/conversations/{cid}`, `api/routers/conversations.py:277-330`). The `title`
 argument MUST be trimmed and bounded to 1..80 characters before the request is sent (server-side
 bound: `api/schemas/conversations.py:153`, `application/services/conversation_title.py:41`); the
@@ -97,7 +97,7 @@ hook MUST NOT send a request for a title that is empty or whitespace-only after 
 - GIVEN `vi.mock('../../lib/api/client')` capturing the request
 - AND the hook mounted with `renderHook(() => useRenameConversation('proj-1'))`
 - WHEN `result.current.mutate({ conversationId: 'c-1', title: '  New title  ' })`
-- THEN `client.patch` is called with `/projects/proj-1/conversations/c-1` and body
+- THEN `apiClient` is called with method `PATCH` with `/projects/proj-1/conversations/c-1` and body
   `{ title: 'New title' }`
 - _Verification vitest:_ `test_use_rename_conversation_sends_patch_with_trimmed_title`
 
@@ -105,7 +105,7 @@ hook MUST NOT send a request for a title that is empty or whitespace-only after 
 
 - GIVEN the hook mounted as above
 - WHEN `result.current.mutate({ conversationId: 'c-1', title: '   ' })`
-- THEN `client.patch` is never called
+- THEN `apiClient` is never called
 - _Verification vitest:_ `test_use_rename_conversation_rejects_blank_title_without_a_request`
 
 ---
