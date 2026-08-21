@@ -1,0 +1,163 @@
+"""Pydantic schemas for the three conversation routes.
+
+Spec: conversation-endpoints
+  §esquemas-de-conversacion-no-exponen-owner-sub-ni-org-id
+  §listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad
+  §detalle-de-conversacion-con-turnos-acotados-por-limit
+  §renombrado-autoriza-con-action-read-desvio-declarado
+
+WHAT THESE MODELS MUST NEVER DECLARE, AND WHY
+--------------------------------------------
+No model here has an ``owner_sub`` or an ``org_id`` field, on ANY route, at ANY
+nesting depth. Not omitted by habit — omitted because:
+
+``owner_sub`` is the OIDC subject of a real person: a stable, issuer-scoped
+identifier. Emitting it turns a conversation list into a directory of internal
+identifiers, lets a client correlate the same person across systems, and hands
+anyone who finds ANY write path the exact literal string needed to satisfy the
+policy's ``WITH CHECK``. The UI does not need it: RLS already scopes every list
+to the caller, so there is nothing to filter client-side.
+
+``org_id`` is a tenancy fact the client must not learn or echo — the same reason
+it is never accepted from a request body.
+
+The precedent is live, not stylistic: ``ActiveSourceRef`` omits ``config``
+because ``config`` can carry an ``api_key``.
+
+BOUNDS LIVE IN MODULE CONSTANTS
+------------------------------
+Both ``limit`` bounds follow the ``top_k`` precedent (``gt=0, le=100``) for the
+same mechanical reason: the value reaches ``LIMIT :limit`` in SQL, where ``0`` is
+a page of nothing and a negative makes PostgreSQL raise — an unhandled 500 in
+place of a 422. The upper bound bounds over-retrieval cost.
+
+``CONVERSATION_TITLE_MAX_LEN`` is IMPORTED, never re-declared. It has exactly one
+owner (``application/services/conversation_title.py``), which the router also
+imports to derive titles. A second hand-copied number here would let the server
+derive a title the client cannot send back unchanged: a 422 on a value the server
+itself produced.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from pydantic import BaseModel, Field, field_validator
+
+from mobeats_kb.application.services.conversation_title import CONVERSATION_TITLE_MAX_LEN
+
+#: Listing page size. Default 20 — a sidebar's worth. Hard maximum 100.
+LIST_CONVERSATIONS_DEFAULT_LIMIT = 20
+LIST_CONVERSATIONS_MAX_LIMIT = 100
+
+#: Detail page size. Default 50 turns, hard maximum 100. There is deliberately NO
+#: ceiling on how many turns a conversation may HAVE (Q5): the read is bounded
+#: instead, and cursor pagination is explicitly deferred.
+DETAIL_TURNS_DEFAULT_LIMIT = 50
+DETAIL_TURNS_MAX_LIMIT = 100
+
+
+class ConversationSummaryOut(BaseModel):
+    """One row of the activity-ordered list, and the body of a successful rename.
+
+    Exactly four fields. ``question``/``answer`` are absent on purpose: a list
+    needs the title, not the transcript, and returning the bodies would put the
+    full content of every conversation into a listing payload.
+    """
+
+    id: str
+    title: str
+    updated_at: datetime
+    message_count: int
+
+
+class ListConversationsResponse(BaseModel):
+    """``GET /projects/{project_id}/conversations``.
+
+    Wrapped in an object rather than returned as a bare array, matching
+    ``ListSourcesResponse``: a top-level array cannot grow a sibling field (a
+    cursor, a total) without breaking every existing client.
+    """
+
+    conversations: list[ConversationSummaryOut]
+
+
+class ConversationTurnOut(BaseModel):
+    """One persisted turn.
+
+    ``answer`` is nullable BY DESIGN, not defensively: a turn whose generation
+    failed is still persisted, in the same transaction, with ``answer = null``,
+    and appears here rather than being omitted. A visibly failed turn the user
+    can retry beats losing it silently.
+
+    BOTH confidence fields are emitted, always, carrying the same value.
+    ``confidence`` is DEPRECATED and still cannot be dropped: an already-open tab
+    reads an absent field as ``undefined``, the ``confidence !== null`` guard is
+    then true, and ``confidence.toFixed(2)`` throws. ``api/schemas/query.py``
+    documents that exact chain and a frontend test pins it.
+
+    ``sources`` and ``usage`` are re-emitted EXACTLY as persisted. They are a
+    stored copy of a response this same owner already saw, so re-emitting them is
+    not new exposure. Standing invariant: what gets stored MUST be only what
+    ``QueryResponse.sources`` already emitted to that owner. If a future
+    ``/query`` ever puts internal ids or a presigned URL in there, this model
+    needs a filtering projection first.
+    """
+
+    id: str
+    turn_index: int
+    question: str
+    answer: str | None
+    confidence: float | None
+    retrieval_agreement: float | None
+    sources: list[dict[str, Any]]
+    usage: dict[str, Any] | None
+    created_at: datetime
+
+
+class ConversationDetailResponse(BaseModel):
+    """``GET /projects/{project_id}/conversations/{conversation_id}``.
+
+    ``turns`` is ALWAYS ``turn_index`` ascending, and the page is the MOST RECENT
+    window: the adapter reads it descending and reverses. Opening a long
+    conversation at its oldest turns would force the reader to page forward to
+    where they left off.
+    """
+
+    id: str
+    title: str
+    updated_at: datetime
+    turns: list[ConversationTurnOut]
+
+
+class RenameConversationRequest(BaseModel):
+    """``PATCH /projects/{project_id}/conversations/{conversation_id}`` body.
+
+    ``title`` is stripped BEFORE the length constraints are applied, which is
+    what makes ``"   "`` a 422: a bare ``min_length=1`` would accept three
+    spaces, and "not empty after trimming" is what the spec requires. Stripping
+    first also means ``"  Onboarding  "`` and ``"Onboarding"`` cannot become two
+    different stored titles for the same intent.
+
+    ``max_length`` is ``CONVERSATION_TITLE_MAX_LEN``, imported so the derive rule
+    and the rename rule cannot drift apart. Sharing the constant is necessary and
+    NOT sufficient: ``derive_title`` also has to count its ellipsis INSIDE that
+    maximum, which is what it failed to do (C2) — it returned
+    ``CONVERSATION_TITLE_MAX_LEN + 1`` and this field then answered 422 on a value
+    the server itself had persisted. Do NOT widen this bound to absorb a longer
+    derived title: that recreates the defect from the other side, as two numbers a
+    reader has to reconcile instead of one.
+    """
+
+    title: str = Field(min_length=1, max_length=CONVERSATION_TITLE_MAX_LEN)
+
+    @field_validator("title", mode="before")
+    @classmethod
+    def _strip_title(cls, value: Any) -> Any:
+        """Trim before validating, so a whitespace-only title fails ``min_length``.
+
+        Non-string input is passed through untouched: Pydantic's own type error
+        is a better message than an ``AttributeError`` raised from here.
+        """
+        return value.strip() if isinstance(value, str) else value

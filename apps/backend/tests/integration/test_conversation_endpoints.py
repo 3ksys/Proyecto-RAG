@@ -1,0 +1,1116 @@
+"""Integration tests: the three conversation routes over real Postgres and real RLS.
+
+Spec: conversation-endpoints
+  §guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion (connection-level half)
+  §listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad
+  §detalle-de-conversacion-con-turnos-acotados-por-limit
+  §renombrado-autoriza-con-action-read-desvio-declarado
+  §conversacion-invisible-por-rls-responde-404-no-403
+  §handlers-de-conversacion-setean-el-guc-antes-de-cualquier-sql-de-negocio
+
+Precedents: ``test_delete_source_endpoint.py`` (production app + a REAL
+sessionmaker against the testcontainer, with ``get_auth_port`` mocked and the
+REAL ``RbacService`` left in place) and ``test_list_sources_rls.py`` (module
+container, ``mobeats_app`` role).
+
+WHY THE REAL ``RbacService`` AND A MOCKED ``AuthPort``
+-----------------------------------------------------
+The claims are what a verified token WOULD produce, so no JWT machinery is
+needed; authorization itself stays real, which is the only way
+``test_conversation_route_with_foreign_project_id_returns_403`` can prove
+anything. Mocking RBAC too would make that test assert its own mock.
+
+WHAT IS HERE AND WHAT IS IN THE UNIT FILE
+-----------------------------------------
+Here: RLS actually hiding another owner's row, real activity ordering, the
+most-recent-window scenario, the rename lifting a conversation, and the
+statement-level corroboration of the empty-``sub`` guard. All of it needs
+Postgres.
+
+In ``tests/unit/test_conversations_endpoint.py``: route nesting, the OpenAPI
+error contract, the ``limit``/``title`` bounds, the response models' inability to
+carry ``owner_sub``/``org_id``, the GUC-before-SQL ordering, and the 404-not-403
+MAPPING. Those are decidable without a container and therefore cannot skip
+themselves away.
+
+THESE TESTS DO NOT RUN WITHOUT DOCKER, AND THAT IS THE POINT OF THE GATE
+-----------------------------------------------------------------------
+``tests/support/integration_gate.py`` prints an always-on summary line when
+integration tests skip and, with ``KB_REQUIRE_INTEGRATION=1``, turns the skip
+into a failure that names every node id. Read this file's result as::
+
+    KB_REQUIRE_INTEGRATION=1 uv run pytest -v \\
+        tests/integration/test_conversation_endpoints.py
+
+reporting ``N passed / 0 skipped``, or do not read it as a result at all.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Any
+
+import pytest
+import sqlalchemy as sa
+from fastapi.testclient import TestClient
+from sqlalchemy import event as sa_event
+from sqlalchemy.ext.asyncio import AsyncConnection, async_sessionmaker, create_async_engine
+
+from mobeats_kb.api.dependencies import get_auth_port
+from mobeats_kb.api.dependencies.rbac import get_rbac_service
+from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.ports.auth_port import Claims
+from tests.conftest import make_auth_override, make_claims
+from tests.support.postgres_endpoint import (
+    PostgresEndpoint,
+    postgres_endpoint,
+    run_alembic_upgrade,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Iterator
+
+pytestmark = pytest.mark.integration
+
+_PG_IMAGE = "pgvector/pgvector:pg16"
+_OWNER_USER = "postgres"
+_OWNER_PASSWORD = "postgres"  # noqa: S105 - throwaway test container credential
+_DB_NAME = "mobeats_kb"
+_APP_USER = "mobeats_app"
+_APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container credential
+
+_ORG_ID = str(uuid.uuid4())
+_PROJECT_ID = str(uuid.uuid4())
+_OTHER_PROJECT_ID = str(uuid.uuid4())
+_FOREIGN_PROJECT_ID = str(uuid.uuid4())
+
+_OWNER_A = "auth0|endpoints-owner-a"
+_OWNER_B = "auth0|endpoints-owner-b"
+
+_BEARER = {"Authorization": "Bearer some.valid.token"}
+_PROBLEM_CT = "application/problem+json"
+_RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+
+
+# ---------------------------------------------------------------------------
+# Container + tenancy
+# ---------------------------------------------------------------------------
+
+
+async def _seed_tenancy(owner_url: str) -> None:
+    """One organization, three projects. ``_FOREIGN_PROJECT_ID`` exists but is
+    never in anybody's claims — that is what makes the 403 test a real
+    membership check rather than a check against a non-existent id."""
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+            {"id": _ORG_ID, "n": "Endpoints Org"},
+        )
+        for project_id, name in (
+            (_PROJECT_ID, "Endpoints Project"),
+            (_OTHER_PROJECT_ID, "Endpoints Other Project"),
+            (_FOREIGN_PROJECT_ID, "Endpoints Foreign Project"),
+        ):
+            await conn.execute(
+                sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+                {"id": project_id, "org": _ORG_ID, "n": name},
+            )
+    await engine.dispose()
+
+
+@pytest.fixture(scope="module")
+def pg_container() -> Iterator[PostgresEndpoint]:
+    with postgres_endpoint(
+        image=_PG_IMAGE,
+        owner_user=_OWNER_USER,
+        owner_password=_OWNER_PASSWORD,
+        db_name=_DB_NAME,
+    ) as endpoint:
+        run_alembic_upgrade(endpoint.owner_url())
+        asyncio.run(_seed_tenancy(endpoint.owner_url()))
+        yield endpoint
+
+
+@pytest.fixture(scope="module")
+def app_engine_url(pg_container: PostgresEndpoint) -> str:
+    return pg_container.async_url(_APP_USER, _APP_PASSWORD)
+
+
+@pytest.fixture
+async def app_conn(app_engine_url: str) -> AsyncIterator[AsyncConnection]:
+    """Direct ``mobeats_app`` connection for seeding and post-hoc assertions."""
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    async with engine.connect() as conn:
+        yield conn
+    await engine.dispose()
+
+
+def _claims(
+    *,
+    sub: str = _OWNER_A,
+    role: str = "analyst",
+    project_ids: tuple[str, ...] = (_PROJECT_ID, _OTHER_PROJECT_ID),
+) -> Claims:
+    return make_claims(
+        _ORG_ID,
+        project_ids,
+        roles=dict.fromkeys(project_ids, role),
+        sub=sub,
+    )
+
+
+@pytest.fixture
+def client_factory(app_engine_url: str) -> Iterator[Any]:
+    """Build a ``TestClient`` for arbitrary claims, sharing one real engine.
+
+    The engine is created once per test and disposed in teardown, so each test
+    gets its own pool and a leaked ``SET LOCAL`` from one test cannot influence
+    the next.
+    """
+    from mobeats_kb.api.main import app
+
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+    created: list[TestClient] = []
+
+    def _build(claims: Claims | None) -> TestClient:
+        from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+
+        app.dependency_overrides[get_auth_port] = lambda: make_auth_override(claims)
+        app.dependency_overrides[get_rbac_service] = RbacService  # the REAL service
+        app.dependency_overrides[get_sessionmaker] = lambda: sm
+        tc = TestClient(app, raise_server_exceptions=False)
+        created.append(tc)
+        return tc
+
+    try:
+        yield _build
+    finally:
+        app.dependency_overrides.clear()
+        for tc in created:
+            tc.close()
+        asyncio.run(engine.dispose())
+
+
+# ---------------------------------------------------------------------------
+# Seed helpers (raw SQL: these fixtures need explicit turn indexes and
+# explicit updated_at values, which the adapter deliberately does not allow)
+# ---------------------------------------------------------------------------
+
+
+async def _seed_conversation(
+    conn: AsyncConnection,
+    *,
+    owner_sub: str,
+    project_id: str = _PROJECT_ID,
+    title: str = "Seeded conversation",
+    updated_at: datetime | None = None,
+) -> str:
+    conversation_id = str(uuid.uuid4())
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    await conn.execute(
+        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+    )
+    if updated_at is None:
+        await conn.execute(
+            sa.text(
+                "INSERT INTO conversations (id, org_id, project_id, owner_sub, title) "
+                "VALUES (:id, :org, :proj, :sub, :title)"
+            ),
+            {
+                "id": conversation_id,
+                "org": _ORG_ID,
+                "proj": project_id,
+                "sub": owner_sub,
+                "title": title,
+            },
+        )
+    else:
+        await conn.execute(
+            sa.text(
+                "INSERT INTO conversations "
+                "(id, org_id, project_id, owner_sub, title, created_at, updated_at) "
+                "VALUES (:id, :org, :proj, :sub, :title, :ts, :ts)"
+            ),
+            {
+                "id": conversation_id,
+                "org": _ORG_ID,
+                "proj": project_id,
+                "sub": owner_sub,
+                "title": title,
+                "ts": updated_at,
+            },
+        )
+    return conversation_id
+
+
+async def _seed_turn(
+    conn: AsyncConnection,
+    *,
+    owner_sub: str,
+    conversation_id: str,
+    turn_index: int,
+    question: str,
+    answer: str | None = "an answer",
+    confidence: float | None = 0.78,
+    retrieval_agreement: float | None = 0.78,
+) -> str:
+    """Seed ONE turn at an EXPLICIT ``turn_index``.
+
+    Explicit indexes matter for the window scenario: the spec numbers its three
+    turns 1/2/3 while the adapter numbers from 0, and mixing the two numberings
+    makes the most important scenario of the phase ambiguous. Seeding by raw SQL
+    fixes the values, and the assertions then talk about "the two most recent of
+    the three seeded" rather than about absolute numbers.
+    """
+    message_id = str(uuid.uuid4())
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    await conn.execute(
+        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO conversation_messages "
+            "(id, org_id, owner_sub, conversation_id, turn_index, question, answer, "
+            "confidence, retrieval_agreement) "
+            "VALUES (:id, :org, :sub, :cid, :idx, :q, :a, :c, :ra)"
+        ),
+        {
+            "id": message_id,
+            "org": _ORG_ID,
+            "sub": owner_sub,
+            "cid": conversation_id,
+            "idx": turn_index,
+            "q": question,
+            "a": answer,
+            "c": confidence,
+            "ra": retrieval_agreement,
+        },
+    )
+    return message_id
+
+
+def _assert_problem_json(resp: Any, expected_status: int) -> dict[str, Any]:
+    assert resp.status_code == expected_status, (
+        f"expected {expected_status}, got {resp.status_code}. Body: {resp.text}"
+    )
+    assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    body = resp.json()
+    assert set(body.keys()) == _RFC7807_KEYS, (
+        f"RFC 7807 body MUST have EXACTLY {_RFC7807_KEYS}, got {set(body.keys())!r}"
+    )
+    return body
+
+
+def _list_path(project_id: str = _PROJECT_ID) -> str:
+    return f"/projects/{project_id}/conversations"
+
+
+def _detail_path(conversation_id: str, project_id: str = _PROJECT_ID) -> str:
+    return f"/projects/{project_id}/conversations/{conversation_id}"
+
+
+# ---------------------------------------------------------------------------
+# 5.7 — listing
+# ---------------------------------------------------------------------------
+
+
+async def test_list_conversations_returns_narrow_projection_ordered_by_updated_at_desc(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: listado devuelve la proyección angosta ordenada por actividad.
+
+    Three conversations with EXPLICIT, distinct ``updated_at`` values, so the
+    expected order is unambiguous rather than a function of insert timing. Each
+    element must carry exactly the four projection keys — no more, which is where
+    an identity leak would show up, and no fewer, which is what #2b-2 depends on.
+    """
+    project = str(uuid.uuid4())
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, 'Ordered')"),
+            {"id": project, "org": _ORG_ID},
+        )
+        oldest = await _seed_conversation(
+            app_conn,
+            owner_sub=_OWNER_A,
+            project_id=project,
+            title="oldest",
+            updated_at=datetime(2026, 8, 1, 9, 0, tzinfo=UTC),
+        )
+        middle = await _seed_conversation(
+            app_conn,
+            owner_sub=_OWNER_A,
+            project_id=project,
+            title="middle",
+            updated_at=datetime(2026, 8, 10, 9, 0, tzinfo=UTC),
+        )
+        newest = await _seed_conversation(
+            app_conn,
+            owner_sub=_OWNER_A,
+            project_id=project,
+            title="newest",
+            updated_at=datetime(2026, 8, 20, 9, 0, tzinfo=UTC),
+        )
+        await _seed_turn(
+            app_conn,
+            owner_sub=_OWNER_A,
+            conversation_id=middle,
+            turn_index=0,
+            question="one turn on the middle conversation",
+        )
+
+    client = client_factory(_claims(project_ids=(project, _PROJECT_ID, _OTHER_PROJECT_ID)))
+    resp = client.get(_list_path(project), headers=_BEARER)
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert list(body) == ["conversations"], f"unexpected top-level keys: {list(body)!r}"
+    ids = [item["id"] for item in body["conversations"]]
+    assert ids == [newest, middle, oldest], (
+        f"the list MUST be updated_at DESC; got {ids!r} for "
+        f"newest={newest!r} middle={middle!r} oldest={oldest!r}"
+    )
+    for item in body["conversations"]:
+        assert set(item) == {"id", "title", "updated_at", "message_count"}, (
+            f"each element MUST carry exactly the four projection keys; got {sorted(item)!r}"
+        )
+    counts = {item["id"]: item["message_count"] for item in body["conversations"]}
+    assert counts[middle] == 1, f"the middle conversation has one turn; got {counts[middle]}"
+    assert counts[newest] == 0, (
+        f"a conversation with no turns MUST still appear with message_count 0; got {counts[newest]}"
+    )
+
+
+async def test_list_conversations_is_scoped_per_project(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: la misma persona con dos proyectos obtiene dos listas disjuntas (Q2).
+
+    Isolation is per person AND per project. The same caller, two projects in the
+    claims, two disjoint lists. If ``project_id`` ever dropped out of the WHERE
+    clause, RLS alone would still pass every per-person test while merging the two
+    lists — this is the only test that notices.
+    """
+    async with app_conn.begin():
+        in_first = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, project_id=_PROJECT_ID, title="in project one"
+        )
+        in_second = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, project_id=_OTHER_PROJECT_ID, title="in project two"
+        )
+
+    client = client_factory(_claims())
+    first = client.get(_list_path(_PROJECT_ID), headers=_BEARER).json()["conversations"]
+    second = client.get(_list_path(_OTHER_PROJECT_ID), headers=_BEARER).json()["conversations"]
+
+    first_ids = {item["id"] for item in first}
+    second_ids = {item["id"] for item in second}
+    assert in_first in first_ids, "project one's list must contain project one's conversation"
+    assert in_second in second_ids, "project two's list must contain project two's conversation"
+    assert first_ids & second_ids == set(), (
+        f"the two lists MUST be disjoint; both contained {sorted(first_ids & second_ids)!r}"
+    )
+    assert in_second not in first_ids
+    assert in_first not in second_ids
+
+
+async def test_list_conversations_excludes_other_owners_same_org(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el listado no incluye conversaciones de otro dueño de la misma organización.
+
+    The org axis agrees for both callers, so only ``owner_sub`` can separate
+    them. Each caller's own row is asserted present FIRST, so "does not see the
+    other" cannot be satisfied by an empty list.
+    """
+    project = str(uuid.uuid4())
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, 'Two owners')"),
+            {"id": project, "org": _ORG_ID},
+        )
+        a_conversation = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, project_id=project, title="A's"
+        )
+        b_conversation = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_B, project_id=project, title="B's"
+        )
+
+    pids = (project, _PROJECT_ID)
+    client_a = client_factory(_claims(sub=_OWNER_A, project_ids=pids))
+    a_ids = {
+        item["id"]
+        for item in client_a.get(_list_path(project), headers=_BEARER).json()["conversations"]
+    }
+
+    client_b = client_factory(_claims(sub=_OWNER_B, project_ids=pids))
+    b_ids = {
+        item["id"]
+        for item in client_b.get(_list_path(project), headers=_BEARER).json()["conversations"]
+    }
+
+    assert a_conversation in a_ids, "owner A must see its own conversation"
+    assert b_conversation in b_ids, "owner B must see its own conversation"
+    assert b_conversation not in a_ids, "owner A saw owner B's conversation in the same org"
+    assert a_conversation not in b_ids, "owner B saw owner A's conversation in the same org"
+
+
+def test_list_conversations_without_token_returns_401(client_factory: Any) -> None:
+    """spec §Scenario: sin token responde 401.
+
+    401, not 403 and not an empty 200: no credentials at all is an authentication
+    failure, and an empty list would be indistinguishable from "you have no
+    conversations".
+    """
+    client = client_factory(None)
+    _assert_problem_json(client.get(_list_path(), headers=_BEARER), 401)
+
+
+# ---------------------------------------------------------------------------
+# 5.7 — detail
+# ---------------------------------------------------------------------------
+
+
+async def test_get_conversation_detail_returns_turns_ordered_by_turn_index_asc(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el detalle devuelve los turnos en orden ascendente.
+
+    Seeded OUT of order on purpose (2, 0, 1), so a handler that simply echoed
+    insertion order would fail. Note this scenario CANNOT fail for the window
+    reason — with three turns and the default limit of 50 both ASC and DESC+
+    reverse return the same thing. That property has its own scenario below.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, title="ordered turns"
+        )
+        for turn_index, question in ((2, "third"), (0, "first"), (1, "second")):
+            await _seed_turn(
+                app_conn,
+                owner_sub=_OWNER_A,
+                conversation_id=conversation_id,
+                turn_index=turn_index,
+                question=question,
+            )
+
+    client = client_factory(_claims())
+    resp = client.get(_detail_path(conversation_id), headers=_BEARER)
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert [turn["turn_index"] for turn in body["turns"]] == [0, 1, 2]
+    assert [turn["question"] for turn in body["turns"]] == ["first", "second", "third"]
+
+
+async def test_detail_window_is_the_most_recent_turns_not_the_oldest(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: la ventana acotada es la más reciente, no la más vieja (task 5.8a).
+
+    THE scenario that distinguishes the two implementations. Three turns, an
+    explicit ``limit=2``: the answer MUST be the two MOST RECENT of the three
+    seeded, in ascending order, and MUST NOT include the oldest. An
+    ``ORDER BY turn_index ASC LIMIT 2`` implementation returns the two OLDEST and
+    fails here — that is the whole reason the scenario exists.
+
+    Fixture numbering is fixed EXPLICITLY (1, 2, 3 by raw SQL) and the assertions
+    are written positionally against those seeded values, because the spec numbers
+    its turns from 1 while the adapter numbers from 0
+    (``COALESCE(MAX(m.turn_index) + 1, 0)``) and mixing the two numberings would
+    make this scenario ambiguous.
+
+    ``limit=2`` over three seeded turns rather than 51 turns with the default: the
+    property that matters is ``turns > limit``, not an absolute count, and a
+    51-row fixture is slow for no extra proof.
+    """
+    seeded_indexes = (1, 2, 3)
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, title="window scenario"
+        )
+        for turn_index in seeded_indexes:
+            await _seed_turn(
+                app_conn,
+                owner_sub=_OWNER_A,
+                conversation_id=conversation_id,
+                turn_index=turn_index,
+                question=f"turn {turn_index}",
+            )
+
+    client = client_factory(_claims())
+    resp = client.get(f"{_detail_path(conversation_id)}?limit=2", headers=_BEARER)
+
+    assert resp.status_code == 200, resp.text
+    returned = [turn["turn_index"] for turn in resp.json()["turns"]]
+    expected = list(seeded_indexes[-2:])  # the two MOST RECENT of the three seeded
+    assert returned == expected, (
+        f"?limit=2 over turns {list(seeded_indexes)!r} MUST return the two most recent, ascending: "
+        f"expected {expected!r}, got {returned!r}. Returning {list(seeded_indexes[:2])!r} means the "
+        f"page is ORDER BY turn_index ASC LIMIT and opens the conversation at its oldest turns."
+    )
+    assert seeded_indexes[0] not in returned, (
+        f"the oldest seeded turn ({seeded_indexes[0]}) MUST NOT be in the page; got {returned!r}"
+    )
+
+
+async def test_detail_before_cursor_pages_backwards_through_the_turns(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §detalle-de-conversacion-con-turnos-acotados-por-limit — the ``before`` cursor.
+
+    W6: ``before`` is a documented, public query parameter of this route and it had
+    NO coverage at all — no test passed it a value, and the textual guard over
+    ``_LIST_TURNS_SQL`` only checked ``DESC`` and ``LIMIT``, so deleting the
+    NULL-tolerant predicate left the whole suite green. All four behaviours are
+    pinned in one test because they are one contract over one fixture.
+
+    ``turn_index`` is base 0, so ``before=0`` is a legitimate EMPTY page rather
+    than an error: it means "strictly below the first turn there is". The header
+    still comes back, because an empty page of an existing conversation is a 200
+    and not a 404 — only an invisible conversation is a 404.
+
+    The ``before`` + ``limit`` case is the one a real client depends on: the window
+    must be the most recent turns BELOW the cursor. An implementation that applied
+    the cursor AFTER the LIMIT satisfies both edges and fails there.
+    """
+    seeded = (0, 1, 2, 3)
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, title="before cursor"
+        )
+        for turn_index in seeded:
+            await _seed_turn(
+                app_conn,
+                owner_sub=_OWNER_A,
+                conversation_id=conversation_id,
+                turn_index=turn_index,
+                question=f"turn {turn_index}",
+            )
+
+    client = client_factory(_claims())
+    path = _detail_path(conversation_id)
+
+    # 1. before omitted (None) — the full most-recent window, nothing filtered out.
+    full = client.get(path, headers=_BEARER)
+    assert full.status_code == 200, full.text
+    assert [t["turn_index"] for t in full.json()["turns"]] == list(seeded), (
+        f"with no cursor the page MUST be every seeded turn, ascending; got "
+        f"{[t['turn_index'] for t in full.json()['turns']]!r}"
+    )
+
+    # 2. a mid value — STRICTLY below it, so the cursor turn itself is excluded.
+    mid = client.get(f"{path}?before=2", headers=_BEARER)
+    assert mid.status_code == 200, mid.text
+    returned = [t["turn_index"] for t in mid.json()["turns"]]
+    assert returned == [0, 1], (
+        f"before=2 MUST return only the turns strictly below 2; got {returned!r}. Including 2 means "
+        f"the cursor is inclusive; including 3 means it is not applied at all"
+    )
+
+    # 3. before + limit — the most recent window BELOW the cursor, not the oldest.
+    windowed = client.get(f"{path}?before=3&limit=2", headers=_BEARER)
+    assert windowed.status_code == 200, windowed.text
+    returned = [t["turn_index"] for t in windowed.json()["turns"]]
+    assert returned == [1, 2], (
+        f"before=3&limit=2 MUST return the two most recent turns below 3, ascending; got "
+        f"{returned!r}. Getting [0, 1] means the cursor was applied after the LIMIT"
+    )
+
+    # 4. before=0 — an empty page, and the header is still there.
+    empty = client.get(f"{path}?before=0", headers=_BEARER)
+    assert empty.status_code == 200, empty.text
+    body = empty.json()
+    assert body["turns"] == [], (
+        f"turn_index is base 0, so before=0 is an empty page by definition; got {body['turns']!r}"
+    )
+    assert body["id"] == conversation_id, "the header MUST survive an empty page"
+    assert body["title"] == "before cursor", "the header MUST survive an empty page"
+
+
+async def test_detail_turn_emits_both_confidence_and_retrieval_agreement(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: cada turno emite confidence y retrieval_agreement.
+
+    ``confidence`` is deprecated and still cannot be dropped: an already-open tab
+    reads an absent field as ``undefined``, the ``confidence !== null`` guard is
+    then true, and ``confidence.toFixed(2)`` throws. Both keys must be PRESENT
+    (asserted separately from their value, because a missing key and a null value
+    are different failures) and carry the same number.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="confidence")
+        await _seed_turn(
+            app_conn,
+            owner_sub=_OWNER_A,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="a question",
+            confidence=0.78,
+            retrieval_agreement=0.78,
+        )
+
+    client = client_factory(_claims())
+    turn = client.get(_detail_path(conversation_id), headers=_BEARER).json()["turns"][0]
+
+    assert "confidence" in turn, f"the deprecated field MUST still be emitted: {sorted(turn)!r}"
+    assert "retrieval_agreement" in turn
+    assert turn["confidence"] == pytest.approx(0.78)
+    assert turn["retrieval_agreement"] == pytest.approx(0.78)
+
+
+async def test_detail_includes_failed_turn_with_null_answer(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un turno fallido aparece con answer nulo (Q4).
+
+    Present with ``answer: null``, NOT omitted, and keeping its place in the
+    sequence: a visibly failed turn the user can retry beats losing it silently,
+    which is what happens today.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="failed")
+        await _seed_turn(
+            app_conn,
+            owner_sub=_OWNER_A,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="answered",
+        )
+        await _seed_turn(
+            app_conn,
+            owner_sub=_OWNER_A,
+            conversation_id=conversation_id,
+            turn_index=1,
+            question="generation failed",
+            answer=None,
+            confidence=None,
+            retrieval_agreement=None,
+        )
+
+    client = client_factory(_claims())
+    turns = client.get(_detail_path(conversation_id), headers=_BEARER).json()["turns"]
+
+    assert len(turns) == 2, f"the failed turn MUST NOT be omitted; got {turns!r}"
+    failed = turns[1]
+    assert failed["turn_index"] == 1, "the failed turn keeps its place in the sequence"
+    assert failed["answer"] is None
+    assert failed["confidence"] is None
+    assert failed["retrieval_agreement"] is None
+    assert failed["question"] == "generation failed"
+
+
+# ---------------------------------------------------------------------------
+# 5.7 — rename
+# ---------------------------------------------------------------------------
+
+
+async def test_patch_conversation_title_returns_200_with_new_title(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: renombrar la conversación propia devuelve 200 con el título nuevo.
+
+    ``updated_at`` must also have advanced, written by the trigger without the
+    handler ever naming the column, and reported by ``RETURNING`` — which
+    reflects the row AFTER before-triggers ran.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn,
+            owner_sub=_OWNER_A,
+            title="before",
+            updated_at=datetime(2026, 8, 1, 9, 0, tzinfo=UTC),
+        )
+
+    client = client_factory(_claims())
+    resp = client.patch(
+        _detail_path(conversation_id), json={"title": "Onboarding RRHH"}, headers=_BEARER
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["title"] == "Onboarding RRHH"
+    assert set(body) == {"id", "title", "updated_at", "message_count"}
+    assert body["updated_at"] > "2026-08-01T09:00:00", (
+        f"the trigger must have advanced updated_at; got {body['updated_at']!r}"
+    )
+
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": _OWNER_A}
+        )
+        stored = (
+            await app_conn.execute(
+                sa.text("SELECT title FROM conversations WHERE id = :cid"),
+                {"cid": conversation_id},
+            )
+        ).scalar_one()
+    assert stored == "Onboarding RRHH", f"the row itself must have changed; stored {stored!r}"
+
+
+async def test_patch_conversation_title_with_viewer_role_returns_200(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un viewer puede renombrar su propia conversación.
+
+    Exactly the capability ``Action.READ`` preserves and ``Action.WRITE`` would
+    have denied (Q1/D5). A viewer can query, so a viewer accumulates
+    conversations; gating the title behind WRITE would leave it holding threads it
+    cannot name, for no security benefit — the real boundary is ``owner_sub`` and
+    the database enforces it.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, title="viewer's own"
+        )
+
+    client = client_factory(_claims(role="viewer"))
+    resp = client.patch(
+        _detail_path(conversation_id), json={"title": "Renamed by a viewer"}, headers=_BEARER
+    )
+
+    assert resp.status_code == 200, (
+        f"a viewer MUST be able to rename its own conversation (Action.READ, Q1/D5): {resp.text}"
+    )
+    assert resp.json()["title"] == "Renamed by a viewer"
+
+
+async def test_rename_lifts_conversation_to_top_of_activity_order(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: renombrar sube la conversación al tope — ACCEPTED, not a bug (task 5.8b).
+
+    The ``BEFORE UPDATE`` trigger cannot tell WHICH column changed, so a title
+    ``PATCH`` moves ``updated_at`` exactly as a new turn does and the renamed
+    conversation jumps to the top of the ``updated_at DESC`` order.
+
+    Accepted because suppressing it would mean disabling the trigger for this one
+    statement — precisely the "every writer has to remember" failure mode the
+    trigger exists to prevent. Pinned by this scenario because without it the
+    behaviour looks like a defect: whoever builds the sidebar in a later batch
+    will see an old conversation jump to the top after a rename with no way to
+    know it was intentional.
+    """
+    project = str(uuid.uuid4())
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, 'Rename lift')"),
+            {"id": project, "org": _ORG_ID},
+        )
+        conv_a = await _seed_conversation(
+            app_conn,
+            owner_sub=_OWNER_A,
+            project_id=project,
+            title="A (older)",
+            updated_at=datetime(2026, 8, 1, 9, 0, tzinfo=UTC),
+        )
+        conv_b = await _seed_conversation(
+            app_conn,
+            owner_sub=_OWNER_A,
+            project_id=project,
+            title="B (newer)",
+            updated_at=datetime(2026, 8, 10, 9, 0, tzinfo=UTC),
+        )
+
+    client = client_factory(_claims(project_ids=(project, _PROJECT_ID)))
+
+    before = [
+        item["id"]
+        for item in client.get(_list_path(project), headers=_BEARER).json()["conversations"]
+    ]
+    assert before == [conv_b, conv_a], f"the fixture must start as [B, A]; got {before!r}"
+
+    patch = client.patch(
+        _detail_path(conv_a, project), json={"title": "A renamed"}, headers=_BEARER
+    )
+    assert patch.status_code == 200, patch.text
+
+    after = [
+        item["id"]
+        for item in client.get(_list_path(project), headers=_BEARER).json()["conversations"]
+    ]
+    assert after == [conv_a, conv_b], (
+        f"a rename MUST lift the conversation to the top (accepted trigger consequence); got "
+        f"{after!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 5.7 — 404 versus 403
+# ---------------------------------------------------------------------------
+
+
+async def test_other_owner_conversation_returns_404_on_get_and_patch(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: la conversación de otro dueño responde 404.
+
+    404, never 403: a 403 would confirm the row exists and turn the endpoint into
+    an existence oracle over other people's conversations. The ``PATCH`` is also
+    asserted NOT to have changed owner B's title — a write that "failed" with a
+    404 while still landing would be worse than either status code.
+    """
+    async with app_conn.begin():
+        b_conversation = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_B, title="B's private title"
+        )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    _assert_problem_json(client.get(_detail_path(b_conversation), headers=_BEARER), 404)
+    _assert_problem_json(
+        client.patch(_detail_path(b_conversation), json={"title": "hijacked"}, headers=_BEARER),
+        404,
+    )
+
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": _OWNER_B}
+        )
+        stored = (
+            await app_conn.execute(
+                sa.text("SELECT title FROM conversations WHERE id = :cid"),
+                {"cid": b_conversation},
+            )
+        ).scalar_one()
+    assert stored == "B's private title", f"owner B's title changed despite the 404: {stored!r}"
+
+
+async def test_nonexistent_and_foreign_conversation_are_indistinguishable(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: inexistente y ajena son indistinguibles.
+
+    Compared field by field except ``instance``, which echoes the request path and
+    therefore differs by construction. A discriminating ``detail`` string would BE
+    the leak this scenario exists to prevent.
+    """
+    async with app_conn.begin():
+        foreign = await _seed_conversation(app_conn, owner_sub=_OWNER_B, title="B's")
+    unknown = str(uuid.uuid4())
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    foreign_body = _assert_problem_json(client.get(_detail_path(foreign), headers=_BEARER), 404)
+    unknown_body = _assert_problem_json(client.get(_detail_path(unknown), headers=_BEARER), 404)
+
+    foreign_body.pop("instance")
+    unknown_body.pop("instance")
+    assert foreign_body == unknown_body, (
+        f"a foreign conversation and an unknown one MUST be indistinguishable apart from the "
+        f"echoed path; got {foreign_body!r} vs {unknown_body!r}"
+    )
+
+
+def test_malformed_conversation_id_returns_404_not_500_on_get_and_patch(
+    client_factory: Any,
+) -> None:
+    """C1: a ``conversation_id`` that does not even parse as a UUID is a 404.
+
+    Never a 500 from an uncaught DB type-coercion error (the value binds into
+    ``WHERE id = :conversation_id`` against a ``uuid`` column, so a malformed
+    string is SQLSTATE 22P02) and never a 422 — that would leak that the path
+    SHAPE is being validated, a distinct oracle from "does it exist". Exactly the
+    contract this repo already fixed for ``source_id``
+    (``test_delete_source_endpoint.py::test_delete_malformed_source_id_returns_404_not_500``),
+    and the reason both path parameters are typed ``str`` rather than ``UUID``.
+
+    The asymmetry with ``POST /query`` is INTENDED and must stay: there
+    ``conversation_id`` is a BODY field with a ``field_validator``, so 422 is
+    conventional and leaks no path-shape oracle. Only the two PATH routes answer
+    404 here.
+    """
+    malformed = "not-a-uuid-at-all"
+    client = client_factory(_claims())
+
+    _assert_problem_json(client.get(_detail_path(malformed), headers=_BEARER), 404)
+    _assert_problem_json(
+        client.patch(_detail_path(malformed), json={"title": "whatever"}, headers=_BEARER),
+        404,
+    )
+
+
+def test_conversation_route_with_foreign_project_id_returns_403(client_factory: Any) -> None:
+    """spec §Scenario: un project_id fuera de los claims sigue respondiendo 403.
+
+    The rule from ``api-endpoints`` does NOT change, and the two rules coexist
+    because they protect different resources: ``project_id`` membership is
+    resolved from the claims BEFORE the database is touched, and answering 404
+    there would leak whether projects of other organizations exist. A
+    ``conversation_id`` invisible under RLS is 404 because 403 would confirm the
+    row exists.
+
+    ``_FOREIGN_PROJECT_ID`` is a project that really EXISTS and is simply not in
+    the caller's claims, so this is a membership check and not a check against a
+    non-existent id. The REAL ``RbacService`` is in play; a mocked one would make
+    this test assert its own mock.
+    """
+    client = client_factory(_claims())
+    _assert_problem_json(client.get(_list_path(_FOREIGN_PROJECT_ID), headers=_BEARER), 403)
+
+
+# ---------------------------------------------------------------------------
+# 5.7 — tenancy comes from the claims, and the edge guard
+# ---------------------------------------------------------------------------
+
+
+async def test_conversation_handlers_ignore_client_supplied_org_id(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el org_id de la respuesta nunca proviene del cliente.
+
+    A request that tries to force ``org_id`` and ``owner_sub`` through the query
+    string gets a response identical to the same request without them. The values
+    that reach the GUCs come from the verified claims, full stop.
+    """
+    async with app_conn.begin():
+        await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="tenancy from claims")
+
+    client = client_factory(_claims())
+    plain = client.get(_list_path(), headers=_BEARER)
+    forged = client.get(
+        f"{_list_path()}?org_id={uuid.uuid4()}&owner_sub={_OWNER_B}", headers=_BEARER
+    )
+
+    assert plain.status_code == 200, plain.text
+    assert forged.status_code == 200, forged.text
+    assert plain.json() == forged.json(), (
+        f"a client-supplied org_id/owner_sub changed the response: {plain.json()!r} vs "
+        f"{forged.json()!r}"
+    )
+    assert plain.json()["conversations"], (
+        "the comparison must not be over two empty lists — the fixture seeded a conversation"
+    )
+
+
+async def test_non_empty_sub_claim_passes_the_edge_guard(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un sub presente no es afectado por la guarda.
+
+    Triangulation for the guard: it must reject ONLY the empty subject. Without
+    this, a guard that rejected everything would satisfy the 403 test below.
+    """
+    async with app_conn.begin():
+        await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="normal caller")
+
+    client = client_factory(_claims())
+    resp = client.get(_list_path(), headers=_BEARER)
+    assert resp.status_code == 200, resp.text
+
+
+# ---------------------------------------------------------------------------
+# 5.8 — connection-level corroboration of the empty-sub guard
+# ---------------------------------------------------------------------------
+
+
+def test_empty_sub_claim_returns_403_before_opening_transaction(
+    app_engine_url: str,
+) -> None:
+    """spec §guarda-de-sub-vacio-en-el-borde — the STATEMENT-level corroboration.
+
+    The PRIMARY assertion for this requirement is the unit test of the same name
+    in ``tests/unit/test_require_dependency.py``, which spies the SESSION FACTORY:
+    that proves literally what the scenario name says (*before opening
+    transaction*), it is unitary, and it cannot skip itself away. This one adds
+    the other half over all FOUR routes — the three conversation routes and
+    ``POST /query`` — against a real engine: not one business statement reached
+    PostgreSQL.
+
+    The ``before_cursor_execute`` listener is INLINE, copied from
+    ``tests/integration/test_guc_runtime_wiring.py`` (the same shape appears
+    inline in ``test_reingestion.py`` and ``test_source_repository.py``). No
+    shared fixture is introduced: three inline precedents already exist and a new
+    shared fixture would add a file to a ledger this change deliberately keeps
+    closed.
+    """
+    from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+    captured: list[str] = []
+
+    @sa_event.listens_for(engine.sync_engine, "before_cursor_execute")
+    def _capture(
+        con: Any,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        captured.append(statement.strip())
+
+    empty_sub_claims = make_claims(
+        _ORG_ID,
+        (_PROJECT_ID,),
+        roles={_PROJECT_ID: "analyst"},
+        sub="",  # the whole point
+    )
+
+    try:
+        app.dependency_overrides[get_auth_port] = lambda: make_auth_override(empty_sub_claims)
+        app.dependency_overrides[get_rbac_service] = RbacService
+        app.dependency_overrides[get_sessionmaker] = lambda: sm
+        client = TestClient(app, raise_server_exceptions=False)
+
+        conversation_id = str(uuid.uuid4())
+        responses = {
+            "list": client.get(_list_path(), headers=_BEARER),
+            "detail": client.get(_detail_path(conversation_id), headers=_BEARER),
+            "rename": client.patch(
+                _detail_path(conversation_id), json={"title": "x"}, headers=_BEARER
+            ),
+            "query": client.post(
+                "/query",
+                json={"project_id": _PROJECT_ID, "question": "anything"},
+                headers=_BEARER,
+            ),
+        }
+        client.close()
+    finally:
+        app.dependency_overrides.clear()
+        sa_event.remove(engine.sync_engine, "before_cursor_execute", _capture)
+        asyncio.run(engine.dispose())
+
+    for name, resp in responses.items():
+        assert resp.status_code == 403, (
+            f"{name}: an empty `sub` claim MUST be refused with 403, got {resp.status_code}: "
+            f"{resp.text}"
+        )
+        assert _PROBLEM_CT in resp.headers.get("content-type", ""), (
+            f"{name}: the refusal MUST be RFC 7807"
+        )
+
+    business = [
+        statement
+        for statement in captured
+        if statement.upper() not in ("BEGIN", "COMMIT", "ROLLBACK")
+        and "set_config" not in statement.lower()
+    ]
+    assert business == [], (
+        f"no business statement may reach PostgreSQL when the subject claim is empty; these did: "
+        f"{business!r}"
+    )
