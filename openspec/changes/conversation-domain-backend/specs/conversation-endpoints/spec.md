@@ -187,13 +187,19 @@ Se pasa un `limit` explícito y pequeño en vez de sembrar `limit + 1` turnos co
 fixture de 51 filas es lenta y la propiedad que hace falta es la relación entre las dos
 cantidades, no un conteo absoluto.
 
-- **GIVEN** una conversación propia con **tres** turnos, `turn_index` 1, 2 y 3
+- **GIVEN** una conversación propia con **tres** turnos, `turn_index` **0, 1 y 2**
 - **WHEN** `GET /projects/proj-1/conversations/{id}?limit=2`
-- **THEN** la respuesta trae los turnos **2 y 3**, en ese orden
-- **AND** MUST NOT traer el turno 1
+- **THEN** la respuesta trae los turnos `turn_index` **1 y 2**, en ese orden — los **dos últimos**
+  de los tres sembrados
+- **AND** MUST NOT traer el turno `turn_index` 0
 - _Verificación pytest:_ `test_detail_window_is_the_most_recent_turns_not_the_oldest`
-- _Nota:_ una implementación con `ORDER BY turn_index ASC LIMIT 2` devolvería los turnos 1 y 2 y
+- _Nota:_ una implementación con `ORDER BY turn_index ASC LIMIT 2` devolvería los turnos 0 y 1 y
   fallaría este escenario, que es exactamente su propósito
+- _Numeración:_ `turn_index` es **base 0** — el agregado del `INSERT` es
+  `COALESCE(MAX(m.turn_index) + 1, 0)`, así que el primer turno de una conversación es 0. El
+  escenario se enuncia además de forma posicional ("los dos últimos de los tres sembrados") para que
+  la intención sobreviva si la base cambiara. Si la fixture siembra a través del adaptador obtiene
+  0/1/2 sola; si siembra por SQL crudo MUST fijar esos valores explícitamente
 
 #### Scenario: cada turno emite confidence y retrieval_agreement
 

@@ -208,7 +208,12 @@ ni `org_id` tampoco.
 La migración `f7a8b9c0d1e2` (`down_revision = "e6f7a8b9c0d1"`) MUST crear `conversations` y
 `conversation_messages` siguiendo la receta de RLS de `20260605_0001_b3c4d5e6f7a8`, en ese orden:
 `CREATE TABLE` con `org_id uuid NOT NULL REFERENCES orgs(id)`; las constraints de cierre;
-`GRANT SELECT, INSERT, UPDATE, DELETE ON <tabla> TO mobeats_app`; `ENABLE` **y**
+`GRANT SELECT, INSERT, UPDATE ON <tabla> TO mobeats_app` — **sin `DELETE`**, a diferencia de la
+receta original: el borrado de conversaciones está fuera de alcance con una decisión de producto
+abierta (soft contra hard), y que PostgreSQL rechace el statement es una garantía más fuerte que
+una convención. Precedente exacto de test: `tests/integration/test_reconciler_role_policy.py:293-300`
+(`test_cannot_delete_or_insert`). Cuando el borrado entre en alcance, el `GRANT` se amplía en la
+migración de ese lote, no antes. Luego `ENABLE` **y**
 `FORCE ROW LEVEL SECURITY` en las **dos** tablas; y **una política por tabla** con `USING` y
 `WITH CHECK` idénticos.
 
@@ -513,9 +518,19 @@ Reglas exactas, para que el truncado sea testeable y no quede a criterio del app
 | Pregunta más larga que 80 | Se corta en el último límite de palabra que cabe en 80 y se agrega `…` |
 | El primer token ya excede 80 | Se corta en el límite de carácter (80) y se agrega `…` |
 
-El título MUST NOT quedar vacío: `QueryRequest.question` ya está validada como no vacía, de modo que
-la derivación siempre produce al menos un carácter. La elipsis MUST agregarse **sólo** cuando hubo
-truncado.
+El título MUST NOT quedar vacío, y la constante de fallback es lo único que lo garantiza.
+
+**Corrección de una premisa falsa de este documento.** Una versión previa de este requirement decía
+que `QueryRequest.question` "ya está validada como no vacía". Es **falso** contra el árbol:
+`api/schemas/query.py:54` declara `question: str` sin `min_length`, y el módulo entero no tiene
+ningún `field_validator`. Una pregunta en blanco es alcanzable hoy por `POST /query`.
+
+Por eso el fallback a la constante **no es defensivo, es portante**: es el único camino que impide
+un título vacío. Y por eso este lote **NO** agrega `min_length` a `question` — eso cambiaría el
+contrato de un endpoint vivo, lo que pertenece a un delta de `api-endpoints` con su propia decisión,
+no a una corrección incidental de esta capability.
+
+La elipsis MUST agregarse **sólo** cuando hubo truncado.
 
 #### Scenario: una pregunta corta se convierte en título verbatim
 
