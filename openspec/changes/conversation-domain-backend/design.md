@@ -695,8 +695,16 @@ Gates, todos desde `apps/backend`: `uv run ruff check .` · `uv run ruff format 
 `uv run mypy src` (strict) · `uv run lint-imports` · `uv run pytest -v`.
 
 **`lint-imports` es el gate que rompe primero si el puerto se tipa mal**: `AsyncConnection` (y
-cualquier símbolo de `sqlalchemy`) fuera de `TYPE_CHECKING` en `ports/` viola el contrato de pureza
-de `apps/backend/pyproject.toml:227-313`.
+cualquier símbolo de `sqlalchemy`) en `ports/` viola el contrato de pureza de
+`apps/backend/pyproject.toml:227-313`.
+
+**Corrección medida durante el apply.** La Decisión 8 de este documento pedía importar
+`AsyncConnection` "sólo bajo `TYPE_CHECKING`". Ese mecanismo **no existe**: con
+`include_external_packages = true` y `exclude_type_checking_imports` sin declarar (default `False`),
+import-linter analiza los imports guardados igual que los normales. Probado por mutación — el import
+guardado lleva el contrato de `3 kept, 0 broken` a `2 kept, 1 broken`. La decisión sobrevive en su
+intención (el puerto no depende de `sqlalchemy`); lo que cambia es cómo se cumple: el puerto no
+nombra tipo de conexión alguno, como `SourceRepositoryPort`, que tampoco lo hace.
 
 ## Matriz de amenazas
 
@@ -740,10 +748,55 @@ Sin feature flag y sin rollout por fases: la capacidad es nueva y aditiva. `POST
 sigue funcionando sin cambios (la disciplina aditiva de `confidence`/`retrieval_agreement`/`usage`,
 otra vez).
 
-Orden de rollback, de la propuesta y sin cambios: (1) `pg_dump -t conversations -t
-conversation_messages` si hubo uso real —el volcado es operativo, no código de la migración—;
-(2) `alembic downgrade e6f7a8b9c0d1`; (3) `git revert` del rango. Invertir (2) y (3) deja dos tablas
-huérfanas con RLS activo o `/query` insertando en una tabla inexistente.
+Orden de rollback, de la propuesta: (1) **respaldo de las dos tablas si hubo uso real** —el volcado
+es operativo, no código de la migración—; (2) `alembic downgrade e6f7a8b9c0d1`; (3) `git revert` del
+rango. Invertir (2) y (3) deja dos tablas huérfanas con RLS activo o `/query` insertando en una tabla
+inexistente.
+
+**El paso 1 NO es `pg_dump -t` a secas, y esta corrección del texto es el arreglo del hallazgo W3 del
+review acotado.** `conversations` y `conversation_messages` tienen `ENABLE` **y** `FORCE ROW LEVEL
+SECURITY` (`f7a8b9c0d1e2:227-230`) y sus políticas exigen los dos GUCs (`app.current_org_id`,
+`app.current_user_sub`). `pg_dump` fija `row_security = off`, cosa que sólo puede hacer un rol
+superusuario o con `BYPASSRLS`. Medido en el contenedor `pgvector/pgvector:pg16` con la migración
+aplicada y una conversación sembrada:
+
+| Invocación | Resultado medido |
+|---|---|
+| `pg_dump -U mobeats_app -t conversations -t conversation_messages` | **exit 1**, `pg_dump: error: query failed: ERROR: query would be affected by row-level security policy for table "conversation_messages"`. No se escribe ningún volcado. |
+| idem `--enable-row-security`, sin GUCs seteados | **exit 0**, volcado estructuralmente completo con los `COPY`, y **cero filas de datos**. |
+| `pg_dump -U postgres` (el superusuario) | **exit 0**, **1 fila**: la sembrada. |
+
+La fila del medio es la peligrosa: un comando que **termina con éxito** y produce un archivo que
+parece un respaldo y no contiene datos. Si el paso 2 se ejecuta confiando en él, las dos tablas se
+destruyen sin recuperación posible.
+
+**Por entorno, entonces:**
+
+- **Local (CNPG).** El rol dueño recibe `SUPERUSER` en `postInitSQL`
+  (`charts/mobeats-kb/templates/postgres-cluster.yaml:76-83`, rotulado **LOCAL-ONLY**), así que
+  `pg_dump -t` corre y trae todas las filas. Es la única fila verde de la tabla, y sólo acá.
+- **Gestionado (RDS externo; ese `Cluster` CR queda deshabilitado, misma plantilla:69-70).** La
+  concesión de arriba **no aplica** y el rol de runtime es `NOSUPERUSER / NOBYPASSRLS` por
+  construcción de la migración B2. Con ese rol, `pg_dump -t` de esas dos tablas **no es ejecutable**:
+  o aborta, o miente con cero filas.
+
+**Qué puede hacer un operador del entorno gestionado, dicho sin eufemismos.** Dos caminos, y ninguno
+es `pg_dump -t`:
+
+1. **Snapshot o PITR del motor gestionado, tomado antes del paso 2.** Corre por debajo de la capa de
+   RLS, no depende de ningún GUC y es el único respaldo que cubre las dos tablas completas. Es el
+   camino por defecto del entorno gestionado. Requiere que el rol que lo toma tenga el privilegio del
+   proveedor, no un privilegio de Postgres de este repo.
+2. **`pg_dump --enable-row-security` con los dos GUCs seteados por conexión** (`PGOPTIONS='-c
+   app.current_org_id=… -c app.current_user_sub=…'`), que rescata **las conversaciones de UNA persona
+   en UNA organización** y nada más: las políticas son por org **y** por persona, así que por esta vía
+   un volcado completo no existe. Sirve para un rescate puntual, no como respaldo del paso 1.
+
+**Y qué NO puede hacer:** obtener por sí mismo un volcado lógico completo de las dos tablas con las
+credenciales de la aplicación. Si ni el snapshot del proveedor ni un `BYPASSRLS` otorgado
+explícitamente están disponibles, el paso 1 MUST declararse **no ejecutable** y la decisión pasa a
+ser explícita —hacer el `downgrade` aceptando la pérdida de ambas tablas, o no hacerlo— en vez de
+quedar escondida detrás de un comando que aparenta respaldar.
 
 **Observabilidad** (`rules.apply`: spans en código nuevo). El span `rag.pipeline` que ya existe suma
 tres atributos: `conversation.id`, `conversation.created` (bool) y `conversation.turn_index`.

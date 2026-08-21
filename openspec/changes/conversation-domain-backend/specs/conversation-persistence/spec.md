@@ -107,8 +107,23 @@ Las entidades MUST NOT importar `sqlalchemy`, `asyncpg` ni ningún módulo de
 ### Requirement: puerto-de-conversacion-corre-dentro-de-transaccion-ajena
 
 `ports/conversation_repository_port.py` MUST ser `abc.ABC` con métodos async y MUST importar las
-entidades y `AsyncConnection` **sólo** bajo `TYPE_CHECKING` — tipar el puerto con `AsyncConnection`
-fuera de `TYPE_CHECKING` rompe `uv run lint-imports` (contrato de pureza de `ports/`).
+entidades **sólo** bajo `TYPE_CHECKING`. El puerto **MUST NOT nombrar `AsyncConnection` ni ningún
+otro símbolo de `sqlalchemy`, en ninguna forma** — tampoco bajo `TYPE_CHECKING`.
+
+**Corrección de una premisa falsa, medida durante el apply.** Una versión previa de este requirement
+exigía importar `AsyncConnection` "sólo bajo `TYPE_CHECKING`", sobre el supuesto de que un import
+guardado es invisible para import-linter. **Es falso**, y probado por mutación: agregar
+`from sqlalchemy.ext.asyncio import AsyncConnection` dentro del bloque `if TYPE_CHECKING:` del puerto
+lleva `uv run lint-imports` de `3 kept, 0 broken` a `2 kept, 1 broken`, con el mensaje
+`mobeats_kb.ports is not allowed to import sqlalchemy`.
+
+La causa: `include_external_packages = true` (`pyproject.toml:229`) y `exclude_type_checking_imports`
+no está declarado, así que toma su default `False` — import-linter analiza los imports guardados como
+cualquier otro. Y el precedente nunca hizo lo contrario: `source_repository_port.py` usa
+`TYPE_CHECKING` únicamente para entidades de dominio, jamás para `sqlalchemy`.
+
+Por eso el requirement pide la **aceptación** (`lint-imports` en verde) y no un mecanismo que no
+existe: el puerto no nombra tipo de conexión alguno, igual que `SourceRepositoryPort`.
 
 El contrato de ciclo de vida MUST repetirse en el docstring de **cada** método, con el texto del
 precedente `SourceRepositoryPort`: el método corre **dentro de una transacción ya abierta y con el
@@ -139,10 +154,15 @@ declarativos de SQLAlchemy — no existe ninguno en el repo y `env.py:46` mantie
 
 #### Scenario: el puerto no rompe los contratos de import-linter
 
-- **GIVEN** el puerto de conversación con `AsyncConnection` sólo bajo `TYPE_CHECKING`
+- **GIVEN** el puerto de conversación, que no nombra `AsyncConnection` ni ningún símbolo de
+  `sqlalchemy` en ninguna forma
 - **WHEN** se ejecuta `uv run lint-imports`
-- **THEN** exit code 0
+- **THEN** exit code 0 y `Contracts: 3 kept, 0 broken`
+- **AND** el puerto MUST NOT contener un import de `sqlalchemy` ni siquiera dentro de
+  `if TYPE_CHECKING:` — la mutación que lo agrega MUST llevar el contrato a `1 broken`
 - _Verificación pytest:_ `test_lint_imports_conversation_port_types_connection_under_type_checking`
+- _Nota:_ el nombre del test se conserva por trazabilidad con la versión previa de este escenario,
+  pero lo que afirma es el invariante real, no el mecanismo descartado
 
 #### Scenario: el insert devuelve el id leído de la fila
 
@@ -515,8 +535,8 @@ Reglas exactas, para que el truncado sea testeable y no quede a criterio del app
 | Caso | Resultado |
 |---|---|
 | Pregunta (recortada de espacios en los extremos) de largo ≤ 80 | El título es la pregunta recortada, verbatim |
-| Pregunta más larga que 80 | Se corta en el último límite de palabra que cabe en 80 y se agrega `…` |
-| El primer token ya excede 80 | Se corta en el límite de carácter (80) y se agrega `…` |
+| Pregunta más larga que 80 | Se corta en el último límite de palabra que cabe en 79 y se agrega `…`, de modo que el título completo mide ≤ 80 |
+| El primer token ya excede 79 | Se corta en el límite de carácter (79) y se agrega `…`: 80 en total |
 
 El título MUST NOT quedar vacío, y la constante de fallback es lo único que lo garantiza.
 
@@ -530,7 +550,19 @@ un título vacío. Y por eso este lote **NO** agrega `min_length` a `question` �
 contrato de un endpoint vivo, lo que pertenece a un delta de `api-endpoints` con su propia decisión,
 no a una corrección incidental de esta capability.
 
-La elipsis MUST agregarse **sólo** cuando hubo truncado.
+La elipsis MUST agregarse **sólo** cuando hubo truncado, y MUST contar **dentro** de la cota: el
+título derivado MUST NOT exceder 80 caracteres, elipsis incluida.
+
+**Por qué la elipsis cuenta adentro (corrección C2 del review acotado).** Una versión previa de esta
+tabla cortaba en 80 y después agregaba la elipsis, o sea devolvía 81 caracteres, mientras
+`RenameConversationRequest.title` declara `max_length = 80`. El servidor persistía un título que su
+propio endpoint de renombrado rechazaba con 422 —el flujo natural de un formulario de renombrado
+precargado que el usuario envía sin acortar—, contradiciendo el requirement
+`renombrado-autoriza-con-action-read-desvio-declarado`, que exige el **mismo** máximo de largo que el
+título derivado. Se corrige en la derivación y no en el schema, para que 80 sea la **única** cota en
+el título derivado, en el schema de renombrado y en este spec, en lugar de dos números que alguien
+tenga que reconciliar más tarde. Perder un carácter de una cadena de display es inmaterial; una fila
+que el sistema escribe y después no puede validar, no.
 
 #### Scenario: una pregunta corta se convierte en título verbatim
 
@@ -543,14 +575,14 @@ La elipsis MUST agregarse **sólo** cuando hubo truncado.
 
 - **GIVEN** una pregunta de más de 80 caracteres con espacios
 - **WHEN** se deriva el título
-- **THEN** su largo (sin la elipsis) es ≤ 80, termina en una palabra completa y lleva `…`
+- **THEN** su largo total, elipsis incluida, es ≤ 80, termina en una palabra completa y lleva `…`
 - _Verificación pytest:_ `test_title_from_long_question_cuts_at_word_boundary_with_ellipsis`
 
 #### Scenario: un token único más largo que el máximo se corta por carácter
 
 - **GIVEN** una pregunta de 200 caracteres sin ningún espacio
 - **WHEN** se deriva el título
-- **THEN** su largo sin la elipsis es exactamente 80 y lleva `…`
+- **THEN** su largo total es exactamente 80: 79 caracteres de texto más la elipsis
 - _Verificación pytest:_ `test_title_from_single_long_token_cuts_at_character_boundary`
 
 #### Scenario: derivar el título no invoca ningún puerto de LLM
