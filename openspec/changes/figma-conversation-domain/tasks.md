@@ -207,7 +207,12 @@ SEEN, never when it was merely expected to hold.
   slice; the guard came in with `bca8fdc`. **CI does not run Playwright for the frontend**
   (`.gitlab/ci/lint.yml` runs lint+typecheck, `.gitlab/ci/test.yml` runs `npm test`), so these do
   not gate the pipeline. Not made worse by this change; left declared rather than papered over.
-- [ ] 4.3 80% coverage gate — **STILL OPEN, and not for the reason this task assumed.** The gate is
+- [x] 4.3 80% coverage gate — **CLOSED 2026-08-21: measured, then wired so it actually runs.**
+  Measured BEFORE enabling (enabling a gate without knowing it passes ships a red pipeline):
+  92.09% statements, 85.31% branches, 92.63% functions, 94.09% lines — all above 80. `test:frontend`
+  now runs `npm run test:coverage`, `testTimeout` is 20000ms, and `json-summary` + `cobertura`
+  reporters were added. Enforcement proven non-vacuous: a narrowed run failed with explicit
+  threshold ERRORs. Original finding, kept because it explains why the gate was inert: The gate is
   enforced by NOBODY: `npm test` is `vitest run` with no `--coverage`, and no `.gitlab/ci` job adds
   it, so the thresholds in `vitest.config.ts` never execute in CI. (The coverage-exclusion comments
   in `.gitlab/ci/test.yml:118-172` justify dropping `--cov` from the BACKEND memory job, where
