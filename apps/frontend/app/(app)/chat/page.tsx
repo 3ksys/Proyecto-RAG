@@ -6,11 +6,12 @@
  *
  * Layout: a single column centered on the answer — `ChatPanel` renders directly, with
  * no two-pane wrapper. The old `ChatTwoPaneLayout` + `DocumentsSidebar` (left rail,
- * ~280px, with its own search/filter controls) is retired: full-project source
- * exploration lives at `/sources`, and the answer's own sources are now reachable via
- * `ChatPanel`'s `SourcesDrawer` (design.md Decisión 3/4). `contextSourceUrls` — the
- * state that fed the sidebar's "EN CONTEXTO DE LA RESPUESTA" grouping — is retired with
- * it; nothing downstream needs it anymore.
+ * ~280px) is retired. What exists today (VER-007, RELI-002): full-project source
+ * exploration at `/sources` (browsing only, no query-refinement controls of its own),
+ * and the sources behind a given answer, reachable via `ChatPanel`'s `SourcesDrawer`
+ * (design.md Decisión 3/4). `contextSourceUrls` — the state that fed the sidebar's "EN
+ * CONTEXTO DE LA RESPUESTA" grouping — is retired with it; nothing downstream needs it
+ * anymore.
  *
  * Design §4 / Fase 8 (WU-8): single-column answer-first layout.
  * Spec: project-selector-populado-desde-claims, chat-route-single-column-without-two-pane-layout
@@ -24,23 +25,15 @@ import { projectStore, useActiveProjectId } from "@/stores/projectStore";
 import { ProjectSelector } from "@/components/molecules/ProjectSelector";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
 import { useProjects } from "@/lib/api/useProjects";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useRef, useEffect } from "react";
+import { useEffect } from "react";
 
+// Single-query-client-for-app: the app uses one TanStack Query cache, mounted in
+// app/providers.tsx at the (app) root. This page used to mount its own second,
+// nested cache instance (its `mutations: { retry: false }` default now lives on the
+// root instance); a second cache meant a `["conversations"]` invalidation fired from
+// ChatPanel could never reach the sidebar, which hangs off the root instance.
 export default function ChatPage() {
-  // Each page gets its own QueryClient instance (server-rendered pages share nothing)
-  const queryClientRef = useRef<QueryClient | null>(null);
-  if (!queryClientRef.current) {
-    queryClientRef.current = new QueryClient({
-      defaultOptions: { mutations: { retry: false } },
-    });
-  }
-
-  return (
-    <QueryClientProvider client={queryClientRef.current}>
-      <ChatPageContent />
-    </QueryClientProvider>
-  );
+  return <ChatPageContent />;
 }
 
 function ChatPageContent() {

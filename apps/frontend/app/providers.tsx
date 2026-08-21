@@ -29,7 +29,12 @@ export default function Providers({ children, locale, messages, timeZone }: Prov
   const [queryClient] = useState(
     () =>
       new QueryClient({
-        defaultOptions: { queries: { staleTime: 60 * 1000 } },
+        defaultOptions: {
+          queries: { staleTime: 60 * 1000 },
+          // Moved here from the now-retired nested QueryClient in
+          // app/(app)/chat/page.tsx (single-query-client-for-app).
+          mutations: { retry: false },
+        },
       })
   );
 
