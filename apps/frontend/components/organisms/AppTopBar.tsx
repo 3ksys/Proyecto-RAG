@@ -16,7 +16,15 @@
  * the avatar, both right-aligned, not spread to opposite ends (`justify-between`, the
  * prior layout, which put the identity block on the far LEFT with nothing else there).
  *
- * Spec requirement: navbar-replaces-legacy-header
+ * figma-conversation-chrome, slice a, unit 8 (navbar-topbar-presentation): adds the
+ * optional `leftSlot` prop (e.g. the conversation title, unit 9). It is wrapped with
+ * `mr-auto` so it is pushed to the far left while the container KEEPS `justify-end` —
+ * switching to `justify-between` would regress the Lote 9 correction above by pushing
+ * `leftSlot` and the identity block to opposite ends again. `mr-auto` on the slot,
+ * combined with `justify-end` on the container, is the mechanism that lets a left slot
+ * exist while the identity block and avatar stay grouped at the right.
+ *
+ * Spec requirement: navbar-replaces-legacy-header, navbar-topbar-presentation
  * Design: design.md Decision 3
  */
 
@@ -28,9 +36,13 @@ interface AppTopBarProps {
   name: string;
   roleLabel: string | null;
   className?: string;
+  /** Optional left-aligned content (e.g. the conversation title, unit 9). Rendered
+   *  with `mr-auto` — see the file header for why that, not `justify-between`, is the
+   *  mechanism that keeps the identity block grouped at the right. */
+  leftSlot?: React.ReactNode;
 }
 
-export function AppTopBar({ name, roleLabel, className }: AppTopBarProps) {
+export function AppTopBar({ name, roleLabel, className, leftSlot }: AppTopBarProps) {
   return (
     <header
       className={cn(
@@ -42,6 +54,7 @@ export function AppTopBar({ name, roleLabel, className }: AppTopBarProps) {
         className
       )}
     >
+      {leftSlot && <div className="mr-auto">{leftSlot}</div>}
       <UserIdentityBlock name={name} roleLabel={roleLabel} />
       <UserMenuClient />
     </header>
