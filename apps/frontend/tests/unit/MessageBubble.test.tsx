@@ -48,6 +48,10 @@ describe("MessageBubble", () => {
     const badges = screen.getAllByTestId("source-number");
     expect(badges[0]).toHaveTextContent("1");
     expect(badges[1]).toHaveTextContent("2");
+    // Req: render-answer-y-sources-como-citaciones — a card's visible text is the
+    // numbered index + fragment count, never the literal "Fuente #N".
+    expect(screen.queryByText(/Fuente #1/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Fuente #2/)).not.toBeInTheDocument();
   });
 
   it("test_message_bubble_renders_without_store_providers", () => {

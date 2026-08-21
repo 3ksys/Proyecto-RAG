@@ -18,7 +18,9 @@
  *
  * Spec: spinner-durante-loading, chat-composer-adopts-textfield-primitive,
  *       composer-submit-disabled-while-question-is-empty,
- *       new-chat-button-retained-as-documented-transitional-deviation
+ *       new-chat-button-detaches-conversation-transitional-deviation
+ *       (renamed from new-chat-button-retained-as-documented-transitional-deviation,
+ *       figma-conversation-domain slice b)
  */
 
 "use client";
@@ -98,9 +100,14 @@ export function ChatComposer({
         Enviar
       </button>
 
-      {/* TODO(#2b): "＋ Nuevo chat" is retained as a documented transitional deviation.
-          Figma's composer (1873:18633) only models `Text field` + `Button`; the equivalent
-          "+ Nueva consulta" action lives in the sidebar deferred to lote #2b. */}
+      {/* "＋ Nuevo chat" placement deviation, documented (the earlier deferred-item
+          marker for this closed with this slice): Figma's composer (1873:18633) only
+          models `Text field` + `Button`; the equivalent "+ Nueva consulta" action's
+          PLACEMENT replacement lives in the sidebar, which ships in slice (a) — see
+          new-chat-button-detaches-conversation-transitional-deviation. This button's
+          SEMANTICS changed in this slice: `onNewChat` (ChatPanel's handleNewChat) now
+          detaches the active conversation instead of only clearing local state; only
+          its location stays here until slice (a) lands. */}
       {onNewChat ? (
         <button
           type="button"

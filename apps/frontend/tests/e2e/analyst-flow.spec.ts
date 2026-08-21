@@ -16,7 +16,7 @@
 
 import { test, expect } from "@playwright/test";
 import { loginAs } from "./helpers/auth";
-import { mockQueryEndpoint } from "./fixtures/mock-backend";
+import { mockQueryEndpoint, mockConversationEndpoints } from "./fixtures/mock-backend";
 
 test.describe("analyst flow", () => {
   test.beforeEach(async ({ page }) => {
@@ -36,6 +36,10 @@ test.describe("analyst flow", () => {
       confidence: 0.82,
       status: "ok",
     });
+    // ChatPanel (slice b) also calls the two conversation GET routes on mount
+    // (resume-latest + turn history) — stub them so /chat can render without
+    // depending on a real backend for conversation history.
+    await mockConversationEndpoints(page);
 
     // Navigate to chat — AuthGuard should let us through (analyst is authed)
     await page.goto("/chat");
@@ -61,7 +65,12 @@ test.describe("analyst flow", () => {
     await questionInput.press("Enter");
 
     // Wait for /query response then verify the answer is rendered
-    await queryResponsePromise1;
+    const queryResponse1 = await queryResponsePromise1;
+    // Req: e2e-flujo-chat-completo-analyst — the mock /query response MUST carry
+    // conversation_id/message_id alongside answer/sources/confidence.
+    const queryBody1 = await queryResponse1.json();
+    expect(queryBody1.conversation_id).toBeTruthy();
+    expect(queryBody1.message_id).toBeTruthy();
     await expect(
       page.getByText("Un acorde es la combinacion de tres o mas notas")
     ).toBeVisible({ timeout: 10000 });
@@ -190,5 +199,47 @@ test.describe("analyst flow", () => {
     expect(capturedAuthHeader).toMatch(/^Bearer .+/);
     expect(capturedAuthHeader).not.toBe("Bearer null");
     expect(capturedAuthHeader).not.toBe("Bearer undefined");
+  });
+
+  // Req: e2e-mock-backend-stubs-conversation-routes. ChatPanel (slice b) now calls
+  // GET /projects/{id}/conversations (useLatestConversation, resume-latest) and GET
+  // /projects/{id}/conversations/{cid} (useConversationTurns) on mount. Today's mock
+  // fixture only stubs **/query and **/projects/*/sources — this asserts both
+  // conversation GET routes are intercepted (fails today: no stub exists, so either
+  // an unhandled/failed request or a non-2xx response reaches Playwright).
+  test("mock_backend_intercepts_conversation_get_routes", async ({ page }) => {
+    await mockQueryEndpoint(page);
+    await mockConversationEndpoints(page);
+
+    const conversationResponses: { url: string; status: number }[] = [];
+    page.on("response", (response) => {
+      if (/\/conversations(\?|\/|$)/.test(response.url())) {
+        conversationResponses.push({ url: response.url(), status: response.status() });
+      }
+    });
+
+    await page.goto("/chat");
+    await expect(page).toHaveURL("/chat", { timeout: 30000 });
+    // A single-project token auto-selects (chat/page.tsx's own effect) — no combobox
+    // needed. Wait for ChatPanel's composer instead, which only mounts once
+    // activeProjectId resolves.
+    await expect(page.getByPlaceholder("Escribí tu pregunta...")).toBeVisible({
+      timeout: 15000,
+    });
+
+    // Give ChatPanel's mount-time queries a moment to fire and resolve/fail.
+    await page.waitForTimeout(4000);
+
+    const listResponse = conversationResponses.find((r) =>
+      /\/conversations\?/.test(r.url)
+    );
+    expect(listResponse?.status).toBe(200);
+
+    // The list response resolves to `conv-mock-001` (the fixture default), which
+    // ChatPanel then loads via useConversationTurns — the detail GET route.
+    const detailResponse = conversationResponses.find((r) =>
+      /\/conversations\/conv-mock-001/.test(r.url)
+    );
+    expect(detailResponse?.status).toBe(200);
   });
 });

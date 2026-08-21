@@ -84,3 +84,87 @@ no tiene cota de longitud y se persiste de forma durable incluso cuando la gener
 cualquier llamador con el rol mínimo puede escribir texto de tamaño arbitrario sin pagar coste de
 LLM. Eso es un vector de abuso de recursos. No se re-clasifica acá (el ledger está congelado),
 pero merece revisarse.
+
+---
+
+## Anexo — dos cambios de ingesta
+
+**Dos cambios archivados con specs mergeadas a `openspec/specs/`.**
+
+## Cambios archivados
+
+1. **`ingest-markdown-json-and-decompression-bound`** — Markdown alias (sin nueva clase, reutiliza `TXTParser`), bound de decompresión de OOXML format-agnostic (reusable por XLSX/PPTX), y modificación de DOCX para aplicar el bound pre-`python-docx`.
+
+2. **`ingest-json-source-type`** — JSON parser con flattening por key-path, cuatro capas independientes de acotación de memoria (pre-parse input cap, prefix byte charge, leaf count, output bytes).
+
+## Specs mergeadas
+
+| Cambio | Specs merged/created | ADDED | MODIFIED | Nuevas capabilities |
+|--------|---------------------|-------|----------|-------------------|
+| `ingest-markdown-json-and-decompression-bound` | `text-parsers` | 1 req (`markdown-content-type-aliases-txt-parser`) | 1 req (`docx-parser` + decompression bound) | 1: `archive-decompression-bound` (nueva) |
+| `ingest-json-source-type` | `text-parsers` | 2 req (`json-parser`, `json-format-registration`) | 0 | 1: `json-ingestion-memory-bound` (nueva) |
+| | **Total** | **3 ADDED** | **1 MODIFIED** | **2 nuevas specs** |
+
+### Orden de merge: `ingest-markdown-json-and-decompression-bound` → `ingest-json-source-type`
+
+Razón: markdown+decompression es una corrección de seguridad (cierra `RISK-002-CAP` vivo en producción) + feature nuevo (markdown) contra DOCX existente. JSON es nuevo format puro. Lógicamente son independientes, pero este orden es más natural: security fix + feature existente, luego nuevo formato.
+
+Impacto del orden en los deltas de `text-parsers`: 
+- Primero: docx-parser se modifica (agrega decompresión), markdown se añade como nuevo requisito
+- Luego: json-parser y json-format-registration se añaden como nuevos requisitos
+
+No hay conflicto real — los dos deltas de `text-parsers` son `ADDED` en markdown y `ADDED+MODIFIED` en JSON, con la MODIFIED siendo sobre docx-parser (ajena a JSON). Ambas aplicaciones son seguras en cualquier orden, pero la secuencia elegida agrupa cambios cohesivos.
+
+## Capabilities
+
+### Specs modificadas (3 requirements)
+
+1. **`text-parsers`** — 3 nuevos requisitos añadidos:
+   - `markdown-content-type-aliases-txt-parser` (ADDED) — `text/markdown` → mismo `TXTParser` que `text/plain`, sin sintaxis stripeada.
+   - `json-parser` (ADDED) — flattening por key-path, depth guard, error wrapping.
+   - `json-format-registration` (ADDED) — `application/json` registry entry + tripwire removal atómico.
+   
+2. **`docx-parser` (MODIFIED)** — añadida cláusula de decompresión bound:
+   - Antes de `docx.Document(...)`, llamar a `assert_decompression_within_bounds` con caps de OOXML.
+   - Nueva scenario agregada: rechazo pre-python-docx si decompresión cruza cap.
+
+3. **`api-endpoints`** — 1 nuevo requisito añadido:
+   - `markdown-uploads-accepted` (ADDED) — `POST .../sources/upload` y `GET .../sources/formats` aceptan/listan `text/markdown` sin cambio de código (registry-driven, sin impacto en `multipart-upload-manual-source` ni `supported-formats-endpoint`).
+
+### Nuevas specs (2 capabilities)
+
+1. **`archive-decompression-bound`** — spec nueva, 1 requisito:
+   - `governed-read-cumulative-cap` — zip-container bound, read gobernado, cap acumulativo, `ZipInfo.file_size` ignorado, formato-agnostic.
+
+2. **`json-ingestion-memory-bound`** — spec nueva, 5 requisitos:
+   - `json-preparse-input-byte-cap` — 6 MiB pre-parse, rechaza antes de `json.loads`.
+   - `json-flatten-prefix-byte-charge` — contador independiente de prefijo de key-path, rechaza ataques de nesting profundo + claves gigantes.
+   - `json-flatten-leaf-and-output-caps` — max hojas (500k), max bytes de salida (16 MiB), ambos incrementales.
+   - `json-large-benign-document-not-rejected` — guardía contra false positives: strings gigantes legítimos se aceptan si caben en los caps.
+   - `json-peak-memory-ceiling` — claim sobre techo combinado: los cuatro caps garantizan ≤300 MiB de peak worker para cualquier entrada aceptada.
+
+## Verificación y estado
+
+- **Tasks:** 27/27 completadas en `ingest-json-source-type`, 24/24 completadas en `ingest-markdown-json-and-decompression-bound`.
+- **Verification artifacts:** NINGÚN archivo de verify/receipt encontrado en ambos cambios — normal para la política de genesis-only de este repo.
+- **Espacio de requisitos:** 
+  - `text-parsers`: ahora 8 + 3 = 11 requisitos (8 del prior merge 2026-08-12, +3 de estos dos cambios).
+  - `api-endpoints`: ahora 12 + 1 = 13 requisitos (12 del prior merge, +1 markdown).
+  - `archive-decompression-bound`: nueva, 1 requisito.
+  - `json-ingestion-memory-bound`: nueva, 5 requisitos.
+- **Conteo total de requirements en `openspec/specs/`:** 57 (prior) + 0 (no se borraron/modificaron specs base) + 2 (nuevas capabilities) = **59 capabilities con 343+ requirements**.
+
+## Notas de merge
+
+**Nada restaurado.** Los dos cambios aportan solo `ADDED` + 1 `MODIFIED` (docx-parser), sin condensaciones ni pérdida de escenarios. El merge es literal en ambos casos.
+
+**Collision handler.** El delta de `text-parsers` para `ingest-markdown-json-and-decompression-bound` incluye una nota explícita (línea 10-16) sobre el descope de JSON: 
+
+> Scope update (2026-08-14): the json-parser-key-path-flattening and json-parser-depth-guard requirements that used to live in this delta were REMOVED — JSON ingestion was descoped after a bounded review escalate.
+
+Esto documenta que JSON fue originalmente parte de este cambio, pero fue descoped y movido a `ingest-json-source-type` tras escalada de review (CRITICAL findings sobre amplificación de memoria estructuralmente invisible). El descope se ejecutó ANTES de este archivado — ambos cambios están completos y cerrados.
+
+**Requirements count exactos:**
+- `ingest-markdown-json-and-decompression-bound`: `text-parsers` delta (1 ADDED + 1 MODIFIED), `archive-decompression-bound` nueva (1), `api-endpoints` delta (1 ADDED). Total: 4 requisitos.
+- `ingest-json-source-type`: `text-parsers` delta (2 ADDED), `json-ingestion-memory-bound` nueva (5). Total: 7 requisitos.
+- **Gran total: 11 requisitos nuevos / modificados en esta ejecución de archivado.**

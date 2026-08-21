@@ -59,10 +59,18 @@ import React from "react";
 
 // Mock useQueryKnowledge — ChatPanel is a pure component that uses this hook
 vi.mock("@/lib/api/useQueryKnowledge");
+// figma-conversation-domain slice (b): ChatPanel now loads server history via these
+// two hooks. Mocked here (not wrapped in a real QueryClientProvider) so every existing
+// test in this file keeps working without adopting one — see the default beforeEach
+// mocks below.
+vi.mock("@/lib/api/useConversationTurns");
+vi.mock("@/lib/api/useLatestConversation");
 
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
+import { useConversationTurns } from "@/lib/api/useConversationTurns";
+import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
-import type { QueryResponse } from "@/types/api";
+import type { Conversation, ConversationDetail, QueryResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Helpers to mock the hook return value
@@ -75,8 +83,41 @@ function mockHook(overrides: Partial<ReturnType<typeof useQueryKnowledge>>) {
     isSuccess: false,
     data: undefined,
     error: null,
+    reset: vi.fn(),
     ...overrides,
   } as ReturnType<typeof useQueryKnowledge>);
+}
+
+/**
+ * mockConversationTurns — default: no active conversation loaded (undefined data,
+ * not loading). Individual tests override via `vi.mocked(useConversationTurns)
+ * .mockReturnValue(...)` after calling this (or the beforeEach default) to exercise
+ * the server-loaded-history scenarios (task 2.1/2.4/2.7/2.10/2.14).
+ */
+function mockConversationTurns(
+  overrides: Partial<ReturnType<typeof useConversationTurns>> = {}
+) {
+  vi.mocked(useConversationTurns).mockReturnValue({
+    data: undefined,
+    isLoading: false,
+    refetch: vi.fn(),
+    ...overrides,
+  } as unknown as ReturnType<typeof useConversationTurns>);
+}
+
+/**
+ * mockLatestConversation — default: project has no conversations yet (bare-chat-
+ * resumes-latest-conversation's empty-list case), matching the pre-existing "empty
+ * phase" tests below unchanged.
+ */
+function mockLatestConversation(
+  overrides: Partial<ReturnType<typeof useLatestConversation>> = {}
+) {
+  vi.mocked(useLatestConversation).mockReturnValue({
+    data: null,
+    isLoading: false,
+    ...overrides,
+  } as unknown as ReturnType<typeof useLatestConversation>);
 }
 
 /**
@@ -239,6 +280,8 @@ const FULL_RESPONSE: QueryResponse = {
     cost_usd: 0.0135,
     model: "us.anthropic.claude-sonnet-4-6",
   },
+  conversation_id: "conv-full-response",
+  message_id: "msg-full-response",
 };
 
 // ---------------------------------------------------------------------------
@@ -248,6 +291,8 @@ const FULL_RESPONSE: QueryResponse = {
 describe("ChatPanel", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockConversationTurns();
+    mockLatestConversation();
   });
 
   it("test_spinner_visible_when_is_pending_true", () => {
@@ -299,6 +344,266 @@ describe("ChatPanel", () => {
     expect(screen.getAllByRole("status")).toHaveLength(1);
   });
 
+  // -------------------------------------------------------------------------
+  // figma-conversation-domain slice (b), task 2.1 — server-loaded history,
+  // string turn ids (conversation-turns-load-from-server-on-mount)
+  // -------------------------------------------------------------------------
+
+  const SERVER_CONVERSATION: ConversationDetail = {
+    id: "conv-1",
+    title: "conversación de prueba",
+    updated_at: "2026-08-20T00:00:00Z",
+    turns: [
+      {
+        id: "turn-1",
+        turn_index: 0,
+        question: "primera pregunta del servidor",
+        answer: "primera respuesta del servidor",
+        confidence: 0.9,
+        retrieval_agreement: 0.9,
+        sources: [{ source_url: "s3://bucket/turn-1.pdf", chunk_index: 0 }],
+        usage: null,
+        created_at: "2026-08-20T00:00:00Z",
+      },
+      {
+        id: "turn-2",
+        turn_index: 1,
+        question: "segunda pregunta del servidor",
+        answer: "segunda respuesta del servidor",
+        confidence: 0.9,
+        retrieval_agreement: 0.9,
+        sources: [{ source_url: "s3://bucket/turn-2.pdf", chunk_index: 0 }],
+        usage: null,
+        created_at: "2026-08-20T00:00:01Z",
+      },
+    ],
+  };
+
+  it("test_chat_panel_loads_turns_from_server_on_mount", () => {
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
+    expect(screen.getByText("primera respuesta del servidor")).toBeInTheDocument();
+    expect(screen.getByText("segunda pregunta del servidor")).toBeInTheDocument();
+    expect(screen.getByText("segunda respuesta del servidor")).toBeInTheDocument();
+  });
+
+  it("test_open_sources_uses_string_turn_id", async () => {
+    const user = userEvent.setup();
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    const pills = screen.getAllByRole("button", { name: /fundamentado en 1 fuente/i });
+    expect(pills).toHaveLength(2);
+    // Open the SECOND turn's pill (server id "turn-2", a string that is NOT numerically
+    // adjacent-safe to "turn-1" — proves the lookup keys off the real string id, not a
+    // coerced/parsed number).
+    await user.click(pills[1]);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent("turn-2.pdf");
+    expect(dialog).not.toHaveTextContent("turn-1.pdf");
+  });
+
+  // -------------------------------------------------------------------------
+  // figma-conversation-domain slice (b), task 2.4 — history-loading-phase-
+  // suppresses-empty-state / bare-chat-resumes-latest-conversation
+  // -------------------------------------------------------------------------
+
+  it("test_at_most_one_role_status_element_while_pending_in_loading_phase", () => {
+    mockHook({});
+    // Explicit conversationId (not resuming) with the turns fetch still in flight —
+    // isHistoryLoading must come from turnsQuery.isLoading and gate EmptyQueryState.
+    mockConversationTurns({ data: undefined, isLoading: true });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(
+      screen.queryByText("Escribí tu consulta para empezar.")
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_bare_chat_with_no_conversations_renders_empty_state", () => {
+    mockHook({});
+    mockLatestConversation({ data: null, isLoading: false });
+    render(<ChatPanel projectId="p1" />);
+
+    expect(
+      screen.getByText("Escribí tu consulta para empezar.")
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // figma-conversation-domain slice (b), task 2.7 —
+  // null-answer-turn-renders-retry-affordance
+  // -------------------------------------------------------------------------
+
+  it("test_null_answer_turn_shows_question_and_retry_control", async () => {
+    const user = userEvent.setup();
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversationTurns({
+      data: {
+        id: "conv-1",
+        title: "conversación con fallo",
+        updated_at: "2026-08-20T00:00:00Z",
+        turns: [
+          {
+            id: "turn-failed",
+            turn_index: 0,
+            question: "¿qué es un acorde?",
+            answer: null,
+            confidence: null,
+            retrieval_agreement: null,
+            sources: [],
+            usage: null,
+            created_at: "2026-08-20T00:00:00Z",
+          },
+        ],
+      },
+      isLoading: false,
+    });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getByText("¿qué es un acorde?")).toBeInTheDocument();
+    expect(
+      screen.getByText(/no se pudo generar una respuesta/i)
+    ).toBeInTheDocument();
+    // No toast/role="alert" solely because of this turn.
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    const retryButton = screen.getByRole("button", { name: /reintentar/i });
+    await user.click(retryButton);
+
+    expect(mutate).toHaveBeenCalledWith({
+      project_id: "p1",
+      question: "¿qué es un acorde?",
+      conversation_id: "conv-1",
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // figma-conversation-domain slice (b), task 2.10 —
+  // turn-conflict-shows-generic-toast-and-refetches
+  // -------------------------------------------------------------------------
+
+  it("test_409_conflict_shows_toast_and_refetches_turns", () => {
+    const refetch = vi.fn();
+    mockConversationTurns({ data: undefined, isLoading: false, refetch });
+
+    const err = new Error("HTTP 409: Conflict.") as Error & {
+      status: number;
+      detail: string;
+      name: string;
+    };
+    err.name = "ApiError";
+    (err as { status: number }).status = 409;
+    (err as { detail: string }).detail = "Conflict.";
+
+    mockHook({ isPending: false, error: err });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Conflict.");
+    expect(refetch).toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
+  // figma-conversation-domain slice (b), task 2.12 —
+  // new-chat-button-detaches-conversation-transitional-deviation
+  // -------------------------------------------------------------------------
+
+  it("test_new_chat_detaches_conversation_id_instead_of_clearing_local_state", async () => {
+    const user = userEvent.setup();
+    const mutate = vi.fn();
+    mockHook({ mutate });
+    mockConversationTurns({
+      data: {
+        id: "conv-1",
+        title: "conversación activa",
+        updated_at: "2026-08-20T00:00:00Z",
+        turns: [
+          {
+            id: "turn-1",
+            turn_index: 0,
+            question: "pregunta previa",
+            answer: "respuesta previa",
+            confidence: 0.9,
+            retrieval_agreement: 0.9,
+            sources: [],
+            usage: null,
+            created_at: "2026-08-20T00:00:00Z",
+          },
+        ],
+      },
+      isLoading: false,
+    });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getByText("pregunta previa")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Nuevo chat" }));
+
+    // Visible history empties as a consequence of detaching the conversation.
+    expect(screen.queryByText("pregunta previa")).not.toBeInTheDocument();
+
+    await submitQuestion("pregunta después del nuevo chat");
+
+    expect(mutate).toHaveBeenCalledWith({
+      project_id: "p1",
+      question: "pregunta después del nuevo chat",
+      conversation_id: null,
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // figma-conversation-domain slice (b), task 2.14 —
+  // answer-feedback-persists-in-memory-only-declared-deviation
+  // -------------------------------------------------------------------------
+
+  it("test_reload_preserves_answer_but_loses_feedback_vote_declared_deviation", async () => {
+    const user = userEvent.setup();
+    mockHook({});
+    const conversationWithAnswer: ConversationDetail = {
+      id: "conv-1",
+      title: "conversación votada",
+      updated_at: "2026-08-20T00:00:00Z",
+      turns: [
+        {
+          id: "turn-voted",
+          turn_index: 0,
+          question: "pregunta votada",
+          answer: "respuesta votada",
+          confidence: 0.9,
+          retrieval_agreement: 0.9,
+          sources: [],
+          usage: null,
+          created_at: "2026-08-20T00:00:00Z",
+        },
+      ],
+    };
+    mockConversationTurns({ data: conversationWithAnswer, isLoading: false });
+
+    const { unmount } = render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+    expect(screen.getByText("respuesta votada")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Marcar como útil" }));
+    expect(screen.getByRole("status")).toBeInTheDocument();
+
+    // Simulate a page reload: unmount and mount a FRESH ChatPanel, seeded again from
+    // the server's turns (the vote was never persisted — D6).
+    unmount();
+    mockConversationTurns({ data: conversationWithAnswer, isLoading: false });
+    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
+
+    expect(screen.getByText("respuesta votada")).toBeInTheDocument();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   // TODO(deuda, ver CHANGELOG): pre-existente rota. El mock del hook (isSuccess+data) no produce
   // el render esperado — ChatPanel muestra la respuesta desde su historial de mensajes (al enviar),
   // no directo del data. Reescribir simulando el submit. El componente funciona en prod (chat real).
@@ -309,6 +614,8 @@ describe("ChatPanel", () => {
       confidence: 0.0,
       status: "ok",
       usage: null,
+      conversation_id: "conv-no-context",
+      message_id: "msg-no-context",
     };
     mockHook({ isPending: false, isSuccess: true, data: noContextResponse });
     render(<ChatPanel projectId="p1" />);
@@ -339,6 +646,8 @@ describe("ChatPanel", () => {
       confidence: null,
       status: "ok",
       usage: null,
+      conversation_id: "conv-null-conf",
+      message_id: "msg-null-conf",
     };
     mockHook({ isPending: false, isSuccess: true, data: nullConfResponse });
     render(<ChatPanel projectId="p1" />);
@@ -483,6 +792,8 @@ describe("ChatPanel", () => {
       confidence: 0.1, // deliberately DIFFERENT from retrieval_agreement
       retrieval_agreement: 0.85,
       usage: null,
+      conversation_id: "conv-both-fields",
+      message_id: "msg-both-fields",
     });
     render(<ChatPanel projectId="p1" />);
     await submitQuestion("pregunta de prueba");
@@ -552,6 +863,8 @@ describe("ChatPanel", () => {
       confidence: null,
       retrieval_agreement: null,
       usage: null,
+      conversation_id: "conv-aggregate-refusal",
+      message_id: "msg-aggregate-refusal",
     });
     render(<ChatPanel projectId="p1" />);
     await submitQuestion("¿Cuál es el total de débitos del período?");
@@ -598,7 +911,11 @@ describe("ChatPanel", () => {
     await user.click(screen.getByRole("button", { name: prompt }));
 
     expect(mutate).toHaveBeenCalledTimes(1);
-    expect(mutate).toHaveBeenCalledWith({ project_id: "p1", question: prompt });
+    expect(mutate).toHaveBeenCalledWith({
+      project_id: "p1",
+      question: prompt,
+      conversation_id: null,
+    });
   });
 
   it("test_user_question_bubble_uses_accent_token_pair_not_nav", async () => {
@@ -624,6 +941,8 @@ describe("ChatPanel", () => {
         status: "ok",
         confidence: 0.9,
         usage: null,
+        conversation_id: "conv-pills",
+        message_id: "msg-pills-1",
       },
       {
         answer: "segunda respuesta",
@@ -631,6 +950,8 @@ describe("ChatPanel", () => {
         status: "ok",
         confidence: 0.9,
         usage: null,
+        conversation_id: "conv-pills",
+        message_id: "msg-pills-2",
       },
     ]);
     render(<ChatPanel projectId="p1" />);

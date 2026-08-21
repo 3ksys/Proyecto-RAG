@@ -21,6 +21,13 @@ import type { QueryResponse } from "@/types/api";
 export interface QueryInput {
   project_id: string;
   question: string;
+  /**
+   * Active conversation id, or `null` to create a new conversation
+   * (figma-conversation-domain, slice b). `ChatPanel` sends `null` for the
+   * first question of a panel session and the server-assigned
+   * `conversation_id` from the previous response for every follow-up.
+   */
+  conversation_id: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -43,7 +50,7 @@ interface UseQueryKnowledgeOptions {
 
 export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
   return useMutation<QueryResponse, Error, QueryInput>({
-    mutationFn: async ({ project_id, question }) => {
+    mutationFn: async ({ project_id, question, conversation_id }) => {
       return apiClient<QueryResponse>(
         "/query",
         {
@@ -52,6 +59,7 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
             project_id,
             question,
             top_k: 10,
+            conversation_id,
           }),
         },
         QUERY_TIMEOUT_MS

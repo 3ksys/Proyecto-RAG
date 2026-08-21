@@ -51,6 +51,8 @@
 
 import { useState, useRef, useEffect } from "react";
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
+import { useConversationTurns } from "@/lib/api/useConversationTurns";
+import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { ChatComposer } from "@/components/organisms/ChatComposer";
 import { MessageBubble } from "@/components/molecules/MessageBubble";
 import { FollowUpChips } from "@/components/molecules/FollowUpChips";
@@ -59,7 +61,7 @@ import { EmptyQueryState } from "@/components/molecules/EmptyQueryState";
 import { SourcesDrawer } from "@/components/organisms/SourcesDrawer";
 import { AnswerFeedbackControls } from "@/components/molecules/AnswerFeedbackControls";
 import { deriveQueryPhase } from "@/lib/chat/queryPhase";
-import type { QueryResponse } from "@/types/api";
+import type { ConversationTurn, QueryResponse, QuerySource, QueryUsage } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Follow-up prompts — captured design copy (reference/figma-context.md,
@@ -96,10 +98,58 @@ function UserQuestionBubble({ children }: { children: React.ReactNode }) {
 // Types
 // ---------------------------------------------------------------------------
 
+/**
+ * ChatMessageResponse — the subset of a turn's response the transcript renders.
+ * Deliberately narrower than `QueryResponse` (figma-conversation-domain, slice b):
+ * a persisted `ConversationTurn` does NOT carry `conversation_id`/`message_id` (those
+ * live on the turn's own `id`, tracked separately as `ChatMessage.id`), so a shared
+ * shape lets one mapper serve both the live mutation response and server history.
+ */
+interface ChatMessageResponse {
+  answer: string | null;
+  sources: QuerySource[];
+  confidence: number | null;
+  retrieval_agreement?: number | null;
+  usage: QueryUsage | null;
+}
+
 interface ChatMessage {
-  id: number;
+  /**
+   * The server-assigned turn id (string) — figma-conversation-domain, slice b.
+   * Was `number` (`Date.now()`) before this slice; now either the persisted turn's
+   * own `id` (server history) or the mutation response's `message_id` (a fresh turn).
+   */
+  id: string;
   question: string;
-  response: QueryResponse;
+  response: ChatMessageResponse;
+}
+
+function turnToChatMessage(turn: ConversationTurn): ChatMessage {
+  return {
+    id: turn.id,
+    question: turn.question,
+    response: {
+      answer: turn.answer,
+      sources: turn.sources,
+      confidence: turn.confidence,
+      retrieval_agreement: turn.retrieval_agreement,
+      usage: turn.usage,
+    },
+  };
+}
+
+function responseToChatMessage(question: string, data: QueryResponse): ChatMessage {
+  return {
+    id: data.message_id,
+    question,
+    response: {
+      answer: data.answer,
+      sources: data.sources,
+      confidence: data.confidence,
+      retrieval_agreement: data.retrieval_agreement,
+      usage: data.usage,
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -125,31 +175,111 @@ function resolveErrorMessage(error: Error): string {
 
 interface ChatPanelProps {
   projectId: string;
+  /**
+   * The conversation to load. `undefined` (prop omitted) means "resume the most
+   * recently updated conversation" (D2, `bare-chat-resumes-latest-conversation`) —
+   * `useLatestConversation` resolves it. `null` explicitly means "no conversation,
+   * start a fresh one" (figma-conversation-domain, slice b). Optional so slice (a)
+   * stays additive — existing callers that pass only `projectId` keep working.
+   */
+  conversationId?: string | null;
 }
 
-export function ChatPanel({ projectId }: ChatPanelProps) {
+export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   // Fase 7 (WU-7b) — one drawer for every message (design.md Decisión 4), and feedback
   // with the same lifetime as history (design.md Decisión 7).
-  const [openSourcesForMessageId, setOpenSourcesForMessageId] = useState<number | null>(
+  // figma-conversation-domain, slice b: keyed by the STRING turn id (server-assigned),
+  // not the old `Date.now()` number.
+  const [openSourcesForMessageId, setOpenSourcesForMessageId] = useState<string | null>(
     null
   );
-  const [feedback, setFeedback] = useState<Record<number, "up" | "down">>({});
+  const [feedback, setFeedback] = useState<Record<string, "up" | "down">>({});
+
+  // figma-conversation-domain, slice b (D2/query-request-response-carries-...): the
+  // conversation this panel session is attached to. `undefined` conversationId prop
+  // means "resume latest" (resolved below); an explicit prop value (including `null`)
+  // is adopted once and then owned internally — later parent re-renders with the same
+  // prop must NOT clobber a conversation adopted from a mutation response or detached
+  // via "＋ Nuevo chat" (task 2.12/2.13).
+  const shouldResumeLatest = conversationId === undefined;
+  const latestConversationQuery = useLatestConversation(
+    shouldResumeLatest ? projectId : null
+  );
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(
+    shouldResumeLatest ? null : conversationId ?? null
+  );
+  const resumeAttemptedRef = useRef(false);
+
+  // Adopt the resolved latest conversation exactly once, when resuming (D2). Guarded by
+  // a ref (not `activeConversationId === null`) so a later, deliberate detach ("＋ Nuevo
+  // chat", task 2.12) is never re-overwritten by a stale resume.
+  useEffect(() => {
+    if (
+      shouldResumeLatest &&
+      !resumeAttemptedRef.current &&
+      latestConversationQuery.data !== undefined
+    ) {
+      resumeAttemptedRef.current = true;
+      if (latestConversationQuery.data) {
+        setActiveConversationId(latestConversationQuery.data.id);
+      }
+    }
+  }, [shouldResumeLatest, latestConversationQuery.data]);
+
+  const turnsQuery = useConversationTurns(projectId, activeConversationId);
+
+  // Seed/replace the visible history from the server (conversation-turns-load-from-
+  // server-on-mount). No active conversation -> empty transcript (covers both the
+  // brand-new-panel case and "＋ Nuevo chat" detaching, task 2.12/2.13 — handleNewChat
+  // does not clear `history` itself; this effect does, once `activeConversationId`
+  // becomes `null`).
+  useEffect(() => {
+    if (activeConversationId === null) {
+      setHistory([]);
+      return;
+    }
+    if (turnsQuery.data) {
+      setHistory(turnsQuery.data.turns.map(turnToChatMessage));
+    }
+  }, [activeConversationId, turnsQuery.data]);
+
+  // history-loading-phase-suppresses-empty-state: while resuming, the latest-
+  // conversation lookup is the initial load; once a conversation id is known (or was
+  // given explicitly), the turns fetch is.
+  const isHistoryLoading =
+    shouldResumeLatest && activeConversationId === null
+      ? latestConversationQuery.isLoading
+      : turnsQuery.isLoading;
 
   const { mutate, isPending, error, reset } = useQueryKnowledge({
     onSuccess(data) {
       if (pendingQuestion) {
         setHistory((prev) => [
           ...prev,
-          { id: Date.now(), question: pendingQuestion, response: data },
+          responseToChatMessage(pendingQuestion, data),
         ]);
         setPendingQuestion(null);
       }
+      // query-request-response-carries-conversation-and-message-id: adopt the
+      // server-assigned conversation id for every subsequent turn in this session.
+      setActiveConversationId(data.conversation_id);
     },
   });
+
+  // turn-conflict-shows-generic-toast-and-refetches: a 409 (concurrent-writer race on
+  // turn_index, D3) reuses the existing generic toast (no special-cased UI) and MUST
+  // refetch the active conversation's turns so the other writer's turn appears.
+  useEffect(() => {
+    const status = (error as (Error & { status?: number }) | null)?.status;
+    if (status === 409) {
+      turnsQuery.refetch();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [error]);
 
   // Scroll to bottom when history grows or while pending
   useEffect(() => {
@@ -158,26 +288,32 @@ export function ChatPanel({ projectId }: ChatPanelProps) {
 
   // Transcript phase — DERIVED, not stored (design.md Decision 3): gates the
   // "Procesando" row so exactly one role="status" exists while isPending, regardless
-  // of pendingQuestion, and gates the empty phase's EmptyQueryState below.
+  // of pendingQuestion, and gates the empty phase's EmptyQueryState below. Also gates
+  // the "loading" phase (history-loading-phase-suppresses-empty-state) so the empty
+  // state never flashes while the initial server-loaded history fetch is in flight.
   const queryPhase = deriveQueryPhase({
     historyLength: history.length,
     isPending,
+    isHistoryLoading,
   });
 
   function handleSubmit(question: string) {
     setPendingQuestion(question);
-    mutate({ project_id: projectId, question });
+    mutate({ project_id: projectId, question, conversation_id: activeConversationId });
   }
 
   function handleNewChat() {
-    setHistory([]);
+    // new-chat-button-detaches-conversation-transitional-deviation: detach the active
+    // conversation instead of only clearing local state — the next `/query` call sends
+    // `conversation_id: null` and creates a new conversation server-side. The visible
+    // history empties as a CONSEQUENCE of `activeConversationId` becoming `null` (see
+    // the history-seeding effect above), not by clearing `history` here directly.
     setPendingQuestion(null);
-    setOpenSourcesForMessageId(null);
-    setFeedback({});
+    setActiveConversationId(null);
     reset();
   }
 
-  function handleVote(messageId: number, vote: "up" | "down") {
+  function handleVote(messageId: string, vote: "up" | "down") {
     setFeedback((prev) => ({ ...prev, [messageId]: vote }));
   }
 
@@ -185,6 +321,19 @@ export function ChatPanel({ projectId }: ChatPanelProps) {
 
   return (
     <div className="flex flex-col gap-4">
+      {/* Loading phase (history-loading-phase-suppresses-empty-state, figma-conversation-
+          domain slice b): the initial server-loaded history fetch is in flight. Shows the
+          same Spinner atom as "Procesando" (still at most one role="status" total —
+          isPending and isHistoryLoading are mutually exclusive by construction, see
+          deriveQueryPhase), suppressing EmptyQueryState so it never flashes before the
+          real history (or its absence) is known. */}
+      {queryPhase === "loading" && (
+        <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
+          <Spinner label="Cargando conversación..." />
+          <span className="text-xs text-muted-foreground">Cargando…</span>
+        </div>
+      )}
+
       {/* Empty phase — EmptyQueryState (Fase 5/WU-6), mounted here (Fase 7/WU-7b) */}
       {queryPhase === "empty" && <EmptyQueryState onSubmit={handleSubmit} />}
 
@@ -193,6 +342,32 @@ export function ChatPanel({ projectId }: ChatPanelProps) {
         const isLatest = idx === history.length - 1;
         const sources = msg.response.sources;
         const confidence = msg.response.retrieval_agreement ?? msg.response.confidence;
+
+        // null-answer-turn-renders-retry-affordance: the RAG pipeline failed to
+        // generate a response for this turn (distinct from the "no context found"
+        // case, which has a non-null answer and confidence=0.0). Render the question
+        // and a retry affordance instead of MessageBubble — NOT an error toast, this
+        // is a per-turn data state, not an HTTP error.
+        if (msg.response.answer === null) {
+          return (
+            <div key={msg.id} className="flex flex-col gap-2">
+              <UserQuestionBubble>{msg.question}</UserQuestionBubble>
+              <div className="flex flex-col gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
+                <p className="text-sm text-muted-foreground">
+                  No se pudo generar una respuesta para esta pregunta.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => handleSubmit(msg.question)}
+                  className="self-start rounded-md border border-input px-3 py-1.5 text-sm font-medium text-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring"
+                >
+                  Reintentar
+                </button>
+              </div>
+            </div>
+          );
+        }
+
         return (
           <div key={msg.id} className="flex flex-col gap-2">
             {/* User question — accent token pair (Decisión 7), not bg-nav */}

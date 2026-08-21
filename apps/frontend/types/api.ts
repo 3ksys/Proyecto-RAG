@@ -23,6 +23,14 @@ export interface QueryRequest {
   question: string;
   /** Number of source chunks to retrieve. Default 10, bounded 1..100. */
   top_k?: number;
+  /**
+   * Active conversation id, or `null` to create a new conversation
+   * (figma-conversation-domain, slice b). Always sent explicitly:
+   * `useQueryKnowledge` sends `null` for the first question of a panel
+   * session and the server-assigned `conversation_id` from the previous
+   * response for every follow-up.
+   */
+  conversation_id: string | null;
 }
 
 /**
@@ -71,6 +79,68 @@ export interface QueryResponse {
   retrieval_agreement?: number | null;
   /** Generation token usage + estimated USD cost. null when the backend can't report it. */
   usage: QueryUsage | null;
+  /**
+   * Id of the conversation this turn was persisted under — the id the
+   * server assigned (existing conversation reused, or a new one created
+   * when the request's `conversation_id` was `null`).
+   * figma-conversation-domain, slice b.
+   */
+  conversation_id: string;
+  /** Id of the persisted turn/message. figma-conversation-domain, slice b. */
+  message_id: string;
+}
+
+// ---------------------------------------------------------------------------
+// GET /projects/{project_id}/conversations, GET .../conversations/{id}
+// ---------------------------------------------------------------------------
+
+/** One conversation summary returned by GET /projects/{project_id}/conversations. */
+export interface Conversation {
+  id: string;
+  title: string;
+  updated_at: string;
+  message_count: number;
+}
+
+/**
+ * Response body for GET /projects/{project_id}/conversations.
+ * Wrapped in an object rather than a bare array, mirroring
+ * `ListSourcesResponse` (backend: `ListConversationsResponse`, so a sibling
+ * field like a cursor or total can be added without breaking every client).
+ */
+export interface ListConversationsResponse {
+  conversations: Conversation[];
+}
+
+/**
+ * A single persisted turn in a conversation, returned by
+ * GET /projects/{project_id}/conversations/{conversation_id}.
+ *
+ * `answer` is nullable: `null` means the RAG pipeline failed to generate a
+ * response for this turn (not the "no context found" case, which has a
+ * non-null answer and `confidence: 0.0`). Both `confidence` and
+ * `retrieval_agreement` are always present on a persisted turn (unlike the
+ * live QueryResponse, where `retrieval_agreement` may be `undefined` during
+ * a partial-deploy window).
+ */
+export interface ConversationTurn {
+  id: string;
+  turn_index: number;
+  question: string;
+  answer: string | null;
+  confidence: number | null;
+  retrieval_agreement: number | null;
+  sources: QuerySource[];
+  usage: QueryUsage | null;
+  created_at: string;
+}
+
+/** Response body for GET /projects/{project_id}/conversations/{conversation_id}. */
+export interface ConversationDetail {
+  id: string;
+  title: string;
+  updated_at: string;
+  turns: ConversationTurn[];
 }
 
 // ---------------------------------------------------------------------------

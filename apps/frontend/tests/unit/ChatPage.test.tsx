@@ -29,6 +29,24 @@ import { ROOT } from "@/tests/unit/helpers/tsxScan";
 // belonged to the now-deleted DocumentsSidebar).
 vi.mock("@/lib/api/useQueryKnowledge");
 vi.mock("@/lib/auth/useAuth");
+// ChatPanel (rendered by ChatPage) also calls these two hooks directly (added in
+// slice (b), Phase 1/2). They were never mocked here, so — once the mocked
+// QueryClientProvider below stops providing a real react-query context — a real
+// `useQuery` call inside them throws "No QueryClient set". Mocked with the same
+// shape TanStack Query returns, mirroring `mockQueryKnowledge` below.
+vi.mock("@/lib/api/useConversationTurns", () => ({
+  useConversationTurns: () => ({
+    data: undefined,
+    isLoading: false,
+    refetch: vi.fn(),
+  }),
+}));
+vi.mock("@/lib/api/useLatestConversation", () => ({
+  useLatestConversation: () => ({
+    data: null,
+    isLoading: false,
+  }),
+}));
 vi.mock("@/stores/projectStore", () => ({
   useActiveProjectId: () => "proj-test",
   projectStore: { getState: () => ({ setActiveProjectId: vi.fn() }) },
@@ -130,5 +148,28 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     expect(screen.getByRole("textbox", { name: /pregunta/i })).toBeInTheDocument();
     expect(screen.queryByTestId("documents-sidebar")).not.toBeInTheDocument();
     expect(screen.queryByTestId("sidebar-rail")).not.toBeInTheDocument();
+  });
+
+  // Req: single-query-client-for-app — the app MUST use a single QueryClient (mounted
+  // in app/providers.tsx). chat/page.tsx MUST NOT instantiate/mount a second one.
+  it("test_chat_page_does_not_mount_a_nested_query_client_provider", () => {
+    const source = readFileSync(resolve(ROOT, "app/(app)/chat/page.tsx"), "utf-8");
+    expect(source).not.toMatch(/QueryClientProvider/);
+    expect(source).not.toMatch(/new QueryClient\(/);
+    expect(source).not.toMatch(/@tanstack\/react-query/);
+  });
+
+  // Req: chat-page-comment-does-not-claim-removed-search-capability (VER-007). The
+  // header docblock MUST NOT describe /sources (or DocumentsSidebar in that same
+  // comment) as having search/filter capability — RELI-002 removed it.
+  it("test_chat_page_docblock_does_not_claim_search_capability_at_sources", () => {
+    const source = readFileSync(resolve(ROOT, "app/(app)/chat/page.tsx"), "utf-8");
+    const docblockMatch = source.match(/\/\*\*[\s\S]*?\*\//);
+    expect(docblockMatch).not.toBeNull();
+    const docblock = docblockMatch![0];
+    expect(docblock).not.toMatch(/search/i);
+    expect(docblock).not.toMatch(/filter/i);
+    expect(docblock).not.toMatch(/buscar/i);
+    expect(docblock).not.toMatch(/filtrar/i);
   });
 });

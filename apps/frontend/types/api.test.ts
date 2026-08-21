@@ -16,6 +16,13 @@ import {
   transcriptConfig,
   videoConfig,
   manualConfig,
+  queryReqWithConversation,
+  queryReqFollowUp,
+  queryRespWithIdentity,
+  conversation,
+  conversationDetail,
+  conversationTurnAnswered,
+  conversationTurnNullAnswer,
 } from "./api.test-types";
 
 /**
@@ -116,6 +123,33 @@ describe("types/api.ts — fixture runtime checks (task 0.4)", () => {
     expect(problemDetail.title).toBeTruthy();
     expect(problemDetail.status).toBe(401);
     expect(problemDetail.detail).toBeTruthy();
+  });
+
+  it("test_conversation_turn_type_has_nullable_answer_and_both_confidence_fields", () => {
+    // QueryRequest gains conversation_id: string | null.
+    expect(queryReqWithConversation.conversation_id).toBeNull();
+    expect(queryReqFollowUp.conversation_id).toBe("conv-1");
+
+    // QueryResponse gains conversation_id/message_id (both required strings).
+    expect(queryRespWithIdentity.conversation_id).toBe("conv-1");
+    expect(queryRespWithIdentity.message_id).toBe("msg-1");
+
+    // Conversation summary shape.
+    expect(conversation.id).toBe("conv-1");
+    expect(conversation.title).toBe("First conversation");
+    expect(conversation.message_count).toBe(2);
+
+    // ConversationDetail carries turns[].
+    expect(conversationDetail.turns).toHaveLength(2);
+
+    // ConversationTurn: answer is nullable, both confidence fields present.
+    expect(conversationTurnAnswered.answer).toBe("A chord is a set of notes.");
+    expect(conversationTurnAnswered.confidence).toBe(0.82);
+    expect(conversationTurnAnswered.retrieval_agreement).toBe(0.82);
+
+    expect(conversationTurnNullAnswer.answer).toBeNull();
+    expect(conversationTurnNullAnswer.confidence).toBeNull();
+    expect(conversationTurnNullAnswer.retrieval_agreement).toBeNull();
   });
 
   it("getConfigDetail narrows the discriminated union correctly", () => {

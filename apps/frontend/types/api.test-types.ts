@@ -30,6 +30,9 @@ import type {
   SourceSummary,
   ListSourcesResponse,
   SourceStatus,
+  Conversation,
+  ConversationDetail,
+  ConversationTurn,
 } from "./api";
 
 // ---------------------------------------------------------------------------
@@ -39,12 +42,15 @@ const queryReq: QueryRequest = {
   project_id: "proj-123",
   question: "What is the project status?",
   top_k: 10,
+  conversation_id: null,
 };
 
-// QueryRequest minimal (top_k is optional)
+// QueryRequest minimal (top_k is optional; conversation_id is required —
+// explicit null for a brand-new conversation, figma-conversation-domain 1.1/1.2)
 const queryReqMinimal: QueryRequest = {
   project_id: "proj-abc",
   question: "Hello",
+  conversation_id: null,
 };
 
 // ---------------------------------------------------------------------------
@@ -84,6 +90,8 @@ const queryResp: QueryResponse = {
   status: "ok",
   confidence: 0.85,
   usage: queryUsage,
+  conversation_id: "conv-legacy-1",
+  message_id: "msg-legacy-1",
 };
 
 const queryRespNull: QueryResponse = {
@@ -92,6 +100,8 @@ const queryRespNull: QueryResponse = {
   status: "ok",
   confidence: null,
   usage: null,
+  conversation_id: "conv-legacy-2",
+  message_id: "msg-legacy-2",
 };
 
 const queryRespLowConf: QueryResponse = {
@@ -100,7 +110,84 @@ const queryRespLowConf: QueryResponse = {
   status: "ok",
   confidence: 0.0,
   usage: null,
+  conversation_id: "conv-legacy-3",
+  message_id: "msg-legacy-3",
 };
+
+// ---------------------------------------------------------------------------
+// QueryRequest / QueryResponse — conversation identity fields (figma-conversation-domain 1.1/1.2)
+// ---------------------------------------------------------------------------
+const queryReqWithConversation: QueryRequest = {
+  project_id: "proj-123",
+  question: "What is the project status?",
+  top_k: 10,
+  conversation_id: null,
+};
+
+const queryReqFollowUp: QueryRequest = {
+  project_id: "proj-123",
+  question: "And after that?",
+  conversation_id: "conv-1",
+};
+
+const queryRespWithIdentity: QueryResponse = {
+  answer: "The project is on track.",
+  sources: [querySource],
+  status: "ok",
+  confidence: 0.85,
+  usage: queryUsage,
+  conversation_id: "conv-1",
+  message_id: "msg-1",
+};
+
+// ---------------------------------------------------------------------------
+// Conversation / ConversationDetail / ConversationTurn — figma-conversation-domain 1.1/1.2
+// ---------------------------------------------------------------------------
+const conversation: Conversation = {
+  id: "conv-1",
+  title: "First conversation",
+  updated_at: "2026-08-21T00:00:00Z",
+  message_count: 2,
+};
+
+// ConversationTurn — answer is nullable (RAG failure), both confidence fields present.
+const conversationTurnAnswered: ConversationTurn = {
+  id: "turn-1",
+  turn_index: 0,
+  question: "What is a chord?",
+  answer: "A chord is a set of notes.",
+  confidence: 0.82,
+  retrieval_agreement: 0.82,
+  sources: [querySource],
+  usage: queryUsage,
+  created_at: "2026-08-21T00:00:00Z",
+};
+
+const conversationTurnNullAnswer: ConversationTurn = {
+  id: "turn-2",
+  turn_index: 1,
+  question: "What about tabular aggregation?",
+  answer: null,
+  confidence: null,
+  retrieval_agreement: null,
+  sources: [],
+  usage: null,
+  created_at: "2026-08-21T00:01:00Z",
+};
+
+const conversationDetail: ConversationDetail = {
+  id: "conv-1",
+  title: "First conversation",
+  updated_at: "2026-08-21T00:01:00Z",
+  turns: [conversationTurnAnswered, conversationTurnNullAnswer],
+};
+
+// NEGATIVE fixture — ConversationTurn.confidence must be number|null, never a
+// string (mirrors both confidence fields). Kept on ONE line so the type error
+// lands on the line immediately after the directive (see comment convention
+// above for _badQueryUsage).
+// @ts-expect-error confidence must not be a string
+const _badConversationTurnConfidence: ConversationTurn = { id: "turn-x", turn_index: 0, question: "q", answer: "a", confidence: "high", retrieval_agreement: 0.5, sources: [], usage: null, created_at: "2026-08-21T00:00:00Z" };
 
 // ---------------------------------------------------------------------------
 // ValidateRequest — correct shape
@@ -275,14 +362,14 @@ const _badQuerySource: QuerySource = { chunk_index: 0 };
 
 // confidence is number | null, never string
 // @ts-expect-error confidence must not be a string
-const _badQueryResp: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: "high", usage: null };
+const _badQueryResp: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: "high", usage: null, conversation_id: "c", message_id: "m" };
 
 // usage.cost_usd is number, never string. All other usage fields are valid;
 // the ONLY error is cost_usd being a string. Kept on ONE line so the type error
 // lands on the line immediately after the directive (multiline literals shift the
 // error onto the offending property line, leaving the directive unused).
 // @ts-expect-error usage.cost_usd must not be a string
-const _badQueryUsage: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: 0.5, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, cost_usd: "caro", model: null } };
+const _badQueryUsage: QueryResponse = { answer: "x", sources: [], status: "ok", confidence: 0.5, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2, cost_usd: "caro", model: null }, conversation_id: "c", message_id: "m" };
 
 // ---------------------------------------------------------------------------
 // SourceStatus — valid union literal values (T2-04)
@@ -349,6 +436,14 @@ const _badSourceSummaryChunkCountString: SourceSummary = { name: "x", type: "man
 export {
   queryReq,
   queryReqMinimal,
+  queryReqWithConversation,
+  queryReqFollowUp,
+  queryRespWithIdentity,
+  conversation,
+  conversationDetail,
+  conversationTurnAnswered,
+  conversationTurnNullAnswer,
+  _badConversationTurnConfidence,
   querySource,
   queryUsage,
   queryUsageNullModel,

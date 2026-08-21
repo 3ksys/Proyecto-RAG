@@ -52,6 +52,8 @@ const MOCK_RESPONSE: QueryResponse = {
   status: "ok",
   confidence: 0.82,
   usage: null,
+  conversation_id: "conv-1",
+  message_id: "msg-1",
 };
 
 // ---------------------------------------------------------------------------
@@ -74,6 +76,7 @@ describe("useQueryKnowledge", () => {
       result.current.mutate({
         project_id: "p1",
         question: "¿qué es un acorde?",
+        conversation_id: null,
       });
     });
 
@@ -87,6 +90,7 @@ describe("useQueryKnowledge", () => {
           project_id: "p1",
           question: "¿qué es un acorde?",
           top_k: 10,
+          conversation_id: null,
         }),
       },
       expect.any(Number)
@@ -104,7 +108,11 @@ describe("useQueryKnowledge", () => {
     });
 
     await act(async () => {
-      result.current.mutate({ project_id: "p1", question: "q" });
+      result.current.mutate({
+        project_id: "p1",
+        question: "q",
+        conversation_id: null,
+      });
     });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
@@ -130,7 +138,11 @@ describe("useQueryKnowledge", () => {
     });
 
     act(() => {
-      result.current.mutate({ project_id: "p1", question: "q" });
+      result.current.mutate({
+        project_id: "p1",
+        question: "q",
+        conversation_id: null,
+      });
     });
 
     // isPending should be true while request is in-flight
@@ -138,6 +150,72 @@ describe("useQueryKnowledge", () => {
 
     // Cleanup — resolve to avoid memory leak in test runner
     resolveRequest(MOCK_RESPONSE);
+  });
+
+  // figma-conversation-domain, slice b, task 1.10 —
+  // query-request-response-carries-conversation-and-message-id
+  it("test_use_query_knowledge_sends_conversation_id_null_for_new_conversation", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "¿qué es un acorde?",
+        conversation_id: null,
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(apiClient).toHaveBeenCalledWith(
+      "/query",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: "p1",
+          question: "¿qué es un acorde?",
+          top_k: 10,
+          conversation_id: null,
+        }),
+      },
+      expect.any(Number)
+    );
+  });
+
+  it("test_follow_up_question_reuses_active_conversation_id", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "¿y después?",
+        conversation_id: "conv-1",
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(apiClient).toHaveBeenCalledWith(
+      "/query",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: "p1",
+          question: "¿y después?",
+          top_k: 10,
+          conversation_id: "conv-1",
+        }),
+      },
+      expect.any(Number)
+    );
   });
 
   it("test_no_component_imports_api_client_directly", async () => {
