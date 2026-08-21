@@ -103,6 +103,11 @@ _ORG_B_ID = str(uuid.uuid4())
 _PROJECT_1_ID = str(uuid.uuid4())
 _USER_SUB = "user-e2e-1"
 
+# Ids the no-op sessionmaker's canned RETURNING rows hand back (#2b-1), so a
+# mocked POST /query reports real strings instead of a MagicMock repr.
+_NOOP_CONVERSATION_ID = str(uuid.uuid4())
+_NOOP_MESSAGE_ID = str(uuid.uuid4())
+
 # ---------------------------------------------------------------------------
 # Async helpers
 # ---------------------------------------------------------------------------
@@ -590,20 +595,46 @@ def _make_noop_sessionmaker() -> Any:
     F6 update: execute result's fetchall() returns [] so PgVectorRetrievalAdapter
     returns an empty chunk list (confidence=0.0) without error.
 
+    conversation-domain-backend update (#2b-1): ``POST /query`` now persists its
+    turn, and ``fetchone()`` was never stubbed here at all. On a ``MagicMock``
+    that is not an error — the auto-created attribute returns a truthy mock — so
+    the endpoint kept answering 200 while reporting
+    ``conversation_id="<MagicMock name='mock.fetchone().__getitem__()' ...>"``
+    and ``turn_index=1`` (``int()`` of a MagicMock is 1). The query test below
+    passed anyway, because it never looked at those fields: green for a reason
+    other than its name. ``fetchone()`` is now chosen PER STATEMENT so the ids
+    the endpoint reports are real strings the test can assert.
+
     The mock mimics the async context-manager protocol used in sources.py::create_source:
         async with sm() as session:
             async with session.begin():
                 conn = await session.connection()
                 await conn.execute(...)
     """
+    from typing import Any as _Any
     from unittest.mock import AsyncMock, MagicMock
 
     # execute result: fetchall() returns [] (empty chunk set)
     mock_execute_result = MagicMock()
     mock_execute_result.fetchall = MagicMock(return_value=[])
+    mock_execute_result.fetchone = MagicMock(return_value=None)
+
+    def _result_for(statement: _Any) -> MagicMock:
+        sql = str(statement).lower()
+        if "returning" not in sql:
+            return mock_execute_result
+        result = MagicMock()
+        result.fetchall = MagicMock(return_value=[])
+        if "conversation_messages" in sql:
+            result.fetchone = MagicMock(return_value=(_NOOP_MESSAGE_ID, 0))
+        elif "conversations" in sql:
+            result.fetchone = MagicMock(return_value=(_NOOP_CONVERSATION_ID,))
+        else:
+            result.fetchone = MagicMock(return_value=None)
+        return result
 
     mock_conn = AsyncMock()
-    mock_conn.execute = AsyncMock(return_value=mock_execute_result)
+    mock_conn.execute = AsyncMock(side_effect=lambda statement, *a, **kw: _result_for(statement))
 
     mock_session = AsyncMock()
     mock_session.connection = AsyncMock(return_value=mock_conn)
@@ -1016,6 +1047,15 @@ def test_e2e_query_returns_contract(
     )
     assert "answer" in body, f"Expected 'answer' field in response, got: {body}"
     assert isinstance(body["sources"], list), f"Expected sources to be a list, got: {body}"
+    # #2b-1: the turn persistence reports the ids the write block read back. These
+    # were already present before this assertion existed — they just carried a
+    # MagicMock repr, because nothing looked at them.
+    assert body["conversation_id"] == _NOOP_CONVERSATION_ID, (
+        f"Expected the conversation id read back from the INSERT, got: {body}"
+    )
+    assert body["message_id"] == _NOOP_MESSAGE_ID, (
+        f"Expected the turn id read back from the INSERT, got: {body}"
+    )
 
 
 # ---------------------------------------------------------------------------

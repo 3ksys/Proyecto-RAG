@@ -1,0 +1,186 @@
+"""Unit tests: ``ConversationId`` + the ``Conversation`` / ``ConversationMessage`` entities.
+
+Spec: conversation-persistence
+  §conversation-id-value-object-mismo-molde-que-los-cinco-existentes
+  §entidades-conversation-frozen-y-puras
+Design: Decision 7 (``owner_sub`` is a bare ``str``; ``UserId`` stays unused)
+
+Precedent for this file's shape: ``tests/unit/test_source_entity.py`` — pure
+dataclass construction, no Docker, no Postgres, no ``Settings()``.
+
+STRICT TDD: written FIRST (RED), then ``ConversationId`` /
+``ConversationMessageId`` land in ``domain/value_objects/ids.py`` and
+``domain/entities/conversation.py`` is created (GREEN).
+
+WHY ``owner_sub`` IS NOT A VALUE OBJECT HERE (Decision 7)
+---------------------------------------------------------
+``owner_sub`` is an OIDC subject: an opaque, issuer-scoped string we never mint.
+``UserId.generate()`` mints a UUID v4 for a row of ``users``, so typing
+``owner_sub`` as ``UserId`` would assert a ``sub`` <-> ``users.id`` mapping that
+exists nowhere in this system. The only invariant ``UserId`` would add
+(non-empty) is already enforced twice: ``CHECK (owner_sub <> '')`` in the
+migration and the empty-``sub`` guard at the HTTP edge.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+
+from mobeats_kb.domain.entities.conversation import Conversation, ConversationMessage
+from mobeats_kb.domain.value_objects.ids import (
+    ConversationId,
+    ConversationMessageId,
+    OrgId,
+    ProjectId,
+)
+
+_OWNER_SUB = "auth0|abc123"
+
+
+def _conversation_kwargs() -> dict[str, object]:
+    return {
+        "id": ConversationId.generate(),
+        "org_id": OrgId("22222222-2222-2222-2222-222222222222"),
+        "project_id": ProjectId("33333333-3333-3333-3333-333333333333"),
+        "owner_sub": _OWNER_SUB,
+        "title": "How do I rotate the ingest credentials?",
+        "created_at": datetime.now(UTC),
+        "updated_at": datetime.now(UTC),
+    }
+
+
+def _message_kwargs() -> dict[str, object]:
+    return {
+        "id": ConversationMessageId.generate(),
+        "org_id": OrgId("22222222-2222-2222-2222-222222222222"),
+        "owner_sub": _OWNER_SUB,
+        "conversation_id": ConversationId.generate(),
+        "question": "How do I rotate the ingest credentials?",
+        "created_at": datetime.now(UTC),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Requirement: conversation-id-value-object-mismo-molde-que-los-cinco-existentes
+# ---------------------------------------------------------------------------
+
+
+def test_conversation_id_generate_returns_uuid4_string() -> None:
+    """Spec §Scenario: generate produce un UUID válido y str devuelve el valor."""
+    cid = ConversationId.generate()
+
+    parsed = uuid.UUID(cid.value)
+    assert parsed.version == 4, f"generate() must mint a UUID v4, got v{parsed.version}"
+    assert str(cid) == cid.value, "__str__ must return the raw value, not a repr"
+
+
+def test_conversation_id_rejects_empty_value() -> None:
+    """Spec §Scenario: un valor vacío es rechazado en construcción.
+
+    Same mould as the five pre-existing ids: the guard lives in
+    ``__post_init__`` and raises ``ValueError``, so an empty id can never reach
+    a SQL bind parameter in the first place.
+    """
+    with pytest.raises(ValueError, match="ConversationId cannot be empty"):
+        ConversationId(value="")
+
+
+def test_conversation_message_id_follows_the_same_mould() -> None:
+    """``ConversationMessageId`` is minted by us, so it is a typed id like the rest.
+
+    NOT covered by tasks.md 1.2, which lists only ``ConversationId``. See the
+    deviation recorded in apply-progress: ``ConversationMessage.id`` needs a
+    type, every other entity in ``domain/entities/`` types its own id with its
+    own value object (``Chunk.id: ChunkId``), and reusing ``ConversationId`` for
+    a message would conflate two id spaces.
+    """
+    mid = ConversationMessageId.generate()
+
+    assert uuid.UUID(mid.value).version == 4
+    assert str(mid) == mid.value
+    with pytest.raises(ValueError, match="ConversationMessageId cannot be empty"):
+        ConversationMessageId(value="")
+
+
+# ---------------------------------------------------------------------------
+# Requirement: entidades-conversation-frozen-y-puras
+# ---------------------------------------------------------------------------
+
+
+def test_conversation_entities_are_frozen() -> None:
+    """Spec §Scenario: las entidades son inmutables."""
+    conversation = Conversation(**_conversation_kwargs())  # type: ignore[arg-type]
+    message = ConversationMessage(**_message_kwargs())  # type: ignore[arg-type]
+
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        conversation.title = "mutated"  # type: ignore[misc]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        message.question = "mutated"  # type: ignore[misc]
+
+
+def test_conversation_owner_sub_stays_a_bare_str() -> None:
+    """Decision 7: ``owner_sub`` is NOT wrapped in a value object.
+
+    Pinned by a test because "we deliberately did not type this field" is the
+    kind of decision a later reader undoes as an oversight.
+    """
+    for entity in (Conversation, ConversationMessage):
+        annotation = {f.name: f.type for f in dataclasses.fields(entity)}["owner_sub"]
+        assert annotation in ("str", str), (
+            f"{entity.__name__}.owner_sub must stay a bare str (Decision 7), got {annotation!r}"
+        )
+
+
+def test_conversation_message_carries_no_turn_index() -> None:
+    """``turn_index`` is computed by the server, so the entity cannot carry it.
+
+    Design Decision 3: the INSERT derives it with
+    ``COALESCE(MAX(m.turn_index) + 1, 0)`` inside the statement itself. A field
+    here would invite a caller to compute it in Python, which is the race the
+    SQL aggregate exists to avoid — and the value it guessed would be silently
+    ignored by the adapter.
+    """
+    names = {f.name for f in dataclasses.fields(ConversationMessage)}
+    assert "turn_index" not in names, (
+        "turn_index is server-computed (Decision 3); an entity field would be a lie"
+    )
+
+
+def test_conversation_entities_declare_defaulted_fields_last() -> None:
+    """Spec §entidades-conversation-frozen-y-puras: defaults go LAST.
+
+    Enforced by a test, not by convention: Python only raises at class-creation
+    time when a NON-defaulted field follows a defaulted one, so the ordering can
+    silently drift when a new required field is appended at the end with a
+    throwaway default just to keep the class importable.
+    """
+    for entity in (Conversation, ConversationMessage):
+        has_default = [
+            f.default is not dataclasses.MISSING or f.default_factory is not dataclasses.MISSING  # type: ignore[misc]
+            for f in dataclasses.fields(entity)
+        ]
+        first_default = next((i for i, flag in enumerate(has_default) if flag), len(has_default))
+        assert all(has_default[first_default:]), (
+            f"{entity.__name__}: every field after the first defaulted one must also have a "
+            f"default — got {has_default!r}"
+        )
+
+
+def test_conversation_message_optional_fields_default_to_the_failed_turn_shape() -> None:
+    """Decision 2: a failed turn is persisted with ``answer = NULL``.
+
+    The defaults are the failed-turn shape on purpose — constructing a message
+    from a question alone yields exactly the row a hard failure writes, so the
+    error path cannot forget a field.
+    """
+    message = ConversationMessage(**_message_kwargs())  # type: ignore[arg-type]
+
+    assert message.answer is None
+    assert message.confidence is None
+    assert message.retrieval_agreement is None
+    assert message.sources == ()
+    assert message.usage is None

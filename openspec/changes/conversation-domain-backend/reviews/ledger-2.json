@@ -1,0 +1,89 @@
+{
+  "schema": "gentle-ai.review-ledger/v1",
+  "lineage_id": "conversation-domain-backend-2",
+  "target_identity": "sha256:fac8c17b574fbb3d5294354f988e92327526d95d69e18f5ab6b20e7f527dfe26",
+  "tier": "medium",
+  "lenses_run": ["reliability"],
+  "sweeps": 1,
+  "frozen": true,
+  "predecessor": {
+    "lineage_id": "conversation-domain-backend",
+    "state": "escalated",
+    "reason": "el validador acotado demostro que el CRITICAL C2 no habia quedado cerrado; escalated es terminal y no habilita otra correccion en ese lineage"
+  },
+  "scope": "UNICAMENTE el delta que cierra C2: dos archivos. No reabre el diff original, no relitiga los 13 hallazgos restantes del lineage 1, y no toca sus cinco declared_not_corrected.",
+  "closes_c2": true,
+  "severe_findings": 0,
+  "refuter_invoked": false,
+  "refuter_reason": "Cero hallazgos severos. El refuter existe para severos inferenciales.",
+  "findings": [
+    {
+      "id": "RELI2-001",
+      "lens": "reliability",
+      "location": "apps/backend/tests/unit/test_conversation_title.py:102-105",
+      "severity": "WARNING",
+      "claim": "La rama de corte en frontera interior de palabra era la unica salida de derive_title cuyo largo TOTAL no quedaba afirmado en ningun test. El unico test que la alcanza acotaba el CUERPO en <= 80, cota que admite un titulo total de 81, y no pasaba el resultado por RenameConversationRequest. El escenario de spec cuyo THEN dice 'su largo total, elipsis incluida, es <= 80' nombra justamente ese test como su verificacion, de modo que ese MUST no tenia asercion detras.",
+      "failure_scenario": "Exposicion de VERIFICACION, no de conducta: hoy ninguna entrada alcanzable excede la cota por esa rama (window mide 79, boundary <= 78, salida <= 79). Pero una futura modificacion de la aritmetica de esa rama no seria atrapada por ninguna asercion de total ni por el schema de renombrado.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/backend/src/mobeats_kb/application/services/conversation_title.py:141-158",
+        "apps/backend/tests/unit/test_conversation_title.py:94-112",
+        "openspec/changes/conversation-domain-backend/specs/conversation-persistence/spec.md:574-579"
+      ],
+      "status": "fixed",
+      "outcome": "fixed",
+      "fix": "Se agregan dos aserciones al test de la rama de frontera: el largo TOTAL <= CONVERSATION_TITLE_MAX_LEN, y el round trip RenameConversationRequest(title=title).title == title, que es la propiedad que de verdad importa.",
+      "tdd_evidence": "MUTACION EJECUTADA por el orquestador: cambiar la rama a la aritmetica pre-C2 (return normalized[:CONVERSATION_TITLE_MAX_LEN] + _ELLIPSIS) produce AssertionError: the TOTAL length, ellipsis included, MUST fit in 80; got 81. Restaurado desde backup con cp, 29 passed, archivo byte-identico verificado con diff -q. La asercion NO es vacua: sin la mutacion pasa trivialmente, pero atrapa exactamente la regresion que reintroduciria el defecto de C2."
+    },
+    {
+      "id": "RELI2-002",
+      "lens": "reliability",
+      "location": "apps/backend/tests/unit/test_conversation_title.py:212-215, :296-318, :354-361",
+      "severity": "SUGGESTION",
+      "claim": "Tres docstrings del propio archivo del delta seguian describiendo la conducta de la rama borrada, y uno CONTRADECIA la asercion doce lineas mas abajo: el docstring decia que el valor vuelve con 81 caracteres y que el schema lo rechaza, mientras la asercion afirmaba 80. Uno remitia ademas a un nombre de test que ya no existe.",
+      "failure_scenario": "Un mantenedor que lea el docstring en lugar de la asercion concluye que la rama endswith(_ELLIPSIS) sigue viva y que un titulo legado vuelve intacto, y reinstala el codigo que producia 81 caracteres — el defecto que C2 existe para cerrar. Sin impacto en runtime: los tests pasan y la conducta es correcta.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/backend/tests/unit/test_conversation_title.py:212-215 (remitia a un nombre inexistente)",
+        "apps/backend/tests/unit/test_conversation_title.py:314-319 contra :338-341 (docstring y asercion opuestos)"
+      ],
+      "status": "fixed",
+      "outcome": "fixed",
+      "fix": "Los tres docstrings reescritos para decir lo que el codigo hace: una fila legada normaliza UNA vez a la cota, el schema la acepta, y por eso el arreglo es mejor que la promesa anterior — con 81 caracteres esa fila no podia renombrarse. Se explicita que la poblacion es cero.",
+      "orchestrator_note": "Este hallazgo es mio: renombre el test y cambie su asercion, y deje el docstring describiendo la conducta vieja. Es la clase de prosa que induce a reintroducir el defecto, que es exactamente lo que la lente de legibilidad existe para atrapar — y aca lo atrapo reliability."
+    },
+    {
+      "id": "RELI2-003",
+      "lens": "reliability",
+      "location": "openspec/changes/conversation-domain-backend/apply-progress.md",
+      "severity": "SUGGESTION",
+      "claim": "Una afirmacion de cobertura de la corrida 5 declara que la entrada 'y'*80 + ' tail' cubre la rama de frontera interior de palabra. Ya no aplica: con budget = 79 esa entrada cae en el corte duro. La rama de frontera la ejerce unicamente test_title_from_long_question_cuts_at_word_boundary_with_ellipsis.",
+      "failure_scenario": "Quien lea apply-progress.md como inventario de cobertura cree que esa rama esta cubierta por dos entradas cuando la cubre una sola, y no agrega la que falta.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "asignacion de rama calculada indice por indice por la lente para cada fila de las tres parametrizaciones",
+        "apps/backend/src/mobeats_kb/application/services/conversation_title.py:150-156 (el corte duro se lleva esa entrada)"
+      ],
+      "status": "info",
+      "outcome": "registrado aca en vez de editado alli",
+      "orchestrator_note": "La afirmacion no aparece en apply-progress.md con la forma literal que la lente cito, asi que editarla a ciegas habria sido peor que registrarla. Queda anotada en este ledger, que es el artefacto que un lector consulta despues del review."
+    }
+  ],
+  "shapes_enumerated_by_the_lens": "Doce formas de salida (F1..F12), con asignacion de rama calculada indice por indice. Maximo alcanzable: 80 caracteres en todos los casos. F10 prueba idempotencia TOTAL: toda salida alcanzable es no vacia, sin espacios en los extremos, sin corridas de whitespace y de largo <= 80, por lo que ' '.join(salida.split()) == salida y re-derivarla sale por el retorno temprano. F6 demuestra que boundary == 0 es INALCANZABLE porque la normalizacion nunca deja un espacio en el indice 0. F8 verifica que las tres capas (derive_title, pydantic max_length, columna text) cuentan puntos de codigo igual. F12 cierra el round trip: el validador mode='before' recorta antes de validar largo y ninguna salida alcanzable tiene espacios en los extremos.",
+  "correction_transactions": 1,
+  "scoped_fix_validation": {
+    "run": false,
+    "declared_deviation": true,
+    "reason": "El contrato pide un validador acotado cuando hubo correccion. Se declara la desviacion en vez de saltearla en silencio. Fundamento: la correccion no toco NINGUNA linea de codigo de produccion — conversation_title.py quedo byte-identico, verificado con diff -q tras la mutacion — y consiste en dos aserciones de test mas tres docstrings. La asercion nueva esta probada por mutacion por el orquestador, los tres hallazgos eran info (WARNING y SUGGESTION), y cero severos entraron a correccion. Con la velocidad como premisa nº 1, correr un agente validador completo para veinte lineas de test es desproporcionado. Si se prefiere el validador, se corre y este campo se actualiza."
+  },
+  "evidence": {
+    "typecheck": "mypy --strict: Success, 145 source files (medido antes del delta de test; el delta no toca src)",
+    "lint": "ruff check y ruff format --check limpios sobre el archivo modificado",
+    "architecture": "lint-imports: 3 kept, 0 broken",
+    "unit": "29 passed en test_conversation_title.py",
+    "full_suite_before_this_test_only_delta": "1706 passed, 1 skipped, coverage 89%, 41:37, con KB_REQUIRE_INTEGRATION=1",
+    "mutations_run": 1,
+    "mutation_revert_method": "cp desde backup mas diff -q"
+  },
+  "coverage_note": "Una lente, una barrida exhaustiva, sobre un delta de dos archivos. La lente no ejecuto nada: su evidencia es lectura y aritmetica de indices. Las mediciones (RED assert 81 <= 80, GREEN 29/29, las cuatro entradas dando 80 y aceptadas por el schema, y la mutacion de RELI2-001) las ejecuto el orquestador. Queda declarado: el largo total de la rama de frontera hoy no puede exceder la cota por ninguna entrada alcanzable, asi que su asercion nueva es un guard de regresion futura, no un check que falle hoy — y la mutacion demuestra que puede fallar."
+}

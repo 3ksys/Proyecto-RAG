@@ -115,6 +115,7 @@ register_exception_handlers(app)
 # ---------------------------------------------------------------------------
 from mobeats_kb.api.routers import (  # noqa: E402
     auth,
+    conversations,
     generate,
     projects,
     query,
@@ -137,6 +138,14 @@ app.include_router(
 app.include_router(
     query.router,
     tags=["query"],
+)
+# conversation-domain-backend: the three per-person conversation routes. All
+# nested under /projects/{project_id} for the mechanical reason documented in
+# routers/conversations.py — an unnested route would have no project_id for
+# _resolve_project_id and the existing fail-open guardrail would refuse it.
+app.include_router(
+    conversations.router,
+    tags=["conversations"],
 )
 app.include_router(
     generate.router,

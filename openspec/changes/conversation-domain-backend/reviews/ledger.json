@@ -1,0 +1,374 @@
+{
+  "schema": "gentle-ai.review-ledger/v1",
+  "lineage_id": "conversation-domain-backend",
+  "target_identity": "sha256:ef59a37e4744a2cad967063973f1a88ce046e807818153cb3e405df92b620d1c",
+  "tier": "high",
+  "lenses_run": [
+    "risk",
+    "readability",
+    "resilience",
+    "reliability"
+  ],
+  "sweeps": 4,
+  "frozen": true,
+  "severe_findings": 2,
+  "refuter_invoked": false,
+  "refuter_reason": "C1 fue hallado de forma independiente por TRES lentes ciegas entre si (risk, resilience, reliability) y ademas contradice un invariante que este repo ya nombro y fijo con test para el caso equivalente de source_id: la concordancia entre lentes es su mecanismo de corroboracion, igual que en la tanda #1. C2 es deterministic con medicion ejecutada por el orquestador. Ninguno de los dos requiere refuter.",
+  "cross_lens_corroboration": [
+    "C1 (conversation_id malformado): risk RISK-001 WARNING + resilience RESI-001 CRITICAL + reliability RELI-002 WARNING",
+    "Fail-open del aggregate_guard convertido en 5xx: resilience RESI-003 + reliability RELI-003",
+    "El False de touch descartado / coda vacua: readability READ-003 y READ-005 + resilience RESI-005 + reliability RELI-006"
+  ],
+  "findings": [
+    {
+      "id": "C1",
+      "aliases": [
+        "RESI-001",
+        "RISK-001",
+        "RELI-002"
+      ],
+      "lens": "resilience",
+      "location": "apps/backend/src/mobeats_kb/api/routers/conversations.py:198,244",
+      "severity": "CRITICAL",
+      "claim": "Las dos rutas que reciben conversation_id por path lo declaran como str sin canonicalizar ni validar como UUID, y el valor se enlaza directo a WHERE id = :conversation_id contra una columna uuid. Un id malformado produce una excepcion no manejada del driver y un 500 generico, en vez del 404 que este repo ya fijo como contrato para el caso equivalente.",
+      "failure_scenario": "Con token valido: GET /projects/{pid}/conversations/no-es-uuid o el PATCH equivalente. El driver no puede codificar el parametro, la excepcion cae en _internal_error_handler y el cliente recibe 500. El MISMO valor enviado como conversation_id en el body de POST /query responde 422 gracias al field_validator que este lote si agrego, y DELETE /projects/{pid}/sources/{sid} responde 404. Un solo input malformado produce tres respuestas distintas.",
+      "evidence_class": "corroborated-cross-lens",
+      "proof_refs": [
+        "apps/backend/src/mobeats_kb/api/routers/conversations.py:198 y :244 (conversation_id: str, sin guarda)",
+        "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/conversation_repository.py:215-219 y :253-263 (WHERE id = :conversation_id)",
+        "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/versions/20260820_0001_f7a8b9c0d1e2_create_conversations.py:124 (id uuid PRIMARY KEY)",
+        "apps/backend/src/mobeats_kb/api/routers/sources.py:1160-1167 — PRECEDENTE VIVO, comentario rotulado 'RISK-001 (edge normalization)', str(uuid.UUID(source_id)) -> 404",
+        "apps/backend/tests/integration/test_delete_source_endpoint.py:554-562 — test_delete_malformed_source_id_returns_404_not_500, cuyo docstring dice 'nunca un 500 ... y nunca un 422 (eso filtraria que se valida la FORMA del path, un oraculo distinto de si existe)'",
+        "apps/backend/src/mobeats_kb/api/schemas/query.py:88-91 — el propio lote enuncia el mecanismo: 'a malformed string surfaces as SQLSTATE 22P02 -> an unhandled 500'",
+        "verificado por el orquestador leyendo los cuatro archivos: el precedente existe y esta testeado, las dos rutas nuevas no tienen guarda"
+      ],
+      "status": "corroborated",
+      "outcome": "correccion"
+    },
+    {
+      "id": "C2",
+      "aliases": [
+        "RELI-001"
+      ],
+      "lens": "reliability",
+      "location": "apps/backend/src/mobeats_kb/api/schemas/conversations.py:147",
+      "severity": "CRITICAL",
+      "claim": "El titulo derivado puede tener 81 caracteres (CONVERSATION_TITLE_MAX_LEN mas la elipsis) mientras RenameConversationRequest.title declara max_length=80. El servidor persiste un titulo que su propio endpoint de renombrado rechaza con 422, contradiciendo el requirement renombrado-autoriza-con-action-read-desvio-declarado, que exige validar el titulo 'con el mismo maximo de largo que el titulo derivado'.",
+      "failure_scenario": "POST /query con una pregunta de 200 caracteres sin espacios (una URL pegada, por ejemplo) y sin conversation_id. derive_title devuelve 80 caracteres mas la elipsis = 81, que se persisten en conversations.title (text, sin cota). El listado los devuelve. Un PATCH con exactamente ese titulo — el flujo natural de un formulario de renombrado precargado que el usuario envia sin acortar — responde 422 sobre un valor que produjo el propio servidor.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "MEDICION EJECUTADA POR EL ORQUESTADOR: derive_title('a'*200) -> len = 81, termina en elipsis; re-derivado -> len = 81, idempotente",
+        "apps/backend/src/mobeats_kb/application/services/conversation_title.py:44-45 (el comentario declara 'at most CONVERSATION_TITLE_MAX_LEN + 1')",
+        "apps/backend/src/mobeats_kb/application/services/conversation_title.py:114-127 (dos ramas devuelven window + elipsis)",
+        "apps/backend/src/mobeats_kb/api/schemas/conversations.py:147 (max_length=CONVERSATION_TITLE_MAX_LEN)",
+        "apps/backend/tests/unit/test_conversations_endpoint.py:351 (test verde: 81 caracteres -> 422)",
+        "apps/backend/tests/unit/test_conversation_title.py:295-298 (la invariante parametrizada acepta len <= MAX_LEN + 1 mientras su docstring dice que un titulo mas largo que la cota 'is a row the system can write and then cannot validate')",
+        "openspec/changes/conversation-domain-backend/specs/conversation-endpoints/spec.md:240-241"
+      ],
+      "status": "escalated",
+      "outcome": "correccion aplicada pero NO cierra el hallazgo",
+      "escalation_note": "El validador acotado del fix delta demostro que C2 sigue abierto, y el orquestador lo MIDIO de forma independiente: con question = 80 caracteres mas U+2026 (81 en total), derive_title devuelve 81 caracteres y RenameConversationRequest lo rechaza con string_too_long. La rama endswith(_ELLIPSIS) conserva su cota interna en MAX_LEN y devuelve normalized verbatim. U+2026 es lo que Word, Google Docs y macOS producen al autocorregir tres puntos, asi que la entrada es alcanzable por una pega real. Sin esa rama la misma entrada sale por el camino del budget como 79 caracteres mas la elipsis = 80, o sea que BORRAR la rama corrige el caso en vez de romperlo."
+    },
+    {
+      "id": "W1",
+      "aliases": [
+        "RESI-003",
+        "RELI-003"
+      ],
+      "lens": "resilience",
+      "location": "apps/backend/src/mobeats_kb/api/routers/query.py:289-311",
+      "severity": "WARNING",
+      "claim": "La exclusion de DBAPIError solo cubre errores de base que PROPAGAN desde uc.execute. aggregate_guard corre un SELECT real sobre la MISMA conexion y captura cualquier excepcion como degradacion fail-open. Si ese statement falla del lado del servidor, PostgreSQL deja la transaccion abortada, el grafo sigue, paga la generacion, y el bloque de escritura nuevo levanta InFailedSQLTransaction (25P02) -> 500.",
+      "failure_scenario": "Antes de este cambio la misma precondicion terminaba en 200 con respuesta degradada, porque commitear una transaccion abortada equivale a rollback y no habia escrituras. La ruta fail-open, disenada explicitamente para 'nunca fabricar un rechazo', ahora fabrica un 5xx cuya causa real queda solo en un log de WARNING.",
+      "evidence_class": "corroborated-cross-lens",
+      "proof_refs": [
+        "apps/backend/src/mobeats_kb/rag/nodes/aggregate_guard.py:73-88 (except Exception fail-open sobre una lectura de la misma conexion)",
+        "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/source_format_reader.py:31-59",
+        "apps/backend/src/mobeats_kb/api/routers/query.py:227 y :230 (mismo conn), :289-296 (la exclusion), :309-329 (escrituras sin try para 25P02)",
+        "apps/backend/src/mobeats_kb/api/settings.py:627 (aggregate_guard_enabled = True por defecto)",
+        "openspec/changes/conversation-domain-backend/design.md:117-129 (Decision 2 dice evitar exactamente este modo de falla)"
+      ],
+      "status": "info",
+      "outcome": "declarado, follow-up propio",
+      "orchestrator_note": "Es el WARNING mas serio del ledger y una REGRESION que introduce este cambio: convierte un 200 degradado en un 500. No se corrige en esta transaccion porque el arreglo no es un parche: exige decidir si el bloque de escritura se envuelve y el 25P02 se trata como el camino declarado de 'turno perdido', o si el fail-open del guard debe dejar de correr sobre la conexion de la request. Las dos opciones cambian comportamiento y merecen su propio delta con escenario. Corregirlo de madrugada sin esa decision seria peor que declararlo."
+    },
+    {
+      "id": "W2",
+      "aliases": [
+        "RISK-002"
+      ],
+      "lens": "risk",
+      "location": "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/versions/20260820_0001_f7a8b9c0d1e2_create_conversations.py:220-221",
+      "severity": "WARNING",
+      "claim": "El contenido derivado de una fuente (la respuesta generada y las citas source_url) queda persistido en conversation_messages sin ninguna via de eliminacion: el GRANT omite DELETE en las dos tablas y no hay endpoint de borrado. Tras borrar y purgar una fuente de S3 y OpenSearch, ese contenido sigue siendo servible indefinidamente, de modo que el borrado de fuentes deja de ser completo.",
+      "failure_scenario": "Se sube por error un documento con datos sensibles. Alguien pregunta por el: el turno se persiste con answer fundamentado en los chunks y con sources. Despues se ejecuta DELETE de la fuente, que hace soft-delete de la fila y de los chunks y purga el objeto en S3 y el documento en OpenSearch. El texto derivado sigue en conversation_messages y el dueno del turno lo recupera con GET del detalle sin limite temporal; ni mobeats_app ni ninguna ruta HTTP pueden retirarlo.",
+      "evidence_class": "inferential",
+      "proof_refs": [
+        "migracion :220-221 (GRANT SELECT, INSERT, UPDATE — sin DELETE, en ambas tablas)",
+        "migracion :158-161 (answer text, sources jsonb NOT NULL)",
+        "apps/backend/src/mobeats_kb/api/routers/sources.py:1186-1200 (el borrado purga S3 y OpenSearch: la intencion declarada es que el contenido deje de ser recuperable)",
+        "apps/backend/src/mobeats_kb/api/routers/conversations.py:188-231 (el detalle re-emite answer y sources verbatim)"
+      ],
+      "status": "info",
+      "outcome": "declarado, decision de producto pendiente",
+      "orchestrator_note": "El borrado de CONVERSACIONES estaba declarado fuera de alcance con razon. Esta interaccion con el borrado de FUENTES no estaba declarada, y es un hueco de ciclo de vida de datos con peso de privacidad. Necesita decision del usuario: si el borrado de una fuente debe cascadear a los turnos que la citan, eso es un cambio propio con su politica de retencion."
+    },
+    {
+      "id": "W3",
+      "aliases": [
+        "RESI-004"
+      ],
+      "lens": "resilience",
+      "location": "openspec/changes/conversation-domain-backend/design.md:751-754",
+      "severity": "WARNING",
+      "claim": "El respaldo declarado como paso 1 del rollback, pg_dump -t sobre las dos tablas, no es ejecutable contra tablas con FORCE ROW LEVEL SECURITY salvo con un rol superusuario o BYPASSRLS, privilegio que solo se otorga en el despliegue local.",
+      "failure_scenario": "En el entorno gestionado el operador ejecuta el paso 1 creyendo tener respaldo, obtiene un error (pg_dump fija row_security = off y aborta) o, con --enable-row-security no declarado, un volcado de cero filas; el paso 2, alembic downgrade, destruye ambas tablas sin recuperacion posible.",
+      "evidence_class": "inferential",
+      "proof_refs": [
+        "migracion :227-230 (ENABLE y FORCE ROW LEVEL SECURITY en ambas tablas) y :105-108 (politicas que exigen los dos GUCs)",
+        "charts/mobeats-kb/templates/postgres-cluster.yaml:67-83 (ALTER ROLE ... SUPERUSER marcado LOCAL-ONLY, no aplicable al despliegue gestionado)",
+        "openspec/changes/conversation-domain-backend/design.md:751-754"
+      ],
+      "status": "info",
+      "outcome": "correccion del texto del plan",
+      "orchestrator_note": "Lo novedoso no es FORCE RLS, que es preexistente del esquema completo, sino que este cambio nombra pg_dump -t como 'el mecanismo honesto de recuperacion' sin el rol ni la bandera que lo hacen ejecutable. Se corrige el TEXTO del plan en la transaccion de correccion: es un hallazgo cuyo arreglo es una linea de documentacion, no codigo."
+    },
+    {
+      "id": "W4",
+      "aliases": [
+        "READ-001"
+      ],
+      "lens": "readability",
+      "location": "apps/backend/src/mobeats_kb/application/services/conversation_title.py:105-112",
+      "severity": "WARNING",
+      "claim": "El comentario que precede a la rama normalized.endswith(_ELLIPSIS) afirma que esa rama 'cannot happen for text this function produced', y es falso: las dos salidas de truncado producen 81 caracteres terminados en elipsis, asi que al re-derivar len > 80 y la rama SI se ejecuta. La idempotencia que promete el docstring depende de esa rama para el camino de corte duro.",
+      "failure_scenario": "Un mantenedor lee el comentario, concluye que la rama solo atiende texto ajeno y la borra como codigo muerto. La suite sigue verde: el fixture de test_derive_title_is_idempotent produce 80 caracteres y sale por el retorno temprano sin tocar la rama. Con la rama borrada, re-derivar un titulo de corte duro vuelve a cortar y devuelve un valor distinto, rompiendo la idempotencia de la que el propio docstring dice que dependen un reintento o un backfill.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "MEDICION EJECUTADA POR EL ORQUESTADOR: derive_title('a'*200) -> 81 caracteres terminados en elipsis; re-derivado -> 81, idempotente (la rama funciona). El fixture 'palabra ' * 30 -> exactamente 80 caracteres, o sea retorno temprano y la rama nunca se ejercita",
+        "apps/backend/src/mobeats_kb/application/services/conversation_title.py:105-112 y :114-127",
+        "apps/backend/tests/unit/test_conversation_title.py:189-205"
+      ],
+      "status": "info",
+      "outcome": "correccion"
+    },
+    {
+      "id": "W5",
+      "aliases": [
+        "READ-002"
+      ],
+      "lens": "readability",
+      "location": "apps/backend/tests/unit/test_conversations_endpoint.py:377-390",
+      "severity": "WARNING",
+      "claim": "test_patch_conversation_title_is_trimmed_before_persisting nombra un invariante que su cuerpo no puede observar. La unica asercion de contenido lee la fila enlatada codificada en la propia llamada, no lo que el handler envio al SQL. _SpyConnection.execute descarta el argumento parameters, asi que ningun test que use ese spy puede ver el titulo persistido; el binding spy queda sin usar, a diferencia de sus vecinos.",
+      "failure_scenario": "Un mantenedor elimina el validador _strip_title al simplificar los schemas. El test sigue verde: el titulo con espacios satisface min_length y max_length, el SQL lo enlaza sin recortar, y la fila enlatada devuelve igualmente el valor recortado con 200. Se rompe en silencio el invariante de que un titulo con espacios y otro sin ellos no puedan convertirse en dos titulos almacenados distintos, y no existe otra cobertura del recorte en el backend.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "VERIFICADO POR EL ORQUESTADOR: _SpyConnection.execute(self, statement, parameters=None) registra solo str(statement) y descarta parameters (tests/unit/test_conversations_endpoint.py:113-119)",
+        "apps/backend/tests/unit/test_conversations_endpoint.py:377-390",
+        "apps/backend/src/mobeats_kb/api/schemas/conversations.py:136-141 y :149-157"
+      ],
+      "status": "info",
+      "outcome": "correccion"
+    },
+    {
+      "id": "W6",
+      "aliases": [
+        "RELI-004"
+      ],
+      "lens": "reliability",
+      "location": "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/conversation_repository.py:233-241",
+      "severity": "WARNING",
+      "claim": "El parametro publico before del detalle, exigido por el requirement detalle-de-conversacion-con-turnos-acotados-por-limit, no tiene ninguna cobertura: ningun test le pasa un valor y el guard textual sobre _LIST_TURNS_SQL solo verifica ORDER BY DESC y LIMIT. Borrar el predicado NULL-tolerante deja la suite completa en verde.",
+      "failure_scenario": "Mutacion: eliminar el predicado 'AND (CAST(:before AS integer) IS NULL OR turn_index < CAST(:before AS integer))'. Ningun test falla, y un cliente que pagine hacia atras con before = min(turn_index) recibe la misma ventana mas reciente en cada llamada: turnos duplicados y turnos viejos inalcanzables. Los bordes declarados (before=0 -> pagina vacia; before=None -> ventana completa) tampoco estan fijados.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/backend/src/mobeats_kb/api/routers/conversations.py:200-206 (before documentado en OpenAPI)",
+        "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/conversation_repository.py:233-241 y :439-444",
+        "apps/backend/tests/unit/test_conversation_repository_port.py:606-614 (unico guard: solo DESC y LIMIT)",
+        "grep de before en apps/backend: unica coincidencia es codigo, ningun test",
+        "openspec/changes/conversation-domain-backend/specs/conversation-endpoints/spec.md:156-158 (el requirement lo nombra; no hay Scenario)"
+      ],
+      "status": "info",
+      "outcome": "correccion"
+    },
+    {
+      "id": "W7",
+      "aliases": [
+        "RESI-002"
+      ],
+      "lens": "resilience",
+      "location": "apps/backend/src/mobeats_kb/api/routers/query.py:330-342",
+      "severity": "WARNING",
+      "claim": "El conflicto de turn_index descarta por completo una generacion ya pagada, sin reintento ni ruta de recuperacion, y el 409 que el cliente recibe no es discriminable porque el handler generico reemplaza el detalle por 'Conflict.' con type about:blank.",
+      "failure_scenario": "Dos submits concurrentes sobre la misma conversacion calculan el mismo turn_index; el segundo viola el UNIQUE, el router levanta 409 dentro del bloque y TODA la transaccion se revierte: no queda el turno ni el padre. El perdedor pago de 5 a 30 segundos de LLM y su pregunta y su respuesta se pierden. Los otros dos 409 del sistema recibieron handlers dedicados con type estable por este mismo problema de indiscriminabilidad.",
+      "evidence_class": "inferential",
+      "proof_refs": [
+        "apps/backend/src/mobeats_kb/api/routers/query.py:312-342",
+        "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/conversation_repository.py:360-369",
+        "apps/backend/src/mobeats_kb/api/error_handlers.py:219-231 (el generico sustituye el detalle) y :250-279, :287-326 (los dos 409 con handler dedicado)"
+      ],
+      "status": "info",
+      "outcome": "declarado, follow-up propio",
+      "orchestrator_note": "La carrera ya estaba declarada como no cubierta (H5, no reproducible en serie). Lo que este hallazgo agrega es la consecuencia de producto: generacion pagada y descartada, y un 409 que el frontend no puede distinguir para ofrecer reintento dirigido. Un handler dedicado con type estable es cambio de contrato HTTP y va con el delta que decida la politica de reintento."
+    },
+    {
+      "id": "W8",
+      "aliases": [
+        "RELI-005"
+      ],
+      "lens": "reliability",
+      "location": "apps/backend/tests/integration/test_query_endpoint.py:772-783",
+      "severity": "WARNING",
+      "claim": "El diff cambia el input del unico test que ejercitaba POST /query con un project_id presente en los claims pero ausente de projects. El comportamiento nuevo para ese input — violacion de la FK compuesta en el INSERT de conversations, o sea 500 despues de pagar la generacion completa, donde antes habia 200 sin contexto — queda sin ningun test y sin escenario en las cuatro delta specs.",
+      "failure_scenario": "Token valido cuyo project_ids incluye un proyecto que no existe como fila en projects (desalineacion de provisioning entre el IdP y la base). POST /query pasa RBAC, ejecuta el pipeline completo con su coste de embedding y LLM, y despues el INSERT viola la FK -> 500.",
+      "evidence_class": "inferential",
+      "proof_refs": [
+        "el diff trackeado: el input pasa de nonexistent_proj a un proyecto sembrado",
+        "apps/backend/tests/integration/test_query_endpoint.py:454-462 y :772-783",
+        "migracion :132 (FOREIGN KEY (project_id, org_id) REFERENCES projects(id, org_id))",
+        "apps/backend/src/mobeats_kb/api/routers/query.py:309 (insert_conversation fuera de todo try)"
+      ],
+      "status": "info",
+      "outcome": "declarado",
+      "orchestrator_note": "Es H13, ya declarado en la politica como NO NOVEDOSO: sources y chunks cargan la FK identica desde 20260605_0001:69,96, asi que POST /sources siempre se comporto asi. Lo que el lente agrega y vale registrar es que el unico test que cubria ese input dejo de cubrirlo. Recuperar la cobertura pertenece al delta que decida si un project_id fantasma debe dar 403 en el borde en vez de 500 en el INSERT."
+    },
+    {
+      "id": "S1",
+      "aliases": [
+        "READ-003",
+        "RESI-005",
+        "RELI-006"
+      ],
+      "lens": "readability",
+      "location": "apps/backend/src/mobeats_kb/ports/conversation_repository_port.py:278-285",
+      "severity": "SUGGESTION",
+      "claim": "El contrato de touch obliga al llamador a tratar False como una asercion que debe fallar ruidosamente, y el unico llamador de produccion descarta el valor de retorno sin log, span ni metrica. Ademas, la coda del test que dice 'the touch is not decorative' no puede fallar: el owner es unico y solo tiene una conversacion, asi que el indice [0] coincide con cualquier orden.",
+      "failure_scenario": "Un mantenedor que endurezca el WHERE del touch — por ejemplo agregando un filtro de borrado logico cuando aterrice el borrado de conversaciones — vuelve False alcanzable. Al leer el puerto creera que un False falla ruidosamente, cuando en realidad el endpoint responde 200 y la lista de actividad deja de reordenarse en silencio, sin ninguna senal. Y el test que parece cubrir el reordenamiento por turno nuevo no lo cubre: el unico test con dos conversaciones cubre el rename.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/backend/src/mobeats_kb/ports/conversation_repository_port.py:260-285",
+        "apps/backend/src/mobeats_kb/api/routers/query.py:344-351 (el booleano se descarta)",
+        "apps/backend/tests/integration/test_query_persists_turn.py:797-802 y :829-831 (owner unico, una sola conversacion, la coda)",
+        "apps/backend/tests/integration/test_conversation_endpoints.py:721-771 (el reordenamiento con dos conversaciones cubre rename, no turno nuevo)"
+      ],
+      "status": "info",
+      "outcome": "correccion",
+      "orchestrator_note": "Tres lentes lo tocaron. Se corrige la coda vacua, que es barato y cierra un hueco real de cobertura del efecto de producto del touch."
+    },
+    {
+      "id": "S2",
+      "aliases": [
+        "READ-004"
+      ],
+      "lens": "readability",
+      "location": "apps/backend/src/mobeats_kb/api/routers/query.py:253",
+      "severity": "SUGGESTION",
+      "claim": "conversation_id = str(new_conversation.id) es una escritura muerta: se sobrescribe incondicionalmente mas abajo en la misma rama y no se lee entre ambas. Es la unica asignacion de conversation_id que NO proviene de la base, en un archivo cuyos comentarios repiten que el id debe ser siempre el id::text leido de la fila. Su razon real, satisfacer la asignacion definida que exige mypy --strict, no esta escrita.",
+      "failure_scenario": "Un lector que audite si conversation_id se asigna alguna vez desde una fuente que no sea la base encuentra esta linea y debe reconstruir 55 lineas de flujo para descartarla. Un mantenedor que la lea como la asignacion real puede concluir que el retorno de insert_conversation es decorativo y descartarlo, eliminando la lectura canonica que el archivo declara obligatoria.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/backend/src/mobeats_kb/api/routers/query.py:235-254, :304-309 y :264-267"
+      ],
+      "status": "info",
+      "outcome": "declarado"
+    },
+    {
+      "id": "S3",
+      "aliases": [
+        "RISK-003"
+      ],
+      "lens": "risk",
+      "location": "apps/backend/src/mobeats_kb/api/schemas/query.py:67",
+      "severity": "SUGGESTION",
+      "claim": "question no tiene cota superior de longitud y ahora se persiste de forma durable en conversation_messages.question, incluso cuando la generacion falla. Cualquier llamador con el rol minimo puede escribir texto de tamano arbitrario en la base sin pagar coste de LLM.",
+      "failure_scenario": "Un viewer envia POST /query con varios MB de texto. El embedding o el LLM falla con ese input; la excepcion no es DBAPIError, asi que se aparca, el bloque de escritura se ejecuta igual y el commit persiste la fila completa antes de re-lanzar el fallo. El cliente recibe un error y la base retiene el texto de forma permanente, sin DELETE concedido. Repetido, es amplificacion de almacenamiento con coste de generacion cero. No hay middleware de tamano de body en main.py, solo CORS.",
+      "evidence_class": "inferential",
+      "proof_refs": [
+        "apps/backend/src/mobeats_kb/api/schemas/query.py:67 (question: str, sin max_length)",
+        "migracion :157 (question text NOT NULL, sin cota)",
+        "apps/backend/src/mobeats_kb/api/routers/query.py:297-301, :312-326 y :368",
+        "apps/backend/src/mobeats_kb/api/main.py:85 (unico add_middleware: CORS)"
+      ],
+      "status": "info",
+      "outcome": "declarado",
+      "orchestrator_note": "Agregar max_length a question cambia el contrato de un endpoint vivo, igual que min_length, y pertenece a un delta de api-endpoints con su propia decision. Se declara junto con W2, con el que comparte causa raiz: no hay via de eliminacion para lo persistido."
+    },
+    {
+      "id": "S4",
+      "aliases": [
+        "READ-005"
+      ],
+      "lens": "readability",
+      "location": "apps/backend/tests/integration/test_query_persists_turn.py:829-831",
+      "severity": "SUGGESTION",
+      "claim": "Duplicado de S1 desde el lente de legibilidad: el comentario 'And the touch is not decorative: the activity order is what it maintains' precede a una asercion que no puede fallar. La misma suite aplica explicitamente el criterio contrario en otro lugar, donde afirma count == 1 primero porque 'a 0-row assertion over an empty table proves nothing'.",
+      "failure_scenario": "Un mantenedor que busque donde esta fijado el reordenamiento por actividad tras un turno nuevo cree que este test lo cubre y no toca la cobertura real. Si esa cobertura real se debilitara, quedaria esta asercion vacua presentandose como la prueba.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "apps/backend/tests/integration/test_query_persists_turn.py:797-802 y :829-831",
+        "apps/backend/tests/integration/test_guc_runtime_wiring.py:1009-1012 (el criterio contrario, explicito)"
+      ],
+      "status": "info",
+      "outcome": "correccion, junto con S1"
+    },
+    {
+      "id": "FIXVAL-001",
+      "lens": "scoped-fix-delta-validator",
+      "location": "apps/backend/src/mobeats_kb/application/services/conversation_title.py:139-142",
+      "severity": "CRITICAL",
+      "claim": "La transaccion de correccion declara —en el docstring, en el comentario de _ELLIPSIS, en un MUST nuevo del spec de conversation-persistence y en una asercion endurecida del test— que el titulo derivado nunca excede CONVERSATION_TITLE_MAX_LEN con la elipsis incluida. La invariante es FALSA: la rama endswith(_ELLIPSIS) devuelve 81 caracteres para una pregunta cuya forma normalizada mide exactamente 81 y termina en U+2026. El residuo de C2 quedo declarado fuera de alcance sobre una premisa que el propio codigo contradice: se justifico como proteccion de filas pre-C2, poblacion que es CERO porque la migracion nunca corrio fuera de contenedores de test y el cambio esta sin mergear.",
+      "failure_scenario": "POST /query sin conversation_id y con question = 'b'*80 + U+2026. normalized mide 81, no entra al retorno temprano; endswith(_ELLIPSIS) es verdadero; head = 'b'*80 con len 80 <= 80, luego se retorna normalized con 81 caracteres. Se persiste en conversations.title y el listado lo devuelve. Un PATCH con ese mismo titulo —el formulario de renombrado precargado enviado sin acortar— responde 422. Es exactamente el impacto de C2, que el ledger registraba como corregido.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "MEDICION EJECUTADA POR EL ORQUESTADOR: derive_title('b'*80 + U+2026) -> len 81, <= MAX(80) es False; RenameConversationRequest lo rechaza con string_too_long; sin la rama la misma entrada da 80",
+        "apps/backend/src/mobeats_kb/application/services/conversation_title.py:139-142 (retorna normalized verbatim cuando len(head) <= MAX_LEN)",
+        "apps/backend/src/mobeats_kb/application/services/conversation_title.py:94-99 y :44-49 (la prosa afirma lo contrario)",
+        "openspec/changes/conversation-domain-backend/specs/conversation-persistence/spec.md (el MUST nuevo de WU-2, que el codigo viola)",
+        "apps/backend/src/mobeats_kb/api/schemas/query.py:67 (question: str sin max_length, la entrada es alcanzable)",
+        "apps/backend/tests/unit/test_conversation_title.py:386-395 (la parametrizacion no incluye ninguna entrada terminada en elipsis con 81 caracteres: la suite queda verde a una fila de distancia del contraejemplo)"
+      ],
+      "status": "open",
+      "outcome": "ESCALADO — requiere accion explicita del mantenedor",
+      "orchestrator_note": "El contrato hace de escalated un estado TERMINAL: no habilita una segunda transaccion de correccion ni otra validacion acotada. Por eso NO se commitea nada y NO se aplica el arreglo, aunque sea de una linea. La decision de la manana es entre dos caminos: (a) borrar la rama endswith(_ELLIPSIS), que corrige el caso y deja el codigo conforme al MUST que el spec ya declara; o (b) conservarla y corregir los cuatro artefactos que afirman la invariante falsa. La opcion (a) es la coherente: la rama protege una poblacion de cero filas y su unico efecto vivo es producir el titulo de 81 caracteres. Cualquiera de las dos exige un lineage nuevo, porque el arreglo mueve el candidate_tree."
+    }
+  ],
+  "correction_scope": [
+    "C1 — guarda de UUID en las dos rutas de path, espejando el precedente de sources.py, con RED que pruebe el 500 antes del fix",
+    "C2 — el titulo derivado nunca excede CONVERSATION_TITLE_MAX_LEN, para que 80 sea la unica cota en todo el sistema",
+    "W3 — corregir el texto del plan de rollback: pg_dump -t no es ejecutable contra FORCE RLS sin superusuario",
+    "W4 — corregir el comentario falso de la rama de elipsis y cubrir el camino que la ejercita",
+    "W5 — que el spy registre parameters, para que el test de trim pueda observar lo que afirma",
+    "W6 — cobertura del parametro publico before, incluidos sus bordes",
+    "S1 y S4 — la coda vacua pasa a afirmar el efecto real del touch con dos conversaciones"
+  ],
+  "declared_not_corrected": [
+    "W1 (fail-open del aggregate_guard convertido en 5xx) — el WARNING mas serio; exige decision de diseno, no un parche",
+    "W2 (contenido derivado no eliminable tras borrar la fuente) — decision de producto y politica de retencion",
+    "W7 (409 indiscriminable y generacion descartada) — cambio de contrato HTTP",
+    "W8 (project_id fantasma) — H13, preexistente en sources; recuperar la cobertura va con la decision de 403 en el borde",
+    "S2 (escritura muerta) y S3 (question sin max_length) — la segunda cambia un contrato vivo"
+  ],
+  "evidence": {
+    "typecheck": "mypy --strict: Success, 145 source files",
+    "lint": "ruff check: All checks passed! · ruff format --check: 311 files already formatted",
+    "architecture": "lint-imports: Contracts: 3 kept, 0 broken",
+    "unit_and_integration": "1685 passed, 1 skipped, coverage 89%. Integracion con KB_REQUIRE_INTEGRATION=1: 46 passed, cero skips, en 29.53s",
+    "ci": "task ci:validate green",
+    "mutations_run_before_review": 19,
+    "mutation_revert_method": "cp desde backup mas diff -q o md5sum -c, nunca git checkout: en un arbol sin commitear git checkout destruye trabajo no commiteado junto con la mutacion"
+  },
+  "coverage_note": "Cuatro lentes, una barrida exhaustiva cada una, sobre el diff trackeado de 1649 lineas mas los 21 archivos nuevos. Ninguna lente ejecuto nada: toda su evidencia es lectura. Las mediciones marcadas como ejecutadas por el orquestador son las que convierten dos hallazgos inferenciales en deterministic. Declarado sin cubrir, ya en la politica antes del review: la carrera de turn_index (no reproducible en serie; su mapeo a 409 si esta probado por mutacion), la duracion real de locks y la ausencia de XID durante la generacion (solo se afirma el ORDEN de los statements), y message_count como prueba de performance (el EXPLAIN es una asercion de FORMA de plan). No verificable por lectura estatica y no ejecutado por ninguna lente: el comportamiento exacto del driver ante un uuid malformado por path, que es justamente lo que el RED de la correccion de C1 va a medir.",
+  "transaction_state": "escalated",
+  "scoped_fix_validations": 1,
+  "scoped_fix_validation_verdict": "escalate",
+  "correction_transactions": 1,
+  "fix_validation_verified_closed": [
+    "C1",
+    "W3",
+    "W4",
+    "W5",
+    "W6",
+    "S1+S4"
+  ]
+}

@@ -79,6 +79,13 @@ _ORG_ID = str(uuid.uuid4())
 _PROJECT_ID = str(uuid.uuid4())
 _OTHER_PROJECT_ID = str(uuid.uuid4())  # project not visible to the user
 
+# Ids the mock sessionmaker's canned RETURNING rows hand back (#2b-1). Fixed
+# values so the /query contract test can assert the exact ids the endpoint
+# reported instead of settling for "some string".
+_MOCK_CONVERSATION_ID = str(uuid.uuid4())
+_MOCK_MESSAGE_ID = str(uuid.uuid4())
+_MOCK_TURN_INDEX = 0
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -267,6 +274,20 @@ def _make_mock_sessionmaker() -> Any:
     instead (Design §Testing Strategy #13 — this mock cannot express "a row
     already exists").
 
+    conversation-domain-backend update (#2b-1): ``POST /query`` now PERSISTS its
+    turn, so the handler runs ``insert_conversation`` and ``insert_message``
+    against this mock and both read a ``RETURNING`` row out of the result. A
+    blanket ``fetchone() -> None`` therefore made ``insert_conversation`` raise
+    its empty-RETURNING guard and turned every mocked ``/query`` into a 500 (that
+    guard is deliberate — without it a dropped ``turn_index`` aggregate would
+    make the turn INSERT a silent no-op answering 200 with an empty message id).
+    ``fetchone()`` is now chosen PER STATEMENT: a canned row for the two
+    conversation INSERTs and the parent touch, and ``None`` for everything else —
+    so the duplicate-detection contract two paragraphs up is untouched (its
+    query reads ``sources``, names no conversation table, and still sees
+    ``None``), and a conversation RESOLVE still finds nothing, which is the
+    honest answer for a mock that holds no rows.
+
     The mock mimics the async context-manager protocol used in sources.py:
         async with sm() as session:
             async with session.begin():
@@ -279,8 +300,22 @@ def _make_mock_sessionmaker() -> Any:
     mock_execute_result.fetchall = MagicMock(return_value=[])
     mock_execute_result.fetchone = MagicMock(return_value=None)
 
+    def _result_for(statement: Any) -> MagicMock:
+        sql = str(statement).lower()
+        if "returning" not in sql:
+            return mock_execute_result
+        result = MagicMock()
+        result.fetchall = MagicMock(return_value=[])
+        if "conversation_messages" in sql:
+            result.fetchone = MagicMock(return_value=(_MOCK_MESSAGE_ID, _MOCK_TURN_INDEX))
+        elif "conversations" in sql:
+            result.fetchone = MagicMock(return_value=(_MOCK_CONVERSATION_ID,))
+        else:
+            result.fetchone = MagicMock(return_value=None)
+        return result
+
     mock_conn = AsyncMock()
-    mock_conn.execute = AsyncMock(return_value=mock_execute_result)
+    mock_conn.execute = AsyncMock(side_effect=lambda statement, *a, **kw: _result_for(statement))
 
     mock_session = AsyncMock()
     mock_session.connection = AsyncMock(return_value=mock_conn)
@@ -593,6 +628,12 @@ def test_post_query_viewer_returns_200_contract(viewer_client: TestClient) -> No
     F6: /query now runs the real RAG pipeline (with fake adapters injected).
     The fake sessionmaker returns 0 rows from PgVectorRetrievalAdapter, so
     sources=[], confidence=0.0 (no-context path). Status is "ok" (no longer stub).
+
+    #2b-1: the endpoint now also persists the turn, so the response carries
+    ``conversation_id`` and ``message_id``. A VIEWER reaching 200 here is the
+    point of design D3 — the endpoint writes and still authorizes with
+    ``Action.READ``, because the row it writes is the asker's own turn. Promoting
+    it to a write action would make this exact assertion fail with a 403.
     """
     resp = viewer_client.post(
         "/query",
@@ -606,6 +647,19 @@ def test_post_query_viewer_returns_200_contract(viewer_client: TestClient) -> No
     assert isinstance(body["sources"], list), (
         f"Expected sources to be a list, got: {body['sources']}"
     )
+    # The two ids the turn persistence adds. Asserted as the EXACT canned values
+    # so the test proves the endpoint reported what the database returned rather
+    # than merely that two non-empty strings appeared.
+    assert body["conversation_id"] == _MOCK_CONVERSATION_ID, (
+        f"Expected the conversation id read back from the INSERT, got: {body}"
+    )
+    assert body["message_id"] == _MOCK_MESSAGE_ID, (
+        f"Expected the turn id read back from the INSERT, got: {body}"
+    )
+    # Both confidence fields keep being emitted — `confidence` is deprecated but
+    # api/schemas/query.py documents the exact frontend breakage if it stops.
+    assert "confidence" in body
+    assert "retrieval_agreement" in body
 
 
 def test_post_query_no_auth_returns_401(no_auth_client: TestClient) -> None:

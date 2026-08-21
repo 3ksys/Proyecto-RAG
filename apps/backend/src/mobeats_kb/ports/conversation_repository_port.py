@@ -1,0 +1,335 @@
+"""ConversationRepositoryPort — persistence interface for conversations and turns.
+
+Seven methods, five projections, one translated conflict (design Decision 8).
+
+THERE IS NO ``AsyncConnection`` ANYWHERE IN THIS FILE, AND ``TYPE_CHECKING``
+WOULD NOT HAVE HELPED
+---------------------------------------------------------------------------
+``sqlalchemy`` is a forbidden module for ``mobeats_kb.ports`` in the
+"Domain/application/ports/rag are pure (no external SDKs)" contract
+(``apps/backend/pyproject.toml``), and ``uv run lint-imports`` is a BUILD gate,
+not a test.
+
+The design for this change asked for ``AsyncConnection`` to be imported "only
+under ``TYPE_CHECKING``" on the assumption that a guarded import is invisible to
+the linter. MEASURED HERE, IT IS NOT: import-linter 2.11 / grimp 3.14 collect
+imports inside ``if TYPE_CHECKING:`` blocks like any other, and the escape hatch
+(``exclude_type_checking_imports``) is a single session-wide switch that is
+``False`` by default and would relax all three contracts for the whole package.
+The guarded import produced, verbatim:
+
+    mobeats_kb.ports is not allowed to import sqlalchemy:
+    -   mobeats_kb.ports.conversation_repository_port -> sqlalchemy (l.61)
+
+So the port names no connection type at all — exactly like
+``SourceRepositoryPort``, which has no constructor and no infrastructure type
+either. The connection is the ADAPTER's concern: it is typed in
+``infrastructure/persistence/postgres/conversation_repository.py``, the layer
+where the SDK is allowed. What the port owes the reader instead is the LIFECYCLE
+contract, and that is stated on the class and repeated in every method docstring.
+
+The domain entities stay under ``TYPE_CHECKING`` for the ordinary reason
+(``mobeats_kb.domain`` is a permitted dependency of ``ports``; the guard just
+avoids an import cycle and keeps import time down), matching
+``SourceRepositoryPort``.
+
+WHAT THE READS RETURN, AND WHAT THEY MUST NEVER RETURN
+------------------------------------------------------
+Reads return NARROW frozen projections, never an entity. The narrowness is a
+live security precedent, not a style preference: ``ActiveSourceRef`` omits
+``config`` because ``config`` can carry an ``api_key``.
+
+===================  =========================================================
+Field                Rule and reason
+===================  =========================================================
+``owner_sub``        NEVER, in any projection or response model. It is the OIDC
+                     subject of a real person: a stable, issuer-scoped
+                     identifier. Emitting it turns a conversation list into a
+                     directory of internal identifiers, lets a client correlate
+                     the same person across systems, and hands anyone who finds
+                     ANY write path the exact literal string needed to satisfy
+                     the policy's WITH CHECK. The UI does not need it — RLS
+                     already scopes every list to the caller.
+``org_id``           NEVER. Same reason it is never accepted from a request
+                     body: tenancy is a fact the client must not learn or echo.
+The whole entity     Never returned from a read. It carries both fields above,
+                     so returning it leaves them one attribute access away from
+                     a response model.
+``sources``/``usage``  Re-emitted EXACTLY as persisted, nothing more. They are a
+                     stored copy of a response this same owner already saw.
+                     Standing invariant: ``conversation_messages.sources`` MUST
+                     contain only what ``QueryResponse.sources`` already emitted
+                     to that owner. If a future ``/query`` puts internal ids or
+                     a presigned URL in there, this read needs a filtering
+                     projection first.
+===================  =========================================================
+
+None of these reach an OpenTelemetry span either — a span leaves the process, so
+``owner_sub`` is barred there for the same reason.
+"""
+
+from __future__ import annotations
+
+import abc
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from datetime import datetime
+
+    from mobeats_kb.domain.entities.conversation import Conversation, ConversationMessage
+
+
+@dataclass(frozen=True)
+class ConversationRef:
+    """Existence/ownership probe for the hot path (``POST /query``, step 4b).
+
+    Carries ONLY ``id`` — ``/query`` has no use for a pre-existing
+    conversation's title, and a projection without a field cannot filter it
+    wrongly.
+
+    ``id`` is the canonical ``id::text`` read back from the matched row, never
+    echoed from the caller-supplied string. asyncpg normalizes a UUID string
+    client-side before the comparison (it accepts upper case and missing
+    hyphens), so a non-canonical alias of a real id still matches the row —
+    anything derived from that raw string downstream would then be built from a
+    spelling that never existed in the database. Same RISK-001 correction as
+    ``DeletedSourceRef.id``.
+    """
+
+    id: str
+
+
+@dataclass(frozen=True)
+class InsertedMessageRef:
+    """What a successful ``insert_message()`` reports back.
+
+    ``turn_index`` is assigned by the SERVER inside the INSERT itself
+    (``COALESCE(MAX(m.turn_index) + 1, 0)``, base 0 for the first turn), so the
+    caller CANNOT know it beforehand — reading it back here is the only way to
+    learn it, and 0 is a legitimate value rather than a sentinel.
+    """
+
+    id: str
+    turn_index: int
+
+
+@dataclass(frozen=True)
+class ConversationSummary:
+    """One row of the activity-ordered list, and of a rename's response.
+
+    Exactly four fields. ``question``/``answer`` are absent on purpose: a list
+    needs the title, not the transcript, and returning the bodies would put the
+    full content of every conversation in a listing payload.
+    """
+
+    id: str
+    title: str
+    updated_at: datetime
+    message_count: int
+
+
+@dataclass(frozen=True)
+class ConversationTurn:
+    """One persisted turn as the detail read returns it.
+
+    ``answer`` is nullable BY DESIGN, not defensively (design Decision 2): a
+    turn whose generation failed is still persisted, with ``answer = NULL``, in
+    the same transaction. A visibly failed turn the user can retry beats losing
+    it silently, which is what happens today. ``confidence`` and
+    ``retrieval_agreement`` are ``None`` on that same path.
+    """
+
+    id: str
+    turn_index: int
+    question: str
+    answer: str | None
+    confidence: float | None
+    retrieval_agreement: float | None
+    sources: list[dict[str, object]]
+    usage: dict[str, object] | None
+    created_at: datetime
+
+
+@dataclass(frozen=True)
+class ConversationDetail:
+    """A conversation plus one page of its turns.
+
+    ``turns`` is ALWAYS in ``turn_index`` ASC order and is a ``tuple``: the
+    ordering is part of the contract, so the sequence handed to a caller cannot
+    be re-sorted in place. The adapter reads the page DESC (so ``before`` can
+    page backwards through recent turns) and reverses it before building this.
+    """
+
+    id: str
+    title: str
+    updated_at: datetime
+    turns: tuple[ConversationTurn, ...]
+
+
+class ConversationTurnConflictError(Exception):
+    """SQLSTATE 23505 on ``UNIQUE (conversation_id, turn_index)`` — a double submit.
+
+    Translated in the adapter and mapped to 409 by the router, exactly as
+    ``source_repository.py`` translates ``55P03`` into
+    ``SourceLockTimeoutError``. Without this the same double click surfaces as a
+    500 with a traceback, and a double click should not page anyone.
+    """
+
+
+class ConversationRepositoryPort(abc.ABC):
+    """Abstract persistence interface for conversations and their turns.
+
+    THE LIFECYCLE CONTRACT, ONCE HERE AND REPEATED IN EVERY METHOD DOCSTRING:
+    every method runs INSIDE AN ALREADY-OPEN TRANSACTION whose tenant GUCs
+    (``app.current_org_id``, ``app.current_project_ids``,
+    ``app.current_user_sub``) were already set by the caller. THE CALLER OWNS
+    THE TRANSACTION LIFECYCLE. An implementation NEVER commits, NEVER rolls
+    back, and NEVER sets a GUC itself — if an adapter assembled the GUC, tenant
+    isolation would stop being a property of the composition root and start
+    depending on every adapter remembering to do it.
+
+    The repetition is deliberate: a single sentence on the class is what lets
+    somebody implement the sixth method without ever reading it.
+
+    Implementations are constructed PER REQUEST with the connection
+    ``session.connection()`` returned after ``set_tenant_guc`` — that is how
+    every statement lands inside the caller's transaction and under its GUCs.
+    The constructor is deliberately NOT declared here: its parameter type lives
+    in ``sqlalchemy``, which this layer may not import (see the module
+    docstring), so the signature belongs to the adapter.
+    """
+
+    @abc.abstractmethod
+    async def find_own(self, conversation_id: str, project_id: str) -> ConversationRef | None:
+        """Return the caller's own conversation, or ``None`` if there is no such row.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle. A plain ``SELECT`` with
+        NO ``FOR UPDATE``: there is no read-modify-write to protect here
+        (``turn_index`` is computed in SQL and its uniqueness is enforced by a
+        constraint), and taking a row lock would hold it for the whole 5-30 s
+        generation that follows.
+
+        ``project_id`` is in the WHERE clause as defense in depth alongside RLS.
+
+        Returns ``None`` both for "does not exist" and for "belongs to somebody
+        else" — the two are indistinguishable through RLS, and the caller MUST
+        answer 404 rather than 403 for both, because a 403 would confirm the row
+        exists.
+        """
+
+    @abc.abstractmethod
+    async def insert_conversation(self, conversation: Conversation) -> str:
+        """Insert a new conversation and return its canonical ``id::text``.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        ``created_at``/``updated_at`` are DB-generated and NOT persisted from
+        the entity. The id comes back from ``RETURNING id::text`` rather than
+        being echoed from the caller's string (RISK-001).
+
+        The INSERT is subject to the policy's WITH CHECK on BOTH axes, so a row
+        whose ``org_id`` or ``owner_sub`` disagrees with the GUCs is rejected by
+        the database rather than by a convention.
+        """
+
+    @abc.abstractmethod
+    async def insert_message(self, message: ConversationMessage) -> InsertedMessageRef:
+        """Insert one turn and return its id plus the SERVER-ASSIGNED ``turn_index``.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle. MUST be called AFTER the
+        parent exists in this same transaction — the three-column foreign key
+        requires it.
+
+        ``turn_index`` is computed inside the statement with
+        ``COALESCE(MAX(m.turn_index) + 1, 0)``. The aggregate is load-bearing:
+        it makes the source ``SELECT`` yield exactly one row even when the
+        conversation has no turns yet, and without it an ``INSERT ... SELECT``
+        with no matching rows would be a SILENT no-op (200, an empty message id,
+        and no turn stored).
+
+        Raises:
+            ConversationTurnConflictError: SQLSTATE 23505 on
+                ``UNIQUE (conversation_id, turn_index)`` — two concurrent
+                submits computed the same index. The caller maps it to 409.
+        """
+
+    @abc.abstractmethod
+    async def touch(self, conversation_id: str, project_id: str) -> bool:
+        """Bump the parent's ``updated_at`` so the activity list re-orders.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        WHY THIS EXISTS AT ALL: an INSERT into ``conversation_messages`` does
+        NOT fire the ``BEFORE UPDATE`` trigger on ``conversations``, so without
+        this statement a new turn produces no trigger event and the list never
+        re-orders by activity. The trigger recomputes the same value and
+        ``pg_trigger_depth() = 0`` keeps it idempotent.
+
+        Call it LAST in the write block, and only when the conversation already
+        existed: for a brand-new conversation the INSERT already set
+        ``updated_at`` to the transaction timestamp, so this would rewrite the
+        identical value and produce nothing but a dead tuple.
+
+        Returns:
+            ``True`` when a row matched. ``False`` is UNREACHABLE by
+            construction — the three-column foreign key guarantees a parent with
+            our own ``(id, org_id, owner_sub)``, and that tuple is visible under
+            our own policy — so the caller MUST treat it as an assertion, not a
+            control-flow branch. If it ever happens, an invariant is broken and
+            it must fail loudly rather than degrade.
+        """
+
+    @abc.abstractmethod
+    async def list_own(self, project_id: str, limit: int) -> tuple[ConversationSummary, ...]:
+        """Return the caller's own conversations in this project, most recent first.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        Ordered by ``updated_at DESC`` — the tuple the
+        ``(org_id, owner_sub, project_id, updated_at DESC)`` index exists for.
+        Never returns entities, and never a row of another person or another
+        organization: that is enforced by the policy, not by the WHERE clause
+        alone.
+        """
+
+    @abc.abstractmethod
+    async def get_own_detail(
+        self, conversation_id: str, project_id: str, limit: int, before: int | None
+    ) -> ConversationDetail | None:
+        """Return one page of the caller's own conversation, turns in ASC order.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        ``before`` is an EXCLUSIVE ``turn_index`` cursor: the page contains
+        turns strictly below it, which is how a client walks backwards through a
+        long thread.
+
+        Returns ``None`` when there is no such visible conversation — unknown
+        and foreign are indistinguishable on purpose, and both are a 404.
+        """
+
+    @abc.abstractmethod
+    async def rename(
+        self, conversation_id: str, project_id: str, title: str
+    ) -> ConversationSummary | None:
+        """Rename the caller's own conversation and return its refreshed summary.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        DECLARED CONSEQUENCE: this UPDATE fires the ``updated_at`` trigger, so
+        renaming a conversation moves it to the top of the activity-ordered
+        list. Accepted deliberately — suppressing it would mean disabling the
+        trigger for this one statement, which is precisely the "every writer has
+        to remember" failure mode a trigger exists to prevent.
+
+        Returns ``None`` when no visible row matched, which the caller maps to
+        404.
+        """

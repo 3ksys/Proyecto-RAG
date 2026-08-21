@@ -33,6 +33,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, create_async_engine
 
+from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import Claims
 from tests.support.postgres_endpoint import (
     PostgresEndpoint,
@@ -908,4 +909,110 @@ async def test_session_without_guc_sees_no_rows(
     assert count == 0, (
         f"Expected 0 rows without GUC (fail-safe), got {count}. "
         "RLS policy is not correctly filtering unscoped queries."
+    )
+
+
+# ---------------------------------------------------------------------------
+# conversation-domain-backend (lote #2b-1), task 3.6 — the THIRD GUC's R7 test
+#
+# ``app.current_user_sub`` is set with SET LOCAL semantics like the other two,
+# and this is the test that proves it. The precedent for the shape is
+# ``tests/integration/test_rls_multitenancy.py::
+# test_guc_does_not_leak_across_pooled_connections`` (the one
+# ``tenant_guc.py``'s module docstring names); it lives HERE because
+# ``tasks.md`` task 3.6 puts it here and because this module's ``pg_container``
+# already runs ``alembic upgrade head``, so the conversation tables and their
+# two-axis policies exist without any extra fixture.
+#
+# WHY IT MATTERS MORE FOR THIS GUC THAN FOR THE OTHER TWO: a leaked
+# ``app.current_org_id`` shows another TENANT's rows, which every tenancy test
+# in the suite is already looking for. A leaked ``app.current_user_sub`` shows
+# another PERSON's conversations INSIDE the caller's own organization — the org
+# axis still agrees, so no existing test would notice.
+#
+# NOT EXECUTED LOCALLY: written with Docker unavailable, so there is no observed
+# RED for it. First real run is CI with KB_REQUIRE_INTEGRATION=1.
+# ---------------------------------------------------------------------------
+
+
+async def test_user_sub_guc_does_not_leak_across_pooled_connections(
+    app_conn: AsyncConnection, owner_url: str, guc_test_seed: dict[str, str]
+) -> None:
+    """spec conversation-persistence §Scenario: el GUC de usuario no se filtra entre conexiones de pool.
+
+    Transaction 1 sets both isolation GUCs for owner A and commits. Transaction 2
+    reuses the SAME physical connection (NullPool engine → one connection) and
+    sets NOTHING. If ``set_config(..., true)`` had been a session-global ``SET``,
+    transaction 2 would still be owner A and would read owner A's conversation.
+    It MUST read 0 rows.
+
+    The row is seeded by the OWNER connection (with the GUCs set, since the
+    tables are ``FORCE ROW LEVEL SECURITY``) so that the app-role read has
+    something it COULD leak — a 0-row assertion over an empty table proves
+    nothing, which is why ``count_a == 1`` is asserted first.
+    """
+    org_id = guc_test_seed["org_id"]
+    project_id = guc_test_seed["project_id"]
+    owner_sub = f"auth0|leak-probe-{uuid.uuid4()}"
+    conversation_id = str(uuid.uuid4())
+
+    owner_engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with owner_engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+        )
+        await conn.execute(
+            sa.text(
+                "INSERT INTO conversations (id, org_id, project_id, owner_sub, title) "
+                "VALUES (:id, :org, :proj, :sub, :title)"
+            ),
+            {
+                "id": conversation_id,
+                "org": org_id,
+                "proj": project_id,
+                "sub": owner_sub,
+                "title": "leak probe",
+            },
+        )
+    await owner_engine.dispose()
+
+    claims = Claims(
+        sub=owner_sub,
+        org_id=org_id,
+        project_ids=(project_id,),
+        roles={project_id: "analyst"},
+        jti="jti-user-sub-leak",
+        exp=9999999999,
+    )
+
+    # txn-1: the real helper arms all three GUCs, then reads its own row.
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, claims)
+        count_a = (
+            await app_conn.execute(sa.text("SELECT count(*) FROM conversations"))
+        ).scalar_one()
+    assert count_a == 1, (
+        f"owner A must see exactly its own seeded conversation, got {count_a}. Without this the "
+        "0-row assertion below would hold vacuously."
+    )
+
+    # txn-2 on the SAME physical connection, no GUCs at all.
+    async with app_conn.begin():
+        leaked = (
+            await app_conn.execute(sa.text("SELECT current_setting('app.current_user_sub', true)"))
+        ).scalar_one()
+        count_after = (
+            await app_conn.execute(sa.text("SELECT count(*) FROM conversations"))
+        ).scalar_one()
+
+    assert leaked in (None, ""), (
+        f"app.current_user_sub survived the transaction boundary: {leaked!r}. That is a global "
+        "SET, not SET LOCAL, and it hands the next request the previous caller's identity."
+    )
+    assert count_after == 0, (
+        "RLS returned owner A's conversation to a transaction with no user GUC — the identity "
+        "leaked across a pooled connection (R7, per-person axis)."
     )

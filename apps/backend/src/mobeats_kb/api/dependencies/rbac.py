@@ -147,7 +147,37 @@ def require(action: str) -> Callable[..., Awaitable[Claims]]:
         falla si CUALQUIER endpoint protegido no exige project_id (path o body
         requerido). Así, un endpoint futuro con project_id opcional —el único
         caso donde ``None`` llegaría a un handler sin RBAC— NO puede mergearse.
+
+        EMPTY-``sub`` GUARD (conversation-domain-backend, design Decision 6).
+        Rejected HERE, before ``rbac.authorize`` and therefore before any
+        handler opens its transaction. Same treatment ``_resolve_project_id``
+        gives ``project_id=""`` right above: a falsy identity is not "absent",
+        it is invalid, and carrying it forward into SQL is what has to be
+        prevented.
+
+        WHY THE EDGE AND NOT RLS: with an empty ``sub`` the conversation
+        policies still fail closed — ``NULLIF(current_setting(
+        'app.current_user_sub', true), '')`` is NULL and matches nothing — but
+        the caller would then get a 404 on a conversation that really is theirs,
+        or a 500 from a ``WITH CHECK`` violation on a write. Neither answer is
+        true. RLS contains; the edge is what fails LOUDLY.
+
+        WHY IN ``require`` AND NOT PER ROUTER: one guard covers ``/query``, the
+        three conversation routes and every protected endpoint added later. Four
+        per-router copies today is N tomorrow, and whoever forgets one ships an
+        RLS artefact instead of a 403.
+
+        WHY NOT INSIDE ``set_tenant_guc``: the ingest worker builds
+        ``Claims(sub="worker", ...)`` and shares that helper. Raising there would
+        couple a background worker to an HTTP status code. (Hardening the token
+        verifier instead — rejecting an empty ``sub`` in ``OidcAdapter`` — is
+        correct in principle but moves the 401/403 boundary for every existing
+        token and test fixture: a wider blast radius than this change needs, and
+        recorded as future work rather than done here.)
         """
+        if not claims.sub:
+            raise ForbiddenError("Forbidden")
+
         project_id = await _resolve_project_id(request)
         if project_id is not None:
             # Raises ForbiddenError (→ 403 via error handler) on authorization failure.

@@ -13,9 +13,10 @@ Reconciliation note (design §2.1 is the source of truth):
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class UsageInfo(BaseModel):
@@ -48,6 +49,18 @@ class QueryRequest(BaseModel):
         project_id: The project to query against (used for RBAC and RAG scope).
         question: The natural language question to answer (design §2.1 field name).
         top_k: Number of source chunks to retrieve (default 10, bounded 1..100).
+        conversation_id: OPTIONAL id of an existing conversation of the CALLER to
+            append this turn to. Absent means "this question starts a new
+            conversation" — there is deliberately no ``POST /conversations``
+            (design D2), so a conversation is born from its first question and
+            can never exist with zero turns. A value that is invisible under RLS
+            (somebody else's, or nonexistent) is a 404, never a 403: a 403 would
+            confirm the row exists.
+
+    NOTE — ``question`` has NO ``min_length`` and no validator, deliberately: it
+    is a live endpoint's contract and tightening it belongs to its own change.
+    That is exactly why ``derive_title``'s blank-question fallback constant is
+    load-bearing rather than defensive — a blank question IS reachable here.
     """
 
     project_id: str
@@ -56,6 +69,46 @@ class QueryRequest(BaseModel):
     # the SQL `LIMIT :k`: top_k <= 0 would make Postgres raise "LIMIT must not be
     # negative" -> an unhandled 500; an unbounded large value is an over-retrieval cost.
     top_k: int = Field(default=10, gt=0, le=100)
+    conversation_id: str | None = Field(
+        default=None,
+        description=(
+            "Optional id of an existing conversation of the caller to append this "
+            "turn to. Absent starts a new conversation. Must be a valid UUID."
+        ),
+    )
+
+    @field_validator("conversation_id")
+    @classmethod
+    def _conversation_id_must_be_a_uuid(cls, value: str | None) -> str | None:
+        """Reject a non-UUID ``conversation_id`` AT THE EDGE, with a 422.
+
+        The declared type stays ``str | None`` so the OpenAPI type stays ``string``
+        for every existing client and the router can hand the value straight to
+        the port. The validation is what the spec requires ("MUST ser un UUID
+        valido; un valor mal formado MUST responder 422") and it is not cosmetic:
+        the value lands in ``WHERE id = :conversation_id`` against a ``uuid``
+        column, so without this guard a malformed string surfaces as SQLSTATE
+        22P02 -> an unhandled 500 with a traceback instead of a 422.
+
+        An empty string is rejected too. "Absent" (``None``) means "start a new
+        conversation"; ``""`` is a client bug, and letting it through would take
+        the append path with an id that cannot match anything.
+
+        A NON-CANONICAL spelling of a real id (no hyphens, upper case) IS
+        accepted, and that is a declared choice rather than an oversight:
+        ``uuid.UUID`` accepts it, asyncpg normalizes it client-side before the
+        comparison so the row still matches, and nothing downstream is built
+        from this raw string — the canonical id returned to the client is always
+        the ``id::text`` read back from the database (``find_own`` or
+        ``RETURNING id::text``, RISK-001).
+        """
+        if value is None:
+            return None
+        try:
+            uuid.UUID(value)
+        except (ValueError, AttributeError, TypeError) as exc:
+            raise ValueError("conversation_id must be a valid UUID") from exc
+        return value
 
 
 class QueryResponse(BaseModel):
@@ -112,6 +165,26 @@ class QueryResponse(BaseModel):
             (``UsageInfo | None``). Present when the LLM adapter reports token
             counts (e.g. BedrockAdapter). None for local / stub adapters.
             Additive field — defaults to None for backward compatibility.
+        conversation_id: The conversation this turn belongs to, as a UUID string.
+            Additive with a ``None`` default for schema compatibility, but THE
+            CONTRACT IS STRONGER THAN THE TYPE: a 200 from ``POST /query``
+            ALWAYS populates it, including the turn whose ``answer`` is null.
+            The value is the canonical ``id::text`` read back from the database,
+            never the caller-supplied string echoed (RISK-001).
+        message_id: The persisted turn's id, as a UUID string. Same contract as
+            ``conversation_id``: nullable in the schema, always populated on a
+            200. It is the handle a client uses to find this exact turn in
+            ``GET /projects/{project_id}/conversations/{conversation_id}``.
+
+    THE TRAP THIS DOCSTRING EXISTS TO NAME: ``status`` defaults to
+    ``"not_implemented_until_b5"`` (a MODEL default pinned by
+    ``tests/unit/test_endpoint_schemas.py::test_query_response_defaults_contract``)
+    and the handler overrides it with ``"ok"``. A return path in
+    ``api/routers/query.py`` that forgets ``status=`` therefore answers HTTP 200
+    with a body claiming the endpoint is not implemented — and the default-shape
+    test keeps passing, because it exercises the model rather than the handler.
+    The handler-side guard is
+    ``tests/unit/test_query_router_conversation.py::test_success_path_emits_status_ok_alongside_the_conversation_ids``.
     """
 
     answer: str | None = None
@@ -138,3 +211,18 @@ class QueryResponse(BaseModel):
         ),
     )
     usage: UsageInfo | None = None
+    conversation_id: str | None = Field(
+        default=None,
+        description=(
+            "The conversation this turn belongs to (UUID string). Nullable in the "
+            "schema for additive compatibility, but always populated on a 200."
+        ),
+    )
+    message_id: str | None = Field(
+        default=None,
+        description=(
+            "The persisted turn's id (UUID string). Nullable in the schema for "
+            "additive compatibility, but always populated on a 200 — including "
+            "the failed-generation turn whose `answer` is null."
+        ),
+    )

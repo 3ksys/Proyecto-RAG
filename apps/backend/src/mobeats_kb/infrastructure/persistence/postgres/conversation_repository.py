@@ -1,0 +1,487 @@
+"""SQLAlchemy implementation of ``ConversationRepositoryPort`` (design Decision 9).
+
+This module is INFRA-ONLY. It imports ``sqlalchemy``. It MUST NOT be imported
+from ``domain/``, ``application/``, ``ports/`` or ``rag/``.
+
+THIS IS WHERE THE CONNECTION TYPE LIVES, AND THAT IS NOT AN OVERSIGHT IN THE
+PORT
+------------------------------------------------------------------------------
+``ports/conversation_repository_port.py`` names no connection type at all,
+because ``mobeats_kb.ports`` may not import ``sqlalchemy`` and — measured, not
+assumed — an ``if TYPE_CHECKING:`` guard does NOT hide the import from
+import-linter (``include_external_packages = true`` with
+``exclude_type_checking_imports`` undeclared, so it defaults to ``False``). The
+port owes the reader the LIFECYCLE contract; this file owes it the type. Same
+split as ``SourceRepositoryPort`` / ``SQLASourceRepository``.
+
+THE LIFECYCLE CONTRACT, RESTATED BECAUSE THIS IS THE FILE THAT COULD BREAK IT
+----------------------------------------------------------------------------
+Every method runs inside a transaction the CALLER opened, on a connection whose
+three tenant GUCs (``app.current_org_id``, ``app.current_project_ids``,
+``app.current_user_sub``) the CALLER already set. This class never commits,
+never rolls back, and never sets a GUC. Instances are built PER REQUEST from
+``await session.connection()`` — never cached, because the object holds one live
+transaction's connection.
+
+EIGHT MODULE-LEVEL STATEMENTS, AND NO DECLARATIVE MODELS
+-------------------------------------------------------
+``env.py`` keeps ``target_metadata = None``: this change adds zero ORM models,
+so autogenerate stays impossible and every DDL change stays an explicit
+migration. The statements are module constants (not inline strings) so the
+integration suite can import and assert over the SQL that actually ships —
+``test_list_sources_rls.py`` records what happens when a test keeps its own copy
+of a query instead: the copy stops covering the shipped SQL and nobody notices.
+
+WHY ``project_id`` IS IN THE WHERE CLAUSE WHEN RLS ALREADY FILTERS
+-----------------------------------------------------------------
+Defense in depth, and the same choice ``soft_delete`` makes. RLS scopes by
+organization and by person; ``project_id`` is the third scope, and the listing
+index has it INSIDE the key. Two projects mean two disjoint lists for the same
+person, and that is a product requirement, not an optimization.
+
+``conversation_messages`` has NO ``project_id`` column — it inherits the project
+through its parent, and the three-column foreign key
+``(conversation_id, org_id, owner_sub)`` is what closes both isolation axes at
+once (foreign-key validation is NOT subject to RLS). The turn page is therefore
+reached only AFTER the parent header read, which does filter ``project_id``,
+returned a row.
+
+EVERY PARAMETER IN THE ``INSERT ... SELECT`` CARRIES AN EXPLICIT CAST
+--------------------------------------------------------------------
+Unlike a plain ``INSERT ... VALUES`` — where PostgreSQL resolves an untyped
+parameter from the target column, which is why ``SQLASourceRepository.insert``
+needs no casts — parameter types inside the SELECT of an ``INSERT ... SELECT``
+are resolved while analysing the SELECT, before the target columns are in play.
+An unresolved parameter there is a parse-time error, not a wrong answer, so the
+casts are written out rather than relied upon.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING, Any
+
+import sqlalchemy as sa
+from sqlalchemy import exc as sa_exc
+
+from mobeats_kb.ports.conversation_repository_port import (
+    ConversationDetail,
+    ConversationRef,
+    ConversationRepositoryPort,
+    ConversationSummary,
+    ConversationTurn,
+    ConversationTurnConflictError,
+    InsertedMessageRef,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
+    from mobeats_kb.domain.entities.conversation import Conversation, ConversationMessage
+
+# 23505 = unique_violation — the SQLSTATE PostgreSQL raises when two concurrent
+# submits computed the same ``turn_index`` and the second one hits
+# ``UNIQUE (conversation_id, turn_index)``. Translated below, exactly as
+# ``source_repository.py`` translates 55P03: a double click should surface as a
+# 409, not as a 500 with a traceback.
+_UNIQUE_VIOLATION_SQLSTATE = "23505"
+
+# ---------------------------------------------------------------------------
+# The eight statements
+# ---------------------------------------------------------------------------
+
+# The hot path's existence/ownership probe. A plain SELECT with NO ``FOR
+# UPDATE``: there is no read-modify-write to protect (``turn_index`` is computed
+# in SQL and a constraint enforces its uniqueness), and a row lock taken here
+# would be held for the whole 5-30 s generation that follows it.
+#
+# ``id::text`` is RETURNING-equivalent for a read: the id handed back is the one
+# read off the matched row, never the caller's raw string. asyncpg normalizes a
+# UUID client-side before comparing (upper case and missing hyphens both match),
+# so a non-canonical spelling of a real id DOES match the row — and anything
+# derived downstream from that raw string would then be built from a spelling
+# that never existed in the database. Same RISK-001 correction as
+# ``DeletedSourceRef.id``.
+_FIND_OWN_CONVERSATION_SQL = sa.text(
+    "SELECT id::text AS id "
+    "FROM conversations "
+    "WHERE id = :conversation_id AND project_id = :project_id"
+)
+
+# ``created_at``/``updated_at`` are deliberately NOT named: both are
+# DB-generated (``DEFAULT now()``). A writer that sent its own clock value would
+# make the activity ordering depend on process clock skew instead of on the
+# database's transaction timestamp, and ``updated_at`` is the sort key the whole
+# listing relies on.
+#
+# The INSERT is subject to the policy's ``WITH CHECK`` on BOTH axes, so a row
+# whose ``org_id`` or ``owner_sub`` disagrees with the GUCs is refused by
+# PostgreSQL rather than by a convention in this file.
+_INSERT_CONVERSATION_SQL = sa.text(
+    "INSERT INTO conversations (id, org_id, project_id, owner_sub, title) "
+    "VALUES (:id, :org_id, :project_id, :owner_sub, :title) "
+    "RETURNING id::text"
+)
+
+# THE MOST LOAD-BEARING STATEMENT IN THIS CHANGE.
+#
+# ``COALESCE(MAX(m.turn_index) + 1, 0)`` does two jobs and only one of them is
+# obvious. It numbers the turn server-side (base 0), closing the race a
+# Python-side ``len(turns)`` would open. AND — this is the part a green suite
+# would not catch — the AGGREGATE is what makes the source SELECT yield EXACTLY
+# ONE ROW when the WHERE matches nothing, i.e. for a brand-new conversation's
+# first turn. Remove the aggregate and that SELECT returns zero rows, the INSERT
+# becomes a SILENT NO-OP, and the endpoint answers 200 with an empty message id
+# and no turn stored. ``insert_message`` below therefore treats an empty
+# RETURNING as a hard failure; the two guards together are what make the trap
+# detectable.
+#
+# The source SELECT reads ``conversation_messages`` UNDER RLS, so ``MAX`` only
+# ever sees turns of this caller's own conversation — a foreign row cannot
+# influence the next index.
+#
+# RETURNING is table-qualified because the statement also has an alias ``m`` in
+# scope; qualifying removes any doubt about which relation ``id`` resolves to.
+_INSERT_MESSAGE_SQL = sa.text(
+    "INSERT INTO conversation_messages "
+    "(id, org_id, owner_sub, conversation_id, turn_index, question, answer, "
+    "confidence, retrieval_agreement, sources, usage) "
+    "SELECT CAST(:id AS uuid), "
+    "CAST(:org_id AS uuid), "
+    "CAST(:owner_sub AS text), "
+    "CAST(:conversation_id AS uuid), "
+    "COALESCE(MAX(m.turn_index) + 1, 0), "
+    "CAST(:question AS text), "
+    "CAST(:answer AS text), "
+    "CAST(:confidence AS double precision), "
+    "CAST(:retrieval_agreement AS double precision), "
+    "CAST(:sources AS jsonb), "
+    "CAST(:usage AS jsonb) "
+    "FROM conversation_messages m "
+    "WHERE m.conversation_id = CAST(:conversation_id AS uuid) "
+    "RETURNING conversation_messages.id::text, conversation_messages.turn_index"
+)
+
+# WHY THIS STATEMENT EXISTS AT ALL: an INSERT into ``conversation_messages`` does
+# not fire the ``BEFORE UPDATE`` trigger on ``conversations``, so without an
+# explicit UPDATE a new turn produces no trigger event and the activity list
+# never re-orders. ``SET updated_at = now()`` is then recomputed by the trigger
+# to the same transaction timestamp, and ``WHEN (pg_trigger_depth() = 0)`` keeps
+# that idempotent instead of recursive.
+#
+# Call it LAST in a write block, and only for a conversation that already
+# existed: a brand-new one was just inserted with ``updated_at = now()``, so this
+# would rewrite an identical value and produce nothing but a dead tuple.
+_TOUCH_CONVERSATION_SQL = sa.text(
+    "UPDATE conversations SET updated_at = now() "
+    "WHERE id = :conversation_id AND project_id = :project_id "
+    "RETURNING id::text"
+)
+
+# ``message_count`` COMES FROM A CORRELATED SCALAR SUBQUERY, NOT FROM
+# ``LEFT JOIN ... GROUP BY``, AND THE DIFFERENCE IS INVISIBLE IN THE RESULT.
+#
+# Both forms return identical rows; only the plan differs, and with a handful of
+# fixture rows both are equally fast — which is exactly why the wrong one would
+# ship unnoticed. Grouping has to aggregate EVERY conversation this owner has in
+# this project before ``ORDER BY updated_at DESC LIMIT`` can be applied,
+# throwing away the ordering
+# ``ix_conversations_owner_activity (org_id, owner_sub, project_id, updated_at
+# DESC)`` already provides. With the subquery the planner keeps the option of
+# walking that index in order, cutting at LIMIT, and counting only the surviving
+# rows — at most ``limit`` of them, each through
+# ``UNIQUE (conversation_id, turn_index)``.
+#
+# Deliberate divergence from ``_LIST_SOURCES_SQL``, which does group: that query
+# has neither a LIMIT nor an activity ordering to lose.
+#
+# The guard is a TEXTUAL assertion over this constant plus an ``EXPLAIN``
+# assertion that only means anything with >= 200 seeded rows and
+# ``SET LOCAL enable_seqscan = off``. Neither is a performance proof and both
+# say so.
+_LIST_CONVERSATIONS_SQL = sa.text(
+    "SELECT c.id::text AS id, c.title, c.updated_at, "
+    "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = c.id) "
+    "AS message_count "
+    "FROM conversations c "
+    "WHERE c.project_id = :project_id "
+    "ORDER BY c.updated_at DESC "
+    "LIMIT :limit"
+)
+
+# The detail read is TWO statements — header, then page — on purpose. One
+# statement with a join would repeat the header on every turn row and make the
+# meaning of ``limit`` ambiguous (limit of turns, or of joined rows?).
+_GET_CONVERSATION_SQL = sa.text(
+    "SELECT id::text AS id, title, updated_at "
+    "FROM conversations "
+    "WHERE id = :conversation_id AND project_id = :project_id"
+)
+
+# THE PAGE IS READ ``DESC`` AND REVERSED IN PYTHON, AND THAT IS THE WHOLE POINT.
+#
+# The port promises ``turn_index`` ASC. Getting there with ``ORDER BY turn_index
+# ASC LIMIT :limit`` would open a long conversation at its OLDEST turns, forcing
+# the reader to page forward to where they left off. Reading DESC takes the
+# NEWEST page; reversing it satisfies the contract. A test with fewer turns than
+# ``limit`` passes under both forms, which is why the behavioural guard seeds
+# three turns and asks for two.
+#
+# ``before`` is an EXCLUSIVE cursor and is optional, so it is expressed as a
+# NULL-tolerant predicate rather than by branching into a ninth statement: one
+# constant, one plan, and no second copy of the projection to drift.
+_LIST_TURNS_SQL = sa.text(
+    "SELECT id::text AS id, turn_index, question, answer, confidence, "
+    "retrieval_agreement, sources, usage, created_at "
+    "FROM conversation_messages "
+    "WHERE conversation_id = :conversation_id "
+    "AND (CAST(:before AS integer) IS NULL OR turn_index < CAST(:before AS integer)) "
+    "ORDER BY turn_index DESC "
+    "LIMIT :limit"
+)
+
+# A DATA-MODIFYING CTE, so the rename stays ONE statement and still reports
+# ``message_count``. The outer SELECT is an ordinary select list, which keeps the
+# correlated count in a construct with no ambiguity about scope.
+#
+# ``r.updated_at`` is the value the ``BEFORE UPDATE`` trigger wrote: RETURNING
+# reflects the row AFTER BEFORE-triggers ran. So a rename really does move the
+# conversation to the top of the activity order, and the response says so rather
+# than reporting a stale timestamp. That re-ordering is an ACCEPTED consequence
+# (the trigger cannot tell which column changed) and is pinned by a scenario, so
+# a later change does not read it as a defect.
+_RENAME_CONVERSATION_SQL = sa.text(
+    "WITH renamed AS ( "
+    "UPDATE conversations SET title = :title "
+    "WHERE id = :conversation_id AND project_id = :project_id "
+    "RETURNING id, title, updated_at "
+    ") "
+    "SELECT r.id::text AS id, r.title, r.updated_at, "
+    "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = r.id) "
+    "AS message_count "
+    "FROM renamed r"
+)
+
+
+def _is_unique_violation(exc: sa_exc.DBAPIError) -> bool:
+    """True when the driver reported SQLSTATE 23505 (unique_violation)."""
+    return bool(getattr(exc.orig, "sqlstate", None) == _UNIQUE_VIOLATION_SQLSTATE)
+
+
+class PostgresConversationRepository(ConversationRepositoryPort):
+    """Persist and read conversations and turns over a SQLAlchemy async connection.
+
+    Args:
+        conn: An already-open ``AsyncConnection`` belonging to the caller's
+            transaction, with the three tenant GUCs already set. The caller owns
+            the transaction lifecycle; this class never commits, never rolls
+            back and never sets a GUC. Build one PER REQUEST — the instance
+            holds a live transaction's connection, so a cached one would execute
+            against a transaction that is already gone.
+    """
+
+    def __init__(self, conn: AsyncConnection) -> None:
+        self._conn = conn
+
+    async def find_own(self, conversation_id: str, project_id: str) -> ConversationRef | None:
+        """See ``ConversationRepositoryPort.find_own`` for the full contract.
+
+        Returns ``None`` both for "no such conversation" and for "somebody
+        else's conversation" — RLS makes them indistinguishable, and the caller
+        MUST answer 404 for both, because a 403 would confirm the row exists.
+        """
+        result = await self._conn.execute(
+            _FIND_OWN_CONVERSATION_SQL,
+            {"conversation_id": conversation_id, "project_id": project_id},
+        )
+        row = result.fetchone()
+        if row is None:
+            return None
+        return ConversationRef(id=row[0])
+
+    async def insert_conversation(self, conversation: Conversation) -> str:
+        """See ``ConversationRepositoryPort.insert_conversation``.
+
+        The returned id is read back from ``RETURNING id::text``, not echoed
+        from ``conversation.id`` (RISK-001).
+        """
+        result = await self._conn.execute(
+            _INSERT_CONVERSATION_SQL,
+            {
+                "id": str(conversation.id),
+                "org_id": str(conversation.org_id),
+                "project_id": str(conversation.project_id),
+                "owner_sub": conversation.owner_sub,
+                "title": conversation.title,
+            },
+        )
+        row = result.fetchone()
+        if row is None:
+            # Unreachable for an INSERT ... VALUES that did not raise, so it is
+            # an assertion rather than a control-flow branch: if it ever fires,
+            # an invariant is broken and it must be loud.
+            raise RuntimeError(
+                f"INSERT INTO conversations returned no row for conversation "
+                f"{conversation.id}; the RETURNING clause produced nothing."
+            )
+        return str(row[0])
+
+    async def insert_message(self, message: ConversationMessage) -> InsertedMessageRef:
+        """See ``ConversationRepositoryPort.insert_message``.
+
+        ``turn_index`` is assigned by the statement, so it is read back rather
+        than supplied. ``sources`` and ``usage`` are serialized with
+        ``json.dumps`` and cast to ``jsonb`` (precedent:
+        ``_REPOINT_MANUAL_PAYLOAD_SQL``); ``usage=None`` therefore persists as
+        the jsonb value ``null``, which round-trips back to ``None`` and keeps
+        the ``NOT NULL`` column satisfied.
+
+        Raises:
+            ConversationTurnConflictError: SQLSTATE 23505 — two concurrent
+                submits computed the same ``turn_index``. The caller maps it to
+                409.
+            RuntimeError: the INSERT matched no row. See the comment on
+                ``_INSERT_MESSAGE_SQL``: this is the silent-no-op trap made
+                loud, and it is the only thing standing between a dropped
+                aggregate and an HTTP 200 that stored nothing.
+        """
+        params: dict[str, Any] = {
+            "id": str(message.id),
+            "org_id": str(message.org_id),
+            "owner_sub": message.owner_sub,
+            "conversation_id": str(message.conversation_id),
+            "question": message.question,
+            "answer": message.answer,
+            "confidence": message.confidence,
+            "retrieval_agreement": message.retrieval_agreement,
+            "sources": json.dumps(list(message.sources)),
+            "usage": json.dumps(message.usage),
+        }
+        try:
+            result = await self._conn.execute(_INSERT_MESSAGE_SQL, params)
+        except sa_exc.DBAPIError as exc:
+            if _is_unique_violation(exc):
+                raise ConversationTurnConflictError(
+                    f"A turn with the computed turn_index already exists for conversation "
+                    f"{message.conversation_id} (UNIQUE (conversation_id, turn_index)): two "
+                    f"submits raced."
+                ) from exc
+            raise
+
+        row = result.fetchone()
+        if row is None:
+            raise RuntimeError(
+                f"INSERT INTO conversation_messages stored NO row for conversation "
+                f"{message.conversation_id}. The source SELECT matched nothing, which means the "
+                f"COALESCE(MAX(m.turn_index) + 1, 0) aggregate is missing: without it an "
+                f"INSERT ... SELECT over a conversation with no turns yet yields zero rows and "
+                f"the insert is a silent no-op."
+            )
+        return InsertedMessageRef(id=str(row[0]), turn_index=int(row[1]))
+
+    async def touch(self, conversation_id: str, project_id: str) -> bool:
+        """See ``ConversationRepositoryPort.touch``.
+
+        ``False`` is unreachable by construction (the three-column foreign key
+        guarantees a parent with our own ``(id, org_id, owner_sub)``, and that
+        tuple is visible under our own policy), so the caller MUST treat it as
+        an assertion rather than as a branch.
+        """
+        result = await self._conn.execute(
+            _TOUCH_CONVERSATION_SQL,
+            {"conversation_id": conversation_id, "project_id": project_id},
+        )
+        return result.fetchone() is not None
+
+    async def list_own(self, project_id: str, limit: int) -> tuple[ConversationSummary, ...]:
+        """See ``ConversationRepositoryPort.list_own``.
+
+        ``limit`` is already bounded at the HTTP edge (``gt=0, le=100``); it is
+        passed as a bound parameter so an out-of-range value could never reach
+        ``LIMIT`` as text.
+        """
+        result = await self._conn.execute(
+            _LIST_CONVERSATIONS_SQL,
+            {"project_id": project_id, "limit": limit},
+        )
+        return tuple(
+            ConversationSummary(
+                id=str(row[0]),
+                title=row[1],
+                updated_at=row[2],
+                message_count=int(row[3]),
+            )
+            for row in result.fetchall()
+        )
+
+    async def get_own_detail(
+        self, conversation_id: str, project_id: str, limit: int, before: int | None
+    ) -> ConversationDetail | None:
+        """See ``ConversationRepositoryPort.get_own_detail``.
+
+        Header first. When the header is invisible the turn page is NOT read at
+        all: reading turns whose parent the caller cannot see would be a read
+        outside the caller's own data even if RLS would have filtered it anyway,
+        and stopping early keeps that impossible instead of merely unlikely.
+
+        The page arrives ``turn_index`` DESC (the most recent window) and is
+        reversed here, so the tuple handed out is ASC as the port promises.
+        """
+        header = (
+            await self._conn.execute(
+                _GET_CONVERSATION_SQL,
+                {"conversation_id": conversation_id, "project_id": project_id},
+            )
+        ).fetchone()
+        if header is None:
+            return None
+
+        page = (
+            await self._conn.execute(
+                _LIST_TURNS_SQL,
+                {"conversation_id": conversation_id, "limit": limit, "before": before},
+            )
+        ).fetchall()
+
+        turns = tuple(
+            ConversationTurn(
+                id=str(row[0]),
+                turn_index=int(row[1]),
+                question=row[2],
+                answer=row[3],
+                confidence=row[4],
+                retrieval_agreement=row[5],
+                sources=list(row[6] or []),
+                usage=row[7],
+                created_at=row[8],
+            )
+            for row in reversed(page)
+        )
+        return ConversationDetail(
+            id=str(header[0]),
+            title=header[1],
+            updated_at=header[2],
+            turns=turns,
+        )
+
+    async def rename(
+        self, conversation_id: str, project_id: str, title: str
+    ) -> ConversationSummary | None:
+        """See ``ConversationRepositoryPort.rename``.
+
+        Returns ``None`` when no visible row matched, which the caller maps to
+        404 — never 403, which would confirm the conversation exists.
+        """
+        result = await self._conn.execute(
+            _RENAME_CONVERSATION_SQL,
+            {"conversation_id": conversation_id, "project_id": project_id, "title": title},
+        )
+        row = result.fetchone()
+        if row is None:
+            return None
+        return ConversationSummary(
+            id=str(row[0]),
+            title=row[1],
+            updated_at=row[2],
+            message_count=int(row[3]),
+        )

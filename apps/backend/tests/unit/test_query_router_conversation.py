@@ -1,0 +1,804 @@
+"""Unit tests for the conversation persistence wired into ``POST /query``.
+
+Spec: `api-endpoints::post-query` (MODIFIED),
+      `query-answering::router-composition-root-set-tenant-guc-antes-de-retrieval` (MODIFIED)
+Design: Decision 1 (statement order), Decision 2 (the failed turn), Decision 3
+        (write block), Decision 8 (`owner_sub` never leaves the process)
+Tasks: 6.3, 6.4, 6.5
+
+WHY THIS FILE EXISTS AT ALL — IT IS NOT IN THE PLANNED LEDGER
+-------------------------------------------------------------
+The task list routes ALL of phase 6's behavioural verification into
+``tests/integration/test_query_persists_turn.py``, which needs pgvector,
+valkey, minio and opensearch. That would have left the single most dangerous
+edit of this change — a live endpoint's ``return`` statement — with zero
+locally executable evidence. Everything in this file runs with no Docker, and
+it covers, with real observed RED:
+
+  * the success path emits ``status="ok"`` TOGETHER WITH the two new ids (the
+    trap: ``QueryResponse.status`` defaults to ``"not_implemented_until_b5"``,
+    so a return path that forgets ``status`` answers 200 with a body claiming
+    the endpoint is not implemented, and the model-level default test keeps
+    passing because it never calls the handler);
+  * both confidence fields keep being emitted;
+  * the ORDER of the port calls relative to generation (Decision 1);
+  * the failed-turn mechanism, by observing whether the transaction block was
+    left CLEANLY (a COMMIT) or with an exception (a ROLLBACK) — see
+    ``_TxnRecorder`` below;
+  * that ``sqlalchemy.exc.DBAPIError`` is NOT swallowed;
+  * that ``Action.READ`` survives and the resolve read takes no row lock.
+
+WHAT IT DOES NOT PROVE, STATED SO NOBODY READS MORE INTO IT
+-----------------------------------------------------------
+The order asserted here is the order of PORT CALLS, not the order of SQL
+statements on the wire. A repository that reordered its own statements
+internally would still satisfy these tests. The statement-level proof is
+``test_updated_at_touch_is_the_last_statement_of_the_query_transaction`` in
+the integration file, with a ``before_cursor_execute`` listener; it is
+unrunnable without Docker and is declared as such. Nor does anything here
+prove that PostgreSQL accepts the SQL, that RLS hides another owner's row, or
+that the parent row's lock window is short.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+import sqlalchemy as sa
+import sqlalchemy.exc as sa_exc
+
+from mobeats_kb.ports.auth_port import Claims
+from mobeats_kb.ports.conversation_repository_port import (
+    ConversationRef,
+    InsertedMessageRef,
+)
+
+_ORG = "org-xyz"
+_PROJECT = "proj-abc"
+_OWNER_SUB = "auth0|the-asker"
+_EXISTING_CONVERSATION = "11111111-1111-1111-1111-111111111111"
+_DB_CONVERSATION_ID = "33333333-3333-3333-3333-333333333333"
+_DB_MESSAGE_ID = "44444444-4444-4444-4444-444444444444"
+
+# The four call names the write block and the resolve produce, plus the two
+# transaction-boundary markers. Kept as constants so an assertion that mentions
+# them cannot drift from what the recorder writes.
+_FIND_OWN = "find_own"
+_INSERT_CONVERSATION = "insert_conversation"
+_INSERT_MESSAGE = "insert_message"
+_TOUCH = "touch"
+_GENERATE = "uc.execute"
+_GUC = "set_tenant_guc"
+_TXN_EXIT_CLEAN = "txn_exit_clean"
+_TXN_EXIT_ERROR = "txn_exit_error"
+
+
+def _make_claims() -> Claims:
+    return Claims(
+        sub=_OWNER_SUB,
+        org_id=_ORG,
+        project_ids=(_PROJECT,),
+        roles={_PROJECT: "viewer"},  # a viewer CAN query (D3) and therefore writes turns
+        jti="jti-1",
+        exp=9999999999,
+    )
+
+
+def _make_body(conversation_id: str | None = None, question: str = "what is a chord?") -> Any:
+    """A real ``QueryRequest``, not a mock.
+
+    Deliberate: a ``MagicMock`` body would make ``body.conversation_id`` a
+    truthy mock and silently send every test down the append path.
+    """
+    from mobeats_kb.api.schemas.query import QueryRequest
+
+    return QueryRequest(
+        project_id=_PROJECT, question=question, top_k=5, conversation_id=conversation_id
+    )
+
+
+class _RecordingRepo:
+    """A ``ConversationRepositoryPort`` stand-in that records the calls it receives.
+
+    Not derived from the ABC on purpose: it implements only the four methods
+    ``/query`` may use, so if the handler ever reaches for ``list_own``,
+    ``get_own_detail`` or ``rename`` the test fails with ``AttributeError``
+    instead of silently passing.
+    """
+
+    def __init__(
+        self,
+        calls: list[str],
+        *,
+        find_own_result: ConversationRef | None = None,
+        insert_message_error: BaseException | None = None,
+    ) -> None:
+        self.calls = calls
+        self._find_own_result = find_own_result
+        self._insert_message_error = insert_message_error
+        self.inserted_conversations: list[Any] = []
+        self.inserted_messages: list[Any] = []
+        self.touched: list[tuple[str, str]] = []
+
+    async def find_own(self, conversation_id: str, project_id: str) -> ConversationRef | None:
+        self.calls.append(_FIND_OWN)
+        return self._find_own_result
+
+    async def insert_conversation(self, conversation: Any) -> str:
+        self.calls.append(_INSERT_CONVERSATION)
+        self.inserted_conversations.append(conversation)
+        return _DB_CONVERSATION_ID
+
+    async def insert_message(self, message: Any) -> InsertedMessageRef:
+        self.calls.append(_INSERT_MESSAGE)
+        self.inserted_messages.append(message)
+        if self._insert_message_error is not None:
+            raise self._insert_message_error
+        return InsertedMessageRef(id=_DB_MESSAGE_ID, turn_index=7)
+
+    async def touch(self, conversation_id: str, project_id: str) -> bool:
+        self.calls.append(_TOUCH)
+        self.touched.append((conversation_id, project_id))
+        return True
+
+
+class _TxnRecorder:
+    """Records HOW the ``session.begin()`` block was left, which is the whole point.
+
+    ``async with session.begin():`` COMMITS when the block exits with no
+    exception and ROLLS BACK when an exception propagates out of it. So
+    "was the failed turn actually committed?" reduces to "did the block exit
+    cleanly?", and that is observable here without a database:
+
+      * ``txn_exit_clean``  -> the real session would have COMMITTED
+      * ``txn_exit_error``  -> the real session would have ROLLED BACK
+
+    A handler that re-raises the generation failure INSIDE the block produces
+    ``txn_exit_error`` and the persisted failed turn is silently undone. That is
+    exactly the defect Decision 2 exists to prevent, and it is what these
+    assertions detect.
+    """
+
+    def __init__(self, calls: list[str]) -> None:
+        self.calls = calls
+
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        self.calls.append(_TXN_EXIT_ERROR if exc_type is not None else _TXN_EXIT_CLEAN)
+        return False  # never suppress — mirrors AsyncSessionTransaction
+
+
+def _make_sm(calls: list[str]) -> Any:
+    """Build a sessionmaker mock whose transaction exit is recorded."""
+    conn = MagicMock()  # only ever handed to (patched) adapter constructors
+
+    session = MagicMock()
+    session.connection = AsyncMock(return_value=conn)
+    session.begin = MagicMock(return_value=_TxnRecorder(calls))
+
+    session_ctx = MagicMock()
+    session_ctx.__aenter__ = AsyncMock(return_value=session)
+    session_ctx.__aexit__ = AsyncMock(return_value=False)
+    return MagicMock(return_value=session_ctx)
+
+
+def _uc_result(
+    answer: str | None = "a chord is three notes",
+    confidence: float | None = 0.78,
+) -> dict[str, Any]:
+    return {
+        "answer": answer,
+        "sources": [{"source_url": "s1", "text": "..."}, {"source_url": "s2", "text": "..."}],
+        "confidence": confidence,
+        "is_valid": True,
+        "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15, "cost_usd": 0.001},
+    }
+
+
+def _make_uc(
+    calls: list[str], *, result: dict[str, Any], error: BaseException | None = None
+) -> Any:
+    async def _execute(**kwargs: Any) -> dict[str, Any]:
+        calls.append(_GENERATE)
+        if error is not None:
+            raise error
+        return result
+
+    uc = MagicMock()
+    uc.execute = _execute
+    return uc
+
+
+async def _call_handler(
+    *,
+    calls: list[str],
+    body: Any,
+    uc: Any,
+    repo: _RecordingRepo,
+) -> Any:
+    """Invoke the handler with every infrastructure edge patched out."""
+    from mobeats_kb.api.routers.query import query_knowledge_base
+
+    async def _spy_guc(conn: Any, claims: Any) -> None:
+        calls.append(_GUC)
+
+    with (
+        patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc),
+        patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.routers.query.PostgresSourceFormatReader"),
+        patch("mobeats_kb.api.routers.query.PostgresConversationRepository", return_value=repo),
+        patch("mobeats_kb.api.routers.query.set_tenant_guc", new=_spy_guc),
+    ):
+        return await query_knowledge_base(
+            body=body,
+            claims=_make_claims(),
+            sm=_make_sm(calls),
+            llm=MagicMock(),
+            fast_llm=MagicMock(),
+            embedding=MagicMock(),
+            search=MagicMock(),
+        )
+
+
+# ---------------------------------------------------------------------------
+# The response contract — the `status="ok"` trap first
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_success_path_emits_status_ok_alongside_the_conversation_ids() -> None:
+    """A 200 carries ``status="ok"`` AND both new ids, in the same response object.
+
+    THE TRAP THIS TEST EXISTS FOR: ``QueryResponse.status`` defaults to
+    ``"not_implemented_until_b5"`` and the handler is what overrides it. Adding
+    two fields to that ``return`` is exactly the edit that drops a keyword
+    argument, and dropping ``status`` produces a 200 whose body says the
+    endpoint is not implemented. ``test_endpoint_schemas.py``'s default-shape
+    test cannot see it: it constructs the MODEL, never the handler. Asserting
+    ``status`` and the ids TOGETHER is what makes the omission loud.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    uc = _make_uc(calls, result=_uc_result())
+
+    response = await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    assert response.status == "ok", (
+        f"the success path MUST emit status='ok'; got {response.status!r}. "
+        f"'not_implemented_until_b5' here means the return dropped `status=`."
+    )
+    assert response.conversation_id == _DB_CONVERSATION_ID
+    assert response.message_id == _DB_MESSAGE_ID
+
+
+@pytest.mark.asyncio
+async def test_success_path_still_emits_both_confidence_fields() -> None:
+    """`confidence` AND `retrieval_agreement`, same value — deprecated is not gone.
+
+    ``api/schemas/query.py`` documents the exact failure chain if ``confidence``
+    stops being emitted (an already-open browser tab reads ``undefined``, the
+    ``!== null`` guard passes, ``.toFixed(2)`` throws), and
+    ``apps/frontend/tests/unit/ChatPanel.test.tsx`` pins it. This change touches
+    the very ``return`` that emits both, so the pairing is re-asserted here.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    uc = _make_uc(calls, result=_uc_result(confidence=0.78))
+
+    response = await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    assert response.confidence == 0.78
+    assert response.retrieval_agreement == 0.78
+
+
+@pytest.mark.asyncio
+async def test_returned_ids_come_from_the_database_not_from_the_request() -> None:
+    """RISK-001: the ids handed back are read out of the database, never echoed.
+
+    The caller supplies a NON-CANONICAL spelling of an existing id; the response
+    MUST carry the canonical ``id::text`` the repository returned instead.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls, find_own_result=ConversationRef(id=_DB_CONVERSATION_ID))
+    uc = _make_uc(calls, result=_uc_result())
+    non_canonical = _EXISTING_CONVERSATION.replace("-", "").upper()
+
+    response = await _call_handler(
+        calls=calls, body=_make_body(conversation_id=non_canonical), uc=uc, repo=repo
+    )
+
+    assert response.conversation_id == _DB_CONVERSATION_ID
+    assert response.conversation_id != non_canonical
+
+
+# ---------------------------------------------------------------------------
+# Decision 1 — the order
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_new_conversation_writes_after_generation_and_does_not_touch() -> None:
+    """No ``conversation_id`` -> no resolve read, and the writes are LAST.
+
+    Two properties in one order assertion:
+      * ``insert_conversation``/``insert_message`` come AFTER ``uc.execute``,
+        which is what keeps the transaction virtual (no XID, no row lock) for
+        the 5-30 s of generation. Writing the parent early buys zero durability
+        — an abort rolls it back anyway — and costs a long-running WRITER.
+      * ``touch`` is NOT called: the INSERT already set ``updated_at`` to the
+        transaction timestamp, so touching would rewrite an identical value and
+        leave a dead tuple behind.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    uc = _make_uc(calls, result=_uc_result())
+
+    await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    assert calls == [
+        _GUC,
+        _GENERATE,
+        _INSERT_CONVERSATION,
+        _INSERT_MESSAGE,
+        _TXN_EXIT_CLEAN,
+    ], f"unexpected sequence: {calls}"
+    assert _FIND_OWN not in calls, "no conversation_id was sent — nothing to resolve"
+    assert _TOUCH not in calls, (
+        "a brand-new conversation was just inserted with updated_at = now(); "
+        "touching it rewrites the same value and only produces a dead tuple"
+    )
+
+
+@pytest.mark.asyncio
+async def test_existing_conversation_resolves_first_and_touches_last() -> None:
+    """With a ``conversation_id``: resolve BEFORE generation, touch as the LAST call.
+
+    ``find_own`` before ``uc.execute`` is what makes a 404 cheap — it fails
+    before spending the LLM. ``touch`` last is Decision 3: it is the only
+    statement that locks a row other sessions can see, so its lock lives until
+    the immediately following COMMIT.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls, find_own_result=ConversationRef(id=_DB_CONVERSATION_ID))
+    uc = _make_uc(calls, result=_uc_result())
+
+    await _call_handler(
+        calls=calls, body=_make_body(conversation_id=_EXISTING_CONVERSATION), uc=uc, repo=repo
+    )
+
+    assert calls == [
+        _GUC,
+        _FIND_OWN,
+        _GENERATE,
+        _INSERT_MESSAGE,
+        _TOUCH,
+        _TXN_EXIT_CLEAN,
+    ], f"unexpected sequence: {calls}"
+    assert _INSERT_CONVERSATION not in calls, "the conversation already existed"
+    assert repo.touched == [(_DB_CONVERSATION_ID, _PROJECT)]
+
+
+@pytest.mark.asyncio
+async def test_the_guc_is_set_before_any_conversation_sql() -> None:
+    """`set_tenant_guc` precedes the FIRST repository call, on both paths.
+
+    A read of ``conversations`` with the GUCs unset is a read without RLS: the
+    policy compares against ``NULLIF(current_setting(...), '')``, so an unset
+    GUC means the predicate is NULL and the row is invisible — fail-closed, but
+    the resolve would then answer 404 for the caller's own conversation.
+    """
+    for conversation_id, first_repo_call in (
+        (None, _INSERT_CONVERSATION),
+        (_EXISTING_CONVERSATION, _FIND_OWN),
+    ):
+        calls: list[str] = []
+        repo = _RecordingRepo(
+            calls,
+            find_own_result=ConversationRef(id=_DB_CONVERSATION_ID),
+        )
+        uc = _make_uc(calls, result=_uc_result())
+
+        await _call_handler(
+            calls=calls, body=_make_body(conversation_id=conversation_id), uc=uc, repo=repo
+        )
+
+        assert calls.index(_GUC) < calls.index(first_repo_call), (
+            f"set_tenant_guc must precede {first_repo_call}; got {calls}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# The invisible conversation — 404, cheap, and nothing written
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_invisible_conversation_returns_404_before_spending_generation() -> None:
+    """``find_own`` -> ``None`` is a 404 raised BEFORE ``uc.execute`` and before any write.
+
+    404 and not 403: "does not exist" and "belongs to somebody else" are
+    indistinguishable through RLS, and a 403 would confirm the row exists,
+    turning the endpoint into an existence oracle over other people's
+    conversations.
+    """
+    from fastapi import HTTPException
+
+    calls: list[str] = []
+    repo = _RecordingRepo(calls, find_own_result=None)
+    uc = _make_uc(calls, result=_uc_result())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call_handler(
+            calls=calls, body=_make_body(conversation_id=_EXISTING_CONVERSATION), uc=uc, repo=repo
+        )
+
+    assert exc_info.value.status_code == 404, (
+        f"an invisible conversation MUST be 404, not {exc_info.value.status_code} — "
+        f"a 403 would confirm the row exists"
+    )
+    assert _GENERATE not in calls, f"the 404 MUST land before generation is paid for; got {calls}"
+    assert _INSERT_CONVERSATION not in calls
+    assert _INSERT_MESSAGE not in calls
+    assert _TOUCH not in calls
+    assert calls[-1] == _TXN_EXIT_ERROR, (
+        "the 404 must leave the transaction with an exception, i.e. a ROLLBACK, "
+        f"so nothing can be written; got {calls}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Decision 2 — the failed turn
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_hard_generation_failure_persists_a_null_answer_turn_then_re_raises() -> None:
+    """The subtlest guarantee in this change, asserted in three parts.
+
+    A hard failure of the LLM/embedding/search adapter MUST:
+      1. still write the turn, with ``answer = NULL``;
+      2. leave the transaction block CLEANLY, so the real session COMMITS —
+         re-raising inside the block would ROLLBACK and undo the very row the
+         requirement asks for, silently;
+      3. re-raise AFTER that exit, so the HTTP response is an error and not a
+         200 shaped like a success.
+
+    ``_TXN_EXIT_CLEAN`` in the recorded sequence is what proves (2): it is
+    emitted only when ``__aexit__`` receives no exception, which is precisely
+    the condition under which ``AsyncSessionTransaction`` commits.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    boom = RuntimeError("the model adapter exploded")
+    uc = _make_uc(calls, result=_uc_result(), error=boom)
+
+    with pytest.raises(RuntimeError) as exc_info:
+        await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    assert exc_info.value is boom, "the ORIGINAL failure must reach the client, not a substitute"
+    assert calls == [
+        _GUC,
+        _GENERATE,
+        _INSERT_CONVERSATION,
+        _INSERT_MESSAGE,
+        _TXN_EXIT_CLEAN,
+    ], f"the failed turn must be written and the block left cleanly; got {calls}"
+
+    assert len(repo.inserted_messages) == 1
+    persisted = repo.inserted_messages[0]
+    assert persisted.answer is None, "a failed turn is persisted with answer = NULL"
+    assert persisted.confidence is None
+    assert persisted.retrieval_agreement is None
+    assert persisted.sources == ()
+    assert persisted.question == "what is a chord?", (
+        "the question is what makes the failed turn retriable — it must survive"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_database_error_is_not_swallowed_and_no_turn_is_attempted() -> None:
+    """``DBAPIError`` is EXCLUDED from the failed-turn ``except``, deliberately.
+
+    After a failed statement asyncpg leaves the transaction ABORTED, so a
+    subsequent INSERT raises ``InFailedSQLTransaction`` (25P02). This repo
+    documents that exact mechanic in ``api/routers/sources.py`` (the
+    ``_failure_code`` comment). Catching it here would turn a guaranteed 25P02
+    into a 500 with a confusing traceback while pretending to cover a case it
+    cannot cover. On a database error the turn is LOST — declared, not hidden.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    db_error = sa_exc.DBAPIError("SELECT 1", {}, Exception("connection reset"))
+    uc = _make_uc(calls, result=_uc_result(), error=db_error)
+
+    with pytest.raises(sa_exc.DBAPIError):
+        await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    assert _INSERT_CONVERSATION not in calls, (
+        "after a DBAPIError the transaction is aborted; attempting the write would "
+        "raise InFailedSQLTransaction and bury the real cause"
+    )
+    assert _INSERT_MESSAGE not in calls
+    assert calls[-1] == _TXN_EXIT_ERROR, (
+        f"a database error must ROLL the transaction back, not commit it; got {calls}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_dbapi_subclass_is_excluded_too_not_just_the_base() -> None:
+    """Triangulation: the exclusion is by TYPE HIERARCHY, not by exact class.
+
+    ``IntegrityError`` is the subclass an ``INSERT`` actually raises. If the
+    ``except`` were written against the exact ``DBAPIError`` class, this would
+    be swallowed and the handler would try a second INSERT on an aborted
+    transaction.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    integrity = sa_exc.IntegrityError("INSERT ...", {}, Exception("duplicate key"))
+    uc = _make_uc(calls, result=_uc_result(), error=integrity)
+
+    with pytest.raises(sa_exc.IntegrityError):
+        await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    assert _INSERT_MESSAGE not in calls
+    assert calls[-1] == _TXN_EXIT_ERROR
+
+
+@pytest.mark.asyncio
+async def test_a_write_failure_is_never_reported_as_a_saved_200() -> None:
+    """If the turn cannot be persisted, there is no 200 with ids in it.
+
+    The write failure propagates, the block is left with an exception (a
+    ROLLBACK), and no ``QueryResponse`` is produced at all — which is stronger
+    than "a response without ids".
+    """
+    calls: list[str] = []
+    write_failure = sa_exc.IntegrityError("INSERT ...", {}, Exception("WITH CHECK violated"))
+    repo = _RecordingRepo(calls, insert_message_error=write_failure)
+    uc = _make_uc(calls, result=_uc_result())
+
+    with pytest.raises(sa_exc.IntegrityError):
+        await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    assert calls[-1] == _TXN_EXIT_ERROR, f"a failed write must roll back; got {calls}"
+
+
+@pytest.mark.asyncio
+async def test_a_soft_failure_answer_none_is_an_ordinary_200() -> None:
+    """``answer = None`` from the graph is NOT the hard-failure path.
+
+    The aggregate-guard refusal and the "no answer produced" path already
+    return 200 with ``answer: null``. That row is written with a null answer for
+    the same reason, but the response is a normal success and no exception is
+    re-raised — which is what makes the nullable column load-bearing rather
+    than defensive.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    uc = _make_uc(calls, result=_uc_result(answer=None, confidence=None))
+
+    response = await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    assert response.status == "ok"
+    assert response.answer is None
+    assert response.conversation_id == _DB_CONVERSATION_ID
+    assert response.message_id == _DB_MESSAGE_ID
+    assert calls[-1] == _TXN_EXIT_CLEAN
+
+
+# ---------------------------------------------------------------------------
+# What gets written — identity comes from the claims, never from the body
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_written_rows_take_org_and_owner_from_the_claims() -> None:
+    """`org_id` from the JWT and `owner_sub` from ``claims.sub``, never from the body.
+
+    ``owner_sub`` is one half of the RLS predicate: a row whose ``owner_sub``
+    came from client input would be a row the client chose the visibility of.
+    ``WITH CHECK`` would refuse it in PostgreSQL, but the value must never be
+    client-controlled in the first place.
+    """
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    uc = _make_uc(calls, result=_uc_result())
+
+    await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    conversation = repo.inserted_conversations[0]
+    assert str(conversation.org_id) == _ORG
+    assert conversation.owner_sub == _OWNER_SUB
+    assert str(conversation.project_id) == _PROJECT
+
+    message = repo.inserted_messages[0]
+    assert str(message.org_id) == _ORG
+    assert message.owner_sub == _OWNER_SUB
+    assert str(message.conversation_id) == _DB_CONVERSATION_ID, (
+        "the turn must hang off the id the DATABASE returned, so parent and child "
+        "cannot disagree about the spelling the three-column FK compares"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_new_conversation_is_titled_from_the_question_without_an_llm() -> None:
+    """The title is ``derive_title(question)`` — a pure function, no second model call."""
+    from mobeats_kb.application.services.conversation_title import derive_title
+
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    uc = _make_uc(calls, result=_uc_result())
+    question = "How do I reconcile the ledger for the third quarter?"
+
+    await _call_handler(calls=calls, body=_make_body(question=question), uc=uc, repo=repo)
+
+    assert repo.inserted_conversations[0].title == derive_title(question)
+
+
+@pytest.mark.asyncio
+async def test_a_blank_question_still_produces_a_non_empty_title() -> None:
+    """Reachable, not hypothetical: ``question`` has no ``min_length``.
+
+    ``title text NOT NULL`` plus the rename schema's 1-character floor mean an
+    empty derived title would produce a row the endpoint itself could not
+    rename. The fallback constant is what keeps that from happening.
+    """
+    from mobeats_kb.application.services.conversation_title import (
+        CONVERSATION_TITLE_FALLBACK,
+    )
+
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    uc = _make_uc(calls, result=_uc_result())
+
+    await _call_handler(calls=calls, body=_make_body(question="   "), uc=uc, repo=repo)
+
+    assert repo.inserted_conversations[0].title == CONVERSATION_TITLE_FALLBACK
+
+
+@pytest.mark.asyncio
+async def test_the_persisted_turn_carries_both_confidence_fields_and_the_sources() -> None:
+    """What is stored is what the owner already saw — the read path re-emits it verbatim."""
+    calls: list[str] = []
+    repo = _RecordingRepo(calls)
+    result = _uc_result(confidence=0.62)
+    uc = _make_uc(calls, result=result)
+
+    await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    message = repo.inserted_messages[0]
+    assert message.answer == "a chord is three notes"
+    assert message.confidence == 0.62
+    assert message.retrieval_agreement == 0.62, "both fields carry the identical value"
+    assert message.sources == tuple(result["sources"])
+    assert message.usage == result["usage"]
+
+
+# ---------------------------------------------------------------------------
+# The span (task 6.5) lives NEXT DOOR, on purpose
+# ---------------------------------------------------------------------------
+# `conversation.id` / `conversation.created` / `conversation.turn_index`, the
+# survival of the four pre-existing `rag.pipeline` attributes, and the
+# prohibition on `owner_sub` reaching a span are asserted in
+# `tests/unit/observability/test_pipeline_span.py`. The `span_exporter` fixture
+# they need resets OTel's global `_TRACER_PROVIDER` and its set-once flag; that
+# fixture belongs to `tests/unit/observability/conftest.py` and copying it into a
+# second directory would mean two places mutating the same process-wide OTel
+# state. One owner for that fixture, and the span assertions go where it lives.
+
+# ---------------------------------------------------------------------------
+# Static guards — cheap, and they catch a class of regression a mock cannot
+# ---------------------------------------------------------------------------
+
+
+def test_the_router_still_authorizes_with_action_read() -> None:
+    """D3: ``Action.READ`` STAYS, even though the endpoint now writes.
+
+    The row written is the asker's own turn — a side effect of an action they
+    are already authorized to perform. Promoting this to ``Action.WRITE`` would
+    deny a ``viewer`` the ability to query AT ALL, a real product regression
+    pinned by the viewer scenario. The write boundary is RLS on ``owner_sub``,
+    not the RBAC action.
+    """
+    import inspect
+
+    from mobeats_kb.api.routers import query as query_router
+
+    source = inspect.getsource(query_router.query_knowledge_base)
+    assert "require(Action.READ)" in source, (
+        "POST /query MUST keep Action.READ (D3). A write action would leave a viewer "
+        "unable to query, which the viewer scenario forbids."
+    )
+    # Matched as the exact dependency expression, not as a bare word: the
+    # docstring is allowed to DISCUSS the rejected alternative.
+    assert "require(Action.WRITE)" not in source
+
+
+def test_the_resolve_read_does_not_lock_the_parent_row() -> None:
+    """No ``FOR UPDATE`` anywhere in the resolve statement.
+
+    A row lock taken at resolve time would be held for the whole 5-30 s
+    generation that follows, blocking a concurrent title PATCH on the same row
+    — and it protects nothing: ``turn_index`` is computed in SQL and its
+    uniqueness is enforced by a constraint, so there is no
+    read-modify-write here.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres import conversation_repository
+
+    statement = str(conversation_repository._FIND_OWN_CONVERSATION_SQL)
+    assert "FOR UPDATE" not in statement.upper(), (
+        f"the resolve read MUST NOT lock the parent row; got: {statement}"
+    )
+    assert isinstance(
+        conversation_repository._FIND_OWN_CONVERSATION_SQL, sa.sql.elements.TextClause
+    )
+
+
+def test_the_turn_index_aggregate_is_still_in_the_insert() -> None:
+    """The aggregate is what makes the ``INSERT ... SELECT`` yield exactly one row.
+
+    Without ``COALESCE(MAX(m.turn_index) + 1, 0)`` the source SELECT returns
+    zero rows for a brand-new conversation, the INSERT becomes a SILENT no-op,
+    and ``/query`` answers 200 with an empty ``message_id`` and no stored turn.
+    Re-asserted from the ``/query`` side because this is the path that reaches
+    it first, and because ``insert_message``'s empty-RETURNING guard is only the
+    second half of the pair.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres import conversation_repository
+
+    statement = str(conversation_repository._INSERT_MESSAGE_SQL)
+    assert "COALESCE(MAX(m.turn_index) + 1, 0)" in statement, (
+        f"the turn number MUST come from the aggregate; got: {statement}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The 409 the port promises — a gap the phase-6 task list does not assign
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_turn_index_conflict_is_a_409_and_not_a_500() -> None:
+    """A double submit is a 409, because a double click should not page anyone.
+
+    ``ConversationTurnConflictError``'s own docstring (design Decision 8) says
+    it is "translated in the adapter and mapped to 409 BY THE ROUTER, exactly as
+    ``source_repository.py`` translates 55P03 into ``SourceLockTimeoutError``".
+    ``POST /query`` is the ONLY caller of ``insert_message`` — the conversations
+    router never writes turns — so if this handler does not map it, nothing does
+    and the documented 409 is a 500 with a traceback.
+
+    WHAT THIS TEST COVERS AND WHAT IT CANNOT: the MAPPING, deterministically.
+    The RACE that produces the conflict is not reproducible in series — with
+    ``COALESCE(MAX + 1, 0)``, claiming index N makes ``MAX`` equal N so ``MAX +
+    1`` is free again — and it is declared uncovered in the integration file
+    rather than faked with two connections and a sleep. Same split the earlier
+    phases settled on for the SQLSTATE translation.
+    """
+    from fastapi import HTTPException
+
+    from mobeats_kb.ports.conversation_repository_port import (
+        ConversationTurnConflictError,
+    )
+
+    calls: list[str] = []
+    conflict = ConversationTurnConflictError("two submits computed the same turn_index")
+    repo = _RecordingRepo(calls, insert_message_error=conflict)
+    uc = _make_uc(calls, result=_uc_result())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo)
+
+    assert exc_info.value.status_code == 409, (
+        f"a turn_index conflict MUST be 409, not {exc_info.value.status_code} — "
+        f"an unmapped conflict reaches the client as a 500 with a traceback"
+    )
+    assert calls[-1] == _TXN_EXIT_ERROR, (
+        "the conflicting submit MUST roll back: it wrote nothing the caller can "
+        f"observe, so no partial conversation may survive. Got {calls}"
+    )

@@ -72,3 +72,17 @@ rules:
   archive:
     - Advertir antes de mergear deltas destructivos
     - Incluir referencia a secciones del PRD implementadas
+
+# Escalonamiento del ciclo SDD por RIESGO — decidido 2026-08-21 con medicion.
+# La definicion autoritativa de los tres carriles vive en CLAUDE.md (raiz del repo),
+# que se carga en cada sesion. Aca queda el puntero para que las fases SDD lo encuentren
+# sin duplicar el contenido: duplicar es como se desincroniza.
+process_lanes:
+  authority: CLAUDE.md
+  criterion: riesgo, NO conteo de archivos (el tamano nunca escala el tier)
+  lanes:
+    chico: sin migracion, sin capability nueva, sin auth/RLS -> spec delta 1 pagina + tasks inline, apply 1 batch, 1 lente
+    medio: capability nueva o varios modulos, sin migracion ni auth -> explore corto + spec + tasks, apply 1-2 batches, 1 lente
+    grande: migracion, auth, RLS, permisos, multitenancy -> ciclo completo + 4R
+  full_suite: una vez por cambio, en la fase de gates; dentro de apply solo dirigido
+  apply_batching: por cluster de dependencias, techo ~250k tokens, con checkpoint del orquestador entre clusters
