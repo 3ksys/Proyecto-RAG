@@ -513,52 +513,17 @@ describe("ChatPanel", () => {
   });
 
   // -------------------------------------------------------------------------
-  // figma-conversation-domain slice (b), task 2.12 —
-  // new-chat-button-detaches-conversation-transitional-deviation
+  // figma-conversation-chrome, slice a, unit 1 — the "new chat" button this
+  // integration test used to click was deleted (chat-composer-drops-new-chat-
+  // button). It pinned new-chat-button-detaches-conversation-transitional-deviation
+  // (REMOVED this same slice), a REAL dependency tasks.md's file scope for unit 1
+  // did not name (only ChatComposer.tsx/.test.tsx) — confirmed by running it against
+  // the button-deleted ChatComposer and observing a genuine failure
+  // (`getByRole("button", { name: "Nuevo chat" })` found nothing) before retiring it
+  // here. The detach semantics it asserted move to the `?new=1` route intent
+  // (conversation-route-intent-resolves-panel-state), which is a later slice's
+  // route-wiring test, not this file's.
   // -------------------------------------------------------------------------
-
-  it("test_new_chat_detaches_conversation_id_instead_of_clearing_local_state", async () => {
-    const user = userEvent.setup();
-    const mutate = vi.fn();
-    mockHook({ mutate });
-    mockConversationTurns({
-      data: {
-        id: "conv-1",
-        title: "conversación activa",
-        updated_at: "2026-08-20T00:00:00Z",
-        turns: [
-          {
-            id: "turn-1",
-            turn_index: 0,
-            question: "pregunta previa",
-            answer: "respuesta previa",
-            confidence: 0.9,
-            retrieval_agreement: 0.9,
-            sources: [],
-            usage: null,
-            created_at: "2026-08-20T00:00:00Z",
-          },
-        ],
-      },
-      isLoading: false,
-    });
-    render(<ChatPanel projectId="p1" conversationId="conv-1" />);
-
-    expect(screen.getByText("pregunta previa")).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Nuevo chat" }));
-
-    // Visible history empties as a consequence of detaching the conversation.
-    expect(screen.queryByText("pregunta previa")).not.toBeInTheDocument();
-
-    await submitQuestion("pregunta después del nuevo chat");
-
-    expect(mutate).toHaveBeenCalledWith({
-      project_id: "p1",
-      question: "pregunta después del nuevo chat",
-      conversation_id: null,
-    });
-  });
 
   // -------------------------------------------------------------------------
   // figma-conversation-domain slice (b), task 2.14 —
