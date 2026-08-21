@@ -582,3 +582,220 @@ def test_no_protected_endpoint_allows_optional_project_id() -> None:
         "require() would return claims WITHOUT authorizing when project_id resolves to "
         "None. Make project_id mandatory (path param or required body field)."
     )
+
+
+# ===========================================================================
+# conversation-domain-backend (lote #2b-1), Fase 3 — U3
+#
+# Two additions, both unit-level, both about the SAME invariant seen from two
+# sides: WHO the caller is has to reach Postgres for RLS to be able to filter
+# by person, and an EMPTY caller identity has to be refused at the HTTP edge
+# instead of quietly turning into a 0-row read.
+#
+# WHY `set_tenant_guc`'s test lives in THIS file and not next to the helper:
+# `tasks.md` Fase 3 assigns it here, and the change's file ledger opens exactly
+# three files for U3 (`tenant_guc.py`, `api/dependencies/rbac.py`, and this
+# test). Its natural home would be a persistence-side unit test; the two tests
+# below are kept adjacent instead because they are the two halves of one
+# decision (design Decisions 5 and 6) and reading them together is what makes
+# the split — the GUC is set for EVERY caller including the worker, the 403 is
+# raised only at the HTTP edge — legible.
+# ===========================================================================
+
+
+class _StatementSpyConnection:
+    """Records every statement and bound-parameter dict handed to ``execute``.
+
+    Duck-typed against ``AsyncConnection``: ``set_tenant_guc`` only ever calls
+    ``await connection.execute(clause, params)``, and its parameter is typed
+    under ``TYPE_CHECKING`` only, so no real engine, driver or container is
+    needed to observe exactly what it would send.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    async def execute(self, statement: Any, parameters: Any = None) -> None:
+        self.calls.append((str(statement), parameters))
+
+
+async def test_set_tenant_guc_sets_current_user_sub_as_set_local() -> None:
+    """spec conversation-persistence §guc-app-current-user-sub-aterriza-con-politica-que-lo-consume.
+
+    `set_tenant_guc` MUST execute THREE statements, and the third MUST set
+    `app.current_user_sub` from `claims.sub`:
+
+    - via `set_config(..., true)` — the function form of SET LOCAL, so the value
+      dies with the transaction. A session-global `SET` is the R7 vector the
+      helper exists to avoid: the next request on a reused pooled connection
+      would inherit the previous caller's IDENTITY, and every conversation
+      policy compares against exactly that GUC.
+    - as a BOUND parameter. The `sub` is an issuer-controlled string; the test
+      asserts the literal never appears in the SQL text, which is what rules out
+      interpolation rather than merely preferring against it.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
+
+    sub = "auth0|owner-a-7f3d"
+    claims = Claims(
+        sub=sub,
+        org_id=str(uuid.uuid4()),
+        project_ids=(_VALID_PROJECT,),
+        roles={_VALID_PROJECT: "analyst"},
+        jti="jti-guc",
+        exp=9999999999,
+    )
+    spy = _StatementSpyConnection()
+
+    await set_tenant_guc(spy, claims)  # type: ignore[arg-type]
+
+    assert len(spy.calls) == 3, (
+        f"set_tenant_guc MUST execute THREE statements (org_id, project_ids, user_sub); "
+        f"got {len(spy.calls)}: {[sql for sql, _ in spy.calls]!r}"
+    )
+
+    user_sub_idxs = [i for i, (sql, _) in enumerate(spy.calls) if "app.current_user_sub" in sql]
+    assert user_sub_idxs == [2], (
+        f"exactly ONE statement must name app.current_user_sub, and it must be the third; "
+        f"found it at {user_sub_idxs!r} of {[sql for sql, _ in spy.calls]!r}"
+    )
+
+    third_sql, third_params = spy.calls[2]
+    assert "set_config(" in third_sql, (
+        f"the user_sub GUC MUST be set with set_config(..., true) — the SET LOCAL form. Got: {third_sql!r}"
+    )
+    assert ", true)" in third_sql, (
+        f"set_config's third argument MUST be true (SET LOCAL semantics). A global SET leaks the "
+        f"caller's identity onto the next transaction of a pooled connection (R7). Got: {third_sql!r}"
+    )
+    assert not third_sql.strip().upper().startswith("SET "), (
+        f"MUST NOT be a session-global SET statement. Got: {third_sql!r}"
+    )
+    assert third_params == {"sub": sub}, (
+        f"claims.sub MUST travel as a bound parameter named 'sub'. Got: {third_params!r}"
+    )
+    assert sub not in third_sql, (
+        f"the sub literal MUST NOT appear in the statement text (that would be string "
+        f"interpolation, not binding). Statement: {third_sql!r}"
+    )
+
+
+class _ExplodingSessionFactory:
+    """A session factory that records every call and refuses to open anything.
+
+    THE POINT OF SPYING THE FACTORY RATHER THAN THE STATEMENTS: the requirement
+    is "reject BEFORE opening the transaction", and a statement-level spy can
+    only ever prove "no business statement ran" — a weaker claim that is also
+    true when the transaction opened and rolled back empty. Calling the
+    sessionmaker is the exact moment the transaction boundary starts, so a spy
+    here proves literally what the scenario name says. It is also a UNIT test,
+    so unlike the connection-level corroboration it cannot skip itself away when
+    Docker is down.
+    """
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def __call__(self) -> object:
+        self.calls.append("session-factory-invoked")
+        raise RuntimeError("the transaction MUST NOT have been opened")
+
+
+def _app_with_session_spy(claims: Claims, spy: _ExplodingSessionFactory) -> FastAPI:
+    """Minimal app whose handler opens a transaction the way every real router does."""
+    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
+    from mobeats_kb.api.error_handlers import register_exception_handlers
+    from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+
+    test_app = FastAPI()
+    register_exception_handlers(test_app)
+
+    mock_auth = AsyncMock()
+    mock_auth.verify_token.return_value = claims
+    mock_rbac = MagicMock(spec=RbacService)
+
+    @test_app.get("/projects/{project_id}/conversations-probe")
+    async def probe(
+        project_id: str,
+        _claims: Claims = Depends(require(Action.READ)),
+        sm: Any = Depends(get_sessionmaker),
+    ) -> dict[str, Any]:
+        sm()  # the composition root's step 2 — opening the request transaction
+        return {"ok": True}
+
+    test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
+    test_app.dependency_overrides[get_sessionmaker] = lambda: spy
+    return test_app
+
+
+def test_empty_sub_claim_returns_403_before_opening_transaction() -> None:
+    """spec conversation-endpoints §guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion.
+
+    A verified token whose `sub` is the empty string MUST be refused with 403
+    problem+json, and the refusal MUST happen BEFORE the request transaction is
+    opened.
+
+    WHY THE EDGE AND NOT RLS: with an empty `sub` the policies still fail closed
+    — `NULLIF(current_setting('app.current_user_sub', true), '')` is NULL and
+    matches no row — but the caller would then see a 404 on a conversation that
+    really is theirs, or a 500 from a WITH CHECK violation on a write. Neither
+    tells the truth. The noisy failure belongs at the edge, in ONE place, so it
+    covers `/query`, the three conversation routes, and every protected endpoint
+    added later.
+
+    Same shape as the treatment `_resolve_project_id` already gives
+    `project_id=""`: a falsy identity is not "absent", it is invalid, and it is
+    refused rather than carried forward into SQL.
+    """
+    spy = _ExplodingSessionFactory()
+    claims = Claims(
+        sub="",  # the whole point
+        org_id=str(uuid.uuid4()),
+        project_ids=(_VALID_PROJECT,),
+        roles={_VALID_PROJECT: "analyst"},
+        jti="jti-empty-sub",
+        exp=9999999999,
+    )
+    client = TestClient(_app_with_session_spy(claims, spy), raise_server_exceptions=False)
+
+    resp = client.get(f"/projects/{_VALID_PROJECT}/conversations-probe", headers=_BEARER)
+
+    assert resp.status_code == 403, (
+        f"an empty `sub` claim MUST be refused with 403, got {resp.status_code}: {resp.text}"
+    )
+    assert "application/problem+json" in resp.headers.get("content-type", ""), (
+        f"the refusal MUST be RFC 7807, got content-type {resp.headers.get('content-type')!r}"
+    )
+    assert set(resp.json().keys()) == {"type", "title", "status", "detail", "instance"}
+    assert spy.calls == [], (
+        f"the transaction MUST NOT be opened before the guard rejects: the session factory was "
+        f"invoked {len(spy.calls)} time(s)"
+    )
+
+
+def test_non_empty_sub_claim_reaches_the_session_factory() -> None:
+    """Triangulation for the test above — it proves the spy is REACHABLE.
+
+    Without this companion, `spy.calls == []` would also hold if the handler
+    simply never touched the session factory, and the guard test would pass for
+    a reason that has nothing to do with the guard. Here the `sub` is non-empty,
+    so the guard MUST let the request through and the factory MUST be invoked
+    exactly once.
+    """
+    spy = _ExplodingSessionFactory()
+    claims = _claims()  # sub="user-1"
+    client = TestClient(_app_with_session_spy(claims, spy), raise_server_exceptions=False)
+
+    resp = client.get(f"/projects/{_VALID_PROJECT}/conversations-probe", headers=_BEARER)
+
+    assert spy.calls == ["session-factory-invoked"], (
+        f"a non-empty `sub` MUST pass the guard and reach the transaction boundary; "
+        f"factory calls: {spy.calls!r}"
+    )
+    # The spy raises once reached, so the response is the generic 500 — asserted
+    # so this test cannot be mistaken for a happy-path assertion.
+    assert resp.status_code == 500, (
+        f"the spy raises on purpose once reached; expected 500, got {resp.status_code}"
+    )
