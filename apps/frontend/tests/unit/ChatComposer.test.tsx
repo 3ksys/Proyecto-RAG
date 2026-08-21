@@ -168,15 +168,21 @@ describe("ChatComposer", () => {
     expect(submitBtn).not.toBeDisabled();
   });
 
-  // Spec: new-chat-button-retained-as-documented-transitional-deviation
-  // _Verificación vitest:_ test_new_chat_button_deviation_is_documented_with_todo_2b
-  it("test_new_chat_button_deviation_is_documented_with_todo_2b", () => {
+  // Spec: new-chat-button-detaches-conversation-transitional-deviation
+  // (renamed from new-chat-button-retained-as-documented-transitional-deviation)
+  // _Verificación vitest:_ test_new_chat_button_placement_deviation_reanchored_to_slice_a
+  it("test_new_chat_button_placement_deviation_reanchored_to_slice_a", () => {
     const source = readFileSync(
       resolve(__dirname, "..", "..", "components", "organisms", "ChatComposer.tsx"),
       "utf-8"
     );
 
-    expect(source).toMatch(/TODO\(#2b\)/);
+    // The TODO(#2b) item closed with this slice (handleNewChat now detaches the
+    // conversation instead of only clearing local state) — it MUST NOT remain.
+    expect(source).not.toMatch(/TODO\(#2b\)/);
+    // The placement deviation (button stays in the composer, not a sidebar) is
+    // re-declared with an explicit pointer to slice (a) as its replacement.
+    expect(source).toMatch(/slice \(a\)/);
   });
 
   it("does not render a Spinner inside the submit button while pending — it moved to ChatPanel's transcript", () => {
