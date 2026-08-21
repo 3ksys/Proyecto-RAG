@@ -118,10 +118,10 @@ Files: `apps/frontend/components/organisms/ChatComposer.tsx`,
 Files: `apps/frontend/lib/api/useConversations.ts` (new),
 `apps/frontend/tests/unit/useConversations.test.ts` (new)
 
-- [ ] 2.1 RED — `test_use_conversations_fetches_list_for_active_project`,
+- [x] 2.1 RED — `test_use_conversations_fetches_list_for_active_project`,
       `test_use_conversations_disabled_without_active_project_id` (mock `@/lib/api/client`). Run —
       confirm FAIL (module doesn't exist).
-- [ ] 2.2 GREEN — Implement per `useSources.ts`'s template: `useQuery`, key
+- [x] 2.2 GREEN — Implement per `useSources.ts`'s template: `useQuery`, key
       `["conversations", projectId]`, `enabled: !!projectId`, unwrap
       `ListConversationsResponse.conversations` (`types/api.ts:98-112`, both types already exist).
       Rerun — confirm green.
@@ -131,10 +131,10 @@ Files: `apps/frontend/lib/api/useConversations.ts` (new),
 Files: `apps/frontend/lib/api/useRenameConversation.ts` (new),
 `apps/frontend/tests/unit/useRenameConversation.test.ts` (new)
 
-- [ ] 3.1 RED — `test_use_rename_conversation_sends_patch_with_trimmed_title`,
+- [x] 3.1 RED — `test_use_rename_conversation_sends_patch_with_trimmed_title`,
       `test_use_rename_conversation_rejects_blank_title_without_a_request`,
       `test_rename_conversation_success_invalidates_conversations_query`. Run — confirm FAIL.
-- [ ] 3.2 GREEN — Implement per `useDeleteSource.ts`'s template (`useMutation` + `useQueryClient`,
+- [x] 3.2 GREEN — Implement per `useDeleteSource.ts`'s template (`useMutation` + `useQueryClient`,
       PATCH via `apiClient`, trim/blank-guard before the call, `onSuccess` invalidates
       `["conversations", projectId]`). Rerun — confirm green.
 
@@ -143,16 +143,16 @@ Files: `apps/frontend/lib/api/useRenameConversation.ts` (new),
 Files: `apps/frontend/lib/api/useQueryKnowledge.ts` (modified),
 `apps/frontend/tests/unit/lib/api/useQueryKnowledge.test.ts` (modified)
 
-- [ ] 4.1 RED — `test_query_knowledge_success_invalidates_conversations_query`: real `QueryClient`,
+- [x] 4.1 RED — `test_query_knowledge_success_invalidates_conversations_query`: real `QueryClient`,
       spy `invalidateQueries`, resolve for `project_id:'p1'`, assert a call matching
       `["conversations","p1"]`. Run — confirm FAIL (today `invalidateQueries` is never called here).
-- [ ] 4.2 GREEN — Add `useQueryClient()`; in `onSuccess`, call
+- [x] 4.2 GREEN — Add `useQueryClient()`; in `onSuccess`, call
       `queryClient.invalidateQueries({queryKey:["conversations", variables.project_id]})` alongside
       the existing `options.onSuccess?.(data)` passthrough. Rerun — confirm green.
-- [ ] 4.3 MUTATION (mandatory) — Delete the call added in 4.2, rerun 4.1 — MUST fail red (a missing
+- [x] 4.3 MUTATION (mandatory) — Delete the call added in 4.2, rerun 4.1 — MUST fail red (a missing
       invalidation is otherwise invisible: the app renders fine, only the sidebar goes stale).
       Restore.
-- [ ] 4.4 RED→GREEN — `test_conversations_prefix_invalidation_reaches_latest_query`: trigger
+- [x] 4.4 RED→GREEN — `test_conversations_prefix_invalidation_reaches_latest_query`: trigger
       invalidation THROUGH 4.2's `onSuccess` call site, not by calling `invalidateQueries` directly
       in the test (a direct call only proves TanStack's own default prefix matching and passes
       vacuously on day one). Assert a cached `["conversations","p1","latest"]` query goes stale.
@@ -163,14 +163,14 @@ Files: `apps/frontend/lib/api/useQueryKnowledge.ts` (modified),
 Files: `apps/frontend/components/molecules/AppNav.tsx` (modified),
 `apps/frontend/tests/unit/AppNav.test.tsx` (modified)
 
-- [ ] 5.1 RED — `test_app_nav_icon_only_hides_label_text_but_keeps_accessible_name`,
+- [x] 5.1 RED — `test_app_nav_icon_only_hides_label_text_but_keeps_accessible_name`,
       `test_app_nav_default_rendering_unchanged_without_icon_only_prop`. Run — confirm the first
       FAILS (`iconOnly` doesn't exist).
-- [ ] 5.2 GREEN — Add `iconOnly?: boolean` (default `false`); visually hide each label (e.g.
+- [x] 5.2 GREEN — Add `iconOnly?: boolean` (default `false`); visually hide each label (e.g.
       `sr-only`) while keeping `NavItem.label` as the accessible name; reuse the existing
       `aria-current` exclusivity logic unchanged (`AppNav.tsx:77-80,96`) — no new component. Rerun
       — confirm green.
-- [ ] 5.3 MUTATION (mandatory) — Force the label to always render regardless of `iconOnly`
+- [x] 5.3 MUTATION (mandatory) — Force the label to always render regardless of `iconOnly`
       (simulate "fails open"). Rerun 5.1's first test — MUST fail red (proves the assertion catches
       a label that leaked into the rail and would break its layout unnoticed). Restore.
 
