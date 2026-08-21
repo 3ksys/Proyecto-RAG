@@ -18,6 +18,21 @@ Cada consulta en `/query` se persiste como un turno en una conversación, con du
 
 ### Added
 
+**Ingesta — Markdown y decompresión segura de OOXML**
+
+- `text/markdown` (`ingest-markdown-json-and-decompression-bound`) aliasea el `TXTParser` existente sin nueva clase ni dependencia. La sintaxis markdown **no** se strippea.
+- `archive-decompression-bound` — bound compartido y format-agnostic que rechaza archivos OOXML (DOCX hoy) cuya decompresión acumulada cruza un cap configurable, ejecutado **antes** de que `python-docx` o sus sucesores materialicen el contenido. Cierra `RISK-002-CAP`: un zip bomb a 100 MiB de decompresión desde un upload de 5 MiB de brutos, vivo en producción antes de este cambio, ahora rechazado en 100 ms de lectura gobernada (no materialización completa).
+
+**Ingesta — JSON con cuatro capas de acotación de memoria**
+
+`application/json` (`ingest-json-source-type`) — aplanado por key-path (`ruta.de.clave: valor`), acotado en **cuatro** sitios de asignación:
+1. Pre-parse: cap de bytes brutos (6 MiB, derivado de amplificación estructural ~45x en lista anidada).
+2. Flatten: contador independiente de bytes de prefijo de key-path (rechaza ataques de nesting profundo + claves gigantes).
+3. Flatten: contador de hojas (máximo 500.000 por documento).
+4. Flatten: bytes de salida flatteneada (16 MiB).
+
+Un intento anterior de este mismo formato escaló en review: sus caps de hojas y bytes de salida eran ciegos a otra forma de ataque — el prefijo del key-path se construía fuera de presupuesto, acumulando 100 niveles vivos en stack. Medido: 24,89 MiB de upload con una sola hoja daban 1331 MiB de pico. Esta entrega incluye la corrección: los cuatro caps son estructuralmente visibles, todos los ataques conocidos se rechazan antes de su worst-case.
+
 **Persistencia — conversaciones con RLS de dos ejes**
 
 Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` bajo RLS de dos ejes (org/persona). Dos políticas en cada tabla, FK compuesta de tres columnas, índice de actividad `(org_id, owner_sub, project_id, updated_at DESC)`, trigger de `updated_at` con guarda recursión, y grants sin DELETE (borrado diferido). Tests de comportamiento verifican aislamiento: dos organizaciones, dos dueños en misma org, insert con dueño ajeno, y GUC ausente/vacío. La capacidad es **nueva** — ningún dato previo, downgrade acepta pérdida declarada.
@@ -38,6 +53,8 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 
 ### Security
 
+- **OOXML zip-bomb (`RISK-002-CAP`):** `archive-decompression-bound` rechaza cualquier archivo OOXML cuya decompresión acumulada cruza el cap (100 MiB por defecto), antes de materializar el archivo en memoria. Ataca el vector: un zip pequeño (5 MiB) que descomprime a órdenes de magnitud más (100+ MiB) cuando `python-docx` intenta abrirlo. La lectura gobernada aborta al instant de cruzar el cap, sin esperar a acabar de leer todos los miembros.
+- **JSON memory amplification (cuatro capas):** pre-parse input byte cap (6 MiB) rechaza documentos que amplifican ~45x en parse, bounds independientes en construcción de prefijo, conteo de hojas y bytes de salida previenen acumulación de stack / multiplicación de output. Un documento que pasa los cuatro caps garantiza que peak de worker no cruza 300 MiB.
 - **RLS dual-axis cierre:** un turno sin su conversación es imposible (FK compuesta), un turno ajeno es invisible (política sobre dos ejes), un insert con dueño ajeno es rechazado por `WITH CHECK`.
 - **Boundary guard:** `sub` vacío es 403 antes de abrir transacción, fail-closed que espeja el patrón de `project_id` ausente.
 - **Conversation invisible:** 404 no 403, indistinguible de inexistente, sin oráculo de existencia.

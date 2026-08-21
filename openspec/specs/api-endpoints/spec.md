@@ -477,6 +477,24 @@ An uploaded file's name MUST be sanitized (Unicode NFD-normalized, diacritics st
 
 ---
 
+### Requirement: markdown-uploads-accepted
+
+Once `text/markdown` is registered in the parser registry, `POST /projects/{project_id}/sources/upload` MUST accept it like any other registered content type (previously returned 415), and `GET /projects/{project_id}/sources/formats` MUST list it with its label and extension — with zero code changes to either endpoint, per the existing registry-driven requirements.
+
+#### Scenario: a markdown upload is now accepted instead of rejected
+
+- GIVEN an analyst-authorized request with a `.md` file and `content_type: text/markdown`
+- WHEN `POST .../sources/upload` is called
+- THEN the response is 201 with `source_id`, `job_id`, `status: "queued"` (previously 415)
+
+#### Scenario: /formats lists the new entry
+
+- GIVEN a caller with at least `Action.READ` on the project
+- WHEN `GET .../sources/formats` is called
+- THEN the response includes an entry for `text/markdown`, with a label and extensions
+
+---
+
 ### Requirement: supported-formats-endpoint
 
 `GET /projects/{project_id}/sources/formats` MUST require `Action.READ` and return `200 {formats: [{content_type, label, extensions}], max_bytes}`. The `formats` list MUST be derived from the parser registry — it MUST NOT be hardcoded in this endpoint or duplicated from any other list, so adding a supported format elsewhere requires no change here.
