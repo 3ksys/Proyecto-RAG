@@ -38,4 +38,34 @@ describe("deriveQueryPhase", () => {
       deriveQueryPhase({ historyLength: 3, isPending: true })
     ).toBe("processing");
   });
+
+  // figma-conversation-domain, slice b, task 1.3 — history-loading-phase-suppresses-empty-state
+  it("test_history_loading_phase_suppresses_empty_state", () => {
+    expect(
+      deriveQueryPhase({
+        historyLength: 0,
+        isPending: false,
+        isHistoryLoading: true,
+      })
+    ).toBe("loading");
+  });
+
+  it("test_at_most_one_role_status_element_while_pending", () => {
+    // Re-verified for "loading": historyLength irrelevant, isPending false,
+    // isHistoryLoading true must still resolve to a single-status phase.
+    expect(
+      deriveQueryPhase({
+        historyLength: 0,
+        isPending: false,
+        isHistoryLoading: true,
+      })
+    ).toBe("loading");
+    expect(
+      deriveQueryPhase({
+        historyLength: 3,
+        isPending: false,
+        isHistoryLoading: false,
+      })
+    ).toBe("answered");
+  });
 });
