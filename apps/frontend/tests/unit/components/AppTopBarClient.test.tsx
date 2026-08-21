@@ -16,20 +16,51 @@
  * Same singleton-store convention as `tests/unit/lib/auth/AuthGuard.test.tsx` /
  * `useCan.hook.test.tsx` (direct `authStore.setState`/`setSession`, no mock).
  *
- * Spec requirement: navbar-replaces-legacy-header
+ * figma-conversation-chrome, slice a, unit 9 (navbar-conversation-title-renders-in-
+ * left-slot): `AppTopBarClient` now reads `usePathname()` (mirroring
+ * `AppSidebarClient`'s own `isChatRoute` gate for the same `/chat` prefix) and only
+ * composes `ConversationTitleClient` into `AppTopBar.leftSlot` on a conversation
+ * route. `usePathname`/`useSearchParams` are `vi.hoisted` mocks (same pattern as
+ * `AppSidebarClient.test.tsx`) defaulting to `"/"` and an empty query string, so
+ * every pre-existing test below keeps passing unmodified. `useLatestConversation` is
+ * mocked too, since `ConversationTitleClient` renders for real here — this file only
+ * mocks the DATA hook, not the component, per the codebase's established convention.
+ *
+ * Spec requirement: navbar-replaces-legacy-header, navbar-conversation-title-renders-in-left-slot
  */
 
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import { projectStore } from "@/stores/projectStore";
 import { AppTopBarClient } from "@/components/organisms/AppTopBarClient";
 import { makeJwt } from "@/tests/unit/helpers/jwt";
+import { useLatestConversation } from "@/lib/api/useLatestConversation";
+
+const { mockUsePathname, mockUseSearchParams } = vi.hoisted(() => ({
+  mockUsePathname: vi.fn<() => string>(() => "/"),
+  mockUseSearchParams: vi.fn<() => URLSearchParams>(() => new URLSearchParams()),
+}));
+
+vi.mock("next/navigation", () => ({
+  usePathname: () => mockUsePathname(),
+  useSearchParams: () => mockUseSearchParams(),
+}));
+
+vi.mock("@/lib/api/useConversations");
+vi.mock("@/lib/api/useLatestConversation");
+vi.mock("@/lib/api/useRenameConversation");
 
 beforeEach(() => {
   sessionStorage.clear();
   authStore.setState({ accessToken: null, claims: null, status: "anon" });
   projectStore.setState({ activeProjectId: null });
+  mockUsePathname.mockReturnValue("/");
+  mockUseSearchParams.mockReturnValue(new URLSearchParams());
+  vi.mocked(useLatestConversation).mockReturnValue({
+    data: null,
+    isLoading: false,
+  } as unknown as ReturnType<typeof useLatestConversation>);
 });
 
 // Scenario: el navbar renderiza el literal de rol existente del usuario autenticado
@@ -76,5 +107,41 @@ describe("AppTopBarClient", () => {
 
     expect(screen.getByText("Zeus")).toBeInTheDocument();
     expect(screen.queryByText(/^Rol:/)).not.toBeInTheDocument();
+  });
+
+  it("test_navbar_left_slot_renders_conversation_title_on_a_conversation_route: leftSlot receives ConversationTitleClient on a /chat route, not on an unrelated one", () => {
+    projectStore.getState().setActiveProjectId("p-1");
+    vi.mocked(useLatestConversation).mockReturnValue({
+      data: {
+        id: "c-1",
+        title: "Acordes de guitarra",
+        updated_at: "2026-08-21T10:00:00Z",
+        message_count: 2,
+      },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useLatestConversation>);
+    mockUsePathname.mockReturnValue("/chat");
+
+    render(<AppTopBarClient />);
+
+    expect(screen.getByText("Acordes de guitarra")).toBeInTheDocument();
+  });
+
+  it("does not render a conversation title outside a conversation route", () => {
+    projectStore.getState().setActiveProjectId("p-1");
+    vi.mocked(useLatestConversation).mockReturnValue({
+      data: {
+        id: "c-1",
+        title: "Acordes de guitarra",
+        updated_at: "2026-08-21T10:00:00Z",
+        message_count: 2,
+      },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useLatestConversation>);
+    mockUsePathname.mockReturnValue("/sources");
+
+    render(<AppTopBarClient />);
+
+    expect(screen.queryByText("Acordes de guitarra")).not.toBeInTheDocument();
   });
 });
