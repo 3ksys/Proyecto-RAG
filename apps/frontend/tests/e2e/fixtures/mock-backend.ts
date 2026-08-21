@@ -1,11 +1,14 @@
 // mock-backend.ts — Playwright route interceptors for the backend API.
 //
 // Used by E2E tests to avoid running the real backend.
-// Intercepts POST /query and POST /projects/{id}/sources with fixed responses
-// matching the frozen backend contract (QueryResponse, CreateSourceResponse).
+// Intercepts POST /query, POST /projects/{id}/sources, and the two conversation
+// GET routes with fixed responses matching the frozen backend contract
+// (QueryResponse, CreateSourceResponse, ListConversationsResponse,
+// ConversationDetail).
 //
 // Spec: MOCK BACKEND — intercept the API calls with page.route
 // Frozen contract: query.py (QueryResponse), sources.py (CreateSourceResponse)
+// Req: e2e-mock-backend-stubs-conversation-routes
 
 import { Page } from "@playwright/test";
 
@@ -14,6 +17,8 @@ export interface QueryMockOptions {
   sources?: Array<{ source_url: string; chunk_index: number }>;
   confidence?: number | null;
   status?: string;
+  conversation_id?: string;
+  message_id?: string;
 }
 
 export interface SourceMockOptions {
@@ -37,6 +42,8 @@ export async function mockQueryEndpoint(
     sources = [{ source_url: "s3://mobeats-kb/teoria-musical.pdf", chunk_index: 2 }],
     confidence = 0.82,
     status = "ok",
+    conversation_id = "conv-mock-001",
+    message_id = "msg-mock-001",
   } = options;
 
   await page.route("**/query", async (route, request) => {
@@ -44,7 +51,14 @@ export async function mockQueryEndpoint(
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ answer, sources, confidence, status }),
+        body: JSON.stringify({
+          answer,
+          sources,
+          confidence,
+          status,
+          conversation_id,
+          message_id,
+        }),
       });
     } else {
       await route.continue();
@@ -75,4 +89,100 @@ export async function mockSourcesEndpoint(
       await route.continue();
     }
   });
+}
+
+export interface ConversationMockOptions {
+  conversationId?: string;
+  title?: string;
+  conversations?: Array<{
+    id: string;
+    title: string;
+    updated_at: string;
+    message_count: number;
+  }>;
+  turns?: Array<{
+    id: string;
+    turn_index: number;
+    question: string;
+    answer: string | null;
+    confidence: number | null;
+    retrieval_agreement: number | null;
+    sources: Array<{ source_url: string; chunk_index: number }>;
+    usage: unknown;
+    created_at: string;
+  }>;
+}
+
+// mockConversationEndpoints — intercepts the two conversation GET routes ChatPanel
+// depends on (figma-conversation-domain slice b):
+//   GET /projects/{id}/conversations        (useLatestConversation, resume-latest)
+//   GET /projects/{id}/conversations/{cid}  (useConversationTurns, history load)
+// Fixture shapes match ListConversationsResponse / ConversationDetail (types/api.ts).
+// Registered as ONE handler per route since Playwright matches the LAST-registered
+// handler for a given URL pattern first; a route without a query string (the detail
+// GET) still matches "**/projects/*/conversations/*", so the list route (with a `?`)
+// must be distinguishable by pattern, not registration order alone.
+export async function mockConversationEndpoints(
+  page: Page,
+  options: ConversationMockOptions = {}
+): Promise<void> {
+  const {
+    conversationId = "conv-mock-001",
+    title = "Conversación mock",
+    conversations = [
+      {
+        id: conversationId,
+        title,
+        updated_at: new Date().toISOString(),
+        message_count: 0,
+      },
+    ],
+    turns = [],
+  } = options;
+
+  // Shared handler for both conversation GET routes — dispatches on the URL's
+  // pathname (list vs detail) rather than relying on Playwright's glob dialect for
+  // the distinction between a query string and a `/{id}` path segment.
+  const handleConversationsRequest: Parameters<Page["route"]>[1] = async (
+    route,
+    request
+  ) => {
+    if (request.method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    const url = new URL(request.url());
+    // Path after "/conversations": "" (list) or "/{conversationId}" (detail).
+    const afterConversations = url.pathname.split("/conversations")[1] ?? "";
+    const isDetail = afterConversations.replace(/^\/+/, "").length > 0;
+
+    if (isDetail) {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          id: conversationId,
+          title,
+          updated_at: new Date().toISOString(),
+          turns,
+        }),
+      });
+    } else {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ conversations }),
+      });
+    }
+  };
+
+  // List route: "**/projects/*/conversations*" — "*" excludes "/", which is exactly
+  // right here since the list URL's only suffix is a query string (no more slashes).
+  await page.route("**/projects/*/conversations*", handleConversationsRequest);
+  // Detail route: one more required path segment (the conversation id) — "*" alone
+  // would NOT match past the "/" before it, so this needs its own pattern.
+  await page.route(
+    "**/projects/*/conversations/*",
+    handleConversationsRequest
+  );
 }
