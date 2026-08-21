@@ -1,0 +1,62 @@
+/**
+ * ConversationListItem.tsx — Pure molecule component.
+ *
+ * Renders a single conversation row for the sidebar's `tipo=Agente de Soporte`
+ * variant (`AppSidebarClient.tsx`, figma-conversation-chrome slice a, unit 7): a
+ * link to `/chat/{id}` showing the conversation's title truncated to exactly one
+ * line, with a selected-state treatment for the row matching the active route's
+ * conversation id. Pure — no hooks, no store reads, no HTTP calls; the caller
+ * supplies `isSelected` already resolved (mirrors `AppNav`'s own purity boundary).
+ *
+ * Selected state reuses `AppNav`'s existing active pair (`bg-accent/20
+ * text-foreground`, `AppNav.tsx`) composited over the sidebar's own `bg-card`
+ * (`AppSidebar.tsx`) — the same composite already pinned by the live contrast
+ * test (`frontend-design-system` spec,
+ * `test_appnav_active_state_composited_pair_meets_contrast_ratio`,
+ * `token-contrast.test.ts`). No new token, no new contrast case is introduced
+ * here. Unlike `AppNav`, each row's id is unique, so there is no aria-current
+ * exclusivity ambiguity to resolve — `isSelected` maps directly to
+ * `aria-current="page"`.
+ *
+ * `title` renders VERBATIM, including the backend's literal fallback string
+ * ("Untitled conversation", `conversation_title.py:57`, emitted when the first
+ * question was blank or whitespace-only). This is a DECLARED DEVIATION
+ * (conversation-title-fallback-renders-verbatim-english-declared-deviation), not
+ * an oversight: this component cannot import a Python constant, so re-coining a
+ * Spanish translation client-side (matching the exact string, then swapping in
+ * Spanish copy) would look correct today and then fail silently the moment the
+ * backend constant changes — a string-equality coupling no compiler or test
+ * enforces. Rendering verbatim keeps one source of truth.
+ *
+ * Spec requirement: sidebar-agente-de-soporte-variant-renders-conversation-list,
+ * conversation-title-fallback-renders-verbatim-english-declared-deviation
+ */
+
+import Link from "next/link";
+import { cn } from "@/lib/utils";
+
+interface ConversationListItemProps {
+  /** Conversation id — used both as the route target and the selection key. */
+  id: string;
+  /** Rendered verbatim, including the backend's literal fallback string. */
+  title: string;
+  /** Whether this row's id matches the active route's conversation id. */
+  isSelected: boolean;
+}
+
+export function ConversationListItem({ id, title, isSelected }: ConversationListItemProps) {
+  return (
+    <Link
+      href={`/chat/${id}`}
+      aria-current={isSelected ? "page" : undefined}
+      className={cn(
+        "block w-full truncate rounded-md px-3 py-2 text-left text-sm",
+        isSelected
+          ? "bg-accent/20 text-foreground font-semibold"
+          : "text-nav-foreground/70 hover:text-foreground hover:bg-accent/10"
+      )}
+    >
+      {title}
+    </Link>
+  );
+}
