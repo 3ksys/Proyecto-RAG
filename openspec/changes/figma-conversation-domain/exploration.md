@@ -315,23 +315,93 @@ elige un `project_id` inventado de un carácter y lo guarda en `projectStore`. #
 por `activeProjectId`, así que heredaría ese id basura. Sigue diferible como change propio; anotar
 este segundo síntoma en el follow-up.
 
-## 9. Huecos de Figma que necesitan cuota
+## 9. Huecos de Figma — CORREGIDO 2026-08-21
 
-El XML crudo demuestra el hueco: sidebar y navbar aparecen en las 5 pantallas ÚNICAMENTE como
-`<instance>` SIN HIJOS — `<instance id="1873:18636" name="sidebar-consultas" x="0" y="0"
-width="309" height="916" />` y `<instance id="1873:20220" name="navbar" x="24" y="16" width="1572"
-height="54" />`. Cero geometría interna de las dos piezas centrales del lote.
+> **La versión anterior de esta sección era falsa y bloqueó el slice (a) sin motivo.** Se conserva
+> el error abajo porque explica cómo se produjo. Verificado consultando el archivo real
+> (`fileKey 7325bmdNoMfqj4s4vtkvyV`), no el dump.
 
-Falta, con el nodo a consultar: ancho exacto del riel y del panel (`1080:21062`; el contexto dice
-"~50px"/"~259px" con tilde explícita); fondo activo del icono del riel — token, radio y tamaño de
-caja (`1080:21062`; hoy sólo hay prosa derivada del render, y `no-hardcoded-colors.test.ts` es un
-gate); separador entre `+ Nueva consulta` y la lista; tipografía y tratamiento del label de
-sección (comparar contra `AppSidebar.tsx:43`); truncado de títulos (¿una línea con ellipsis o dos
-con clamp? cambia el alto de fila); geometría interna del navbar `tipo=solo nombre` (`1873:17397`)
-y **sobre todo QUÉ CONTIENE EL DROPDOWN** — hoy es conjetura; geometría interna de `tipo=editar
-nombre` (`1875:20292`): ancho del input, token del borde, si hay botones de confirmar/cancelar o
-se confirma con Enter/blur; estado vacío de la lista (ningún frame lo muestra; puede no existir en
-el archivo); estado activo/seleccionado de una fila de la lista.
+### El error: se acusó al diseño de lo que era una limitación del instrumento
+
+La sección afirmaba: *"El XML crudo demuestra el hueco: sidebar y navbar aparecen ÚNICAMENTE como
+`<instance>` SIN HIJOS — cero geometría interna de las dos piezas centrales del lote"*, y concluía
+que era *"un hueco real, no una falla de lectura"*.
+
+No se sigue. Contado sobre
+`openspec/changes/archive/figma-support-agent-migration/reference/figma-metadata-raw.xml`:
+
+| Elemento | Total | Self-closing |
+|---|---|---|
+| `<instance>` | 70 | **70** |
+| `<frame>` | 62 | **0** |
+
+`get_metadata` **no desciende dentro de instancias de componente** — su documentación dice que
+devuelve node IDs, tipos, posiciones y tamaños, nada más. Los internos viven en la definición del
+componente. La ausencia era uniforme en toda una categoría, y eso acusa al instrumento; si
+reflejara el diseño, algunas instancias tendrían hijos y algunos frames no.
+
+**Regla general:** ausencia uniforme en una categoría ⇒ revisar la herramienta. Ausencia dispersa
+⇒ revisar el contenido. Y no declarar un bloqueo por tercero sin haber usado el instrumento que sí
+ve el dato (`get_design_context` o un screenshot del nodo).
+
+### Resuelto — 6 de los 9 ítems eran legibles todo el tiempo
+
+Evidencia: screenshots de los nodos.
+
+- **Riel y panel** (`1873:18636`): rail de iconos + separador vertical + panel, `309×916`.
+- **Fondo activo del icono del riel**: caja redondeada con fondo elevado, visible en el render.
+  Los valores exactos de token y radio salen de `get_design_context` sobre el nodo, no de prosa.
+- **Label de sección**: `AGENTE DE SOPORTE`, mayúsculas con tracking, tratamiento atenuado.
+- **Truncado de títulos**: **una línea con elipsis**, no dos con clamp. Resuelve la duda sobre el
+  alto de fila.
+- **Navbar `tipo=solo nombre`** (`1873:17397`): título a la izquierda **con chevron**, bloque de
+  usuario (rol + avatar) a la derecha. Contenido en los dos extremos, que es la razón por la que el
+  `leftSlot` necesita `mr-auto` y no `justify-between`.
+- **Navbar `tipo=editar nombre`** (`1875:20292`): input con borde visible y cursor dentro del
+  título, **sin botones de confirmar/cancelar** ⇒ se confirma con Enter o blur. Contesta la
+  pregunta textual de la versión anterior.
+
+Además, relevante para D4: **`+ Nueva consulta` existe en el diseño del sidebar**, así que la
+acción que reemplaza al `＋ Nuevo chat` no es conjetura.
+
+### Sigue abierto — 3 ítems, y son los que esta sección ya dudaba
+
+1. **Qué contiene el dropdown** del navbar `tipo=solo nombre`. El chevron está colapsado en ese
+   frame; el menú abierto tiene que vivir en otro nodo o no existir. Es el único con peso real para
+   el chrome.
+2. **Estado vacío de la lista.** Ningún frame lo muestra.
+3. **Estado activo/seleccionado de una fila.** Ninguna fila aparece resaltada en el render.
+
+### Sobre el ancho del sidebar: 309 es correcto (corrección de una corrección)
+
+Una revisión intermedia de este documento afirmó que el sidebar medía `312` y no `309`. **Era
+falso.** El `312` salía de las dimensiones del PNG que devuelve `get_screenshot`, que incluye unos
+3px renderizados FUERA de los límites del frame.
+
+La medida de layout es `309`, y es consistente en las cuatro instancias del sidebar de los cuatro
+estados (`1873:18636`, `1873:18654`, `1873:18720`, `1873:18763`). Además el frame vecino
+(`modelo - pregunta - checklist`) arranca en `x=308`, o sea 1px de solape: hay un borde.
+
+**Regla:** las dimensiones del PNG de un screenshot NO son la especificación de layout. Un stroke o
+un efecto se rinden fuera del frame y inflan el bitmap. Para una medida que va a un spec, usar
+`get_metadata` (o `get_design_context`), nunca el tamaño de la imagen.
+
+### El dropdown NO está diseñado — verificado estructuralmente
+
+Los 4 estados de `tus consultas` (`1873:18619`, `1873:18637`, `1873:18655`, `1873:18676`) y
+`renombrar - tus consultas` (`1873:18721`) usan cada uno una instancia DISTINTA de navbar
+(`1873:20220`, `1885:20833`, ..., `1875:20241`, `1875:20303`) y **ninguno contiene un menú
+expandido** como hijo ni como overlay. Sumado a que el inventario de 7 variantes de navbar no
+incluye ninguna de tipo "dropdown abierto", la conclusión es que el chevron existe como afordancia
+y **su contenido no está diseñado**.
+
+Esto NO se concluyó buscando nodos llamados "dropdown" o "menú" — esa búsqueda sería inválida por
+la misma ceguera a instancias descrita arriba. Se concluyó recorriendo la estructura de los frames,
+que sí exponen sus hijos.
+
+Queda como pregunta para diseño, y es la ÚNICA con peso real para el chrome del slice (a). Un
+camino que no requiere esperar: especificar el slice sin el menú — el chevron puede quedar fuera de
+alcance o inerte hasta que exista — en vez de bloquear el lote entero por una afordancia.
 
 Ya está fijo y no hay que volver a preguntar: geometría del shell (navbar `x=24, y=16, 1572×54`;
 sidebar `309×916`), inventario de las 7 variantes de navbar con node-ids y tamaños, los 4 estados
