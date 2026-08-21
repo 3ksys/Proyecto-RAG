@@ -159,3 +159,130 @@ class TestQueryResponseRetrievalAgreement:
         description = (field.description or "").lower()
         assert "retrieval" in description or "fusion" in description
         assert "does not measure answer correctness" in description
+
+
+class TestQueryRequestConversationId:
+    """The optional ``conversation_id`` INPUT field (task 6.1, spec `post-query`).
+
+    Two properties, and the second one is the reason a bare ``str | None`` is not
+    enough on its own: the spec says the field "MUST ser un UUID valido; un valor
+    mal formado MUST responder 422". Without validation at the edge, a malformed
+    value reaches ``WHERE id = :conversation_id``, asyncpg fails to coerce it, and
+    the caller gets a 500 with a traceback instead of a 422.
+    """
+
+    def test_query_request_conversation_id_defaults_to_none(self) -> None:
+        """Additive field — every existing caller that omits it keeps working."""
+        from mobeats_kb.api.schemas.query import QueryRequest
+
+        req = QueryRequest(project_id="proj-1", question="what is a chord?")
+        assert req.conversation_id is None
+
+    def test_query_request_accepts_a_canonical_uuid_conversation_id(self) -> None:
+        from mobeats_kb.api.schemas.query import QueryRequest
+
+        cid = "11111111-1111-1111-1111-111111111111"
+        req = QueryRequest(project_id="proj-1", question="q", conversation_id=cid)
+        assert req.conversation_id == cid
+
+    def test_query_request_conversation_id_stays_a_string_not_a_uuid_object(self) -> None:
+        """The declared type is ``str | None`` (task 6.1), so the router can hand the
+        value straight to the port without an extra ``str()`` and the OpenAPI type
+        stays ``string`` for every existing client."""
+        from mobeats_kb.api.schemas.query import QueryRequest
+
+        cid = "11111111-1111-1111-1111-111111111111"
+        req = QueryRequest(project_id="proj-1", question="q", conversation_id=cid)
+        assert isinstance(req.conversation_id, str)
+
+    def test_query_request_rejects_a_malformed_conversation_id(self) -> None:
+        """A non-UUID value MUST be refused at the edge (422), never forwarded to SQL."""
+        import pytest as _pytest
+        from pydantic import ValidationError
+
+        from mobeats_kb.api.schemas.query import QueryRequest
+
+        with _pytest.raises(ValidationError) as exc_info:
+            QueryRequest(project_id="proj-1", question="q", conversation_id="not-a-uuid")
+        assert "conversation_id" in str(exc_info.value)
+
+    def test_query_request_rejects_an_empty_conversation_id(self) -> None:
+        """An empty string is NOT the same as "absent": absent means "start a new
+        conversation", while "" is a client bug that would otherwise reach SQL."""
+        import pytest as _pytest
+        from pydantic import ValidationError
+
+        from mobeats_kb.api.schemas.query import QueryRequest
+
+        with _pytest.raises(ValidationError):
+            QueryRequest(project_id="proj-1", question="q", conversation_id="")
+
+    def test_query_request_accepts_a_non_canonical_uuid_spelling(self) -> None:
+        """DECLARED, not accidental: an unhyphenated or upper-case spelling of a real
+        id is accepted, because asyncpg normalizes a UUID client-side before the
+        comparison and the row still matches. It is safe here for one specific
+        reason — the canonical id handed back to the client is ALWAYS the
+        ``id::text`` read back from the database (``find_own`` /
+        ``RETURNING id::text``, RISK-001), never this raw string echoed."""
+        from mobeats_kb.api.schemas.query import QueryRequest
+
+        req = QueryRequest(
+            project_id="proj-1", question="q", conversation_id="11111111111111111111111111111111"
+        )
+        assert req.conversation_id == "11111111111111111111111111111111"
+
+
+class TestQueryResponseConversationFields:
+    """``conversation_id`` and ``message_id`` on the OUTPUT (task 6.2).
+
+    Additive with a ``None`` default for schema compatibility, but the CONTRACT is
+    stronger than the type: a 200 always populates both, including the turn whose
+    ``answer`` is null.
+    """
+
+    def test_query_response_conversation_fields_default_to_none(self) -> None:
+        from mobeats_kb.api.schemas.query import QueryResponse
+
+        resp = QueryResponse(answer="a", sources=[], status="ok")
+        assert resp.conversation_id is None
+        assert resp.message_id is None
+
+    def test_query_response_round_trips_both_new_ids(self) -> None:
+        from mobeats_kb.api.schemas.query import QueryResponse
+
+        resp = QueryResponse(
+            answer="a",
+            sources=[],
+            status="ok",
+            conversation_id="11111111-1111-1111-1111-111111111111",
+            message_id="22222222-2222-2222-2222-222222222222",
+        )
+        data = resp.model_dump()
+        assert data["conversation_id"] == "11111111-1111-1111-1111-111111111111"
+        assert data["message_id"] == "22222222-2222-2222-2222-222222222222"
+
+    def test_query_response_serializes_absent_new_ids_as_null_not_omitted(self) -> None:
+        from mobeats_kb.api.schemas.query import QueryResponse
+
+        data = QueryResponse(answer="a", sources=[], status="ok").model_dump()
+        assert "conversation_id" in data
+        assert "message_id" in data
+        assert data["conversation_id"] is None
+        assert data["message_id"] is None
+
+    def test_pydantic_stub_status_default_survives_the_new_fields(self) -> None:
+        """The ``not_implemented_until_b5`` default is a MODEL default and MUST stay
+        exactly where it is (pinned twice: ``test_query_schema.py`` above and
+        ``test_endpoint_schemas.py::test_query_response_defaults_contract``).
+
+        It is ALSO the phase's sharpest trap: the handler overrides it with
+        ``status="ok"``, so a return path that forgets ``status`` answers 200 with a
+        body claiming the endpoint is not implemented — and this default-shape test
+        keeps passing, because it tests the MODEL. The handler-side assertion lives
+        in ``tests/unit/test_query_router_conversation.py``.
+        """
+        from mobeats_kb.api.schemas.query import QueryResponse
+
+        assert QueryResponse().status == "not_implemented_until_b5"
+        assert QueryResponse().conversation_id is None
+        assert QueryResponse().message_id is None

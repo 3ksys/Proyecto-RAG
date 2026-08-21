@@ -443,6 +443,24 @@ async def seeded_query(owner_engine_url_query: str) -> dict[str, Any]:
         ids["chunk_b_id"] = chunk_b_id
         ids["source_url_b"] = f"https://example.com/org-b/{source_b}/doc.pdf"
 
+    # A REAL project row of org-A with NO chunks (#2b-1). Needed because
+    # `/query` now INSERTs into `conversations`, whose
+    # `FOREIGN KEY (project_id, org_id) REFERENCES projects(id, org_id)` requires
+    # the project to EXIST — the same FK `sources` and `chunks` have carried since
+    # `20260605_0001`. The no-context test used to stand in a random UUID for
+    # "a project with no chunks"; that shortcut only worked while nothing wrote a
+    # row referencing `projects`.
+    async with engine.begin() as conn:
+        empty_proj_a = str(uuid.uuid4())
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_A}
+        )
+        await conn.execute(
+            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            {"id": empty_proj_a, "org": _ORG_A, "n": "Org A project with no chunks"},
+        )
+        ids["empty_proj_a"] = empty_proj_a
+
     await engine.dispose()
     return ids
 
@@ -737,14 +755,22 @@ def test_query_without_context_returns_no_info_declaration_and_zero_confidence(
     from mobeats_kb.api.main import app
 
     auth_adapter = _build_real_auth_adapter()
-    # Use org_a but a DIFFERENT project ID that has no chunks
-    # Create a standalone project with no chunks by using the seeded org but different proj_id
-    # The token has access to proj_a but we query a totally empty project (proj_a has chunks,
-    # so we use a separate org seeded with proj_b from seeded_query but token org_a)
-    # Actually, simpler: use seeded proj_a but force a different project_id in the request body
-    # that does not exist in the DB → 0 rows.
-    nonexistent_proj = str(uuid.uuid4())
-    token = _mint_token(make_jwt_token, _ORG_A, nonexistent_proj)
+    # An org-A project that EXISTS as a row and has NO chunks — which is what this
+    # test's name and docstring have always claimed to exercise.
+    #
+    # It used to send a random UUID that existed nowhere. That produced 0 chunks
+    # for the right reason and 200 for the wrong one: nothing in the request wrote
+    # a row referencing `projects`. Since #2b-1, `/query` INSERTs into
+    # `conversations`, whose `FOREIGN KEY (project_id, org_id)` refuses a project
+    # that does not exist, so the shortcut turned this into a 500.
+    #
+    # DECLARED CONSEQUENCE, not a regression introduced here: a `project_id`
+    # present in the caller's claims but ABSENT from `projects` (a stale token for
+    # a deleted project) now fails the FK on `/query`. `sources` and `chunks` have
+    # carried the identical FK since `20260605_0001`, so `POST /sources` has always
+    # behaved this way; `/query` is now consistent with it rather than novel.
+    empty_proj = seeded_query["empty_proj_a"]
+    token = _mint_token(make_jwt_token, _ORG_A, empty_proj)
     app_sm = async_sessionmaker(
         create_async_engine(app_engine_url_query, poolclass=sa.pool.NullPool),
         expire_on_commit=False,
@@ -754,7 +780,7 @@ def test_query_without_context_returns_no_info_declaration_and_zero_confidence(
     try:
         resp = client.post(
             "/query",
-            json={"project_id": nonexistent_proj, "question": "Anything?"},
+            json={"project_id": empty_proj, "question": "Anything?"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
