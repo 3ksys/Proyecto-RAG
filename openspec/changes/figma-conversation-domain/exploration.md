@@ -348,8 +348,7 @@ ve el dato (`get_design_context` o un screenshot del nodo).
 
 Evidencia: screenshots de los nodos.
 
-- **Riel y panel** (`1873:18636`): rail de iconos + separador vertical + panel. El nodo mide
-  **`312×916`**, no `309×916` — ver la corrección de dato abajo.
+- **Riel y panel** (`1873:18636`): rail de iconos + separador vertical + panel, `309×916`.
 - **Fondo activo del icono del riel**: caja redondeada con fondo elevado, visible en el render.
   Los valores exactos de token y radio salen de `get_design_context` sobre el nodo, no de prosa.
 - **Label de sección**: `AGENTE DE SOPORTE`, mayúsculas con tracking, tratamiento atenuado.
@@ -373,11 +372,36 @@ acción que reemplaza al `＋ Nuevo chat` no es conjetura.
 2. **Estado vacío de la lista.** Ningún frame lo muestra.
 3. **Estado activo/seleccionado de una fila.** Ninguna fila aparece resaltada en el render.
 
-### Corrección de un dato que estaba en "ya está fijo"
+### Sobre el ancho del sidebar: 309 es correcto (corrección de una corrección)
 
-El ancho del sidebar figuraba como `309` en la lista de lo que no había que volver a preguntar. El
-nodo real mide **312**. Probablemente un borde, pero estaba declarado como cerrado y no coincide:
-antes de usar `309` en un spec, confirmarlo contra el nodo.
+Una revisión intermedia de este documento afirmó que el sidebar medía `312` y no `309`. **Era
+falso.** El `312` salía de las dimensiones del PNG que devuelve `get_screenshot`, que incluye unos
+3px renderizados FUERA de los límites del frame.
+
+La medida de layout es `309`, y es consistente en las cuatro instancias del sidebar de los cuatro
+estados (`1873:18636`, `1873:18654`, `1873:18720`, `1873:18763`). Además el frame vecino
+(`modelo - pregunta - checklist`) arranca en `x=308`, o sea 1px de solape: hay un borde.
+
+**Regla:** las dimensiones del PNG de un screenshot NO son la especificación de layout. Un stroke o
+un efecto se rinden fuera del frame y inflan el bitmap. Para una medida que va a un spec, usar
+`get_metadata` (o `get_design_context`), nunca el tamaño de la imagen.
+
+### El dropdown NO está diseñado — verificado estructuralmente
+
+Los 4 estados de `tus consultas` (`1873:18619`, `1873:18637`, `1873:18655`, `1873:18676`) y
+`renombrar - tus consultas` (`1873:18721`) usan cada uno una instancia DISTINTA de navbar
+(`1873:20220`, `1885:20833`, ..., `1875:20241`, `1875:20303`) y **ninguno contiene un menú
+expandido** como hijo ni como overlay. Sumado a que el inventario de 7 variantes de navbar no
+incluye ninguna de tipo "dropdown abierto", la conclusión es que el chevron existe como afordancia
+y **su contenido no está diseñado**.
+
+Esto NO se concluyó buscando nodos llamados "dropdown" o "menú" — esa búsqueda sería inválida por
+la misma ceguera a instancias descrita arriba. Se concluyó recorriendo la estructura de los frames,
+que sí exponen sus hijos.
+
+Queda como pregunta para diseño, y es la ÚNICA con peso real para el chrome del slice (a). Un
+camino que no requiere esperar: especificar el slice sin el menú — el chevron puede quedar fuera de
+alcance o inerte hasta que exista — en vez de bloquear el lote entero por una afordancia.
 
 Ya está fijo y no hay que volver a preguntar: geometría del shell (navbar `x=24, y=16, 1572×54`;
 sidebar `309×916`), inventario de las 7 variantes de navbar con node-ids y tamaños, los 4 estados
