@@ -12,7 +12,45 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
-_Sin cambios sin liberar._
+**Conversaciones — memoria de consultas por persona**
+
+Cada consulta en `/query` se persiste como un turno en una conversación, con dueño individual y aislamiento RLS por persona y proyecto. El listado ordena por actividad (último turno), el detalle acota la ventana de turnos, y el renombrado es trivial. La mitad backend de esta capacidad cierra con la migración de dos tablas (`conversations` y `conversation_messages`) en RLS de dos ejes (organización y persona), un tercer GUC (`app.current_user_sub`), y adaptador de persistencia puro alineado con el patrón de puertos establecido.
+
+### Added
+
+**Persistencia — conversaciones con RLS de dos ejes**
+
+Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` bajo RLS de dos ejes (org/persona). Dos políticas en cada tabla, FK compuesta de tres columnas, índice de actividad `(org_id, owner_sub, project_id, updated_at DESC)`, trigger de `updated_at` con guarda recursión, y grants sin DELETE (borrado diferido). Tests de comportamiento verifican aislamiento: dos organizaciones, dos dueños en misma org, insert con dueño ajeno, y GUC ausente/vacío. La capacidad es **nueva** — ningún dato previo, downgrade acepta pérdida declarada.
+
+**API — tres rutas anidadas de conversación**
+
+`GET /projects/{id}/conversations` (listado por actividad), `GET /projects/{id}/conversations/{id}` (detalle con ventana de turnos), `PATCH /projects/{id}/conversations/{id}` (renombrado). Las tres autorizan con `Action.READ` — el título no es conocimiento compartido del proyecto, y RLS cierra por `owner_sub`. Composition root: `require()` → `set_tenant_guc()` (ahora tres GUCs) → adaptador por-request → operación.
+
+**POST /query — persistencia en transacción viva**
+
+`POST /query` gana `conversation_id` opcional en entrada. Sin él, nace conversación; con él, turno se agrega. Título derivado de la **primera** pregunta sin LLM, truncado con reglas exactas (≤80 caracteres, elipsis adentro, palabra completa si cabe). Turno guarda `question`, `answer` (nullable), dos campos de confianza `confidence` y `retrieval_agreement`, `sources` y `usage`. Las escrituras (crear conversación, insertar turno, `UPDATE updated_at` del padre) corren en la **misma transacción**, en ese orden al final. Si el pipeline RAG falla, turno se persiste con `answer=NULL` y es reintentable. Errores de persistencia rechazan con error, no con 200 falso.
+
+### Changed
+
+**Requirement `post-query` en `api-endpoints`** — amplía payload y salida con `conversation_id` y `message_id`, reconcilia el stub de B3 con la respuesta real de B5.
+
+**Requirement `router-composition-root-set-tenant-guc-antes-de-retrieval` en `query-answering`** — expande la secuencia de 7 a 11 pasos, suma guarda de `sub` vacío en borde, resolución de `conversation_id` bajo RLS ANTES de retrieval, y persistencia de turno en la transacción viva con touch explícito del padre.
+
+### Security
+
+- **RLS dual-axis cierre:** un turno sin su conversación es imposible (FK compuesta), un turno ajeno es invisible (política sobre dos ejes), un insert con dueño ajeno es rechazado por `WITH CHECK`.
+- **Boundary guard:** `sub` vacío es 403 antes de abrir transacción, fail-closed que espeja el patrón de `project_id` ausente.
+- **Conversation invisible:** 404 no 403, indistinguible de inexistente, sin oráculo de existencia.
+
+### Known Issues
+
+- **W1** — `aggregate_guard` fail-open puede emitir 500 en vez de respuesta degradada; diferido a diseño separado.
+- **W2** — sin `DELETE` grant ni endpoint de borrado; conversaciones sobreviven purga de fuente; acoplado a decisión de producto abierta.
+- **W7** — conflicto de `turn_index` devuelve 409 con detail opaco; no es reproducible en serie, diferido a paginación por cursor.
+- **H16** — spec cita `NULLIF` como defensa única de `sub` vacío; `CHECK (owner_sub <> '')` la cierra de forma independiente. Cosmético: requirement se cumple; redacción de precisión pendiente.
+- **W8** — un `project_id` presente en los claims pero ausente de `projects` ahora viola la FK compuesta en el `INSERT`, o sea **500 después de pagar la generación completa**, donde antes había 200 sin contexto. Es la modalidad de falla que el defecto de `authStore` del frontend puede provocar desde el cliente.
+- **S2** — escritura muerta en `api/routers/query.py:253`: `conversation_id` se asigna y se sobrescribe más abajo sin leerse en el medio. Es la única asignación que no proviene de la base, en un archivo cuyos comentarios repiten que el id debe ser siempre el leído de la fila.
+- **S3** — `question` no tiene cota de longitud y ahora se persiste de forma durable **incluso cuando la generación falla**. Cualquier llamador con el rol mínimo puede escribir texto de tamaño arbitrario sin pagar coste de LLM. Clasificado SUGGESTION en el ledger; vale revisar esa clasificación, porque es un vector de abuso de recursos, no sólo una imprecisión.
 
 ## [0.12.0] - 2026-08-18
 
