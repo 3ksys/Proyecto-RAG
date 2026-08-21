@@ -108,10 +108,14 @@ owns but has no corresponding spec operation (`frontend-design-system` has no de
 Files: `apps/frontend/components/organisms/ChatComposer.tsx`,
 `apps/frontend/tests/unit/ChatComposer.test.tsx`
 
-- [ ] 1.1 RED — In `ChatComposer.test.tsx`, replace the assertion pinning "＋ Nuevo chat" presence
+- [x] 1.1 RED — In `ChatComposer.test.tsx`, replace the assertion pinning "＋ Nuevo chat" presence
       with `test_chat_composer_does_not_render_new_chat_button` (no element with that text/name).
       Run the focused command — confirm FAIL (button still renders).
-- [ ] 1.2 GREEN — Delete the button and its handler from `ChatComposer.tsx`. Rerun — confirm green.
+- [x] 1.2 GREEN — Delete the button and its handler from `ChatComposer.tsx`. Rerun — confirm green.
+      Discovered scope beyond this unit's file list (see apply-progress.md): `ChatPanel.tsx`
+      passed `onNewChat`/`canClear` to `ChatComposer`, and `ChatPanel.test.tsx` had its own
+      integration test clicking the button — both retired/fixed in the same batch, confirmed by a
+      real RED against the button-deleted component before being touched.
 
 ## Unit 2 — `useConversations` list hook (op 3)
 
@@ -179,10 +183,10 @@ Files: `apps/frontend/components/molecules/AppNav.tsx` (modified),
 Independent. Files: `apps/frontend/components/molecules/ConversationListItem.tsx` (new),
 `apps/frontend/tests/unit/components/ConversationListItem.test.tsx` (new)
 
-- [ ] 6.1 RED — `test_conversation_list_item_truncates_title_to_one_line`,
+- [x] 6.1 RED — `test_conversation_list_item_truncates_title_to_one_line`,
       `test_conversation_list_item_selected_state_matches_active_conversation_id`,
       `test_conversation_list_item_renders_fallback_title_verbatim_in_english`. Run — confirm FAIL.
-- [ ] 6.2 GREEN — One-line ellipsis truncation; selected row uses `AppNav`'s existing
+- [x] 6.2 GREEN — One-line ellipsis truncation; selected row uses `AppNav`'s existing
       `bg-accent/20 text-foreground` over `bg-card` pair (already pinned by the live contrast test,
       `frontend-design-system:116-120` — no new token, no new contrast case); renders `title`
       verbatim including the `"Untitled conversation"` fallback. Rerun — confirm green.
@@ -194,7 +198,7 @@ Depends on: 2, 5, 6. Files: `apps/frontend/components/organisms/AppSidebar.tsx` 
 `apps/frontend/tests/unit/AppSidebar.test.tsx` (modified),
 `apps/frontend/tests/unit/components/AppSidebarClient.test.tsx` (modified)
 
-- [ ] 7.1 RED (new only) — Add to `AppSidebarClient.test.tsx`:
+- [x] 7.1 RED (new only) — Add to `AppSidebarClient.test.tsx`:
       `test_app_sidebar_client_renders_agente_de_soporte_variant_under_chat_route`,
       `test_sidebar_renders_empty_state_when_list_resolved_and_empty`,
       `test_sidebar_does_not_render_empty_state_while_loading`,
@@ -202,14 +206,18 @@ Depends on: 2, 5, 6. Files: `apps/frontend/components/organisms/AppSidebar.tsx` 
       `test_sidebar_agente_de_soporte_variant_shows_no_backoffice_destinations`,
       `test_chat_module_rail_shows_both_icons_active_when_hrefs_collide` (op 14 — re-exercises
       `aria-current-exclusivity` against the new rail, does not modify it). Run — confirm FAIL.
-- [ ] 7.2 GREEN — In `AppSidebarClient.tsx`: select variant by `usePathname()` (`/chat` → Agente de
+      Plus one extra test (row selection vs. route, needed to satisfy this operation's own MUST
+      clause) — see apply-progress.md. Note: `AppSidebar.test.tsx` was NOT modified — all new
+      assertions landed in `AppSidebarClient.test.tsx` per this task's own instruction; its 3
+      pre-existing tests were re-run unmodified as 7.3's regression net.
+- [x] 7.2 GREEN — In `AppSidebarClient.tsx`: select variant by `usePathname()` (`/chat` → Agente de
       Soporte), call `useConversations(activeProjectId)`, gate empty/loading/unresolved as three
       distinct states, render `ConversationListItem` rows + `+ Nueva consulta` → `/chat?new=1`. In
       `AppSidebar.tsx`: add rail + vertical separator + panel, "AGENTE DE SOPORTE" label (same
       treatment as "TUS MÓDULOS", `AppSidebar.tsx:43-45`); re-scope the `inicio` variant's
       exclusivity comment to name the invariant it protects (no backoffice destinations) rather
       than absolute list exclusivity. Rerun 7.1 — confirm green.
-- [ ] 7.3 REGRESSION — Confirm the 3 pre-existing `sidebar-consultas-shell` scenarios
+- [x] 7.3 REGRESSION — Confirm the 3 pre-existing `sidebar-consultas-shell` scenarios
       (`test_sidebar_consultas_renders_inicio_variant`,
       `test_sidebar_module_links_render_for_recognized_role`,
       `test_sidebar_module_links_fail_closed_for_unrecognized_role`) still pass unchanged — these
