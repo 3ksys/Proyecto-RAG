@@ -12,9 +12,9 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
-**Conversaciones — memoria de consultas por persona**
+**Conversaciones — memoria de consultas por persona (backend y frontend)**
 
-Cada consulta en `/query` se persiste como un turno en una conversación, con dueño individual y aislamiento RLS por persona y proyecto. El listado ordena por actividad (último turno), el detalle acota la ventana de turnos, y el renombrado es trivial. La mitad backend de esta capacidad cierra con la migración de dos tablas (`conversations` y `conversation_messages`) en RLS de dos ejes (organización y persona), un tercer GUC (`app.current_user_sub`), y adaptador de persistencia puro alineado con el patrón de puertos establecido.
+Cada consulta en `/query` se persiste como un turno en una conversación, con dueño individual y aislamiento RLS por persona y proyecto. El listado ordena por actividad (último turno), el detalle acota la ventana de turnos, y el renombrado es trivial. Backend: migración de dos tablas (`conversations` y `conversation_messages`) en RLS de dos ejes (organización y persona), un tercer GUC (`app.current_user_sub`), adaptador de persistencia puro alineado con el patrón de puertos, tres rutas de lectura de conversación (`GET /projects/{id}/conversations`, detail y PATCH para renombrado). Frontend (slice b): `ChatPanel` acepta `conversationId` opcional; al montar resuelve la más reciente vía lista ordenada por `updated_at DESC`; cada turno persiste con `id: string` (no `Date.now()`); la carga de historial tiene su propia fase `"loading"` distinta de `"empty"` y `"processing"`; `/query` request y response portan `conversation_id` y `message_id`; el voto de feedback persiste en memoria durante la sesión de panel, con desviación declarada: recarga pierde el voto pero preserva el answer.
 
 ### Added
 

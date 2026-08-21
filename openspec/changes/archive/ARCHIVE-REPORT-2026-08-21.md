@@ -168,3 +168,68 @@ Esto documenta que JSON fue originalmente parte de este cambio, pero fue descope
 - `ingest-markdown-json-and-decompression-bound`: `text-parsers` delta (1 ADDED + 1 MODIFIED), `archive-decompression-bound` nueva (1), `api-endpoints` delta (1 ADDED). Total: 4 requisitos.
 - `ingest-json-source-type`: `text-parsers` delta (2 ADDED), `json-ingestion-memory-bound` nueva (5). Total: 7 requisitos.
 - **Gran total: 11 requisitos nuevos / modificados en esta ejecución de archivado.**
+
+---
+
+## Cambio archivado 3: `figma-conversation-domain` (slice b — historial cargado desde servidor)
+
+**Capability afectada:** `chat-query` (MODIFIED, un requirement RENAMED + 5 MODIFIED + 11 ADDED).
+
+### Qué se hizo
+
+Un delta spec de 1 capability fue sincronizado a `openspec/specs/chat-query/spec.md` sin requisitos perdidos:
+
+- **`chat-query`** — MODIFIED capability:
+  - 1 requirement RENAMED: `new-chat-button-retained-as-documented-transitional-deviation` → `new-chat-button-detaches-conversation-transitional-deviation` (cambió la semántica del botón de "limpiar estado local" a "desasociar conversación activa")
+  - 5 requirements MODIFIED (todos ya existentes en la spec, re-sincronizados):
+    1. `render-answer-y-sources-como-citaciones` — actualiza referencias de `SourceCitation` (componente eliminado sin consumidores) a `CitationChip` e `SourceGroupList` (componentes shipeados)
+    2. `aggregate-refusal-renderiza-rechazo-con-badge-neutral` — actualiza texto de `SourceCitation` a vocabulario actual
+    3. `caso-sin-contexto-renderiza-answer-backend-con-badge-gris-o-rojo` — idem
+    4. `e2e-flujo-chat-completo-analyst` — actualiza aserción de `SourceCitation` a drawer/pill
+    5. (Nota de testing) — corrige ejemplo de E2E para referir al drawer en vez de `SourceCitation` directo
+  - 11 requirements ADDED (nuevos):
+    1. `conversation-turns-load-from-server-on-mount` — `ChatPanel` carga turnos del servidor al montar
+    2. `query-request-response-carries-conversation-and-message-id` — request/response portan ids
+    3. `bare-chat-resumes-latest-conversation` — `/chat` sin id resume la más reciente
+    4. `history-loading-phase-suppresses-empty-state` — nueva fase "loading" en `QueryPhase`
+    5. `turn-conflict-shows-generic-toast-and-refetches` — manejo de 409 en race de `turn_index`
+    6. `single-query-client-for-app` — un único `QueryClient` raíz, sin provider anidado en `/chat`
+    7. `answer-feedback-persists-in-memory-only-declared-deviation` — desviación declarada: voto se pierde en recarga
+    8. `null-answer-turn-renders-retry-affordance` — turno con `answer === null` renderiza retry
+    9. `types-api-includes-conversation-and-query-identity-fields` — tipos TS para `Conversation{Detail,Turn}`
+    10. `e2e-mock-backend-stubs-conversation-routes` — mock E2E intercepta rutas de historial
+    11. `chat-page-comment-does-not-claim-removed-search-capability` — docblock de `/chat` corregido (VER-007)
+
+### Conteo final
+
+- **Delta:** 1 RENAMED + 5 MODIFIED + 11 ADDED = 17 cambios a requirements
+- **Spec destino después del merge:** `chat-query` pasa de 23 a 34 requirements (23 existentes - 1 renombrado + 11 nuevos = 33 requerimientos únicos; el renombrado cuenta como 1)
+- **Merge verificado:** cada requirement del delta está presente en la spec destino (comparación visual, no automática)
+
+### Decisiones en el merge
+
+1. **RENAME requirement:** Se reemplazó enteramente el bloque del requirement antiguo con el nuevo, preservando historia en el texto "(previously: ...)" dentro del requirement. Este patrón ya existía en la spec.
+
+2. **5 MODIFIED requirements:** Los bloques `render-answer-y-sources-como-citaciones`, `aggregate-refusal-renderiza-rechazo-con-badge-neutral`, `caso-sin-contexto-renderiza-answer-backend-con-badge-gris-o-rojo`, `e2e-flujo-chat-completo-analyst` y la "Nota de testing" fueron reemplazados por sus versiones updater del delta, que incorporan correcciones de vocabulario y referencias a los componentes reales (`CitationChip`, `SourceGroupList`) en lugar del componente eliminado (`SourceCitation`).
+
+3. **11 ADDED requirements:** Se insertaron al final de la sección `## Requirements`, tras la nota de reconciliación backend-vs-contrato. Cada uno incluye enumeración de escenarios, lo que requiere del diff que sea mayor pero es la forma autorizada de representar requisitos en esta spec.
+
+4. **Nota deliberadamente no tocada:** El requirement `e2e-regression-gate-against-pre-change-control` (lines 668-708 pre-merge) contiene dos referencias a `SourceCitation` en líneas 675 y 693, explícitamente marcadas en el delta como "intentionally left untouched" porque es una puerta histórica cerrada de la slice #2a (`figma-support-agent-migration`, archivada el 2026-08-20) con su propia nota "Resultado registrado al archivar". Reescribir un requirement cerrado falsificaría su registro; el fix de staleness en `render-answer-y-sources-como-citaciones` y `e2e-flujo-chat-completo-analyst` es suficiente para hacer la spec actual precisa.
+
+### CHANGELOG
+
+Se extendió `[Unreleased]` agregando "Conversaciones — memoria de consultas por persona (frontend)" a la línea existente de backend, documentando la capacidad completa (backend + slice b del frontend). Se mantuvo la lista existente de 7 `Known Issues` (W1, W2, W7, W8, S2, S3, H16).
+
+### Archivos cambiados
+
+- `openspec/specs/chat-query/spec.md` — merge de delta
+- `CHANGELOG.md` — extensión de entrada `[Unreleased]`
+- Este archivo — anexo de `figma-conversation-domain`
+
+### Observación IDs de Engram (para trazabilidad)
+
+- Proposal (slice b): #2126
+- Spec delta: #2134
+- Tasks: #2136
+- Verify-report: proporcionado en la descripción de la tarea (42/42 tasks completadas, lint/typecheck/vitest green, coverage 92.09%)
+- Archive-report: será guardado en Engram como `sdd/figma-conversation-domain/archive-report`
