@@ -38,12 +38,14 @@ import type { QueryResponse } from "@/types/api";
 // Helpers
 // ---------------------------------------------------------------------------
 
-function makeWrapper() {
-  const queryClient = new QueryClient({
-    defaultOptions: { mutations: { retry: false } },
-  });
+function makeWrapper(queryClient?: QueryClient) {
+  const client =
+    queryClient ??
+    new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
   return ({ children }: { children: React.ReactNode }) =>
-    React.createElement(QueryClientProvider, { client: queryClient }, children);
+    React.createElement(QueryClientProvider, { client }, children);
 }
 
 const MOCK_RESPONSE: QueryResponse = {
@@ -95,6 +97,77 @@ describe("useQueryKnowledge", () => {
       },
       expect.any(Number)
     );
+  });
+
+  // figma-conversation-chrome, slice a, unit 4 — conversation-mutations-
+  // invalidate-sidebar-list-query. Before this test, invalidateQueries
+  // existed only for ["sources", ...] keys anywhere in the tree
+  // (useDeleteSource.ts:81,85, useUploadSource.ts:107,111); a brand-new
+  // conversation never reached the sidebar without this.
+  it("test_query_knowledge_success_invalidates_conversations_query", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(queryClient),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "¿qué es un acorde?",
+        conversation_id: null,
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["conversations", "p1"] })
+    );
+  });
+
+  // Task 4.4 — the prefix invalidation MUST reach useLatestConversation's
+  // cached query (["conversations", projectId, "latest"]) too, under
+  // TanStack Query's default non-exact key matching. This asserts through
+  // the real onSuccess call site (useQueryKnowledge's own invalidation),
+  // never by calling invalidateQueries directly — a direct call would only
+  // prove TanStack's own prefix matching and pass vacuously regardless of
+  // whether useQueryKnowledge invalidates anything at all.
+  it("test_conversations_prefix_invalidation_reaches_latest_query", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { mutations: { retry: false } },
+    });
+    queryClient.setQueryData(["conversations", "p1", "latest"], {
+      id: "conv-1",
+      title: "Existing conversation",
+      updated_at: "2026-08-21T10:00:00Z",
+      message_count: 1,
+    });
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(queryClient),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "¿qué es un acorde?",
+        conversation_id: null,
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(
+      queryClient.getQueryState(["conversations", "p1", "latest"])?.isInvalidated
+    ).toBe(true);
   });
 
   // Task 2.4 — /query has its own SLA-derived tier (design.md D1: 15x the
