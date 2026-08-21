@@ -7,6 +7,29 @@ task. `guards` below = `tests/unit/token-ledger.test.ts`, `tests/unit/no-light-m
 `tests/unit/token-contrast.test.ts`, `tests/unit/components/text-field.test.tsx` — include them in
 every targeted vitest run.
 
+
+## Delivery: 4 chained slices (decided 2026-08-21)
+
+The tasks phase forecast ~1750-2000 authored lines and proposed 7 chained PRs. The user chose a
+chain; it is grouped into FOUR slices rather than seven, because seven review cycles for a single
+reviewer costs more than it protects.
+
+| Slice | Units | Delivers |
+|---|---|---|
+| 1 | 2, 3, 4, 5 | list + rename hooks, the sidebar invalidation, `AppNav` icon-only mode |
+| 2 | 6, 7, **1** | list-item molecule, sidebar variant composition, THEN delete `＋ Nuevo chat` |
+| 3 | 8, 9, 10 | `AppTopBar.leftSlot`, conversation title, inline rename edges |
+| 4 | 11, 12, 13 | `chat/[conversationId]` route, E2E, text-field debt |
+
+### Correction to the unit ordering — do not revert it
+
+Unit 1 (delete `＋ Nuevo chat`) is listed with NO dependencies. That is true of the code and FALSE
+of the product: landing it before the sidebar's `+ Nueva consulta` exists leaves the user with no
+way to start a new conversation at all. It is therefore scheduled INSIDE slice 2, after unit 7.
+
+This is the same hazard slice (b)'s D4 avoided when it kept the button and changed only its
+semantics. A dependency graph built from imports does not see it; only the product does.
+
 ## Review Workload Forecast
 
 | Field | Value |
