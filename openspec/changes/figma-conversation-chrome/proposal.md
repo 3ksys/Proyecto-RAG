@@ -306,15 +306,15 @@ slice (b) behaviour exactly.
 
 ## Success criteria
 
-- [ ] Entering `/chat` shows your conversations in the sidebar, most recent first, one line each.
-- [ ] Clicking a row opens `/chat/{id}` and renders that transcript; the row is visibly selected.
-- [ ] `+ Nueva consulta` gives a blank composer, and the conversation appears in the list right
+- [x] Entering `/chat` shows your conversations in the sidebar, most recent first, one line each.
+- [x] Clicking a row opens `/chat/{id}` and renders that transcript; the row is visibly selected.
+- [x] `+ Nueva consulta` gives a blank composer, and the conversation appears in the list right
       after the first answer — without a reload.
-- [ ] Renaming from the navbar commits on Enter and on blur, cancels on Escape, and never sends an
+- [x] Renaming from the navbar commits on Enter and on blur, cancels on Escape, and never sends an
       empty title.
-- [ ] A project with no conversations shows the empty state — and never shows it while loading.
-- [ ] `＋ Nuevo chat` is gone from the composer and no requirement still names it.
-- [ ] `npm run test`, `typecheck`, `lint` green; `test:e2e` failures for `/chat` ≤ the recorded
+- [x] A project with no conversations shows the empty state — and never shows it while loading.
+- [x] `＋ Nuevo chat` is gone from the composer and no requirement still names it.
+- [x] `npm run test`, `typecheck`, `lint` green; `test:e2e` failures for `/chat` ≤ the recorded
       control, with no new failure (`chat-query:668-689`).
 
 ## Resolved decisions

@@ -328,7 +328,7 @@ to drop if the user disagrees it belongs in this slice.
 - [x] 12.2 GREEN — Add a PATCH branch to the existing
       `page.route("**/projects/*/conversations/*", ...)` handler in `mock-backend.ts`, returning a
       fixed conversation payload with the new title. Rerun — confirm green.
-- [ ] 12.3 GATE — NOT run in this batch, deliberately: the orchestrator runs the full
+- [x] 12.3 GATE — NOT run in this batch, deliberately: the orchestrator runs the full
       `npm run test:e2e` control once, after this slice (explicit instruction for this batch). A
       FOCUSED regression check of `analyst-flow.spec.ts` was run instead (see apply-progress.md):
       confirms the PATCH addition introduces no new failures, and reproduces exactly the 3
@@ -364,8 +364,33 @@ Files: `apps/frontend/components/ui/text-field.tsx` (modified),
 
 ## Full-suite gate (once, per repo convention)
 
-- [ ] G.1 `npm run test:coverage` (statements/branches/functions/lines ≥ gate; branches is
+- [x] G.1 `npm run test:coverage` (statements/branches/functions/lines ≥ gate; branches is
       tightest at ~5-point margin — every new `if`/ternary in Units 4, 7, 9, 10, 11 needs a test on
       both branches).
-- [ ] G.2 `npm run typecheck`, `npm run lint` green.
-- [ ] G.3 `npm run test:e2e` full run (see 12.3).
+- [x] G.2 `npm run typecheck`, `npm run lint` green.
+- [x] G.3 `npm run test:e2e` full run (see 12.3).
+
+### Gate results, run by the orchestrator 2026-08-21
+
+Ticked against OBSERVED output, never against expectation:
+
+- **G.1** `npm run test:coverage` — 78 files, 696 tests passed, 2 skipped (both pre-existing
+  documented `it.skip`). Coverage statements 92.82%, branches 86.79%, functions 93.84%,
+  lines 94.62% — all above the 80% thresholds AND all above the pre-change baseline, so the new
+  code is genuinely covered rather than diluting the ratio.
+- **G.2** `npm run typecheck` 0 errors; `npm run lint` exit 0 with two PRE-EXISTING
+  `react-hooks/exhaustive-deps` warnings on `projectIds`, verified not introduced by this change
+  (the diff does not touch that initialization) but now mirrored into the new route file.
+- **G.3 / 12.3** full Playwright suite — 4 failed, 14 passed. The 4 are exactly the documented
+  control set: 3 in `analyst-flow.spec.ts`, 1 in `viewer-flow.spec.ts`, all the
+  `getByRole("combobox")` defect that predates this change (`bca8fdc`). ZERO new E2E failures.
+
+Two things the full-suite gate caught that no targeted run could, both fixed rather than silenced
+(commit `4c7cc9b`): shell tests throwing `No QueryClient set` once the sidebar mounted three real
+hooks, and a stale assertion that became false through a legitimate behaviour change.
+
+Orchestrator error worth recording: the first E2E run showed SEVEN failures and was nearly
+attributed to this change. Three were self-inflicted — the app was built WITHOUT
+`NEXT_PUBLIC_E2E_TEST`, which Next inlines at BUILD time, not runtime, so `window.__authStore`
+never existed. What settled it was Playwright's page snapshot showing the shell rendering
+correctly: the failure was not a crash. Rebuilt with the flag, the count returned to the control 4.
