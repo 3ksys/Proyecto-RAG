@@ -1,0 +1,353 @@
+{
+  "purpose": "The single denominator for 'percent of the Figma migration done'. Every batch report computes its percentage from THIS file, so the number cannot drift between reports. Enumerated from the live Figma file on 2026-08-22, not from the repo's roadmap prose -- the roadmap listed 5 batches and omitted the `login` section entirely.",
+  "figma": {
+    "file_key": "7325bmdNoMfqj4s4vtkvyV",
+    "page": "902:11743",
+    "sections_total": 7,
+    "note": "The repo's own reference doc (figma-shell-home-migration/reference/figma-frames.md) catalogued only the `inicio` section. The other six were enumerated by querying the page directly."
+  },
+  "weighting": {
+    "rationale": "Equal weight per frame would misreport progress: a 1920x1964 role-detail page is not the same work as a 348x36 tooltip. Weights are crude on purpose -- their only job is to keep the percentage honest about effort rather than counting frames.",
+    "full_page": {
+      "points": 3,
+      "criterion": "width >= 1920 -- a whole screen"
+    },
+    "panel_or_modal": {
+      "points": 2,
+      "criterion": "width 300-700 -- drawer, modal, popover, sidebar variant"
+    },
+    "fragment": {
+      "points": 1,
+      "criterion": "row, tooltip, chip, small symbol, navbar variant"
+    },
+    "defer_to_consumer_note": "An explicit boolean, NOT inferred from the note prose. The first version of figma-progress.py matched a phrase in `note` and found only 1 of the 4 navbar variants, because three of them say 'same as F.32' instead of repeating the sentence. Structure belongs in a field; prose is for humans."
+  },
+  "out_of_scope": {
+    "login_section": {
+      "id": "906:21519",
+      "frames": 5,
+      "reason": "Excluded by the user on 2026-08-22: authentication moves to Google Workspace, so these screens will not be migrated as designed. Revisit only if that decision changes.",
+      "frame_ids": [
+        "906:21520",
+        "906:21547",
+        "906:21567",
+        "906:21604",
+        "906:21623"
+      ]
+    }
+  },
+  "batches": [
+    {
+      "id": "F",
+      "name": "Deferred pieces from the already-migrated sections",
+      "section": "1873:17415 (inicio)",
+      "items": [
+        {
+          "ref": "F.25",
+          "frame": null,
+          "name": "Conversation chevron menu + delete wiring",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "in_progress",
+          "note": "UNDESIGNED in Figma (conversation-hard-delete/proposal.md:41-44). Visual language derived from `Opciones proyecto` 1873:17598; semantics defined by us. Backend endpoints already shipped."
+        },
+        {
+          "ref": "F.26",
+          "frame": "1873:18821",
+          "name": "compartir chat - modal (state 1)",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending",
+          "blocked_by": "needs a users/recipients endpoint that does not exist"
+        },
+        {
+          "ref": "F.27",
+          "frame": "1873:18841",
+          "name": "compartir chat - modal (state 2)",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending",
+          "blocked_by": "same as F.26"
+        },
+        {
+          "ref": "F.28",
+          "frame": "1873:18817",
+          "name": "toast compartido",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending",
+          "note": "No toast primitive exists in the app at all; ChatPanel.tsx:412-420 has only an ad hoc inline alert."
+        },
+        {
+          "ref": "F.29",
+          "frame": "1873:18802",
+          "name": "proyecto bloqueado - tooltip",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending",
+          "blocked_by": "Project entity has no status field; GET /projects returns only id+name"
+        },
+        {
+          "ref": "F.30",
+          "frame": "1873:18819",
+          "name": "Opciones proyecto - popover (compact)",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending"
+        },
+        {
+          "ref": "F.31",
+          "frame": "1873:18820",
+          "name": "Opciones proyecto - popover (wide)",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending"
+        },
+        {
+          "ref": "F.32",
+          "frame": "1873:17360",
+          "name": "navbar tipo=con proyecto y nombre",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending",
+          "note": "Build with the batch that consumes it -- a variant with no consuming route is dead code, and this repo already paid for that once with SourceCitation.",
+          "defer_to_consumer": true
+        },
+        {
+          "ref": "F.33",
+          "frame": "1873:17376",
+          "name": "navbar tipo=solo proyecto",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending",
+          "note": "same as F.32",
+          "defer_to_consumer": true
+        },
+        {
+          "ref": "F.34",
+          "frame": "1882:20426",
+          "name": "navbar tipo=titulo y bajada",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending",
+          "note": "same as F.32",
+          "defer_to_consumer": true
+        },
+        {
+          "ref": "F.35",
+          "frame": "1882:20532",
+          "name": "navbar tipo=titulo y back",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending",
+          "note": "same as F.32",
+          "defer_to_consumer": true
+        }
+      ]
+    },
+    {
+      "id": "B",
+      "name": "Asistente de Proyecto",
+      "section": "909:21855",
+      "roadmap_batch": 3,
+      "items": [
+        {
+          "ref": "B.1",
+          "frame": "909:22129",
+          "name": "tus consultas - empty / project picker",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending",
+          "note": "913:22233 is structurally IDENTICAL in metadata; the real difference may be the sidebar variant instance (1108:14039 vs 1080:21063), neither of which matches a known symbol variant. Confirm with get_design_context before deciding whether this is one state or two."
+        },
+        {
+          "ref": "B.2",
+          "frame": "916:22428",
+          "name": "tus consultas - loading",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending",
+          "note": "question bubble + spinner + 'Procesando...'"
+        },
+        {
+          "ref": "B.3",
+          "frame": "916:22612",
+          "name": "tus consultas - answered",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending",
+          "note": "Cheapest of the three: the answer block's feedback row is AnswerFeedbackControls.tsx and the fragment row is the SourcesDrawer entry point -- both already built."
+        },
+        {
+          "ref": "B.4",
+          "frame": "922:12697",
+          "name": "fuentes drawer",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending",
+          "note": "Verify against the already-built SourcesDrawer.tsx (built from 1873:18764/1873:18782) -- may be the same component reused rather than new work."
+        },
+        {
+          "ref": "B.5",
+          "frame": "1506:25737",
+          "name": "fragmento tooltip",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending"
+        },
+        {
+          "ref": "B.6",
+          "frame": "1868:17219",
+          "name": "sidebar tipo=Asistente de Proyecto",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending",
+          "note": "The third sidebar variant. AppSidebarClient.tsx:67-103 branches only on isChatRoute today."
+        },
+        {
+          "ref": "B.7",
+          "frame": null,
+          "name": "Own route for the project assistant",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending",
+          "note": "This is what finally resolves the declared double module-highlight deviation (CHANGELOG.md:39): AppNav suppresses aria-current correctly but the visual bg-accent/20 still applies to both rows while both modules point at /chat."
+        }
+      ]
+    },
+    {
+      "id": "C",
+      "name": "Gestion de fuentes",
+      "section": "932:22364",
+      "roadmap_batch": 4,
+      "items": [
+        {
+          "ref": "C.1",
+          "frame": "932:22366",
+          "name": "Gestion de fuentes - page",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending",
+          "note": "Replaces app/(app)/sources/page.tsx, which is still structurally the PRE-Figma page (its docstring cites F3 / AD-B6-4 from bloque-6-frontend) and only ever received the global dark-token re-theme."
+        },
+        {
+          "ref": "C.2",
+          "frame": "939:22683",
+          "name": "fuentes - row",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending"
+        },
+        {
+          "ref": "C.3",
+          "frame": "939:22972",
+          "name": "nueva fuente - modal",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending"
+        }
+      ],
+      "backend": "Complete. sources.py exposes list/create/upload/delete/formats -- this batch needs no new endpoint, which makes it the best styles-per-minute in the whole migration."
+    },
+    {
+      "id": "D",
+      "name": "Modulo de usuarios",
+      "section": "943:23502",
+      "roadmap_batch": 5,
+      "items": [
+        {
+          "ref": "D.1",
+          "frame": "943:23503",
+          "name": "usuarios - page",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending"
+        },
+        {
+          "ref": "D.2",
+          "frame": "943:23536",
+          "name": "status usuario backoffice",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending"
+        },
+        {
+          "ref": "D.3",
+          "frame": "943:23543",
+          "name": "nuevo usuario - modal (state 1)",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending"
+        },
+        {
+          "ref": "D.4",
+          "frame": "943:23559",
+          "name": "nuevo usuario - modal (state 2)",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending"
+        },
+        {
+          "ref": "D.5",
+          "frame": "943:23575",
+          "name": "editar usuario - modal",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending"
+        },
+        {
+          "ref": "D.6",
+          "frame": "943:23591",
+          "name": "Desactivar usuario - modal",
+          "kind": "panel_or_modal",
+          "points": 2,
+          "status": "pending"
+        }
+      ],
+      "backend": "Nothing exists. No users.py router. Containers are mocks by the user's explicit decision: styles and navigation now, integration later."
+    },
+    {
+      "id": "E",
+      "name": "Roles y permisos en el Backoffice",
+      "section": "943:23077",
+      "roadmap_batch": 5,
+      "items": [
+        {
+          "ref": "E.1",
+          "frame": "943:23078",
+          "name": "roles y permisos - page",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending"
+        },
+        {
+          "ref": "E.2",
+          "frame": "943:23176",
+          "name": "detalle roles - lider de area",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending",
+          "note": "1920x1964 -- more than twice a normal screen's height, so it carries more content per frame than the average unit assumes. Same for E.3."
+        },
+        {
+          "ref": "E.3",
+          "frame": "943:23339",
+          "name": "detalle roles - consultor",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending"
+        }
+      ],
+      "backend": "Nothing exists. No roles.py router."
+    }
+  ],
+  "reporting_contract": {
+    "per_batch": [
+      "wall clock, measured from the agent notification's duration_ms -- never estimated after the fact",
+      "tokens, from subagent_tokens; declare the gap explicitly when a phase ran inline, because the orchestrator thread emits no duration_ms and inline work is invisible to this instrument",
+      "percent complete = sum(points of items with status 'done') / sum(points of all in-scope items)",
+      "estimate vs actual, so the next estimate comes from measurement instead of extrapolation"
+    ],
+    "also_append_to": "openspec/metrics/sdd-cycle-times.jsonl -- this ledger tracks SCOPE, that file tracks TIME. Keep both; neither substitutes for the other."
+  }
+}
