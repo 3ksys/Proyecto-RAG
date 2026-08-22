@@ -128,6 +128,14 @@ _PROJECT_ID = str(uuid.uuid4())
 # `_PROJECT_ID`: only the ROW's absence matters, not per-test uniqueness.
 _PHANTOM_PROJECT_ID = str(uuid.uuid4())
 
+# RELI-001: a project that IS a real row in `projects`, but under a
+# DIFFERENT org than the caller's. `_PHANTOM_PROJECT_ID` above never exists
+# under ANY org, so it can only ever drive the "row absent entirely" branch
+# of step 4b's `WHERE id = :project_id AND org_id = :org_id`; this pair
+# exists to drive the OTHER branch — "row present under someone else's org".
+_FOREIGN_ORG_ID = str(uuid.uuid4())
+_FOREIGN_ORG_PROJECT_ID = str(uuid.uuid4())
+
 _OWNER_A = "auth0|query-owner-a"
 _OWNER_B = "auth0|query-owner-b"
 
@@ -296,6 +304,39 @@ async def _seed_tenancy(owner_url: str) -> None:
         await conn.execute(
             sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": _PROJECT_ID, "org": _ORG_ID, "n": "Query Persistence Project"},
+        )
+    await engine.dispose()
+
+
+async def _seed_foreign_org_project(owner_url: str) -> None:
+    """RELI-001 fixture: a second org, with ONE real project row under it alone.
+
+    Same idiom as ``_seed_tenancy`` above: ``orgs``/``projects`` are FORCE ROW
+    LEVEL SECURITY, so even the OWNER connection needs
+    ``app.current_org_id`` set to the org being written before its own INSERT
+    is visible to it. Org and project land in the SAME transaction, both
+    under ``_FOREIGN_ORG_ID`` — never under ``_ORG_ID``. A caller's JWT can
+    later claim ``_FOREIGN_ORG_PROJECT_ID`` while authenticated for
+    ``_ORG_ID``: ``RbacService.authorize`` only checks claim membership,
+    never the row's actual org, so that claim alone reaches step 4b's SQL.
+    """
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"),
+            {"o": _FOREIGN_ORG_ID},
+        )
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+            {"id": _FOREIGN_ORG_ID, "n": "RELI-001 Foreign Org"},
+        )
+        await conn.execute(
+            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            {
+                "id": _FOREIGN_ORG_PROJECT_ID,
+                "org": _FOREIGN_ORG_ID,
+                "n": "RELI-001 Foreign Org Project",
+            },
         )
     await engine.dispose()
 
@@ -727,7 +768,7 @@ async def test_foreign_conversation_id_rejected_before_retrieval_and_writes_noth
 ) -> None:
     """The 404 lands BEFORE retrieval is paid for — the spy is never invoked.
 
-    This is the load-bearing half of Decision 1's step 4b: resolving the
+    This is the load-bearing half of Decision 1's step 4c: resolving the
     conversation early is what makes the rejection cheap. If ``find_own`` moved
     after ``uc.execute``, the answer would still be 404 and the user would still
     have waited for a full generation.
@@ -822,6 +863,83 @@ async def test_phantom_project_id_rejected_before_retrieval_and_llm(
             f"(extra_body={extra_body})"
         )
         assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+
+
+@pytest.mark.asyncio
+async def test_post_query_with_project_id_from_a_different_org_returns_403_and_writes_nothing(
+    client_factory: Any,
+    app_conn: AsyncConnection,
+    pg_container: PostgresEndpoint,
+) -> None:
+    """RELI-001: a project that REALLY EXISTS, but under a DIFFERENT org, is still 403.
+
+    ``_PHANTOM_PROJECT_ID`` (the two tests above) is NEVER inserted under ANY
+    org, so both of them only drive the "row absent entirely" branch of step
+    4b's predicate — ``SELECT 1 FROM projects WHERE id = :project_id AND
+    org_id = :org_id``. This test is the only one where the row GENUINELY
+    EXISTS and is still refused.
+
+    HONEST LIMIT, measured rather than assumed: this test does NOT isolate the
+    ``AND org_id = :org_id`` half, and NO black-box test can. ``projects`` runs
+    under FORCE ROW LEVEL SECURITY with a policy on
+    ``current_setting('app.current_org_id')``, the ``mobeats_app`` role is
+    NOBYPASSRLS, and ``set_tenant_guc`` (step 3) has already set that GUC by
+    the time step 4b runs — so Postgres re-adds the same restriction whatever
+    the SQL text says. Probed directly: the UNQUALIFIED query returns zero rows
+    as the caller's org and one row as the owning org, for the same row.
+    Dropping the clause therefore leaves this test GREEN and every HTTP
+    response byte-identical.
+
+    What this test DOES pin is step 4b as a whole: disabling the check turns it
+    red with ``Expected 403, got 500`` — a composite FK violation at the final
+    INSERT, which is the exact W8 failure mode the check exists to prevent. Do
+    not read its green as evidence that the ``org_id`` clause is unnecessary;
+    it is defense in depth, redundant only for as long as the RLS policy on
+    ``projects`` stays exactly as it is today.
+
+    The scenario is a forged or stale ``project_ids`` claim: a token for
+    ``_ORG_ID`` naming ``_FOREIGN_ORG_PROJECT_ID``, a project seeded (by
+    ``_seed_foreign_org_project``) under ``_FOREIGN_ORG_ID`` instead.
+    ``RbacService.authorize`` only checks that the id is a MEMBER of
+    ``claims.project_ids`` — it never inspects which org the row actually
+    belongs to — so this claim alone clears RBAC and reaches step 4b, which
+    is exactly the threat the SQL predicate has to catch on its own.
+
+    Uses ``_NeverCalledLLM`` so the write-nothing and llm-never-called
+    guarantees are asserted from the SAME request, for the same reason
+    ``test_phantom_project_id_rejected_before_retrieval_and_llm`` gives:
+    ``query_analyzer`` is the RAG graph's FIRST node, strictly before
+    retrieval (``QueryKnowledgeUseCase``'s own docstring), so a
+    ``semantic_search`` spy would read empty EITHER WAY and cannot, by
+    itself, prove the org check ran before generation — only the LLM fake,
+    which self-reports into ``calls`` before raising, is load-bearing here.
+    """
+    await _seed_foreign_org_project(pg_container.owner_url())
+    asker = f"auth0|cross-org-{uuid.uuid4()}"
+    claims = make_claims(
+        _ORG_ID,
+        (_FOREIGN_ORG_PROJECT_ID,),
+        roles={_FOREIGN_ORG_PROJECT_ID: "analyst"},
+        sub=asker,
+    )
+    conversations_before = await _count_rows(app_conn, "conversations", asker)
+    turns_before = await _count_rows(app_conn, "conversation_messages", asker)
+    llm_calls: list[str] = []
+
+    client = client_factory(claims, llm=_NeverCalledLLM(llm_calls))
+    resp = _post_query(client, project_id=_FOREIGN_ORG_PROJECT_ID)
+
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+    assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    assert llm_calls == [], (
+        f"the LLM MUST NOT be touched for a project id from a different org; got {llm_calls}"
+    )
+    assert await _count_rows(app_conn, "conversations", asker) == conversations_before, (
+        "the rejected request MUST NOT have created a conversation"
+    )
+    assert await _count_rows(app_conn, "conversation_messages", asker) == turns_before, (
+        "the rejected request MUST NOT have written a turn"
+    )
 
 
 @pytest.mark.asyncio

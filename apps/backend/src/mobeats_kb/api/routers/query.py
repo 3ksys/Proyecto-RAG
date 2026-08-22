@@ -264,6 +264,22 @@ async def query_knowledge_base(
                 # the row itself is still there. Same query shape as
                 # `GET /projects` (api/routers/projects.py:43-44); `org_id` from
                 # claims, never the body, same invariant as everywhere else here.
+                #
+                # `AND org_id` is DEFENSE IN DEPTH, not the primary guard, and is
+                # currently REDUNDANT with RLS: `projects` is in `_TENANT_TABLES`
+                # with ENABLE + FORCE ROW LEVEL SECURITY, `mobeats_app` is
+                # NOBYPASSRLS, and `set_tenant_guc` (step 3) has already set
+                # `app.current_org_id`, so Postgres re-adds the same restriction
+                # whatever this SQL text says. Measured, not assumed: the
+                # unqualified query returns 0 rows as the caller's org and 1 row
+                # as the owning org for the same existing row.
+                #
+                # Consequence for testing: NO black-box test can isolate this
+                # clause -- dropping it leaves every HTTP response identical,
+                # because RLS filters the row anyway. Do not read a green suite
+                # as evidence that removing it is safe; it would only be safe for
+                # as long as the RLS policy on `projects` stays exactly as it is.
+                # Keep both, and keep them independent.
                 project_exists = await conn.execute(
                     text("SELECT 1 FROM projects WHERE id = :project_id AND org_id = :org_id"),
                     {"project_id": body.project_id, "org_id": claims.org_id},

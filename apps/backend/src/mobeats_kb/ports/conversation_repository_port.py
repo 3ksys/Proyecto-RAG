@@ -88,7 +88,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class ConversationRef:
-    """Existence/ownership probe for the hot path (``POST /query``, step 4b).
+    """Existence/ownership probe for the hot path (``POST /query``, step 4c).
 
     Carries ONLY ``id`` — ``/query`` has no use for a pre-existing
     conversation's title, and a projection without a field cannot filter it
