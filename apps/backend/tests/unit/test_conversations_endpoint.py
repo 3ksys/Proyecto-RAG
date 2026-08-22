@@ -142,10 +142,27 @@ class _SpyConnection:
 
     @property
     def guc_statements(self) -> list[str]:
-        return [s for s in self.statements if "set_config" in s.lower()]
+        """Only the TENANT GUCs — the `app.current_*` triple `set_tenant_guc` arms.
+
+        Narrowed from "any set_config" when `conversation-hard-delete` added a
+        transaction-local `set_config('lock_timeout', ...)` to bound the delete
+        gate's row-lock wait (RESI-001). That statement IS a `set_config`, but it
+        is not a tenant GUC: it configures statement behaviour, not identity, and
+        counting it here made the "exactly THREE tenant GUCs" assertion fail for a
+        change that never touched tenancy. Narrowing the classifier keeps the
+        assertion meaningful; loosening the count to four would have destroyed it.
+        """
+        return [s for s in self.statements if "set_config('app.current_" in s.lower()]
 
     @property
     def business_statements(self) -> list[str]:
+        """Everything that is neither a tenant GUC nor a session-scoped knob.
+
+        `lock_timeout` is excluded deliberately: it is not business SQL, so
+        counting it as the "first business statement" would make the
+        GUCs-before-business ordering assertion pass or fail on a statement that
+        touches no conversation row.
+        """
         return [s for s in self.statements if "set_config" not in s.lower()]
 
     @property
@@ -1135,4 +1152,53 @@ def test_owner_scoped_conversation_handlers_all_authorize_with_action_read() -> 
     assert offenders == [], (
         f"every owner-scoped handler MUST authorize with Action.READ; these do not "
         f"(method, path, action found): {offenders!r}"
+    )
+
+
+def test_delete_conversation_translates_lock_timeout_to_409_not_a_hang() -> None:
+    """RESI-001: a bounded gate wait surfaces as 409, never as an unbounded hang.
+
+    The 4R resilience lens found the gate's ``SELECT ... FOR UPDATE`` had no
+    ``lock_timeout``. Postgres row locks block INDEFINITELY by default, so a delete
+    queued behind a slow holder -- a ``/query`` inside its 5-30 s generation, a
+    concurrent rename, a connection that died before COMMIT -- would hang while
+    holding a checked-out connection from the SINGLE process-wide pool that every
+    conversation route and ``POST /query`` also draw from. Enough of them starve
+    endpoints that have nothing to do with deleting.
+
+    A hang is also INVISIBLE: ``BatchSpanProcessor`` exports a span only when it
+    closes, so an in-flight block emits no trace, no log and no metric until it
+    resolves. That is why this is a 409 and not "eventually fine".
+
+    409 and not 410: the conflict is TRANSIENT, so retrying later is meaningful --
+    the opposite instruction from the terminal 410 of a conversation already gone.
+
+    Same patching technique as the sibling FK-violation test above: this asserts the
+    ROUTER'S MAPPING. The adapter's own 55P03 detection is unreachable in series and
+    is left to the bound's integration behaviour.
+    """
+    from unittest.mock import patch
+
+    from mobeats_kb.ports.conversation_repository_port import ConversationLockTimeoutError
+
+    client, spy, begin_ctx = _make_delete_client(_claims())
+    timed_out = ConversationLockTimeoutError(
+        "Timed out after 5000ms waiting for the row lock on conversation c-1 (RESI-001)."
+    )
+    try:
+        with patch(
+            "mobeats_kb.infrastructure.persistence.postgres.conversation_repository"
+            ".PostgresConversationRepository.delete_own",
+            new=AsyncMock(side_effect=timed_out),
+        ):
+            resp = client.delete(_DETAIL_PATH, headers=_BEARER)
+        _assert_problem_json(resp, 409)
+    finally:
+        _cleanup()
+
+    assert begin_ctx.__aexit__.await_args is not None
+    exc_type = begin_ctx.__aexit__.await_args.args[0]
+    assert exc_type is not None, (
+        "a lock timeout MUST roll back (propagate out of session.begin()), never "
+        f"commit; __aexit__ was called with {begin_ctx.__aexit__.await_args.args!r}"
     )

@@ -79,8 +79,10 @@ from typing import TYPE_CHECKING, Any
 import sqlalchemy as sa
 from sqlalchemy import exc as sa_exc
 
+from mobeats_kb.api.settings import get_settings
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
+    ConversationLockTimeoutError,
     ConversationRef,
     ConversationRepositoryPort,
     ConversationSummary,
@@ -345,6 +347,13 @@ def _is_unique_violation(exc: sa_exc.DBAPIError) -> bool:
     return bool(getattr(exc.orig, "sqlstate", None) == _UNIQUE_VIOLATION_SQLSTATE)
 
 
+_LOCK_NOT_AVAILABLE_SQLSTATE = "55P03"
+
+
+def _is_lock_timeout(exc: sa_exc.DBAPIError) -> bool:
+    return getattr(exc.orig, "sqlstate", None) == _LOCK_NOT_AVAILABLE_SQLSTATE
+
+
 def _is_fk_violation(exc: sa_exc.DBAPIError) -> bool:
     """True when the driver reported SQLSTATE 23503 (foreign_key_violation)."""
     return bool(getattr(exc.orig, "sqlstate", None) == _FK_VIOLATION_SQLSTATE)
@@ -599,10 +608,27 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 ``FOR UPDATE`` lock; translated anyway rather than
                 surfacing as a paged 500.
         """
-        gate = await self._conn.execute(
-            _DELETE_GATE_SQL,
-            {"conversation_id": conversation_id, "project_id": project_id},
+        # RESI-001: bound the gate's row-lock wait. `set_config(..., true)` is
+        # transaction-LOCAL, the same `is_local` discipline `set_tenant_guc` uses —
+        # a session-global SET would leak onto this pooled connection's NEXT
+        # transaction. Mirrors `source_repository.soft_delete`.
+        settings = get_settings()
+        await self._conn.execute(
+            sa.text("SELECT set_config('lock_timeout', :ms, true)"),
+            {"ms": str(settings.delete_lock_timeout_ms)},
         )
+        try:
+            gate = await self._conn.execute(
+                _DELETE_GATE_SQL,
+                {"conversation_id": conversation_id, "project_id": project_id},
+            )
+        except sa_exc.DBAPIError as exc:
+            if _is_lock_timeout(exc):
+                raise ConversationLockTimeoutError(
+                    f"Timed out after {settings.delete_lock_timeout_ms}ms waiting for the "
+                    f"row lock on conversation {conversation_id} (RESI-001)."
+                ) from exc
+            raise
         if gate.fetchone() is None:
             return None
 

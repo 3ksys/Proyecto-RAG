@@ -105,6 +105,7 @@ from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
+    ConversationLockTimeoutError,
     ConversationSummary,
     ConversationVanishedError,
 )
@@ -451,6 +452,15 @@ async def delete_conversation(
         repo = PostgresConversationRepository(conn)
         try:
             ref = await repo.delete_own(canonical_id, project_id)
+        except ConversationLockTimeoutError as exc:
+            # RESI-001: the gate's row-lock wait is BOUNDED, so a delete queued
+            # behind a slow holder fails fast instead of hanging on a pooled
+            # connection that `/query` and the other conversation routes share.
+            # 409 and not 410: the conflict is transient, so retrying later is
+            # meaningful — the opposite of a conversation that is already gone.
+            raise HTTPException(
+                409, detail="Timed out waiting for a concurrent operation to finish."
+            ) from exc
         except ConversationVanishedError as exc:
             raise HTTPException(409, detail=_TURN_COMMITTED_MID_DELETE) from exc
         if ref is None:

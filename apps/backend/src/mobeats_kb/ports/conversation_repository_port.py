@@ -201,6 +201,32 @@ class ConversationTurnConflictError(Exception):
     """
 
 
+class ConversationLockTimeoutError(Exception):
+    """Raised by ``delete_own()`` when the gate's row lock is not acquired in time.
+
+    Postgres row locks block INDEFINITELY by default. ``delete_own()``'s gate is a
+    ``SELECT ... FOR UPDATE``, so without a bound it waits forever behind whoever
+    holds that row: a ``/query`` still inside its 5-30 s generation, a concurrent
+    rename, or a connection that crashed before COMMIT. The request would hang
+    while holding a checked-out connection from the SINGLE process-wide pool that
+    every conversation route and ``POST /query`` also draw from, so enough stuck
+    deletes starve endpoints that have nothing to do with deleting.
+
+    Worse, a hung request is INVISIBLE: ``BatchSpanProcessor`` only exports a span
+    once it closes, so an in-flight block produces no trace, no log and no metric
+    until it resolves.
+
+    Found by the 4R resilience lens (RESI-001) as a BLOCKER. The bound mirrors
+    ``SourceLockTimeoutError`` in ``source_repository.py``, which guards the exact
+    same shape for source soft-delete via ``Settings.delete_lock_timeout_ms``. That
+    precedent existed in this codebase and this change simply had not considered it
+    — the design, tasks and apply records never mention ``lock_timeout``.
+
+    The caller maps it to 409: the wait is a transient conflict, so retrying later
+    is meaningful, unlike the terminal 410 of a conversation that is already gone.
+    """
+
+
 class ConversationVanishedError(Exception):
     """SQLSTATE 23503 on the composite FK — a conversation vanished mid-flight.
 
