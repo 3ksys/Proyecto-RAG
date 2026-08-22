@@ -36,6 +36,7 @@ import { projectStore } from "@/stores/projectStore";
 import { AppTopBarClient } from "@/components/organisms/AppTopBarClient";
 import { makeJwt } from "@/tests/unit/helpers/jwt";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
+import { useProjects } from "@/lib/api/useProjects";
 
 const { mockUsePathname, mockUseSearchParams } = vi.hoisted(() => ({
   mockUsePathname: vi.fn<() => string>(() => "/"),
@@ -50,6 +51,11 @@ vi.mock("next/navigation", () => ({
 vi.mock("@/lib/api/useConversations");
 vi.mock("@/lib/api/useLatestConversation");
 vi.mock("@/lib/api/useRenameConversation");
+// B.8: AppTopBarClient composes ProjectTitleClient on the project-assistant
+// route; that component calls useProjects for real, so it needs mocking here
+// too — same "mock the DATA hook, not the component" convention as the three
+// mocks above.
+vi.mock("@/lib/api/useProjects");
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -61,6 +67,10 @@ beforeEach(() => {
     data: null,
     isLoading: false,
   } as unknown as ReturnType<typeof useLatestConversation>);
+  vi.mocked(useProjects).mockReturnValue({
+    data: [],
+    isLoading: false,
+  } as unknown as ReturnType<typeof useProjects>);
 });
 
 // Scenario: el navbar renderiza el literal de rol existente del usuario autenticado
@@ -143,5 +153,37 @@ describe("AppTopBarClient", () => {
     render(<AppTopBarClient />);
 
     expect(screen.queryByText("Acordes de guitarra")).not.toBeInTheDocument();
+  });
+
+  // -------------------------------------------------------------------------
+  // B.8 (figma-migration-ledger.json, batch B "Asistente de Proyecto"): new
+  // tests only — every test above stays exactly as written.
+  // -------------------------------------------------------------------------
+
+  it("test_navbar_left_slot_renders_project_title_on_the_project_assistant_route: leftSlot receives ProjectTitleClient on /project-assistant, not ConversationTitleClient", () => {
+    projectStore.getState().setActiveProjectId("p-1");
+    vi.mocked(useProjects).mockReturnValue({
+      data: [{ id: "p-1", name: "Ripio" }],
+      isLoading: false,
+    } as unknown as ReturnType<typeof useProjects>);
+    mockUsePathname.mockReturnValue("/project-assistant");
+
+    render(<AppTopBarClient />);
+
+    expect(screen.getByText(/Proyecto:/)).toBeInTheDocument();
+    expect(screen.getByText("Ripio")).toBeInTheDocument();
+  });
+
+  it("does not render a project title outside the project-assistant route", () => {
+    projectStore.getState().setActiveProjectId("p-1");
+    vi.mocked(useProjects).mockReturnValue({
+      data: [{ id: "p-1", name: "Ripio" }],
+      isLoading: false,
+    } as unknown as ReturnType<typeof useProjects>);
+    mockUsePathname.mockReturnValue("/chat");
+
+    render(<AppTopBarClient />);
+
+    expect(screen.queryByText(/Proyecto:/)).not.toBeInTheDocument();
   });
 });
