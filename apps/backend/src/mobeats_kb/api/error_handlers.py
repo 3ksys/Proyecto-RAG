@@ -17,6 +17,12 @@ as the SINGLE error format end-to-end (design §1.2, G5).
 | ``StaleOverwriteConflictError`` (source-dup. | 409  | n/a             | RFC 7807 problem |
 |   detection — fail-closed overwrite id       |      |                 | (D7/D8)          |
 |   validation, D7/D8)                         |      |                 |                  |
+| ``ConversationVanishedError`` on ``POST      | 410  | n/a             | RFC 7807 problem |
+|   /query`` (conversation-hard-delete, D3 —   |      |                 | +distinct `type` |
+|   dedicated handler, NOT via                 |      |                 |                  |
+|   ``HTTPException(410)``; the SAME class     |      |                 |                  |
+|   maps to 409 on the DELETE endpoint, which   |      |                 |                  |
+|   catches it inline BEFORE it reaches here)   |      |                 |                  |
 | ``LLMError`` / ``EmbeddingAdapterError``     | 503  | (raw 500)       | RFC 7807 +CORS   |
 | ``Exception`` (catch-all)                   | 500  | (raw 500)       | RFC 7807 problem |
 
@@ -53,6 +59,7 @@ from mobeats_kb.application.services.source_naming import (
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
 from mobeats_kb.infrastructure.adapters.embedding.exceptions import EmbeddingAdapterError
+from mobeats_kb.ports.conversation_repository_port import ConversationVanishedError
 from mobeats_kb.ports.llm_port import LLMError
 
 logger = logging.getLogger("mobeats_kb.auth")
@@ -327,6 +334,52 @@ async def _stale_overwrite_conflict_error_handler(
 
 
 # ---------------------------------------------------------------------------
+# 410 — a conversation vanished mid-generation (conversation-hard-delete, D3)
+# ---------------------------------------------------------------------------
+
+
+async def _conversation_vanished_error_handler(
+    request: Request, exc: ConversationVanishedError
+) -> JSONResponse:
+    """410 Gone for ``POST /query`` when the conversation was hard-deleted
+    between the caller's ``find_own`` probe and the turn INSERT.
+
+    A DEDICATED handler, deliberately NOT routed through
+    ``_http_exception_handler`` — same reasoning as
+    ``_duplicate_source_name_error_handler``/``_stale_overwrite_conflict_error_handler``
+    above (design.md D3 for THAT change; design D3 of conversation-hard-delete
+    for this one): that handler forces ``type="about:blank"`` on every bare
+    ``HTTPException`` regardless of status code, and query-answering's
+    "409 y 410 son distinguibles" scenario is explicit that the two responses
+    MUST carry a DIFFERENT ``type`` — collapsing them would make "may I
+    retry?" unanswerable from the response alone (410 is terminal, 409 —
+    the sibling ``turn_index`` double-submit — is retryable).
+
+    NOT registered for the DELETE endpoint's OWN use of the same exception
+    class: ``api/routers/conversations.py`` catches ``ConversationVanishedError``
+    INLINE and maps it to 409 BEFORE it would ever reach this handler — the
+    same exception maps to two different statuses purely by which router
+    catches it first (see the exception's own docstring).
+
+    SECURITY: only a caller whose OWN ``find_own`` already matched the row
+    (RLS-scoped to ``owner_sub``) can ever reach this branch, so a generic,
+    non-oracle message here leaks nothing the caller did not already know.
+    """
+    logger.info("query: conversation vanished mid-generation on %s: %s", request.url.path, exc)
+    problem = ProblemDetail(
+        type="https://mobeats.io/problems/conversation-vanished",
+        title="Gone",
+        status=status.HTTP_410_GONE,
+        detail=(
+            "The conversation was deleted while this answer was being generated. "
+            "Do not retry — it no longer exists."
+        ),
+        instance=request.url.path,
+    )
+    return _problem_response(problem)
+
+
+# ---------------------------------------------------------------------------
 # 503 — upstream AI service failures (LLM generation / embedding)
 # ---------------------------------------------------------------------------
 
@@ -397,7 +450,15 @@ def register_exception_handlers(app: FastAPI) -> None:
     6. ``StaleOverwriteConflictError`` → 409 with the stale-conflict contract
        (source-duplicate-detection, D7/D8) — also registered BEFORE the
        catch-all.
-    7. ``Exception`` catch-all → 500 (generic, no stack trace to client)
+    7. ``ConversationVanishedError`` → 410 with a DEDICATED, non-generic
+       ``type`` (conversation-hard-delete, D3) — registered BEFORE the
+       catch-all for the same MRO reason. Only ``POST /query`` ever lets this
+       exception reach here uncaught: the conversation DELETE endpoint
+       catches the SAME exception class inline and maps it to 409 instead
+       (see the exception's own docstring in
+       ``ports/conversation_repository_port.py``), so this registration
+       never fires for that path.
+    8. ``Exception`` catch-all → 500 (generic, no stack trace to client)
     """
     app.add_exception_handler(AuthError, _auth_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(ForbiddenError, _forbidden_error_handler)  # type: ignore[arg-type]
@@ -415,6 +476,13 @@ def register_exception_handlers(app: FastAPI) -> None:
     # (SEV-STALE-409-CONTRACT-UNTESTED). Do not remove those tests.
     app.add_exception_handler(DuplicateSourceNameError, _duplicate_source_name_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StaleOverwriteConflictError, _stale_overwrite_conflict_error_handler)  # type: ignore[arg-type]
+    # 410 for a conversation vanished mid-generation (conversation-hard-delete,
+    # D3) — registered BEFORE the catch-all for the same MRO reason as the two
+    # 409s above. Pinned by
+    # `test_conversation_vanished_error_maps_to_410_with_a_type_distinct_from_409`
+    # (tests/unit/test_rfc7807_handlers.py): deleting this registration would
+    # make the SAME exception fall through to the 500 catch-all instead.
+    app.add_exception_handler(ConversationVanishedError, _conversation_vanished_error_handler)  # type: ignore[arg-type]
     # AI-service failures → 503 WITH CORS headers (run in ExceptionMiddleware, below CORS).
     # Registered BEFORE the Exception catch-all so the specific bases win by MRO.
     app.add_exception_handler(LLMError, _service_unavailable_handler)

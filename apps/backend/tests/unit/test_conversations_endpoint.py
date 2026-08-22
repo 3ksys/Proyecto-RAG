@@ -1025,6 +1025,53 @@ def test_delete_conversation_with_malformed_uuid_returns_404_and_destroys_nothin
         _cleanup()
 
 
+def test_delete_conversation_translates_fk_violation_to_409_not_500() -> None:
+    """spec §Scenario: un 23503 del lado del borrado responde 409, no 500.
+
+    Design D3's mirror case: expected UNREACHABLE under the gate's
+    ``FOR UPDATE`` lock (a turn cannot commit mid-delete without the parent
+    delete's own statement having already blocked on it — see mutation M2's
+    reverse-interleave executioner in ``tests/integration/test_query_persists_turn.py``
+    for the ONE way this becomes reachable). It is translated anyway: three
+    lines against a paged 500 if that reasoning is ever wrong.
+
+    Patches ``PostgresConversationRepository.delete_own`` directly (same
+    technique ``test_turn_persistence_failure_is_not_reported_as_saved`` in
+    ``tests/integration/test_query_persists_turn.py`` uses) rather than
+    threading a fake SQLSTATE through ``_SpyConnection``: this test's job is
+    the ROUTER's MAPPING, not the adapter's OWN SQLSTATE detection — which is
+    unreachable in series for the same reason ``test_a_turn_index_conflict_is_a_409_and_not_a_500``
+    (``tests/unit/test_query_router_conversation.py``) declares the ``/query``
+    side's race uncovered here and leaves it to mutation M2 instead.
+    """
+    from unittest.mock import patch
+
+    from mobeats_kb.ports.conversation_repository_port import ConversationVanishedError
+
+    client, spy, begin_ctx = _make_delete_client(_claims())
+    vanished = ConversationVanishedError(
+        "a turn committed to this conversation while the delete was in progress"
+    )
+    try:
+        with patch(
+            "mobeats_kb.infrastructure.persistence.postgres.conversation_repository"
+            ".PostgresConversationRepository.delete_own",
+            new=AsyncMock(side_effect=vanished),
+        ):
+            resp = client.delete(_DETAIL_PATH, headers=_BEARER)
+        _assert_problem_json(resp, 409)
+    finally:
+        _cleanup()
+
+    assert begin_ctx.__aexit__.await_args is not None
+    exc_type = begin_ctx.__aexit__.await_args.args[0]
+    assert exc_type is not None, (
+        "a translated FK conflict MUST roll back (propagate out of "
+        f"session.begin()), never commit; __aexit__ was called with "
+        f"{begin_ctx.__aexit__.await_args.args!r}"
+    )
+
+
 def test_owner_scoped_conversation_handlers_all_authorize_with_action_read() -> None:
     """spec §autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones.
 

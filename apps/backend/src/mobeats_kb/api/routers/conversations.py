@@ -77,6 +77,7 @@ import an infrastructure adapter. ``application/`` and ``rag/`` may not.
 
 from __future__ import annotations
 
+import logging
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
@@ -105,11 +106,17 @@ from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
     ConversationSummary,
+    ConversationVanishedError,
 )
 
 router = APIRouter()
 
+logger = logging.getLogger("mobeats_kb.conversations")
+
 _NOT_FOUND = "Conversation not found."
+_TURN_COMMITTED_MID_DELETE = (
+    "A turn committed to this conversation while the delete was in progress."
+)
 
 _AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     401: {"model": ProblemDetail, "description": "Not authenticated"},
@@ -416,14 +423,44 @@ async def delete_conversation(
     opens via ``_canonical_conversation_id``, unchanged — an id that does not
     even parse as a UUID is 404, exactly like an unknown one, and destroys
     nothing (no transaction was ever opened for it).
+
+    A 23503 ON THE PARENT DELETE (a turn committed mid-delete) IS CAUGHT
+    INLINE AND MAPPED TO 409 — expected UNREACHABLE under the gate's
+    ``FOR UPDATE`` lock (design D3's mirror case), translated anyway rather
+    than surfacing as a paged 500. Catching it HERE also consumes it before
+    it would ever reach the DEDICATED 410 handler ``POST /query`` relies on
+    for the SAME exception class (``api/error_handlers.py``) — the two
+    routers give the identical exception two different meanings on purpose.
+
+    THE AUDIT LINE (design D6) — ONE ``logger.info``, AFTER THE COMMIT, ONLY
+    ON SUCCESS. **This is a STATED ASSUMPTION, NOT A USER RULING**: adopted
+    because adding a line later is trivial. Two caveats stay recorded, not
+    settled: the line cannot answer WHO — ``owner_sub`` is what would, and it
+    is barred from here for the SAME privacy reason it is barred from every
+    projection, response and span (module docblock of
+    ``ports/conversation_repository_port.py``); and a product persisting
+    user questions may carry a retention obligation a log line does not
+    satisfy (out of scope here). ``turns_deleted`` comes from
+    ``DeletedConversationRef`` — the child delete's own rowcount, already
+    read inside the SAME transaction — so no extra query is needed for it.
     """
     canonical_id = _canonical_conversation_id(conversation_id)
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, claims)
         repo = PostgresConversationRepository(conn)
-        ref = await repo.delete_own(canonical_id, project_id)
+        try:
+            ref = await repo.delete_own(canonical_id, project_id)
+        except ConversationVanishedError as exc:
+            raise HTTPException(409, detail=_TURN_COMMITTED_MID_DELETE) from exc
         if ref is None:
             raise HTTPException(404, detail=_NOT_FOUND)
 
+    logger.info(
+        "delete_conversation: OK org_id=%s project_id=%s conversation_id=%s turns_deleted=%d",
+        claims.org_id,
+        project_id,
+        ref.id,
+        ref.turns_deleted,
+    )
     return Response(status_code=204)

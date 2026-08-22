@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
@@ -92,6 +93,11 @@ from mobeats_kb.api.dependencies import (
 )
 from mobeats_kb.api.dependencies.rbac import get_rbac_service
 from mobeats_kb.application.services.rbac import RbacService
+from mobeats_kb.domain.entities.conversation import ConversationMessage
+from mobeats_kb.domain.value_objects.ids import ConversationId, ConversationMessageId, OrgId
+from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+    PostgresConversationRepository,
+)
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.llm_port import LLMPort
 from tests.conftest import make_auth_override, make_claims
@@ -102,7 +108,7 @@ from tests.support.postgres_endpoint import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 
 pytestmark = pytest.mark.integration
 
@@ -266,6 +272,19 @@ async def app_conn(app_engine_url: str) -> AsyncIterator[AsyncConnection]:
     engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
     async with engine.connect() as conn:
         yield conn
+    await engine.dispose()
+
+
+@pytest.fixture
+async def two_conns(app_engine_url: str) -> AsyncIterator[tuple[AsyncConnection, AsyncConnection]]:
+    """Two INDEPENDENT real connections — genuine cross-connection lock blocking.
+
+    Same fixture ``test_ingest_delete_race.py`` uses for its own two-connection
+    interleaves — not reinvented here.
+    """
+    engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
+    async with engine.connect() as c1, engine.connect() as c2:
+        yield c1, c2
     await engine.dispose()
 
 
@@ -953,3 +972,250 @@ def _is_business_statement(statement: str) -> bool:
     if normalized.startswith(("begin", "commit", "rollback", "savepoint", "release")):
         return False
     return "set_config" not in normalized
+
+
+# ---------------------------------------------------------------------------
+# conversation-hard-delete, U4 — the /query <-> DELETE race (design D3)
+#
+# Both interleaves below call the REAL production repository methods
+# directly (``find_own``, ``insert_message``, ``delete_own``) over two
+# genuinely independent connections, rather than driving the full HTTP
+# router: this is the SAME split ``test_ingest_delete_race.py`` already
+# draws for its own lock-contention scenarios (repository/use-case level for
+# the mechanism, router-level unit tests for the exception-to-status
+# mapping — see ``test_query_conflict_and_gone_are_distinguishable`` in
+# ``tests/unit/test_query_router_conversation.py`` and
+# ``test_conversation_vanished_error_maps_to_410_with_a_type_distinct_from_409``
+# in ``tests/unit/test_rfc7807_handlers.py``). Generation is skipped
+# entirely in both helpers below — this pair is about the PERSISTENCE race,
+# not the RAG pipeline.
+# ---------------------------------------------------------------------------
+
+
+async def _run_delete_own(conn: AsyncConnection, *, owner_sub: str, conversation_id: str) -> Any:
+    """Mirrors ``api/routers/conversations.py``'s DELETE handler's own call
+    to ``delete_own`` — one transaction, the real production adapter."""
+    async with conn.begin():
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+        )
+        repo = PostgresConversationRepository(conn)
+        return await repo.delete_own(conversation_id, _PROJECT_ID)
+
+
+async def _run_query_turn(
+    conn: AsyncConnection,
+    *,
+    owner_sub: str,
+    conversation_id: str,
+    question: str,
+    after_insert: Callable[[], Awaitable[None]] | None = None,
+) -> Any:
+    """Mirrors ``api/routers/query.py``'s PERSISTENCE slice for a
+    PRE-EXISTING conversation: ``find_own`` (no lock) then
+    ``insert_message``, in the SAME transaction — the exact statement pair
+    the design's interleave scenarios are about.
+
+    ``after_insert``, when given, runs INSIDE the still-open transaction
+    right after ``insert_message`` returns — the hook the reverse interleave
+    test uses to hold the FK's ``FOR KEY SHARE`` lock open on purpose.
+    """
+    async with conn.begin():
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+        )
+        repo = PostgresConversationRepository(conn)
+        existing = await repo.find_own(conversation_id, _PROJECT_ID)
+        assert existing is not None, "setup: the conversation must be visible to its own owner"
+        inserted = await repo.insert_message(
+            ConversationMessage(
+                id=ConversationMessageId.generate(),
+                org_id=OrgId(_ORG_ID),
+                owner_sub=owner_sub,
+                conversation_id=ConversationId(conversation_id),
+                question=question,
+                created_at=datetime.now(UTC),
+                answer="a canned answer",
+                confidence=0.5,
+                retrieval_agreement=0.5,
+                sources=(),
+                usage=None,
+            )
+        )
+        if after_insert is not None:
+            await after_insert()
+    return inserted
+
+
+@pytest.mark.asyncio
+async def test_query_persistence_raises_conversation_vanished_when_deleted_during_generation(
+    two_conns: tuple[AsyncConnection, AsyncConnection],
+    app_conn: AsyncConnection,
+) -> None:
+    """spec (conversation-endpoints) §Scenario: una conversación borrada durante
+    la generación responde 410.
+
+    Two REAL connections, sequential and deterministic — NOT event-based,
+    because no lock is at stake here: ``find_own`` never takes one. This
+    mirrors ``test_ingest_delete_race.py``'s no-contention scenarios (a)/(b):
+    A's probe resolves the conversation, B's delete then runs to COMPLETION
+    and commits on a genuinely separate connection, and only THEN does A
+    attempt ``insert_message`` — which must violate the composite FK for
+    REAL, not merely in a mock.
+
+    The HTTP-level 410 mapping is unit-tested elsewhere (see the module note
+    above); this test proves the database mechanism that mapping depends on.
+    """
+    from mobeats_kb.ports.conversation_repository_port import ConversationVanishedError
+
+    conn_a, conn_b = two_conns
+    owner = f"auth0|forward-race-{uuid.uuid4()}"
+    conversation_id = await _seed_conversation(app_conn, owner_sub=owner)
+
+    with pytest.raises(ConversationVanishedError):
+        async with conn_a.begin():
+            await conn_a.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+            )
+            await conn_a.execute(
+                sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner}
+            )
+            repo_a = PostgresConversationRepository(conn_a)
+
+            existing = await repo_a.find_own(conversation_id, _PROJECT_ID)
+            assert existing is not None, (
+                "setup: the probe must see the conversation before the race"
+            )
+
+            # B's delete wins the race and FULLY commits, strictly between A's
+            # probe and A's insert — on a genuinely separate connection.
+            deleted = await _run_delete_own(
+                conn_b, owner_sub=owner, conversation_id=conversation_id
+            )
+            assert deleted is not None, (
+                "setup: B's delete must actually match and remove the conversation"
+            )
+
+            await repo_a.insert_message(
+                ConversationMessage(
+                    id=ConversationMessageId.generate(),
+                    org_id=OrgId(_ORG_ID),
+                    owner_sub=owner,
+                    conversation_id=ConversationId(conversation_id),
+                    question="does the FK really fire?",
+                    created_at=datetime.now(UTC),
+                    answer="a canned answer",
+                    confidence=0.5,
+                    retrieval_agreement=0.5,
+                    sources=(),
+                    usage=None,
+                )
+            )
+    # `pytest.raises` wraps the WHOLE `async with conn_a.begin():` block, so
+    # the exception propagated OUT of it — a real ROLLBACK, not a swallowed
+    # failure inside a clean commit.
+
+    remaining_turns = await _count_rows(app_conn, "conversation_messages", owner)
+    assert remaining_turns == 0, (
+        f"no row may survive in either table once the parent vanished mid-generation; "
+        f"found {remaining_turns} turns"
+    )
+
+
+@pytest.mark.asyncio
+async def test_delete_blocks_until_inflight_query_turn_commits_then_returns_204(
+    two_conns: tuple[AsyncConnection, AsyncConnection],
+    app_conn: AsyncConnection,
+) -> None:
+    """spec (conversation-endpoints) §compuerta-de-tres-ejes-con-for-update...:
+    the REVERSE interleave from the test above, and the ONE reliable
+    executioner for mutation M2 (dropping ``FOR UPDATE`` from the gate).
+
+    An in-flight turn INSERT holds a ``FOR KEY SHARE`` lock on the parent
+    (via the composite FK check) while its transaction is still open, and the
+    delete's gate MUST genuinely BLOCK on it — real cross-connection lock
+    contention, proven the same way ``test_ingest_delete_race.py``'s
+    scenarios (c)/(d) prove theirs: an ``asyncio.Event`` fired at the exact
+    moment the lock-holding statement has run, a concurrent task that must
+    NOT complete within a short timeout, then release and observe the
+    correct final ordering.
+
+    WHY THIS TEST, AND NOT THE ONE ABOVE, IS M2's EXECUTIONER: dropping
+    ``FOR UPDATE`` does not stop the PARENT delete statement from still
+    blocking on the FK lock (a WRITE always respects it) — so the race above
+    would still plausibly end in the SAME outcome either way. Here, by the
+    time the parent delete unblocks, the CHILD delete has ALREADY run and
+    missed the concurrently-committing turn, so the parent delete's own FK
+    check then fails (a live child re-appeared) and the caller would get
+    409, not 204.
+    """
+    conn_a, conn_b = two_conns  # a = the in-flight query turn, b = the delete
+    owner = f"auth0|reverse-race-{uuid.uuid4()}"
+    conversation_id = await _seed_conversation(app_conn, owner_sub=owner)
+
+    turn_committed_lock_held = asyncio.Event()
+    proceed_commit = asyncio.Event()
+
+    async def _hold_lock_after_insert() -> None:
+        # Hold conn_a's txn (and the FK's FOR KEY SHARE lock it just took)
+        # open until the test has confirmed the delete genuinely blocks.
+        turn_committed_lock_held.set()
+        await proceed_commit.wait()
+
+    query_task = asyncio.create_task(
+        _run_query_turn(
+            conn_a,
+            owner_sub=owner,
+            conversation_id=conversation_id,
+            question="does the gate hold?",
+            after_insert=_hold_lock_after_insert,
+        )
+    )
+    delete_task: asyncio.Task[Any] | None = None
+    try:
+        await asyncio.wait_for(turn_committed_lock_held.wait(), timeout=5)
+
+        delete_task = asyncio.create_task(
+            _run_delete_own(conn_b, owner_sub=owner, conversation_id=conversation_id)
+        )
+        try:
+            # The gate's SELECT ... FOR UPDATE must genuinely BLOCK on the
+            # in-flight turn's uncommitted FK lock.
+            await asyncio.wait_for(asyncio.shield(delete_task), timeout=0.5)
+        except TimeoutError:
+            pass
+        else:
+            pytest.fail(
+                "the delete's gate completed WITHOUT waiting for the in-flight "
+                "query turn's row lock — FOR UPDATE is not actually blocking on it"
+            )
+
+        proceed_commit.set()
+        inserted = await asyncio.wait_for(query_task, timeout=5)
+        delete_ref = await asyncio.wait_for(delete_task, timeout=5)
+    finally:
+        proceed_commit.set()
+        for t in (query_task, delete_task):
+            if t is not None and not t.done():
+                t.cancel()
+
+    assert inserted is not None, "the in-flight turn must have committed successfully"
+    assert delete_ref is not None, (
+        "the delete must have matched and removed the conversation, once unblocked"
+    )
+    assert delete_ref.turns_deleted == 1, (
+        f"the gate must have BLOCKED until the in-flight turn committed, then the "
+        f"child delete must have SEEN and removed it — expected 1 turn deleted, got "
+        f"{delete_ref.turns_deleted}"
+    )
+
+    remaining_turns = await _count_rows(app_conn, "conversation_messages", owner)
+    assert remaining_turns == 0, (
+        f"the delete must leave zero turns once it finally proceeds; found {remaining_turns}"
+    )

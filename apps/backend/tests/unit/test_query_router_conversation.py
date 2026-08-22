@@ -802,3 +802,98 @@ async def test_a_turn_index_conflict_is_a_409_and_not_a_500() -> None:
         "the conflicting submit MUST roll back: it wrote nothing the caller can "
         f"observe, so no partial conversation may survive. Got {calls}"
     )
+
+
+# ---------------------------------------------------------------------------
+# conversation-hard-delete, U4 — the 410 the design creates alongside the 409
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_query_conflict_and_gone_are_distinguishable() -> None:
+    """spec §Scenario: 409 y 410 son distinguibles en el mismo endpoint.
+
+    A ``turn_index`` double submit (``ConversationTurnConflictError``) is
+    RETRYABLE and stays mapped inline, exactly like the test above. A
+    conversation hard-deleted mid-generation
+    (``ConversationVanishedError`` — SQLSTATE 23503 on the composite FK) is
+    TERMINAL and design D3 is explicit the two MUST NOT collapse into one
+    status: retrying a 410 can never succeed, retrying a 409 can.
+
+    WHAT THIS TEST PROVES AND WHAT IT DOES NOT. It proves the router does
+    NOT catch ``ConversationVanishedError`` inline (unlike
+    ``ConversationTurnConflictError`` above) — the exception propagates raw
+    out of the handler, exactly as ``DuplicateSourceNameError`` /
+    ``StaleOverwriteConflictError`` already do from the sources router
+    (``api/error_handlers.py``). It deliberately does NOT prove the two
+    responses carry different ``problem+json`` ``type`` values: that needs a
+    REAL FastAPI exception-handler dispatch, which a direct function call
+    (this file's whole technique — see the module docstring) bypasses by
+    construction. That half of the scenario is
+    ``test_conversation_vanished_error_maps_to_410_with_a_type_distinct_from_409``
+    in ``tests/unit/test_rfc7807_handlers.py``, against the REAL registered
+    handler.
+    """
+    from fastapi import HTTPException
+
+    from mobeats_kb.ports.conversation_repository_port import (
+        ConversationTurnConflictError,
+        ConversationVanishedError,
+    )
+
+    # Half 1 — the turn_index conflict, same mapping as the test above.
+    calls_conflict: list[str] = []
+    conflict = ConversationTurnConflictError("two submits computed the same turn_index")
+    repo_conflict = _RecordingRepo(calls_conflict, insert_message_error=conflict)
+    uc_conflict = _make_uc(calls_conflict, result=_uc_result())
+
+    with pytest.raises(HTTPException) as conflict_info:
+        await _call_handler(
+            calls=calls_conflict, body=_make_body(), uc=uc_conflict, repo=repo_conflict
+        )
+    assert conflict_info.value.status_code == 409
+
+    # Half 2 — the parent vanished mid-generation. The router MUST NOT swallow
+    # or re-wrap it: it propagates raw, for the app-level handler to map to
+    # 410 (see the cross-referenced test above for the actual HTTP mapping).
+    calls_gone: list[str] = []
+    vanished = ConversationVanishedError(
+        "the parent conversation was hard-deleted before the turn INSERT"
+    )
+    repo_gone = _RecordingRepo(calls_gone, insert_message_error=vanished)
+    uc_gone = _make_uc(calls_gone, result=_uc_result())
+
+    with pytest.raises(ConversationVanishedError):
+        await _call_handler(calls=calls_gone, body=_make_body(), uc=uc_gone, repo=repo_gone)
+
+    assert calls_gone[-1] == _TXN_EXIT_ERROR, (
+        "a vanished parent MUST roll back too: nothing the caller can observe may "
+        f"survive a turn that could never be written. Got {calls_gone}"
+    )
+
+    # The two failure MODES are distinguishable at the exception-type level,
+    # which is what lets the router route them to different statuses at all.
+    assert type(conflict) is not type(vanished)
+
+
+def test_openapi_documents_410_gone_on_post_query() -> None:
+    """spec §Scenario: OpenAPI documenta el 410 de POST /query.
+
+    410 MUST be documented alongside the existing 409, with a description
+    that names its terminality — a client generator reading only the schema
+    must be able to tell the two apart before ever making the call.
+    """
+    from mobeats_kb.api.main import app
+
+    responses = app.openapi()["paths"]["/query"]["post"]["responses"]
+    assert "410" in responses, (
+        f"POST /query does not document 410; it documents {sorted(responses)!r}"
+    )
+    assert "409" in responses, (
+        "the existing 409 (turn_index double submit) MUST still be documented "
+        f"alongside the new 410; it documents {sorted(responses)!r}"
+    )
+    description = responses["410"].get("description", "")
+    assert "terminal" in description.lower() or "not retry" in description.lower(), (
+        f"the 410 description MUST say it is terminal (never retry); got {description!r}"
+    )

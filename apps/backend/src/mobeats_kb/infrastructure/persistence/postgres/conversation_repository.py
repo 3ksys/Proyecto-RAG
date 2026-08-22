@@ -86,6 +86,7 @@ from mobeats_kb.ports.conversation_repository_port import (
     ConversationSummary,
     ConversationTurn,
     ConversationTurnConflictError,
+    ConversationVanishedError,
     DeletedConversationRef,
     InsertedMessageRef,
 )
@@ -101,6 +102,17 @@ if TYPE_CHECKING:
 # ``source_repository.py`` translates 55P03: a double click should surface as a
 # 409, not as a 500 with a traceback.
 _UNIQUE_VIOLATION_SQLSTATE = "23505"
+
+# 23503 = foreign_key_violation (conversation-hard-delete, design D3). Raised
+# by TWO different statements, in TWO different directions, and translated to
+# the SAME exception class either way (see ConversationVanishedError's own
+# docstring for why one class serves both):
+#   - _INSERT_MESSAGE_SQL: the parent was hard-deleted between /query's
+#     find_own probe and this INSERT.
+#   - _DELETE_CONVERSATION_SQL: a child re-appeared (a turn committed) between
+#     the gate's FOR UPDATE match and this statement — expected unreachable
+#     under the gate, translated anyway.
+_FK_VIOLATION_SQLSTATE = "23503"
 
 # ---------------------------------------------------------------------------
 # The eight statements
@@ -333,6 +345,11 @@ def _is_unique_violation(exc: sa_exc.DBAPIError) -> bool:
     return bool(getattr(exc.orig, "sqlstate", None) == _UNIQUE_VIOLATION_SQLSTATE)
 
 
+def _is_fk_violation(exc: sa_exc.DBAPIError) -> bool:
+    """True when the driver reported SQLSTATE 23503 (foreign_key_violation)."""
+    return bool(getattr(exc.orig, "sqlstate", None) == _FK_VIOLATION_SQLSTATE)
+
+
 class PostgresConversationRepository(ConversationRepositoryPort):
     """Persist, read, and hard-delete conversations and turns over a SQLAlchemy async connection.
 
@@ -405,6 +422,12 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             ConversationTurnConflictError: SQLSTATE 23505 — two concurrent
                 submits computed the same ``turn_index``. The caller maps it to
                 409.
+            ConversationVanishedError: SQLSTATE 23503 on the composite FK —
+                the parent conversation was hard-deleted between the
+                caller's own existence probe (``find_own``) and this INSERT
+                (conversation-hard-delete design D3). ``/query`` MUST NOT
+                catch this inline; a dedicated app-level handler maps it to
+                410 Gone.
             RuntimeError: the INSERT matched no row. See the comment on
                 ``_INSERT_MESSAGE_SQL``: this is the silent-no-op trap made
                 loud, and it is the only thing standing between a dropped
@@ -430,6 +453,11 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                     f"A turn with the computed turn_index already exists for conversation "
                     f"{message.conversation_id} (UNIQUE (conversation_id, turn_index)): two "
                     f"submits raced."
+                ) from exc
+            if _is_fk_violation(exc):
+                raise ConversationVanishedError(
+                    f"conversation {message.conversation_id} no longer exists — it was hard-"
+                    f"deleted between the caller's find_own probe and this turn INSERT."
                 ) from exc
             raise
 
@@ -561,6 +589,15 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         for why. When it does not match, this method returns immediately:
         NEITHER delete statement is ever issued, so nothing is destroyed for
         an unknown, foreign, already-deleted, or wrong-project id.
+
+        Raises:
+            ConversationVanishedError: SQLSTATE 23503 on the composite FK
+                from the PARENT delete — a turn committed to this
+                conversation between the gate's match and this statement
+                (design D3's mirror case). The caller maps it to 409,
+                retryable. Expected UNREACHABLE under the gate's
+                ``FOR UPDATE`` lock; translated anyway rather than
+                surfacing as a paged 500.
         """
         gate = await self._conn.execute(
             _DELETE_GATE_SQL,
@@ -575,10 +612,18 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         )
         turns_deleted = children.rowcount
 
-        result = await self._conn.execute(
-            _DELETE_CONVERSATION_SQL,
-            {"conversation_id": conversation_id, "project_id": project_id},
-        )
+        try:
+            result = await self._conn.execute(
+                _DELETE_CONVERSATION_SQL,
+                {"conversation_id": conversation_id, "project_id": project_id},
+            )
+        except sa_exc.DBAPIError as exc:
+            if _is_fk_violation(exc):
+                raise ConversationVanishedError(
+                    f"conversation {conversation_id} could not be deleted — a turn committed "
+                    f"to it between the gate's match and this statement."
+                ) from exc
+            raise
         row = result.fetchone()
         if row is None:
             # Unreachable by construction: the gate above just matched this
