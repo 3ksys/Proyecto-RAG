@@ -1444,3 +1444,173 @@ async def test_delete_with_wrong_project_id_destroys_nothing_and_returns_404(
     assert remaining_after_right == 0, (
         f"the positive control MUST leave zero turns; found {remaining_after_right}"
     )
+
+
+# ---------------------------------------------------------------------------
+# conversation-hard-delete, U3 — Action.READ preserves what Action.DELETE
+# would have denied (spec §autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones)
+# ---------------------------------------------------------------------------
+
+
+async def test_delete_own_conversation_with_viewer_role_returns_204(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un viewer puede borrar su propia conversación.
+
+    Exactly the capability ``Action.READ`` preserves and ``Action.DELETE``
+    would have denied: a ``viewer`` holds ``READ`` only
+    (``application/services/rbac.py:30``), and a viewer CAN create a
+    conversation through ``POST /query`` (design D3), so requiring
+    ``Action.DELETE`` here would have left every viewer-owned conversation
+    permanently undeletable — the exact inverse of W2's intent.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, title="viewer's own"
+        )
+
+    client = client_factory(_claims(sub=_OWNER_A, role="viewer"))
+    resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+
+    async with app_conn.begin():
+        still_there = await _conversation_row_exists(
+            app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id
+        )
+    assert not still_there, "a viewer's own DELETE MUST actually remove the row"
+
+
+async def test_analyst_created_conversation_is_deletable_by_its_owner(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un analyst no queda con filas imborrables.
+
+    ``Action.DELETE`` is held only by ``ORG_ADMIN``/``PROJECT_MANAGER``
+    (``application/services/rbac.py:25-31``). An ``analyst`` can create a
+    conversation through ``POST /query`` (``Action.READ`` suffices) and, under
+    ``Action.DELETE``, would be left holding a row NOBODY could delete: not
+    the analyst (lacks the action), and not an admin either, because RLS
+    scopes the row to ``owner_sub`` and makes it invisible to anyone else.
+    ``Action.READ`` closes exactly that gap.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, title="analyst's own"
+        )
+
+    client = client_factory(_claims(sub=_OWNER_A, role="analyst"))
+    resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+
+    async with app_conn.begin():
+        still_there = await _conversation_row_exists(
+            app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id
+        )
+    assert not still_there, "an analyst's own DELETE MUST actually remove the row"
+
+
+# ---------------------------------------------------------------------------
+# conversation-hard-delete, U5 — one audit line on success, none on a 404
+# (spec §rastro-de-auditoria-del-borrado-en-una-sola-linea-de-log)
+#
+# STATED ASSUMPTION, NOT A USER RULING (design D6): adopted because adding a
+# line later is trivial. Two caveats stay recorded, not settled: the line
+# cannot answer WHO (owner_sub is barred from it on privacy grounds, the same
+# bar that keeps it out of every projection/response/span — see the module
+# docblock of ports/conversation_repository_port.py), and a product that
+# persists user questions may carry a retention obligation a log line does
+# not satisfy (out of scope here).
+# ---------------------------------------------------------------------------
+
+
+async def test_delete_conversation_logs_one_audit_line_with_org_project_id_and_turn_count(
+    app_conn: AsyncConnection, client_factory: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """spec §Scenario: un borrado exitoso emite exactamente una línea de auditoría.
+
+    Two turns seeded deliberately (task 5.1's exact number), so the count in
+    the log line is not trivially right by construction (0 or 1 would not
+    distinguish "the real rowcount" from "a hardcoded constant").
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="audited")
+        for index in range(2):
+            await _seed_turn(
+                app_conn,
+                owner_sub=_OWNER_A,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"q{index}",
+            )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    with caplog.at_level("INFO"):
+        resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+
+    audit_records = [r for r in caplog.records if "delete_conversation" in r.getMessage()]
+    assert len(audit_records) == 1, (
+        f"expected exactly ONE audit line for a successful delete; found "
+        f"{len(audit_records)}: {[r.getMessage() for r in audit_records]!r}"
+    )
+    record = audit_records[0]
+    assert record.levelname == "INFO"
+    message = record.getMessage()
+    assert _ORG_ID in message, f"the audit line MUST carry org_id: {message!r}"
+    assert _PROJECT_ID in message, f"the audit line MUST carry project_id: {message!r}"
+    assert conversation_id in message, f"the audit line MUST carry conversation_id: {message!r}"
+    assert "turns_deleted=2" in message, (
+        f"the turn count MUST come from the child delete's rowcount (2 seeded), not a "
+        f"hardcoded value: {message!r}"
+    )
+
+
+async def test_delete_conversation_audit_line_omits_owner_sub_and_transcript(
+    app_conn: AsyncConnection, client_factory: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """spec §Scenario: la línea de auditoría no lleva owner_sub ni transcripción.
+
+    Design D6's declared weakness: the line cannot answer WHO — ``owner_sub``
+    is barred from it on privacy grounds, same as every response, projection
+    and span.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="audited")
+        await _seed_turn(
+            app_conn,
+            owner_sub=_OWNER_A,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="a very specific and identifying question about a salary",
+            answer="a very specific and identifying answer about a salary",
+        )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    with caplog.at_level("INFO"):
+        resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+
+    audit_records = [r for r in caplog.records if "delete_conversation" in r.getMessage()]
+    assert len(audit_records) == 1, f"expected exactly one audit line; found {audit_records!r}"
+    message = audit_records[0].getMessage()
+    assert _OWNER_A not in message, f"owner_sub MUST NOT appear in the audit line: {message!r}"
+    assert "salary" not in message.lower(), (
+        f"no fragment of the question or answer may appear in the audit line: {message!r}"
+    )
+
+
+async def test_delete_conversation_gate_miss_emits_no_audit_line(
+    client_factory: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """spec §Scenario: un 404 no emite línea de borrado."""
+    unknown_id = str(uuid.uuid4())
+    client = client_factory(_claims(sub=_OWNER_A))
+    with caplog.at_level("INFO"):
+        resp = client.delete(_detail_path(unknown_id), headers=_BEARER)
+    _assert_problem_json(resp, 404)
+
+    audit_records = [r for r in caplog.records if "delete_conversation" in r.getMessage()]
+    assert audit_records == [], (
+        f"a 404 (gate miss) MUST NOT emit any audit line; found "
+        f"{[r.getMessage() for r in audit_records]!r}"
+    )
