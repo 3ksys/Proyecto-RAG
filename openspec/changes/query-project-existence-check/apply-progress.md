@@ -111,7 +111,7 @@ Command:
 ```
 KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_query_persists_turn.py tests/integration/test_query_endpoint.py tests/integration/test_api_endpoints.py -v -o addopts=""
 ```
-Result: **57 passed, 0 failed, 0 skipped, 23.74s.** Covers the 18 pre-existing scenarios across both
+Result: **58 passed, 0 failed, 0 skipped, 32.57s.** (Era 57 al correr esta task; el test cruzado de tenants de RELI-001 se agrego en la correccion posterior del review.) Covers the 18 pre-existing scenarios across both
 MODIFIED requirements (8 in `api-endpoints` §post-query + 10 in `query-answering`
 §router-composition-root-set-tenant-guc-antes-de-retrieval, counting only scenarios NOT tagged `(new)`
 by this specific delta) plus the 3 new tests plus every test in `test_api_endpoints.py`.

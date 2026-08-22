@@ -77,5 +77,5 @@ Chain strategy: pending
 
 ## Phase 4: Regression + static gates
 
-- [x] 4.1 With `KB_REQUIRE_INTEGRATION=1`, ran the full `test_query_persists_turn.py`, `test_query_endpoint.py`, `test_api_endpoints.py` suites: 57 passed, 0 failed, 0 skipped, 23.74s. Covers the 18 pre-existing scenarios across both MODIFIED requirements plus the 3 new ones and everything in `test_api_endpoints.py`.
+- [x] 4.1 With `KB_REQUIRE_INTEGRATION=1`, ran the full `test_query_persists_turn.py`, `test_query_endpoint.py`, `test_api_endpoints.py` suites: 58 passed, 0 failed, 0 skipped, 32.57s (era 57 cuando corrio esta task; el test cruzado de tenants de RELI-001 se agrego despues, en la correccion del review). Covers the 18 pre-existing scenarios across both MODIFIED requirements plus the 3 new ones and everything in `test_api_endpoints.py`.
 - [x] 4.2 From `apps/backend`: `ruff check .` exit 0; `ruff format --check .` exit 0 (313 files already formatted, no fix pass needed this time); `mypy src` exit 0 (146 source files, no issues); `lint-imports` exit 0 (3 contracts kept, 0 broken).

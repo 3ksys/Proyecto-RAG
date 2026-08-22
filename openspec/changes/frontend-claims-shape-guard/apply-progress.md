@@ -77,11 +77,11 @@ Backed up the GREEN `authStore.ts` to the scratchpad via `cp` first.
   tests/unit/token-ledger.test.ts tests/unit/no-light-mode-tokens.test.ts tests/unit/token-contrast.test.ts
   tests/unit/components/text-field.test.tsx` → **6 files / 79 tests passed**, `EXIT_CODE=0`.
 - [x] 6.3 `npm run test:coverage -- tests/unit/stores/authStore.test.ts` → `authStore.ts` own row:
-  **100% stmts / 92.68% branch / 100% funcs / 100% lines**, uncovered lines `172, 263-270`. Those lines
+  **100% stmts / 92.68% branch / 100% funcs / 100% lines**, uncovered lines `196, 287-294` (eran `172, 263-270`; el arreglo de RISK-101 agrego un bloque de comentarios que corrio todo +24 lineas. Los cuatro porcentajes se RE-MIDIERON despues del arreglo y se sostienen identicos). Those lines
   are the pre-existing `roles_json` type-check (`if (typeof rolesJson === "string")`) and the
   `rehydrateFromSessionStorage`/eager-init code — both present, at different line numbers, before this
   change; neither belongs to the `project_ids` guard. The guard's own lines
-  (`normalizeProjectIds`: 103-109; the null-check call site: 198-199) do **not** appear in the uncovered
+  (`normalizeProjectIds`: 103-132 tras el arreglo de RISK-101, que compartio el predicado y agrego el bloque de comentarios; the null-check call site: 222-223) do **not** appear in the uncovered
   list — all 4 shape branches (string/non-empty; array/all-strings, and their negations) are exercised.
   **Caveat stated plainly**: this run's global-threshold `ERROR` lines (lines/functions/statements/branches
   all ~4-6%) are an artifact of scoping coverage collection to one test file — v8 coverage denominators
