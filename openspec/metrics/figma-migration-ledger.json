@@ -48,8 +48,27 @@
           "name": "Conversation chevron menu + delete wiring",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "in_progress",
-          "note": "UNDESIGNED in Figma (conversation-hard-delete/proposal.md:41-44). Visual language derived from `Opciones proyecto` 1873:17598; semantics defined by us. Backend endpoints already shipped."
+          "status": "done",
+          "note": "UNDESIGNED in Figma (conversation-hard-delete/proposal.md:41-44). Visual language derived from `Opciones proyecto` 1873:17598; semantics defined by us. Backend endpoints already shipped.",
+          "measured": {
+            "wall_clock_min": 35.0,
+            "subagent_tokens": 309584,
+            "tool_uses": 120,
+            "estimate_min": 10,
+            "estimate_tokens": 97000,
+            "lines": {
+              "code": 699,
+              "tests": 1028,
+              "total": 1727
+            },
+            "commits": [
+              "d24d101",
+              "4d9dbb5",
+              "139739d"
+            ],
+            "gates": "full frontend suite 745 passed / 84 files, typecheck 0, lint 0, coverage 93.47/87.42/95.1",
+            "why_the_estimate_missed": "Not the rate -- the unit count. This item decomposed into 9 sub-units (6 components + 1 hook + 2 wiring edits), i.e. 3.9 min per sub-unit against a 10.2 min/unit basis: the rate IMPROVED 2.6x. Mapping one ledger item to one work unit was the error."
+          }
         },
         {
           "ref": "F.26",
