@@ -392,6 +392,183 @@ async def test_owner_a_cannot_read_owner_b_conversation_or_messages_same_org(
     )
 
 
+# ---------------------------------------------------------------------------
+# conversation-hard-delete (U1) — the DELETE analogues of the negatives above
+# ---------------------------------------------------------------------------
+
+
+async def test_owner_a_cannot_delete_owner_b_conversation_or_messages_same_org(
+    app_conn: AsyncConnection,
+) -> None:
+    """spec §Scenario: otro dueño de la misma organización borra cero filas adivinando el id.
+
+    Mirrors ``test_owner_a_cannot_read_owner_b_conversation_or_messages_same_org``'s
+    fixture shape: owner B's EXACT conversation and message ids, inside the
+    SAME organization and the SAME project, so only ``owner_sub`` can refuse
+    the ``DELETE``. Drop the ``owner_sub`` term from either policy
+    (MUTATION M4) and this test destroys B's row instead of leaving it
+    untouched.
+    """
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_B, PROJECT_A1))
+        repo_b = PostgresConversationRepository(app_conn)
+        conversation_id = await repo_b.insert_conversation(
+            _a_conversation(ORG_A, PROJECT_A1, OWNER_B, "B's thread, targeted for deletion by A")
+        )
+        inserted = await repo_b.insert_message(_a_message(ORG_A, OWNER_B, conversation_id))
+        message_id = inserted.id
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
+        parent_result = await app_conn.execute(
+            sa.text("DELETE FROM conversations WHERE id = :cid"), {"cid": conversation_id}
+        )
+        child_result = await app_conn.execute(
+            sa.text("DELETE FROM conversation_messages WHERE id = :mid"), {"mid": message_id}
+        )
+
+    assert parent_result.rowcount == 0, (
+        f"owner A deleted owner B's conversation inside the same organization "
+        f"({parent_result.rowcount} row(s) affected). The conversations policy lost its "
+        f"owner_sub term."
+    )
+    assert child_result.rowcount == 0, (
+        f"owner A deleted owner B's TURN inside the same organization "
+        f"({child_result.rowcount} row(s) affected). The conversation_messages policy lost "
+        f"its owner_sub term."
+    )
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_B, PROJECT_A1))
+        surviving = (
+            await app_conn.execute(
+                sa.text("SELECT id::text FROM conversations WHERE id = :cid"),
+                {"cid": conversation_id},
+            )
+        ).fetchall()
+        surviving_message = (
+            await app_conn.execute(
+                sa.text("SELECT id::text FROM conversation_messages WHERE id = :mid"),
+                {"mid": message_id},
+            )
+        ).fetchall()
+    assert surviving != [], "B's conversation must still exist after A's delete affected 0 rows"
+    assert surviving_message != [], "B's turn must still exist after A's delete affected 0 rows"
+
+
+async def test_own_delete_removes_exactly_the_owned_rows(app_conn: AsyncConnection) -> None:
+    """spec §Scenario: control positivo — con los GUC propios el borrado afecta exactamente lo propio.
+
+    Without this positive control, "cero filas" everywhere else in this module
+    could pass because nothing was ever seeded, not because RLS is doing its
+    job. Two sibling conversations, two turns each; only one is deleted.
+    """
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
+        repo = PostgresConversationRepository(app_conn)
+        doomed_id = await repo.insert_conversation(
+            _a_conversation(ORG_A, PROJECT_A1, OWNER_A, "doomed thread")
+        )
+        sibling_id = await repo.insert_conversation(
+            _a_conversation(ORG_A, PROJECT_A1, OWNER_A, "sibling thread")
+        )
+        for conversation_id in (doomed_id, sibling_id):
+            await repo.insert_message(
+                _a_message(ORG_A, OWNER_A, conversation_id, question="turn 0")
+            )
+            await repo.insert_message(
+                _a_message(ORG_A, OWNER_A, conversation_id, question="turn 1")
+            )
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
+        child_result = await app_conn.execute(
+            sa.text("DELETE FROM conversation_messages WHERE conversation_id = :cid"),
+            {"cid": doomed_id},
+        )
+        parent_result = await app_conn.execute(
+            sa.text("DELETE FROM conversations WHERE id = :cid"), {"cid": doomed_id}
+        )
+
+    assert child_result.rowcount == 2, (
+        f"deleting the doomed conversation's turns must affect exactly 2 rows, got "
+        f"{child_result.rowcount}"
+    )
+    assert parent_result.rowcount == 1, (
+        f"deleting the doomed conversation itself must affect exactly 1 row, got "
+        f"{parent_result.rowcount}"
+    )
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
+        sibling_turns = (
+            await app_conn.execute(
+                sa.text("SELECT count(*) FROM conversation_messages WHERE conversation_id = :cid"),
+                {"cid": sibling_id},
+            )
+        ).scalar_one()
+        sibling_exists = (
+            await app_conn.execute(
+                sa.text("SELECT count(*) FROM conversations WHERE id = :cid"), {"cid": sibling_id}
+            )
+        ).scalar_one()
+    assert sibling_exists == 1, "the sibling conversation must survive the doomed one's deletion"
+    assert sibling_turns == 2, "the sibling's two turns must survive the doomed one's deletion"
+
+
+async def test_child_delete_by_conversation_id_is_not_project_scoped(
+    app_conn: AsyncConnection,
+) -> None:
+    """spec §Scenario: un borrado de turnos por conversation_id no está acotado por proyecto.
+
+    CHARACTERIZATION, not endorsement: this fixes the danger in a test rather
+    than leaving it to be rediscovered. It is the reason the three-axis
+    ``SELECT ... FOR UPDATE`` gate (U2) is mandatory, and why "simplify to two
+    statements" would be a data-loss regression, not a refactor. Explicit
+    ROLLBACK: this test must never commit the destruction it demonstrates.
+    """
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
+        repo = PostgresConversationRepository(app_conn)
+        conversation_id = await repo.insert_conversation(
+            _a_conversation(ORG_A, PROJECT_A1, OWNER_A, "own thread in proj-1")
+        )
+        for index in range(3):
+            await repo.insert_message(
+                _a_message(ORG_A, OWNER_A, conversation_id, question=f"turn {index}")
+            )
+
+    async with app_conn.begin() as txn:
+        # Same owner, but the claims/GUC context now names a DIFFERENT project
+        # (proj-2) — deliberately not consulted by this raw statement, because
+        # conversation_messages HAS no project_id column to filter on. RLS
+        # only closes org_id + owner_sub, so the "wrong project" intent
+        # changes nothing about what the DELETE matches.
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A2))
+        result = await app_conn.execute(
+            sa.text("DELETE FROM conversation_messages WHERE conversation_id = :cid"),
+            {"cid": conversation_id},
+        )
+        assert result.rowcount == 3, (
+            f"a conversation_id-only DELETE must still affect all 3 turns regardless of the "
+            f"caller's intended project — conversation_messages has no project_id column for "
+            f"RLS to filter on. Got {result.rowcount}. If this now returns 0, a project_id "
+            f"column may have been added to the child table (MUTATION M6), which would make "
+            f"this characterization obsolete rather than fixed."
+        )
+        await txn.rollback()
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
+        surviving = (
+            await app_conn.execute(
+                sa.text("SELECT count(*) FROM conversation_messages WHERE conversation_id = :cid"),
+                {"cid": conversation_id},
+            )
+        ).scalar_one()
+    assert surviving == 3, "the ROLLBACK must have prevented any of this from committing"
+
+
 async def test_insert_with_foreign_owner_sub_rejected_by_with_check(
     app_conn: AsyncConnection,
 ) -> None:

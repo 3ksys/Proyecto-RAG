@@ -22,6 +22,13 @@ THE ORDER, AND WHY IT IS THIS ONE (design Decision 1)
        when the conversation already existed). A `ConversationTurnConflictError`
        from the turn INSERT becomes a 409 here — this handler is the ONLY caller
        of `insert_message`, so if it does not map the error nothing does.
+       A `ConversationVanishedError` from the SAME statement (the parent was
+       hard-deleted by a concurrent DELETE between step 4b's probe and this
+       INSERT — conversation-hard-delete design D3) is deliberately NOT caught
+       here: it propagates to a DEDICATED app-level handler
+       (`api/error_handlers.py`) that answers 410 Gone with a `type` distinct
+       from this 409's — a bare `HTTPException` cannot carry one, and the two
+       failures demand OPPOSITE client behaviour (409 retryable, 410 terminal).
   7.   leaving `session.begin()` -> COMMIT
   7b.  re-raise a parked generation failure, AFTER the COMMIT
   8.   return QueryResponse(...)
@@ -175,6 +182,13 @@ def _failed_generation_result() -> dict[str, Any]:
         409: {
             "model": ProblemDetail,
             "description": "A concurrent submit already stored this turn index",
+        },
+        410: {
+            "model": ProblemDetail,
+            "description": (
+                "The conversation was deleted while this answer was being generated — "
+                "terminal, do not retry"
+            ),
         },
         422: {"model": ProblemDetail, "description": "Invalid request body"},
     },

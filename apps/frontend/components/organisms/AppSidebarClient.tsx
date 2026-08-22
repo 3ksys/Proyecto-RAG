@@ -1,11 +1,12 @@
 /**
  * AppSidebarClient.tsx — Thin client adapter for AppSidebar.
  *
- * Thin client adapter for `AppSidebar`: injects the two things the pure organism
- * cannot read itself — `usePathname()` and the user's visible modules (`claims` ->
- * `visibleModules`, design.md Decision 4). Keeps `AppSidebar` free of hooks/store
- * reads (purity boundary) — the same split `AppTopBar`/`AppTopBarClient` follow (see
- * that pair for another live, still-open example of this convention).
+ * Thin client adapter for `AppSidebar`: injects everything the pure organism cannot
+ * read itself — `usePathname()`, the users visible modules (`claims` ->
+ * `visibleModules`, design.md Decision 4), the active project id, and the
+ * conversation list for the `agente-de-soporte` variant. Keeps `AppSidebar` free of
+ * hooks/store reads (purity boundary) — the same split `AppTopBar`/`AppTopBarClient`
+ * follow (see that pair for another live, still-open example of this convention).
  *
  * History (4R correction, finding C2): a NOW-DELETED `AppNavClient.tsx` used to carry
  * the only unconditional `{ href: "/sources", label: "Fuentes" }` entry in the repo
@@ -14,7 +15,7 @@
  * role-scoped module items.
  *
  * Lote 10 (product decision D1): the Figma frame with the user menu OPEN shows
- * "Gestión de fuentes" as a MENU entry (`UserMenuClient.tsx`), not a sidebar entry —
+ * "Gestion de fuentes" as a MENU entry (`UserMenuClient.tsx`), not a sidebar entry —
  * the sidebar in Figma contains ONLY the two modules. The unconditional `/sources`
  * link is REMOVED from here; the sidebar now renders exclusively `visibleModules(...)`.
  * The C2 invariant ("the shell always has a live route to `/sources`") is NOT deleted
@@ -28,7 +29,19 @@
  * module icons bump from `h-4 w-4` to `h-5 w-5` — the prompt's "larger icons" note is
  * scoped to "sidebar module items" specifically.
  *
- * Spec requirement: sidebar-consultas-shell
+ * figma-conversation-chrome, slice a, unit 7 (sidebar-consultas-shell re-scoped,
+ * sidebar-agente-de-soporte-variant-renders-conversation-list): variant selection now
+ * happens here, by pathname. Under `/chat` (and any `/chat/*` sub-route), this renders
+ * `AppSidebar`'s `agente-de-soporte` variant: `useConversations(activeProjectId)`
+ * supplies the list; the active conversation id is read directly from the pathname's
+ * `/chat/{id}` segment (a pure string match — this does NOT require the
+ * `chat/[conversationId]` route file to exist yet, so it is safe to land ahead of that
+ * route's own slice). The rails `activePath` is normalized to the bare "/chat" for
+ * every route under it, so the module icon stays highlighted while a specific
+ * conversation is open, not just on the bare `/chat` route.
+ *
+ * Spec requirement: sidebar-consultas-shell,
+ * sidebar-agente-de-soporte-variant-renders-conversation-list
  */
 
 "use client";
@@ -37,11 +50,27 @@ import { usePathname } from "next/navigation";
 import { AppSidebar } from "@/components/organisms/AppSidebar";
 import type { NavItem } from "@/components/molecules/AppNav";
 import { useAuth } from "@/lib/auth/useAuth";
+import { useActiveProjectId } from "@/stores/projectStore";
+import { useConversations } from "@/lib/api/useConversations";
 import { MODULE_REGISTRY, visibleModules } from "@/lib/navigation/modules";
+
+/**
+ * Reads the conversation id out of a `/chat/{id}` pathname. `usePathname()` never
+ * includes a query string, so this needs no special-casing for `?new=1`. Returns
+ * null for the bare `/chat` route and for every other pathname.
+ */
+function conversationIdFromPathname(pathname: string): string | null {
+  const match = pathname.match(/^\/chat\/([^/]+)$/);
+  return match ? match[1] : null;
+}
 
 export function AppSidebarClient() {
   const pathname = usePathname();
   const { claims } = useAuth();
+  const activeProjectId = useActiveProjectId();
+
+  const isChatRoute = pathname.startsWith("/chat");
+  const conversationsQuery = useConversations(isChatRoute ? activeProjectId : null);
 
   const items: NavItem[] = visibleModules(MODULE_REGISTRY, claims).map(
     (mod) => {
@@ -53,6 +82,22 @@ export function AppSidebarClient() {
       };
     }
   );
+
+  if (isChatRoute) {
+    return (
+      <AppSidebar
+        variant="agente-de-soporte"
+        items={items}
+        // Normalized so the rail stays highlighted for every /chat/* sub-route, not
+        // only the exact bare "/chat" path — AppNav's own match logic is untouched.
+        activePath="/chat"
+        conversations={conversationsQuery.data ?? []}
+        activeConversationId={conversationIdFromPathname(pathname)}
+        isConversationsLoading={conversationsQuery.isLoading}
+        isProjectResolved={activeProjectId != null}
+      />
+    );
+  }
 
   return <AppSidebar items={items} activePath={pathname} />;
 }

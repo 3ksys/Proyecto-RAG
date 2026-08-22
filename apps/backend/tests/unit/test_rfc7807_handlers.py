@@ -117,6 +117,29 @@ def app(mock_auth: AsyncMock) -> FastAPI:
             detail="user X lacks DELETE on project secret-9f3",
         )
 
+    # conversation-hard-delete, U4: a bare HTTPException(409) for comparison —
+    # the turn_index double-submit conflict on POST /query goes through this
+    # exact path (inline `except ConversationTurnConflictError: raise
+    # HTTPException(409, ...)`), so its `type` is ALWAYS "about:blank".
+    @test_app.get("/bare-409")
+    async def bare_409() -> dict[str, str]:
+        raise HTTPException(409, detail="a turn with this turn_index already exists")
+
+    # A conversation hard-deleted mid-generation (SQLSTATE 23503 on the
+    # composite FK). Deliberately NOT caught inline anywhere in this fixture
+    # app — the same shape query.py's real router leaves it in, so the
+    # DEDICATED handler registered by register_exception_handlers is what
+    # answers, exactly like DuplicateSourceNameError / StaleOverwriteConflictError.
+    @test_app.get("/conversation-vanished")
+    async def conversation_vanished() -> None:  # type: ignore[return]
+        from mobeats_kb.ports.conversation_repository_port import (
+            ConversationVanishedError,
+        )
+
+        raise ConversationVanishedError(
+            "the parent conversation was hard-deleted before the turn INSERT"
+        )
+
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
     return test_app
 
@@ -467,6 +490,57 @@ def test_http_exception_409_detail_is_generic(client: TestClient) -> None:
     )
     assert "secret_column" not in body_text, (
         "Column name leaked in 409 response body — got: {body_text!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# conversation-hard-delete, U4 — 410 Gone, distinguishable from a bare 409
+# ---------------------------------------------------------------------------
+
+
+def test_conversation_vanished_error_maps_to_410_with_a_type_distinct_from_409(
+    client: TestClient,
+) -> None:
+    """spec (query-answering) §Scenario: 409 y 410 son distinguibles en el mismo endpoint.
+
+    The other half of this scenario — that the router does not catch
+    ``ConversationVanishedError`` inline — is
+    ``test_query_conflict_and_gone_are_distinguishable`` in
+    ``tests/unit/test_query_router_conversation.py``. THIS test proves the
+    half that needs a REAL FastAPI exception-handler dispatch: a bare
+    ``HTTPException(409, ...)`` (the turn_index double-submit's own mapping)
+    and a ``ConversationVanishedError`` (the vanished-parent mapping) MUST NOT
+    share a ``type`` — collapsing them would make "may I retry?" unanswerable
+    from the response alone, which is the whole reason design D3 keeps the
+    two statuses apart in the first place.
+
+    A DEDICATED handler is required at all: ``_http_exception_handler`` (the
+    generic ``StarletteHTTPException`` handler every bare ``HTTPException``
+    goes through) forces ``type="about:blank"`` unconditionally — confirmed
+    by ``test_http_exception_409_detail_is_generic`` above and re-confirmed
+    here for the SAME shape at 410. Reusing it for ``ConversationVanishedError``
+    would make the two responses indistinguishable except by ``status``,
+    which contradicts the scenario's explicit "AND los dos cuerpos ... tienen
+    type distinto" clause.
+    """
+    conflict = client.get("/bare-409")
+    assert conflict.status_code == 409, conflict.text
+    conflict_body = _assert_problem_json(conflict, 409)
+
+    gone = client.get("/conversation-vanished")
+    assert gone.status_code == 410, gone.text
+    gone_body = _assert_problem_json(gone, 410)
+
+    assert conflict_body["type"] == "about:blank", (
+        f"setup: a bare HTTPException(409) must keep the generic type; got "
+        f"{conflict_body['type']!r}"
+    )
+    assert gone_body["type"] != "about:blank", (
+        f"the vanished-parent 410 MUST carry a DISTINCT, non-generic `type` — got {gone_body!r}"
+    )
+    assert gone_body["type"] != conflict_body["type"], (
+        f"409 and 410 MUST be distinguishable by `type`, not merely by `status`; "
+        f"got the SAME type {gone_body['type']!r} for both"
     )
 
 

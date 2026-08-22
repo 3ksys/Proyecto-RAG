@@ -1,8 +1,9 @@
-"""Router for the three conversation routes (spec ``conversation-endpoints``).
+"""Router for the four conversation routes (spec ``conversation-endpoints``).
 
-    GET   /projects/{project_id}/conversations
-    GET   /projects/{project_id}/conversations/{conversation_id}
-    PATCH /projects/{project_id}/conversations/{conversation_id}
+    GET    /projects/{project_id}/conversations
+    GET    /projects/{project_id}/conversations/{conversation_id}
+    PATCH  /projects/{project_id}/conversations/{conversation_id}
+    DELETE /projects/{project_id}/conversations/{conversation_id}
 
 WHY THE ROUTES ARE NESTED UNDER ``/projects/{project_id}`` — MECHANICAL, NOT
 AESTHETIC
@@ -15,27 +16,39 @@ would need brand-new RBAC machinery that queries the database BEFORE authorizing
 Nesting reuses the already-proven ``GET /projects/{project_id}/sources`` shape and
 touches no RBAC code at all.
 
-COMPOSITION ROOT, SEVEN STEPS, SAME ORDER IN ALL THREE HANDLERS
---------------------------------------------------------------
+COMPOSITION ROOT, SEVEN STEPS, SAME ORDER IN ALL FOUR HANDLERS
+---------------------------------------------------------------
 1. ``require(Action.READ)`` — authenticate, authorize, and refuse an empty
    ``claims.sub`` BEFORE anything else (the guard lives in ``require``, so it
-   covers these three routes and ``POST /query`` from one place).
+   covers these four routes and ``POST /query`` from one place).
 2. Open the session and the transaction.
 3. Take the connection.
 4. ``set_tenant_guc(conn, claims)`` — BEFORE any business SQL.
 5. Build the adapter PER REQUEST on that connection.
 6. Call the port method.
-7. Map the projection to a response model.
+7. Map the projection to a response model — except the DELETE, whose success
+   has no body (204 per RFC 9110 §15.3.5) and whose 404 is raised INSIDE step
+   2's block rather than after it (see the DELETE handler's own docstring).
 
 ``org_id`` and ``sub`` ALWAYS come from the verified claims, never from a body or
 a query string; ``project_id`` comes from the path. The adapter is never a
 singleton: it holds the live transaction's connection.
 
-ALL THREE AUTHORIZE WITH ``Action.READ``, INCLUDING THE ``PATCH``
-----------------------------------------------------------------
-A DECLARED deviation (Q1/D5), not an omission — and the ``PATCH`` handler's own
-docstring repeats it so nobody reads it as copy-paste. See that docstring for the
-reasoning; it is the one that a review lens is meant to evaluate.
+ALL FOUR AUTHORIZE WITH ``Action.READ`` — A RULE, NOT A DEVIATION
+-------------------------------------------------------------------
+This used to be documented as three scattered "declared deviation" notes
+(Q1/D5), one per route. After conversation-hard-delete added a fourth
+owner-scoped handler, the spec states it ONCE, as a rule with no exceptions:
+``autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones`` (design
+D4), covering these four routes plus ``POST /query``. A fourth per-route note
+saying "declared deviation" is where a corpus starts lying about having a
+rule. See that requirement, and design D4, for the reasoning — including why
+``Action.DELETE`` is not merely inconsistent but actively wrong here: it is
+held only by ``ORG_ADMIN``/``PROJECT_MANAGER``
+(``application/services/rbac.py:25-31``) while RLS scopes every row to
+``owner_sub``, so an analyst/qa/viewer who created a conversation through
+``POST /query`` would be left holding a permanently undeletable row —
+the exact inverse of what W2 wants.
 
 AN INVISIBLE CONVERSATION IS 404, NEVER 403
 -------------------------------------------
@@ -64,9 +77,10 @@ import an infrastructure adapter. ``application/`` and ``rag/`` may not.
 
 from __future__ import annotations
 
+import logging
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies.rbac import require
@@ -91,12 +105,19 @@ from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationDetail,
+    ConversationLockTimeoutError,
     ConversationSummary,
+    ConversationVanishedError,
 )
 
 router = APIRouter()
 
+logger = logging.getLogger("mobeats_kb.conversations")
+
 _NOT_FOUND = "Conversation not found."
+_TURN_COMMITTED_MID_DELETE = (
+    "A turn committed to this conversation while the delete was in progress."
+)
 
 _AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     401: {"model": ProblemDetail, "description": "Not authenticated"},
@@ -328,3 +349,142 @@ async def rename_conversation(
     if summary is None:
         raise HTTPException(404, detail=_NOT_FOUND)
     return _to_summary(summary)
+
+
+_DELETE_RESPONSES: dict[int | str, dict[str, object]] = {
+    **_AUTH_AND_NOT_FOUND_RESPONSES,
+    409: {
+        "model": ProblemDetail,
+        "description": (
+            "A turn committed mid-delete, translated from a foreign-key conflict — retryable"
+        ),
+    },
+}
+
+
+@router.delete(
+    "/projects/{project_id}/conversations/{conversation_id}",
+    status_code=204,
+    summary="Permanently delete one of the caller's own conversations and every one of its turns",
+    tags=["conversations"],
+    responses=_DELETE_RESPONSES,
+)
+async def delete_conversation(
+    project_id: str,
+    conversation_id: str,
+    claims: Claims = Depends(require(Action.READ)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> Response:
+    """Hard-delete the caller's own conversation and ALL of its turns (spec design D1-D5).
+
+    RBAC: ``Action.READ`` — see the module docstring's "ALL FOUR AUTHORIZE
+    WITH ``Action.READ``" section. ``Action.DELETE`` is not viable here: it is
+    held only by ``ORG_ADMIN``/``PROJECT_MANAGER``, while RLS scopes this row
+    to ``owner_sub``, so an analyst/qa/viewer would be left holding a
+    permanently undeletable conversation.
+
+    HARD DELETE, NOT SOFT (decided 2026-08-21): physically removes the row
+    from ``conversations`` and every one of its rows from
+    ``conversation_messages``. No ``deleted_at``, no visibility filter, ever.
+
+    THREE ORDERED STATEMENTS INSIDE ONE TRANSACTION, NEVER
+    ``ON DELETE CASCADE`` (design D1/D2) — see
+    ``PostgresConversationRepository.delete_own`` and its module docstring for
+    the full reasoning:
+
+    1. ``SELECT ... FOR UPDATE`` on ``conversations``, filtered on ``id`` AND
+       ``project_id`` — the GATE. MUST match before anything destructive runs.
+       ``None`` here means unknown, already deleted, somebody else's, OR a
+       real ``conversation_id`` with the WRONG ``project_id``: that last case
+       is the data-loss bug this gate exists to make impossible, because
+       ``conversation_messages`` has no ``project_id`` column of its own to
+       filter a child delete by.
+    2. Child delete on ``conversation_messages``, filtered by
+       ``conversation_id``.
+    3. Parent delete on ``conversations``, filtered on the same ``(id,
+       project_id)`` pair as the gate, ``RETURNING id::text`` — read back for
+       the reported id, never echoed from the caller's raw string (RISK-001).
+
+    THE 404 IS RAISED **INSIDE** ``session.begin()`` — A DECLARED DEVIATION
+    FROM THE OTHER THREE HANDLERS ABOVE, AND ONLY THIS ONE (design D5). The
+    read and rename handlers raise their 404 AFTER their transaction block
+    closes (see ``get_conversation`` and ``rename_conversation`` above):
+    harmless for them, because leaving the block commits nothing destructive
+    either way. For a delete, any future divergence between the gate and the
+    statements it guards MUST turn into a ROLLBACK, not a COMMIT — raising
+    inside the block is what makes that true, because an exception
+    propagating out of ``session.begin()`` rolls the transaction back instead
+    of committing it.
+
+    Not idempotent BY DESIGN: a second DELETE of an already-deleted
+    conversation is 404, never a second 204. A future UI exposing this MUST
+    treat 404 as success.
+
+    ``conversation_id`` is parsed and canonicalized BEFORE the transaction
+    opens via ``_canonical_conversation_id``, unchanged — an id that does not
+    even parse as a UUID is 404, exactly like an unknown one, and destroys
+    nothing (no transaction was ever opened for it).
+
+    A 23503 ON THE PARENT DELETE (a turn committed mid-delete) IS CAUGHT
+    INLINE AND MAPPED TO 409 — expected UNREACHABLE under the gate's
+    ``FOR UPDATE`` lock (design D3's mirror case), translated anyway rather
+    than surfacing as a paged 500. Catching it HERE also consumes it before
+    it would ever reach the DEDICATED 410 handler ``POST /query`` relies on
+    for the SAME exception class (``api/error_handlers.py``) — the two
+    routers give the identical exception two different meanings on purpose.
+
+    THE AUDIT LINE (design D6) — ONE ``logger.info``, AFTER THE COMMIT, ONLY
+    ON SUCCESS. **This is a STATED ASSUMPTION, NOT A USER RULING**: adopted
+    because adding a line later is trivial. Two caveats stay recorded, not
+    settled: the line cannot answer WHO — ``owner_sub`` is what would, and it
+    is barred from here for the SAME privacy reason it is barred from every
+    projection, response and span (module docblock of
+    ``ports/conversation_repository_port.py``); and a product persisting
+    user questions may carry a retention obligation a log line does not
+    satisfy (out of scope here). ``turns_deleted`` comes from
+    ``DeletedConversationRef`` — the child delete's own rowcount, already
+    read inside the SAME transaction — so no extra query is needed for it.
+    """
+    canonical_id = _canonical_conversation_id(conversation_id)
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)
+        repo = PostgresConversationRepository(conn)
+        try:
+            ref = await repo.delete_own(canonical_id, project_id)
+        except ConversationLockTimeoutError as exc:
+            # RESI-001: the gate's row-lock wait is BOUNDED, so a delete queued
+            # behind a slow holder fails fast instead of hanging on a pooled
+            # connection that `/query` and the other conversation routes share.
+            # 409 and not 410: the conflict is transient, so retrying later is
+            # meaningful — the opposite of a conversation that is already gone.
+            raise HTTPException(
+                409, detail="Timed out waiting for a concurrent operation to finish."
+            ) from exc
+        except ConversationVanishedError as exc:
+            # RESI-002: this branch is "expected UNREACHABLE under the gate's
+            # FOR UPDATE lock", so its firing means an invariant broke. Until now
+            # it was observable only as an ACCIDENTAL side effect of the generic
+            # handler's detail-mismatch warning — coverage that would vanish the
+            # day either string is edited. Logged deliberately, same reasoning as
+            # SEV-OVERWRITE-UNOBSERVABLE: for a should-never-happen event, this
+            # line is the ONLY server-side record that it happened.
+            logger.warning(
+                "delete_conversation: turn committed mid-delete (gate invariant broken) "
+                "org_id=%s project_id=%s conversation_id=%s",
+                claims.org_id,
+                project_id,
+                canonical_id,
+            )
+            raise HTTPException(409, detail=_TURN_COMMITTED_MID_DELETE) from exc
+        if ref is None:
+            raise HTTPException(404, detail=_NOT_FOUND)
+
+    logger.info(
+        "delete_conversation: OK org_id=%s project_id=%s conversation_id=%s turns_deleted=%d",
+        claims.org_id,
+        project_id,
+        ref.id,
+        ref.turns_deleted,
+    )
+    return Response(status_code=204)

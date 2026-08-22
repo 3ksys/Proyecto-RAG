@@ -18,7 +18,12 @@
  * `useAuth()`), so this suite resets that global singleton in `beforeEach` — the same
  * isolation concern `AppSidebarClient.test.tsx` documents for the same reason.
  *
- * Spec requirement: navbar-replaces-legacy-header
+ * figma-conversation-chrome, slice a, unit 8 (navbar-topbar-presentation): adds the
+ * optional `leftSlot` prop, rendered with `mr-auto` while the header container keeps
+ * `justify-end` — never `justify-between` (forbidden by name in the spec; it would
+ * regress the Lote 9 correction documented at the top of `AppTopBar.tsx`).
+ *
+ * Spec requirement: navbar-replaces-legacy-header, navbar-topbar-presentation
  */
 
 import { describe, it, expect, beforeEach } from "vitest";
@@ -44,5 +49,21 @@ describe("AppTopBar", () => {
 
     expect(screen.getByText("Zeus")).toBeInTheDocument();
     expect(screen.queryByText(/^Rol:/)).not.toBeInTheDocument();
+  });
+
+  it("test_app_top_bar_left_slot_does_not_regress_justify_end_grouping: a populated leftSlot keeps the identity block and avatar grouped at the right, never justify-between", () => {
+    render(
+      <AppTopBar
+        name="Ana García"
+        roleLabel="Analista"
+        leftSlot={<span>Conversation title</span>}
+      />
+    );
+
+    const header = screen.getByRole("banner");
+    expect(header).toHaveClass("justify-end");
+    expect(header).not.toHaveClass("justify-between");
+    expect(screen.getByText("Conversation title")).toBeInTheDocument();
+    expect(screen.getByText("Ana García")).toBeInTheDocument();
   });
 });

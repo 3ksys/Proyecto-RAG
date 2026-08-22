@@ -1,33 +1,145 @@
 /**
- * AppSidebar.tsx — Pure `sidebar-consultas` structural organism (`tipo=inicio`).
+ * AppSidebar.tsx — Pure `sidebar-consultas` structural organism.
  *
- * Renders the shell's left rail (Figma `1868:17121`, variant `tipo=inicio`, 309x916):
- * wordmark + "TUS MÓDULOS" section header + one `AppNav` (vertical) entry per module
- * the caller passes in. Deliberately independent of the old /chat two-pane sidebar
- * (`DocumentsSidebar`, deleted in Fase 8/WU-8 of `figma-support-agent-migration` —
- * design.md Decision 5) — used only as a structural template (full-height `<aside>`
- * with a header and a list), not extended in place: different content model (modules
- * vs. project sources), no react-query, no async states.
+ * Renders one of two variants, selected by the caller (`AppSidebarClient`, which
+ * reads `usePathname()`):
  *
- * Pure — module-visibility filtering (`visibleModules`) happens in `AppSidebarClient`,
- * the same way `AppTopBar` stays pure and `AppTopBarClient` injects the identity
- * derivation (see that still-open pair for a live example of the same split).
+ *   - `tipo=inicio` (default, Figma `1868:17121`, 309x916): wordmark + "TUS MODULOS"
+ *     section header + one `AppNav` (vertical) entry per module. Deliberately
+ *     independent of the old /chat two-pane sidebar (`DocumentsSidebar`, deleted in
+ *     Fase 8/WU-8 of `figma-support-agent-migration` — design.md Decision 5) — used
+ *     only as a structural template, not extended in place.
  *
- * Spec requirement: sidebar-consultas-shell
+ *   - `tipo=agente-de-soporte` (Figma `1873:18636`/`1080:21062`, figma-conversation-
+ *     chrome slice a, unit 7): an icon rail — the SAME module registry and `AppNav`
+ *     active-match logic as `tipo=inicio`, just `iconOnly` — a vertical separator,
+ *     and a panel ("AGENTE DE SOPORTE" section header, same treatment as "TUS
+ *     MODULOS"; a "Nueva consulta" control linking to `/chat?new=1`; the
+ *     conversation list). The rail deliberately reuses `AppNav`'s untouched
+ *     active-match logic: both batch-1 modules still share `href: "/chat"`
+ *     (decision zanjada 7), so on this route BOTH module icons carry the active
+ *     visual style while neither carries `aria-current="page"` — a DECLARED
+ *     deviation from Figma (chat-module-rail-double-highlight-declared-deviation),
+ *     not a defect. Do not "fix" this here; the only requirement-compliant fix is
+ *     per-module routing, out of this slice's scope.
+ *
+ * Pure — module-visibility filtering (`visibleModules`) and the conversation list's
+ * three load states (unresolved project / loading / resolved-and-empty) are computed
+ * in `AppSidebarClient`, the same purity split `AppTopBar`/`AppTopBarClient` follow.
+ *
+ * Spec requirement: sidebar-consultas-shell,
+ * sidebar-agente-de-soporte-variant-renders-conversation-list,
+ * chat-module-rail-double-highlight-declared-deviation
  * Design: design.md Decision 3, Decision 5
  */
 
+import Link from "next/link";
+import { Plus } from "lucide-react";
 import { TekiioWordmark } from "@/components/atoms/TekiioWordmark";
 import { AppNav, type NavItem } from "@/components/molecules/AppNav";
+import { ConversationListItem } from "@/components/molecules/ConversationListItem";
 import { cn } from "@/lib/utils";
+import type { Conversation } from "@/types/api";
 
 interface AppSidebarProps {
   items: NavItem[];
   activePath: string;
   className?: string;
+  /** Structural variant to render. Defaults to "inicio" — todays exact behavior. */
+  variant?: "inicio" | "agente-de-soporte";
+  /** "agente-de-soporte" only — ignored (and defaulted) for "inicio". */
+  conversations?: Conversation[];
+  activeConversationId?: string | null;
+  isConversationsLoading?: boolean;
+  /** Whether the active project id is known yet — a THIRD state distinct from a
+   *  resolved-and-empty conversation list. */
+  isProjectResolved?: boolean;
 }
 
-export function AppSidebar({ items, activePath, className }: AppSidebarProps) {
+export function AppSidebar({
+  items,
+  activePath,
+  className,
+  variant = "inicio",
+  conversations = [],
+  activeConversationId = null,
+  isConversationsLoading = false,
+  isProjectResolved = false,
+}: AppSidebarProps) {
+  if (variant === "agente-de-soporte") {
+    // Resolved-and-empty and unresolved-project are two DISTINCT states (spec: an
+    // unresolved active project must not render as if it were a resolved, empty
+    // list) — neither the empty-state copy nor the list renders until the project
+    // is resolved AND the query is done loading.
+    const showEmptyState =
+      isProjectResolved && !isConversationsLoading && conversations.length === 0;
+    const showConversations =
+      isProjectResolved && !isConversationsLoading && conversations.length > 0;
+
+    return (
+      <aside
+        className={cn(
+          "flex h-full w-[309px] shrink-0 flex-col border-r border-border bg-card",
+          className
+        )}
+      >
+        {/* The wordmark spans the FULL width above the rail/panel split, exactly as
+            in `tipo=inicio`. Figma variant `1080:21062` shows it, and omitting it
+            would make the logo vanish on entering /chat — a visible regression the
+            variant switch must not introduce. Same markup as the inicio branch so
+            the two variants cannot drift. */}
+        <div className="flex items-center px-6 py-5">
+          <TekiioWordmark height={28} className="select-none text-foreground" />
+        </div>
+
+        <div className="flex min-h-0 flex-1">
+        <div className="flex flex-col items-center gap-2 px-2 py-5">
+          <AppNav items={items} activePath={activePath} orientation="vertical" iconOnly />
+        </div>
+
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          className="w-px shrink-0 bg-border"
+        />
+
+        <div className="flex flex-1 flex-col overflow-hidden">
+          <div className="px-4 pb-2 pt-5">
+            <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              AGENTE DE SOPORTE
+            </h2>
+          </div>
+
+          <Link
+            href="/chat?new=1"
+            className="mx-2 mb-2 flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-accent hover:bg-accent/10"
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Nueva consulta
+          </Link>
+
+          <div className="flex flex-1 flex-col gap-1 overflow-y-auto px-2">
+            {showEmptyState && (
+              <p className="px-3 py-4 text-sm text-muted-foreground">
+                Todavia no tenes consultas. Inicia una nueva para verla aca.
+              </p>
+            )}
+            {showConversations &&
+              conversations.map((conversation) => (
+                <ConversationListItem
+                  key={conversation.id}
+                  id={conversation.id}
+                  title={conversation.title}
+                  isSelected={conversation.id === activeConversationId}
+                />
+              ))}
+          </div>
+        </div>
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside
       className={cn(

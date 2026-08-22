@@ -724,6 +724,18 @@ def _app_with_session_spy(claims: Claims, spy: _ExplodingSessionFactory) -> Fast
         sm()  # the composition root's step 2 — opening the request transaction
         return {"ok": True}
 
+    @test_app.delete("/projects/{project_id}/conversations-probe")
+    async def delete_probe(
+        project_id: str,
+        _claims: Claims = Depends(require(Action.READ)),
+        sm: Any = Depends(get_sessionmaker),
+    ) -> dict[str, Any]:
+        # conversation-hard-delete: the SAME guard, exercised through a DELETE
+        # method — require() does not branch on HTTP method, so this proves
+        # that explicitly rather than only by construction.
+        sm()
+        return {"ok": True}
+
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
     test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
     test_app.dependency_overrides[get_sessionmaker] = lambda: spy
@@ -742,7 +754,7 @@ def test_empty_sub_claim_returns_403_before_opening_transaction() -> None:
     matches no row — but the caller would then see a 404 on a conversation that
     really is theirs, or a 500 from a WITH CHECK violation on a write. Neither
     tells the truth. The noisy failure belongs at the edge, in ONE place, so it
-    covers `/query`, the three conversation routes, and every protected endpoint
+    covers `/query`, the four conversation routes, and every protected endpoint
     added later.
 
     Same shape as the treatment `_resolve_project_id` already gives
@@ -760,18 +772,26 @@ def test_empty_sub_claim_returns_403_before_opening_transaction() -> None:
     )
     client = TestClient(_app_with_session_spy(claims, spy), raise_server_exceptions=False)
 
-    resp = client.get(f"/projects/{_VALID_PROJECT}/conversations-probe", headers=_BEARER)
+    probe_path = f"/projects/{_VALID_PROJECT}/conversations-probe"
+    for method in ("get", "delete"):
+        # conversation-hard-delete extends this test to the fourth route: the
+        # guard lives in require() and does not branch on HTTP method, so it
+        # MUST refuse a DELETE exactly like it refuses a GET.
+        resp = getattr(client, method)(probe_path, headers=_BEARER)
 
-    assert resp.status_code == 403, (
-        f"an empty `sub` claim MUST be refused with 403, got {resp.status_code}: {resp.text}"
-    )
-    assert "application/problem+json" in resp.headers.get("content-type", ""), (
-        f"the refusal MUST be RFC 7807, got content-type {resp.headers.get('content-type')!r}"
-    )
-    assert set(resp.json().keys()) == {"type", "title", "status", "detail", "instance"}
+        assert resp.status_code == 403, (
+            f"{method.upper()}: an empty `sub` claim MUST be refused with 403, got "
+            f"{resp.status_code}: {resp.text}"
+        )
+        assert "application/problem+json" in resp.headers.get("content-type", ""), (
+            f"{method.upper()}: the refusal MUST be RFC 7807, got content-type "
+            f"{resp.headers.get('content-type')!r}"
+        )
+        assert set(resp.json().keys()) == {"type", "title", "status", "detail", "instance"}
+
     assert spy.calls == [], (
-        f"the transaction MUST NOT be opened before the guard rejects: the session factory was "
-        f"invoked {len(spy.calls)} time(s)"
+        f"the transaction MUST NOT be opened before the guard rejects, for GET or DELETE: the "
+        f"session factory was invoked {len(spy.calls)} time(s)"
     )
 
 

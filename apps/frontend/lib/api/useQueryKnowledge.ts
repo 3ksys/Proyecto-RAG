@@ -7,10 +7,20 @@
  * Design §3 (AD-B6-7): no streaming; /query responds complete; loading via isPending.
  * Bound by QUERY_TIMEOUT_MS (design.md D1, sources-debt-paydown) — 15x the
  * documented /query P95 SLA of 2000ms.
- * Spec: use-query-knowledge-mutation-solo-en-lib-api
+ *
+ * On success, invalidates ["conversations", project_id]
+ * (figma-conversation-chrome, slice a — conversation-mutations-invalidate-
+ * sidebar-list-query). A new conversation, or a new turn on an existing
+ * one, changes the sidebar's list ordering (updated_at DESC) and the
+ * ["conversations", project_id, "latest"] query (useLatestConversation.ts:28)
+ * — both are reached by this one prefix invalidation under TanStack
+ * Query's default non-exact key matching.
+ *
+ * Spec: use-query-knowledge-mutation-solo-en-lib-api,
+ * conversation-mutations-invalidate-sidebar-list-query
  */
 
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { apiClient, QUERY_TIMEOUT_MS } from "@/lib/api/client";
 import type { QueryResponse } from "@/types/api";
 
@@ -49,6 +59,8 @@ interface UseQueryKnowledgeOptions {
 }
 
 export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
+  const queryClient = useQueryClient();
+
   return useMutation<QueryResponse, Error, QueryInput>({
     mutationFn: async ({ project_id, question, conversation_id }) => {
       return apiClient<QueryResponse>(
@@ -65,6 +77,11 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
         QUERY_TIMEOUT_MS
       );
     },
-    onSuccess: options.onSuccess,
+    onSuccess: (data, variables) => {
+      queryClient.invalidateQueries({
+        queryKey: ["conversations", variables.project_id],
+      });
+      options.onSuccess?.(data);
+    },
   });
 }

@@ -24,11 +24,31 @@
 > `chat-composer-adopts-textfield-primitive`,
 > `composer-submit-disabled-while-question-is-empty`,
 > `user-question-bubble-uses-accent-token-pair`,
-> `new-chat-button-retained-as-documented-transitional-deviation`,
+> `new-chat-button-retained-as-documented-transitional-deviation` (renombrado después por
+> `figma-conversation-domain` a `new-chat-button-detaches-conversation-transitional-deviation`),
 > `e2e-regression-gate-against-pre-change-control`) y modificó `spinner-durante-loading` (la
 > burbuja "Procesando" de `ChatPanel` adopta el átomo `Spinner`, y se fija el invariante de un
 > único `role="status"` simultáneo mientras `isPending`). Ver
 > `sdd/figma-support-agent-migration/archive-report` (Engram) para evidencia completa.
+>
+> **Cuarto change que modificó esta capability:**
+> `openspec/changes/figma-conversation-chrome/specs/chat-query/spec.md` (slice (a) de la
+> migración Figma — diálogos y navegación de conversaciones), archivado el 2026-08-21. REMOVIÓ
+> `new-chat-button-detaches-conversation-transitional-deviation` (razón: la slice (b) había
+> añadido el botón "＋ Nuevo chat" como desviación transitoria hasta que el sidebar tuviera su
+> equivalente "Nueva consulta"; esta slice ship esa acción de sidebar, cerrando la condición
+> transitoria) — anotado en este preamble para preservar la historia (la línea anterior ya
+> registraba su adición y rename; esta nota registra su remoción). Agregó 5 requirements
+> (`conversation-route-intent-resolves-panel-state`,
+> `chat-composer-drops-new-chat-button`,
+> `use-conversations-list-hook-for-sidebar`,
+> `use-rename-conversation-hook-commits-title-patch`,
+> `conversation-mutations-invalidate-sidebar-list-query`) y modificó
+> `chat-route-single-column-without-two-pane-layout` (amplía scope de una a dos rutas),
+> `e2e-mock-backend-stubs-conversation-routes` (agrega stub PATCH), y
+> `e2e-flujo-chat-completo-analyst` (especifica que QueryResponse porta conversation_id y
+> message_id). Ver `sdd/figma-conversation-chrome/archive-report` (Engram) para evidencia
+> completa.
 >
 > **Nota de staleness detectada al archivar el lote #2a (no la resuelve este merge).** El lote
 > #2a eliminó `components/molecules/SourceCitation.tsx` y su test —código muerto heredado del
@@ -76,7 +96,8 @@ Esta capability es el núcleo del producto visible. Los tests DEBEN:
   `QueryResponse`.
 - **E2E (Playwright)**: flujo completo → login mock OIDC → seleccionar proyecto → escribir
   pregunta → submit → esperar respuesta → verificar `MessageBubble` con answer + al menos
-  una `SourceCitation` + `ConfidenceBadge` visible.
+  una tarjeta enlazada de fuente (producida por `SourceGroupList` o accesible vía el pill
+  "Fundamentado en N fuentes" que abre el drawer) + `ConfidenceBadge` visible.
 - **NEVER** llamar a la API real de Anthropic ni al Keycloak de producción en los tests.
 - **NEVER** hacer `fetch` directo dentro de un componente — si el test de un componente
   necesita interceptar red, ese componente ya violó la frontera. El componente es puro;
@@ -262,42 +283,49 @@ ellos.)
 
 ---
 
-### Requirement: render-answer-y-sources-como-citaciones
+### Requirement: render-answer-y-sources-como-citaciones (modificado por `figma-conversation-domain`)
 
-Cuando `useQueryKnowledge` retorna una respuesta exitosa, el componente `MessageBubble`
-MUST renderizar el campo `answer` como texto visible. Por cada elemento en `sources`,
-MUST renderizar un componente `SourceCitation` que muestre un enlace (`<a>` o `Link`)
-con `href={source_url}` que abra en una nueva pestaña (`target="_blank"`) y una etiqueta
-con el `chunk_index` (por ejemplo: "Fuente #2"). El enlace MUST tener `rel="noopener noreferrer"`
-por seguridad.
+Cuando `useQueryKnowledge` (o la carga de historial del servidor) provee una respuesta,
+`MessageBubble` MUST renderizar `answer` como markdown, con las citas inline resueltas por el
+chip local `CitationChip` (superíndice teal `[n]`, `<a href={source_url} target="_blank"
+rel="noopener noreferrer">`, `data-testid="cite-chip-{n}"`). Además, por cada fuente deduplicada
+por `source_url`, MUST renderizar una tarjeta numerada de `SourceGroupList`
+(`data-testid="source-group"`, también `<a target="_blank" rel="noopener noreferrer">`) — inline
+cuando no hay drawer conectado (`onOpenSources` ausente), o suprimida ahí y movida a
+`SourcesDrawer` cuando sí lo está. El texto visible de una tarjeta MUST ser el índice numerado y
+el conteo de fragmentos ("N fragmentos"/"1 fragmento"), no el literal "Fuente #N".
 
-`MessageBubble` y `SourceCitation` son componentes PUROS: reciben sus datos por props,
-no leen ningún store ni llaman a ninguna API. `MessageBubble` recibe
-`answer: string`, `sources: QuerySource[]` y `confidence: number | null`.
-`SourceCitation` recibe `sourceUrl: string` y `chunkIndex: number`.
+`MessageBubble` y `SourceGroupList` son PUROS: reciben datos por props, no leen store ni llaman
+API. `MessageBubble` recibe `answer: string | null`, `sources: QuerySource[]`, `confidence:
+number | null`, `usage?`, `onOpenSources?`, `actions?`.
 
-#### Scenario: MessageBubble renderiza el answer
+(Previously: nombraba `SourceCitation` como el componente por-fuente con un `<a>` y label
+"Fuente #N"; ese componente y su test fueron eliminados sin consumidores de producción — el árbol
+shipeado usa `CitationChip` inline + `SourceGroupList` en tarjetas, sin el texto "Fuente #N".)
 
-- **GIVEN** `<MessageBubble answer="Un acorde es..." sources={[]} confidence={0.82} />`
-- **WHEN** se renderiza
-- **THEN** el texto "Un acorde es..." está visible en el DOM
-- _Verificación vitest:_ `test_message_bubble_renders_answer_text`
+#### Scenario: MessageBubble renderiza el answer como markdown
 
-#### Scenario: MessageBubble renderiza un SourceCitation por cada source
+- GIVEN `<MessageBubble answer="Un acorde es..." sources={[]} confidence={0.82} />`
+- WHEN se renderiza
+- THEN el texto "Un acorde es..." está visible en el DOM
+- _Verificación vitest:_ `MessageBubble.test.tsx`
 
-- **GIVEN** `<MessageBubble answer="resp" sources={[{source_url:'s3://b/a.pdf', chunk_index:1}, {source_url:'s3://b/b.pdf', chunk_index:3}]} confidence={0.7} />`
-- **WHEN** se renderiza
-- **THEN** existen exactamente dos enlaces en el DOM
-- **AND** el primero tiene `href="s3://b/a.pdf"` y muestra "1" (o "Fuente #1")
-- **AND** el segundo tiene `href="s3://b/b.pdf"` y muestra "3"
-- _Verificación vitest:_ `test_message_bubble_renders_one_citation_per_source`
+#### Scenario: cada fuente deduplicada produce una tarjeta de SourceGroupList enlazada, sin "Fuente #N"
 
-#### Scenario: SourceCitation abre en nueva pestaña con rel seguro
+- GIVEN `sources={[{source_url:'s3://b/a.pdf', chunk_index:1}, {source_url:'s3://b/b.pdf', chunk_index:3}]}` sin `onOpenSources`
+- WHEN se renderiza `MessageBubble`
+- THEN existen exactamente dos elementos `data-testid="source-group"`, cada uno un `<a>` con
+  `target="_blank"` y `rel` incluyendo `noopener`/`noreferrer`
+- AND ningún nodo del DOM contiene el texto literal "Fuente #1" ni "Fuente #3"
+- _Verificación vitest:_ `SourceGroupList.test.tsx`
 
-- **GIVEN** `<SourceCitation sourceUrl="https://drive.google.com/file/abc" chunkIndex={5} />`
-- **WHEN** se renderiza
-- **THEN** el enlace tiene `target="_blank"` y `rel` que incluye `"noopener"` y `"noreferrer"`
-- _Verificación vitest:_ `test_source_citation_link_opens_in_new_tab_with_rel_noreferrer`
+#### Scenario: con onOpenSources provisto, las tarjetas no se duplican inline
+
+- GIVEN `<MessageBubble ... onOpenSources={fn} />` con al menos una fuente
+- WHEN se renderiza
+- THEN no existe ningún `data-testid="source-group"` dentro de `MessageBubble` (las tarjetas
+  viven en `SourcesDrawer`, no en el bubble)
+- _Verificación vitest:_ `MessageBubble.test.tsx`
 
 ---
 
@@ -366,67 +394,50 @@ acuerdo de retrieval como una evaluación de la confianza/calidad de la respuest
 
 ---
 
-### Requirement: aggregate-refusal-renderiza-rechazo-con-badge-neutral (agregado por `tabular-aggregation-guard`)
+### Requirement: aggregate-refusal-renderiza-rechazo-con-badge-neutral (agregado por `tabular-aggregation-guard`, modificado por `figma-conversation-domain`)
 
 Cuando el backend retorna la forma de rechazo de agregación sobre fuente tabular (`answer` =
 rechazo explícito, `sources == []`, `confidence === null`), la UI MUST renderizar el texto de
-`answer` sin modificar (el rechazo y su reformulación sugerida), MUST renderizar cero
-elementos `SourceCitation`, y MUST renderizar `ConfidenceBadge` con `confidence={null}` — el
-mismo path del badge gris "Sin dato" ya existente. La UI MUST NOT mostrar un toast ni un
-estado de error para esta respuesta: es un rechazo explícito y válido del backend, no un
-error HTTP. Este es el mismo path de badge ya definido para `confidence === null`
-(`confidence-badge-mapea-float-a-color-y-label`); este requirement fija que el caso de
-rechazo por agregación renderiza correctamente a través de ese path y no recibe un
-tratamiento especial que pudiera reintroducir un badge numérico engañoso.
+`answer` sin modificar, MUST renderizar cero tarjetas `SourceGroupList` y cero `CitationChip`, y
+MUST renderizar `ConfidenceBadge` con `confidence={null}`. La UI MUST NOT mostrar un toast ni un
+estado de error para esta respuesta.
+
+(Previously: decía "cero elementos `SourceCitation`"; el componente nombrado no existe en el
+árbol shipeado.)
 
 #### Scenario: el rechazo de agregación renderiza el decline del backend con badge neutral
 
-- **GIVEN** `ChatPanel` con `useQueryKnowledge` mockeado retornando `{ answer: 'Esta pregunta
-  requeriría sumar todas las filas del período; no puedo calcular un total confiable con los
-  fragmentos recuperados. Probá preguntando por una fila o un período acotado.', sources: [],
+- GIVEN `ChatPanel` con una respuesta `{ answer: 'Esta pregunta requeriría sumar...', sources: [],
   confidence: null, status: 'ok' }`
-- **WHEN** se renderiza
-- **THEN** el texto del rechazo está visible
-- **AND** `ConfidenceBadge` muestra "Sin dato" en gris
-- **AND** no hay ningún enlace de citación en el DOM
-- **AND** no hay ningún toast ni elemento de error en el DOM
-- _Verificacion pytest:_ `apps/frontend/tests/unit/ChatPanel.test.tsx`
+- WHEN se renderiza
+- THEN el texto del rechazo está visible, `ConfidenceBadge` muestra "Sin dato" en gris, no hay
+  ningún `data-testid="source-group"` ni `data-testid^="cite-chip-"`, y no hay toast/error
+- _Verificación vitest:_ `ChatPanel.test.tsx`
 
 ---
 
-### Requirement: caso-sin-contexto-renderiza-answer-backend-con-badge-gris-o-rojo
+### Requirement: caso-sin-contexto-renderiza-answer-backend-con-badge-gris-o-rojo (modificado por `figma-conversation-domain`)
 
-Cuando el backend retorna `confidence === 0.0` y `sources === []` (caso "sin contexto
-suficiente" — el backend declara falta de información en el `answer`), la UI MUST:
+Cuando el backend retorna `confidence === 0.0` y `sources === []`, la UI MUST renderizar el
+`answer` sin ocultarlo, `ConfidenceBadge` con `confidence={0.0}` (badge "Baja" rojo), cero
+tarjetas `SourceGroupList` y cero `CitationChip`, y MUST NOT mostrar toast ni error. El caso
+`confidence === null` también MUST renderizar el answer con badge "Sin dato" gris, sin citas.
 
-1. Renderizar el `answer` del backend tal como viene (el backend ya dice "no hay información
-   suficiente en la base de conocimiento"). MUST NOT reemplazar ni ocultar este answer.
-2. Renderizar `ConfidenceBadge` con `confidence={0.0}` → badge "Baja" rojo.
-3. Renderizar la lista de `SourceCitation` vacía (cero citaciones visibles).
-4. MUST NOT mostrar un mensaje de error ni un toast para este caso — es una respuesta
-   válida del backend, no un error HTTP.
+(Previously: decía "lista de `SourceCitation` vacía"; corregido al vocabulario shipeado.)
 
-El caso `confidence === null` (el pipeline no pudo calcular el score) también MUST
-renderizar el answer y mostrar el badge "Sin dato" gris. Ninguno de los dos casos oculta
-la respuesta.
+#### Scenario: confidence=0.0 y sources=[] renderiza answer sin citas ni error
 
-#### Scenario: confidence=0.0 y sources=[] renderiza answer del backend sin ocultar
-
-- **GIVEN** `ChatPanel` con `useQueryKnowledge` mockeado retornando
-  `{ answer: 'No hay información suficiente en la base de conocimiento.', sources: [], confidence: 0.0, status: 'ok' }`
-- **WHEN** se renderiza
-- **THEN** el texto "No hay información suficiente en la base de conocimiento." está visible
-- **AND** `ConfidenceBadge` con confidence=0.0 está en el DOM (badge "Baja" rojo)
-- **AND** no hay ningún elemento `<a>` de citación en el DOM
-- **AND** no hay ningún toast ni mensaje de error visible
+- GIVEN `{ answer: 'No hay información suficiente...', sources: [], confidence: 0.0, status: 'ok' }`
+- WHEN se renderiza `ChatPanel`
+- THEN el texto está visible, `ConfidenceBadge` en rojo, sin `source-group` ni `cite-chip-*`, sin
+  toast
 - _Verificación vitest:_ `test_no_context_case_renders_backend_answer_and_zero_confidence_badge`
 
 #### Scenario: confidence=null renderiza answer con badge "Sin dato" gris
 
-- **GIVEN** `ChatPanel` con respuesta `{ answer: 'resp', sources: [], confidence: null, status: 'ok' }`
-- **WHEN** se renderiza
-- **THEN** el texto "resp" está visible
-- **AND** el badge muestra "Sin dato" en gris
+- GIVEN `{ answer: 'resp', sources: [], confidence: null, status: 'ok' }`
+- WHEN se renderiza
+- THEN el texto "resp" está visible y el badge muestra "Sin dato" gris
 - _Verificación vitest:_ `test_null_confidence_renders_sin_dato_badge`
 
 ---
@@ -509,48 +520,54 @@ Esta frontera es verificable estáticamente. Un análisis de imports que encuent
 
 ---
 
-### Requirement: e2e-flujo-chat-completo-analyst
+### Requirement: e2e-flujo-chat-completo-analyst (modificado por `figma-conversation-domain`)
 
-El test E2E de Playwright MUST verificar el flujo completo del chat para un usuario con
-rol `analyst`: login vía mock OIDC (JWT RS256 con `roles: { 'proj-test': 'analyst' }` y
-`project_ids: ['proj-test']`) → la página `/chat` carga el `ProjectSelector` con "proj-test"
-→ el usuario escribe una pregunta → submit → aparece el `Spinner` → aparece la respuesta
-con `answer`, al menos una `SourceCitation` y el `ConfidenceBadge`. El test MUST usar un
-backend de test (testcontainer o mock HTTP) que responda `POST /query` con una respuesta
-fija con `confidence=0.75`.
+El test E2E MUST verificar el flujo completo del chat para `analyst`: login mock OIDC → `/chat`
+resuelve un `activeProjectId` → el usuario escribe y envía una pregunta → aparece el `Spinner` →
+aparece la respuesta con `answer`, al menos una tarjeta enlazada de fuente (producida por
+`SourceGroupList` o, si el drawer está conectado, accesible al abrir el pill "Fundamentado en N
+fuentes") y el `ConfidenceBadge`. El test MUST usar un backend de test que responda `POST /query`
+con `conversation_id` y `message_id` (además de `answer`/`sources`/`confidence`) para que
+`ChatPanel` pueda adoptar la identidad de turno para seguimiento.
 
-#### Scenario: analyst loguea, pregunta y ve respuesta con fuentes y confidence
+(Previously: exigía "al menos una `SourceCitation`" y un `<a>` verificado directamente en el
+bubble; el componente no existe y la fuente puede vivir detrás del drawer.)
 
-- **GIVEN** mock OIDC que emite JWT con `roles: { 'proj-test': 'analyst' }` y `project_ids: ['proj-test']`
-- **AND** mock backend que retorna `{ answer: '...', sources: [{ source_url: 'https://drive.google.com/file/xyz', chunk_index: 1 }], confidence: 0.75, status: 'ok' }`
-- **WHEN** el usuario navega a `/login`, completa el flujo OIDC, llega a `/chat`
-- **AND** selecciona "proj-test" en el `ProjectSelector`
-- **AND** escribe "¿qué es un acorde?" y hace submit
-- **THEN** aparece un `Spinner` (role="status") durante la carga
-- **AND** el `Spinner` desaparece y aparece el texto de la respuesta
-- **AND** existe un enlace con `href="https://drive.google.com/file/xyz"`
-- **AND** el `ConfidenceBadge` muestra "Alta" (confidence=0.75 >= 0.7)
-- _Verificación playwright:_ `test_analyst_full_chat_flow_with_sources_and_confidence_badge`
+#### Scenario: analyst pregunta y ve respuesta con fuente accesible y confidence
+
+- GIVEN mock OIDC con `roles: {'proj-test': 'analyst'}`, `project_ids: ['proj-test']`
+- AND mock backend que retorna `{ answer: '...', sources: [{source_url:'https://...', chunk_index:1}], confidence: 0.75, conversation_id: 'c-1', message_id: 'm-1', status: 'ok' }`
+- WHEN el usuario navega, selecciona proyecto, escribe y envía una pregunta
+- THEN aparece el `Spinner`, luego la respuesta, y una fuente enlazada es alcanzable (inline o vía
+  el pill "Fundamentado en N fuentes" que abre el drawer)
+- AND el `ConfidenceBadge` muestra "Alta"
+- _Verificación playwright:_ `analyst-flow.spec.ts`
 
 ---
 
-### Requirement: chat-route-single-column-without-two-pane-layout (agregado por `figma-support-agent-migration`)
+### Requirement: chat-route-single-column-without-two-pane-layout (agregado por `figma-support-agent-migration`, modificado por `figma-conversation-chrome`)
 
-La ruta `app/(app)/chat/page.tsx` MUST renderizar una sola columna centrada en la respuesta.
-MUST NOT importar ni renderizar `ChatTwoPaneLayout`, y el panel fijo `DocumentsSidebar` (con
-`DocSearchInput`/`SourceFilterChips`) MUST NOT existir en esta ruta — la exploración de fuentes
-completas del proyecto vive en `/sources`. Los cuatro archivos (`ChatTwoPaneLayout.tsx`,
-`DocumentsSidebar.tsx`, `DocSearchInput.tsx`, `SourceFilterChips.tsx`) y sus cuatro tests
-(`ChatPageLayout.test.tsx`, `DocumentsSidebar.test.tsx`, `DocSearchInput.test.tsx`,
-`SourceFilterChips.test.tsx`) MUST eliminarse del repositorio, no solo quedar sin referencia.
+Ambas rutas `app/(app)/chat/page.tsx` y `app/(app)/chat/[conversationId]/page.tsx` MUST
+renderizar una sola columna centrada en la respuesta. Ninguna ruta MUST importar ni renderizar
+`ChatTwoPaneLayout`, y el panel fijo `DocumentsSidebar` (con `DocSearchInput`/`SourceFilterChips`)
+MUST NOT existir en estas rutas — la exploración de fuentes completas del proyecto vive en
+`/sources`. Los cuatro archivos (`ChatTwoPaneLayout.tsx`, `DocumentsSidebar.tsx`,
+`DocSearchInput.tsx`, `SourceFilterChips.tsx`) y sus cuatro tests (`ChatPageLayout.test.tsx`,
+`DocumentsSidebar.test.tsx`, `DocSearchInput.test.tsx`, `SourceFilterChips.test.tsx`) MUST
+eliminarse del repositorio, no solo quedar sin referencia.
+
+(Previously: solo nombraba `app/(app)/chat/page.tsx`; una segunda ruta bajo `chat/` habría dejado
+el requirement literalmente verdadero y materialmente incompleto una vez que
+`chat/[conversationId]/page.tsx` existiera.)
 
 #### Scenario: la ruta de chat no importa el layout de dos paneles
 
-- **GIVEN** `chat/page.tsx` después de este cambio
+- **GIVEN** `chat/page.tsx` y `chat/[conversationId]/page.tsx` después de este cambio
 - **WHEN** se analiza su grafo de imports
-- **THEN** no importa `ChatTwoPaneLayout`, `DocumentsSidebar`, `DocSearchInput` ni
+- **THEN** ninguna importa `ChatTwoPaneLayout`, `DocumentsSidebar`, `DocSearchInput` ni
   `SourceFilterChips`
-- _Verificación vitest:_ `test_chat_page_does_not_import_two_pane_layout_or_documents_sidebar`
+- _Verificación vitest:_ `test_chat_page_does_not_import_two_pane_layout_or_documents_sidebar`,
+  `test_chat_detail_page_does_not_import_two_pane_layout_or_documents_sidebar`
 
 #### Scenario: las ocho rutas retiradas ya no existen
 
@@ -649,22 +666,6 @@ historial) MUST resolver a `bg-accent`/`text-accent-foreground`, no a
 
 ---
 
-### Requirement: new-chat-button-retained-as-documented-transitional-deviation (agregado por `figma-support-agent-migration`)
-
-"＋ Nuevo chat" MUST conservarse en `ChatComposer` en este lote — el composer de Figma
-(`1873:18633`) modela solo `Text field` + `Button`, y la acción equivalente ("+ Nueva consulta")
-vive en el sidebar diferido al lote #2b. MUST marcarse con un comentario `TODO(#2b)` junto al
-botón para que el review no lo lea como una migración infiel.
-
-#### Scenario: la desviación queda documentada en el código
-
-- **GIVEN** `ChatComposer.tsx` después de este cambio
-- **WHEN** se inspecciona su fuente
-- **THEN** existe un comentario que contiene `TODO(#2b)` junto al botón "＋ Nuevo chat"
-- _Verificación vitest:_ `test_new_chat_button_deviation_is_documented_with_todo_2b`
-
----
-
 ### Requirement: e2e-regression-gate-against-pre-change-control (agregado por `figma-support-agent-migration`)
 
 `app/(app)/chat/page.tsx` tiene 4 fallos E2E preexistentes en `analyst-flow.spec.ts`
@@ -709,6 +710,150 @@ control.
 
 ---
 
+### Requirement: conversation-route-intent-resolves-panel-state (agregado por `figma-conversation-chrome`)
+
+`app/(app)/chat/[conversationId]/page.tsx` MUST leer el segmento dinámico de ruta y pasarlo como
+prop `conversationId` de `ChatPanel` (`ChatPanel.tsx:185,188`), para que `/chat/{id}` renderice el
+transcript de esa conversación. `app/(app)/chat/page.tsx` MUST leer el search param `new`: cuando
+`new=1` está presente, MUST pasar `conversationId={null}` a `ChatPanel` (el estado de composer en
+blanco ya existente de `ChatPanel`, `ChatPanel.tsx:212-213,241,312`) en vez de resolver la
+conversación más reciente. `/chat` sin parámetro (sin `new`) sigue siendo unchanged — continúa
+resumiendo la conversación más reciente per `bare-chat-resumes-latest-conversation`, que este
+requirement no modifica.
+
+El URL NO se canonicaliza después de la primera pregunta en una pestaña `?new=1`: el panel adopta
+el `conversation_id` retornado solo en memoria (`ChatPanel.tsx:269`); recargando una pestaña
+`?new=1` después de preguntar muestra un composer en blanco de nuevo, y la conversación creada se
+convierte en el target de resume-latest de una posterior visita a `/chat` sin parámetro.
+
+#### Scenario: una ruta de conversación renderiza esa conversación
+
+- GIVEN una conversación con id `c-1` que tiene turnos persistidos
+- WHEN el usuario navega a `/chat/c-1`
+- THEN `ChatPanel` recibe `conversationId="c-1"` y renderiza el transcript de `c-1`
+- _Verificación vitest:_ `test_conversation_detail_page_passes_route_param_as_conversation_id`
+
+#### Scenario: `?new=1` abre un composer en blanco, no la conversación más reciente
+
+- GIVEN un proyecto con al menos una conversación existente
+- WHEN el usuario navega a `/chat?new=1`
+- THEN `ChatPanel` recibe `conversationId={null}` y renderiza un composer en blanco, no el
+  transcript de la conversación más reciente
+- _Verificación vitest:_ `test_chat_page_new_param_passes_null_conversation_id_to_chat_panel`
+
+#### Scenario: recargar una pestaña `?new=1` después de responder muestra un composer en blanco de nuevo
+
+- GIVEN el usuario está en `/chat?new=1` y ha hecho una pregunta, por lo que el panel ha adoptado un
+  `conversation_id` fresco en memoria
+- WHEN la pestaña se recarga
+- THEN el URL sigue siendo `/chat?new=1`, sin cambios por `router.replace`, y el panel renderiza
+  un composer en blanco de nuevo, no la conversación que acaba de crear
+- _Verificación vitest:_ `test_new_param_url_is_not_canonicalized_after_first_answer`
+
+---
+
+### Requirement: chat-composer-drops-new-chat-button (agregado por `figma-conversation-chrome`)
+
+`ChatComposer` MUST NOT renderizar un control "＋ Nuevo chat". La acción equivalente es
+`+ Nueva consulta` en el sidebar (`sidebar-agente-de-soporte-variant-renders-conversation-list`,
+`frontend-app-shell`), alcanzada vía `/chat?new=1`.
+
+#### Scenario: ChatComposer no renderiza control de nuevo chat
+
+- GIVEN `ChatComposer` renderizado con cualquier prop
+- WHEN el DOM es inspeccionado
+- THEN no existe ningún elemento con el nombre accesible o texto "＋ Nuevo chat"
+- _Verificación vitest:_ `test_chat_composer_does_not_render_new_chat_button`
+
+---
+
+### Requirement: use-conversations-list-hook-for-sidebar (agregado por `figma-conversation-chrome`)
+
+`lib/api/useConversations.ts` MUST exportar un hook `useConversations(projectId: string | null)`,
+modelado en `useSources.ts:24-36`, usando `useQuery` de TanStack Query con clave
+`["conversations", projectId]`. MUST llamar `apiClient<ListConversationsResponse>('/projects/{projectId}/conversations')`
+(`Conversation` desde `types/api.ts`) cuando `projectId` sea no-null, y MUST NOT fetchear cuando
+`projectId` es `null` (`enabled: !!projectId`). MUST exponer `{ data, isLoading, error }`.
+
+#### Scenario: el hook fetcha la lista de conversaciones del proyecto activo
+
+- GIVEN `vi.mock('../../lib/api/client')` capturando la request
+- AND el hook montado con `renderHook(() => useConversations('proj-1'))`
+- WHEN la query se resuelve
+- THEN `apiClient` fue llamado con `/projects/proj-1/conversations`
+- _Verificación vitest:_ `test_use_conversations_fetches_list_for_active_project`
+
+#### Scenario: el hook no fetcha cuando no hay proyecto activo
+
+- GIVEN `renderHook(() => useConversations(null))`
+- WHEN el hook monta
+- THEN `apiClient` nunca es llamado
+- _Verificación vitest:_ `test_use_conversations_disabled_without_active_project_id`
+
+---
+
+### Requirement: use-rename-conversation-hook-commits-title-patch (agregado por `figma-conversation-chrome`)
+
+`lib/api/useRenameConversation.ts` MUST exportar un hook `useRenameConversation(projectId: string)`,
+modelado en `useDeleteSource.ts:69-89`, usando `useMutation` de TanStack Query. MUST llamar
+`apiClient('/projects/{projectId}/conversations/{conversationId}', { method: 'PATCH', body: { title } })`
+(`PATCH /projects/{pid}/conversations/{cid}`, `api/routers/conversations.py:277-330`). El
+argumento `title` MUST ser trimmed y acotado a 1..80 caracteres antes de que la request sea
+enviada (bound en server: `api/schemas/conversations.py:153`,
+`application/services/conversation_title.py:41`); el hook MUST NOT enviar una request para un
+title que sea vacío o whitespace-only después de trimming.
+
+#### Scenario: el hook envía un PATCH con el título trimmed
+
+- GIVEN `vi.mock('../../lib/api/client')` capturando la request
+- AND el hook montado con `renderHook(() => useRenameConversation('proj-1'))`
+- WHEN `result.current.mutate({ conversationId: 'c-1', title: '  New title  ' })`
+- THEN `apiClient` es llamado con method `PATCH` con `/projects/proj-1/conversations/c-1` y body
+  `{ title: 'New title' }`
+- _Verificación vitest:_ `test_use_rename_conversation_sends_patch_with_trimmed_title`
+
+#### Scenario: el hook rechaza un title vacío
+
+- GIVEN el hook montado como arriba
+- WHEN `result.current.mutate({ conversationId: 'c-1', title: '   ' })`
+- THEN `apiClient` nunca es llamado
+- _Verificación vitest:_ `test_use_rename_conversation_rejects_blank_title_without_a_request`
+
+---
+
+### Requirement: conversation-mutations-invalidate-sidebar-list-query (agregado por `figma-conversation-chrome`)
+
+En success, ambos `useQueryKnowledge` (`lib/api/useQueryKnowledge.ts`) y `useRenameConversation`
+MUST llamar `queryClient.invalidateQueries({ queryKey: ["conversations", projectId] })`.
+Bajo el default key matching no-exact de TanStack Query, esta única llamada MUST también invalidar
+`["conversations", projectId, "latest"]` (`useLatestConversation.ts:28`). Antes de este
+requirement, `invalidateQueries` existía solo para claves `["sources", ...]`
+(`useDeleteSource.ts:81,85`, `useUploadSource.ts:107,111`); ninguna invalidación relacionada
+a conversaciones existía en ningún lado del árbol.
+
+#### Scenario: una query exitosa invalida la lista de conversaciones del sidebar
+
+- GIVEN un `QueryClient` montado con un spy en `invalidateQueries`
+- WHEN la mutation de `useQueryKnowledge` se resuelve exitosamente para `project_id: 'p1'`
+- THEN `invalidateQueries` es llamado con una clave de query matching `["conversations", "p1"]`
+- _Verificación vitest:_ `test_query_knowledge_success_invalidates_conversations_query`
+
+#### Scenario: un renombrado exitoso invalida la lista de conversaciones del sidebar
+
+- GIVEN un `QueryClient` montado con un spy en `invalidateQueries`
+- WHEN la mutation de `useRenameConversation` se resuelve exitosamente para `projectId: 'p1'`
+- THEN `invalidateQueries` es llamado con una clave de query matching `["conversations", "p1"]`
+- _Verificación vitest:_ `test_rename_conversation_success_invalidates_conversations_query`
+
+#### Scenario: la invalidación del prefix también llega a la query de latest-conversation
+
+- GIVEN un `QueryClient` con datos cached bajo `["conversations", "p1", "latest"]`
+- WHEN `invalidateQueries({ queryKey: ["conversations", "p1"] })` corre
+- THEN la query `["conversations", "p1", "latest"]` es también marcada como stale
+- _Verificación vitest:_ `test_conversations_prefix_invalidation_reaches_latest_query`
+
+---
+
 > **Nota de reconciliación design-vs-contrato backend:**
 >
 > 1. **`confidence === 0.0` vs `confidence === null`**: el backend (query.py) documenta
@@ -740,3 +885,260 @@ control.
 >    `application/services/rbac.py`. Para la capability `chat-query`, todos los roles
 >    con `READ` (incluyendo `viewer`) pueden consultar — el submit MUST estar habilitado
 >    para viewer.
+
+---
+
+### Requirement: conversation-turns-load-from-server-on-mount (agregado por `figma-conversation-domain`)
+
+`ChatPanel` MUST aceptar un `projectId` requerido y un `conversationId?: string | null` opcional.
+Al montar (o cuando `conversationId` resuelto cambia), MUST cargar los turnos vía `GET
+/projects/{projectId}/conversations/{conversationId}` y usarlos como historial inicial en lugar de
+`useState<ChatMessage[]>([])`. Cada turno persistido MUST mapearse a un `ChatMessage` con `id:
+string` (el `id` de turno del servidor, ya NO `Date.now(): number`); `openSourcesForMessageId` y
+las claves de `feedback` MUST ser `string | null` / `Record<string, ...>` consistentemente.
+
+#### Scenario: recargar la página mantiene el mismo transcript
+
+- GIVEN una conversación con dos turnos persistidos en el servidor
+- WHEN `ChatPanel` se monta con el `conversationId` de esa conversación
+- THEN el historial mostrado contiene los dos turnos, con `id` de tipo string igual al `id` del
+  servidor
+- _Verificación vitest:_ `ChatPanel.test.tsx`
+
+#### Scenario: abrir el drawer de una fuente usa el id string del turno
+
+- GIVEN un turno cargado del servidor con `id: 'turn-uuid-1'`
+- WHEN el usuario abre su pill "Fundamentado en N fuentes"
+- THEN `openSourcesForMessageId === 'turn-uuid-1'` y el drawer muestra las fuentes de ese turno
+- _Verificación vitest:_ `ChatPanel.test.tsx`
+
+---
+
+### Requirement: query-request-response-carries-conversation-and-message-id (agregado por `figma-conversation-domain`)
+
+`QueryRequest` (`types/api.ts`) MUST incluir `conversation_id: string | null`. `QueryResponse`
+MUST incluir `conversation_id: string` y `message_id: string`. `useQueryKnowledge` MUST enviar el
+`conversation_id` activo de `ChatPanel` (o `null` para crear una conversación nueva) y `ChatPanel`
+MUST adoptar el `conversation_id`/`message_id` de la respuesta como la identidad activa para el
+siguiente turno y para el nuevo `ChatMessage` agregado al historial.
+
+#### Scenario: la primera pregunta sin conversación crea una y adopta su id
+
+- GIVEN `ChatPanel` sin `conversationId` (conversación nueva)
+- WHEN el usuario envía una pregunta
+- THEN `useQueryKnowledge` es llamado con `conversation_id: null`
+- AND al recibir la respuesta, `ChatPanel` usa el `conversation_id` de la respuesta para toda
+  pregunta subsiguiente en la misma sesión de panel
+- _Verificación vitest:_ `test_use_query_knowledge_sends_conversation_id_null_for_new_conversation`
+
+#### Scenario: una pregunta de seguimiento reusa el conversation_id activo
+
+- GIVEN `ChatPanel` con un `conversation_id` ya adoptado tras el primer turno
+- WHEN el usuario envía una segunda pregunta
+- THEN `useQueryKnowledge` es llamado con ese mismo `conversation_id`
+- _Verificación vitest:_ `test_follow_up_question_reuses_active_conversation_id`
+
+---
+
+### Requirement: bare-chat-resumes-latest-conversation (agregado por `figma-conversation-domain`)
+
+Cuando `/chat` se visita sin un `conversationId` explícito, `ChatPanel` (o el hook que lo alimenta)
+MUST resolver la conversación más reciente vía `GET /projects/{projectId}/conversations?limit=1`
+(ordenado `updated_at DESC`) y cargar sus turnos. Si la lista está vacía, MUST entrar en la fase
+`empty` (D2) sin error.
+
+#### Scenario: /chat sin id resume la conversación más reciente
+
+- GIVEN dos conversaciones existentes para el proyecto activo, C1 más vieja que C2
+- WHEN se monta `ChatPanel` sin `conversationId`
+- THEN el historial mostrado es el de C2
+- _Verificación vitest:_ `useLatestConversation.test.ts`
+
+#### Scenario: sin conversaciones previas, /chat entra en fase empty
+
+- GIVEN un proyecto sin conversaciones
+- WHEN se monta `ChatPanel` sin `conversationId`
+- THEN la fase derivada es `empty` y se renderiza `EmptyQueryState`, sin toast de error
+- _Verificación vitest:_ `test_bare_chat_with_no_conversations_renders_empty_state`
+
+---
+
+### Requirement: history-loading-phase-suppresses-empty-state (agregado por `figma-conversation-domain`)
+
+`QueryPhase` (`lib/chat/queryPhase.ts`) MUST ganar un miembro `"loading"`, distinto de `"empty"`,
+`"processing"` y `"answered"`. `deriveQueryPhase` MUST recibir además si la carga inicial de
+historial está en curso (p. ej. `isHistoryLoading: boolean`) y MUST devolver `"loading"` mientras
+esa carga esté pendiente, incluso con `historyLength === 0`. El invariante de un único
+`role="status"` simultáneo MUST seguir cumpliéndose para la fase `"loading"`.
+
+#### Scenario: mientras se cargan los turnos, no aparece EmptyQueryState
+
+- GIVEN `ChatPanel` con la carga de historial en curso (`isHistoryLoading: true`) y
+  `historyLength === 0`
+- WHEN se renderiza
+- THEN la fase derivada es `"loading"`, no `"empty"`, y `EmptyQueryState` no está en el DOM
+- _Verificación vitest:_ `queryPhase.test.ts`
+
+#### Scenario: sigue habiendo como máximo un role="status" en la fase loading
+
+- GIVEN `ChatPanel` en fase `"loading"`
+- WHEN se cuentan los elementos `role="status"` en el DOM
+- THEN hay como máximo uno
+- _Verificación vitest:_ `test_at_most_one_role_status_element_while_pending` (re-verificado para
+  `"loading"`)
+
+---
+
+### Requirement: turn-conflict-shows-generic-toast-and-refetches (agregado por `figma-conversation-domain`)
+
+Si `POST /query` responde un error de conflicto (`ApiError` con `status: 409`, race de
+`turn_index` entre dos escritores concurrentes sobre la misma conversación — D3), la UI MUST
+mostrar el mismo toast genérico `role="alert"` que usa para otros errores RFC 7807 (con el
+`detail` del `ProblemDetail`) y MUST refetchear los turnos de la conversación activa para que el
+turno del otro escritor aparezca. La UI MUST NOT intentar discriminar este caso con una UI
+distinta a la de cualquier otro error HTTP.
+
+#### Scenario: un 409 de conflicto muestra toast y refetchea los turnos
+
+- GIVEN `ChatPanel` con una conversación activa y `useQueryKnowledge` mockeado fallando con
+  `ApiError { status: 409, detail: 'Conflict.' }`
+- WHEN se envía una pregunta
+- THEN aparece un `role="alert"` con el detail
+- AND se dispara un refetch de `GET .../conversations/{id}` para esa conversación
+- _Verificación vitest:_ `ChatPanel.test.tsx`
+
+---
+
+### Requirement: single-query-client-for-app (agregado por `figma-conversation-domain`)
+
+La aplicación MUST usar un único `QueryClient` (montado en `app/providers.tsx`, raíz de `(app)`).
+`app/(app)/chat/page.tsx` MUST NOT instanciar ni montar un `QueryClientProvider` anidado. Los
+defaults `mutations: { retry: false }` que vivían en el provider anidado MUST moverse a los
+`defaultOptions` del `QueryClient` raíz, junto al `staleTime: 60_000` ya existente.
+
+#### Scenario: no existe un segundo QueryClientProvider en la ruta de chat
+
+- GIVEN `app/(app)/chat/page.tsx` después de este cambio
+- WHEN se inspecciona su árbol de componentes
+- THEN no importa ni renderiza `QueryClientProvider`
+- _Verificación vitest:_ `test_chat_page_does_not_mount_a_nested_query_client_provider`
+
+#### Scenario: mutations.retry sigue siendo false desde el provider raíz
+
+- GIVEN el `QueryClient` raíz de `app/providers.tsx`
+- WHEN se inspeccionan sus `defaultOptions`
+- THEN `mutations.retry === false` y `queries.staleTime === 60_000`
+- _Verificación vitest:_ `providers.test.tsx`
+
+---
+
+### Requirement: answer-feedback-persists-in-memory-only-declared-deviation (agregado por `figma-conversation-domain`)
+
+**Desviación declarada (D6), no un descubrimiento.** El voto de feedback por turno (`up`/`down`)
+MUST permanecer en estado de componente (`Record<string, "up" | "down">` en `ChatPanel`, llaveado
+por el `id` string del turno) para esta slice. `localStorage` MUST NOT usarse (rechazado ya por la
+slice (a)). Persistencia durable del feedback (columna + endpoint) queda explícitamente fuera de
+esta slice y se abre como un change de backend propio.
+
+**Consecuencia conocida y aceptada, no un bug:** al recargar la página con historial cargado del
+servidor, el `answer` de un turno sobrevive pero su voto de feedback vuelve a `null` — una
+inconsistencia real entre respuesta y voto que no existía cuando todo el historial era efímero.
+
+#### Scenario: recargar la página conserva el answer pero pierde el voto de feedback
+
+- GIVEN un turno con un voto `"up"` registrado en `feedback`
+- WHEN la página se recarga y `ChatPanel` vuelve a montar cargando el historial del servidor
+- THEN el `answer` de ese turno sigue visible
+- AND `feedback[turnId]` es `null` (sin voto), no `"up"`
+- _Verificación vitest:_ `test_reload_preserves_answer_but_loses_feedback_vote_declared_deviation`
+
+---
+
+### Requirement: null-answer-turn-renders-retry-affordance (agregado por `figma-conversation-domain`)
+
+Un turno persistido con `answer === null` (el pipeline RAG falló al generar respuesta) MUST
+renderizarse en el historial sin ocultar el turno: MUST mostrar la pregunta del usuario y, en
+lugar del `answer`, un texto que indique que la respuesta falló, junto con una afordancia para
+reintentar esa misma pregunta (reenviar por `useQueryKnowledge`). MUST NOT tratarse como el caso
+"sin contexto" (`confidence=0.0`) ni como un error HTTP con toast — es un estado de dato distinto.
+
+#### Scenario: un turno con answer nulo muestra la pregunta y una acción de reintentar
+
+- GIVEN un turno cargado del historial con `{ answer: null, question: '¿qué es un acorde?', sources: [], confidence: null }`
+- WHEN se renderiza el historial
+- THEN la pregunta está visible, aparece un indicador de que la respuesta falló, y existe un
+  control para reintentar esa pregunta
+- AND no aparece ningún toast ni `role="alert"` solo por este turno
+- _Verificación vitest:_ `ChatPanel.test.tsx`
+
+---
+
+### Requirement: types-api-includes-conversation-and-query-identity-fields (agregado por `figma-conversation-domain`)
+
+`types/api.ts` MUST definir (a mano, sin generación desde OpenAPI, per AD-B6-5) las interfaces
+`Conversation` (`id`, `title`, `updated_at`, `message_count`), `ConversationDetail` (`id`, `title`,
+`updated_at`, `turns: ConversationTurn[]`), y `ConversationTurn` (`id`, `turn_index`, `question`,
+`answer: string | null`, `confidence: number | null`, `retrieval_agreement: number | null`,
+`sources: QuerySource[]`, `usage`, `created_at`). `QueryRequest` MUST ganar `conversation_id:
+string | null`; `QueryResponse` MUST ganar `conversation_id: string` y `message_id: string`. MUST
+NOT omitir `confidence` ni `retrieval_agreement` de `ConversationTurn` (el turno persistido emite
+ambos).
+
+#### Scenario: ConversationTurn tipa los dos campos de confianza y el answer nullable
+
+- GIVEN la interfaz `ConversationTurn` en `types/api.ts`
+- WHEN `tsc --noEmit` corre sobre el proyecto
+- THEN exit code 0 y la interfaz contiene `answer: string | null`, `confidence: number | null`,
+  `retrieval_agreement: number | null`
+- _Verificación vitest:_ `test_conversation_turn_type_has_nullable_answer_and_both_confidence_fields`
+
+---
+
+### Requirement: e2e-mock-backend-stubs-conversation-routes (agregado por `figma-conversation-domain`)
+
+`tests/e2e/fixtures/mock-backend.ts` MUST interceptar `GET **/projects/*/conversations`, `GET
+**/projects/*/conversations/*`, y `PATCH **/projects/*/conversations/*` (además de las rutas ya
+stubeadas `**/query` y `**/projects/*/sources`), devolviendo respuestas fijas consistentes con el
+contrato de `conversation-endpoints`, para que los E2E de `/chat` no dependan de un backend real
+para el historial o el renombrado.
+
+(Previously: stubeaba solo las dos GET routes; esta slice agrega renombrado inline, que requiere la
+ruta PATCH.)
+
+#### Scenario: el mock intercepta las dos rutas GET de conversación
+
+- GIVEN `mock-backend.ts` configurado para un test E2E de `/chat`
+- WHEN el navegador hace `GET /projects/proj-1/conversations` y luego `GET
+  /projects/proj-1/conversations/{id}`
+- THEN ambas requests son interceptadas por el mock, sin llegar a un backend real
+- _Verificación playwright:_ `mock-backend.ts` (fixture, verificado por los specs de `/chat` que
+  lo usan)
+
+#### Scenario: el mock intercepta la ruta PATCH de renombrado
+
+- GIVEN `mock-backend.ts` configurado para un test E2E de `/chat` que renombra una conversación
+- WHEN el navegador hace `PATCH /projects/proj-1/conversations/{id}` con un body `title`
+- THEN la request es interceptada por el mock y devuelve una respuesta fija de conversación con
+  el nuevo título
+- _Verificación playwright:_ `mock-backend.ts` (fixture, verificado por el spec de renombrado de `/chat`
+  que lo usa)
+
+---
+
+### Requirement: chat-page-comment-does-not-claim-removed-search-capability (agregado por `figma-conversation-domain`)
+
+El docblock de `app/(app)/chat/page.tsx` (líneas ~8-13 en el árbol pre-delta) afirma que "full-
+project source exploration lives at `/sources`" en un contexto que originalmente describía
+`DocumentsSidebar` con "search/filter controls" propios. `/sources` MUST NOT describirse, en ese
+comentario ni en ningún comentario de este archivo, como si tuviera capacidad de búsqueda o
+filtrado (`RELI-002` la retiró; VER-007). El comentario corregido MUST describir únicamente lo que
+existe: exploración de fuentes completas del proyecto en `/sources` (sin búsqueda/filtro) y las
+fuentes de una respuesta puntual accesibles vía `SourcesDrawer`.
+
+#### Scenario: el docblock de chat/page.tsx no menciona buscar ni filtrar en /sources
+
+- GIVEN el archivo `app/(app)/chat/page.tsx` después de este cambio
+- WHEN se inspecciona su comentario de cabecera
+- THEN no contiene las palabras "search" ni "filter" (ni sus equivalentes en español "buscar"/
+  "filtrar") asociadas a `/sources`
+- _Verificación vitest:_ `test_chat_page_docblock_does_not_claim_search_capability_at_sources`

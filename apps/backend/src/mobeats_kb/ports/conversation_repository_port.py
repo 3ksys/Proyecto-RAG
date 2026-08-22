@@ -1,6 +1,12 @@
 """ConversationRepositoryPort — persistence interface for conversations and turns.
 
-Seven methods, five projections, one translated conflict (design Decision 8).
+Eight methods, six projections, TWO translated conflicts (design Decision 8).
+The eighth method, ``delete_own`` (conversation-hard-delete), adds the sixth
+projection (``DeletedConversationRef``) and shares the second translated
+conflict, ``ConversationVanishedError`` (SQLSTATE 23503 on the composite FK),
+with ``insert_message`` — see that exception's own docstring for why the
+SAME class maps to two DIFFERENT statuses (410 on ``/query``, 409 on DELETE)
+depending on which router catches it.
 
 THERE IS NO ``AsyncConnection`` ANYWHERE IN THIS FILE, AND ``TYPE_CHECKING``
 WOULD NOT HAVE HELPED
@@ -167,6 +173,24 @@ class ConversationDetail:
     turns: tuple[ConversationTurn, ...]
 
 
+@dataclass(frozen=True)
+class DeletedConversationRef:
+    """What a successful ``delete_own()`` reports (conversation-hard-delete).
+
+    ``id`` is read back from the parent DELETE's ``RETURNING id::text``, never
+    echoed from the caller's raw string — same RISK-001 correction as
+    ``ConversationRef.id`` and ``DeletedSourceRef.id``.
+
+    ``turns_deleted`` is the rowcount of the CHILD delete statement, read
+    inside the SAME transaction as the parent delete — never a second,
+    separate query. It exists so the audit line the delete emits can carry a
+    turn count without an extra round trip.
+    """
+
+    id: str
+    turns_deleted: int
+
+
 class ConversationTurnConflictError(Exception):
     """SQLSTATE 23505 on ``UNIQUE (conversation_id, turn_index)`` — a double submit.
 
@@ -174,6 +198,62 @@ class ConversationTurnConflictError(Exception):
     ``source_repository.py`` translates ``55P03`` into
     ``SourceLockTimeoutError``. Without this the same double click surfaces as a
     500 with a traceback, and a double click should not page anyone.
+    """
+
+
+class ConversationLockTimeoutError(Exception):
+    """Raised by ``delete_own()`` when the gate's row lock is not acquired in time.
+
+    Postgres row locks block INDEFINITELY by default. ``delete_own()``'s gate is a
+    ``SELECT ... FOR UPDATE``, so without a bound it waits forever behind whoever
+    holds that row: a ``/query`` still inside its 5-30 s generation, a concurrent
+    rename, or a connection that crashed before COMMIT. The request would hang
+    while holding a checked-out connection from the SINGLE process-wide pool that
+    every conversation route and ``POST /query`` also draw from, so enough stuck
+    deletes starve endpoints that have nothing to do with deleting.
+
+    Worse, a hung request is INVISIBLE: ``BatchSpanProcessor`` only exports a span
+    once it closes, so an in-flight block produces no trace, no log and no metric
+    until it resolves.
+
+    Found by the 4R resilience lens (RESI-001) as a BLOCKER. The bound mirrors
+    ``SourceLockTimeoutError`` in ``source_repository.py``, which guards the exact
+    same shape for source soft-delete via ``Settings.delete_lock_timeout_ms``. That
+    precedent existed in this codebase and this change simply had not considered it
+    — the design, tasks and apply records never mention ``lock_timeout``.
+
+    The caller maps it to 409: the wait is a transient conflict, so retrying later
+    is meaningful, unlike the terminal 410 of a conversation that is already gone.
+    """
+
+
+class ConversationVanishedError(Exception):
+    """SQLSTATE 23503 on the composite FK — a conversation vanished mid-flight.
+
+    Two DIFFERENT call sites raise the SAME exception class, because both are
+    the same underlying fact (a statement's composite FK could not be
+    satisfied) even though the two violations point in opposite directions:
+
+    1. ``insert_message`` — the parent was hard-deleted between ``/query``'s
+       ``find_own`` probe (no lock) and this turn's INSERT. ``/query`` MUST
+       NOT catch this inline: it is left to propagate to the app-level
+       handler registered for it (``api/error_handlers.py``), which answers
+       **410 Gone** with a DEDICATED, non-generic ``type`` — a plain
+       ``HTTPException`` cannot carry one (every ``StarletteHTTPException``
+       is forced to ``type="about:blank"``), and design D3's own scenario
+       requires 409 (the sibling ``turn_index`` conflict) and 410 to be
+       distinguishable by ``type``, not merely by ``status``: the two demand
+       OPPOSITE client behaviour (410 is terminal, never retry; 409 is
+       retryable), and collapsing them makes "may I retry?" unanswerable.
+    2. ``delete_own`` — the parent DELETE statement found a live child it did
+       not expect (see the ``_DELETE_CONVERSATION_SQL`` comment). The DELETE
+       router MUST catch this one INLINE and map it to **409 Conflict**
+       instead — retryable, and expected to be UNREACHABLE under the gate's
+       ``FOR UPDATE`` lock (translated anyway: three lines against a paged
+       500 if that reasoning is ever wrong). Catching it inline there also
+       consumes it before it would ever reach the 410 handler above, so the
+       SAME exception maps to two different statuses purely by which router
+       gets to it first.
     """
 
 
@@ -255,6 +335,12 @@ class ConversationRepositoryPort(abc.ABC):
             ConversationTurnConflictError: SQLSTATE 23505 on
                 ``UNIQUE (conversation_id, turn_index)`` — two concurrent
                 submits computed the same index. The caller maps it to 409.
+            ConversationVanishedError: SQLSTATE 23503 on the composite FK —
+                the parent conversation was hard-deleted between the
+                caller's own existence probe and this INSERT
+                (conversation-hard-delete design D3). ``/query`` MUST NOT
+                catch this inline; it maps to 410 Gone via a dedicated
+                app-level handler (see the exception's own docstring).
         """
 
     @abc.abstractmethod
@@ -332,4 +418,40 @@ class ConversationRepositoryPort(abc.ABC):
 
         Returns ``None`` when no visible row matched, which the caller maps to
         404.
+        """
+
+    @abc.abstractmethod
+    async def delete_own(
+        self, conversation_id: str, project_id: str
+    ) -> DeletedConversationRef | None:
+        """Hard-delete the caller's own conversation and every one of its turns.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        THREE ORDERED STATEMENTS, GATED (design D1/D2): a ``SELECT ... FOR
+        UPDATE`` on ``conversations`` closing ALL THREE axes (``id``,
+        ``project_id``, and identity via the existing policy) MUST run and
+        MUST match BEFORE either delete. ``conversation_messages`` carries no
+        ``project_id`` column, so a delete of its rows filtered only by
+        ``conversation_id`` cannot be scoped by project on its own — the gate
+        is what closes that axis before anything destructive runs. Never
+        ``ON DELETE CASCADE``: the child FK is ``NO ACTION`` on purpose, so a
+        parent delete that skipped the child statement fails loudly (23503)
+        instead of orphaning turns silently.
+
+        Returns ``None`` when the gate matches no row — unknown, already
+        deleted, belonging to somebody else, or the RIGHT ``conversation_id``
+        with the WRONG ``project_id`` — and in every one of those cases NO
+        delete statement is issued. The caller maps ``None`` to 404, never
+        403, for the same existence-oracle reason every other read on this
+        port does.
+
+        Raises:
+            ConversationVanishedError: SQLSTATE 23503 on the composite FK
+                from the PARENT delete statement — a turn committed to this
+                conversation while the delete was in progress (design D3's
+                mirror case). The caller maps it to 409, retryable. Expected
+                UNREACHABLE under the gate's ``FOR UPDATE`` lock; translated
+                anyway rather than surfacing as a paged 500.
         """

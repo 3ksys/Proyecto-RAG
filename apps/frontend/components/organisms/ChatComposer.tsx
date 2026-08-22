@@ -16,11 +16,18 @@
  * design.md Decision 3: it is state that already exists (`question` length, `isPending`,
  * `disabled`), not a parallel source of truth.
  *
+ * figma-conversation-chrome, slice a, unit 1 (chat-composer-drops-new-chat-button): the
+ * "＋ Nuevo chat" control (and the `onNewChat`/`canClear` props that fed it) is REMOVED.
+ * It is not a like-for-like relocation: the equivalent product action is now
+ * "+ Nueva consulta" in the sidebar (sidebar-agente-de-soporte-variant-renders-
+ * conversation-list, `frontend-app-shell`), reached via `/chat?new=1`. The detach
+ * semantics the old button used to trigger (`conversation_id: null` on the next
+ * `/query`) move to that route intent (conversation-route-intent-resolves-panel-state,
+ * shipped in a later slice) — this component no longer owns any part of that flow.
+ *
  * Spec: spinner-durante-loading, chat-composer-adopts-textfield-primitive,
  *       composer-submit-disabled-while-question-is-empty,
- *       new-chat-button-detaches-conversation-transitional-deviation
- *       (renamed from new-chat-button-retained-as-documented-transitional-deviation,
- *       figma-conversation-domain slice b)
+ *       chat-composer-drops-new-chat-button
  */
 
 "use client";
@@ -33,24 +40,14 @@ interface ChatComposerProps {
   isPending: boolean;
   disabled?: boolean;
   onSubmit: (question: string) => void;
-  /** Optional "new chat" action rendered inline with the input + send button. */
-  onNewChat?: () => void;
-  /** Whether there is a conversation to clear (enables the "new chat" button). */
-  canClear?: boolean;
 }
 
 /**
- * ChatComposer — question input + submit button (+ optional "new chat").
+ * ChatComposer — question input + submit button.
  * Submit is disabled while isPending, when disabled prop is true, or while the (trimmed)
  * question is empty.
  */
-export function ChatComposer({
-  isPending,
-  disabled = false,
-  onSubmit,
-  onNewChat,
-  canClear = false,
-}: ChatComposerProps) {
+export function ChatComposer({ isPending, disabled = false, onSubmit }: ChatComposerProps) {
   const [question, setQuestion] = useState("");
 
   const isDisabled = isPending || disabled;
@@ -99,30 +96,6 @@ export function ChatComposer({
       >
         Enviar
       </button>
-
-      {/* "＋ Nuevo chat" placement deviation, documented (the earlier deferred-item
-          marker for this closed with this slice): Figma's composer (1873:18633) only
-          models `Text field` + `Button`; the equivalent "+ Nueva consulta" action's
-          PLACEMENT replacement lives in the sidebar, which ships in slice (a) — see
-          new-chat-button-detaches-conversation-transitional-deviation. This button's
-          SEMANTICS changed in this slice: `onNewChat` (ChatPanel's handleNewChat) now
-          detaches the active conversation instead of only clearing local state; only
-          its location stays here until slice (a) lands. */}
-      {onNewChat ? (
-        <button
-          type="button"
-          onClick={onNewChat}
-          disabled={isPending || !canClear}
-          className={cn(
-            "inline-flex items-center gap-1 rounded-md border border-input px-3 py-2 text-sm font-medium text-foreground",
-            "hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring",
-            "disabled:opacity-50 disabled:cursor-not-allowed"
-          )}
-          aria-label="Nuevo chat"
-        >
-          ＋ Nuevo chat
-        </button>
-      ) : null}
     </form>
   );
 }

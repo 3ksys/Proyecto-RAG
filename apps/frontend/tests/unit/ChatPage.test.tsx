@@ -32,20 +32,19 @@ vi.mock("@/lib/auth/useAuth");
 // ChatPanel (rendered by ChatPage) also calls these two hooks directly (added in
 // slice (b), Phase 1/2). They were never mocked here, so — once the mocked
 // QueryClientProvider below stops providing a real react-query context — a real
-// `useQuery` call inside them throws "No QueryClient set". Mocked with the same
-// shape TanStack Query returns, mirroring `mockQueryKnowledge` below.
-vi.mock("@/lib/api/useConversationTurns", () => ({
-  useConversationTurns: () => ({
-    data: undefined,
-    isLoading: false,
-    refetch: vi.fn(),
-  }),
-}));
-vi.mock("@/lib/api/useLatestConversation", () => ({
-  useLatestConversation: () => ({
-    data: null,
-    isLoading: false,
-  }),
+// `useQuery` call inside them throws "No QueryClient set". Automocked (not a static
+// factory) so unit 11's tests can assert WHICH arguments ChatPanel derived from the
+// `conversationId` prop it received — mirroring `mockQueryKnowledge` below, and the
+// same "mock the hook, not the component" convention `AppSidebarClient.test.tsx`/
+// `AppTopBarClient.test.tsx` already established.
+vi.mock("@/lib/api/useConversationTurns");
+vi.mock("@/lib/api/useLatestConversation");
+// figma-conversation-chrome, slice a, unit 11: chat/page.tsx now reads the `new`
+// search param (conversation-route-intent-resolves-panel-state). Mutable module-level
+// variable, mirroring login-page.test.tsx's own next/navigation mock convention.
+let searchParams = new URLSearchParams();
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => searchParams,
 }));
 vi.mock("@/stores/projectStore", () => ({
   useActiveProjectId: () => "proj-test",
@@ -72,6 +71,8 @@ vi.mock("@tanstack/react-query", async () => {
 
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
 import { useAuth } from "@/lib/auth/useAuth";
+import { useConversationTurns } from "@/lib/api/useConversationTurns";
+import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import ChatPage from "@/app/(app)/chat/page";
 
 type UseQueryKnowledgeReturn = ReturnType<typeof useQueryKnowledge>;
@@ -105,11 +106,29 @@ function mockAuth() {
   } as ReturnType<typeof useAuth>);
 }
 
+// figma-conversation-chrome, slice a, unit 11: the default return values ChatPanel's
+// two conversation-history hooks need. Extracted so
+// test_new_param_url_is_not_canonicalized_after_first_answer can re-apply them after
+// an `unmount()` (simulated reload) without duplicating the shape inline.
+function mockConversationHistoryHooks() {
+  vi.mocked(useConversationTurns).mockReturnValue({
+    data: undefined,
+    isLoading: false,
+    refetch: vi.fn(),
+  } as unknown as ReturnType<typeof useConversationTurns>);
+  vi.mocked(useLatestConversation).mockReturnValue({
+    data: null,
+    isLoading: false,
+  } as unknown as ReturnType<typeof useLatestConversation>);
+}
+
 describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    searchParams = new URLSearchParams();
     mockQueryKnowledge();
     mockAuth();
+    mockConversationHistoryHooks();
   });
 
   it("test_chat_page_does_not_import_two_pane_layout_or_documents_sidebar", () => {
@@ -171,5 +190,45 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
     expect(docblock).not.toMatch(/filter/i);
     expect(docblock).not.toMatch(/buscar/i);
     expect(docblock).not.toMatch(/filtrar/i);
+  });
+
+  // -------------------------------------------------------------------------
+  // Unit 11 — conversation-route-intent-resolves-panel-state
+  // -------------------------------------------------------------------------
+
+  it("test_chat_page_new_param_passes_null_conversation_id_to_chat_panel", () => {
+    searchParams = new URLSearchParams("new=1");
+
+    render(<ChatPage />);
+
+    // conversationId=null (the detached-composer state) disables resume-latest —
+    // useLatestConversation must be called with null, never with the active project
+    // id, so ChatPanel never resolves/renders the most-recently-updated conversation.
+    expect(useLatestConversation).toHaveBeenCalledWith(null);
+  });
+
+  it("test_new_param_url_is_not_canonicalized_after_first_answer", () => {
+    // The page itself must never adopt/persist a conversation id into the URL — no
+    // router.replace, no useRouter at all. ChatPanel owns any adopted id in memory
+    // only (ChatPanel.tsx:269); this is the exact non-canonicalization the spec names.
+    const source = readFileSync(resolve(ROOT, "app/(app)/chat/page.tsx"), "utf-8");
+    expect(source).not.toMatch(/router\.replace/);
+    expect(source).not.toMatch(/useRouter/);
+
+    searchParams = new URLSearchParams("new=1");
+    const { unmount } = render(<ChatPage />);
+    expect(useLatestConversation).toHaveBeenCalledWith(null);
+    unmount();
+
+    // Simulate a reload: a fresh mount with the SAME, unchanged `?new=1` search
+    // params must stay detached too — nothing in this page persisted whatever
+    // conversation id ChatPanel may have adopted internally during the first mount.
+    vi.clearAllMocks();
+    mockQueryKnowledge();
+    mockAuth();
+    mockConversationHistoryHooks();
+
+    render(<ChatPage />);
+    expect(useLatestConversation).toHaveBeenCalledWith(null);
   });
 });

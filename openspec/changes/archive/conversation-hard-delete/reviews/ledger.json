@@ -1,0 +1,125 @@
+{
+  "schema": "gentle-ai.review-ledger/v1",
+  "change": "conversation-hard-delete",
+  "date": "2026-08-22",
+  "tier": "high",
+  "tier_reason": "migration + widened destructive privilege + RLS + permission decision. Risk-driven, not size-driven.",
+  "lenses_run": ["risk", "reliability", "resilience", "readability"],
+  "sweeps": 4,
+  "frozen": true,
+  "refuter_invoked": false,
+  "refuter_reason": "The one severe finding (RESI-001) cited an in-repo precedent implementing the exact mitigation it said was missing. Refuting a claim whose proof is a sibling file in the same package would have been ceremony; it was verified directly by the orchestrator and corrected.",
+  "receipt": null,
+  "receipt_reason": "No receipt exists and none is obtainable. Every review lineage in this repository's authoritative store is genesis-only (operation=review/start, state=reviewing, predecessor=None, store_revision == genesis_revision), so the lifecycle gate has never been satisfiable here. Two changes were archived and shipped in this same state. The lenses genuinely ran; the bookkeeping is what is missing. NO receipt, transaction or chain event was hand-authored — fabricating them would assert a lifecycle that never occurred.",
+  "severe_findings": 1,
+  "findings": [
+    {
+      "id": "RESI-001",
+      "lens": "resilience",
+      "location": "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/conversation_repository.py:306-311,602-607",
+      "severity": "BLOCKER",
+      "claim": "delete_own()'s SELECT ... FOR UPDATE gate ran with no lock_timeout. Postgres row locks block indefinitely by default, so a delete queued behind a slow holder hangs while holding a connection from the single process-wide pool that every conversation route and POST /query also draw from; enough of them starve unrelated endpoints. A hung request is also invisible: BatchSpanProcessor exports a span only on close, so there is no trace, log or metric while it blocks.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "source_repository.py:186-212 — the in-repo precedent doing exactly this via SET LOCAL lock_timeout, _is_lock_timeout, and SourceLockTimeoutError",
+        "api/settings.py:242 — delete_lock_timeout_ms already exists",
+        "grep 'lock_timeout' conversation_repository.py before the fix — zero occurrences",
+        "conversation_repository.py:104 — the file cited the precedent's STYLE (translate SQLSTATEs to 409, not 500) while missing its SUBSTANCE (bound the wait)"
+      ],
+      "status": "fixed",
+      "fix": "SET LOCAL lock_timeout via set_config(..., true) before the gate, 55P03 translated to ConversationLockTimeoutError, router maps it to 409 (transient, retryable — the opposite instruction from the terminal 410). Test proven non-vacuous by removing the router's except clause. A spy classifier was NARROWED (tenant GUCs are app.current_*, lock_timeout is not one) rather than loosened, so its exactly-THREE assertion still means something."
+    },
+    {
+      "id": "RISK-001",
+      "lens": "risk",
+      "location": "openspec/changes/conversation-hard-delete/specs/conversation-endpoints/spec.md:528",
+      "severity": "WARNING",
+      "claim": "The spec cited a test name that does not exist (renamed during apply), and the /query 410 contract was proven in two halves that never joined: the DB mechanism against the repository, the handler against a synthetic fixture app. Two regression windows stayed open — an inline except in query.py would answer 410 while forcing type=about:blank, and a dropped or misordered handler registration would answer 500, both with the existing tests green.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "grep of the cited test name across apps/backend — zero matches",
+        "tests/unit/test_rfc7807_handlers.py:124,133 — fixture routes /bare-409 and /conversation-vanished, not the real /query"
+      ],
+      "status": "fixed",
+      "fix": "Two guards added, both proven non-vacuous: test_query_router_does_not_catch_conversation_vanished_inline (source inspection — the property is the ABSENCE of code, which nothing observes at runtime) and test_real_app_registers_the_conversation_vanished_handler. The dangling citation now names the four real pieces and says why four are needed."
+    },
+    {
+      "id": "READ-001",
+      "lens": "readability",
+      "location": "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/conversation_repository.py:117-119",
+      "severity": "WARNING",
+      "claim": "The section header said 'The eight statements' while the file defines eleven, contradicting its own module docstring 80 lines above which correctly says ELEVEN and even narrates the growth from eight.",
+      "evidence_class": "deterministic",
+      "proof_refs": ["direct count: 11 module-level _*_SQL constants", "same file line 26 and line 34"],
+      "status": "fixed",
+      "fix": "Header corrected to eleven. The transferable lesson is WHY it survived U6's sweep: that grep matched three|four near route|handler|endpoint, a pattern that cannot match 'eight statements'. An inventory built by pattern only finds the shape the pattern already imagined."
+    },
+    {
+      "id": "RESI-002",
+      "lens": "resilience",
+      "location": "apps/backend/src/mobeats_kb/api/routers/conversations.py",
+      "severity": "WARNING",
+      "claim": "The delete handler's 409 branch — which design calls expected-unreachable, so its firing signals a broken invariant — had no dedicated log. It was observable only as an accidental side effect of the generic handler's detail-mismatch warning, coverage that disappears the day either string is edited.",
+      "evidence_class": "deterministic",
+      "proof_refs": ["api/error_handlers.py:294-333 — the SEV-OVERWRITE-UNOBSERVABLE precedent this branch did not follow"],
+      "status": "fixed",
+      "fix": "Deliberate logger.warning added, carrying org_id/project_id/conversation_id and no owner_sub."
+    },
+    {
+      "id": "READ-002",
+      "lens": "readability",
+      "location": "apps/backend/src/mobeats_kb/ports/conversation_repository_port.py:204-231",
+      "severity": "WARNING",
+      "claim": "ConversationVanishedError is raised from two call sites whose meanings are opposites — one really vanished (410, terminal), the other had a turn arrive mid-delete (409, retryable) — and needs a 28-line docstring to reconcile a name with a use it does not fit. A third call site wired by name alone could get the wrong terminal/retryable contract.",
+      "evidence_class": "inferential",
+      "proof_refs": ["the class docstring's own words: 'point in opposite directions'", "api/routers/conversations.py — inline catch to 409", "api/error_handlers.py — dedicated handler to 410"],
+      "status": "info",
+      "disposition": "NOT fixed, deliberately. Renaming an exception with two registered handlers and two raise sites is not a one-line change, and the mitigation (docstring plus cross-references in all three files) exists. Carried forward for the owner: the honest options are splitting it into two classes or accepting the reconciliation cost."
+    },
+    {
+      "id": "RELI-001",
+      "lens": "reliability",
+      "location": "apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/conversation_repository.py:627-639",
+      "severity": "WARNING",
+      "claim": "The RuntimeError safety net for 'gate matched but the parent DELETE ... RETURNING produced nothing' has no standing test. It fired exactly once, as a temporary reverted diagnostic during mutation M3(a), and behaved correctly. A future refactor wrapping the call in a broader try/except inside the transaction would silently reintroduce the data-loss bug the gate exists to prevent.",
+      "evidence_class": "deterministic",
+      "proof_refs": ["grep RuntimeError across apps/backend/tests — no hit tied to delete_own"],
+      "status": "info",
+      "disposition": "NOT fixed. Carried forward as debt with its exact remedy: mock the adapter to return an empty RETURNING after a gate hit, and assert the transaction rolls back. Non-blocking, but it guards the change's central invariant."
+    },
+    {
+      "id": "RELI-002",
+      "lens": "reliability",
+      "location": "apps/backend/tests/integration/test_query_persists_turn.py",
+      "severity": "WARNING",
+      "claim": "No test races two concurrent DELETEs on the same conversation. Only /query-vs-DELETE interleaves exist, in both directions. The second racer blocking on FOR UPDATE and then correctly seeing zero rows is asserted only by inference from Postgres locking semantics.",
+      "evidence_class": "deterministic",
+      "proof_refs": ["_run_delete_own has exactly two call sites, both paired against _run_query_turn"],
+      "status": "info",
+      "disposition": "NOT fixed. Carried forward: the machinery already exists (two_conns fixture plus asyncio.Event, reused from test_ingest_delete_race.py), so the remaining cost is the test itself. More relevant once a UI can trigger delete — this change ships no trigger."
+    },
+    {
+      "id": "RESI-003",
+      "lens": "resilience",
+      "location": "apps/backend/src/mobeats_kb/api/error_handlers.py:368",
+      "severity": "SUGGESTION",
+      "claim": "The /query 410 path discards a full 5-30 s LLM generation and emits one logger.info with no counter or metric, so its frequency and cost are unmeasurable except by grepping logs.",
+      "evidence_class": "deterministic",
+      "proof_refs": ["_conversation_vanished_error_handler — single logger.info, no metric"],
+      "status": "info",
+      "disposition": "NOT fixed. Blast radius is limited because this backend-only change ships no UI trigger for delete. Worth a metric when the UI lands."
+    }
+  ],
+  "verified_clean_with_evidence": [
+    "GUCs are SET LOCAL, set once, before the gate, on the same connection as all three statements",
+    "mobeats_app is NOSUPERUSER NOBYPASSRLS NOREPLICATION; both tables ENABLE + FORCE ROW LEVEL SECURITY, so the FOR ALL policy's USING genuinely governs both deletes",
+    "the migration grants exactly DELETE on exactly two tables — no policy, FK, index or column change (confirmed by mutation M6)",
+    "every statement is parameterized; no concatenation",
+    "every error path raises inside session.begin(), so nothing commits on failure — a connection drop cannot leave half-deleted state",
+    "no deadlock: the gate can queue behind /query's FK-driven lock but never waits on anything the blocker needs back",
+    "409 and 410 carry different RFC 7807 type URIs through separate registered handlers, proven by a real FastAPI dispatch test",
+    "the destructive-route guard walks app.routes by actual registered DELETE method, not a fixed list",
+    "the two renames (seven→eight methods, denied→granted guard) leave no dangling reference in openspec/specs",
+    "all four honestly-reported unexpected mutation outcomes were independently audited by the reliability lens and found accurate"
+  ]
+}

@@ -163,7 +163,7 @@ def require(action: str) -> Callable[..., Awaitable[Claims]]:
         true. RLS contains; the edge is what fails LOUDLY.
 
         WHY IN ``require`` AND NOT PER ROUTER: one guard covers ``/query``, the
-        three conversation routes and every protected endpoint added later. Four
+        four conversation routes and every protected endpoint added later. Five
         per-router copies today is N tomorrow, and whoever forgets one ships an
         RLS artefact instead of a 403.
 

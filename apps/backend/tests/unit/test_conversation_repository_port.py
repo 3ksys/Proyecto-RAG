@@ -3,7 +3,8 @@
 Spec: conversation-persistence
   §puerto-de-conversacion-corre-dentro-de-transaccion-ajena
   §proyecciones-frozen-angostas-sin-exponer-identidad-ni-transcripcion
-Design: Decision 8 (seven methods, five projections, and an explicit list of
+Design: Decision 8 plus `conversation-hard-delete` (eight methods, five projections,
+and an explicit list of
 what a projection MUST NEVER expose)
 
 Precedent for this file's shape: ``tests/unit/test_retrieval_port.py`` — pure
@@ -71,7 +72,7 @@ _ALL_PROJECTIONS = (
     ConversationDetail,
 )
 
-#: The seven methods of Decision 8.
+#: The eight methods: Decision 8's seven plus `delete_own` (conversation-hard-delete).
 _EXPECTED_METHODS = frozenset(
     {
         "find_own",
@@ -81,6 +82,10 @@ _EXPECTED_METHODS = frozenset(
         "list_own",
         "get_own_detail",
         "rename",
+        # Added by `conversation-hard-delete` U2. The count in this test's NAME is
+        # part of its contract: a name asserting "seven" while the body asserts
+        # eight is a test that passes for a different reason than it claims.
+        "delete_own",
     }
 )
 
@@ -105,11 +110,19 @@ def _import_lines(path: pathlib.Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_repository_port_is_abstract_with_seven_methods() -> None:
-    """Decision 8: exactly seven abstract async methods, no more, no fewer."""
+def test_conversation_repository_port_is_abstract_with_eight_methods() -> None:
+    """Decision 8 plus `conversation-hard-delete`: exactly eight abstract async
+    methods, no more, no fewer.
+
+    Renamed from ``..._with_seven_methods``: no live requirement pinned that name
+    (the only reference is an ARCHIVED apply-progress record of a past run), and
+    leaving a factual count in the name that the body contradicts is the defect
+    this test exists to prevent.
+    """
     assert inspect.isabstract(ConversationRepositoryPort)
     assert set(ConversationRepositoryPort.__abstractmethods__) == _EXPECTED_METHODS, (
-        "the port must declare exactly the seven methods of Decision 8; got "
+        "the port must declare exactly the eight methods of Decision 8 plus the "
+        "hard-delete addition; got "
         f"{sorted(ConversationRepositoryPort.__abstractmethods__)}"
     )
     for name in sorted(_EXPECTED_METHODS):
@@ -333,7 +346,13 @@ def _a_turn() -> ConversationTurn:
 
 
 class _FakeResult:
-    """The two accessors the adapter uses on a SQLAlchemy result."""
+    """The three accessors the adapter uses on a SQLAlchemy result.
+
+    ``rowcount`` exists for ``delete_own``, which reports how many turns the child
+    DELETE removed. Without it that method cannot be exercised here at all, which
+    is why the newest and most destructive method was missing from the
+    adapter-level guarantees below until the verify phase caught it.
+    """
 
     def __init__(self, rows: list[tuple[object, ...]]) -> None:
         self._rows = rows
@@ -343,6 +362,10 @@ class _FakeResult:
 
     def fetchall(self) -> list[tuple[object, ...]]:
         return list(self._rows)
+
+    @property
+    def rowcount(self) -> int:
+        return len(self._rows)
 
 
 class _RecordingConnection:
@@ -425,7 +448,12 @@ def _a_message() -> object:
 
 
 async def _exercise_every_method(conn: _RecordingConnection) -> None:
-    """Call all seven port methods once, with canned rows for each."""
+    """Call all eight port methods once, with canned rows for each.
+
+    ``delete_own`` was absent until the verify phase found it: the newest and most
+    destructive method was the one NOT covered by the never-commits and
+    never-arms-the-tenant-GUC guarantees asserted below.
+    """
     from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
         PostgresConversationRepository,
     )
@@ -438,6 +466,7 @@ async def _exercise_every_method(conn: _RecordingConnection) -> None:
     await repo.list_own(_PROJECT, 20)
     await repo.get_own_detail(_CONVERSATION, _PROJECT, 50, None)
     await repo.rename(_CONVERSATION, _PROJECT, "New title")
+    await repo.delete_own(_CONVERSATION, _PROJECT)
 
 
 def _canned_results() -> list[list[tuple[object, ...]]]:
@@ -451,13 +480,17 @@ def _canned_results() -> list[list[tuple[object, ...]]]:
         [(_CONVERSATION, "Onboarding", _A_DATETIME)],  # get_own_detail header
         [(_MESSAGE, 0, "q", "a", 0.5, 0.5, [], None, _A_DATETIME)],  # get_own_detail page
         [(_CONVERSATION, "New title", _A_DATETIME, 3)],  # rename
+        [("5000",)],  # delete_own: the lock_timeout bound (RESI-001)
+        [(_CONVERSATION,)],  # delete_own: the FOR UPDATE gate matches
+        [(1,), (1,), (1,)],  # delete_own: child DELETE, rowcount 3
+        [(_CONVERSATION,)],  # delete_own: parent DELETE RETURNING id::text
     ]
 
 
 async def test_conversation_repository_never_commits_or_rollbacks() -> None:
     """spec §puerto-de-conversacion-corre-dentro-de-transaccion-ajena.
 
-    All seven methods run inside a transaction the CALLER owns. A commit here
+    All eight methods run inside a transaction the CALLER owns. A commit here
     would publish a partially-written turn while the router still believes it can
     fail the request; a rollback here would silently discard the caller's other
     work in the same transaction. Neither may happen — so the spy exposes both
@@ -468,8 +501,9 @@ async def test_conversation_repository_never_commits_or_rollbacks() -> None:
     assert conn.lifecycle == [], (
         f"the adapter MUST NOT drive the transaction lifecycle; it called: {conn.lifecycle!r}"
     )
-    assert len(conn.statements) == 8, (
-        f"expected 8 statements for the 7 methods (the detail read is header + page); "
+    assert len(conn.statements) == 12, (
+        f"expected 12 statements for the 8 methods (the detail read is header + page, "
+        f"and delete_own is lock_timeout + gate + child + parent); "
         f"got {len(conn.statements)}: {conn.statements!r}"
     )
 
@@ -482,17 +516,32 @@ async def test_conversation_repository_does_not_set_tenant_guc() -> None:
     depending on every adapter remembering — and on every adapter agreeing about
     WHICH identity to use.
     """
+    # `lock_timeout` is the ONE transaction-local knob an adapter may arm itself
+    # (RESI-001: it bounds delete_own's gate so a queued delete fails fast rather
+    # than hanging on a shared pooled connection). Allowlisted BY NAME rather than
+    # by loosening the predicate: the invariant here is about tenant IDENTITY --
+    # `app.current_*`, armed once by the composition root -- not about `set_config`
+    # as a syntax. This is the SECOND place in the suite where that conflation had
+    # to be narrowed; the other is the router spy's `guc_statements`. Anything not
+    # on this list still fails, so no second knob can ride in under the same cover.
+    allowed_local_knobs = ("lock_timeout",)
+
     conn = _RecordingConnection(_canned_results())
     await _exercise_every_method(conn)
     offenders = [
         sql
         for sql in conn.statements
-        if "set_config" in sql.lower()
-        or "set local" in sql.lower()
-        or "app.current_" in sql.lower()
+        if (
+            "app.current_" in sql.lower()
+            or (
+                ("set_config" in sql.lower() or "set local" in sql.lower())
+                and not any(knob in sql.lower() for knob in allowed_local_knobs)
+            )
+        )
     ]
     assert offenders == [], (
-        f"the adapter MUST NOT set any tenant GUC; these statements do: {offenders!r}"
+        f"the adapter MUST NOT arm any tenant GUC, nor any transaction-local knob "
+        f"outside {allowed_local_knobs!r}; these statements do: {offenders!r}"
     )
 
 

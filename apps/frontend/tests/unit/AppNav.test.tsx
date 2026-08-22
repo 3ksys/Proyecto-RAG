@@ -144,4 +144,49 @@ describe("AppNav", () => {
     expect(chatLink.className).not.toMatch(/text-white/);
     expect(sourcesLink.className).not.toMatch(/text-white/);
   });
+
+  // -------------------------------------------------------------------------
+  // figma-conversation-chrome, slice a, unit 5: app-nav-supports-icon-only-
+  // rendering. Optional `iconOnly`, defaulting to `false` — today's exact
+  // behaviour, following the same precedent as `icon`/`orientation` above.
+  // -------------------------------------------------------------------------
+
+  it("test_app_nav_icon_only_hides_label_text_but_keeps_accessible_name", () => {
+    // Decorative icon carries no text content (aria-hidden), matching how a
+    // real icon component (e.g. an svg) renders — isolates this assertion
+    // to the label-hiding behaviour under test, not icon-text contamination
+    // of the accessible name (a separate, pre-existing concern this unit
+    // does not touch).
+    const itemsWithIcon = [
+      {
+        href: "/chat",
+        label: "Chat",
+        icon: (
+          <span data-testid="chat-icon" aria-hidden="true">
+            •
+          </span>
+        ),
+      },
+    ];
+    render(<AppNav items={itemsWithIcon} activePath="/chat" iconOnly />);
+
+    // Accessible name still resolves — the aria-current exclusivity logic
+    // (untouched) still finds the link by its role and name.
+    expect(screen.getByRole("link", { name: "Chat" })).toBeInTheDocument();
+
+    // The only DOM node carrying the label text is visually hidden
+    // (sr-only), so no visible text node reads "Chat".
+    const labelNode = screen.getByText("Chat");
+    expect(labelNode.className).toMatch(/sr-only/);
+  });
+
+  it("test_app_nav_default_rendering_unchanged_without_icon_only_prop", () => {
+    render(<AppNav items={defaultItems} activePath="/chat" />);
+    const chatLink = screen.getByRole("link", { name: /Chat/i });
+    expect(chatLink).toBeInTheDocument();
+
+    // Label text renders visibly — no sr-only class — exactly as before.
+    const labelNode = screen.getByText("Chat");
+    expect(labelNode.className).not.toMatch(/sr-only/);
+  });
 });

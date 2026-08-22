@@ -19,6 +19,7 @@ import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { TextField } from "@/components/ui/text-field";
+import { stripComments } from "@/tests/unit/helpers/stripComments";
 
 const ROOT = resolve(__dirname, "..", "..", "..");
 
@@ -139,6 +140,45 @@ const LEGACY_INPUT_FILES = [
   "components/molecules/SourceConfigFields.tsx",
 ];
 
+/**
+ * Text-level core of `checkHasHandRolledInput`, exposed so the comment-stripping
+ * behaviour can be asserted directly against a literal string — mirroring
+ * `token-ledger.test.ts`'s own `hasLiveConsumerInText`/`hasLiveConsumer` split.
+ *
+ * FIXVAL-002 (GREEN): the `<input` check runs against `stripComments(content)`, not the
+ * raw text, so a file whose only mention of `<input` lives inside a comment (prose
+ * documenting a hand-rolled field, not an actual one) is correctly treated as vacuous —
+ * mirroring `token-ledger.test.ts`'s own RELI-003 rule that prose must never count as a
+ * real consumer.
+ */
+function hasHandRolledInputInText(content: string): boolean {
+  return /<input/.test(stripComments(content));
+}
+
+/**
+ * checkHasHandRolledInput — the read-and-check step behind
+ * `test_every_legacy_input_entry_actually_has_a_hand_rolled_input`. Extracted (FIXVAL-001)
+ * so a synthetically-missing path can be exercised directly, without mutating the shared
+ * `LEGACY_INPUT_FILES` list another test also iterates.
+ *
+ * FIXVAL-001 (GREEN): a path that does not exist on disk is reported as a stale entry —
+ * the same clean-failure shape `test_text_field_primitive_not_imported_by_remaining_legacy_inputs`
+ * already uses just above — rather than letting `readFileSync` throw an uncaught fs
+ * exception out of the test body.
+ */
+function checkHasHandRolledInput(relPath: string): string | null {
+  let content: string;
+  try {
+    content = readFileSync(resolve(ROOT, relPath), "utf-8");
+  } catch {
+    return `${relPath} (file not found — stale LEGACY_INPUT_FILES entry)`;
+  }
+  if (!hasHandRolledInputInText(content)) {
+    return `${relPath} (renders no input — the entry asserts nothing)`;
+  }
+  return null;
+}
+
 describe("TextField adoption deferred", () => {
   it("test_text_field_primitive_not_imported_by_remaining_legacy_inputs", () => {
     const offenders: string[] = [];
@@ -170,13 +210,36 @@ describe("TextField adoption deferred", () => {
     // entry from the moment the list was written — its input has always lived in
     // `ChatComposer.tsx`, which adopted `TextField` in Fase 4 (verified against e973a9e:
     // zero `<input`/`TextField` matches in ChatPanel.tsx before this batch too).
-    const vacuous: string[] = [];
-    for (const relPath of LEGACY_INPUT_FILES) {
-      const content = readFileSync(resolve(ROOT, relPath), "utf-8");
-      if (!/<input/.test(content)) {
-        vacuous.push(`${relPath} (renders no input — the entry asserts nothing)`);
-      }
-    }
+    const vacuous = LEGACY_INPUT_FILES.map(checkHasHandRolledInput).filter(
+      (entry): entry is string => entry !== null
+    );
     expect(vacuous).toEqual([]);
+  });
+
+  // FIXVAL-001: a synthetically-missing entry must report a clean failure message, not
+  // an uncaught fs exception escaping the test body.
+  it("test_missing_legacy_input_file_reports_a_clean_assertion_failure_not_an_uncaught_exception", () => {
+    const syntheticMissingPath = "components/organisms/DoesNotExistForFixval001.tsx";
+
+    expect(() => checkHasHandRolledInput(syntheticMissingPath)).not.toThrow();
+    expect(checkHasHandRolledInput(syntheticMissingPath)).toBe(
+      `${syntheticMissingPath} (file not found — stale LEGACY_INPUT_FILES entry)`
+    );
+  });
+
+  // FIXVAL-002: a file whose only `<input` text lives inside a comment must be treated
+  // as vacuous (no real hand-rolled input), not as a real adopter.
+  it("test_hand_rolled_input_check_ignores_input_mentions_inside_comments", () => {
+    const commentOnlyInput = [
+      "// legacy note: this component used to render <input type=\"text\" /> by hand",
+      "export function Foo() {",
+      "  return null;",
+      "}",
+    ].join("\n");
+    expect(hasHandRolledInputInText(commentOnlyInput)).toBe(false);
+
+    // Positive control: a real <input outside any comment is still detected — the fix
+    // strips comments only, it does not blind the check entirely.
+    expect(hasHandRolledInputInText('return <input type="text" />;')).toBe(true);
   });
 });

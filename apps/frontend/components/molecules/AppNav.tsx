@@ -34,7 +34,16 @@
  * `NavItem.icon` node, not something `AppNav` itself controls) — see
  * `AppSidebarClient.tsx`.
  *
- * Spec: T1-18/T1-19 — AppNav pure molecule; frontend-app-shell `sidebar-consultas-shell`
+ * figma-conversation-chrome, slice a, unit 5 (app-nav-supports-icon-only-rendering):
+ * `iconOnly` is OPTIONAL and defaults to `false` — today's exact behaviour — following
+ * the same precedent as `icon`/`orientation` above. When enabled, each item's label is
+ * wrapped in an `sr-only` span (same visually-hidden-but-accessible pattern already used
+ * by `components/ui/text-field.tsx`'s `labelHidden`): the visible text disappears while
+ * the accessible name, derived from `NavItem.label`, still resolves. The `aria-current`
+ * exclusivity logic above is untouched and reused as-is — this mode does not duplicate it.
+ *
+ * Spec: T1-18/T1-19 — AppNav pure molecule; frontend-app-shell `sidebar-consultas-shell`,
+ * `app-nav-supports-icon-only-rendering`
  * Props: items (NavItem[]), activePath (string) — pure, no side effects.
  */
 
@@ -58,6 +67,11 @@ interface AppNavProps {
   className?: string;
   /** Defaults to "horizontal" — the topbar's original layout. */
   orientation?: "horizontal" | "vertical";
+  /**
+   * Hides each item's visible label while preserving it as the accessible
+   * name (sr-only). Defaults to `false` — today's exact behaviour.
+   */
+  iconOnly?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -73,6 +87,7 @@ export function AppNav({
   activePath,
   className,
   orientation = "horizontal",
+  iconOnly = false,
 }: AppNavProps) {
   // Exclusivity guard for `aria-current="page"` — see the header comment (finding F2).
   // Computed once against the full list, not per item, so ambiguity is a property of
@@ -111,7 +126,7 @@ export function AppNav({
             )}
           >
             {item.icon}
-            {item.label}
+            <span className={cn(iconOnly && "sr-only")}>{item.label}</span>
           </Link>
         );
       })}

@@ -1,0 +1,114 @@
+/**
+ * chat/[conversationId]/page.tsx — Conversation detail route.
+ *
+ * figma-conversation-chrome, slice a, unit 11 (conversation-route-intent-resolves-
+ * panel-state, chat-route-single-column-without-two-pane-layout). `/chat/{id}` always
+ * renders THAT conversation's transcript — never the most-recently-updated one
+ * (`bare-chat-resumes-latest-conversation`, unmodified, belongs to bare `/chat` only).
+ *
+ * Client component: mirrors `chat/page.tsx`'s auth/project-selector shell verbatim
+ * (same claims -> activeProjectId resolution, same single-QueryClient-for-app note
+ * below) so the two routes present identically — they differ ONLY in how each
+ * resolves `ChatPanel.conversationId`: this one from the dynamic route segment, that
+ * one from resume-latest or `?new=1`. Kept self-contained rather than factored into a
+ * shared component so this unit's own rollback plan holds exactly (delete this file,
+ * revert the one diff in `chat/page.tsx` — no orphaned shared module left behind).
+ *
+ * Single-column layout: no `ChatTwoPaneLayout`, no `DocumentsSidebar` — the same
+ * invariant `chat/page.tsx` already honours (chat-route-single-column-without-two-
+ * pane-layout, MODIFIED in this slice to name this route too).
+ *
+ * Spec: conversation-route-intent-resolves-panel-state,
+ *       chat-route-single-column-without-two-pane-layout
+ * MUST NOT import lib/api/client or lib/auth/oidc directly (architectural boundary,
+ * mirrors chat/page.tsx's own header note).
+ */
+
+"use client";
+
+import { useAuth } from "@/lib/auth/useAuth";
+import { projectStore, useActiveProjectId } from "@/stores/projectStore";
+import { ProjectSelector } from "@/components/molecules/ProjectSelector";
+import { ChatPanel } from "@/components/organisms/ChatPanel";
+import { useProjects } from "@/lib/api/useProjects";
+import { useEffect } from "react";
+
+interface ChatConversationPageProps {
+  params: {
+    conversationId: string;
+  };
+}
+
+// Single-query-client-for-app: same note as chat/page.tsx — this route renders under
+// the same app/providers.tsx root QueryClient, never a nested one of its own.
+export default function ChatConversationPage({ params }: ChatConversationPageProps) {
+  return <ChatConversationPageContent conversationId={params.conversationId} />;
+}
+
+function ChatConversationPageContent({ conversationId }: { conversationId: string }) {
+  const { claims } = useAuth();
+  const activeProjectId = useActiveProjectId();
+  const { data: projects } = useProjects();
+
+  const projectIds = claims?.project_ids ?? [];
+
+  const projectNames: Record<string, string> = {};
+  for (const p of projects ?? []) {
+    projectNames[p.id] = p.name;
+  }
+
+  // Auto-select the first project when nothing is selected yet (mirrors chat/page.tsx)
+  useEffect(() => {
+    if (!activeProjectId && projectIds.length > 0) {
+      projectStore.getState().setActiveProjectId(projectIds[0]);
+    }
+  }, [activeProjectId, projectIds]);
+
+  function handleProjectSelect(id: string) {
+    projectStore.getState().setActiveProjectId(id);
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col gap-4 p-4 md:p-6">
+      {/* Header row: project selector — same shell as chat/page.tsx */}
+      <div className="flex items-center gap-4 shrink-0">
+        <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>
+
+        {projectIds.length > 1 && (
+          <section aria-label="Selección de proyecto" className="flex items-center gap-2">
+            <label className="text-sm font-medium text-muted-foreground whitespace-nowrap">
+              Proyecto:
+            </label>
+            <ProjectSelector
+              projectIds={projectIds}
+              activeProjectId={activeProjectId}
+              onSelect={handleProjectSelect}
+              projectNames={projectNames}
+            />
+          </section>
+        )}
+
+        {activeProjectId && projectIds.length === 1 && (
+          <p className="text-sm text-muted-foreground">
+            Proyecto:{" "}
+            <span className="font-medium text-foreground">
+              {projectNames[activeProjectId] ?? activeProjectId}
+            </span>
+          </p>
+        )}
+      </div>
+
+      {/* Single column: ChatPanel directly, no two-pane wrapper — pinned to the
+          route's own conversationId, never resume-latest. */}
+      {activeProjectId ? (
+        <div className="flex-1 min-h-0 overflow-y-auto">
+          <ChatPanel projectId={activeProjectId} conversationId={conversationId} />
+        </div>
+      ) : (
+        <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+          Seleccioná un proyecto para comenzar.
+        </div>
+      )}
+    </div>
+  );
+}

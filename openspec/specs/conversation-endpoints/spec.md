@@ -29,15 +29,19 @@
 
 ### Requirement: rutas-de-conversacion-anidadas-bajo-projects
 
-Las tres rutas de conversación MUST estar anidadas bajo `/projects/{project_id}`:
+Las cuatro rutas de conversación MUST estar anidadas bajo `/projects/{project_id}`:
 
 | Método y ruta | Auth |
 |---|---|
 | `GET /projects/{project_id}/conversations` | `Action.READ` |
 | `GET /projects/{project_id}/conversations/{conversation_id}` | `Action.READ` |
-| `PATCH /projects/{project_id}/conversations/{conversation_id}` | `Action.READ` (Q1/D5) |
+| `PATCH /projects/{project_id}/conversations/{conversation_id}` | `Action.READ` |
+| `DELETE /projects/{project_id}/conversations/{conversation_id}` | `Action.READ` |
 
-La razón es **mecánica, no estética**: `api/dependencies/rbac.py:49-90` (`_resolve_project_id`)
+La razón de `Action.READ` en las cuatro **no** es una nota de desvío por ruta: es una regla única,
+especificada en `autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones`.
+
+La razón del anidado es **mecánica, no estética**: `api/dependencies/rbac.py:49-90` (`_resolve_project_id`)
 resuelve el `project_id` de path o body, y un `project_id` ausente produce un 403 explícito,
 fail-closed, garantizado por el guardrail `test_no_protected_endpoint_allows_optional_project_id`.
 Un `GET /conversations/{id}` sin body ni `project_id` en el path daría 403 sistemático salvo
@@ -47,11 +51,12 @@ precedente ya probado `GET /projects/{project_id}/sources` y **no toca RBAC**.
 El router MUST cablearse con `include_router` en `api/main.py`. El guardrail existente MUST seguir en
 verde sin modificarse.
 
-#### Scenario: las tres rutas están registradas bajo el prefijo de proyecto
+#### Scenario: las cuatro rutas están registradas bajo el prefijo de proyecto
 
 - **GIVEN** la app FastAPI después de este cambio
 - **WHEN** se enumeran las rutas registradas
-- **THEN** existen las tres rutas de conversación y todas empiezan con `/projects/{project_id}/`
+- **THEN** existen las cuatro rutas de conversación —incluido el `DELETE`— y todas empiezan con
+  `/projects/{project_id}/`
 - _Verificación pytest:_ `test_conversation_routes_are_nested_under_projects`
 
 #### Scenario: el guardrail de project_id opcional sigue en verde
@@ -70,18 +75,24 @@ el **fallo ruidoso corresponde al borde**. Por lo tanto MUST existir una guarda 
 único lugar de la capa `api/`, que rechace un `claims.sub` vacío **ANTES de abrir la transacción**,
 con el mismo criterio fail-closed que `_resolve_project_id` le da a `project_id=""`.
 
-La guarda MUST aplicarse a los cuatro handlers que leen o escriben conversaciones: las tres rutas de
-conversación y `POST /query`. MUST responder 403 en `application/problem+json` y MUST NOT ejecutar
-ningún SQL de negocio antes de rechazar. Así "una política que raje donde su hermana filtra" deja de
-ser posible: el caso ruidoso nunca llega a la base.
+La guarda MUST aplicarse a los cinco handlers que leen, escriben o borran conversaciones: las cuatro
+rutas de conversación y `POST /query`. MUST responder 403 en `application/problem+json` y MUST NOT
+ejecutar ningún SQL de negocio antes de rechazar. Así "una política que raje donde su hermana filtra"
+deja de ser posible: el caso ruidoso nunca llega a la base.
+
+Para el borrado la guarda es además lo que evita el peor caso: un `sub` vacío que llegara a la base
+haría que la compuerta del borrado no matcheara y el caller recibiría un 404 sobre una conversación
+que **sí** es suya. La guarda sigue viviendo en un solo lugar y ahora cubre cinco handlers.
 
 #### Scenario: un sub vacío es rechazado con 403 antes de tocar la base
 
 - **GIVEN** un JWT válido cuyo claim `sub` es la cadena vacía
-- **WHEN** se invoca cada una de las cuatro rutas (las tres de conversación y `POST /query`)
+- **WHEN** se invoca cada una de las cinco rutas (las cuatro de conversación y `POST /query`)
 - **THEN** la respuesta es HTTP 403 en formato `application/problem+json`
 - **AND** no se ejecutó ningún statement de negocio contra PostgreSQL (verificado con un espía de
   statements: sólo pudo correr, como máximo, el arranque de la conexión)
+- **AND** en el caso del `DELETE`, ninguna fila de `conversations` ni de `conversation_messages` fue
+  eliminada
 - _Verificación pytest:_ `test_empty_sub_claim_returns_403_before_opening_transaction`
 
 #### Scenario: un sub presente no es afectado por la guarda
@@ -293,8 +304,11 @@ y no va a tener forma de saber si es intencional.
 
 Una conversación de otro dueño es **invisible** bajo RLS. La respuesta correcta es **404, no 403**:
 un 403 confirmaría que la fila existe y convertiría el endpoint en un oráculo de existencia sobre
-conversaciones ajenas. MUST aplicarse a las tres rutas de conversación y al `conversation_id`
-recibido por `POST /query`.
+conversaciones ajenas. MUST aplicarse a las cuatro rutas de conversación —incluido el borrado— y al
+`conversation_id` recibido por `POST /query`.
+
+En el borrado la regla tiene una obligación extra: una conversación invisible MUST responder 404
+**y MUST NOT destruir nada**. Un 404 que igual borró es peor que un 403.
 
 **Precisión para no contradecir el corpus vigente:** `api-endpoints`
 (`proyecto-invisible-retorna-403`) unifica en **403** el caso del `project_id`, y eso **no cambia** —
@@ -304,7 +318,8 @@ protegen recursos distintos: `project_id` fuera de los claims ⇒ 403; `conversa
 RLS ⇒ 404.
 
 Un `conversation_id` que no existe y un `conversation_id` que existe pero es de otro dueño MUST ser
-**indistinguibles** desde afuera.
+**indistinguibles** desde afuera. En el borrado se agrega un tercer caso indistinguible: un
+`conversation_id` **ya borrado**.
 
 #### Scenario: la conversación de otro dueño responde 404
 
@@ -314,6 +329,16 @@ Un `conversation_id` que no existe y un `conversation_id` que existe pero es de 
 - **AND** el título de la conversación de B no cambió
 - _Verificación pytest:_ `test_other_owner_conversation_returns_404_on_get_and_patch`
 
+#### Scenario: borrar la conversación de otro dueño responde 404 y no destruye nada
+
+- **GIVEN** dos personas de la misma organización y una conversación del dueño B con tres turnos
+- **WHEN** el dueño A hace `DELETE` sobre ese `conversation_id` (el caso "adivinar el id")
+- **THEN** HTTP 404 en formato `application/problem+json`
+- **AND** después de que la transacción del request terminó, la fila de B sigue existiendo y sus tres
+  turnos siguen existiendo
+- **AND** control positivo: el mismo `DELETE` hecho por B devuelve 204 y deja cero turnos
+- _Verificación pytest:_ `test_other_owner_conversation_delete_returns_404_and_leaves_it_intact`
+
 #### Scenario: inexistente y ajena son indistinguibles
 
 - **GIVEN** un UUID que no corresponde a ninguna fila y el UUID de una conversación ajena
@@ -321,6 +346,15 @@ Un `conversation_id` que no existe y un `conversation_id` que existe pero es de 
 - **THEN** las dos respuestas tienen el mismo status 404 y el mismo cuerpo problem+json salvo por
   campos no discriminantes
 - _Verificación pytest:_ `test_nonexistent_and_foreign_conversation_are_indistinguishable`
+
+#### Scenario: inexistente, ajena y ya borrada son indistinguibles en el borrado
+
+- **GIVEN** un UUID inexistente, el UUID de una conversación ajena y el UUID de una conversación
+  propia que ya fue borrada
+- **WHEN** se hace `DELETE` sobre los tres
+- **THEN** las tres respuestas tienen status 404 y el mismo cuerpo problem+json salvo por campos no
+  discriminantes
+- _Verificación pytest:_ `test_delete_nonexistent_foreign_and_already_deleted_are_indistinguishable`
 
 #### Scenario: un project_id fuera de los claims sigue respondiendo 403
 
@@ -371,21 +405,224 @@ transacción activa), nunca como singleton.
 #### Scenario: el GUC se setea antes del primer SQL de conversación
 
 - **GIVEN** espías de `set_tenant_guc` y de los métodos del adaptador de conversación
-- **WHEN** se invoca cada una de las tres rutas con éxito
-- **THEN** en las tres, `set_tenant_guc` se llamó ANTES del primer método del adaptador
+- **WHEN** se invoca cada una de las cuatro rutas con éxito
+- **THEN** en las cuatro, `set_tenant_guc` se llamó ANTES del primer método del adaptador
 - _Verificación pytest:_ `test_conversation_handlers_set_guc_before_any_conversation_sql`
 
 #### Scenario: el router de conversaciones está incluido en la app
 
 - **GIVEN** `api/main.py` después de este cambio
 - **WHEN** se inspecciona el esquema OpenAPI generado
-- **THEN** las tres rutas de conversación están documentadas con sus respuestas 401/403/404/422
+- **THEN** las cuatro rutas de conversación están documentadas con sus respuestas 401/403/404/409/422/204
 - _Verificación pytest:_ `test_conversation_router_is_included_and_documented_in_openapi`
 
 #### Scenario: el org_id de la respuesta nunca proviene del cliente
 
 - **GIVEN** una request que intenta forzar `org_id` por body o query string
-- **WHEN** se invoca cualquiera de las tres rutas
+- **WHEN** se invoca cualquiera de las cuatro rutas
 - **THEN** el valor del cliente se ignora: el filtrado sigue usando el `org_id` de los claims y el
   resultado es idéntico al de la misma request sin ese parámetro
 - _Verificación pytest:_ `test_conversation_handlers_ignore_client_supplied_org_id`
+
+---
+
+### Requirement: borrado-duro-de-conversacion-propia-devuelve-204-y-elimina-sus-turnos
+
+`DELETE /projects/{project_id}/conversations/{conversation_id}` MUST realizar borrado duro —sin
+`deleted_at`— de la conversación propia y todos sus turnos en una transacción única, responder HTTP
+**204 sin cuerpo**, y responder **404 para desconocida/ajena/ya borrada** (indistinguible) e
+**indistintible** de inexistente.
+
+El borrado MUST ser **acotado por compuerta de tres ejes** (ver `compuerta-de-tres-ejes…`) y
+consistir en exactamente tres statements ordenados en una sola transacción — **NO `ON DELETE
+CASCADE`** (ver razón en `compuerta-de-tres-ejes…`). La compuerta ejecuta un `SELECT … FOR UPDATE`,
+no deja registros visibles si hay desacuerdo. El `RETURNING id::text` MUST devolver el id leído de la
+fila, no el parámetro del cliente.
+
+#### Scenario: borrado de conversación propia devuelve 204 y la elimina junto a sus turnos
+
+- **GIVEN** un JWT con rol `analyst` y una conversación propia con tres turnos
+- **WHEN** `DELETE /projects/proj-1/conversations/{id}`
+- **THEN** HTTP 204 sin cuerpo
+- **AND** después de que la transacción cerró, la conversación y sus tres turnos no existen
+- _Verificación pytest:_ `test_delete_own_conversation_returns_204_and_removes_it_from_list_and_detail`
+
+#### Scenario: borrado de conversación inexistente responde 404
+
+- **GIVEN** un JWT válido y un UUID que no corresponde a ninguna fila
+- **WHEN** `DELETE /projects/proj-1/conversations/{uuid-inexistente}`
+- **THEN** HTTP 404 en formato `application/problem+json`
+- _Verificación pytest:_ `test_second_delete_of_same_conversation_returns_404`
+
+---
+
+### Requirement: compuerta-de-tres-ejes-con-for-update-antes-de-cualquier-statement-destructivo
+
+La compuerta MUST ejecutarse **dentro de `session.begin()`** con un `SELECT … FOR UPDATE` sobre las
+tres columnas de aislamiento: `id`, `project_id` (directo) y los dos GUC de RLS (`owner_sub` vía la
+política). El `SELECT` aterriza en ninguna fila si falla cualquiera de los tres ejes — la compuerta
+devuelve `None` inmediatamente sin ejecutar ningún `DELETE`.
+
+**¿Por qué `FOR UPDATE` aquí?** El puerto no ejecuta el generador de LLM, así que no hay wait
+extenso. La compuerta aterrizaría el delete side por cinco segundos mientras el `/query` en otra
+conexión sostiene un `FOR KEY SHARE` en la fila, y la serialización es lo que hace que DELETE-side
+23503 sea **imposible en práctica** — inalcanzable. El `FOR UPDATE` marca la invariante: la
+destrucción es atómica respecto a cualquier lectura de la familia de la fila. MUST NOT simplificarse
+a sólo `SELECT` sin el `FOR UPDATE`, aunque lo hiciera pasar una simple suite: hay una prueba
+dedicada del interlock (la reverse-interleave, task 4.1's `test_delete_blocks_until_inflight_query_turn_commits_then_returns_204`), y ese test **MUST NOT** morir cuando se mutea el `FOR UPDATE`.
+
+**¿Por qué `project_id` en la compuerta, no en la tabla hija?** `conversation_messages` no tiene
+`project_id` — ni siquiera como columna, porque el aislamiento es por persona (individual owner_sub),
+no por proyecto. La compuerta cierra el eje de proyecto **en la compuerta**, en el id único de la
+tabla padre, de forma que el `DELETE` de hijos es acotado únicamente por `conversation_id` (la FK
+lo cierra en owner_sub y org_id). Una compuerta que deletee por conversación_id solo, en el eje
+`project_id` errado, es la data-loss bug: los turnos quedarían destruidos, pero la
+validación de FK miraría un `(conversation_id, org_id, owner_sub)` inexistente en la tabla padre
+(porque no matcheó el `project_id` correcto) → 23503 esperado como no-destructivo, pero el turno ya
+se fue. D2 resuelve esto.
+
+404 es **levantada dentro de `session.begin()`** — la transacción se abre y se cierra sólo si la
+compuerta matcheó. Así "compuerta matcheó, luego statement falló, luego  commit ocurrió" es
+imposible: todos los statements están en la transacción y si alguno falla el `begin()` automático
+revuelca.
+
+#### Scenario: la compuerta retorna None cuando el id no existe
+
+- **GIVEN** un UUID que no corresponde a ninguna fila
+- **WHEN** se invoca `delete_own(conversation_id, project_id)` desde el adaptador
+- **THEN** devuelve `None`
+- **AND** ningún `DELETE` fue ejecutado
+- _Verificación pytest:_ `test_delete_gate_miss_rolls_back_and_never_commits`
+
+#### Scenario: la compuerta ejecuta FOR UPDATE antes de cualquier destructivo
+
+- **GIVEN** espías de statements ejecutados
+- **WHEN** se invoca `delete_own` exitosamente
+- **THEN** el primer statement es el `SELECT … FOR UPDATE`
+- **AND** el segundo y tercero son los dos `DELETE`
+- _Verificación pytest:_ `test_delete_executes_gate_before_any_destructive_statement`
+
+#### Scenario: compuerta con project_id errado no destruye nada y responde 404
+
+- **GIVEN** un `conversation_id` correcto, un `project_id` de un proyecto que el caller es miembro,
+  y una conversación que no existe en ese proyecto (existe en otro)
+- **WHEN** `DELETE /projects/proj-2/conversations/{id}` donde el `{id}` pertenece a `proj-1`
+- **THEN** HTTP 404 en formato `application/problem+json`
+- **AND** después de que la transacción cerró, la fila y sus turnos siguen existiendo intactos
+- **AND** control positivo: el mismo `DELETE` contra `proj-1` devuelve 204 y deja cero turnos
+- _Verificación pytest:_ `test_delete_with_wrong_project_id_destroys_nothing_and_returns_404`
+
+---
+
+### Requirement: autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones
+
+Los cuatro handlers de conversación (las cuatro rutas) MUST autorizarse con **`Action.READ`** — la
+regla es única, no una desviación por ruta. Razón: el título de la conversación propia no es
+conocimiento compartido del proyecto (`Action.WRITE` catea cambios a recursos compartidos); la
+frontera real es `owner_sub` y la impone la base con RLS. Un viewer podría crear conversaciones en
+`POST /query` pero no podría ni deletearlas ni renombrarlas si los handlers pidieran `Action.DELETE`
+o `Action.WRITE`.
+
+Esta regla se declara como ADDED para hacer visible su universalidad: reemplaza el **cuádruple de
+notas de desvío por ruta** (Q1/D5) que antes acompañaban cada handler individually.
+
+#### Scenario: las cuatro rutas de conversación autorizan con Action.READ
+
+- **GIVEN** un JWT con rol `analyst` (posee `Action.READ`, no posee `Action.DELETE` ni
+  `Action.WRITE`)
+- **WHEN** se invoca las cuatro rutas de conversación (GET/GET/PATCH/DELETE)
+- **THEN** todas responden 2xx, nunca 403
+- _Verificación pytest:_ `test_conversation_handlers_all_authorize_with_action_read`
+
+---
+
+### Requirement: unica-ruta-destructiva-autorizada-con-action-read
+
+Entre todas las rutas cuyo método HTTP es `DELETE`, exactamente una MUST autorizar con `Action.READ`:
+`DELETE /projects/{id}/conversations/{id}`. Todas las otras rutas destructivas MUST autorizar con
+`Action.DELETE` (precedente: `delete_source` en `api/routers/sources.py`).
+
+Esta regla fija una propiedad del corpus: las únicas dos rutas de borrado del backend son
+`delete_source` (action `Action.DELETE`) y `delete_conversation` (action `Action.READ`). Una
+segunda ruta destructiva con `Action.READ` es un error de autorización que el guard falla con un
+mensaje que **enumera las rutas ofensoras**, no cuenta simple. Sin este guard, quien agregue una
+tercera ruta destructiva en un cambio futuro podría elegir la excepción incorrecta sin saberlo.
+
+#### Scenario: guard falla si hay dos rutas destructivas con Action.READ
+
+- **GIVEN** el árbol del backend con la app FastAPI de production
+- **WHEN** corre `test_conversation_delete_is_the_only_destructive_route_authorized_with_action_read`
+- **THEN** pasa: `DELETE /projects/{id}/conversations/{id}` y **sólo ella** autoriza con
+  `Action.READ`
+- _Verificación pytest:_ `test_conversation_delete_is_the_only_destructive_route_authorized_with_action_read`
+
+---
+
+### Requirement: conversacion-borrada-durante-la-generacion-de-query-responde-410-gone-terminal
+
+Cuando una conversación es borrada **durante** la generación de `POST /query` (un interlock inevitable
+en una API concurrente), el endpoint MUST discriminar dos casos en la respuesta del cliente:
+
+| Situación | Status | Comportamiento del cliente | Justificación |
+|---|---|---|---|
+| Turno duplicado: dos request idénticas, la segunda se pisa en `turn_index` | 409 Conflict | **Reintentable**. El cliente ya tiene su turno persistido. | Existente, anterior a este cambio. |
+| Conversación desaparece entre `find_own` y `insert_turn` | 410 Gone | **NO reintentable**. El recurso se evaporó. Terminal. | Nueva en este cambio. |
+
+La respuesta 410 es **terminal** bajo el criterio `max-retries=0` de RFC 7231 — nunca se reintenta. El
+status 409 ya estaba en `/query` para el conflicto de `turn_index`, así que 410 es el discriminante.
+
+El `ConversationVanishedError` MUST levantarse cuando un `INSERT` de turno viola la FK compuesta con
+un SQLSTATE 23503. MUST tener un docstring que reconcilie sus dos call sites opposites (repository
+exception → 410 en `/query`, 409 en `DELETE /conversations`), así que una tercera ubicación wired
+por nombre **sin leer el docstring** no puede equivocar el contrato.
+
+#### Scenario: conversación borrada durante generación responde 410 no 500
+
+- **GIVEN** dos conexiones: A hace `/query` y espera en generación, B ejecuta
+  `DELETE /projects/{id}/conversations/{id}` y hace **commit** en otra transacción
+- **WHEN** A intenta insertar el turno después de generar
+- **THEN** HTTP 410 Gone en formato `application/problem+json`
+- **AND** `type` en problem+json es **distinto** del 409 (`Conflict` vs `Gone`)
+- **AND** no hay turno en la conversación (al revés de 409, donde el turno ya existe)
+- _Verificación pytest:_ `test_query_returns_410_when_conversation_is_deleted_during_generation`
+
+#### Scenario: 410 es terminal en OpenAPI
+
+- **GIVEN** el esquema OpenAPI del endpoint `POST /query`
+- **WHEN** se inspecciona la documentación de 410
+- **THEN** lleva la anotación que indica no-retryable (RFC 7231: esta es una cuestión de
+  documentación de intención, no de enforcement automático)
+- _Verificación pytest:_ `test_openapi_documents_410_gone_on_post_query`
+
+---
+
+### Requirement: rastro-de-auditoria-del-borrado-en-una-sola-linea-de-log
+
+Después de que la transacción de `DELETE /projects/{id}/conversations/{id}` cierra
+**exitosamente**, MUST emitirse **exactamente una** línea de log en nivel **INFO**, espejando la
+línea de auditoría de `delete_source`. El log MUST portar `org_id`, `project_id`, `conversation_id` y
+`turns_deleted` (el conteo exacto de turnos que desaparecieron), y MUST NOT portar `owner_sub` (se
+barró de projections y spans por privacidad).
+
+Esta línea se adopta como una **STATED ASSUMPTION** — el usuario **NO HA DECIDIDO** sobre este
+punto (D6). El log no puede responder la pregunta *"quién la borró?"* porque `owner_sub` está
+explícitamente barrado de projections/spans. Y una operación que persiste las preguntas del usuario,
+aunque sea de corta duración, puede llevar una **obligación de retención** que una línea de log no
+satisface. Si el usuario descubre una necesidad de auditoría que nombre al actor o que persista el
+contexto, la línea se modifica en un solo sitio (`api/routers/conversations.py`), reversible en una
+línea.
+
+#### Scenario: delete exitoso emite exactamente una línea de auditoría
+
+- **GIVEN** un espía de logs en nivel INFO
+- **WHEN** `DELETE /projects/proj-1/conversations/{id}` de una conversación propia con dos turnos
+- **THEN** se captura exactamente una línea INFO
+- **AND** contiene `org_id`, `project_id`, `conversation_id` y `turns_deleted=2`
+- _Verificación pytest:_ `test_delete_conversation_logs_one_audit_line_with_org_project_id_and_turn_count`
+
+#### Scenario: fallo en gate emite cero líneas de auditoría
+
+- **GIVEN** un espía de logs
+- **WHEN** `DELETE` sobre un `conversation_id` inexistente (gate miss)
+- **THEN** no se captura ninguna línea de auditoría
+- _Verificación pytest:_ `test_delete_conversation_gate_miss_emits_no_audit_line`

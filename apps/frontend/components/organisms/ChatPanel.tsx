@@ -203,8 +203,10 @@ export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
   // conversation this panel session is attached to. `undefined` conversationId prop
   // means "resume latest" (resolved below); an explicit prop value (including `null`)
   // is adopted once and then owned internally — later parent re-renders with the same
-  // prop must NOT clobber a conversation adopted from a mutation response or detached
-  // via "＋ Nuevo chat" (task 2.12/2.13).
+  // prop must NOT clobber a conversation adopted from a mutation response. `null`
+  // itself is how a caller detaches the panel from any conversation (figma-
+  // conversation-chrome: the `?new=1` route intent passes it explicitly,
+  // conversation-route-intent-resolves-panel-state).
   const shouldResumeLatest = conversationId === undefined;
   const latestConversationQuery = useLatestConversation(
     shouldResumeLatest ? projectId : null
@@ -214,9 +216,9 @@ export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
   );
   const resumeAttemptedRef = useRef(false);
 
-  // Adopt the resolved latest conversation exactly once, when resuming (D2). Guarded by
-  // a ref (not `activeConversationId === null`) so a later, deliberate detach ("＋ Nuevo
-  // chat", task 2.12) is never re-overwritten by a stale resume.
+  // Adopt the resolved latest conversation exactly once, when resuming (D2). Guarded
+  // by a ref (not `activeConversationId === null`) rather than re-running on every
+  // render of `latestConversationQuery.data`.
   useEffect(() => {
     if (
       shouldResumeLatest &&
@@ -234,9 +236,9 @@ export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
 
   // Seed/replace the visible history from the server (conversation-turns-load-from-
   // server-on-mount). No active conversation -> empty transcript (covers both the
-  // brand-new-panel case and "＋ Nuevo chat" detaching, task 2.12/2.13 — handleNewChat
-  // does not clear `history` itself; this effect does, once `activeConversationId`
-  // becomes `null`).
+  // brand-new-panel case and the `?new=1` detach intent, conversation-route-intent-
+  // resolves-panel-state — this effect clears `history` whenever `activeConversationId`
+  // becomes `null`, regardless of why).
   useEffect(() => {
     if (activeConversationId === null) {
       setHistory([]);
@@ -255,7 +257,7 @@ export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
       ? latestConversationQuery.isLoading
       : turnsQuery.isLoading;
 
-  const { mutate, isPending, error, reset } = useQueryKnowledge({
+  const { mutate, isPending, error } = useQueryKnowledge({
     onSuccess(data) {
       if (pendingQuestion) {
         setHistory((prev) => [
@@ -300,17 +302,6 @@ export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
   function handleSubmit(question: string) {
     setPendingQuestion(question);
     mutate({ project_id: projectId, question, conversation_id: activeConversationId });
-  }
-
-  function handleNewChat() {
-    // new-chat-button-detaches-conversation-transitional-deviation: detach the active
-    // conversation instead of only clearing local state — the next `/query` call sends
-    // `conversation_id: null` and creates a new conversation server-side. The visible
-    // history empties as a CONSEQUENCE of `activeConversationId` becoming `null` (see
-    // the history-seeding effect above), not by clearing `history` here directly.
-    setPendingQuestion(null);
-    setActiveConversationId(null);
-    reset();
   }
 
   function handleVote(messageId: string, vote: "up" | "down") {
@@ -430,13 +421,10 @@ export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
 
       <div ref={bottomRef} />
 
-      {/* Input + send + new-chat, all on the same row */}
-      <ChatComposer
-        isPending={isPending}
-        onSubmit={handleSubmit}
-        onNewChat={handleNewChat}
-        canClear={history.length > 0}
-      />
+      {/* Input + send. figma-conversation-chrome, slice a, unit 1: the inline
+          "new chat" action that used to render here is gone — its replacement is the
+          sidebar's "+ Nueva consulta" (chat-composer-drops-new-chat-button). */}
+      <ChatComposer isPending={isPending} onSubmit={handleSubmit} />
 
       {/* ONE drawer for every message (design.md Decisión 4) — cero fetch, reads
           whichever message's sources are already in `history`. */}

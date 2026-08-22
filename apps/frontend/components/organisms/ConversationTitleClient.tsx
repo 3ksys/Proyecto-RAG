@@ -1,0 +1,182 @@
+/**
+ * ConversationTitleClient.tsx — Client organism: the navbar's conversation title.
+ *
+ * figma-conversation-chrome, slice a, unit 9 (navbar-conversation-title-renders-in-
+ * left-slot, conversation-title-fallback-renders-verbatim-english-declared-deviation).
+ * Composed into `AppTopBar.leftSlot` by `AppTopBarClient` on conversation routes
+ * (`pathname.startsWith("/chat")`, mirroring `AppSidebarClient`'s own `isChatRoute`
+ * gate for the identical prefix).
+ *
+ * Which conversation is "active" mirrors `AppSidebarClient.tsx`'s own derivation
+ * (apply-progress.md, slice 2, design decision 2): a `/chat/{id}` pathname segment
+ * names it explicitly (looked up in the `useConversations` list — the same list the
+ * sidebar already fetches, so no extra request); bare `/chat` (no segment, no
+ * `?new=1`) resumes the latest conversation via `useLatestConversation`, mirroring
+ * `ChatPanel.tsx`'s own resume-latest default (D2); `/chat?new=1` with no id segment
+ * renders nothing — there is no conversation to rename until the first answer
+ * creates one.
+ *
+ * KNOWN GAP (flagged, not silently resolved): `ChatPanel.tsx` adopts a
+ * server-assigned conversation id internally (its own `activeConversationId` state)
+ * without changing the URL — a `?new=1` tab that already answered its first question
+ * stays at `?new=1` (unit 11's own test name says so:
+ * "the ?new=1 URL is not canonicalized after first answer"). This component lives in
+ * the navbar, a sibling of `ChatPanel`, not a descendant, with no shared store
+ * between them — so it cannot see that adoption and still renders nothing on such a
+ * tab. No test in this unit's list exercises that sub-case; closing it needs a shared
+ * mechanism (store or route change) that is arguably unit 11's job, not this one's.
+ *
+ * ASSUMPTION FLAG (ok to revisit, cheap to change): the activation trigger — click,
+ * or Enter/Space while focused, on the title text itself — is not shown in any Figma
+ * frame. The proposal omits the chevron that would plausibly have carried this
+ * affordance (D1) without designing a replacement rename entry point, so this is an
+ * inference from the spec's prose, not a verified affordance. It is isolated to
+ * `enterEditMode` and the single trigger element that calls it below, so swapping the
+ * trigger later (e.g. to a restored chevron, or a context menu) costs one small,
+ * local edit.
+ *
+ * Unit 10 (navbar-inline-rename-commits-on-enter-or-blur-cancels-on-escape): Enter
+ * or blur commits via `useRenameConversation`; Escape, or an empty/whitespace-only
+ * title, cancels the SAME way — reverts to `tipo=solo nombre` with the pre-edit
+ * title, no request. The committed title is shown immediately (an `optimisticTitle`
+ * override), independent of the invalidation-driven refetch
+ * (conversation-mutations-invalidate-sidebar-list-query) that keeps the sidebar in
+ * sync in the background — see that override's own comment below for why it is
+ * needed even though the mutation already invalidates the same query this component
+ * reads.
+ *
+ * Spec requirement: navbar-conversation-title-renders-in-left-slot,
+ * conversation-title-fallback-renders-verbatim-english-declared-deviation,
+ * navbar-inline-rename-commits-on-enter-or-blur-cancels-on-escape
+ */
+
+"use client";
+
+import { useState } from "react";
+import { usePathname, useSearchParams } from "next/navigation";
+import { useActiveProjectId } from "@/stores/projectStore";
+import { useConversations } from "@/lib/api/useConversations";
+import { useLatestConversation } from "@/lib/api/useLatestConversation";
+import { useRenameConversation } from "@/lib/api/useRenameConversation";
+import { TextField } from "@/components/ui/text-field";
+
+/** Mirrors CONVERSATION_TITLE_MAX_LEN (`conversation_title.py:41`) so a pasted long
+ *  title can never produce a request the endpoint itself would reject. */
+const CONVERSATION_TITLE_MAX_LEN = 80;
+
+/**
+ * Reads the conversation id out of a `/chat/{id}` pathname — identical shape to
+ * `AppSidebarClient.tsx`'s `conversationIdFromPathname`. Kept as a local copy rather
+ * than a shared import: the two call sites read the SAME pathname convention for
+ * different reasons (row selection vs. title lookup) and neither depends on the
+ * other's signature.
+ */
+function conversationIdFromPathname(pathname: string): string | null {
+  const match = pathname.match(/^\/chat\/([^/]+)$/);
+  return match ? match[1] : null;
+}
+
+export function ConversationTitleClient() {
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const activeProjectId = useActiveProjectId();
+
+  const idFromPath = conversationIdFromPathname(pathname);
+  const isFreshComposer = idFromPath === null && searchParams.get("new") === "1";
+
+  const conversationsQuery = useConversations(idFromPath ? activeProjectId : null);
+  const latestQuery = useLatestConversation(
+    idFromPath === null && !isFreshComposer ? activeProjectId : null
+  );
+
+  const conversation =
+    idFromPath !== null
+      ? conversationsQuery.data?.find((c) => c.id === idFromPath) ?? null
+      : isFreshComposer
+        ? null
+        : latestQuery.data ?? null;
+
+  const [isEditing, setIsEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  // Optimistic override (unit 10): `conversationsQuery`/`latestQuery` reflect
+  // whatever the list/latest query last fetched, which — in every test, and for a
+  // brief real-world window before the invalidation-driven refetch resolves — is
+  // still the PRE-rename title. Without this, "Enter commits ... and the navbar
+  // shows the new title" would only be true after an async refetch nothing here
+  // awaits. Cleared whenever a DIFFERENT conversation becomes active, so it cannot
+  // mask a real future title for the wrong conversation.
+  const [optimisticTitle, setOptimisticTitle] = useState<{
+    conversationId: string;
+    title: string;
+  } | null>(null);
+
+  const renameMutation = useRenameConversation(activeProjectId ?? "");
+
+  if (!conversation) return null;
+
+  const displayTitle =
+    optimisticTitle && optimisticTitle.conversationId === conversation.id
+      ? optimisticTitle.title
+      : conversation.title;
+
+  function enterEditMode() {
+    setDraft(displayTitle);
+    setIsEditing(true);
+  }
+
+  function cancelEdit() {
+    setIsEditing(false);
+  }
+
+  function commitOrCancel(rawTitle: string) {
+    const trimmed = rawTitle.trim();
+    if (trimmed === "") {
+      cancelEdit();
+      return;
+    }
+    setOptimisticTitle({ conversationId: conversation!.id, title: trimmed });
+    renameMutation.mutate({ conversationId: conversation!.id, title: trimmed });
+    setIsEditing(false);
+  }
+
+  if (isEditing) {
+    return (
+      <TextField
+        autoFocus
+        label="Título de la conversación"
+        labelHidden
+        value={draft}
+        maxLength={CONVERSATION_TITLE_MAX_LEN}
+        onChange={(event) =>
+          setDraft(event.target.value.slice(0, CONVERSATION_TITLE_MAX_LEN))
+        }
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            commitOrCancel(draft);
+          } else if (event.key === "Escape") {
+            cancelEdit();
+          }
+        }}
+        onBlur={() => commitOrCancel(draft)}
+        containerClassName="max-w-xs"
+      />
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={enterEditMode}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          enterEditMode();
+        }
+      }}
+      aria-label={`Renombrar conversación: ${displayTitle}`}
+      className="max-w-xs truncate text-left text-sm font-medium text-foreground"
+    >
+      {displayTitle}
+    </button>
+  );
+}

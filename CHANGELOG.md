@@ -12,9 +12,17 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
-**Conversaciones — memoria de consultas por persona**
+**Conversaciones — borrado duro (hard delete) con aislamiento por proyecto (backend)**
 
-Cada consulta en `/query` se persiste como un turno en una conversación, con dueño individual y aislamiento RLS por persona y proyecto. El listado ordena por actividad (último turno), el detalle acota la ventana de turnos, y el renombrado es trivial. La mitad backend de esta capacidad cierra con la migración de dos tablas (`conversations` y `conversation_messages`) en RLS de dos ejes (organización y persona), un tercer GUC (`app.current_user_sub`), y adaptador de persistencia puro alineado con el patrón de puertos establecido.
+`DELETE /projects/{id}/conversations/{id}` ejecuta borrado duro (sin `deleted_at`) de una conversación propia y todos sus turnos en una transacción única. Responde 204 en éxito, 404 para desconocida/ajena/ya borrada (indistinguible). La implementación incluye: migración `a8b9c0d1e2f3` que concede `DELETE` en `conversations` y `conversation_messages` sin nueva política (la existente `FOR ALL USING` ya lo acota por dos ejes); compuerta de tres ejes con `SELECT … FOR UPDATE` que cierra `(id, project_id, owner_sub+org_id vía RLS)` antes de cualquier destructivo; tres statements ordenados en transacción; 404 levantado **dentro** de `session.begin()` para atomicidad; una línea de auditoría INFO con org_id/project_id/conversation_id/turns_deleted (sin owner_sub, que está barrado de projections por privacidad). Autoriza con `Action.READ`, la única ruta destructiva del backend con ese nivel. El borrado discrimina dos call sites opuestos del mismo `ConversationVanishedError` (410 terminal en `/query`, 409 retryable en el DELETE handler), con docstring que reconcilia ambas semanticas. Cierra W2 parcialmente: no hay DELETE, pero W2 (conversaciones derivadas de fuente borrada, employee offboarding sin admin-visible purge path, source→turn no-cascade) queda narrowed, no closed.
+
+**Conversaciones — memoria de consultas por persona (backend y frontend)**
+
+Cada consulta en `/query` se persiste como un turno en una conversación, con dueño individual y aislamiento RLS por persona y proyecto. El listado ordena por actividad (último turno), el detalle acota la ventana de turnos, y el renombrado es trivial. Backend: migración de dos tablas (`conversations` y `conversation_messages`) en RLS de dos ejes (organización y persona), un tercer GUC (`app.current_user_sub`), adaptador de persistencia puro alineado con el patrón de puertos, tres rutas de lectura de conversación (`GET /projects/{id}/conversations`, detail y PATCH para renombrado). Frontend (slice b): `ChatPanel` acepta `conversationId` opcional; al montar resuelve la más reciente vía lista ordenada por `updated_at DESC`; cada turno persiste con `id: string` (no `Date.now()`); la carga de historial tiene su propia fase `"loading"` distinta de `"empty"` y `"processing"`; `/query` request y response portan `conversation_id` y `message_id`; el voto de feedback persiste en memoria durante la sesión de panel, con desviación declarada: recarga pierde el voto pero preserva el answer.
+
+**Diálogos y navegación de conversaciones — chrome del sidebar y navbar (frontend, slice a)**
+
+El sidebar adopta una segunda variante bajo `/chat` que renderiza la lista de conversaciones del proyecto activo con renombrado inline en el navbar. Nuevas capabilities: hook `useConversations(projectId)` que fetcha la lista por actividad; hook `useRenameConversation(projectId)` que envía PATCH al servidor y ambos invalidan la query key del sidebar bajo `conversation-mutations-invalidate-sidebar-list-query`; ruta dinámica `/chat/[conversationId]` renderiza el historial de turnos; `?new=1` abre un composer en blanco para iniciar conversación nueva. Navbar: nuevo left slot que renderiza el título activo de conversación con activación (click o Enter/Space) para editar inline, commit en Enter/blur, cancel en Escape o título vacío; new AppNav icon-only mode para el rail del sidebar; double-module-icon highlight en `/chat` como desviación declarada (pertenece a per-module-routing, fuera de scope). Dos constantes de fallback: "Untitled conversation" en English (verbatim, no traducido) cuando el primer turno fue pregunta vacía; deviations de rename-activation-affordance y Plus-icon vs literal-plus (ambas en Figma ya resuelta o inferida). Se retira el botón "＋ Nuevo chat" de ChatComposer, reemplazado por el sidebar's "Nueva consulta".
 
 ### Added
 
@@ -62,12 +70,16 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 ### Known Issues
 
 - **W1** — `aggregate_guard` fail-open puede emitir 500 en vez de respuesta degradada; diferido a diseño separado.
-- **W2** — sin `DELETE` grant ni endpoint de borrado; conversaciones sobreviven purga de fuente; acoplado a decisión de producto abierta.
+- **W2** — **NARROWED, NO CLOSED**: borrado de conversación es ahora self-service (nueva ruta DELETE), pero: (1) no hay camino de purga por operador; (2) fuente borrada no cascadea a turnos que la citan; (3) conversaciones de empleado que se fue quedan inalcanzables para cualquier admin bajo RLS. Tres superficies no resueltas.
 - **W7** — conflicto de `turn_index` devuelve 409 con detail opaco; no es reproducible en serie, diferido a paginación por cursor.
 - **H16** — spec cita `NULLIF` como defensa única de `sub` vacío; `CHECK (owner_sub <> '')` la cierra de forma independiente. Cosmético: requirement se cumple; redacción de precisión pendiente.
 - **W8** — un `project_id` presente en los claims pero ausente de `projects` ahora viola la FK compuesta en el `INSERT`, o sea **500 después de pagar la generación completa**, donde antes había 200 sin contexto. Es la modalidad de falla que el defecto de `authStore` del frontend puede provocar desde el cliente.
 - **S2** — escritura muerta en `api/routers/query.py:253`: `conversation_id` se asigna y se sobrescribe más abajo sin leerse en el medio. Es la única asignación que no proviene de la base, en un archivo cuyos comentarios repiten que el id debe ser siempre el leído de la fila.
 - **S3** — `question` no tiene cota de longitud y ahora se persiste de forma durable **incluso cuando la generación falla**. Cualquier llamador con el rol mínimo puede escribir texto de tamaño arbitrario sin pagar coste de LLM. Clasificado SUGGESTION en el ledger; vale revisar esa clasificación, porque es un vector de abuso de recursos, no sólo una imprecisión.
+- **READ-002** — `ConversationVanishedError` sirve dos significados opuestos (410 terminal en `/query` vs 409 retryable en DELETE handler); necesita docstring largo para reconciliar; una tercera ubicación wired por nombre solo podría equivocar el contrato.
+- **RELI-001** — sin test standing para el `RuntimeError` net que convierte divergencia gate/statement en rollback.
+- **RELI-002** — sin test de concurrent DELETE-vs-DELETE race.
+- **RESI-003** — sin métrica para generaciones LLM descartadas en el path 410.
 
 ## [0.12.0] - 2026-08-18
 

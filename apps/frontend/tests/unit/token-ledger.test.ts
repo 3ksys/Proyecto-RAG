@@ -21,6 +21,7 @@
 import { readFileSync } from "fs";
 import { resolve } from "path";
 import { ROOT, collectTsxFiles } from "@/tests/unit/helpers/tsxScan";
+import { stripComments } from "@/tests/unit/helpers/stripComments";
 
 function readFile(rel: string): string {
   return readFileSync(resolve(ROOT, rel), "utf-8");
@@ -57,23 +58,11 @@ function extractAliases(css: string): Array<{ name: string; target: string }> {
  * as a false orphan (design.md Decision 1, `test_has_live_consumer_recognizes_opacity_modifier_and_variant_prefix`).
  */
 /**
- * Strips comments so prose cannot masquerade as a consumer (RELI-003).
- *
- * Removes block comments (`/* ... *\/`, which covers JSDoc headers and JSX `{/* ... *\/}`)
- * and whole-line `//` comments plus JSDoc continuation lines. Mid-line `//` is left
- * alone on purpose: a line such as `href="s3://bucket/key"` would otherwise lose its
- * tail, and with it any real class sitting on the same line.
+ * stripComments — moved to `tests/unit/helpers/stripComments.ts` (FIXVAL-002,
+ * figma-conversation-chrome slice a, unit 13) so `text-field.test.tsx`'s adoption-debt
+ * guard can reuse this exact comment-stripping behaviour instead of keeping a second,
+ * potentially drifting copy. Imported above; no local copy lives here anymore.
  */
-function stripComments(text: string): string {
-  return text
-    .replace(/\/\*[\s\S]*?\*\//g, " ")
-    .split("\n")
-    .filter((line) => {
-      const t = line.trim();
-      return !t.startsWith("//") && !t.startsWith("*");
-    })
-    .join("\n");
-}
 
 /**
  * Text-level core of hasLiveConsumer, exposed so the comment-stripping behaviour can be
