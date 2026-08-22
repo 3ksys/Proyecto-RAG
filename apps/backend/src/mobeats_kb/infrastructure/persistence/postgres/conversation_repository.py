@@ -115,7 +115,7 @@ _UNIQUE_VIOLATION_SQLSTATE = "23505"
 _FK_VIOLATION_SQLSTATE = "23503"
 
 # ---------------------------------------------------------------------------
-# The eight statements
+# The eleven statements
 # ---------------------------------------------------------------------------
 
 # The hot path's existence/ownership probe. A plain SELECT with NO ``FOR
