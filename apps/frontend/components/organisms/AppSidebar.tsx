@@ -37,7 +37,7 @@ import Link from "next/link";
 import { Plus } from "lucide-react";
 import { TekiioWordmark } from "@/components/atoms/TekiioWordmark";
 import { AppNav, type NavItem } from "@/components/molecules/AppNav";
-import { ConversationListItem } from "@/components/molecules/ConversationListItem";
+import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
 import { cn } from "@/lib/utils";
 import type { Conversation } from "@/types/api";
 
@@ -126,7 +126,12 @@ export function AppSidebar({
             )}
             {showConversations &&
               conversations.map((conversation) => (
-                <ConversationListItem
+                // F.25: each row's chevron/kebab menu (Renombrar/Eliminar) lives in
+                // ConversationListItemClient — a like-for-like swap, same props, so
+                // AppSidebar stays hook-free (it is not adding a hook, only
+                // delegating to a richer child, exactly as it already does for
+                // AppNav's module items).
+                <ConversationListItemClient
                   key={conversation.id}
                   id={conversation.id}
                   title={conversation.title}

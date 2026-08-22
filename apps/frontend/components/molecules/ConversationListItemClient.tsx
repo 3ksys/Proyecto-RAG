@@ -1,0 +1,158 @@
+/**
+ * ConversationListItemClient.tsx — Client molecule: the sidebar conversation
+ * row's chevron/kebab menu wrapper (F.25).
+ *
+ * `AppSidebar.tsx` now renders THIS component instead of `ConversationListItem`
+ * directly, with the identical `id`/`title`/`isSelected` props — `AppSidebar`
+ * itself needed no other change and stays hook-free (it is not adding a hook,
+ * only delegating each row to a richer child, exactly as it already delegates
+ * `AppNav` for module items). `ConversationListItem` itself is UNCHANGED (still
+ * pure, still fully covered by its own existing test file) — this wrapper
+ * renders it for the default row and overlays an absolutely-positioned kebab
+ * trigger on its right edge, so the Link's full-width box and its selected/hover
+ * treatment are never touched.
+ *
+ * Interaction model is REUSED, not reinvented: click-outside and Escape-to-close
+ * are copied verbatim from `UserMenuClient.tsx`'s own dropdown (per F.25's
+ * explicit instruction not to invent a second interaction model for the same
+ * affordance), scoped to this row's own `containerRef` so N independent rows can
+ * each open/close their own menu without interfering with one another.
+ *
+ * `ConversationInlineRenameField` and `ConversationDeleteFlow` are mounted ONLY
+ * while `isEditing`/`isDeleteDialogOpen` are true — deliberately, not
+ * incidentally: both call mutation hooks (`useQueryClient()` internally) and one
+ * also calls `useRouter()`. Keeping them out of this component's OWN always-
+ * mounted body means every row that is never renamed or deleted needs neither a
+ * `QueryClientProvider` ancestor nor a `next/navigation` mock covering
+ * `useRouter` — exactly what lets `AppSidebarClient.test.tsx`'s existing suite
+ * (which mocks only `usePathname`, no `QueryClientProvider` anywhere) keep
+ * rendering conversation rows completely unmodified.
+ *
+ * `optimisticTitle` mirrors `ConversationTitleClient.tsx`'s own override for the
+ * identical reason: the row's `title` prop only catches up once the rename
+ * mutation's invalidation-driven refetch resolves, which nothing here awaits.
+ *
+ * Spec: F.25 conversation chevron/kebab menu.
+ */
+
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { MoreVertical } from "lucide-react";
+import { useActiveProjectId } from "@/stores/projectStore";
+import { ConversationListItem } from "@/components/molecules/ConversationListItem";
+import { ConversationRowMenu } from "@/components/molecules/ConversationRowMenu";
+import { ConversationInlineRenameField } from "@/components/molecules/ConversationInlineRenameField";
+import { ConversationDeleteFlow } from "@/components/molecules/ConversationDeleteFlow";
+
+export interface ConversationListItemClientProps {
+  /** Conversation id — used both as the route target and the selection key. */
+  id: string;
+  /** Rendered verbatim, including the backend's literal fallback string. */
+  title: string;
+  /** Whether this row's id matches the active route's conversation id. */
+  isSelected: boolean;
+}
+
+export function ConversationListItemClient({
+  id,
+  title,
+  isSelected,
+}: ConversationListItemClientProps) {
+  const activeProjectId = useActiveProjectId();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
+  const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [optimisticTitle, setOptimisticTitle] = useState<string | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  // Click-outside handler — verbatim shape from UserMenuClient.tsx.
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    function handleMouseDown(e: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+
+    document.addEventListener("mousedown", handleMouseDown);
+    return () => document.removeEventListener("mousedown", handleMouseDown);
+  }, [menuOpen]);
+
+  // Escape-to-close — verbatim shape from UserMenuClient.tsx.
+  useEffect(() => {
+    if (!menuOpen) return;
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        setMenuOpen(false);
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [menuOpen]);
+
+  const displayTitle = optimisticTitle ?? title;
+
+  function handleRenameDone(committedTitle?: string) {
+    if (committedTitle !== undefined) {
+      setOptimisticTitle(committedTitle);
+    }
+    setIsEditing(false);
+  }
+
+  return (
+    <div ref={containerRef} className="relative">
+      {isEditing ? (
+        <ConversationInlineRenameField
+          projectId={activeProjectId ?? ""}
+          conversationId={id}
+          initialTitle={displayTitle}
+          onDone={handleRenameDone}
+        />
+      ) : (
+        <>
+          <ConversationListItem id={id} title={displayTitle} isSelected={isSelected} />
+          <button
+            type="button"
+            onClick={() => setMenuOpen((prev) => !prev)}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            aria-label={`Más opciones para "${displayTitle}"`}
+            className={
+              "absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 " +
+              "text-nav-foreground/70 hover:bg-accent/10 hover:text-foreground " +
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            }
+          >
+            <MoreVertical className="h-4 w-4" aria-hidden="true" />
+          </button>
+          {menuOpen && (
+            <ConversationRowMenu
+              title={displayTitle}
+              onRename={() => {
+                setMenuOpen(false);
+                setIsEditing(true);
+              }}
+              onDelete={() => {
+                setMenuOpen(false);
+                setIsDeleteDialogOpen(true);
+              }}
+            />
+          )}
+        </>
+      )}
+      {isDeleteDialogOpen && (
+        <ConversationDeleteFlow
+          projectId={activeProjectId ?? ""}
+          conversationId={id}
+          conversationTitle={displayTitle}
+          isActiveConversation={isSelected}
+          onClose={() => setIsDeleteDialogOpen(false)}
+        />
+      )}
+    </div>
+  );
+}

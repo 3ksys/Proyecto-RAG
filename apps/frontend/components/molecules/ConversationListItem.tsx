@@ -30,6 +30,14 @@
  *
  * Spec requirement: sidebar-agente-de-soporte-variant-renders-conversation-list,
  * conversation-title-fallback-renders-verbatim-english-declared-deviation
+ *
+ * F.25 (conversation chevron/kebab menu): `ConversationListItemClient.tsx` now
+ * renders this component plus an absolutely-positioned kebab trigger overlaid on
+ * its right edge, both siblings inside one shared `relative` wrapper — so the
+ * Link's own full-width box and selected/hover treatment above stay UNCHANGED
+ * (still asserted by `ConversationListItem.test.tsx` exactly as before). The
+ * ONLY change for that consumer is `pr-8` below, reserving room so a long,
+ * truncated title's ellipsis never sits under the overlaid button.
  */
 
 import Link from "next/link";
@@ -50,7 +58,7 @@ export function ConversationListItem({ id, title, isSelected }: ConversationList
       href={`/chat/${id}`}
       aria-current={isSelected ? "page" : undefined}
       className={cn(
-        "block w-full truncate rounded-md px-3 py-2 text-left text-sm",
+        "block w-full truncate rounded-md px-3 py-2 pr-8 text-left text-sm",
         isSelected
           ? "bg-accent/20 text-foreground font-semibold"
           : "text-nav-foreground/70 hover:text-foreground hover:bg-accent/10"
