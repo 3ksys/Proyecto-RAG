@@ -77,6 +77,38 @@ function isClaimAbsent(value: unknown): boolean {
 }
 
 // ---------------------------------------------------------------------------
+// project_ids — shape guard (fail closed)
+// ---------------------------------------------------------------------------
+
+/**
+ * project_ids MUST be validated by SHAPE here, not only by presence: a bare cast
+ * (`decoded.project_ids as string[]`) is compile-time only and lets ANY runtime shape
+ * through unchecked. Every consumer downstream (useCan, canDoAnywhere, roleLabel,
+ * ProjectSelector, chat/page.tsx's `projectIds[0]`) assumes a real string array — some
+ * throw on a wrong shape, others silently misbehave (substring matching, a
+ * one-character project id persisted to sessionStorage and sent to the backend).
+ * Guarding once at this parse boundary is what keeps that assumption true everywhere
+ * else, instead of patching each symptom site individually.
+ *
+ * A single non-empty string is normalized to a one-element array — mirrors the
+ * backend's `_parse_project_ids` (oidc_adapter.py:353-366): a multivalued claim with
+ * exactly one value can legitimately serialize as a scalar depending on the IdP's
+ * attribute mapper, and the backend already treats that as valid membership.
+ * Rejecting it here would refuse a user the backend authenticates.
+ *
+ * Anything else — wrong primitive, or an array with any non-string element — returns
+ * null so the caller refuses the token instead of accepting a shape no consumer
+ * actually expects.
+ */
+function normalizeProjectIds(value: unknown): string[] | null {
+  if (typeof value === "string" && value.trim() !== "") return [value];
+  if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
+    return value;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
 // Store factory (vanilla — framework-agnostic; can be used in tests + hooks)
 // ---------------------------------------------------------------------------
 
@@ -157,10 +189,22 @@ export function createAuthStore() {
         }
       }
 
+      // Shape-guard project_ids at this boundary — see normalizeProjectIds above.
+      // Semantically this IS a malformed token (the payload decoded, but this field's
+      // shape is not one any consumer can use), not a missing-claims case: the claim IS
+      // present, so `missing_claims` (-> `no_access`, "no custom attributes set in the
+      // identity provider") would misdirect anyone debugging it straight at the wrong
+      // cause.
+      const normalizedProjectIds = normalizeProjectIds(decoded.project_ids);
+      if (normalizedProjectIds === null) {
+        get().clear();
+        return { ok: false, reason: "malformed_token" };
+      }
+
       const claims: Claims = {
         sub: decoded.sub as string,
         org_id: decoded.org_id as string,
-        project_ids: decoded.project_ids as string[],
+        project_ids: normalizedProjectIds,
         roles,
         jti: decoded.jti as string,
         exp: decoded.exp as number,

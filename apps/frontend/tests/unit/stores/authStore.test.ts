@@ -456,3 +456,50 @@ describe("setSession — malformed roles_json is not silently swallowed (4R corr
     expect(warnSpy).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Requirement: jwt-decodificado-a-claims (MODIFIED) — project_ids MUST be validated by
+// SHAPE at this boundary, not only by presence. A cast (`decoded.project_ids as
+// string[]`) is compile-time only and lets any runtime shape through unchecked.
+// ---------------------------------------------------------------------------
+
+describe("setSession — project_ids shape guard", () => {
+  it("test_project_ids_single_string_normalized_to_array", () => {
+    const jwt = makeJwt({
+      ...VALID_PAYLOAD,
+      project_ids: "proj-1" as unknown as string[],
+    });
+
+    const result = store.getState().setSession(jwt);
+
+    expect(result).toEqual({ ok: true });
+    expect(store.getState().claims?.project_ids).toEqual(["proj-1"]);
+    expect(store.getState().status).toBe("authed");
+  });
+
+  it("test_project_ids_invalid_shape_rejects_token", () => {
+    const clearSpy = vi.spyOn(store.getState(), "clear");
+    const jwt = makeJwt({
+      ...VALID_PAYLOAD,
+      project_ids: 42 as unknown as string[],
+    });
+
+    store.getState().setSession(jwt);
+
+    expect(clearSpy).toHaveBeenCalled();
+    expect(store.getState().status).not.toBe("authed");
+  });
+
+  it("test_project_ids_array_with_non_string_elements_rejects_token", () => {
+    const clearSpy = vi.spyOn(store.getState(), "clear");
+    const jwt = makeJwt({
+      ...VALID_PAYLOAD,
+      project_ids: [1, 2] as unknown as string[],
+    });
+
+    store.getState().setSession(jwt);
+
+    expect(clearSpy).toHaveBeenCalled();
+    expect(store.getState().status).not.toBe("authed");
+  });
+});
