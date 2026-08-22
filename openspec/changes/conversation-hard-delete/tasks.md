@@ -159,9 +159,9 @@ is a FAILURE of that task, not a caveat.
 > `apply-progress.md` for exact commands, failure messages and revert
 > verification. U2 is NOT started.
 
-## Phase 2 (U2) — the endpoint: three-axis gate, ordered cascade, 404 that destroys nothing
+## Phase 2 (U2) — the endpoint: three-axis gate, ordered cascade, 404 that destroys nothing — DONE (2026-08-22)
 
-- [ ] 2.1 **RED (unit)** in `tests/unit/test_conversations_endpoint.py`: extend the four pinned tests
+- [x] 2.1 **RED (unit)** in `tests/unit/test_conversations_endpoint.py`: extend the four pinned tests
       for the fourth route — `test_conversation_routes_are_nested_under_projects` (**:241**),
       `test_conversation_router_is_included_and_documented_in_openapi` (**:274**, add **204** and
       **409**), `test_conversation_handlers_set_guc_before_any_conversation_sql` (**:619**, and the
@@ -172,7 +172,7 @@ is a FAILURE of that task, not a caveat.
       recorder: gate first, then child, then parent, no `DELETE` before the gate),
       `test_delete_conversation_with_malformed_uuid_returns_404_and_destroys_nothing`,
       `test_owner_scoped_conversation_handlers_all_authorize_with_action_read`.
-- [ ] 2.2 **RED (empty `sub`, the fifth handler)** — extend
+- [x] 2.2 **RED (empty `sub`, the fifth handler)** — extend
       `tests/unit/test_require_dependency.py:733` **and**
       `tests/integration/test_conversation_endpoints.py:1028`, both named
       `test_empty_sub_claim_returns_403_before_opening_transaction` (extended, not renamed), to cover
@@ -180,7 +180,7 @@ is a FAILURE of that task, not a caveat.
       from either table**. Today the guard lives in `require(Action.READ)` and fires **before the
       transaction opens**; **no production edit is expected here** — if one turns out to be needed,
       the guard was not actually in one place and that is a finding to report, not to patch locally.
-- [ ] 2.3 **RED (integration)** in `tests/integration/test_conversation_endpoints.py`, reusing that
+- [x] 2.3 **RED (integration)** in `tests/integration/test_conversation_endpoints.py`, reusing that
       file's existing fixture pattern:
       `test_delete_own_conversation_returns_204_and_removes_it_from_list_and_detail` (seed **three
       turns** — that is what makes M1 detectable),
@@ -196,7 +196,7 @@ is a FAILURE of that task, not a caveat.
       passes even if the fixture never seeded anything. **Record the RED status: an unregistered
       DELETE on an existing path yields 405, not 404** — a 404-expecting test that reds at 404 is red
       for the wrong reason and must be investigated, not accepted.
-- [ ] 2.4 **GREEN (port)** — `ports/conversation_repository_port.py`: `DeletedConversationRef`
+- [x] 2.4 **GREEN (port)** — `ports/conversation_repository_port.py`: `DeletedConversationRef`
       (`id: str`, `turns_deleted: int`) and `delete_own(conversation_id, project_id) ->
       DeletedConversationRef | None` as the **8th** method. Its docstring MUST carry the same
       "runs inside an already-open transaction, the caller owns the lifecycle" clause every other
@@ -204,7 +204,7 @@ is a FAILURE of that task, not a caveat.
       **each** method and is deliberately left unmodified, so an omission here makes that
       requirement false. `None` ⇒ nothing visible matched ⇒ 404, never 403. `owner_sub` stays barred
       from the projection.
-- [ ] 2.5 **GREEN (adapter)** — `.../postgres/conversation_repository.py`, pure adapter, following
+- [x] 2.5 **GREEN (adapter)** — `.../postgres/conversation_repository.py`, pure adapter, following
       the existing module-level `_*_SQL` constant pattern (precedent `_RENAME_CONVERSATION_SQL`
       **:253**). Three ordered statements inside the caller's transaction: **(1)** gate
       `SELECT id::text FROM conversations WHERE id = :conversation_id AND project_id = :project_id
@@ -213,7 +213,7 @@ is a FAILURE of that task, not a caveat.
       conversations WHERE id = :conversation_id AND project_id = :project_id RETURNING id::text` —
       the reported id comes from `RETURNING`, never from the caller's string (RISK-001). Never
       `ON DELETE CASCADE`.
-- [ ] 2.6 **GREEN (router)** — fourth route in `api/routers/conversations.py`, `status_code=204`, no
+- [x] 2.6 **GREEN (router)** — fourth route in `api/routers/conversations.py`, `status_code=204`, no
       response model, `Action.READ`, `_canonical_conversation_id` reused unchanged. **The 404 is
       raised INSIDE `session.begin()`** — a declared deviation: the three existing handlers raise at
       **:272-273** and **:328-329**, *outside* blocks that open at **:266** and **:322**, and the
@@ -222,8 +222,13 @@ is a FAILURE of that task, not a caveat.
       conversation routes" → four, and the **:34** "ALL THREE AUTHORIZE WITH `Action.READ`" heading →
       four, pointing at the single rule instead of repeating a per-route deviation note. Add 204 and
       409 to the OpenAPI responses alongside `_AUTH_AND_NOT_FOUND_RESPONSES`.
-- [ ] 2.7 Rerun 2.1–2.3 → GREEN, 0 skipped.
-- [ ] 2.8 **MUTATION M1** and **MUTATION M3 (two runs)** — see protocol.
+- [x] 2.7 Rerun 2.1–2.3 → GREEN, 0 skipped.
+- [x] 2.8 **MUTATION M1** and **MUTATION M3 (two runs)** — see protocol.
+
+> **U2 status: DONE, apply stopped here per instruction.** See
+> `apply-progress.md` for exact commands, failure messages, the two coverage
+> gaps found (M3(b) kills nothing; M3(a) kills with a different failure shape
+> than predicted), and revert verification. U3 is NOT started.
 
 ## Phase 3 (U3) — the destructive-route authorization guard
 

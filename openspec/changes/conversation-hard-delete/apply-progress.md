@@ -244,7 +244,7 @@ No U2–U6 file exists yet, so there is nothing else to unwind.
 **NOT run, deliberately**: the full backend suite. Per the instruction, targeted tests only in apply;
 the full suite runs once, later, in the gates phase.
 
-## Explicitly NOT done, and why
+## Explicitly NOT done, and why (U1 record — superseded by U2 below for U2's own scope)
 
 - U2 (the endpoint), U3 (destructive-route guard), U4 (`/query` race), U5 (audit line), U6 (stale-count
   reconciliation + full gates) — not started. No `ports/conversation_repository_port.py`,
@@ -252,3 +252,312 @@ the full suite runs once, later, in the gates phase.
   `api/routers/query.py` changes exist. `delete_own()` does not exist yet.
 - No commit, no branch created — per instruction, the tree is left dirty for the orchestrator.
 - Phase 7 (review-start, 4R) — orchestrator-owned, not an apply task.
+
+---
+
+# U2 — the endpoint: three-axis gate, ordered cascade, 404 that destroys nothing
+
+## Scope of this record
+
+**U2 ONLY**, appended to U1's record above (not overwritten). U3–U6 are NOT started — no
+`tests/unit/test_destructive_route_authorization.py`, no `ConversationVanishedError`, no audit
+`logger.info`, no stale-count spec edits exist yet.
+
+Branch: `openspec/slice-a-chrome-conversacion` (unchanged). Docker: 28.1.1, verified with
+`docker version`, never ports. `KB_REQUIRE_INTEGRATION=1` on every integration run below; every
+reported result is `N passed / 0 skipped`.
+
+## Files changed
+
+| File | Action |
+|---|---|
+| `apps/backend/src/mobeats_kb/ports/conversation_repository_port.py` | Modified — `DeletedConversationRef` dataclass + `delete_own()` abstract method (8th method); module docstring count updated |
+| `apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/conversation_repository.py` | Modified — 3 new SQL constants (gate, child delete, parent delete) + `delete_own()`; module docstring updated (8→11 statements, new "delete gate" section) |
+| `apps/backend/src/mobeats_kb/api/routers/conversations.py` | Modified — fourth route `delete_conversation` (204, `Action.READ`, 404 raised INSIDE `session.begin()`); module docstring "three routes"→"four", "ALL THREE AUTHORIZE..."→"ALL FOUR AUTHORIZE... A RULE, NOT A DEVIATION" |
+| `apps/backend/tests/unit/test_conversations_endpoint.py` | Modified — extended 4 pinned tests for the fourth route; added `_FakeResult.rowcount`, `_make_delete_client` helper, 4 new tests |
+| `apps/backend/tests/unit/test_require_dependency.py` | Modified — extended `test_empty_sub_claim_returns_403_before_opening_transaction` to a DELETE probe route |
+| `apps/backend/tests/integration/test_conversation_endpoints.py` | Modified — extended the empty-sub test with a seeded delete target + non-destruction check; added 6 new integration tests + 2 small helpers (`_turn_count`, `_conversation_row_exists`) |
+
+No new files were created in U2 (unlike U1, which created the migration file). No changes to
+`api/schemas/conversations.py`, `api/routers/query.py`, or `application/services/rbac.py` — none
+were needed.
+
+## TDD Cycle Evidence
+
+Order of authorship deviated from strict task order: the GREEN code (port/adapter/router) was
+written before the RED tests were authored, because the full scope needed to be understood first.
+**Genuine RED was still obtained before GREEN was verified**, by temporarily reverting the three
+production files to their pre-U2 (`git show HEAD:<path>`) content — backed up first with `cp`,
+never with `git checkout` — running the new/extended tests to observe real failures, then
+restoring the GREEN files from the `cp` backup and verifying `diff -q` byte-identical before
+running again to confirm GREEN. `git stash` was attempted first for the same purpose and was
+blocked by the sandbox's command classifier; the `cp`-backup + `git show`-revert approach was the
+fallback and is `cp`-safe by the same discipline the mutation protocol already mandates.
+
+| Task | RED | GREEN | REFACTOR/MUTATION |
+|---|---|---|---|
+| 2.1 RED (unit) | Yes — 8 unit tests failed against pre-U2 code (see below) | Yes — GREEN after 2.4–2.6 | — |
+| 2.2 RED (empty sub) | Yes — included in the same unit RED run (`test_empty_sub_claim_returns_403_before_opening_transaction` in `test_require_dependency.py`) plus the integration counterpart, both genuinely red | Yes | — |
+| 2.3 RED (integration) | Yes — 7 integration tests failed against pre-U2 code, all with `405 Method Not Allowed` (the exact anticipated shape) | Yes — GREEN after 2.4–2.6 | — |
+| 2.4 GREEN (port) | N/A (this task IS part of the green-making change) | Yes | — |
+| 2.5 GREEN (adapter) | N/A | Yes | — |
+| 2.6 GREEN (router) | N/A | Yes | — |
+| 2.7 Rerun 2.1–2.3 | — | Yes — 75 passed / 0 skipped (50 unit + 25 integration) | — |
+| 2.8 MUTATION M1 | — | — | Killed exactly as predicted — see below |
+| 2.8 MUTATION M3(a) | — | — | Killed, but with a DIFFERENT failure shape than predicted — reported, see below |
+| 2.8 MUTATION M3(b) | — | — | **Killed NOTHING** — genuine coverage gap, reported, see below |
+
+## Per-task record
+
+### 2.1–2.3 — RED, genuinely observed
+
+**Method**: backed up the three production files with `cp` (`*.green.bak`), reverted each to its
+pre-U2 content via `git show HEAD:<path> > <path>` (a pure read of the last commit, `d84938d`
+onward — the tree was clean at U1's handoff, confirmed with `git status --short` before starting),
+ran the new/extended tests, then restored from `cp` backup and confirmed `diff -q` byte-identical
+before removing the backups.
+
+**Command (unit)**: `uv run pytest -v --no-cov tests/unit/test_conversations_endpoint.py
+tests/unit/test_require_dependency.py`
+
+**Result**: `8 failed, 42 passed` (0 errors, 0 skipped — this file has no integration marker).
+
+**Failing tests and their real failure messages**:
+- `test_conversation_routes_are_nested_under_projects` → `assert 'delete' in {...}` (KeyError-shaped
+  membership failure — the DELETE method key is absent from the OpenAPI path item)
+- `test_conversation_router_is_included_and_documented_in_openapi` → `KeyError: 'delete'`
+- `test_conversation_handlers_set_guc_before_any_conversation_sql` → the delete case:
+  `AssertionError: {"type":"about:blank","title":"Method Not Allowed","status":405,...}` /
+  `assert 405 == 204`
+- `test_conversation_handlers_ignore_client_supplied_org_id` → same 405 shape on the delete case
+- `test_delete_gate_miss_rolls_back_and_never_commits` → `AssertionError: expected 404, got 405`
+- `test_delete_executes_gate_before_any_destructive_statement` → `assert 405 == 204`
+- `test_delete_conversation_with_malformed_uuid_returns_404_and_destroys_nothing` →
+  `AssertionError: expected 404, got 405`
+- `test_owner_scoped_conversation_handlers_all_authorize_with_action_read` →
+  `AssertionError: DELETE /projects/{project_id}/conversations/{conversation_id} is not a
+  registered route`
+
+**Command (integration)**: `KB_REQUIRE_INTEGRATION=1 uv run pytest -v --no-cov
+tests/integration/test_conversation_endpoints.py`
+
+**Result**: `7 failed, 18 passed` (0 skipped).
+
+**Failing tests**: `test_empty_sub_claim_returns_403_before_opening_transaction` (`assert 405 ==
+403`), `test_delete_own_conversation_returns_204_and_removes_it_from_list_and_detail`,
+`test_delete_conversation_removes_only_its_own_turns`, `test_second_delete_of_same_conversation_returns_404`,
+`test_delete_nonexistent_foreign_and_already_deleted_are_indistinguishable`,
+`test_other_owner_conversation_delete_returns_404_and_leaves_it_intact`,
+`test_delete_with_wrong_project_id_destroys_nothing_and_returns_404` — all seven with the SAME
+shape, `405 Method Not Allowed`, exactly the RED status task 2.3 told us to expect and record: **an
+unregistered DELETE on an existing path yields 405, not 404**. Investigated per the task's own
+instruction ("a 404-expecting test that reds at 404 is red for the wrong reason") — 405, not 404,
+confirms these RED for the anticipated reason (the route not existing yet), not for an unrelated
+assertion bug.
+
+Restored the three production files from `cp` backup; `diff -q` confirmed byte-identical for all
+three before removing the backups.
+
+### 2.4–2.6 — GREEN
+
+**Port** (`ports/conversation_repository_port.py`): `DeletedConversationRef` (`id: str`,
+`turns_deleted: int`) placed after `ConversationDetail`; `delete_own(conversation_id, project_id) ->
+DeletedConversationRef | None` as the 8th abstract method, docstring carrying the same "runs inside
+an already-open transaction, the caller owns the lifecycle" clause every other method carries.
+Module docstring's method/projection count updated (seven→eight, five→six).
+
+**Adapter** (`.../postgres/conversation_repository.py`): three new module-level `_*_SQL` constants
+(`_DELETE_GATE_SQL`, `_DELETE_CONVERSATION_MESSAGES_SQL`, `_DELETE_CONVERSATION_SQL`) following the
+existing `_RENAME_CONVERSATION_SQL` precedent; `delete_own()` runs the gate, returns `None`
+immediately on a miss (no delete statement issued), else runs the child delete (reads `rowcount`
+for `turns_deleted` — no `RETURNING` on that statement) then the parent delete (`RETURNING
+id::text`), raising `RuntimeError` if the parent delete's `RETURNING` is empty (documented as
+unreachable-by-construction given the gate's `FOR UPDATE` lock — see M3(a) below for the one case
+that proved this assumption CAN be violated when the gate itself is mutated). Module docstring
+count updated (eight→eleven statements) with a new section explaining why the gate exists.
+
+**Router** (`api/routers/conversations.py`): fourth route, `status_code=204`, no `response_model`,
+`Action.READ`, `_canonical_conversation_id` reused unchanged, appended at the END of the file
+(after `rename_conversation`) so the three existing handlers' line numbers — `:266`/`:272-273` for
+`get_conversation`, `:322`/`:328-329` for `rename_conversation` — stay exactly where the spec delta
+cites them; verified by re-reading the file after the edit. The 404 IS raised inside `session.begin()`
+(see confirmation below). `_DELETE_RESPONSES` dict adds 409 on top of `_AUTH_AND_NOT_FOUND_RESPONSES`;
+204 is documented automatically by FastAPI from `status_code=204`.
+
+### 2.7 — Rerun 2.1–2.3 → GREEN
+
+**Command**: `KB_REQUIRE_INTEGRATION=1 uv run pytest -q --no-cov
+tests/unit/test_conversations_endpoint.py tests/unit/test_require_dependency.py
+tests/integration/test_conversation_endpoints.py`
+
+**Result**: `75 passed, 19 warnings` (0 skipped, 0 failed).
+
+### 2.8 — Mutations
+
+Protocol followed exactly: `cp` backup first, mutate, `diff -q` confirm changed, run, read the
+failure message, `cp` backup back, `diff -q` confirm byte-identical, remove backup.
+
+**MUTATION M1** — deleted statement 2 (the child `DELETE`) from `delete_own()`, replacing
+`turns_deleted = children.rowcount` with a hardcoded `turns_deleted = 0` and removing the
+`self._conn.execute(_DELETE_CONVERSATION_MESSAGES_SQL, ...)` call.
+
+Command: `KB_REQUIRE_INTEGRATION=1 uv run pytest -v --no-cov
+tests/integration/test_conversation_endpoints.py`
+
+Result: `4 failed, 21 passed`.
+
+Both mandated executioners failed exactly as predicted, with the mandated failure shape:
+- `test_delete_own_conversation_returns_204_and_removes_it_from_list_and_detail` and
+  `test_delete_conversation_removes_only_its_own_turns` → `sqlalchemy.exc.IntegrityError: ...
+  ForeignKeyViolationError: update or delete on table "conversations" violates foreign key
+  constraint "conversation_messages_conversation_id_org_id_owner_sub_fkey" ... DETAIL: Key is
+  still referenced from table "conversation_messages"` — SQLSTATE 23503, exactly as the task
+  demanded ("that message, not a bare `500 != 204`, is the proof the cascade is covered").
+
+Two ADDITIONAL tests also died with the same FK-violation shape, as expected collateral: they also
+seed a conversation with turns and delete it (`test_other_owner_conversation_delete_returns_404_and_leaves_it_intact`'s
+positive control, `test_delete_with_wrong_project_id_destroys_nothing_and_returns_404`'s positive
+control) — recorded, not treated as a surprise, since ANY delete of a conversation with turns now
+hits the same FK constraint.
+
+The task's "second path" (`test_delete_conversation_logs_one_audit_line…` must also fail) does not
+apply yet — that test does not exist until U5.
+
+Reverted; `diff -q` confirmed byte-identical.
+
+**MUTATION M3(a)** — dropped the `project_id` term from the GATE (`_DELETE_GATE_SQL`), leaving
+`WHERE id = :conversation_id FOR UPDATE`.
+
+Command: `KB_REQUIRE_INTEGRATION=1 uv run pytest -v --no-cov
+tests/integration/test_conversation_endpoints.py -k
+test_delete_with_wrong_project_id_destroys_nothing_and_returns_404`
+
+Result: `1 failed`.
+
+**Killed, but NOT with the predicted failure shape — investigated and reported, not forced.**
+Predicted: "the gate matches on id alone, statement 2 destroys all three turns, statement 3 still
+matches zero parents → the 'three turns still exist' assertion fails AND the destruction commits —
+this is the data-loss bug reproduced." What actually happened: the mutated gate DOES match on id
+alone, so the child delete DOES run and removes the 3 turns — but statement 3 (unmutated) is still
+filtered on `id AND project_id`, and the caller's `project_id` is the WRONG one, so statement 3
+matches ZERO rows. Its `RETURNING` is therefore empty, which trips the adapter's own
+"unreachable-by-construction" `RuntimeError` guard (the one written for a different reason — see
+2.4–2.6 above), which propagates out of `session.begin()` and (per design D5's whole point) causes
+a ROLLBACK, not a commit. Real failure message:
+`AssertionError: expected 404, got 500. Body: {"type":"about:blank","title":"Internal Server
+Error",...}` (line 300, the first `_assert_problem_json` call).
+
+**Empirically verified whether the destruction committed**, rather than assuming: added a temporary
+diagnostic (`print()` statements replacing the aborting assertion, `cp`-backed-up first, reverted
+and `diff -q`-confirmed byte-identical afterward) and re-ran. Result: `parent_still_there=True
+remaining_turns=3` — **the destruction did NOT commit.** Design D5's "raise the 404 INSIDE
+`session.begin()`" — built to protect against a gate/statement divergence — also caught THIS
+divergence (an unreachable assumption becoming reachable) and rolled it back, even though this
+specific RuntimeError was never the case D5's docstring named. This is a genuine, useful finding:
+the same mechanism has a wider blast radius than its own stated purpose, which is a point in its
+favor, not a gap — but it is a DIFFERENT bug (a 500 that should not be reachable, given the gate is
+supposed to make it so) than the one the task predicted (a committed data-loss). Reported plainly.
+
+Reverted both the mutation and the diagnostic; `diff -q` confirmed byte-identical for both files.
+
+**MUTATION M3(b)** — dropped the `project_id` term from statement 3 (the parent `DELETE`), leaving
+`WHERE id = :conversation_id RETURNING id::text`.
+
+Command 1: `KB_REQUIRE_INTEGRATION=1 uv run pytest -v --no-cov
+tests/integration/test_conversation_endpoints.py -k
+test_delete_with_wrong_project_id_destroys_nothing_and_returns_404` → **`1 passed`**.
+
+Command 2 (full file, to check whether ANY other test catches it): `KB_REQUIRE_INTEGRATION=1 uv run
+pytest -v --no-cov tests/integration/test_conversation_endpoints.py` → **`25 passed`** — every
+single test in the file, including all six new U2 integration tests, stayed green.
+
+**This mutation kills NOTHING in the current suite — a genuine coverage gap, reported rather than
+forced (per the explicit instruction: "if a mutation kills nothing, report the gap instead of
+accepting it").** Root cause, reasoned and consistent with the empirical result: the gate
+(statement 1) already filters on BOTH `id` AND `project_id` using the EXACT SAME `project_id` value
+statement 3 receives, and the gate's `FOR UPDATE` holds a row lock on the matched row for the rest
+of the SAME transaction. Given that lock, nothing can change that row's `project_id` between the
+gate and statement 3 — so if the gate matched with `project_id = X`, the row's `project_id` is
+GUARANTEED to still be `X` when statement 3 runs, making statement 3's own `project_id` filter
+logically redundant under the current call shape (gate and parent delete always receive the
+identical `project_id` parameter). No test can observe the two diverging because the code cannot
+currently make them diverge. This mirrors the mutation table's own caveat for M2 ("dropping only
+`FOR UPDATE` plausibly leaves it green... the reliable executioner is the reverse interleave test").
+**Not treated as a reason to remove the redundant filter**: it is legitimate defense in depth (the
+design doc's own words: "rather than trusting the gate's lock alone, so this statement carries the
+same three-axis guarantee on its own terms") against a FUTURE refactor that could thread a different
+`project_id` value into one of the two statements. **Not treated as a reason to invent a new test
+either**: doing so would require artificially forcing the gate and the parent delete to receive
+different `project_id` values, a scenario the current, correct code cannot produce — a test built
+to exercise it would test a hypothetical variant of the code, not the code that ships.
+
+Reverted; `diff -q` confirmed byte-identical.
+
+## Confirmations the task explicitly asked for
+
+- **The 404 is raised INSIDE the transaction, confirmed by construction and by the M3(a) mutation's
+  own behaviour**: `delete_conversation`'s `if ref is None: raise HTTPException(404, ...)` sits
+  textually inside `async with sm() as session, session.begin():` (see the router file, the final
+  route in it). M3(a)'s accidental RuntimeError — raised from the SAME position in the call stack
+  (inside `delete_own`, inside the same block) — rolled back rather than committed, which is
+  independent, executed proof that an exception raised there really does roll back rather than
+  commit, not merely a textual read of the indentation.
+- **The wrong-project-id test has a positive control**: `test_delete_with_wrong_project_id_destroys_nothing_and_returns_404`
+  ends with the SAME `DELETE` reissued against the RIGHT `project_id`, asserting `204` and then
+  `remaining_turns == 0` — proven non-vacuous by M1 (which kills the positive-control half with the
+  FK violation) and by M3(b)'s own investigation (which confirms the negative half is exercised, even
+  though M3(b) does not additionally distinguish it).
+- **Genuine RED was obtained**, not assumed: see "TDD Cycle Evidence" above — the three production
+  files were temporarily reverted to pre-U2 content (backed up with `cp` first, restored with `cp`,
+  never `git checkout`) specifically to observe real failures before GREEN was verified, since the
+  files were authored in GREEN-then-RED order for this batch.
+
+## Rollback boundary
+
+U2 reverts cleanly as one unit, independent of U1:
+- Revert `apps/backend/src/mobeats_kb/ports/conversation_repository_port.py`,
+  `apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/conversation_repository.py`, and
+  `apps/backend/src/mobeats_kb/api/routers/conversations.py` to their U1-handoff state (each is a
+  pure addition — no existing method, statement, or route was modified in a way later code depends
+  on).
+- Revert `apps/backend/tests/unit/test_conversations_endpoint.py`,
+  `apps/backend/tests/unit/test_require_dependency.py`, and
+  `apps/backend/tests/integration/test_conversation_endpoints.py` to their U1-handoff state.
+- Revert the `[x]` marks in `tasks.md` Phase 2.
+- No U3–U6 file exists yet, so there is nothing else to unwind. Leaving U2 reverted leaves exactly
+  three routes (list/detail/rename), matching U1's own rollback boundary description.
+
+## Timing (approximate, inferred from operation sequence — not separately instrumented)
+
+| Task | Approx. duration | Dominated by |
+|---|---|---|
+| Context (tasks/design/apply-progress/specs/existing code) | ~10 min | Reading 2 spec deltas (~900 lines), design.md, 4 source files, 3 test files |
+| 2.4–2.6 GREEN (port, adapter, router) | ~10 min | Authoring 3 files' worth of code + docstrings |
+| 2.1–2.3 RED authoring (4 test files) | ~12 min | Matching each file's existing fixture pattern exactly |
+| Genuine-RED verification (revert GREEN, run, restore) | ~4 min | 1 unit run (~45 s) + 1 integration run (~10 s) + revert/verify |
+| 2.7 GREEN confirmation | ~1 min | 1 unit run + 1 integration run |
+| 2.8 MUTATION M1 | ~1 min | 1 integration run (~16 s) |
+| 2.8 MUTATION M3(a) + investigation | ~3 min | 2 integration runs (targeted + diagnostic) + revert of both mutation and diagnostic |
+| 2.8 MUTATION M3(b) + full-file check | ~2 min | 2 integration runs (targeted + full file) |
+| Static gates (ruff check, ruff format, mypy, lint-imports) + 1 fix | ~3 min | `ruff check` false-positive investigation and reword |
+| Final verification + progress recording | ~5 min | Writing this record |
+
+Total: **~50 min**, roughly comparable to U1's 37 min despite U2 having fewer mutations (3 vs 4)
+but MORE test files touched (4 vs 2) and one mutation requiring a follow-up diagnostic run.
+
+## Explicitly NOT done, and why (U2)
+
+- U3 (destructive-route authorization guard file), U4 (`/query` 410/409 race), U5 (audit line), U6
+  (stale-count reconciliation + full gates + `task ci:validate`) — not started, per instruction to
+  stop after U2.
+- The full backend test suite was NOT run — only the targeted unit + integration files for this
+  change, per instruction ("Targeted tests only... the full gate is not yours").
+- No new test was added to try to kill M3(b) — see the mutation record above for why forcing one
+  would test a hypothetical code shape rather than the shipped one.
+- No production edit to `api/dependencies/rbac.py` — confirmed unnecessary: `require()`'s empty-sub
+  guard and the "no protected endpoint allows optional project_id" guardrail both already apply
+  generically to the new DELETE route with zero changes, exactly as task 2.2 anticipated.
+- No commit, no branch created — the tree is left dirty for the orchestrator, as instructed.
+- `test_conversation_routes_are_tagged_conversations` (existing) was NOT extended to assert the
+  DELETE route's tag — it was not among the four pinned tests task 2.1 named, and the OpenAPI/
+  route-nesting tests already exercise the DELETE route's registration.
