@@ -1,0 +1,171 @@
+{
+  "transaction": {
+    "operation": "review/start",
+    "target": "git diff origin/dev..HEAD -- apps/ (combined diff, 5 files, +331/-11)",
+    "changes_covered": [
+      "frontend-claims-shape-guard",
+      "query-project-existence-check"
+    ],
+    "reason_for_combined_target": "Both fixes are one intent -- stop trusting an unverified claim -- on the two sides of the same boundary. Reviewing them apart would have hidden the only question that mattered: whether the two sides now AGREE on what a valid project_ids claim is.",
+    "tier": "High (4R)",
+    "tier_rationale": "Auth chokepoint and tenant-isolation predicate. Size never escalates or de-escalates the tier; the risk category does. The process lane was Chico, which is independent of the review tier.",
+    "lenses_run": [
+      "review-risk",
+      "review-reliability",
+      "review-readability",
+      "review-resilience"
+    ],
+    "refuter_invoked": false,
+    "refuter_note": "Every severe finding was classed deterministic by its own lens, so per the contract none routed to a refuter. RESI-001 and the load-bearing half of RESI-002 were nonetheless disproven by direct verification at the orchestrator, recorded below as refuted with executed proof rather than silently dropped.",
+    "receipt": null,
+    "receipt_explanation": "No receipt is obtainable. Every review lineage in this repo holds only its genesis event (store_revision == genesis_revision) and the CLI documents no operation vocabulary to advance a chain. Fabricating the intermediate events would manufacture a false audit trail, which the bounded-review contract forbids. The lenses really ran; only the bookkeeping is missing."
+  },
+  "findings": [
+    {
+      "id": "READ-001",
+      "lens": "readability",
+      "location": "apps/backend/src/mobeats_kb/ports/conversation_repository_port.py:91",
+      "severity": "CRITICAL",
+      "claim": "ConversationRef's class docstring cited '(POST /query, step 4b)'. After this change 4b is the NEW project-existence check, and the conversation resolve that ConversationRef serves is 4c. A maintainer following the pointer lands on unrelated code.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "conversation_repository_port.py:91",
+        "query.py:16-20,261,280"
+      ],
+      "status": "fixed",
+      "resolution": "4b -> 4c. Verified independently before accepting: a repo-wide sweep for 'step 4[a-z]' found exactly two live stale sites (this and READ-002); hits under openspec/changes/archive/ are historical and correctly describe what was true then. The apply record is the proof of the cause -- apply-progress.md states it updated '4 occurrences ... in query.py', so the sweep was scoped to a single file."
+    },
+    {
+      "id": "READ-002",
+      "lens": "readability",
+      "location": "apps/backend/tests/integration/test_query_persists_turn.py:730",
+      "severity": "CRITICAL",
+      "claim": "A pre-existing test's docstring says it is 'the load-bearing half of Decision 1's step 4b', but the test exercises the conversation resolve, which is now 4c. This is inside the very file the diff touches.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "test_query_persists_turn.py:730-733",
+        "query.py:19-20,225-228,280"
+      ],
+      "status": "fixed",
+      "resolution": "4b -> 4c. Fifth instance in this project of the dangling-normative-reference pattern; the first four were dangling MUSTs, this is the sequence-citation variant. A typecheck catches a dangling import; nothing catches a dangling step number."
+    },
+    {
+      "id": "RISK-101",
+      "lens": "risk",
+      "location": "apps/frontend/stores/authStore.ts:103-109",
+      "severity": "WARNING",
+      "claim": "normalizeProjectIds' two branches disagreed on strictness: the scalar branch required a non-blank string, the array branch only checked element type. So [\"\"], [\"   \"] and [\"\", \"real-uuid\"] all passed. isClaimAbsent does not catch it either -- for arrays it only tests length === 0. The frontend was therefore more permissive than the backend authenticating the same JWT.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "authStore.ts:103-109",
+        "authStore.ts:72-78",
+        "oidc_adapter.py:320,353-366",
+        "chat/page.tsx:66-69",
+        "ProjectSelector.tsx:48-52"
+      ],
+      "status": "fixed",
+      "resolution": "Both branches now share one isUsable predicate, written once so they cannot diverge again. UUID validation deliberately NOT duplicated in the frontend: the backend owns that format, and copying it would couple the boundary to a representation it does not control. Mutation-proven: dropping trim() from the shared predicate turns the array test green with {ok:true} -- the exact defect. Not privilege escalation (frontend claims are UI-only and every backend call re-verifies) but a real self-locking-session defect: chat/page.tsx auto-selects projectIds[0], so a leading blank becomes the active project id, is persisted, and every later query is 403'd.",
+      "author_note": "This finding is mine. I approved the empty-string check on the scalar branch as a good addition without noticing the asymmetry it created."
+    },
+    {
+      "id": "RELI-002",
+      "lens": "reliability",
+      "location": "apps/frontend/tests/unit/stores/authStore.test.ts:480-505; openspec/changes/frontend-claims-shape-guard/tasks.md:59-60",
+      "severity": "WARNING",
+      "claim": "The two shape tests asserted only that clear() was called and status != authed -- spying an internal call instead of the returned SetSessionResult contract. oidc.ts routes malformed_token to invalid_token ('retrying may work') and missing_claims to no_access ('an operator must fix your attributes'): two different rendered messages. A regression reclassifying the reason passed both tests while showing every affected user the wrong, actionable-sounding message.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "authStore.test.ts:480-491,493-505",
+        "oidc.ts:35-39,48-58",
+        "tasks.md:58-60",
+        "authStore.test.ts:242-247 (the stronger pattern already present in the same file)"
+      ],
+      "status": "fixed",
+      "resolution": "Both tests now assert the full result object. Fixed at the source as well: the weak pattern was PRESCRIBED by tasks.md, so the spec scenarios were strengthened to make the returned reason part of the normative contract -- otherwise the test would be stricter than its own spec and the next author would reintroduce the weak form faithfully."
+    },
+    {
+      "id": "RELI-001",
+      "lens": "reliability",
+      "location": "apps/backend/src/mobeats_kb/api/routers/query.py:267-278; apps/backend/tests/integration/test_query_persists_turn.py",
+      "severity": "WARNING",
+      "claim": "Step 4b's 'AND org_id = :org_id' predicate -- the half enforcing that the project row belongs to the caller's OWN org, not merely that it exists -- is exercised by no test. Both new tests use a phantom id never inserted under any org, so they only drive the 'row absent entirely' branch. A regression simplifying the query to 'WHERE id = :project_id' would pass every assertion unchanged, because a phantom id resolves to zero rows either way.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "query.py:267-270",
+        "test_query_persists_turn.py:122,129,279-300,686-721,760-824",
+        "test_query_endpoint.py:647-690 (the one org-boundary test that exists, and why it does not cover this predicate)"
+      ],
+      "status": "partially_refuted",
+      "resolution": "Test KEPT and added anyway: test_post_query_with_project_id_from_a_different_org_returns_403_and_writes_nothing (test_query_persists_turn.py:869), plus _seed_foreign_org_project -- no cross-org seeding helper existed. It is non-vacuous against the check as a WHOLE: disabling all of step 4b turns it red with 'Expected 403, got 500' -- a composite FK violation, the exact W8 failure mode. It cannot be non-vacuous against the org half alone, and that limit is now recorded in query.py itself so a future reader does not read a green suite as license to remove the clause. Also added a UNIT-level twin covering the same rejection with no container: test_a_project_that_no_longer_exists_is_a_403_before_generation, mutation-proven ('DID NOT RAISE HTTPException' when the 4b guard is disabled).",
+      "downgraded_to": "info",
+      "refutation": "The PREMISE is false. The finding assumed a regression dropping 'AND org_id = :org_id' would let a cross-org project through. It would not: 'projects' is in _TENANT_TABLES with ENABLE + FORCE ROW LEVEL SECURITY, the mobeats_app role is explicitly NOBYPASSRLS (rls_multitenant migration), and set_tenant_guc (step 3) sets app.current_org_id BEFORE step 4b runs -- so Postgres re-adds the identical restriction whatever the SQL text says. Measured empirically, not inferred: the unqualified query returns n=0 as the caller's org and n=1 as the owning org for the same existing row. Dropping the clause leaves every HTTP response byte-identical, so NO black-box test can isolate it. The clause is defense in depth, not the primary guard, and the coverage 'gap' is a property of the architecture rather than of the test suite.",
+      "discovered_by": "the delegated apply agent, which contradicted the briefing with evidence rather than forcing a red"
+    },
+    {
+      "id": "RESI-001",
+      "lens": "resilience",
+      "location": "apps/frontend/stores/authStore.ts:103-109 vs oidc_adapter.py:353-366",
+      "severity": "CRITICAL",
+      "claim": "AS CLAIMED: the frontend guard is stricter than the backend for project_ids: [1, 2] -- the backend coerces every element to str and authenticates the token, the frontend rejects it, so a user the backend would authenticate is unconditionally locked out. An availability regression.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "oidc_adapter.py:362-366",
+        "cited call site at oidc_adapter.py:309"
+      ],
+      "status": "refuted",
+      "refutation": "FALSE. oidc_adapter.py:320 reads 'validated_project_ids = tuple(self._require_uuid(p, \"project_ids[]\") for p in project_ids)' -- every coerced element then passes through _require_uuid. [1, 2] becomes (\"1\",\"2\") and _require_uuid(\"1\") raises AuthenticationError, so the backend answers 401. Proven by execution rather than reading: uuid.UUID(\"1\") and uuid.UUID(\"\") both raise. The backend REJECTS that token, so the frontend rejecting it is AGREEMENT, not divergence, and no backend-valid user is locked out. R3 had independently asserted the opposite in the same round, which localized the contradiction to this one claim. The lens's own proof_refs carry the tell: it cited 'call site at line 309', where the parser is CALLED, while the validation is eleven lines later at 320 -- it read the parser in isolation and stopped one step short of the answer."
+    },
+    {
+      "id": "RESI-002",
+      "lens": "resilience",
+      "location": "query.py:267-278,356-357 vs conversation_repository.py:393-418",
+      "severity": "WARNING",
+      "claim": "AS CLAIMED: insert_conversation has no FK-violation handling while its port docstring documents 'Raises: ConversationVanishedError' -- a documented-but-unimplemented contract. If the projects row is deleted between step 4b and the final INSERT, a raw IntegrityError becomes a 500 after the LLM was already paid for: the W8 symptom, now conditioned on a race.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "conversation_repository_port.py:338-343 (as cited)",
+        "conversation_repository.py:393-418,457-471"
+      ],
+      "status": "partially_refuted",
+      "refutation": "The load-bearing evidence is a misattribution. The docstring at port lines 336-346 belongs to insert_message (which starts at 319), NOT to insert_conversation (302-317) -- and insert_message DOES implement the contract, translating SQLSTATE 23503 to ConversationVanishedError. Verified by parsing each method's own body: insert_conversation's docstring contains neither 'ConversationVanishedError' nor 'turn_index'. The tell was visible in the lens's own quoted text, which cites UNIQUE (conversation_id, turn_index) -- and a conversation has no turn_index. There is no dangling contract.",
+      "residual": "The narrower race is real but unreachable in product: no self-service DELETE endpoint exists for projects, so triggering it requires direct administrative DB action; it is logged with a full traceback by the existing 500 handler; and it violates no documented contract. Recorded as debt rather than fixed here -- the fix would touch a file outside this diff to protect a path no product flow can reach.",
+      "downgraded_to": "info"
+    },
+    {
+      "id": "RESI-003",
+      "lens": "resilience",
+      "location": "apps/frontend/stores/authStore.ts:121-221; apps/frontend/lib/auth/oidc.ts:48-58",
+      "severity": "WARNING",
+      "claim": "A rejected token is invisible to operators. The check runs client-side before any backend call, so the only record is a console.error in the affected user's own browser tab. No error-tracking SDK and no React error boundary exist in the frontend. An IdP-side regression breaking project_ids for a whole population would be a mass login failure with no alert, no dashboard signal and no backend log.",
+      "evidence_class": "deterministic",
+      "proof_refs": [
+        "authStore.ts:121-129,198-202",
+        "oidc.ts:48-58,226-256",
+        "apps/frontend/package.json (no error-tracking dependency)"
+      ],
+      "status": "info",
+      "resolution": "Accepted as pre-existing and out of scope, on the lens's own evidence: the missing_claims path has an identical visibility profile and predates this change. This diff adds a new way to reach an existing blind channel rather than creating one. Recorded as debt -- frontend observability is standalone work, not a rider on an auth guard."
+    }
+  ],
+  "summary": {
+    "blocker": 0,
+    "critical_as_claimed": 3,
+    "critical_surviving_verification": 2,
+    "warning_as_claimed": 4,
+    "fixed": 4,
+    "refuted_or_downgraded": 2,
+    "info": 1,
+    "open": 1,
+    "note": "Two of the three CRITICALs came from the same lens and neither survived verification. Both surviving CRITICALs were stale sequence citations -- the recurring dangling-reference pattern -- found by the readability lens, which a risk-only tier selection would not have run."
+  },
+  "incidents": [
+    {
+      "id": "INC-001",
+      "summary": "18 unit tests were broken by the W8 fix, committed, and reported as green.",
+      "detail": "query.py step 4b added 'await conn.execute(...)' directly on the session connection. tests/unit/test_query_router_conversation.py built that connection as a bare MagicMock, documented as 'only ever handed to (patched) adapter constructors' -- a comment that was true when written and silently became false. Every test in the file died with 'TypeError: object MagicMock can't be used in an await expression' at query.py:267, before any assertion ran.",
+      "why_it_escaped": "The full-suite gate was never run for this change -- the project rule is one full suite per change, and it was skipped in favour of a focused set that reported '57 passed'. The focused set omitted the one file that mocks the very function the change added a call to. Found later by an agent working on an unrelated task.",
+      "fix": "conn.execute is now an AsyncMock returning a probe whose .first() yields a row, with project_exists=True as the default and the flag threaded through _call_handler so it is reachable (an unreachable parameter would have been dead code). The stale comment was replaced with one stating why the connection can no longer be inert.",
+      "mechanizable_lesson": "When a change adds a call inside a function, grep the changed symbol across tests/ and include every match in the focused set. Seconds of work; this cost a false green on committed code."
+    }
+  ]
+}
