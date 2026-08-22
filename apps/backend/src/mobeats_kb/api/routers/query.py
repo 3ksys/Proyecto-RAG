@@ -13,7 +13,10 @@ THE ORDER, AND WHY IT IS THIS ONE (design Decision 1)
   2.   conn = await session.connection()
   3.   await set_tenant_guc(conn, claims)      <- RLS armed before ANY business SQL
   4.   per-request adapters on that connection
-  4b.  RESOLVE the conversation, READ ONLY: a SELECT with NO `FOR UPDATE`;
+  4b.  VERIFY the project_id (body) exists as a real row in `projects`, same
+       org_id as claims; absent -> 403, before conversation resolution and
+       before a single token of generation is paid for (W8 fix)
+  4c.  RESOLVE the conversation, READ ONLY: a SELECT with NO `FOR UPDATE`;
        `None` is a 404 before a single token of generation is paid for
   5.   QueryKnowledgeUseCase(...)
   6.   result = await uc.execute(...)          <- inside try/except; see below
@@ -23,7 +26,7 @@ THE ORDER, AND WHY IT IS THIS ONE (design Decision 1)
        from the turn INSERT becomes a 409 here — this handler is the ONLY caller
        of `insert_message`, so if it does not map the error nothing does.
        A `ConversationVanishedError` from the SAME statement (the parent was
-       hard-deleted by a concurrent DELETE between step 4b's probe and this
+       hard-deleted by a concurrent DELETE between step 4c's probe and this
        INSERT — conversation-hard-delete design D3) is deliberately NOT caught
        here: it propagates to a DEDICATED app-level handler
        (`api/error_handlers.py`) that answers 410 Gone with a `type` distinct
@@ -90,6 +93,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from opentelemetry import trace
+from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -145,6 +149,17 @@ _CONVERSATION_NOT_FOUND = "Conversation not found."
 # A double submit, not a server fault: two requests computed the same
 # turn_index and the UNIQUE constraint refused the second.
 _TURN_CONFLICT = "This turn conflicts with one already stored for this conversation."
+
+# W8 fix: claims.project_ids only proves token-time membership, never that the
+# row still exists. A stale token for a deleted or never-provisioned project
+# used to sail through to the `conversations` INSERT and violate the composite
+# FK (project_id, org_id) with a 500 raised AFTER a full LLM generation was
+# already paid for. `_http_exception_handler` (api/error_handlers.py) forces
+# every 403 body to the same generic "Forbidden" detail RBAC already uses, so
+# this string never reaches a client — it exists for the suppressed-detail log
+# line only. No dedicated `ForbiddenError` for the same reason: it would carry
+# a detail nothing downstream can surface.
+_PROJECT_NOT_FOUND = "Project not found."
 
 
 def _failed_generation_result() -> dict[str, Any]:
@@ -207,7 +222,7 @@ async def query_knowledge_base(
     See the module docstring for the full ordered sequence and the reasons
     behind it. The three things worth repeating at the call site:
 
-    * The conversation resolve (step 4b) is a plain SELECT with no `FOR UPDATE`.
+    * The conversation resolve (step 4c) is a plain SELECT with no `FOR UPDATE`.
       A row lock here would be held for the whole generation and would protect
       nothing: `turn_index` is computed in SQL and a constraint enforces its
       uniqueness.
@@ -243,7 +258,26 @@ async def query_knowledge_base(
                 # connection, so every statement lands inside it and under its GUCs.
                 conversations = PostgresConversationRepository(conn)
 
-                # --- 4b: resolve the conversation. READ ONLY. ----------------- #
+                # --- 4b: verify the project exists as a real row. ------------- #
+                # RBAC (`require(Action.READ)`) already confirmed `project_id` is
+                # in `claims.project_ids` — token-time membership. This confirms
+                # the row itself is still there. Same query shape as
+                # `GET /projects` (api/routers/projects.py:43-44); `org_id` from
+                # claims, never the body, same invariant as everywhere else here.
+                project_exists = await conn.execute(
+                    text("SELECT 1 FROM projects WHERE id = :project_id AND org_id = :org_id"),
+                    {"project_id": body.project_id, "org_id": claims.org_id},
+                )
+                if project_exists.first() is None:
+                    # 403, not 404: a distinguishable "does not exist" response
+                    # would make this endpoint an existence oracle over projects,
+                    # exactly the reasoning `proyecto-invisible-retorna-403`
+                    # already applies to RBAC's own membership check. Raising
+                    # here leaves the block with an exception, so the whole
+                    # transaction rolls back before retrieval or generation ran.
+                    raise HTTPException(403, detail=_PROJECT_NOT_FOUND)
+
+                # --- 4c: resolve the conversation. READ ONLY. ----------------- #
                 # Nothing is written here, so the transaction is still virtual: no
                 # XID has been assigned and no row is locked while the model runs.
                 new_conversation: Conversation | None = None

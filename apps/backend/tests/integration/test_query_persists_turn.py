@@ -122,6 +122,12 @@ _APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container cre
 _ORG_ID = str(uuid.uuid4())
 _PROJECT_ID = str(uuid.uuid4())
 
+# W8: a project_id that is a MEMBER of the token's claims.project_ids (so RBAC
+# authorizes it) but is NEVER inserted by `_seed_tenancy` — the row-existence
+# gap the fix closes. Deliberately module-level and fixed, same shape as
+# `_PROJECT_ID`: only the ROW's absence matters, not per-test uniqueness.
+_PHANTOM_PROJECT_ID = str(uuid.uuid4())
+
 _OWNER_A = "auth0|query-owner-a"
 _OWNER_B = "auth0|query-owner-b"
 
@@ -181,6 +187,52 @@ class _ExplodingLLM(_FakeLLM):
         temperature: float = 0.0,
     ) -> str:
         raise RuntimeError("the model provider is unreachable")
+
+
+class _NeverCalledLLM(_FakeLLM):
+    """Records into ``calls`` and THEN fails on EITHER LLM entry point.
+
+    Unlike ``_ExplodingLLM`` (which classifies fine and fails only at
+    generation), this fake asserts on either ``generate_tool`` (intent
+    classification) or ``generate`` (final answer), because which one the
+    graph reaches first is not established here. Reuses ``_AggregateFakeLLM``'s
+    raise idiom (``test_query_endpoint.py:266-289``).
+
+    ``QueryKnowledgeUseCase``'s own docstring places ``query_analyzer`` (an
+    LLM tool call) as the graph's FIRST node, strictly BEFORE ``retriever`` —
+    so once ``uc.execute()`` runs at all, an ``AssertionError`` raised from
+    ``generate_tool`` fires BEFORE retrieval is ever reached, and a spy on
+    retrieval alone would see nothing regardless of where a project-existence
+    check is placed relative to ``uc.execute()``. The router's own
+    ``except Exception`` also parks and reshapes this ``AssertionError`` into
+    whatever response the code that runs next produces, so the exception's
+    mere existence is not observable from outside the process either.
+    Recording the call into ``calls`` BEFORE raising fixes that: it is the
+    earliest and only reliable proof that ``uc.execute()`` started running.
+    """
+
+    def __init__(self, calls: list[str]) -> None:
+        self._calls = calls
+
+    async def generate(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        max_tokens: int = 2048,
+        temperature: float = 0.0,
+    ) -> str:
+        self._calls.append("generate")
+        raise AssertionError("generate() must not be called for a phantom project_id")
+
+    async def generate_tool(
+        self,
+        system: str,
+        messages: list[dict[str, str]],
+        tools: list[dict[str, Any]],
+        tool_choice: Any = None,
+    ) -> dict[str, Any]:
+        self._calls.append("generate_tool")
+        raise AssertionError("generate_tool() must not be called for a phantom project_id")
 
 
 class _FakeEmbedding:
@@ -632,6 +684,43 @@ async def test_post_query_with_foreign_conversation_id_returns_404_and_writes_no
 
 
 @pytest.mark.asyncio
+async def test_post_query_with_phantom_project_id_returns_403_and_writes_nothing(
+    client_factory: Any,
+    app_conn: AsyncConnection,
+) -> None:
+    """A project_id claimed by the token but ABSENT from `projects`: 403, nothing written.
+
+    ``claims.project_ids`` only proves token-time membership (RBAC passes);
+    this asserts the row itself must also exist. Only the new-conversation
+    branch is exercised: a conversation tied to a phantom project could never
+    have been created in the first place, since it would have failed the same
+    composite FK at INSERT time — there is no existing-conversation branch to
+    test here. Uses the default ``_FakeLLM``: this test is about the
+    write-nothing guarantee, not about retrieval/generation ordering
+    (``test_phantom_project_id_rejected_before_retrieval_and_llm`` covers that).
+    """
+    asker = f"auth0|phantom-write-{uuid.uuid4()}"
+    claims = make_claims(
+        _ORG_ID, (_PHANTOM_PROJECT_ID,), roles={_PHANTOM_PROJECT_ID: "analyst"}, sub=asker
+    )
+    conversations_before = await _count_rows(app_conn, "conversations", asker)
+    turns_before = await _count_rows(app_conn, "conversation_messages", asker)
+
+    client = client_factory(claims)
+    resp = _post_query(client, project_id=_PHANTOM_PROJECT_ID)
+
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+    assert _PROBLEM_CT in resp.headers.get("content-type", "")
+
+    assert await _count_rows(app_conn, "conversations", asker) == conversations_before, (
+        "the rejected request MUST NOT have created a conversation"
+    )
+    assert await _count_rows(app_conn, "conversation_messages", asker) == turns_before, (
+        "the rejected request MUST NOT have written a turn"
+    )
+
+
+@pytest.mark.asyncio
 async def test_foreign_conversation_id_rejected_before_retrieval_and_writes_nothing(
     client_factory: Any,
     app_conn: AsyncConnection,
@@ -666,6 +755,73 @@ async def test_foreign_conversation_id_rejected_before_retrieval_and_writes_noth
         f"retrieval MUST NOT run for a conversation the caller cannot see; got {calls}"
     )
     assert await _count_rows(app_conn, "conversations", asker) == 0
+
+
+@pytest.mark.asyncio
+async def test_phantom_project_id_rejected_before_retrieval_and_llm(
+    client_factory: Any,
+) -> None:
+    """The 403 lands BEFORE the LLM AND before retrieval — neither fake fires.
+
+    Claims come from ``make_claims`` (not ``_claims()``): the phantom
+    project_id must be a MEMBER of ``claims.project_ids`` so RBAC authorizes
+    it and only the new row-existence check can produce the 403.
+
+    THE LOAD-BEARING ASSERTION IS ``llm_calls``, checked BEFORE the status
+    code and BEFORE the retrieval spy. ``query_analyzer`` (an LLM tool call)
+    is the RAG graph's FIRST node, strictly before ``retriever``
+    (``QueryKnowledgeUseCase``'s own docstring) — so once ``uc.execute()``
+    runs AT ALL, ``_NeverCalledLLM`` raises before retrieval is ever reached,
+    which means a ``semantic_search`` spy would read empty EITHER WAY and
+    cannot, by itself, tell "the check ran first" apart from "``uc.execute()``
+    ran and died at its own first step". ``_NeverCalledLLM`` therefore
+    self-reports into ``llm_calls`` BEFORE raising: that is the earliest
+    observable proof that the pipeline started at all. The status code
+    cannot discriminate either: the router's own ``except Exception`` parks
+    this ``AssertionError`` and lets execution continue to the (possibly
+    misplaced) project check, which still answers 403 on its own, and
+    ``_http_exception_handler`` flattens every 403 body to the same generic
+    detail regardless.
+
+    Exercised with AND without ``conversation_id`` (a freshly generated,
+    never-seeded UUID for the "with" case — a conversation actually tied to a
+    phantom project cannot exist, so there is no real existing-conversation
+    row to test against): the check sits before conversation resolution
+    entirely, so it MUST gate both branches identically.
+    """
+    asker = f"auth0|phantom-order-{uuid.uuid4()}"
+    claims = make_claims(
+        _ORG_ID, (_PHANTOM_PROJECT_ID,), roles={_PHANTOM_PROJECT_ID: "analyst"}, sub=asker
+    )
+
+    for extra_body in ({}, {"conversation_id": str(uuid.uuid4())}):
+        llm_calls: list[str] = []
+        retrieval_calls: list[str] = []
+        client = client_factory(claims, llm=_NeverCalledLLM(llm_calls))
+
+        async def _spy_semantic_search(
+            self: Any, query_vector: Any, project_id: str, top_k: int = 10
+        ) -> list:  # type: ignore[type-arg]
+            retrieval_calls.append("semantic_search")
+            return []
+
+        with patch(
+            "mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter"
+            ".PgVectorRetrievalAdapter.semantic_search",
+            new=_spy_semantic_search,
+        ):
+            resp = _post_query(client, project_id=_PHANTOM_PROJECT_ID, **extra_body)
+
+        assert llm_calls == [], (
+            f"the LLM MUST NOT be touched for a phantom project_id; got {llm_calls} "
+            f"(extra_body={extra_body}) — this is the earliest signal that "
+            "uc.execute() ran at all, strictly before retrieval"
+        )
+        assert retrieval_calls == [], (
+            f"retrieval MUST NOT run for a phantom project_id; got {retrieval_calls} "
+            f"(extra_body={extra_body})"
+        )
+        assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
 
 
 @pytest.mark.asyncio

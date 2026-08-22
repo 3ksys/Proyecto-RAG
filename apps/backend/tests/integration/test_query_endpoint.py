@@ -762,13 +762,12 @@ def test_query_without_context_returns_no_info_declaration_and_zero_confidence(
     # for the right reason and 200 for the wrong one: nothing in the request wrote
     # a row referencing `projects`. Since #2b-1, `/query` INSERTs into
     # `conversations`, whose `FOREIGN KEY (project_id, org_id)` refuses a project
-    # that does not exist, so the shortcut turned this into a 500.
+    # that does not exist, so the shortcut turned this into a 500 (W8).
     #
-    # DECLARED CONSEQUENCE, not a regression introduced here: a `project_id`
-    # present in the caller's claims but ABSENT from `projects` (a stale token for
-    # a deleted project) now fails the FK on `/query`. `sources` and `chunks` have
-    # carried the identical FK since `20260605_0001`, so `POST /sources` has always
-    # behaved this way; `/query` is now consistent with it rather than novel.
+    # `test_query_with_nonexistent_project_id_returns_403` below now owns that
+    # random-UUID input as its own case: since the `query-project-existence-check`
+    # fix, a `project_id` absent from `projects` is rejected with 403 BEFORE the
+    # FK is ever reached — not the 500 this test used to produce by accident.
     empty_proj = seeded_query["empty_proj_a"]
     token = _mint_token(make_jwt_token, _ORG_A, empty_proj)
     app_sm = async_sessionmaker(
@@ -795,6 +794,46 @@ def test_query_without_context_returns_no_info_declaration_and_zero_confidence(
     assert body.get("confidence") == 0.0, (
         f"Expected confidence=0.0 when no chunks found. Got: {body.get('confidence')}"
     )
+
+
+def test_query_with_nonexistent_project_id_returns_403(
+    fake_jwks: dict[str, Any],
+    make_jwt_token: Callable[..., str],
+    app_engine_url_query: str,
+) -> None:
+    """POST /query with a project_id claimed by the token but absent from `projects` → 403 (W8).
+
+    Revives the input `test_query_without_context_returns_no_info_declaration_and_zero_confidence`
+    used before #2b-1 (a fresh UUID never inserted anywhere): that input now
+    belongs here, as its own case, expecting 403 — not the 500 W8 produced, nor
+    the 200 the even older pre-#2b-1 shortcut returned. No `seeded_query`
+    fixture: the project_id must NOT exist as a row, and org-A's other seeded
+    fixtures are irrelevant to that.
+    """
+    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.main import app
+
+    auth_adapter = _build_real_auth_adapter()
+    nonexistent_proj = str(uuid.uuid4())
+    token = _mint_token(make_jwt_token, _ORG_A, nonexistent_proj)
+    app_sm = async_sessionmaker(
+        create_async_engine(app_engine_url_query, poolclass=sa.pool.NullPool),
+        expire_on_commit=False,
+    )
+
+    client = _make_test_client(auth_adapter=auth_adapter, app_sm=app_sm)
+    try:
+        resp = client.post(
+            "/query",
+            json={"project_id": nonexistent_proj, "question": "Anything?"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    finally:
+        app.dependency_overrides.clear()
+        get_auth_port.cache_clear()
+
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+    assert "application/problem+json" in resp.headers.get("content-type", "")
 
 
 def test_set_tenant_guc_called_before_semantic_search(
