@@ -1,7 +1,7 @@
 /**
  * AppSidebar.tsx — Pure `sidebar-consultas` structural organism.
  *
- * Renders one of two variants, selected by the caller (`AppSidebarClient`, which
+ * Renders one of three variants, selected by the caller (`AppSidebarClient`, which
  * reads `usePathname()`):
  *
  *   - `tipo=inicio` (default, Figma `1868:17121`, 309x916): wordmark + "TUS MODULOS"
@@ -15,13 +15,23 @@
  *     active-match logic as `tipo=inicio`, just `iconOnly` — a vertical separator,
  *     and a panel ("AGENTE DE SOPORTE" section header, same treatment as "TUS
  *     MODULOS"; a "Nueva consulta" control linking to `/chat?new=1`; the
- *     conversation list). The rail deliberately reuses `AppNav`'s untouched
- *     active-match logic: both batch-1 modules still share `href: "/chat"`
- *     (decision zanjada 7), so on this route BOTH module icons carry the active
- *     visual style while neither carries `aria-current="page"` — a DECLARED
- *     deviation from Figma (chat-module-rail-double-highlight-declared-deviation),
- *     not a defect. Do not "fix" this here; the only requirement-compliant fix is
- *     per-module routing, out of this slice's scope.
+ *     conversation list). HISTORICAL NOTE (resolved by B.7,
+ *     figma-migration-ledger.json batch B): until per-module routing landed, both
+ *     batch-1 modules shared `href: "/chat"` (decisión zanjada 7), so on this route
+ *     BOTH module icons carried the active visual style while neither carried
+ *     `aria-current="page"` — a DECLARED deviation from Figma
+ *     (chat-module-rail-double-highlight-declared-deviation). `project-assistant`
+ *     now has its own route (`lib/navigation/modules.ts`), so the two hrefs no
+ *     longer collide and the rail's own `AppNav` active-match logic (untouched)
+ *     resolves unambiguously on both routes.
+ *
+ *   - `tipo=asistente-de-proyecto` (Figma `1868:17219`, figma-migration-ledger.json
+ *     batch B, item B.6): the SAME rail/separator/panel structure as
+ *     `agente-de-soporte`, with two differences confirmed by screenshot as real
+ *     work, not a re-skin — an "ASISTENTE DE PROYECTO" section header, and each row
+ *     carries a per-row project subtitle (`ProjectAssistantConversationItem`
+ *     instead of `ConversationListItemClient`) — neither the `agente-de-soporte`
+ *     sidebar nor `ConversationListItem` has that subtitle.
  *
  * Pure — module-visibility filtering (`visibleModules`) and the conversation list's
  * three load states (unresolved project / loading / resolved-and-empty) are computed
@@ -38,17 +48,32 @@ import { Plus } from "lucide-react";
 import { TekiioWordmark } from "@/components/atoms/TekiioWordmark";
 import { AppNav, type NavItem } from "@/components/molecules/AppNav";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
+import { ProjectAssistantConversationItem } from "@/components/molecules/ProjectAssistantConversationItem";
 import { cn } from "@/lib/utils";
 import type { Conversation } from "@/types/api";
+
+/**
+ * B.6: a row for the `asistente-de-proyecto` variant's list. Distinct from the
+ * domain `Conversation` type — `subtitle` (the row's project name) is a
+ * presentation-only concern this batch keeps mocked at the container boundary
+ * (`AppSidebarClient.tsx`), not a field the backend returns.
+ */
+export interface ProjectAssistantConversationRow {
+  id: string;
+  title: string;
+  subtitle: string;
+}
 
 interface AppSidebarProps {
   items: NavItem[];
   activePath: string;
   className?: string;
   /** Structural variant to render. Defaults to "inicio" — todays exact behavior. */
-  variant?: "inicio" | "agente-de-soporte";
-  /** "agente-de-soporte" only — ignored (and defaulted) for "inicio". */
+  variant?: "inicio" | "agente-de-soporte" | "asistente-de-proyecto";
+  /** "agente-de-soporte" only — ignored (and defaulted) for other variants. */
   conversations?: Conversation[];
+  /** "asistente-de-proyecto" only — ignored (and defaulted) for other variants. */
+  projectConversations?: ProjectAssistantConversationRow[];
   activeConversationId?: string | null;
   isConversationsLoading?: boolean;
   /** Whether the active project id is known yet — a THIRD state distinct from a
@@ -62,6 +87,7 @@ export function AppSidebar({
   className,
   variant = "inicio",
   conversations = [],
+  projectConversations = [],
   activeConversationId = null,
   isConversationsLoading = false,
   isProjectResolved = false,
@@ -140,6 +166,80 @@ export function AppSidebar({
               ))}
           </div>
         </div>
+        </div>
+      </aside>
+    );
+  }
+
+  if (variant === "asistente-de-proyecto") {
+    // B.6 (figma-migration-ledger.json, batch B): same rail/panel structure as
+    // "agente-de-soporte" (same three-state sequencing: unresolved project /
+    // loading / resolved-and-empty), with two differences confirmed by
+    // screenshot as real work — the "ASISTENTE DE PROYECTO" section header, and
+    // each row carrying a per-row project subtitle via
+    // `ProjectAssistantConversationItem` instead of `ConversationListItemClient`.
+    const showEmptyState =
+      isProjectResolved && !isConversationsLoading && projectConversations.length === 0;
+    const showConversations =
+      isProjectResolved && !isConversationsLoading && projectConversations.length > 0;
+
+    return (
+      <aside
+        className={cn(
+          "flex h-full w-[309px] shrink-0 flex-col border-r border-border bg-card",
+          className
+        )}
+      >
+        {/* Same full-width wordmark placement as "inicio"/"agente-de-soporte" —
+            see that variant's comment for why omitting it would be a regression. */}
+        <div className="flex items-center px-6 py-5">
+          <TekiioWordmark height={28} className="select-none text-foreground" />
+        </div>
+
+        <div className="flex min-h-0 flex-1">
+          <div className="flex flex-col items-center gap-2 px-2 py-5">
+            <AppNav items={items} activePath={activePath} orientation="vertical" iconOnly />
+          </div>
+
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            className="w-px shrink-0 bg-border"
+          />
+
+          <div className="flex flex-1 flex-col overflow-hidden">
+            <div className="px-4 pb-2 pt-5">
+              <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                ASISTENTE DE PROYECTO
+              </h2>
+            </div>
+
+            <Link
+              href="/project-assistant?new=1"
+              className="mx-2 mb-2 flex items-center gap-2 rounded-md px-3 py-2 text-sm font-medium text-accent hover:bg-accent/10"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Nueva consulta
+            </Link>
+
+            <div className="flex flex-1 flex-col gap-1 overflow-y-auto px-2">
+              {showEmptyState && (
+                <p className="px-3 py-4 text-sm text-muted-foreground">
+                  Todavia no tenes consultas. Inicia una nueva para verla aca.
+                </p>
+              )}
+              {showConversations &&
+                projectConversations.map((row) => (
+                  <ProjectAssistantConversationItem
+                    key={row.id}
+                    id={row.id}
+                    title={row.title}
+                    subtitle={row.subtitle}
+                    isSelected={row.id === activeConversationId}
+                  />
+                ))}
+            </div>
+          </div>
         </div>
       </aside>
     );

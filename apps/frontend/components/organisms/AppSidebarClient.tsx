@@ -40,6 +40,19 @@
  * every route under it, so the module icon stays highlighted while a specific
  * conversation is open, not just on the bare `/chat` route.
  *
+ * B.6/B.7 (figma-migration-ledger.json, batch B "Asistente de Proyecto"): under
+ * `/project-assistant` (and any `/project-assistant/*` sub-route — mirroring the
+ * `/chat` normalization above), this renders `AppSidebar`'s
+ * `asistente-de-proyecto` variant. `projectConversations` stays a MOCK empty array
+ * here — no project-assistant-conversations hook exists yet, by explicit user
+ * decision for this sub-batch ("containers are mocks... styles and navigation
+ * only"); wiring real data is sub-batch B-ii's job. B.7 also gave
+ * `project-assistant` its own href in `MODULE_REGISTRY`
+ * (`lib/navigation/modules.ts`), distinct from `/chat` — this is what closes
+ * `chat-module-rail-double-highlight-declared-deviation` (CHANGELOG.md:39): the
+ * rail's `AppNav` active-match logic (untouched) now resolves unambiguously on
+ * both routes instead of matching both module items on `/chat`.
+ *
  * Spec requirement: sidebar-consultas-shell,
  * sidebar-agente-de-soporte-variant-renders-conversation-list
  */
@@ -70,6 +83,10 @@ export function AppSidebarClient() {
   const activeProjectId = useActiveProjectId();
 
   const isChatRoute = pathname.startsWith("/chat");
+  // B.7: project-assistant now has its own route (`lib/navigation/modules.ts`),
+  // distinct from /chat — this is what closes chat-module-rail-double-highlight-
+  // declared-deviation (CHANGELOG.md:39). Mirrors `isChatRoute`'s own shape.
+  const isProjectAssistantRoute = pathname.startsWith("/project-assistant");
   const conversationsQuery = useConversations(isChatRoute ? activeProjectId : null);
 
   const items: NavItem[] = visibleModules(MODULE_REGISTRY, claims).map(
@@ -94,6 +111,27 @@ export function AppSidebarClient() {
         conversations={conversationsQuery.data ?? []}
         activeConversationId={conversationIdFromPathname(pathname)}
         isConversationsLoading={conversationsQuery.isLoading}
+        isProjectResolved={activeProjectId != null}
+      />
+    );
+  }
+
+  if (isProjectAssistantRoute) {
+    // B.6: the row list stays MOCK (empty) here by explicit user decision for this
+    // sub-batch ("containers are mocks... styles and navigation only") — no
+    // project-assistant-conversations hook exists yet. That real wiring, and the
+    // per-row subtitle's real data source, is sub-batch B-ii's job; the row
+    // component and its subtitle rendering capability are already built and
+    // tested (`ProjectAssistantConversationItem.test.tsx`,
+    // `AppSidebar.test.tsx`).
+    return (
+      <AppSidebar
+        variant="asistente-de-proyecto"
+        items={items}
+        // Normalized for every /project-assistant/* sub-route, mirroring the
+        // /chat branch above.
+        activePath="/project-assistant"
+        projectConversations={[]}
         isProjectResolved={activeProjectId != null}
       />
     );

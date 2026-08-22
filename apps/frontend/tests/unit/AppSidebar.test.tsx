@@ -80,4 +80,97 @@ describe("AppSidebar", () => {
     expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
     expect(screen.queryAllByRole("link")).toHaveLength(0);
   });
+
+  // -------------------------------------------------------------------------
+  // B.6 (figma-migration-ledger.json, batch B "Asistente de Proyecto"):
+  // `tipo=Asistente de Proyecto` variant (`1868:17219`) — new tests only, the
+  // three tests above stay exactly as written.
+  // -------------------------------------------------------------------------
+
+  it("test_asistente_de_proyecto_variant_renders_its_own_section_header", () => {
+    render(
+      <AppSidebar
+        variant="asistente-de-proyecto"
+        items={items}
+        activePath="/project-assistant"
+      />
+    );
+
+    expect(screen.getByText("ASISTENTE DE PROYECTO")).toBeInTheDocument();
+  });
+
+  it("test_asistente_de_proyecto_variant_nueva_consulta_link_points_to_project_assistant_new", () => {
+    render(
+      <AppSidebar
+        variant="asistente-de-proyecto"
+        items={items}
+        activePath="/project-assistant"
+      />
+    );
+
+    expect(
+      screen.getByRole("link", { name: /Nueva consulta/i })
+    ).toHaveAttribute("href", "/project-assistant?new=1");
+  });
+
+  it("test_asistente_de_proyecto_variant_renders_rows_with_a_per_row_project_subtitle", () => {
+    // Confirmed by screenshot: rows carry a project subtitle the
+    // tipo=Agente de Soporte sidebar does not have.
+    render(
+      <AppSidebar
+        variant="asistente-de-proyecto"
+        items={items}
+        activePath="/project-assistant"
+        isProjectResolved
+        projectConversations={[
+          {
+            id: "pc-1",
+            title: "Localizaciones habilitadas en un depósito",
+            subtitle: "Ripio",
+          },
+          {
+            id: "pc-2",
+            title: "Consultor asignado al proyecto",
+            subtitle: "Tienda Nube",
+          },
+        ]}
+      />
+    );
+
+    expect(
+      screen.getByText("Localizaciones habilitadas en un depósito")
+    ).toBeInTheDocument();
+    expect(screen.getByText("Ripio")).toBeInTheDocument();
+    expect(screen.getByText("Consultor asignado al proyecto")).toBeInTheDocument();
+    expect(screen.getByText("Tienda Nube")).toBeInTheDocument();
+  });
+
+  it("test_asistente_de_proyecto_variant_renders_empty_state_when_resolved_and_empty", () => {
+    render(
+      <AppSidebar
+        variant="asistente-de-proyecto"
+        items={items}
+        activePath="/project-assistant"
+        isProjectResolved
+        projectConversations={[]}
+      />
+    );
+
+    expect(screen.getByText(/no tenes consultas|no tenés consultas/i)).toBeInTheDocument();
+  });
+
+  it("test_asistente_de_proyecto_variant_keeps_the_wordmark", () => {
+    // Mirrors `test_sidebar_agente_de_soporte_variant_keeps_the_wordmark`
+    // (AppSidebarClient.test.tsx): a variant switch that silently drops a shell
+    // element is exactly the regression no typecheck would catch.
+    render(
+      <AppSidebar
+        variant="asistente-de-proyecto"
+        items={items}
+        activePath="/project-assistant"
+      />
+    );
+
+    expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
+  });
 });
