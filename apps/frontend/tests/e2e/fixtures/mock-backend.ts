@@ -1,10 +1,10 @@
 // mock-backend.ts — Playwright route interceptors for the backend API.
 //
 // Used by E2E tests to avoid running the real backend.
-// Intercepts POST /query, POST /projects/{id}/sources, and the two conversation
-// GET routes with fixed responses matching the frozen backend contract
-// (QueryResponse, CreateSourceResponse, ListConversationsResponse,
-// ConversationDetail).
+// Intercepts POST /query, POST /projects/{id}/sources, the two conversation GET
+// routes, and the conversation PATCH (rename) route with fixed responses matching
+// the frozen backend contract (QueryResponse, CreateSourceResponse,
+// ListConversationsResponse, ConversationDetail).
 //
 // Spec: MOCK BACKEND — intercept the API calls with page.route
 // Frozen contract: query.py (QueryResponse), sources.py (CreateSourceResponse)
@@ -113,15 +113,17 @@ export interface ConversationMockOptions {
   }>;
 }
 
-// mockConversationEndpoints — intercepts the two conversation GET routes ChatPanel
-// depends on (figma-conversation-domain slice b):
+// mockConversationEndpoints — intercepts the two conversation GET routes and the
+// conversation PATCH (rename) route ChatPanel/ConversationTitleClient depend on
+// (figma-conversation-domain slice b; figma-conversation-chrome slice a, unit 12):
 //   GET /projects/{id}/conversations        (useLatestConversation, resume-latest)
 //   GET /projects/{id}/conversations/{cid}  (useConversationTurns, history load)
+//   PATCH /projects/{id}/conversations/{cid} (useRenameConversation, inline rename)
 // Fixture shapes match ListConversationsResponse / ConversationDetail (types/api.ts).
 // Registered as ONE handler per route since Playwright matches the LAST-registered
 // handler for a given URL pattern first; a route without a query string (the detail
-// GET) still matches "**/projects/*/conversations/*", so the list route (with a `?`)
-// must be distinguishable by pattern, not registration order alone.
+// GET/PATCH) still matches "**/projects/*/conversations/*", so the list route (with a
+// `?`) must be distinguishable by pattern, not registration order alone.
 export async function mockConversationEndpoints(
   page: Page,
   options: ConversationMockOptions = {}
@@ -140,21 +142,42 @@ export async function mockConversationEndpoints(
     turns = [],
   } = options;
 
-  // Shared handler for both conversation GET routes — dispatches on the URL's
-  // pathname (list vs detail) rather than relying on Playwright's glob dialect for
-  // the distinction between a query string and a `/{id}` path segment.
+  // Shared handler for the conversation GET/PATCH routes — dispatches on the URL's
+  // pathname (list vs detail) and the HTTP method, rather than relying on
+  // Playwright's glob dialect for the distinction between a query string and a
+  // `/{id}` path segment.
   const handleConversationsRequest: Parameters<Page["route"]>[1] = async (
     route,
     request
   ) => {
-    if (request.method() !== "GET") {
-      await route.continue();
-      return;
-    }
+    const method = request.method();
     const url = new URL(request.url());
     // Path after "/conversations": "" (list) or "/{conversationId}" (detail).
     const afterConversations = url.pathname.split("/conversations")[1] ?? "";
     const isDetail = afterConversations.replace(/^\/+/, "").length > 0;
+
+    // PATCH always targets the detail route (there is no bare-list PATCH) — echo the
+    // edited title back in a fixed conversation payload, per
+    // e2e-mock-backend-stubs-conversation-routes.
+    if (method === "PATCH" && isDetail) {
+      const body = request.postDataJSON() as { title?: string } | null;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          id: conversationId,
+          title: body?.title ?? title,
+          updated_at: new Date().toISOString(),
+          message_count: turns.length,
+        }),
+      });
+      return;
+    }
+
+    if (method !== "GET") {
+      await route.continue();
+      return;
+    }
 
     if (isDetail) {
       await route.fulfill({
