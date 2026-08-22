@@ -210,8 +210,25 @@
           "name": "sidebar tipo=Asistente de Proyecto",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending",
-          "note": "The third sidebar variant. AppSidebarClient.tsx:67-103 branches only on isChatRoute today. CONFIRMED real work by screenshot: this sidebar shows an 'ASISTENTE DE PROYECTO' section header AND a per-row project subtitle (Ripio / Tienda Nube / [proyecto]), neither of which the support-agent sidebar has."
+          "status": "done",
+          "note": "The third sidebar variant. AppSidebarClient.tsx:67-103 branches only on isChatRoute today. CONFIRMED real work by screenshot: this sidebar shows an 'ASISTENTE DE PROYECTO' section header AND a per-row project subtitle (Ripio / Tienda Nube / [proyecto]), neither of which the support-agent sidebar has.",
+          "measured": {
+            "wall_clock_min": 28.9,
+            "subagent_tokens": 301189,
+            "tool_uses": 120,
+            "sub_batch": "B-i (chrome)",
+            "commits": [
+              "d7ae124",
+              "a174bd9",
+              "df53f7b"
+            ],
+            "lines": {
+              "code": 408,
+              "tests": 396,
+              "total": 804
+            },
+            "gates": "full frontend suite 764 passed / 86 files, typecheck 0, lint 0, coverage 93.6/87.78/95.2"
+          }
         },
         {
           "ref": "B.7",
@@ -219,8 +236,26 @@
           "name": "Own route for the project assistant",
           "kind": "fragment",
           "points": 1,
-          "status": "pending",
-          "note": "This is what finally resolves the declared double module-highlight deviation (CHANGELOG.md:39): AppNav suppresses aria-current correctly but the visual bg-accent/20 still applies to both rows while both modules point at /chat."
+          "status": "done",
+          "note": "This is what finally resolves the declared double module-highlight deviation (CHANGELOG.md:39): AppNav suppresses aria-current correctly but the visual bg-accent/20 still applies to both rows while both modules point at /chat.",
+          "measured": {
+            "wall_clock_min": 28.9,
+            "subagent_tokens": 301189,
+            "tool_uses": 120,
+            "sub_batch": "B-i (chrome)",
+            "commits": [
+              "d7ae124",
+              "a174bd9",
+              "df53f7b"
+            ],
+            "lines": {
+              "code": 408,
+              "tests": 396,
+              "total": 804
+            },
+            "gates": "full frontend suite 764 passed / 86 files, typecheck 0, lint 0, coverage 93.6/87.78/95.2",
+            "spec_impact": "Retired a LIVE requirement rather than leaving it false: chat-module-rail-double-highlight-declared-deviation declared the double highlight as an accepted Figma divergence, and its scenario became false once the hrefs diverged. The requirement itself had named per-module routing as its ONLY compliant fix, so this change is what it authorized -- not a violation of its MUST NOT, which was scoped to forbidding a workaround inside the chrome slice. Rewritten in place keeping its ID so references still resolve; aria-current-exclusivity untouched. The CHANGELOG Known Issue was closed too. Caught by running the project's own rule: replacing behavior requires checking whether a requirement names it normatively."
+          }
         },
         {
           "ref": "B.8",
@@ -228,8 +263,25 @@
           "name": "navbar tipo=solo proyecto",
           "kind": "fragment",
           "points": 1,
-          "status": "pending",
-          "note": "CONSUMER FOUND: the `tus consultas` screens show `Proyecto: Ripio v` with no conversation title, which is exactly this variant. Moved into batch B, where it is no longer dead code. This is the 'build each variant with the batch that consumes it' rule paying off."
+          "status": "done",
+          "note": "CONSUMER FOUND: the `tus consultas` screens show `Proyecto: Ripio v` with no conversation title, which is exactly this variant. Moved into batch B, where it is no longer dead code. This is the 'build each variant with the batch that consumes it' rule paying off.",
+          "measured": {
+            "wall_clock_min": 28.9,
+            "subagent_tokens": 301189,
+            "tool_uses": 120,
+            "sub_batch": "B-i (chrome)",
+            "commits": [
+              "d7ae124",
+              "a174bd9",
+              "df53f7b"
+            ],
+            "lines": {
+              "code": 408,
+              "tests": 396,
+              "total": 804
+            },
+            "gates": "full frontend suite 764 passed / 86 files, typecheck 0, lint 0, coverage 93.6/87.78/95.2"
+          }
         }
       ]
     },
