@@ -228,15 +228,24 @@ ni `org_id` tampoco.
 
 La migración `f7a8b9c0d1e2` (`down_revision = "e6f7a8b9c0d1"`) MUST crear `conversations` y
 `conversation_messages` siguiendo la receta de RLS de `20260605_0001_b3c4d5e6f7a8`, en ese orden:
-`CREATE TABLE` con `org_id uuid NOT NULL REFERENCES orgs(id)`; las constraints de cierre;
-`GRANT SELECT, INSERT, UPDATE ON <tabla> TO mobeats_app` — **sin `DELETE`**, a diferencia de la
-receta original: el borrado de conversaciones está fuera de alcance con una decisión de producto
-abierta (soft contra hard), y que PostgreSQL rechace el statement es una garantía más fuerte que
-una convención. Precedente exacto de test: `tests/integration/test_reconciler_role_policy.py:293-300`
-(`test_cannot_delete_or_insert`). Cuando el borrado entre en alcance, el `GRANT` se amplía en la
-migración de ese lote, no antes. Luego `ENABLE` **y**
-`FORCE ROW LEVEL SECURITY` en las **dos** tablas; y **una política por tabla** con `USING` y
-`WITH CHECK` idénticos.
+`CREATE TABLE` con `org_id uuid NOT NULL REFERENCES orgs(id)`; las constraints de cierre; `GRANT
+SELECT, INSERT, UPDATE ON <tabla> TO mobeats_app` — sin `DELETE` en esta migración (ver nota
+histórica abajo); luego `ENABLE` **y** `FORCE ROW LEVEL SECURITY` en las **dos** tablas; y
+**una política por tabla** con `USING` y `WITH CHECK` idénticos.
+
+**Nota histórica — por qué el grant empezó angosto.** `f7a8b9c0d1e2` omitió `DELETE` a propósito: el
+borrado de conversaciones estaba fuera de alcance con una decisión de producto abierta (soft contra
+hard), y que PostgreSQL rechazara el statement era una garantía más fuerte que una convención. Su
+propia cláusula de escape decía que "cuando el borrado entre en alcance, el `GRANT` se amplía en la
+migración de ese lote, no antes", que es exactamente lo que hizo `a8b9c0d1e2f3` una vez tomada la
+decisión de producto (**borrado DURO**, 2026-08-21). Esto es **historia, no normativa vigente**: ningún
+requirement de este corpus exige ya la ausencia de `DELETE`.
+
+**Estado compuesto vigente del grant.** Sobre esa base, la migración `a8b9c0d1e2f3` amplía el grant en
+**exactamente un privilegio**: `GRANT DELETE ON <tabla> TO mobeats_app` en las dos tablas. El
+privilegio vigente de `mobeats_app` sobre `conversations` y `conversation_messages` es por lo tanto
+`SELECT, INSERT, UPDATE, DELETE`, y **ese estado compuesto es el contrato normativo** de esta
+capacidad (detalle en `migracion-a8b9c0d1e2f3-amplia-el-grant-en-un-privilegio-sin-politica-nueva`).
 
 Las dos políticas MUST combinar los **dos ejes** — organización y persona — y cada término MUST ir
 envuelto en `NULLIF(current_setting(..., true), '')`:
@@ -290,6 +299,159 @@ el proyecto dentro de la llave porque el aislamiento es por persona **y** por pr
 - **WHEN** se inspecciona la definición del índice de listado
 - **THEN** cubre `(org_id, owner_sub, project_id, updated_at DESC)` en ese orden
 - _Verificación pytest:_ `test_conversations_activity_index_covers_org_owner_project_updated_at`
+
+#### Scenario: el grant compuesto de las dos tablas incluye DELETE
+
+- **GIVEN** un PostgreSQL con las migraciones aplicadas hasta `a8b9c0d1e2f3`
+- **WHEN** se consulta `has_table_privilege('mobeats_app', <tabla>, <privilegio>)` para `SELECT`,
+  `INSERT`, `UPDATE` y `DELETE` en las dos tablas
+- **THEN** los cuatro son `true` en las dos tablas
+- _Verificación pytest (existente, sin renombrar):_ `test_conversation_select_insert_update_are_granted`
+
+---
+
+### Requirement: migracion-a8b9c0d1e2f3-amplia-el-grant-en-un-privilegio-sin-politica-nueva
+
+La migración `a8b9c0d1e2f3` (`down_revision = "f7a8b9c0d1e2"`) MUST contener **sólo**
+`GRANT DELETE ON conversations TO mobeats_app` y
+`GRANT DELETE ON conversation_messages TO mobeats_app`. MUST NOT crear ni alterar ninguna política,
+MUST NOT alterar ninguna FK, y MUST NOT agregar ningún índice ni ninguna columna.
+
+**Sin política nueva, y es una decisión, no un olvido.** Las políticas vigentes
+`tenant_owner_isolation_conversations` y `tenant_owner_isolation_conversation_messages` son
+`FOR ALL`, así que su `USING` de dos ejes **ya acota el DELETE**; `WITH CHECK` **nunca** se consulta
+para un `DELETE`. Una segunda política PERMISSIVE `FOR DELETE` se OR-earía con la primera: redundante
+en el mejor caso, y una **ampliación** silenciosa en el momento en que las dos expresiones divergen.
+
+`alembic heads` MUST seguir devolviendo exactamente un head.
+
+**Reversibilidad: la DDL es simétrica, los datos NO.** `downgrade()` MUST hacer `REVOKE DELETE` en las
+dos tablas, hija antes que padre, por simetría con `f7a8b9c0d1e2`. Las filas ya borradas **no
+vuelven**: por W3, `pg_dump` sobre estas tablas necesita un rol `BYPASSRLS` y `--enable-row-security`,
+no disponibles en el deployment gestionado. **El enunciado honesto es que no hay camino de
+restauración para una conversación borrada**, y este requirement MUST NOT insinuar lo contrario.
+
+**Orden de rollback: primero revertir el código, después `alembic downgrade f7a8b9c0d1e2`.** Es el
+inverso del contrato de `f7a8b9c0d1e2`, y a propósito: revocar `DELETE` con la ruta todavía desplegada
+convierte cada borrado en un `permission denied` que sale como 500. No hay feature flag — **el
+privilegio ES el flag**.
+
+#### Scenario: el privilegio DELETE queda concedido en las dos tablas
+
+- **GIVEN** un PostgreSQL con `alembic upgrade head` aplicado
+- **WHEN** se consulta `has_table_privilege('mobeats_app', <tabla>, 'DELETE')` en las dos tablas
+- **THEN** las dos devuelven `true`
+- _Verificación pytest:_ `test_conversation_delete_privilege_is_granted_on_both_tables`
+
+#### Scenario: la migración no agrega ni cambia ninguna política
+
+- **GIVEN** `pg_policies` antes y después de aplicar `a8b9c0d1e2f3`
+- **WHEN** se comparan las políticas de las dos tablas
+- **THEN** sigue habiendo exactamente **una** política por tabla, con `cmd = ALL`
+- **AND** `qual` y `with_check` de las dos son byte-idénticos a los de `f7a8b9c0d1e2`
+- _Verificación pytest:_ `test_hard_delete_migration_adds_no_policy_and_leaves_qual_unchanged`
+
+#### Scenario: la migración es reversible y el downgrade revoca sólo DELETE
+
+- **GIVEN** un PostgreSQL en `head`
+- **WHEN** `alembic downgrade f7a8b9c0d1e2` y después `alembic upgrade head`
+- **THEN** tras el downgrade, `DELETE` es `false` en las dos tablas y `SELECT`, `INSERT` y `UPDATE`
+  siguen en `true`
+- **AND** tras el upgrade, los cuatro vuelven a `true`
+- **AND** ninguna política, FK, índice ni columna cambió en el ciclo
+- _Verificación pytest:_ `test_hard_delete_migration_is_reversible_and_downgrade_revokes_only_delete`
+
+#### Scenario: la cadena de Alembic sigue con un solo head
+
+- **GIVEN** la configuración real de Alembic con `a8b9c0d1e2f3` en el árbol
+- **WHEN** se resuelven los heads
+- **THEN** hay exactamente uno
+- _Verificación pytest (existente, sin renombrar):_ `test_alembic_has_exactly_one_head`
+
+---
+
+### Requirement: borrado-acotado-por-rls-en-los-dos-ejes-verificado-por-comportamiento
+
+Con `DELETE` concedido, el aislamiento del **borrado** MUST verificarse **por comportamiento** contra
+un PostgreSQL real —los mismos precedentes que
+`aislamiento-por-organizacion-y-por-persona-verificado-por-comportamiento`—, no inspeccionando el
+texto de la política. Los **dos** ejes MUST tener su negativo, y MUST existir un **control positivo**
+para que "cero filas" no pueda pasar en vacío:
+
+1. Con los GUC de **otra organización**, un `DELETE` sobre la conversación y sus turnos afecta **0
+   filas** y las filas siguen existiendo.
+2. Con los GUC de **otro dueño de la misma organización**, ídem — el caso "adivinar el id".
+3. **Control positivo**: con los GUC propios, el mismo `DELETE` afecta exactamente las filas
+   esperadas.
+
+**El guard de privilegio vigente se INVIERTE, nunca se borra.**
+`test_conversation_delete_is_denied_by_grants` afirma hoy un fallo de **privilegio**
+(`permission denied`); después de este cambio MUST afirmar un resultado de **política** (statement
+aceptado, **0 filas**). Se re-pinnea como `test_conversation_delete_is_granted_and_filtered_by_rls`.
+Borrar el guard sin delta dejaría al corpus afirmando lo contrario del código.
+
+#### Scenario: borrado de otra organización afecta 0 filas
+
+- **GIVEN** conversaciones y turnos de `org-A` persistidos
+- **AND** una conexión de rol `mobeats_app` con los GUC de `org-B` y un dueño de `org-B`
+- **WHEN** se intenta `DELETE` una conversación de `org-A` por su id exacto
+- **THEN** cero filas son afectadas
+- **AND** la fila de `org-A` sigue existiendo
+- _Verificación pytest:_ `test_owner_a_cannot_delete_owner_b_conversation_or_messages_same_org`
+
+#### Scenario: borrado en misma org pero otro dueño afecta 0 filas
+
+- **GIVEN** una conversación del dueño B con un turno, en la misma organización que A
+- **AND** los GUC seteados con `app.current_org_id` de la organización compartida y
+  `app.current_user_sub` del dueño A
+- **WHEN** A hace `DELETE` sobre la conversación de B por su id exacto (caso "adivinar el id")
+- **THEN** ambas consultas devuelven cero filas afectadas
+- **AND** la conversación y el turno de B siguen existiendo
+- **AND** **explicit ROLLBACK** cierra la transacción
+- _Verificación pytest:_ `test_conversation_delete_is_granted_and_filtered_by_rls`
+
+#### Scenario: borrado con GUC propio afecta exactamente lo esperado
+
+- **GIVEN** una conversación propia con dos turnos
+- **WHEN** se ejecuta `DELETE` con los GUC propios
+- **THEN** el delete de turnos afecta **exactamente 2 filas**
+- **AND** el delete de conversación afecta **exactamente 1 fila**
+- _Verificación pytest:_ `test_own_delete_removes_exactly_the_owned_rows`
+
+---
+
+### Requirement: el-eje-de-proyecto-no-lo-cubre-rls-y-la-tabla-hija-no-lo-tiene
+
+`conversation_messages` no tiene columna `project_id`. El aislamiento de proyecto (Q2) no es un
+problema que RLS debe resolver: el eje de proyecto no es un atributo de la fila (cada turno
+pertenece a UNA conversación, y esa conversación pertenece a UN proyecto), así que no hay proyección
+de (`org_id`, `owner_sub`, `project_id`) en la tabla hija. **El eje de proyecto es cerrado en la
+compuerta del borrado, no en la política.** Esto hace que un `DELETE` de turnos por solo
+`conversation_id` nunca puede aplicar el filtro de `project_id`. Así, el orden de operaciones tiene
+consecuencias: si el `project_id` errado llega a un `DELETE` sin compuerta previa, los turnos
+desaparecen aunque la FK no matchee un proyecto.
+
+#### Scenario: un turno sin project_id es imposible por la FK compuesta
+
+- **GIVEN** la definición de FK en `conversation_messages`
+- **WHEN** se inspecciona sus columnas
+- **THEN** son exactamente `(conversation_id, org_id, owner_sub)` — **no incluye `project_id`**
+- _Verificación pytest:_ `test_conversation_messages_still_has_no_project_id_column`
+
+#### Scenario: borrado de turnos por conversation_id errada (pero válida en otro proyecto) no es acotado por RLS
+
+- **GIVEN** una conversación en `proj-1` con un turno
+- **AND** otra conversación en `proj-2` con el mismo `conversation_id` en otro ciclo de UUID
+  (imposible bajo UUID v4 + guarded, pero conceptualmente: "¿qué pasa si...?")
+- **AND** una conexión intentando borrar por `conversation_id` solo
+- **WHEN** se ejecuta un `DELETE FROM conversation_messages WHERE conversation_id = :id` bajo los
+  GUC de `proj-2`
+- **THEN** puede afectar filas de ambos proyectos si no hay una compuerta
+- **AND** **explicit ROLLBACK** cierra la transacción
+- **Precisión:** Este escenario es una caracterización de la arquitectura bajo la siguiente
+  suposición: `UUID v4` genera IDs únicos globales con probabilidad ~1, así que nunca se manifiesta
+  en vivo. Persiste como MUST porque la ausencia de `project_id` en la hija es deliberada.
+- _Verificación pytest:_ `test_child_delete_by_conversation_id_is_not_project_scoped`
 
 ---
 
