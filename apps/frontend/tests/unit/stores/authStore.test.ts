@@ -484,8 +484,15 @@ describe("setSession — project_ids shape guard", () => {
       project_ids: 42 as unknown as string[],
     });
 
-    store.getState().setSession(jwt);
+    const result = store.getState().setSession(jwt);
 
+    // RELI-002: assert the RETURNED reason, not just that clear() ran.
+    // `oidc.ts` routes malformed_token -> invalid_token ("retrying may work")
+    // but missing_claims -> no_access ("an operator must fix your attributes").
+    // A regression that reclassified a shape violation would keep clear() being
+    // called and still show every affected user the wrong, actionable-sounding
+    // message -- so the spy alone cannot detect it.
+    expect(result).toEqual({ ok: false, reason: "malformed_token" });
     expect(clearSpy).toHaveBeenCalled();
     expect(store.getState().status).not.toBe("authed");
   });
@@ -497,8 +504,80 @@ describe("setSession — project_ids shape guard", () => {
       project_ids: [1, 2] as unknown as string[],
     });
 
-    store.getState().setSession(jwt);
+    const result = store.getState().setSession(jwt);
 
+    // RELI-002: assert the RETURNED reason, not just that clear() ran.
+    // `oidc.ts` routes malformed_token -> invalid_token ("retrying may work")
+    // but missing_claims -> no_access ("an operator must fix your attributes").
+    // A regression that reclassified a shape violation would keep clear() being
+    // called and still show every affected user the wrong, actionable-sounding
+    // message -- so the spy alone cannot detect it.
+    expect(result).toEqual({ ok: false, reason: "malformed_token" });
+    expect(clearSpy).toHaveBeenCalled();
+    expect(store.getState().status).not.toBe("authed");
+  });
+
+  it("test_project_ids_array_with_blank_string_element_rejects_token", () => {
+    // RISK-101: the two branches of normalizeProjectIds disagreed on strictness --
+    // the scalar branch required a non-blank string, the array branch only checked
+    // the type -- so `[""]` and `["", "real-id"]` slipped through. `isClaimAbsent`
+    // does not catch it either: for arrays it only tests `length === 0`.
+    //
+    // A blank element is not cosmetic. `chat/page.tsx` auto-selects `projectIds[0]`,
+    // so a LEADING blank becomes the active project id, is persisted, and every
+    // later query is refused 403 by the backend -- a self-locking session built
+    // from a token the backend itself would have rejected outright. The blank is
+    // second here on purpose: it proves the guard rejects the whole claim rather
+    // than tolerating a bad element that happens to sit behind a good one.
+    const clearSpy = vi.spyOn(store.getState(), "clear");
+    const jwt = makeJwt({
+      ...VALID_PAYLOAD,
+      project_ids: ["proj-1", "   "] as unknown as string[],
+    });
+
+    const result = store.getState().setSession(jwt);
+
+    expect(result).toEqual({ ok: false, reason: "malformed_token" });
+    expect(clearSpy).toHaveBeenCalled();
+    expect(store.getState().claims).toBeNull();
+    expect(store.getState().status).not.toBe("authed");
+  });
+
+  it("test_project_ids_blank_scalar_is_owned_by_the_presence_guard", () => {
+    // Pins the BOUNDARY between the two guards, which is not where it looks.
+    //
+    // A blank single-value claim never reaches the shape guard: `isClaimAbsent`
+    // runs first and, for a string, tests `trim() === ""` -- so `"   "` is an
+    // ABSENT claim and comes back as `missing_claims`, not `malformed_token`.
+    // That is the better of the two answers: `oidc.ts` routes missing_claims to
+    // `no_access` ("an operator must fix your attributes"), which is exactly what
+    // a whitespace-valued IdP attribute needs to say.
+    //
+    // Discovered by mutation: dropping `trim()` from the shared `isUsable`
+    // predicate broke this input too, yet ONLY the array test went red -- the
+    // scalar branch's blank check is unreachable, while the same check is
+    // load-bearing for array ELEMENTS (isClaimAbsent only tests `length === 0`
+    // for arrays). The predicate stays shared and written once regardless;
+    // splitting it to be strict for elements and loose for scalars would
+    // recreate the RISK-101 asymmetry this change exists to remove.
+    //
+    // This test earns its keep by failing if the blank check ever leaves
+    // `isClaimAbsent`: the reason would silently become `malformed_token` and
+    // every affected user would be told to retry instead of to contact an
+    // operator.
+    const clearSpy = vi.spyOn(store.getState(), "clear");
+    const jwt = makeJwt({
+      ...VALID_PAYLOAD,
+      project_ids: "   " as unknown as string[],
+    });
+
+    const result = store.getState().setSession(jwt);
+
+    expect(result).toEqual({
+      ok: false,
+      reason: "missing_claims",
+      missing: ["project_ids"],
+    });
     expect(clearSpy).toHaveBeenCalled();
     expect(store.getState().status).not.toBe("authed");
   });

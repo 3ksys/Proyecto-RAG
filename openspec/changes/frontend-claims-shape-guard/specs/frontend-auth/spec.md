@@ -78,9 +78,17 @@ las 2 scenarios base se conservan.)
 - **GIVEN** un JWT válido salvo `project_ids: 42` (ni string ni array de strings)
 - **AND** `authStore.clear` espiado
 - **WHEN** `authStore.setSession(jwt)`
-- **THEN** `authStore.clear` es llamado
+- **THEN** `setSession` DEBE devolver `{ ok: false, reason: 'malformed_token' }`
+- **AND** `authStore.clear` es llamado
 - **AND** `authStore.status` NO es `'authed'`
 - _Verificacion vitest:_ `test_project_ids_invalid_shape_rejects_token`
+
+La razon devuelta es parte del contrato observable, no un detalle interno: `oidc.ts`
+rutea `malformed_token` a `invalid_token` ("reintentar puede funcionar") y
+`missing_claims` a `no_access` ("un operador tiene que corregir tus atributos"). Un
+escenario que solo exigiera que `clear` fuera llamado no podria fallar ante una
+regresion que reclasificara la razon, y cada usuario afectado veria el mensaje
+equivocado.
 
 #### Scenario: project_ids como array con elementos no-string rechaza el token
 
@@ -92,7 +100,47 @@ prosa, y ningun test podria fallar por ella.
 - **GIVEN** un JWT verificado cuyo `project_ids` es `[1, 2]`
 - **WHEN** `authStore.setSession(jwt)`
 - **THEN** la sesion se rechaza por la misma via estructurada que una forma inesperada
+- **AND** `setSession` DEBE devolver `{ ok: false, reason: 'malformed_token' }`
 - **AND** `claims` NO queda populado, asi que ningun consumidor recibe elementos que
   rompan la comparacion por identidad de `.includes` ni produzcan un `project_id`
   no-string aguas abajo
 - _Verificacion vitest:_ `test_project_ids_array_with_non_string_elements_rejects_token`
+
+#### Scenario: project_ids como array con un elemento en blanco rechaza el token completo
+
+Un array puede pasar `Array.isArray` y tener todos sus elementos de tipo string y aun
+asi contener uno vacio o de solo espacios. Es una clase de entrada TERCERA, distinta de
+"no es array" y de "elementos no-string": la guarda de presencia tampoco la atrapa,
+porque para arrays solo evalua `length === 0`. La regla DEBE aplicar la misma exigencia
+por valor en la rama escalar y en la rama de array; una rama mas permisiva que la otra,
+dentro de la funcion cuyo unico trabajo es cerrar una brecha de forma, es la brecha.
+
+Un elemento en blanco no es cosmetico: `chat/page.tsx` autoselecciona `projectIds[0]`,
+asi que un blanco a la cabeza se vuelve el `project_id` activo, se persiste, y toda
+consulta posterior recibe 403 — una sesion que se auto-bloquea, construida desde un
+token que el backend habria rechazado de plano (valida cada elemento como UUID canonico
+en `oidc_adapter.py`).
+
+- **GIVEN** un JWT verificado cuyo `project_ids` es `['proj-1', '   ']`
+- **WHEN** `authStore.setSession(jwt)`
+- **THEN** `setSession` DEBE devolver `{ ok: false, reason: 'malformed_token' }`
+- **AND** el claim se rechaza COMPLETO: un elemento invalido detras de uno valido NO se
+  tolera ni se filtra
+- **AND** `claims` queda en `null`
+- _Verificacion vitest:_ `test_project_ids_array_with_blank_string_element_rejects_token`
+
+#### Scenario: project_ids escalar en blanco pertenece a la guarda de presencia
+
+Frontera explicita entre las dos guardas, porque no esta donde parece. Un valor escalar
+en blanco NUNCA llega a la guarda de forma: `isClaimAbsent` corre primero y para un
+string evalua `trim() === ''`, de modo que `'   '` es un claim AUSENTE. La razon
+resultante es `missing_claims`, y es la mejor de las dos: un atributo del IdP con solo
+espacios es precisamente algo que un operador debe corregir, no algo que el usuario
+pueda resolver reintentando.
+
+- **GIVEN** un JWT verificado cuyo `project_ids` es `'   '`
+- **WHEN** `authStore.setSession(jwt)`
+- **THEN** `setSession` DEBE devolver
+  `{ ok: false, reason: 'missing_claims', missing: ['project_ids'] }`
+- **AND** `authStore.status` NO es `'authed'`
+- _Verificacion vitest:_ `test_project_ids_blank_scalar_is_owned_by_the_presence_guard`

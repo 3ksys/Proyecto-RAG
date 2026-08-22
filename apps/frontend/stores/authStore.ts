@@ -101,8 +101,32 @@ function isClaimAbsent(value: unknown): boolean {
  * actually expects.
  */
 function normalizeProjectIds(value: unknown): string[] | null {
-  if (typeof value === "string" && value.trim() !== "") return [value];
-  if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
+  // RISK-101: BOTH branches apply the same per-value strictness. The scalar branch
+  // originally required a non-blank string while the array branch only checked the
+  // type, so `[""]` and `["   "]` passed — stricter validation for the one-project
+  // case than for the N-project case, inside the very function whose job is closing
+  // a shape gap. `isClaimAbsent` does not catch it either: for arrays it only tests
+  // `length === 0`, so `["", "real-id"]` is neither absent nor rejected.
+  //
+  // A blank element is not merely untidy: `chat/page.tsx` auto-selects
+  // `projectIds[0]`, so a leading blank becomes the active project id, gets
+  // persisted, and every subsequent query is refused 403 by the backend's own
+  // falsy-value guard — a self-locking session from a token the backend would have
+  // rejected outright.
+  //
+  // Deliberately NOT validating UUID shape here. The backend rejects a non-UUID
+  // element for the whole token, and duplicating that format rule in the frontend
+  // would couple this boundary to a representation the backend owns.
+  const isUsable = (item: unknown): item is string =>
+    typeof item === "string" && item.trim() !== "";
+
+  // No emptiness check on the array: `isClaimAbsent` already treats `[]` as an
+  // ABSENT claim and returns `missing_claims` before this function is reached
+  // (line ~162 vs ~217). Re-checking it here would be unreachable code that also
+  // muddies which guard owns emptiness, and would report the wrong reason if the
+  // order ever changed.
+  if (isUsable(value)) return [value];
+  if (Array.isArray(value) && value.every(isUsable)) {
     return value;
   }
   return null;
