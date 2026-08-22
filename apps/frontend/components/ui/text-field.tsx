@@ -6,10 +6,14 @@
  * → optional trailing icon → optional supporting text below.
  *
  * Adoption is DEFERRED for most call sites. `ChatComposer.tsx` adopted it in Fase 4
- * (WU-5, D5) via the `labelHidden` prop below; `ChatPanel`, `CreateSourceForm` and
- * `SourceConfigFields` remain hand-rolled — see `tests/unit/components/text-field.test.tsx`
- * for the guard that keeps it that way. (`DocumentsSidebar`/`DocSearchInput` also stayed
- * deferred, but stopped counting once D1 deleted both outright in Fase 8/WU-8.)
+ * (WU-5, D5) via the `labelHidden` prop below; figma-conversation-chrome (slice a, unit
+ * 10) adopted it a second time, in `ConversationTitleClient.tsx`'s inline rename input.
+ * `CreateSourceForm` and `SourceConfigFields` remain hand-rolled — see
+ * `tests/unit/components/text-field.test.tsx` for the guard that keeps it that way.
+ * (`DocumentsSidebar`/`DocSearchInput` also stayed deferred, but stopped counting once
+ * D1 deleted both outright in Fase 8/WU-8. VER-009: `ChatPanel` was never a genuine
+ * entry on this list — its own input has always lived in `ChatComposer.tsx` — so the
+ * earlier claim that it "remained hand-rolled" here was stale from the start; removed.)
  *
  * Spec requirement: textfield-primitive-lands-adoption-deferred (MODIFIED),
  *                   textfield-supports-visually-hidden-label
