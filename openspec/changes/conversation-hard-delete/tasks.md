@@ -102,9 +102,9 @@ is a FAILURE of that task, not a caveat.
 
 ---
 
-## Phase 1 (U1) — grant `DELETE` and prove RLS scopes it on both axes
+## Phase 1 (U1) — grant `DELETE` and prove RLS scopes it on both axes — DONE (2026-08-21)
 
-- [ ] 1.1 **RED batch A** — everything that requires the privilege, authored **before** the
+- [x] 1.1 **RED batch A** — everything that requires the privilege, authored **before** the
       migration so the red is real. In `tests/integration/test_conversations_migration.py`: add
       `test_conversation_delete_privilege_is_granted_on_both_tables`; flip the `DELETE` assertion in
       `test_conversation_select_insert_update_are_granted` (**:465-492**, currently
@@ -119,7 +119,7 @@ is a FAILURE of that task, not a caveat.
       `test_child_delete_by_conversation_id_is_not_project_scoped` (characterization, **explicit
       ROLLBACK**). **Record the failure message** — it must be `permission denied` / `denegado`, not
       an assertion diff.
-- [ ] 1.2 **The guard inversion** at `tests/integration/test_conversations_migration.py:443-462`.
+- [x] 1.2 **The guard inversion** at `tests/integration/test_conversations_migration.py:443-462`.
       Rewrite `test_conversation_delete_is_denied_by_grants` →
       `test_conversation_delete_is_granted_and_filtered_by_rls`: from a **privilege** failure to a
       **policy** outcome (statement accepted, **0 rows**). **Do NOT delete it.** The mine it
@@ -131,7 +131,7 @@ is a FAILURE of that task, not a caveat.
       (c) leave **no `DELETE` without `WHERE` under own GUCs anywhere in the suite**. Add
       `test_inverted_delete_guard_rolls_back_and_leaves_seeded_rows_intact`. The rename is argued in
       the delta: the old name appears in no live requirement, only in the immutable archive.
-- [ ] 1.3 **GREEN** — create
+- [x] 1.3 **GREEN** — create
       `src/mobeats_kb/infrastructure/persistence/postgres/versions/20260821_0001_a8b9c0d1e2f3_conversation_hard_delete.py`
       with `revision = "a8b9c0d1e2f3"`, `down_revision = "f7a8b9c0d1e2"`. `upgrade()`:
       `GRANT DELETE ON conversations TO mobeats_app` and
@@ -141,19 +141,23 @@ is a FAILURE of that task, not a caveat.
       not**: per W3, `pg_dump` here needs a `BYPASSRLS` role plus `--enable-row-security`,
       unavailable on the managed deployment, so **there is no restore path for a deleted
       conversation**. Rerun 1.1 and 1.2 → GREEN.
-- [ ] 1.4 **Single-head guard** — run
+- [x] 1.4 **Single-head guard** — run
       `uv run pytest -v tests/unit/test_alembic_single_head.py::test_alembic_has_exactly_one_head`
       (existing, not renamed). Two heads means `down_revision` is wrong. This guard is unit-only by
       design so it cannot self-skip locally.
-- [ ] 1.5 **RED batch B** — the pure guards, which pass before *and* after the migration and
+- [x] 1.5 **RED batch B** — the pure guards, which pass before *and* after the migration and
       therefore get their non-vacuity from **M6**, not from a first-run red. In
       `tests/integration/test_conversations_migration.py`:
       `test_hard_delete_migration_adds_no_policy_and_leaves_qual_unchanged` (exactly **one** policy
       per table, `cmd = ALL`, `qual`/`with_check` byte-identical to `f7a8b9c0d1e2`),
       `test_conversation_messages_still_has_no_project_id_column` (and the FK is still exactly
       `(conversation_id, org_id, owner_sub)`), `test_conversation_tables_have_no_soft_delete_column`.
-- [ ] 1.6 **MUTATION M4** (see protocol) — two runs, one per policy.
-- [ ] 1.7 **MUTATION M6** (non-vacuity of 1.5) — see protocol.
+- [x] 1.6 **MUTATION M4** (see protocol) — two runs, one per policy.
+- [x] 1.7 **MUTATION M6** (non-vacuity of 1.5) — see protocol.
+
+> **U1 status: DONE, apply stopped here per instruction.** See
+> `apply-progress.md` for exact commands, failure messages and revert
+> verification. U2 is NOT started.
 
 ## Phase 2 (U2) — the endpoint: three-axis gate, ordered cascade, 404 that destroys nothing
 
