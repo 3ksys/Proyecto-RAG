@@ -81,6 +81,10 @@ _EXPECTED_METHODS = frozenset(
         "list_own",
         "get_own_detail",
         "rename",
+        # Added by `conversation-hard-delete` U2. The count in this test's NAME is
+        # part of its contract: a name asserting "seven" while the body asserts
+        # eight is a test that passes for a different reason than it claims.
+        "delete_own",
     }
 )
 
@@ -105,11 +109,19 @@ def _import_lines(path: pathlib.Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_repository_port_is_abstract_with_seven_methods() -> None:
-    """Decision 8: exactly seven abstract async methods, no more, no fewer."""
+def test_conversation_repository_port_is_abstract_with_eight_methods() -> None:
+    """Decision 8 plus `conversation-hard-delete`: exactly eight abstract async
+    methods, no more, no fewer.
+
+    Renamed from ``..._with_seven_methods``: no live requirement pinned that name
+    (the only reference is an ARCHIVED apply-progress record of a past run), and
+    leaving a factual count in the name that the body contradicts is the defect
+    this test exists to prevent.
+    """
     assert inspect.isabstract(ConversationRepositoryPort)
     assert set(ConversationRepositoryPort.__abstractmethods__) == _EXPECTED_METHODS, (
-        "the port must declare exactly the seven methods of Decision 8; got "
+        "the port must declare exactly the eight methods of Decision 8 plus the "
+        "hard-delete addition; got "
         f"{sorted(ConversationRepositoryPort.__abstractmethods__)}"
     )
     for name in sorted(_EXPECTED_METHODS):
