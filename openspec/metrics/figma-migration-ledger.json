@@ -133,16 +133,6 @@
           "defer_to_consumer": true
         },
         {
-          "ref": "F.33",
-          "frame": "1873:17376",
-          "name": "navbar tipo=solo proyecto",
-          "kind": "fragment",
-          "points": 1,
-          "status": "pending",
-          "note": "same as F.32",
-          "defer_to_consumer": true
-        },
-        {
           "ref": "F.34",
           "frame": "1882:20426",
           "name": "navbar tipo=titulo y bajada",
@@ -177,7 +167,7 @@
           "kind": "full_page",
           "points": 3,
           "status": "pending",
-          "note": "913:22233 is structurally IDENTICAL in metadata; the real difference may be the sidebar variant instance (1108:14039 vs 1080:21063), neither of which matches a known symbol variant. Confirm with get_design_context before deciding whether this is one state or two."
+          "note": "AMBIGUITY RESOLVED by screenshot comparison, and my hypothesis was WRONG. 909:22129 and 913:22233 differ ONLY in the composer: empty field + disabled Enviar vs focused field + typed text + enabled Enviar. NOT a sidebar variant as I had guessed -- the sidebar is identical in both. Two states of one screen, and the composer already ships those states from the Agente de Soporte batch, so this is cheaper than the 3 points suggest."
         },
         {
           "ref": "B.2",
@@ -221,7 +211,7 @@
           "kind": "panel_or_modal",
           "points": 2,
           "status": "pending",
-          "note": "The third sidebar variant. AppSidebarClient.tsx:67-103 branches only on isChatRoute today."
+          "note": "The third sidebar variant. AppSidebarClient.tsx:67-103 branches only on isChatRoute today. CONFIRMED real work by screenshot: this sidebar shows an 'ASISTENTE DE PROYECTO' section header AND a per-row project subtitle (Ripio / Tienda Nube / [proyecto]), neither of which the support-agent sidebar has."
         },
         {
           "ref": "B.7",
@@ -231,6 +221,15 @@
           "points": 1,
           "status": "pending",
           "note": "This is what finally resolves the declared double module-highlight deviation (CHANGELOG.md:39): AppNav suppresses aria-current correctly but the visual bg-accent/20 still applies to both rows while both modules point at /chat."
+        },
+        {
+          "ref": "B.8",
+          "frame": "1873:17376",
+          "name": "navbar tipo=solo proyecto",
+          "kind": "fragment",
+          "points": 1,
+          "status": "pending",
+          "note": "CONSUMER FOUND: the `tus consultas` screens show `Proyecto: Ripio v` with no conversation title, which is exactly this variant. Moved into batch B, where it is no longer dead code. This is the 'build each variant with the batch that consumes it' rule paying off."
         }
       ]
     },
