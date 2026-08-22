@@ -462,6 +462,20 @@ async def delete_conversation(
                 409, detail="Timed out waiting for a concurrent operation to finish."
             ) from exc
         except ConversationVanishedError as exc:
+            # RESI-002: this branch is "expected UNREACHABLE under the gate's
+            # FOR UPDATE lock", so its firing means an invariant broke. Until now
+            # it was observable only as an ACCIDENTAL side effect of the generic
+            # handler's detail-mismatch warning — coverage that would vanish the
+            # day either string is edited. Logged deliberately, same reasoning as
+            # SEV-OVERWRITE-UNOBSERVABLE: for a should-never-happen event, this
+            # line is the ONLY server-side record that it happened.
+            logger.warning(
+                "delete_conversation: turn committed mid-delete (gate invariant broken) "
+                "org_id=%s project_id=%s conversation_id=%s",
+                claims.org_id,
+                project_id,
+                canonical_id,
+            )
             raise HTTPException(409, detail=_TURN_COMMITTED_MID_DELETE) from exc
         if ref is None:
             raise HTTPException(404, detail=_NOT_FOUND)
