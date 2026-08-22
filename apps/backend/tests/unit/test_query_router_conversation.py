@@ -42,6 +42,7 @@ that the parent row's lock window is short.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -896,4 +897,51 @@ def test_openapi_documents_410_gone_on_post_query() -> None:
     description = responses["410"].get("description", "")
     assert "terminal" in description.lower() or "not retry" in description.lower(), (
         f"the 410 description MUST say it is terminal (never retry); got {description!r}"
+    )
+
+
+def test_query_router_does_not_catch_conversation_vanished_inline() -> None:
+    """RISK-001: the 410 depends on query.py NOT catching this exception.
+
+    The terminal-410 contract is delivered by a GLOBAL handler, not by an inline
+    ``except`` in the router. That makes the contract depend on an ABSENCE, and an
+    absence is exactly what no behavioural test notices when it stops holding: an
+    inline ``except ConversationVanishedError: raise HTTPException(410, ...)``
+    would still answer 410 while silently forcing ``type="about:blank"``, which
+    collapses the 409/410 distinction the spec requires and which a client uses to
+    decide whether to retry.
+
+    The 4R risk lens found that the two halves of this contract were each proven
+    separately -- the DB mechanism against the repository, the handler against a
+    fixture app -- and never joined against the real router. This guard closes the
+    first of the two regression windows it named. Source inspection is the right
+    instrument here for the same reason it is used by the destructive-route guard
+    and the text-field guard in this suite: the property is the absence of code,
+    which nothing can observe at runtime.
+    """
+    source = (
+        Path(__file__).resolve().parents[2] / "src" / "mobeats_kb" / "api" / "routers" / "query.py"
+    ).read_text(encoding="utf-8")
+
+    assert "except ConversationVanishedError" not in source, (
+        "query.py catches ConversationVanishedError inline. The 410 MUST reach the "
+        "dedicated handler registered by register_exception_handlers, or its RFC 7807 "
+        "`type` collapses to about:blank and becomes indistinguishable from the 409."
+    )
+
+
+def test_real_app_registers_the_conversation_vanished_handler() -> None:
+    """RISK-001, second window: the global registration must reach the REAL app.
+
+    ``test_conversation_vanished_error_maps_to_410_with_a_type_distinct_from_409``
+    proves the handler behaves correctly, but it proves it on a throwaway fixture
+    app. If the registration were dropped from, or misordered in, the real app's
+    startup, that test would stay green while POST /query answered a generic 500.
+    """
+    from mobeats_kb.api.main import app
+    from mobeats_kb.ports.conversation_repository_port import ConversationVanishedError
+
+    assert ConversationVanishedError in app.exception_handlers, (
+        "the real app does not register a handler for ConversationVanishedError; "
+        f"it registers {sorted(str(k) for k in app.exception_handlers)!r}"
     )

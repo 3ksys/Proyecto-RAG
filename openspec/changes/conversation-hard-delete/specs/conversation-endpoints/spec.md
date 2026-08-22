@@ -525,7 +525,18 @@ esa prohibición.
 - **AND** la sesión A intenta insertar su turno
 - **THEN** `POST /query` responde **410** en formato `application/problem+json`
 - **AND** no queda ninguna fila en `conversations` ni en `conversation_messages` para ese id
-- _Verificación pytest:_ `test_query_returns_410_when_conversation_is_deleted_during_generation`
+- _Verificación pytest:_ el escenario se verifica en CUATRO piezas, porque ninguna sola
+  cubre la carrera y el contrato HTTP a la vez.
+  `test_query_persistence_raises_conversation_vanished_when_deleted_during_generation`
+  prueba el mecanismo de base con un interleave real de dos conexiones;
+  `test_conversation_vanished_error_maps_to_410_with_a_type_distinct_from_409` prueba el
+  handler dedicado y que su `type` difiere del 409;
+  `test_query_router_does_not_catch_conversation_vanished_inline` y
+  `test_real_app_registers_the_conversation_vanished_handler` cierran las dos ventanas de
+  regresión que el review de riesgo (RISK-001) encontró abiertas entre las dos primeras:
+  un `except` inline en el router colapsaría el `type` a `about:blank` sin cambiar el
+  status, y un registro perdido o mal ordenado dejaría el 410 en 500. Ambas son
+  propiedades de AUSENCIA, que ningún test de conducta observa cuando dejan de valer.
 - _Nota:_ interleave explícito de dos conexiones; es el escenario que falla si se quita el
   `FOR UPDATE` de la compuerta
 
