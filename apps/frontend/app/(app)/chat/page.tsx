@@ -13,13 +13,24 @@
  * CONTEXTO DE LA RESPUESTA" grouping — is retired with it; nothing downstream needs it
  * anymore.
  *
+ * figma-conversation-chrome, slice a, unit 11 (conversation-route-intent-resolves-
+ * panel-state): reads the `new` URL parameter. `?new=1` passes `conversationId={null}`
+ * to `ChatPanel` — its existing detached-blank-composer state — instead of resolving
+ * the latest conversation; bare `/chat` is unchanged (`undefined`, resume-latest, D2).
+ * Deliberately NOT canonicalized afterward: this file performs no client-side URL
+ * rewrite of the adopted conversation, ever — `ChatPanel` keeps it in memory only
+ * (`ChatPanel.tsx:269`), so a reload of a `?new=1` tab shows a blank composer again on
+ * purpose.
+ *
  * Design §4 / Fase 8 (WU-8): single-column answer-first layout.
- * Spec: project-selector-populado-desde-claims, chat-route-single-column-without-two-pane-layout
+ * Spec: project-selector-populado-desde-claims, chat-route-single-column-without-two-pane-layout,
+ *       conversation-route-intent-resolves-panel-state
  * MUST NOT import lib/api/client or lib/auth/oidc directly (architectural boundary).
  */
 
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import { useAuth } from "@/lib/auth/useAuth";
 import { projectStore, useActiveProjectId } from "@/stores/projectStore";
 import { ProjectSelector } from "@/components/molecules/ProjectSelector";
@@ -40,6 +51,8 @@ function ChatPageContent() {
   const { claims } = useAuth();
   const activeProjectId = useActiveProjectId();
   const { data: projects } = useProjects();
+  const searchParams = useSearchParams();
+  const isDetachedNewChat = searchParams.get("new") === "1";
 
   const projectIds = claims?.project_ids ?? [];
 
@@ -94,7 +107,10 @@ function ChatPageContent() {
       {/* Single column: ChatPanel directly, no two-pane wrapper (Fase 8/WU-8) */}
       {activeProjectId ? (
         <div className="flex-1 min-h-0 overflow-y-auto">
-          <ChatPanel projectId={activeProjectId} />
+          <ChatPanel
+            projectId={activeProjectId}
+            conversationId={isDetachedNewChat ? null : undefined}
+          />
         </div>
       ) : (
         <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
