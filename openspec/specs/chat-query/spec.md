@@ -31,6 +31,25 @@
 > único `role="status"` simultáneo mientras `isPending`). Ver
 > `sdd/figma-support-agent-migration/archive-report` (Engram) para evidencia completa.
 >
+> **Cuarto change que modificó esta capability:**
+> `openspec/changes/figma-conversation-chrome/specs/chat-query/spec.md` (slice (a) de la
+> migración Figma — diálogos y navegación de conversaciones), archivado el 2026-08-21. REMOVIÓ
+> `new-chat-button-detaches-conversation-transitional-deviation` (razón: la slice (b) había
+> añadido el botón "＋ Nuevo chat" como desviación transitoria hasta que el sidebar tuviera su
+> equivalente "Nueva consulta"; esta slice ship esa acción de sidebar, cerrando la condición
+> transitoria) — anotado en este preamble para preservar la historia (la línea anterior ya
+> registraba su adición y rename; esta nota registra su remoción). Agregó 5 requirements
+> (`conversation-route-intent-resolves-panel-state`,
+> `chat-composer-drops-new-chat-button`,
+> `use-conversations-list-hook-for-sidebar`,
+> `use-rename-conversation-hook-commits-title-patch`,
+> `conversation-mutations-invalidate-sidebar-list-query`) y modificó
+> `chat-route-single-column-without-two-pane-layout` (amplía scope de una a dos rutas),
+> `e2e-mock-backend-stubs-conversation-routes` (agrega stub PATCH), y
+> `e2e-flujo-chat-completo-analyst` (especifica que QueryResponse porta conversation_id y
+> message_id). Ver `sdd/figma-conversation-chrome/archive-report` (Engram) para evidencia
+> completa.
+>
 > **Nota de staleness detectada al archivar el lote #2a (no la resuelve este merge).** El lote
 > #2a eliminó `components/molecules/SourceCitation.tsx` y su test —código muerto heredado del
 > baseline, sin consumidores de producción— pero su delta NO declaró `MODIFIED` ni `REMOVED`
@@ -508,7 +527,8 @@ resuelve un `activeProjectId` → el usuario escribe y envía una pregunta → a
 aparece la respuesta con `answer`, al menos una tarjeta enlazada de fuente (producida por
 `SourceGroupList` o, si el drawer está conectado, accesible al abrir el pill "Fundamentado en N
 fuentes") y el `ConfidenceBadge`. El test MUST usar un backend de test que responda `POST /query`
-con `conversation_id`/`message_id` además de `answer`/`sources`/`confidence`.
+con `conversation_id` y `message_id` (además de `answer`/`sources`/`confidence`) para que
+`ChatPanel` pueda adoptar la identidad de turno para seguimiento.
 
 (Previously: exigía "al menos una `SourceCitation`" y un `<a>` verificado directamente en el
 bubble; el componente no existe y la fuente puede vivir detrás del drawer.)
@@ -525,23 +545,29 @@ bubble; el componente no existe y la fuente puede vivir detrás del drawer.)
 
 ---
 
-### Requirement: chat-route-single-column-without-two-pane-layout (agregado por `figma-support-agent-migration`)
+### Requirement: chat-route-single-column-without-two-pane-layout (agregado por `figma-support-agent-migration`, modificado por `figma-conversation-chrome`)
 
-La ruta `app/(app)/chat/page.tsx` MUST renderizar una sola columna centrada en la respuesta.
-MUST NOT importar ni renderizar `ChatTwoPaneLayout`, y el panel fijo `DocumentsSidebar` (con
-`DocSearchInput`/`SourceFilterChips`) MUST NOT existir en esta ruta — la exploración de fuentes
-completas del proyecto vive en `/sources`. Los cuatro archivos (`ChatTwoPaneLayout.tsx`,
-`DocumentsSidebar.tsx`, `DocSearchInput.tsx`, `SourceFilterChips.tsx`) y sus cuatro tests
-(`ChatPageLayout.test.tsx`, `DocumentsSidebar.test.tsx`, `DocSearchInput.test.tsx`,
-`SourceFilterChips.test.tsx`) MUST eliminarse del repositorio, no solo quedar sin referencia.
+Ambas rutas `app/(app)/chat/page.tsx` y `app/(app)/chat/[conversationId]/page.tsx` MUST
+renderizar una sola columna centrada en la respuesta. Ninguna ruta MUST importar ni renderizar
+`ChatTwoPaneLayout`, y el panel fijo `DocumentsSidebar` (con `DocSearchInput`/`SourceFilterChips`)
+MUST NOT existir en estas rutas — la exploración de fuentes completas del proyecto vive en
+`/sources`. Los cuatro archivos (`ChatTwoPaneLayout.tsx`, `DocumentsSidebar.tsx`,
+`DocSearchInput.tsx`, `SourceFilterChips.tsx`) y sus cuatro tests (`ChatPageLayout.test.tsx`,
+`DocumentsSidebar.test.tsx`, `DocSearchInput.test.tsx`, `SourceFilterChips.test.tsx`) MUST
+eliminarse del repositorio, no solo quedar sin referencia.
+
+(Previously: solo nombraba `app/(app)/chat/page.tsx`; una segunda ruta bajo `chat/` habría dejado
+el requirement literalmente verdadero y materialmente incompleto una vez que
+`chat/[conversationId]/page.tsx` existiera.)
 
 #### Scenario: la ruta de chat no importa el layout de dos paneles
 
-- **GIVEN** `chat/page.tsx` después de este cambio
+- **GIVEN** `chat/page.tsx` y `chat/[conversationId]/page.tsx` después de este cambio
 - **WHEN** se analiza su grafo de imports
-- **THEN** no importa `ChatTwoPaneLayout`, `DocumentsSidebar`, `DocSearchInput` ni
+- **THEN** ninguna importa `ChatTwoPaneLayout`, `DocumentsSidebar`, `DocSearchInput` ni
   `SourceFilterChips`
-- _Verificación vitest:_ `test_chat_page_does_not_import_two_pane_layout_or_documents_sidebar`
+- _Verificación vitest:_ `test_chat_page_does_not_import_two_pane_layout_or_documents_sidebar`,
+  `test_chat_detail_page_does_not_import_two_pane_layout_or_documents_sidebar`
 
 #### Scenario: las ocho rutas retiradas ya no existen
 
@@ -640,36 +666,6 @@ historial) MUST resolver a `bg-accent`/`text-accent-foreground`, no a
 
 ---
 
-### Requirement: new-chat-button-detaches-conversation-transitional-deviation (agregado por `figma-support-agent-migration`, modificado por `figma-conversation-domain`)
-
-"＋ Nuevo chat" MUST conservarse en `ChatComposer` en este lote — la acción equivalente ("+ Nueva
-consulta") vive en el sidebar de la slice (a) (`openspec/specs/chat-query/spec.md:654-657` en el
-árbol pre-delta), que no existe todavía. `handleNewChat` MUST NOT seguir limpiando únicamente
-estado local (`history`, `feedback`, `openSourcesForMessageId`); en su lugar MUST desasociar la
-conversación activa (equivalente a `conversationId = null` / invalidar el hook de turnos), de modo
-que la siguiente pregunta enviada por `/query` con `conversation_id: null` cree una conversación
-nueva en el servidor. El comentario `TODO(#2b)` junto al botón MUST retirarse (esta slice cierra
-la semántica que documentaba); el placement deviation (el botón sigue en el composer y no en un
-sidebar) se re-declara con un comentario que apunta a la slice (a) como su reemplazo de ubicación.
-
-#### Scenario: Nuevo chat desasocia la conversación en vez de solo limpiar estado local
-
-- GIVEN `ChatPanel` con una conversación activa e historial cargado
-- WHEN el usuario hace click en "＋ Nuevo chat"
-- THEN la próxima llamada a `useQueryKnowledge` envía `conversation_id: null`
-- AND el historial visible se vacía (misma UX observable que antes)
-- _Verificación vitest:_ `ChatPanel.test.tsx`
-
-#### Scenario: el TODO(#2b) ya no existe y el comentario apunta a la slice (a)
-
-- GIVEN `ChatComposer.tsx` después de este cambio
-- WHEN se inspecciona el comentario junto al botón
-- THEN no contiene `TODO(#2b)`, y contiene una referencia explícita a que el reemplazo de
-  ubicación ("+ Nueva consulta" en el sidebar) es responsabilidad de la slice (a)
-- _Verificación vitest:_ `test_new_chat_button_placement_deviation_reanchored_to_slice_a`
-
----
-
 ### Requirement: e2e-regression-gate-against-pre-change-control (agregado por `figma-support-agent-migration`)
 
 `app/(app)/chat/page.tsx` tiene 4 fallos E2E preexistentes en `analyst-flow.spec.ts`
@@ -711,6 +707,150 @@ control.
 > `viewer_puede_preguntar_y_ver_respuesta` de `viewer-flow.spec.ts`. La segunda causa quedó
 > cerrada reubicando la aserción (el pill abre el `dialog` y la fuente se afirma dentro), no por
 > arreglar el combobox, que sigue fuera de alcance.
+
+---
+
+### Requirement: conversation-route-intent-resolves-panel-state (agregado por `figma-conversation-chrome`)
+
+`app/(app)/chat/[conversationId]/page.tsx` MUST leer el segmento dinámico de ruta y pasarlo como
+prop `conversationId` de `ChatPanel` (`ChatPanel.tsx:185,188`), para que `/chat/{id}` renderice el
+transcript de esa conversación. `app/(app)/chat/page.tsx` MUST leer el search param `new`: cuando
+`new=1` está presente, MUST pasar `conversationId={null}` a `ChatPanel` (el estado de composer en
+blanco ya existente de `ChatPanel`, `ChatPanel.tsx:212-213,241,312`) en vez de resolver la
+conversación más reciente. `/chat` sin parámetro (sin `new`) sigue siendo unchanged — continúa
+resumiendo la conversación más reciente per `bare-chat-resumes-latest-conversation`, que este
+requirement no modifica.
+
+El URL NO se canonicaliza después de la primera pregunta en una pestaña `?new=1`: el panel adopta
+el `conversation_id` retornado solo en memoria (`ChatPanel.tsx:269`); recargando una pestaña
+`?new=1` después de preguntar muestra un composer en blanco de nuevo, y la conversación creada se
+convierte en el target de resume-latest de una posterior visita a `/chat` sin parámetro.
+
+#### Scenario: una ruta de conversación renderiza esa conversación
+
+- GIVEN una conversación con id `c-1` que tiene turnos persistidos
+- WHEN el usuario navega a `/chat/c-1`
+- THEN `ChatPanel` recibe `conversationId="c-1"` y renderiza el transcript de `c-1`
+- _Verificación vitest:_ `test_conversation_detail_page_passes_route_param_as_conversation_id`
+
+#### Scenario: `?new=1` abre un composer en blanco, no la conversación más reciente
+
+- GIVEN un proyecto con al menos una conversación existente
+- WHEN el usuario navega a `/chat?new=1`
+- THEN `ChatPanel` recibe `conversationId={null}` y renderiza un composer en blanco, no el
+  transcript de la conversación más reciente
+- _Verificación vitest:_ `test_chat_page_new_param_passes_null_conversation_id_to_chat_panel`
+
+#### Scenario: recargar una pestaña `?new=1` después de responder muestra un composer en blanco de nuevo
+
+- GIVEN el usuario está en `/chat?new=1` y ha hecho una pregunta, por lo que el panel ha adoptado un
+  `conversation_id` fresco en memoria
+- WHEN la pestaña se recarga
+- THEN el URL sigue siendo `/chat?new=1`, sin cambios por `router.replace`, y el panel renderiza
+  un composer en blanco de nuevo, no la conversación que acaba de crear
+- _Verificación vitest:_ `test_new_param_url_is_not_canonicalized_after_first_answer`
+
+---
+
+### Requirement: chat-composer-drops-new-chat-button (agregado por `figma-conversation-chrome`)
+
+`ChatComposer` MUST NOT renderizar un control "＋ Nuevo chat". La acción equivalente es
+`+ Nueva consulta` en el sidebar (`sidebar-agente-de-soporte-variant-renders-conversation-list`,
+`frontend-app-shell`), alcanzada vía `/chat?new=1`.
+
+#### Scenario: ChatComposer no renderiza control de nuevo chat
+
+- GIVEN `ChatComposer` renderizado con cualquier prop
+- WHEN el DOM es inspeccionado
+- THEN no existe ningún elemento con el nombre accesible o texto "＋ Nuevo chat"
+- _Verificación vitest:_ `test_chat_composer_does_not_render_new_chat_button`
+
+---
+
+### Requirement: use-conversations-list-hook-for-sidebar (agregado por `figma-conversation-chrome`)
+
+`lib/api/useConversations.ts` MUST exportar un hook `useConversations(projectId: string | null)`,
+modelado en `useSources.ts:24-36`, usando `useQuery` de TanStack Query con clave
+`["conversations", projectId]`. MUST llamar `apiClient<ListConversationsResponse>('/projects/{projectId}/conversations')`
+(`Conversation` desde `types/api.ts`) cuando `projectId` sea no-null, y MUST NOT fetchear cuando
+`projectId` es `null` (`enabled: !!projectId`). MUST exponer `{ data, isLoading, error }`.
+
+#### Scenario: el hook fetcha la lista de conversaciones del proyecto activo
+
+- GIVEN `vi.mock('../../lib/api/client')` capturando la request
+- AND el hook montado con `renderHook(() => useConversations('proj-1'))`
+- WHEN la query se resuelve
+- THEN `apiClient` fue llamado con `/projects/proj-1/conversations`
+- _Verificación vitest:_ `test_use_conversations_fetches_list_for_active_project`
+
+#### Scenario: el hook no fetcha cuando no hay proyecto activo
+
+- GIVEN `renderHook(() => useConversations(null))`
+- WHEN el hook monta
+- THEN `apiClient` nunca es llamado
+- _Verificación vitest:_ `test_use_conversations_disabled_without_active_project_id`
+
+---
+
+### Requirement: use-rename-conversation-hook-commits-title-patch (agregado por `figma-conversation-chrome`)
+
+`lib/api/useRenameConversation.ts` MUST exportar un hook `useRenameConversation(projectId: string)`,
+modelado en `useDeleteSource.ts:69-89`, usando `useMutation` de TanStack Query. MUST llamar
+`apiClient('/projects/{projectId}/conversations/{conversationId}', { method: 'PATCH', body: { title } })`
+(`PATCH /projects/{pid}/conversations/{cid}`, `api/routers/conversations.py:277-330`). El
+argumento `title` MUST ser trimmed y acotado a 1..80 caracteres antes de que la request sea
+enviada (bound en server: `api/schemas/conversations.py:153`,
+`application/services/conversation_title.py:41`); el hook MUST NOT enviar una request para un
+title que sea vacío o whitespace-only después de trimming.
+
+#### Scenario: el hook envía un PATCH con el título trimmed
+
+- GIVEN `vi.mock('../../lib/api/client')` capturando la request
+- AND el hook montado con `renderHook(() => useRenameConversation('proj-1'))`
+- WHEN `result.current.mutate({ conversationId: 'c-1', title: '  New title  ' })`
+- THEN `apiClient` es llamado con method `PATCH` con `/projects/proj-1/conversations/c-1` y body
+  `{ title: 'New title' }`
+- _Verificación vitest:_ `test_use_rename_conversation_sends_patch_with_trimmed_title`
+
+#### Scenario: el hook rechaza un title vacío
+
+- GIVEN el hook montado como arriba
+- WHEN `result.current.mutate({ conversationId: 'c-1', title: '   ' })`
+- THEN `apiClient` nunca es llamado
+- _Verificación vitest:_ `test_use_rename_conversation_rejects_blank_title_without_a_request`
+
+---
+
+### Requirement: conversation-mutations-invalidate-sidebar-list-query (agregado por `figma-conversation-chrome`)
+
+En success, ambos `useQueryKnowledge` (`lib/api/useQueryKnowledge.ts`) y `useRenameConversation`
+MUST llamar `queryClient.invalidateQueries({ queryKey: ["conversations", projectId] })`.
+Bajo el default key matching no-exact de TanStack Query, esta única llamada MUST también invalidar
+`["conversations", projectId, "latest"]` (`useLatestConversation.ts:28`). Antes de este
+requirement, `invalidateQueries` existía solo para claves `["sources", ...]`
+(`useDeleteSource.ts:81,85`, `useUploadSource.ts:107,111`); ninguna invalidación relacionada
+a conversaciones existía en ningún lado del árbol.
+
+#### Scenario: una query exitosa invalida la lista de conversaciones del sidebar
+
+- GIVEN un `QueryClient` montado con un spy en `invalidateQueries`
+- WHEN la mutation de `useQueryKnowledge` se resuelve exitosamente para `project_id: 'p1'`
+- THEN `invalidateQueries` es llamado con una clave de query matching `["conversations", "p1"]`
+- _Verificación vitest:_ `test_query_knowledge_success_invalidates_conversations_query`
+
+#### Scenario: un renombrado exitoso invalida la lista de conversaciones del sidebar
+
+- GIVEN un `QueryClient` montado con un spy en `invalidateQueries`
+- WHEN la mutation de `useRenameConversation` se resuelve exitosamente para `projectId: 'p1'`
+- THEN `invalidateQueries` es llamado con una clave de query matching `["conversations", "p1"]`
+- _Verificación vitest:_ `test_rename_conversation_success_invalidates_conversations_query`
+
+#### Scenario: la invalidación del prefix también llega a la query de latest-conversation
+
+- GIVEN un `QueryClient` con datos cached bajo `["conversations", "p1", "latest"]`
+- WHEN `invalidateQueries({ queryKey: ["conversations", "p1"] })` corre
+- THEN la query `["conversations", "p1", "latest"]` es también marcada como stale
+- _Verificación vitest:_ `test_conversations_prefix_invalidation_reaches_latest_query`
 
 ---
 
@@ -956,11 +1096,14 @@ ambos).
 
 ### Requirement: e2e-mock-backend-stubs-conversation-routes (agregado por `figma-conversation-domain`)
 
-`tests/e2e/fixtures/mock-backend.ts` MUST interceptar `GET
-**/projects/*/conversations` y `GET **/projects/*/conversations/*` (además de las rutas ya
+`tests/e2e/fixtures/mock-backend.ts` MUST interceptar `GET **/projects/*/conversations`, `GET
+**/projects/*/conversations/*`, y `PATCH **/projects/*/conversations/*` (además de las rutas ya
 stubeadas `**/query` y `**/projects/*/sources`), devolviendo respuestas fijas consistentes con el
 contrato de `conversation-endpoints`, para que los E2E de `/chat` no dependan de un backend real
-para el historial.
+para el historial o el renombrado.
+
+(Previously: stubeaba solo las dos GET routes; esta slice agrega renombrado inline, que requiere la
+ruta PATCH.)
 
 #### Scenario: el mock intercepta las dos rutas GET de conversación
 
@@ -970,6 +1113,15 @@ para el historial.
 - THEN ambas requests son interceptadas por el mock, sin llegar a un backend real
 - _Verificación playwright:_ `mock-backend.ts` (fixture, verificado por los specs de `/chat` que
   lo usan)
+
+#### Scenario: el mock intercepta la ruta PATCH de renombrado
+
+- GIVEN `mock-backend.ts` configurado para un test E2E de `/chat` que renombra una conversación
+- WHEN el navegador hace `PATCH /projects/proj-1/conversations/{id}` con un body `title`
+- THEN la request es interceptada por el mock y devuelve una respuesta fija de conversación con
+  el nuevo título
+- _Verificación playwright:_ `mock-backend.ts` (fixture, verificado por el spec de renombrado de `/chat`
+  que lo usa)
 
 ---
 

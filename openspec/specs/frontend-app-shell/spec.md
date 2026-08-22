@@ -84,41 +84,59 @@ autenticado y una línea `Rol: <role>`, usando el vocabulario de roles ya expues
 - THEN muestra `Rol: analyst` (o su etiqueta de display), nunca un rol inventado
 - _Verificacion vitest:_ `test_navbar_renders_existing_role_literal`
 
-### Requirement: sidebar-consultas-shell
+### Requirement: sidebar-consultas-shell (modificado por `figma-conversation-chrome`)
 
-Un componente estructural `sidebar-consultas` MUST renderizar la variante "inicio"
-del Figma `1868:17121` (309x916) dentro del layout de inicio, reutilizando
-`DocumentsSidebar` solo como plantilla estructural — no extendido en su lugar.
-El sidebar MUST renderizar EXCLUSIVAMENTE la lista de módulos acotada por rol
-(`visibleModules`): ningún destino de backoffice (gestión de fuentes, usuarios,
-roles y permisos) vive aquí — es lo que muestra el Figma y lo que el código hace
-hoy. Esos destinos son responsabilidad del menú de usuario
+El componente estructural `sidebar-consultas` (`AppSidebar.tsx` / `AppSidebarClient.tsx`) MUST
+renderizar una de dos variantes, seleccionada por pathname dentro de `AppSidebarClient` (que ya
+lee `usePathname()`): `tipo=inicio` (Figma `1868:17121`, 309x916), la default, o
+`tipo=Agente de Soporte` (Figma `1873:18636`/`1080:21062`) cuando la ruta activa está bajo `/chat`
+— especificada por `sidebar-agente-de-soporte-variant-renders-conversation-list` en el delta de
+esta slice. En la variante `tipo=inicio`, el sidebar MUST renderizar EXCLUSIVAMENTE la lista de
+módulos acotada por rol (`visibleModules`), reutilizando `DocumentsSidebar` solo como plantilla
+estructural — no extendido en su lugar. Independientemente de variante, ningún destino de
+backoffice (gestión de fuentes, usuarios, roles y permisos) MUST vivir en el sidebar — ese
+invariant, no la exclusividad de lista de módulos por sí misma, es lo que este requirement
+protege; esos destinos siguen siendo responsabilidad del menú de usuario
 (`user-menu-navigation-surface`).
 
-#### Scenario: el sidebar renderiza la navegación de módulos "inicio"
+(Previously: exclusivity applied unconditionally, before a second sidebar variant existed. The
+invariant that actually matters — no backoffice destinations in the sidebar — is restated so it
+survives independently of which variant renders.)
 
-- GIVEN el layout de inicio
+#### Scenario: el sidebar renderiza la variante "inicio" de navegación de módulos
+
+- GIVEN el home layout, en una ruta no bajo `/chat`
 - WHEN renderiza
 - THEN `sidebar-consultas` muestra el wordmark, el header "TUS MÓDULOS" y un link por
   módulo visible
 - _Verificacion vitest:_ `test_sidebar_consultas_renders_inicio_variant`
 
-#### Scenario: el sidebar renderiza solo los módulos visibles por rol, sin destinos de backoffice
+#### Scenario: la variante "inicio" renderiza solo módulos visibles por rol, sin destinos de backoffice
 
-- GIVEN un usuario autenticado con un rol reconocido
+- GIVEN un usuario autenticado con un rol reconocido, en una ruta no bajo `/chat`
 - WHEN el sidebar renderiza
 - THEN muestra únicamente los dos links de módulo — cero links de gestión de fuentes,
   usuarios o roles y permisos
-- _Verificacion vitest:_ `test_sidebar_module_links_render_for_recognized_role: both module links render, and ONLY the two modules (D1: no /sources entry)` (`AppSidebarClient.test.tsx`)
+- _Verificacion vitest:_ `test_sidebar_module_links_render_for_recognized_role`
+  (`AppSidebarClient.test.tsx`)
 
 #### Scenario: un rol no reconocido no ve ningún módulo (fail-closed)
 
 - GIVEN una sesión con memberships pero sin rol reconocido
 - WHEN el sidebar renderiza
 - THEN no muestra ningún link de módulo
-- _Verificacion vitest:_ `test_sidebar_module_links_fail_closed_for_unrecognized_role` (`AppSidebarClient.test.tsx`)
+- _Verificacion vitest:_ `test_sidebar_module_links_fail_closed_for_unrecognized_role`
+  (`AppSidebarClient.test.tsx`)
 
-### Requirement: navbar-topbar-presentation
+#### Scenario: la variante Agente de Soporte también muestra cero destinos de backoffice
+
+- GIVEN un usuario autenticado en una ruta bajo `/chat`
+- WHEN el sidebar renderiza su variante `tipo=Agente de Soporte`
+- THEN muestra la lista de conversaciones, y cero links de gestión de fuentes, usuarios o roles
+  y permisos
+- _Verificacion vitest:_ `test_sidebar_agente_de_soporte_variant_shows_no_backoffice_destinations`
+
+### Requirement: navbar-topbar-presentation (modificado por `figma-conversation-chrome`)
 
 El navbar (`AppTopBar`) MUST NOT tener superficie propia (sin `bg-card`/`border-b`):
 en Figma es transparente sobre el fondo de página, no una banda separada. MUST medir
@@ -129,9 +147,21 @@ de ancho). Desviación deliberada: la instancia real del navbar mide 1572px de a
 dejando 24px a la izquierda pero solo 16px a la derecha, mientras que la región de
 contenido debajo es simétrica 24/24; esa asimetría de 8px se trata como drift del
 archivo de diseño, no como intención, y ambos lados se alinean a 24px aquí — a
-revisar si una medición futura de Figma confirma lo contrario. El bloque de identidad
-(nombre + rol) y el avatar MUST agruparse juntos en el extremo derecho del navbar (no
-distribuidos en extremos opuestos), con el nombre por encima de la línea de rol.
+revisar si una medición futura de Figma confirma lo contrario.
+
+`AppTopBar` MUST aceptar un opcional prop `leftSlot?: React.ReactNode`, renderizado con `mr-auto`
+en el slot (`AppTopBar.tsx`). El bloque de identidad (nombre + rol) y el avatar MUST permanecer
+agrupados juntos en el extremo derecho del navbar vía `justify-end` en el flex container del
+navbar — MUST NOT cambiar a `justify-between`, nombre antes que rol. `justify-between` regresaría
+la corrección del Lote 9 contra Figma `1868:2726` documentada en `AppTopBar.tsx:13-17`: empujaría
+`leftSlot` e el bloque de identidad a extremos opuestos, lo que es exactamente el layout
+"distribuido en extremos opuestos" que este requirement forbids. `mr-auto` en `leftSlot`, combinado
+con `justify-end` en el container, es el mecanismo que permite que exista un left slot mientras el
+bloque de identidad y avatar permanecen agrupados a la derecha.
+
+(Previously: did not mention `leftSlot`; the grouped-at-the-right invariant held because no
+left-side content existed. This slice adds the conversation-title `leftSlot`, so the mechanism
+that keeps the invariant true is now named explicitly.)
 
 #### Scenario: la geometría del navbar se verifica por inspección de diff, no por test automatizado
 
@@ -147,6 +177,14 @@ distribuidos en extremos opuestos), con el nombre por encima de la línea de rol
 - WHEN el navbar renderiza
 - THEN el nombre aparece antes que la línea "Rol: X", ambos alineados a la derecha
 - _Verificacion vitest:_ `renders the name before the role line, in that order` (`UserIdentityBlock.test.tsx`)
+
+#### Scenario: un populated leftSlot mantiene el bloque de identidad y avatar agrupados a la derecha
+
+- GIVEN `<AppTopBar leftSlot={<span>Conversation title</span>} />` con un usuario autenticado
+- WHEN el navbar renderiza
+- THEN el bloque de identidad y avatar permanecen adjacent al extremo derecho, y el flex
+  container del navbar lleva `justify-end`, nunca `justify-between`
+- _Verificacion vitest:_ `test_app_top_bar_left_slot_does_not_regress_justify_end_grouping`
 
 ### Requirement: user-menu-navigation-surface
 
@@ -195,3 +233,272 @@ privilegio — no asumir que sigue siendo correcto mostrarlo a todo rol una vez 
 - WHEN se inspecciona el botón "Cerrar sesión"
 - THEN su clase no contiene `text-destructive` y lleva un icono de salida al final
 - _Verificacion vitest:_ `test_cerrar_sesion_is_neutral_not_destructive (D4): logging out is not a destructive action — neutral colour, trailing exit icon` (`UserMenuClient.test.tsx`)
+
+---
+
+### Requirement: sidebar-agente-de-soporte-variant-renders-conversation-list (agregado por `figma-conversation-chrome`)
+
+Cuando la ruta activa está bajo `/chat`, `AppSidebarClient` MUST renderizar la variante
+`tipo=Agente de Soporte` del sidebar (Figma `1873:18636`/`1080:21062`, layout width 309,
+`AppSidebar.tsx:34`'s existing `w-[309px]`): un icon rail, un separador vertical, y un panel. El
+panel MUST mostrar una etiqueta de sección "AGENTE DE SOPORTE" (uppercase, letter-tracking,
+muted — mismo tratamiento que el header existente "TUS MÓDULOS", `AppSidebar.tsx:43-45`), seguido
+por un control `+ Nueva consulta` en color accent con icono leading plus, enlazando a
+`/chat?new=1`, seguido por la lista de conversaciones originada de `useConversations(activeProjectId)`
+(`chat-query`).
+
+Cada fila de conversación (`ConversationListItem.tsx`, nueva molecule) MUST renderizar el título
+de la conversación truncado a exactamente una línea con ellipsis. La fila cuyo id matching el
+`conversationId` de la ruta actual MUST renderizar como selected, usando el par active existente
+de `AppNav` `bg-accent/20 text-foreground` sobre `bg-card` — el mismo composite ya pinned por el
+live contrast test (`frontend-design-system:116-120`); este requirement introduce ningún token
+nuevo y ningún nuevo caso de contraste.
+
+El panel MUST renderizar su empty state (reutilizando el muted section-label treatment y
+`EmptyQueryState`'s copy register) solo una vez que la lista ha resuelto AND está vacía. MUST NOT
+renderizar el empty state mientras la lista esté loading, y MUST NOT renderizarla antes de que
+`activeProjectId` esté resuelto — un proyecto unresolved es un tercer, distinto state de una
+lista resolved-and-empty.
+
+#### Scenario: la variante Agente de Soporte renderiza en una ruta /chat
+
+- GIVEN la ruta activa es `/chat`
+- WHEN `AppSidebarClient` renderiza
+- THEN muestra el icon rail, el separator, la etiqueta "AGENTE DE SOPORTE", y el control
+  `+ Nueva consulta` enlazando a `/chat?new=1`
+- _Verificacion vitest:_ `test_app_sidebar_client_renders_agente_de_soporte_variant_under_chat_route`
+
+#### Scenario: filas de conversación se truncan a una línea
+
+- GIVEN una conversación con título más largo que el ancho del panel
+- WHEN su fila renderiza
+- THEN el título es una sola línea con ellipsis, nunca wrapping a segunda línea
+- _Verificacion vitest:_ `test_conversation_list_item_truncates_title_to_one_line`
+  (`ConversationListItem.test.tsx`)
+
+#### Scenario: la fila de la conversación activa renderiza como selected
+
+- GIVEN la ruta es `/chat/c-1` y la lista contiene una conversación con id `c-1`
+- WHEN el sidebar renderiza
+- THEN la fila para `c-1` lleva `bg-accent/20 text-foreground` sobre `bg-card`, y ninguna otra
+  fila lo hace
+- _Verificacion vitest:_ `test_conversation_list_item_selected_state_matches_active_conversation_id`
+
+#### Scenario: una lista vacía, resuelta renderiza el empty state
+
+- GIVEN `useConversations` ha resuelto con cero conversaciones para el proyecto activo
+- WHEN el sidebar renderiza
+- THEN el empty state muestra, sin error toast
+- _Verificacion vitest:_ `test_sidebar_renders_empty_state_when_list_resolved_and_empty`
+
+#### Scenario: una lista loading nunca renderiza el empty state
+
+- GIVEN `useConversations` aún está loading (`isLoading: true`)
+- WHEN el sidebar renderiza
+- THEN el empty state no renderiza
+- _Verificacion vitest:_ `test_sidebar_does_not_render_empty_state_while_loading`
+
+#### Scenario: un proyecto activo unresolved es distinto de una lista vacía
+
+- GIVEN `activeProjectId` aún no está resuelto
+- WHEN el sidebar renderiza
+- THEN ni la lista de conversaciones ni el empty state de "cero conversaciones" renderiza como
+  si el proyecto estuviera resolved-and-empty
+- _Verificacion vitest:_ `test_sidebar_distinguishes_unresolved_project_from_empty_conversation_list`
+
+---
+
+### Requirement: app-nav-supports-icon-only-rendering (agregado por `figma-conversation-chrome`)
+
+`AppNav` MUST aceptar un optional icon-only rendering mode (a boolean prop, e.g.
+`iconOnly?: boolean`, defaulting a `false` — el exact behavior de hoy), siguiendo el precedent
+que el archivo ya documenta para sí mismo para los existing `icon` y `orientation` props
+(`AppNav.tsx:7-9`). Cuando esté enabled, `AppNav` MUST ocultar la visible label de cada item
+mientras preserva el item's accessible name, derivado de `NavItem.label` (e.g. vía `aria-label` o
+un visually-hidden label element). La existing `aria-current` exclusivity logic
+(`AppNav.tsx:77-80,96`) MUST ser reutilizada unchanged — este mode MUST NOT duplicarla en un nuevo
+component.
+
+#### Scenario: icon-only mode oculta visible labels pero mantiene el accessible name
+
+- GIVEN `<AppNav items={[{ href: '/chat', label: 'Chat', icon: ChatIcon }]} iconOnly />`
+- WHEN renderiza
+- THEN no hay visible text node que lea "Chat", pero el accessible name del item (queryable vía
+  `getByRole('link', { name: 'Chat' })`) aún resuelve
+- _Verificacion vitest:_ `test_app_nav_icon_only_hides_label_text_but_keeps_accessible_name`
+
+#### Scenario: default rendering es unchanged cuando iconOnly se omite
+
+- GIVEN `<AppNav items={[...]} />` sin el prop `iconOnly`
+- WHEN renderiza
+- THEN visible labels renderan exactamente como antes de este cambio
+- _Verificacion vitest:_ `test_app_nav_default_rendering_unchanged_without_icon_only_prop`
+
+---
+
+### Requirement: navbar-conversation-title-renders-in-left-slot (agregado por `figma-conversation-chrome`)
+
+Cuando la ruta activa es un conversation context (`/chat`, `/chat?new=1`, o `/chat/{id}`),
+`AppTopBarClient` MUST componer un nuevo client organism (e.g. `ConversationTitleClient.tsx`) en
+`AppTopBar.leftSlot`, renderizando la variante `tipo=solo nombre` del navbar (Figma `1873:17397`,
+1572×54): el título de la conversación activa, truncado a una línea. Activando el título (click,
+u `Enter`/`Space` mientras focused — MUST ser keyboard-reachable y MUST exponer un accessible
+name describiendo la rename action) MUST cambiar el navbar a la variante `tipo=editar nombre`,
+especificada por `navbar-inline-rename-commits-on-enter-or-blur-cancels-on-escape` en este delta.
+En una pestaña `?new=1` sin conversación adoptada aún, no renderiza título (nada para renombrar
+hasta que la primer respuesta cree una).
+
+#### Scenario: el título de conversación renderiza en el left slot del navbar
+
+- GIVEN la ruta es `/chat/c-1` y la conversación `c-1` tiene el título "Acordes de guitarra"
+- WHEN el navbar renderiza
+- THEN `AppTopBar.leftSlot` contiene el texto "Acordes de guitarra", truncado a una línea
+- _Verificacion vitest:_ `test_navbar_renders_active_conversation_title_in_left_slot`
+
+#### Scenario: activando el título cambia a edit mode
+
+- GIVEN el navbar mostrando un conversation title en `tipo=solo nombre`
+- WHEN el usuario activa el título (click, o `Enter`/`Space` mientras focused)
+- THEN el navbar cambia a `tipo=editar nombre`, renderizando un editable input pre-filled con el
+  título actual
+- _Verificacion vitest:_ `test_activating_navbar_title_switches_to_edit_mode`
+
+#### Scenario: una conversación fresca, not-yet-created muestra no title
+
+- GIVEN la ruta es `/chat?new=1` y ninguna pregunta ha sido hecha aún
+- WHEN el navbar renderiza
+- THEN `AppTopBar.leftSlot` renderiza ningún conversation title
+- _Verificacion vitest:_ `test_navbar_renders_no_title_before_first_conversation_is_created`
+
+---
+
+### Requirement: conversation-title-fallback-renders-verbatim-english-declared-deviation (agregado por `figma-conversation-chrome`)
+
+**Declared deviation, not a discovered limitation.** Cuando un conversation `title` equals el
+backend's literal fallback string `"Untitled conversation"` (`CONVERSATION_TITLE_FALLBACK`,
+`conversation_title.py:57` — emitted cuando la primer pregunta fue blank o whitespace-only,
+reachable porque `/query` declara `question: str` sin `min_length`), ambas la sidebar row
+(`ConversationListItem`) y el navbar title (`ConversationTitleClient`) MUST renderizar ese string
+verbatim, English word order included, en vez de mirroring it como una translated o re-coined
+Spanish string.
+
+Esto es deliberate: mirroring la constant client-side (matching en la exact string, then swapping
+in Spanish copy) se vería correcto hoy y entonces fallaría silenciosamente el momento en que la
+backend constant cambia, porque el frontend no puede importar una Python constant, así que no
+test puede pintar los dos juntos — una coupling por string equality sin compiler o test
+enforcing it. Renderizar verbatim mantiene una única source of truth, al declared cost de un
+English string surfaceando en una otherwise Spanish UI, en el rare case una blank primer pregunta
+fue nunca mandada — un caso el usuario puede immediately corregir con un rename.
+
+#### Scenario: una conversación con el fallback title renderiza verbatim en el sidebar
+
+- GIVEN una conversación con `title: "Untitled conversation"`
+- WHEN su fila renderiza en `ConversationListItem`
+- THEN el visible text es exactamente "Untitled conversation", no una translated o reworded string
+- _Verificacion vitest:_ `test_conversation_list_item_renders_fallback_title_verbatim_in_english`
+
+#### Scenario: una conversación con el fallback title renderiza verbatim en el navbar
+
+- GIVEN la conversación activa tiene `title: "Untitled conversation"`
+- WHEN el navbar's `tipo=solo nombre` variant renderiza
+- THEN el visible text es exactamente "Untitled conversation"
+- _Verificacion vitest:_ `test_navbar_conversation_title_renders_fallback_title_verbatim_in_english`
+
+---
+
+### Requirement: navbar-inline-rename-commits-on-enter-or-blur-cancels-on-escape (agregado por `figma-conversation-chrome`)
+
+La variante `tipo=editar nombre` del navbar (Figma `1875:20292`, 1572×54: un bordered input con
+text cursor, sin confirm/cancel buttons) MUST ser built en la shared `components/ui/text-field.tsx`
+primitive. Presionando `Enter` o blur del input MUST commit la edit vía `useRenameConversation`
+(`PATCH /projects/{pid}/conversations/{cid}`, `chat-query`). Presionando `Escape` MUST cancelar
+la edit y revert a `tipo=solo nombre` con el pre-edit title, sin mandar una request. Submitting
+un empty o whitespace-only title MUST cancelar la edit el same way Escape lo hace — MUST NOT ser
+mandado al servidor (el endpoint responde 422 para ello, `schemas/conversations.py:153-158`, y un
+422 el usuario no puede interpretar es peor que un silent no-op). El input MUST cap a 80
+caracteres, mirroring `CONVERSATION_TITLE_MAX_LEN` (`conversation_title.py:41`), así un pasted
+long title nunca puede producir una request el endpoint itself rechazaría.
+
+**Declared consequence, not a bug to fix.** Un committed rename executa `UPDATE conversations SET
+title = :title` (`conversation_repository.py:255`); la tabla `conversations` lleva un `updated_at`
+trigger (migration `20260820_0001`), y el sidebar list ordena por `updated_at DESC`. Un rename
+por lo tanto cuenta como activity a nivel base de datos, y la renamed conversation's row MUST
+mover al top del sidebar list una vez `conversation-mutations-invalidate-sidebar-list-query`
+(`chat-query`) refetch lo. El UI MUST NOT compensar por u suppress ese reordering.
+
+#### Scenario: Enter commitea el rename
+
+- GIVEN el navbar en `tipo=editar nombre` con el input conteniendo "New title"
+- WHEN el usuario presiona `Enter`
+- THEN `useRenameConversation` es llamado con `title: "New title"`, y el navbar retorna a
+  `tipo=solo nombre` mostrando el nuevo título
+- _Verificacion vitest:_ `test_navbar_rename_enter_commits_new_title`
+
+#### Scenario: blur commitea el rename
+
+- GIVEN el navbar en `tipo=editar nombre` con texto editado
+- WHEN el input pierde focus sin presionar `Enter` o `Escape`
+- THEN `useRenameConversation` es llamado con el edited title
+- _Verificacion vitest:_ `test_navbar_rename_blur_commits_edited_title`
+
+#### Scenario: Escape cancelea sin mandar una request
+
+- GIVEN el navbar en `tipo=editar nombre` con texto editado
+- WHEN el usuario presiona `Escape`
+- THEN `useRenameConversation` nunca es llamado, y el navbar reverts a `tipo=solo nombre` con el
+  título original
+- _Verificacion vitest:_ `test_navbar_rename_escape_cancels_without_request`
+
+#### Scenario: un empty title cancelea en vez de ser mandado
+
+- GIVEN el navbar en `tipo=editar nombre` con el input cleared a solo whitespace
+- WHEN el usuario presiona `Enter` o blur del input
+- THEN `useRenameConversation` nunca es llamado, y el navbar reverts a `tipo=solo nombre` con el
+  título original
+- _Verificacion vitest:_ `test_navbar_rename_empty_title_cancels_instead_of_erroring`
+
+#### Scenario: el input capea a 80 caracteres
+
+- GIVEN el navbar en `tipo=editar nombre`
+- WHEN el usuario pasta una string más larga que 80 caracteres
+- THEN el input's value capea a 80 caracteres
+- _Verificacion vitest:_ `test_navbar_rename_input_caps_at_eighty_characters`
+
+#### Scenario: un committed rename mueve la conversación's row al top del sidebar list
+
+- GIVEN una conversación ranked tercera en el sidebar list antes de renaming
+- WHEN el usuario lo renombra y el rename commitea successfully
+- THEN, una vez la invalidated list query refetch, esa conversación's row es ahora primero, y el
+  UI no intenta preservar su prior position
+- _Verificacion vitest:_ `test_committed_rename_reorders_conversation_to_top_of_sidebar_list`
+
+---
+
+### Requirement: chat-module-rail-double-highlight-declared-deviation (agregado por `figma-conversation-chrome`)
+
+**Declared deviation, not a defect to fix in this slice.** En cualquier ruta bajo `/chat`, el
+`sidebar-agente-de-soporte-variant-renders-conversation-list` icon rail MUST renderizar usando el
+mismo module registry y `AppNav` active-match logic como la variante `tipo=inicio`. Porque ambos
+el "Chat" module y un segundo module actualmente share `href: "/chat"` (`modules.ts:48,56`), y
+`aria-current-exclusivity` (`frontend-design-system:396-404`) es un live, 4R-derived requirement
+mandatando que el visual active style mantiene highlighting cada matching item mientras la
+destination match es ambiguous (mientras `aria-current="page"` itself permanece absent de todos
+ellos), el icon rail en `/chat` MUST mostrar ambos module icons en el active visual state — donde
+Figma muestra exactamente uno highlighted.
+
+Este requirement existe para hacer esa divergencia de Figma explícita y attributable, no para
+cambiarla. Este delta MUST NOT alter `aria-current-exclusivity`, `modules.ts`, u `AppNav`'s
+active-match logic para forzar un single highlighted icon — haciendo así dentro de un chrome slice
+silenciosamente revertiría un requirement producido por un prior 4R review. El único requirement-
+compliant fix es per-module routing (distinct hrefs para distinct modules), que es un routing
+change fuera de este slice's scope.
+
+#### Scenario: ambos module icons muestran el active style en /chat
+
+- GIVEN el rail renderizado en ruta `/chat`, con dos modules ambos configurados con
+  `href: "/chat"`
+- WHEN el rail renderiza
+- THEN ambos module icons llevan el active visual style, y ninguno lleva
+  `aria-current="page"`
+- _Verificacion vitest:_ `test_chat_module_rail_shows_both_icons_active_when_hrefs_collide`
+  (re-ejercita `aria-current-exclusivity`'s existente guard contra el nuevo rail, no lo modifica)

@@ -233,3 +233,84 @@ Se extendió `[Unreleased]` agregando "Conversaciones — memoria de consultas p
 - Tasks: #2136
 - Verify-report: proporcionado en la descripción de la tarea (42/42 tasks completadas, lint/typecheck/vitest green, coverage 92.09%)
 - Archive-report: será guardado en Engram como `sdd/figma-conversation-domain/archive-report`
+
+---
+
+## Cambio archivado 4: `figma-conversation-chrome` (slice a — chrome de conversaciones y navegación)
+
+**Capabilities afectadas:**
+- `chat-query` (MODIFIED): 1 requirement REMOVED, 2 requirements MODIFIED, 5 ADDED
+- `frontend-app-shell` (MODIFIED): 0 requirements REMOVED, 2 requirements MODIFIED, 6 ADDED
+
+### Qué se hizo
+
+Dos deltas de spec fueron sincronizados a `openspec/specs/` sin requisitos perdidos:
+
+1. **`chat-query`** — MODIFIED capability:
+   - 1 requirement REMOVED: `new-chat-button-detaches-conversation-transitional-deviation` (desviación transitoria ahora cerrada; preamble anotado para registrar la remoción)
+   - 2 requirements MODIFIED:
+     1. `chat-route-single-column-without-two-pane-layout` — scope ampliado: ambas rutas `chat/page.tsx` Y `chat/[conversationId]/page.tsx`
+     2. `e2e-mock-backend-stubs-conversation-routes` — agregado PATCH stub para renombrado
+   - 5 requirements ADDED:
+     1. `conversation-route-intent-resolves-panel-state` — dinámica `/chat/[id]` + `?new=1` intent
+     2. `chat-composer-drops-new-chat-button` — retira botón; acción moved a sidebar
+     3. `use-conversations-list-hook-for-sidebar` — hook `useConversations(projectId)`
+     4. `use-rename-conversation-hook-commits-title-patch` — hook `useRenameConversation(projectId)` + PATCH
+     5. `conversation-mutations-invalidate-sidebar-list-query` — ambos hooks invalidan query de sidebar
+
+2. **`frontend-app-shell`** — MODIFIED capability:
+   - 0 requirements REMOVED
+   - 2 requirements MODIFIED:
+     1. `sidebar-consultas-shell` — re-scoped: dos variantes (tipo=inicio para rutas no-/chat, tipo=Agente de Soporte para /chat)
+     2. `navbar-topbar-presentation` — agregado leftSlot prop mechanism con `mr-auto` + `justify-end`
+   - 6 requirements ADDED:
+     1. `sidebar-agente-de-soporte-variant-renders-conversation-list` — nuevo sidebar bajo /chat
+     2. `app-nav-supports-icon-only-rendering` — optional `iconOnly` prop en AppNav
+     3. `navbar-conversation-title-renders-in-left-slot` — `ConversationTitleClient` organism en leftSlot
+     4. `conversation-title-fallback-renders-verbatim-english-declared-deviation` — "Untitled conversation" en English, no traducido
+     5. `navbar-inline-rename-commits-on-enter-or-blur-cancels-on-escape` — edit mode con Enter/blur commit, Escape cancel
+     6. `chat-module-rail-double-highlight-declared-deviation` — ambos módulos active en /chat (per-module-routing fuera de scope)
+
+### Notas de archivado (tres cláusulas específicas del delta)
+
+1. ✓ **Preamble rename-history note** — La existente nota de historia fue anotada en el preamble de chat-query (nueva línea 44) para registrar la remoción del requirement (ahora que la condición transitoria se cierra). La cadena de historia es: added (slice b) → renamed (slice b) → REMOVED (figma-conversation-chrome). Historia preservada, no falsificada.
+
+2. ✓ **Dos asides no-normativos de chat-route-single-column-without-two-pane-layout** — El delta fue scoped a solo requirement text y scenarios. Llevados desde el requirement existente: (a) nota de precision sobre mapeo componente-to-test (8 files), y (b) nota sobre cobertura de layout. Ambos preservados en el bloque MODIFIED.
+
+3. ✓ **Language split (English delta merged into Spanish spec)** — Acknowledged en la spec; no resolution intentada. Inconsistencia real registrada para decisión del owner.
+
+### Conteo final
+
+- **Delta chat-query:** 1 REMOVED + 2 MODIFIED + 5 ADDED = 8 cambios a requirements
+- **Spec destino chat-query después del merge:** pasa de 34 a 39 requirements (34 existentes - 1 removido + 5 nuevos)
+- **Delta frontend-app-shell:** 0 REMOVED + 2 MODIFIED + 6 ADDED = 8 cambios a requirements
+- **Spec destino frontend-app-shell después del merge:** pasa de 4 a 10 requirements (4 existentes + 6 nuevos)
+- **Merge verificado:** cada requirement del delta está presente en la spec destino
+
+### CHANGELOG
+
+Se extendió `[Unreleased]` agregando "Diálogos y navegación de conversaciones — chrome del sidebar y navbar (frontend, slice a)" con resumen de capacidades nuevas y retiradas en español.
+
+### Archivos cambiados
+
+- `openspec/specs/chat-query/spec.md` — merge de delta + preamble update
+- `openspec/specs/frontend-app-shell/spec.md` — merge de delta
+- `CHANGELOG.md` — extensión de entrada `[Unreleased]`
+- Folder `openspec/changes/figma-conversation-chrome/` — listo para mover a archive (pending git operation del orchestrator)
+
+### Observación IDs de Engram (para trazabilidad)
+
+- Proposal: (not found — Medio lane, intentional)
+- Spec delta: #2149
+- Design: (not found — Medio lane, no design.md intentional)
+- Tasks: #2150
+- Verify-report: #2161 (PASS WITH WARNINGS, 16/16 requirement ops mapped, zero CRITICAL)
+- Archive-report: será guardado en Engram como `sdd/figma-conversation-chrome/archive-report`
+
+### Verification status (from verify-report #2161)
+
+- Verdict: PASS WITH WARNINGS, Zero CRITICAL
+- Coverage: 92.82 statements / 86.79 branches / 93.84 functions / 94.62 lines (all ≥80%, above baseline)
+- Tests: 696 total / 2 pre-existing skips; 4 pre-existing Playwright failures (control set, zero new)
+- Requirements: 16/16 mapped to real implementation + named tests confirmed via grep
+- Gate integrity: docker up, `KB_REQUIRE_INTEGRATION=1`, no test auto-skip via format_skip_summary
