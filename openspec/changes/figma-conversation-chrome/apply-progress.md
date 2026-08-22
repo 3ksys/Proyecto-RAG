@@ -546,3 +546,302 @@ A background agent dying mid-run leaves work that LOOKS finished: typecheck clea
 checkboxes partly ticked. The missing piece was invisible in every signal except the agent's own
 final sentence. **When an agent fails, do not read its tree state as its verdict** — reconcile the
 checkboxes against the code, and re-run whatever evidence step it announced but never reached.
+
+---
+
+# Apply progress: figma-conversation-chrome — Slice 4 (units 11, 12, 13 — the LAST slice)
+
+Branch: `openspec/slice-a-chrome-conversacion`. Mode: hybrid (openspec `tasks.md` + Engram mirror).
+Strict TDD: enabled. Scope: units 11, 12, 13 ONLY, per the orchestrator's explicit slice boundary.
+Combined with slices 1-3: ALL 13 work units are now complete. Stopped after unit 13 — the full
+suite, coverage, and Playwright suite-wide were explicitly NOT run in this batch; that is the
+orchestrator's gate, run once after this slice.
+
+## Unit 11 — Route wiring (`chat/[conversationId]/page.tsx`, `chat/page.tsx` `?new=1`)
+
+Files: `apps/frontend/app/(app)/chat/[conversationId]/page.tsx` (new),
+`apps/frontend/app/(app)/chat/page.tsx` (modified), `apps/frontend/tests/unit/ChatConversationPage.test.tsx`
+(new), `apps/frontend/tests/unit/ChatPage.test.tsx` (modified).
+
+Design decision recorded (not literally spelled out by tasks.md, needed to implement it): the new
+detail-route page is a SELF-CONTAINED duplicate of `chat/page.tsx`'s auth/project-selector shell
+(same claims -> activeProjectId resolution), not a shared extracted component. This matches this
+unit's own rollback-boundary text verbatim ("Delete the new page; revert the search-param read in
+chat/page.tsx — degrades to slice (b) exactly") — a shared component would leave an orphaned file
+behind a delete-only rollback. The two pages differ ONLY in how each resolves
+`ChatPanel.conversationId`: the route segment (detail page) vs. resume-latest/`?new=1` (bare
+`/chat`).
+
+Per the codebase's established "mock the hook, not the component" convention
+(`AppSidebarClient.test.tsx`/`AppTopBarClient.test.tsx`), both test files spy on
+`useLatestConversation`/`useConversationTurns` (converted from static factory mocks to automock +
+`mockReturnValue`) rather than mocking `ChatPanel` itself, asserting WHICH arguments `ChatPanel`'s
+own tri-state logic received — `ChatPanel`'s tri-state logic itself is not re-tested here (that is
+`ChatPanel.test.tsx`'s job).
+
+| Evidence | Value |
+|---|---|
+| Focused test command (RED) | `npx vitest run tests/unit/ChatConversationPage.test.tsx` (module missing) and `npx vitest run tests/unit/ChatPage.test.tsx` (2 new tests) |
+| RED result | `ChatConversationPage.test.tsx`: 1 failed suite, 0 tests — `Failed to resolve import "@/app/(app)/chat/[conversationId]/page"`. `ChatPage.test.tsx`: 2 failed, 5 passed — `useLatestConversation` called with `"proj-test"` instead of `null` |
+| Focused test command (GREEN, + guards) | `npx vitest run tests/unit/ChatConversationPage.test.tsx tests/unit/ChatPage.test.tsx tests/unit/token-ledger.test.ts tests/unit/no-light-mode-tokens.test.ts tests/unit/token-contrast.test.ts tests/unit/components/text-field.test.tsx` |
+| GREEN result | 6 files passed, 46 tests passed |
+| Runtime harness | N/A — vitest/jsdom, no Docker/live backend |
+| Rollback boundary | Delete `chat/[conversationId]/page.tsx`; revert the `useSearchParams`/ternary diff in `chat/page.tsx` — degrades to slice (b) exactly (tasks.md's own rollback note) |
+
+### A self-inflicted false red, fixed the same way slice 2's was
+
+The first draft of the new/modified docblock comments literally contained the word "search" (in
+"search param") and the literal substring "router.replace" — both banned/matched by this file's
+OWN pre-existing regression tests (`test_chat_page_docblock_does_not_claim_search_capability_at_sources`
+bans `/search/i` in the docblock; my OWN new test bans `/router\.replace/` in the source). Both
+pre-existing/new tests genuinely failed for the WRONG reason (prose, not behaviour) on the first
+run. Read by message, not colour, per the standing rule: reworded to "the `new` URL parameter" and
+"this file performs no client-side URL rewrite", re-ran, both passed for the right reason.
+
+### Mutation 11.3 (mandatory) — run as TWO separate mutations, not one
+
+Per the "when one mutation is asked for, check it covers every path" lesson (unit 10, slice 3): the
+tri-state is implemented across TWO files/branches, so one mutation would leave the other unproven.
+
+**Mutation A — `chat/[conversationId]/page.tsx` (hardcode `conversationId={undefined}` regardless
+of the route param).**
+1. Backup: `cp "app/(app)/chat/[conversationId]/page.tsx" <scratchpad>/chat-conversationId-page.tsx.bak`.
+2. Mutation: `<ChatPanel projectId={activeProjectId} conversationId={conversationId} />` →
+   `conversationId={undefined}`.
+3. Change confirmed: `diff -q` → files differ (exit 1).
+4. Red confirmed: `npx vitest run tests/unit/ChatConversationPage.test.tsx -t
+   "test_conversation_detail_page_passes_route_param_as_conversation_id"` → 1 failed —
+   `useLatestConversation` expected `[null]`, received `["proj-test"]` (both calls) — i.e. the
+   route would silently resume the latest conversation instead of opening `/chat/c-1`'s own.
+5. Revert: `cp <backup> "app/(app)/chat/[conversationId]/page.tsx"`; `diff -q` → exit 0 (byte-identical).
+
+**Mutation B — `chat/page.tsx` (`?new=1` falls through to the same default).**
+1. Backup: `cp "app/(app)/chat/page.tsx" <scratchpad>/chat-page.tsx.bak`.
+2. Mutation: `conversationId={isDetachedNewChat ? null : undefined}` → `conversationId={undefined}`
+   unconditionally.
+3. Change confirmed via `diff -q` (exit 1).
+4. Red confirmed: `npx vitest run tests/unit/ChatPage.test.tsx` → 2 failed, 5 passed — BOTH
+   `test_chat_page_new_param_passes_null_conversation_id_to_chat_panel` and
+   `test_new_param_url_is_not_canonicalized_after_first_answer` failed the same way (`null`
+   expected, `"proj-test"` received); the 5 pre-existing tests were unaffected.
+5. Revert: `cp <backup> "app/(app)/chat/page.tsx"`; `diff -q` → exit 0 (byte-identical).
+
+Post-revert confirmation (both mutations): `npx vitest run tests/unit/ChatConversationPage.test.tsx
+tests/unit/ChatPage.test.tsx tests/unit/token-ledger.test.ts tests/unit/no-light-mode-tokens.test.ts
+tests/unit/token-contrast.test.ts tests/unit/components/text-field.test.tsx` → **6 files passed, 46
+tests passed**.
+
+### Regression (11.4) and type note
+
+`test_chat_page_does_not_import_two_pane_layout_or_documents_sidebar` and
+`test_two_pane_layout_files_and_their_tests_are_deleted` (pre-existing) both still pass, confirmed
+in every run above. No assertion in this unit was rewritten to check `ChatPanel`'s prop TYPE
+specifically (the union already included `null` before this unit, unchanged), so the
+`npm run typecheck`-as-RED-instrument case this task flags did not arise — noted rather than
+silently skipped.
+
+### Coverage-gate note (factual observation, not a deviation)
+
+`vitest.config.ts`'s coverage `include` is `["components/**", "lib/**", "stores/**"]` — `app/**`
+(where both page files in this unit live) is NOT included. The branches added in `chat/page.tsx`
+and the new `chat/[conversationId]/page.tsx` therefore do not count toward the 80% branches gate
+regardless of test coverage, contrary to this batch's instruction that "unit 11 adds route branches
+— cover each" implied a coverage-gate stake. Both branches were tested anyway because tasks.md's
+own 11.1 RED list requires it independent of the coverage technicality — this note only flags that
+the coverage-gate framing doesn't literally bind here.
+
+## Unit 12 — E2E: PATCH stub + rename spec
+
+Files: `apps/frontend/tests/e2e/fixtures/mock-backend.ts` (modified),
+`apps/frontend/tests/e2e/conversation-rename.spec.ts` (new).
+
+### Environment: the documented webServer-timeout workaround, applied and reverted
+
+`playwright.config.ts`'s own `webServer` (`npm run build && npm run start`, 180000ms timeout) was
+not used directly. Workaround applied exactly as recorded from slice (b): `npm run build` (succeeded;
+confirms `/chat/[conversationId]` compiles as `ƒ /chat/[conversationId]`, 897 B / 211 kB First Load
+JS), then `NEXT_PUBLIC_E2E_TEST=true npm run start` in the background (port 3000, confirmed up via
+polling), then `playwright.config.ts`'s `reuseExistingServer` flipped `false` → `true` for the
+duration of the run. Reverted with `cp` from a backup immediately after; `diff -q` → exit 0
+(byte-identical). The background server was then killed by resolving its PID from `netstat -ano`
+(port 3000 owner) and `taskkill //PID <pid> //T //F` — confirmed stopped (`curl` to port 3000
+unreachable afterward).
+
+### A second self-inflicted false red — a stray `*/` inside a JSDoc comment
+
+The spec's first draft literally wrote `` `PATCH /projects/*/conversations/*` `` inside its own
+`/** ... */` header comment. The substring "...projects**/*/**conversations..." contains a literal
+`*/` (the two characters right after "projects"), which is a BLOCK-COMMENT TERMINATOR — it closed
+the JSDoc comment early, and everything after it up to the REAL `*/` was parsed as JavaScript,
+producing `ReferenceError: conversations is not defined` at load time (a parse-time false red, not
+a test failure). Same class of hazard as CLAUDE.md's "never write markdown with backticks from a
+shell string" note, one level down: a glob-style comment example can silently self-terminate a
+block comment. Fixed by rewording to prose ("a PATCH request to the conversation's detail route")
+that never places a bare `*` directly before a `/`; confirmed no other `*/` occurrences via
+`grep -n '\*/'` before rerunning. The SAME check was run against the new
+`tests/unit/helpers/stripComments.ts` (which legitimately discusses `/* ... */` syntax in prose)
+— written with the `*\/` escaped form already established by `token-ledger.test.ts`'s own
+pre-existing comment, confirmed by the same grep to contain only its one real terminator.
+
+| Evidence | Value |
+|---|---|
+| Focused test command (RED, 12.1) | `npx playwright test conversation-rename` (server up, `reuseExistingServer: true`) |
+| RED result | `TimeoutError: page.waitForResponse: Timeout 20000ms exceeded` — reached the point of pressing Enter after filling the rename input, then timed out waiting for the PATCH response (no PATCH branch registered yet); the test correctly navigated, found the rename trigger by role/name, and entered edit mode before failing — confirms the RED is for the right reason, not an earlier setup defect |
+| Focused test command (GREEN, 12.2) | `npx playwright test conversation-rename` (after adding the PATCH branch) |
+| GREEN result | **1 passed** (1.4s) — the spec ACTUALLY RAN, not merely authored |
+| Regression check | `npx playwright test analyst-flow` → 3 failed, 2 passed. All 3 failures are the SAME pre-existing `getByRole("combobox")` defect this batch is explicitly told not to fix/count (guard renders only for `projectIds.length > 1`, the E2E login helper issues one project id) — `mock_backend_intercepts_conversation_get_routes` (GET routes) and `analyst_ve_control_alta_source` still pass, confirming the PATCH addition introduced zero new failures |
+| Runtime harness | Playwright + `mock-backend.ts`; no Docker/live backend — a real `next start` production server, but no database and no FastAPI backend process |
+| Rollback boundary | Revert the PATCH branch in `mock-backend.ts`'s `handleConversationsRequest`; delete `conversation-rename.spec.ts` — fully independent of every other unit |
+
+### Not done: 12.3 (full `npm run test:e2e` control)
+
+Deliberately NOT run in this batch — the orchestrator's explicit instruction for this slice was to
+run targeted tests only and STOP after unit 13, without running the full suite/coverage/Playwright
+suite-wide (that is the orchestrator's own gate, run once after this slice). The FOCUSED
+`analyst-flow.spec.ts` regression check above substitutes for it at unit-12 scope: it confirms no
+new failures and reproduces exactly the documented pre-existing exclusions. `viewer-flow.spec.ts`
+and the rest of the E2E suite were NOT run in this batch — left for the orchestrator's gate.
+
+## Unit 13 — Text-field adoption debt (VER-009, FIXVAL-001/002)
+
+Files: `apps/frontend/components/ui/text-field.tsx` (modified),
+`apps/frontend/tests/unit/helpers/stripComments.ts` (new),
+`apps/frontend/tests/unit/token-ledger.test.ts` (modified),
+`apps/frontend/tests/unit/components/text-field.test.tsx` (modified).
+
+Handled with the extra care the orchestrator's instructions called for: `text-field.test.tsx` is
+one of the four cross-cutting guards every targeted run in this whole change has included, and both
+defects being fixed live INSIDE it.
+
+### FIXVAL-001 — bare `readFileSync` at (former) line 175
+
+Extracted the read-and-check loop body from
+`test_every_legacy_input_entry_actually_has_a_hand_rolled_input` into a named function,
+`checkHasHandRolledInput(relPath)`, so a synthetically-missing path could be exercised directly
+without mutating the shared `LEGACY_INPUT_FILES` array another test also iterates. The extraction
+itself was verified NEUTRAL first (bare `readFileSync`, no try/catch, byte-for-byte the same logic
+just moved) before any fix landed.
+
+| Evidence | Value |
+|---|---|
+| Focused test command (RED) | `npx vitest run tests/unit/components/text-field.test.tsx` |
+| RED result | 1 failed, 11 passed — `expected [Function] to not throw an error but 'Error: ENOENT: no such file or directory, open ...DoesNotExistForFixval001.tsx' was thrown` — reproduces TODAY's exact defect (an uncaught fs exception, not a clean assertion failure) |
+| Focused test command (GREEN) | `npx vitest run tests/unit/components/text-field.test.tsx` (after wrapping the `readFileSync` call in the same try/catch shape as lines 151-157) |
+| GREEN result | 12 passed |
+
+### FIXVAL-002 — comment-blind `/<input/` regex at (former) line 176
+
+Extracted `stripComments` out of `token-ledger.test.ts` (was a local, unexported function) into
+`tests/unit/helpers/stripComments.ts` (exported), matching this repo's established
+`tests/unit/helpers/` convention (`tsxScan.ts`, `jwt.ts`). `token-ledger.test.ts` now imports it;
+the extraction alone (no behaviour change) was verified neutral — `npx vitest run
+tests/unit/token-ledger.test.ts` → 10/10 passed, unchanged from before the extraction. Also
+extracted `hasHandRolledInputInText(content)` inside `text-field.test.tsx` — the text-level core of
+`checkHasHandRolledInput`, mirroring `token-ledger.test.ts`'s own `hasLiveConsumerInText`/
+`hasLiveConsumer` split — so the comment-stripping behaviour could be asserted against a literal
+string instead of a fixture file.
+
+| Evidence | Value |
+|---|---|
+| Focused test command (RED) | `npx vitest run tests/unit/components/text-field.test.tsx` |
+| RED result | 1 failed, 12 passed — `expected true to be false` on a literal string whose only `<input` text lives inside a `//` comment: the bare `/<input/` regex matched it, proving today's guard would treat a comment-only mention as a real hand-rolled input |
+| Focused test command (GREEN, + token-ledger) | `npx vitest run tests/unit/components/text-field.test.tsx tests/unit/token-ledger.test.ts` |
+| GREEN result | 2 files passed, 23 tests passed |
+
+### VER-009 — stale header comment in `text-field.tsx`
+
+Removed the false "`ChatPanel`... remain hand-rolled" claim (its own input has always lived in
+`ChatComposer.tsx` — already established by `test_every_legacy_input_entry_actually_has_a_hand_rolled_input`'s
+own docstring, RELI-006) and added the second real adopter this slice/change introduced:
+`ConversationTitleClient.tsx`'s inline rename input (unit 10, slice 3). Prose-only change; no test
+asserts the header comment's wording, so no RED/GREEN cycle applies here — confirmed the rest of
+the suite (below) stayed green after the edit.
+
+### Guard-still-guards proof (mandatory per this batch's explicit instruction)
+
+Proving the REPAIRED check still catches the ORIGINAL problem class (a `LEGACY_INPUT_FILES` entry
+that renders no real input) — not merely that the new tests pass:
+
+1. Backup: `cp components/molecules/SourceConfigFields.tsx <scratchpad>/SourceConfigFields.tsx.bak`.
+2. Mutation: `sed -i 's/<input/< input/g'` on `SourceConfigFields.tsx` — breaks both of its real
+   `<input` occurrences (a space inserted right after `<`) without touching any other file, so the
+   check has a genuinely non-vacuous real-file target instead of only a synthetic string.
+3. Change confirmed: `diff -q` → files differ (exit 1).
+4. Red confirmed: `npx vitest run tests/unit/components/text-field.test.tsx -t
+   "test_every_legacy_input_entry_actually_has_a_hand_rolled_input"` → 1 failed —
+   `expected [ Array(1) ] to deeply equal []`, received
+   `["components/molecules/SourceConfigFields.tsx (renders no input — the entry asserts nothing)"]`
+   — the exact message the fixed function is supposed to produce for a genuinely vacuous entry.
+5. Revert: `cp <backup> components/molecules/SourceConfigFields.tsx`; `diff -q` → exit 0
+   (byte-identical).
+6. Post-revert confirmation: `npx vitest run tests/unit/components/text-field.test.tsx` → 13 passed.
+
+This demonstrates the try/catch (FIXVAL-001) did not swallow the "renders no input" branch, and the
+`stripComments` call (FIXVAL-002) did not blind the check to a REAL missing `<input>` in production
+code — the guard was fixed without being repaired into vacuity. The OTHER pre-existing guard in this
+file (`test_text_field_primitive_not_imported_by_remaining_legacy_inputs`, the not-imported check)
+was not itself modified by this unit and was not separately re-mutated — its own try/catch (lines
+151-157) was already the PATTERN this unit's fix was mirrored from, unchanged.
+
+### Final consolidated confirmation (unit 13)
+
+`npx vitest run tests/unit/components/text-field.test.tsx tests/unit/token-ledger.test.ts
+tests/unit/no-light-mode-tokens.test.ts tests/unit/token-contrast.test.ts` → **4 files passed, 39
+tests passed**.
+
+## Cross-cutting guards (all three units)
+
+`tests/unit/token-ledger.test.ts`, `tests/unit/no-light-mode-tokens.test.ts`,
+`tests/unit/token-contrast.test.ts`, `tests/unit/components/text-field.test.tsx` were included in
+every targeted vitest run across all three units and passed every time.
+
+## Typecheck
+
+`npm run typecheck` (`tsc --noEmit`) → exit 0, **0 errors**. Run after unit 11 and again after unit
+13 — both clean.
+
+## Final consolidated confirmation (units 11, 12, 13 together — vitest only)
+
+`npx vitest run tests/unit/ChatConversationPage.test.tsx tests/unit/ChatPage.test.tsx
+tests/unit/components/text-field.test.tsx tests/unit/token-ledger.test.ts
+tests/unit/no-light-mode-tokens.test.ts tests/unit/token-contrast.test.ts` → **6 files passed, 48
+tests passed**. Plus unit 12's E2E spec, run separately via Playwright (see above): **1 passed**.
+
+## TDD Cycle Evidence (Strict TDD Mode)
+
+| Task | RED | GREEN | REFACTOR / MUTATION |
+|---|---|---|---|
+| 11.1/11.2 | Confirmed FAIL (module missing; `useLatestConversation` called with the project id instead of `null`) | Confirmed PASS (46 tests, 6 files) | 11.3: TWO mutations (one per file/branch), both confirmed RED then byte-identical revert |
+| 11.4 | N/A (regression, not new RED) | Confirmed the 2 pre-existing `chat-route-single-column` tests still pass | N/A — no type-only rewrite needed this unit |
+| 12.1/12.2 | Confirmed FAIL (`page.waitForResponse` timeout — no PATCH stub) | Confirmed PASS (1 passed, spec actually executed) | No mutation required by tasks.md for this unit; a focused `analyst-flow.spec.ts` regression run substituted for the excluded 12.3 gate |
+| 13.1/13.2 (FIXVAL-001) | Confirmed FAIL (uncaught `ENOENT`) | Confirmed PASS (12 tests) | Guard-still-guards mutation (SourceConfigFields.tsx `<input` removed) confirmed RED with the correct message, then byte-identical revert |
+| 13.3/13.4 (FIXVAL-002) | Confirmed FAIL (`expected true to be false`) | Confirmed PASS (2 files, 23 tests) | Same guard-still-guards mutation above also exercises this path (stripComments applied, still catches the real vacuous file) |
+
+## Timing (wall clock, per unit)
+
+| Unit | Start | End | Duration | Result |
+|---|---|---|---|---|
+| 11 — Route wiring (`chat/[conversationId]`, `?new=1`) + 2 mutations | 20:28:02 | 20:33:27 | 5m25s | Done, GREEN, both mutations evidenced |
+| 12 — E2E PATCH stub + rename spec (incl. build + server start/stop) | 20:33:47 | 20:43:03 | 9m16s | Done, GREEN, spec actually ran (1 passed) |
+| 13 — Text-field debt (FIXVAL-001/002, VER-009) + guard-still-guards mutation | 20:43:18 | 20:49:13 | 5m55s | Done, GREEN, mutation evidenced |
+| **Total (units 11-13)** | 20:28:02 | 20:49:13 | **~21m11s** | 3/3 units complete |
+
+## Explicitly NOT done in this slice (by design, per the orchestrator's instructions)
+
+- Full test suite / `npm run test:coverage` / `npm run lint` / `npm run test:e2e` (full,
+  suite-wide) — deferred to the orchestrator's gate, run once after this slice (tasks.md G.1-G.3).
+  This includes unit 12.3's own control run.
+- `viewer-flow.spec.ts`, `shell-and-home.spec.ts`, `token-storage.spec.ts`, `unauthenticated.spec.ts`
+  — not run in this batch; only `conversation-rename` (new) and `analyst-flow` (regression check)
+  were run via Playwright.
+- VER-005, VER-010, and the stale `textfield-primitive-lands-adoption-deferred` "tres call sites"
+  scenario wording — explicitly OUT of scope per this batch's instructions; not touched.
+- No commit was made — tree left dirty per instructions; the orchestrator commits at the checkpoint.
+
+## Status
+
+13/13 work units complete across all four slices (2, 3, 4, 5 / 6, 7, 1 / 8, 9, 10 / 11, 12, 13) —
+every sub-task `[x]` in `tasks.md` except 12.3 and the full-suite gate section (G.1-G.3), both
+deliberately deferred to the orchestrator's post-slice gate per this batch's explicit instruction.
+Next recommended action: orchestrator runs the full suite/coverage/lint/E2E gate once, then
+`sdd-verify`.

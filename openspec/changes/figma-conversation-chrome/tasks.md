@@ -288,21 +288,22 @@ Independent. Files: `apps/frontend/app/(app)/chat/[conversationId]/page.tsx` (ne
 `apps/frontend/tests/unit/ChatConversationPage.test.tsx` (new),
 `apps/frontend/tests/unit/ChatPage.test.tsx` (modified)
 
-- [ ] 11.1 RED (new only) — `ChatConversationPage.test.tsx`:
+- [x] 11.1 RED (new only) — `ChatConversationPage.test.tsx`:
       `test_conversation_detail_page_passes_route_param_as_conversation_id`,
       `test_chat_detail_page_does_not_import_two_pane_layout_or_documents_sidebar`. Add to
       `ChatPage.test.tsx`: `test_chat_page_new_param_passes_null_conversation_id_to_chat_panel`,
       `test_new_param_url_is_not_canonicalized_after_first_answer`. Run both — confirm FAIL.
-- [ ] 11.2 GREEN — Create `chat/[conversationId]/page.tsx` reading the route param, passing it as
+- [x] 11.2 GREEN — Create `chat/[conversationId]/page.tsx` reading the route param, passing it as
       `ChatPanel.conversationId`. Modify `chat/page.tsx` to read the `new` search param
       (`useSearchParams()`), passing `conversationId={null}` when `new=1`, unchanged (`undefined`,
       resume-latest) otherwise; never call `router.replace` after the panel adopts a server id.
       Rerun — confirm green.
-- [ ] 11.3 MUTATION (mandatory) — Collapse the tri-state: hardcode `conversationId={undefined}`
+- [x] 11.3 MUTATION (mandatory) — Collapse the tri-state: hardcode `conversationId={undefined}`
       regardless of the route param, or make `?new=1` fall through to the same default. Rerun
       11.1's tests — MUST fail red (a collapsed branch silently opens the wrong conversation).
-      Restore.
-- [ ] 11.4 REGRESSION + TYPE NOTE — Confirm the pre-existing
+      Restore. Done as TWO separate mutations (one per file/branch) per the "check every path"
+      lesson — see apply-progress.md.
+- [x] 11.4 REGRESSION + TYPE NOTE — Confirm the pre-existing
       `test_chat_page_does_not_import_two_pane_layout_or_documents_sidebar` and
       `test_two_pane_layout_files_and_their_tests_are_deleted` still pass. If any assertion here is
       rewritten to check `ChatPanel`'s prop TYPE (that `null` stays in its union) rather than
@@ -320,16 +321,18 @@ a new spec. The `frontend-app-shell` delta's own verification tag for the PATCH 
 is this checklist's reading of that reference, flagged rather than silently added, so it is cheap
 to drop if the user disagrees it belongs in this slice.
 
-- [ ] 12.1 RED — Write `conversation-rename.spec.ts`: open a conversation, activate the title,
+- [x] 12.1 RED — Write `conversation-rename.spec.ts`: open a conversation, activate the title,
       rename it, assert a `PATCH /projects/*/conversations/*` request was intercepted and the UI
       shows the new title. Run `npm run test:e2e -- conversation-rename` — confirm FAIL (no PATCH
       route registered in `mock-backend.ts` yet).
-- [ ] 12.2 GREEN — Add a PATCH branch to the existing
+- [x] 12.2 GREEN — Add a PATCH branch to the existing
       `page.route("**/projects/*/conversations/*", ...)` handler in `mock-backend.ts`, returning a
       fixed conversation payload with the new title. Rerun — confirm green.
-- [ ] 12.3 GATE — Run the full `npm run test:e2e` control per `chat-query:668-689`: confirm no NEW
-      failures beyond the 4 pre-existing `analyst-flow`/`viewer-flow` combobox failures (D7) and the
-      2 documented `ChatPanel.test.tsx` skips.
+- [ ] 12.3 GATE — NOT run in this batch, deliberately: the orchestrator runs the full
+      `npm run test:e2e` control once, after this slice (explicit instruction for this batch). A
+      FOCUSED regression check of `analyst-flow.spec.ts` was run instead (see apply-progress.md):
+      confirms the PATCH addition introduces no new failures, and reproduces exactly the 3
+      pre-existing combobox failures this task already excludes from scope.
 
 ## Unit 13 — Text-field adoption debt: VER-009, FIXVAL-001/002
 
@@ -340,20 +343,20 @@ Files: `apps/frontend/components/ui/text-field.tsx` (modified),
 `apps/frontend/tests/unit/token-ledger.test.ts` (modified),
 `apps/frontend/tests/unit/components/text-field.test.tsx` (modified)
 
-- [ ] 13.1 RED (FIXVAL-001) — Add a case asserting a synthetically-missing `LEGACY_INPUT_FILES`
+- [x] 13.1 RED (FIXVAL-001) — Add a case asserting a synthetically-missing `LEGACY_INPUT_FILES`
       entry reports a clean assertion failure, not an uncaught fs exception (mirroring the
       try/catch already at `text-field.test.tsx:151-157`). Run — confirm today's bare
       `readFileSync` at line 175 throws uncaught instead of failing cleanly.
-- [ ] 13.2 GREEN (FIXVAL-001) — Wrap line 175's `readFileSync` in the same try/catch pattern as
+- [x] 13.2 GREEN (FIXVAL-001) — Wrap line 175's `readFileSync` in the same try/catch pattern as
       151-157. Rerun — confirm green.
-- [ ] 13.3 RED (FIXVAL-002) — Extract `stripComments` out of `token-ledger.test.ts:67` into new
+- [x] 13.3 RED (FIXVAL-002) — Extract `stripComments` out of `token-ledger.test.ts:67` into new
       `tests/unit/helpers/stripComments.ts` (exported). Add a case with a literal string containing
       `<input` only inside a comment, asserting the vacuous-check ignores it. Run — confirm it
       fails today (the bare regex at line 176 matches inside comments).
-- [ ] 13.4 GREEN (FIXVAL-002) — Apply `stripComments(content)` before the regex test at line 176;
+- [x] 13.4 GREEN (FIXVAL-002) — Apply `stripComments(content)` before the regex test at line 176;
       update `token-ledger.test.ts` to import the extracted helper instead of its local copy. Rerun
       both files — confirm green.
-- [ ] 13.5 — Update the `text-field.tsx` header comment (VER-009): remove the stale "`ChatPanel`...
+- [x] 13.5 — Update the `text-field.tsx` header comment (VER-009): remove the stale "`ChatPanel`...
       remain hand-rolled" claim (already false — `ChatPanel`'s input lives in `ChatComposer`) and
       note the second real adopter this slice adds (`ConversationTitleClient`'s rename input).
 
