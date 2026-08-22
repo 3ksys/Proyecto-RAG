@@ -22,6 +22,34 @@ import { makeJwt } from "@/tests/unit/helpers/jwt";
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
   usePathname: () => "/chat",
+  // The shell now reads the `?new=1` intent, so the mock must export this or the
+  // whole layout throws on mount rather than failing an assertion.
+  useSearchParams: () => new URLSearchParams(),
+}));
+
+// The sidebar gained a REAL `useQuery` when the conversation list landed, so any
+// test that mounts the shell needs it stubbed or it throws "No QueryClient set".
+// Stubbing the hook is preferred over wrapping in a provider: this file tests the
+// shell's composition, not data fetching.
+vi.mock("@/lib/api/useConversations", () => ({
+  useConversations: () => ({ data: [], isLoading: false, isError: false }),
+}));
+
+// The navbar's conversation title resolves the active conversation through a second
+// real query, so the shell needs BOTH stubbed. Found by running the full suite: the
+// targeted runs never mounted the layout, which is exactly the blind spot a
+// per-slice targeted set has.
+vi.mock("@/lib/api/useLatestConversation", () => ({
+  useLatestConversation: () => ({ data: null, isLoading: false, isError: false }),
+}));
+
+// And a third: the inline-rename mutation calls `useQueryClient` internally, so it
+// throws on mount too. Three stubs rather than a real provider keeps this a
+// composition test that never touches the network — but note the fragility: a fourth
+// query in the shell breaks this file again. If that happens, wrap in a provider
+// instead of adding a fourth stub.
+vi.mock("@/lib/api/useRenameConversation", () => ({
+  useRenameConversation: () => ({ mutate: () => {}, isPending: false }),
 }));
 
 // Import AFTER the mock is set up
@@ -55,7 +83,7 @@ describe("app/(app)/layout — shell", () => {
     // No sidebar wordmark, no topbar identity, no page content — AuthGuard wraps
     // the WHOLE shell, so status !== 'authed' renders null/spinner for everything.
     expect(screen.queryByRole("img", { name: "Tekiio" })).not.toBeInTheDocument();
-    expect(screen.queryByText("TUS MÓDULOS")).not.toBeInTheDocument();
+    expect(screen.queryByText("AGENTE DE SOPORTE")).not.toBeInTheDocument();
     expect(screen.queryByTestId("protected-content")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("button", { name: /abrir menú de usuario/i })
@@ -72,7 +100,13 @@ describe("app/(app)/layout — shell", () => {
     );
 
     expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
-    expect(screen.getByText("TUS MÓDULOS")).toBeInTheDocument();
+    // This file mocks `usePathname` as "/chat", and the sidebar now switches variant
+    // by pathname: /chat renders `tipo=Agente de Soporte`, whose section label is
+    // "AGENTE DE SOPORTE". "TUS MÓDULOS" belongs to the inicio variant. The modules
+    // themselves are still present on /chat — they render in the icon rail with their
+    // labels visually hidden — so asserting the section label of the variant this
+    // pathname actually produces is the honest chrome check.
+    expect(screen.getByText("AGENTE DE SOPORTE")).toBeInTheDocument();
     expect(screen.getByTestId("protected-content")).toBeInTheDocument();
   });
 });
