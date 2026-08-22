@@ -230,9 +230,9 @@ is a FAILURE of that task, not a caveat.
 > gaps found (M3(b) kills nothing; M3(a) kills with a different failure shape
 > than predicted), and revert verification. U3 is NOT started.
 
-## Phase 3 (U3) — the destructive-route authorization guard
+## Phase 3 (U3) — the destructive-route authorization guard — DONE (2026-08-22)
 
-- [ ] 3.1 New unit file `tests/unit/test_destructive_route_authorization.py` with
+- [x] 3.1 New unit file `tests/unit/test_destructive_route_authorization.py` with
       `test_conversation_delete_is_the_only_destructive_route_authorized_with_action_read` and
       `test_destructive_route_guard_reports_the_offending_routes`. Walk each route's dependency tree
       with the technique already used by `tests/unit/test_require_dependency.py:512`
@@ -241,17 +241,17 @@ is a FAILURE of that task, not a caveat.
       every other authorizes with `Action.DELETE` (`delete_source`, `api/routers/sources.py`
       **:1100-1103**). The failure message MUST **enumerate the offending routes**, not count them.
       **No DB, no container** — by spec mandate, same reasoning as `test_alembic_has_exactly_one_head`.
-- [ ] 3.2 **Non-vacuity without a mutation**: the guard passes on first run by construction, so its
+- [x] 3.2 **Non-vacuity without a mutation**: the guard passes on first run by construction, so its
       proof is its own second scenario — a fixture app carrying a second `DELETE` route authorized
       with `Action.READ` MUST make it fail. Record that failure message.
-- [ ] 3.3 **RED → GREEN (integration)** in `tests/integration/test_conversation_endpoints.py`:
+- [x] 3.3 **RED → GREEN (integration)** in `tests/integration/test_conversation_endpoints.py`:
       `test_delete_own_conversation_with_viewer_role_returns_204` and
       `test_analyst_created_conversation_is_deletable_by_its_owner` — the exact capability
       `Action.READ` preserves and `Action.DELETE` would have destroyed. No production change expected.
 
-## Phase 4 (U4) — the `/query` race: 410 terminal vs 409 retryable
+## Phase 4 (U4) — the `/query` race: 410 terminal vs 409 retryable — DONE (2026-08-22)
 
-- [ ] 4.1 **RED (integration)** in `tests/integration/test_query_persists_turn.py`, two connections
+- [x] 4.1 **RED (integration)** in `tests/integration/test_query_persists_turn.py`, two connections
       with an explicit interleave: `test_query_returns_410_when_conversation_is_deleted_during_generation`
       (A probes `find_own` → B deletes and **commits** → A inserts its turn ⇒ **410**, never 500 or
       200; no row left in either table) and
@@ -260,32 +260,52 @@ is a FAILURE of that task, not a caveat.
       `FOR UPDATE`: the gate blocks on the in-flight `/query`'s FK `FOR KEY SHARE`, so statement 2
       then sees and removes that turn and the caller gets **204, not 409**. This second test is not
       in the delta's scenario list; a scenario list is not exhaustive, and it is the only reliable
-      executioner for M2 (see the protocol caveat).
-- [ ] 4.2 **RED (unit)** — `test_query_conflict_and_gone_are_distinguishable` (different
+      executioner for M2 (see the protocol caveat). **Renamed** the first test to
+      `test_query_persistence_raises_conversation_vanished_when_deleted_during_generation` — see
+      `apply-progress.md` for why (repository-level, not HTTP-level; the HTTP mapping moved to a
+      DEDICATED handler, see 4.3's deviation).
+- [x] 4.2 **RED (unit)** — `test_query_conflict_and_gone_are_distinguishable` (different
       problem+json `type`, so the client can decide whether to retry),
       `test_openapi_documents_410_gone_on_post_query` (410 documented with its terminality note
       beside the existing 409), `test_delete_conversation_translates_fk_violation_to_409_not_500`.
-- [ ] 4.3 **GREEN** — `ConversationVanishedError` in `ports/conversation_repository_port.py` (SQLSTATE
-      23503 on the composite FK); in `.../postgres/conversation_repository.py` add
-      `_FK_VIOLATION_SQLSTATE = "23503"` mirroring `_UNIQUE_VIOLATION_SQLSTATE` (**:87**) and raise it
-      from `insert_message` (**:329-369**, beside the existing `_is_unique_violation` branch), plus a
-      23503 → 409 translation on the delete path; in `api/routers/query.py` add
-      `except ConversationVanishedError → HTTPException(410)` next to the existing 409 at
-      **:330-342** and the 410 response entry beside **:175**. `touch()`'s documented
-      "`False` is unreachable by construction" stays true and MUST NOT be reworded.
-- [ ] 4.4 **MUTATION M2** and **MUTATION M5 (two directions)** — see protocol.
+      **Plus one test not in this plan**, added to close a gap the plan did not anticipate (see
+      `apply-progress.md`): `test_conversation_vanished_error_maps_to_410_with_a_type_distinct_from_409`
+      in `tests/unit/test_rfc7807_handlers.py`.
+- [x] 4.3 **GREEN, with a DEVIATION** — `ConversationVanishedError` in
+      `ports/conversation_repository_port.py` (SQLSTATE 23503 on the composite FK); in
+      `.../postgres/conversation_repository.py` added `_FK_VIOLATION_SQLSTATE = "23503"` mirroring
+      `_UNIQUE_VIOLATION_SQLSTATE` and raised it from `insert_message` (beside the existing
+      `_is_unique_violation` branch) and from `delete_own`'s parent-delete statement (23503 → 409 on
+      the delete path). **DEVIATION from this task's literal words, reported plainly**: `api/routers/
+      query.py` does **NOT** catch `ConversationVanishedError` inline with a bare
+      `HTTPException(410)`. A bare `HTTPException` is *always* forced to `type="about:blank"` by
+      `_http_exception_handler`, and the spec's own scenario ("409 y 410 son distinguibles") requires
+      the two bodies to carry a DIFFERENT `type`, not merely a different `status` — so a bare
+      `HTTPException(410)` would satisfy the status-code half of the requirement and silently fail
+      the `type` half. Fixed by giving `ConversationVanishedError` a DEDICATED, globally-registered
+      handler in `api/error_handlers.py` (mirroring the existing `DuplicateSourceNameError` /
+      `StaleOverwriteConflictError` precedent), which `POST /query` reaches by **not** catching the
+      exception at all, while `api/routers/conversations.py`'s DELETE handler catches the SAME
+      exception class inline first and maps it to 409 — consuming it before it would ever reach the
+      410 handler. The 410 response entry was still added to `responses={}` exactly as this task
+      says. `touch()`'s documented "`False` is unreachable by construction" was NOT reworded.
+- [x] 4.4 **MUTATION M2** and **MUTATION M5 (two directions)** — see `apply-progress.md`. M2's
+      executioner is exactly the reverse-interleave test, as the protocol's own caveat predicted; the
+      forward test stayed green. M5's two runs were re-targeted to match 4.3's deviation (run 1
+      mutates the DEDICATED handler's status in `error_handlers.py`, not an inline clause in
+      `query.py`, which no longer exists) — see `apply-progress.md` for the exact executioners.
 
-## Phase 5 (U5) — the audit line (STATED ASSUMPTION, not a user ruling)
+## Phase 5 (U5) — the audit line (STATED ASSUMPTION, not a user ruling) — DONE (2026-08-22)
 
-- [ ] 5.1 **RED** in `tests/integration/test_conversation_endpoints.py` with a log capture:
+- [x] 5.1 **RED** in `tests/integration/test_conversation_endpoints.py` with a log capture:
       `test_delete_conversation_logs_one_audit_line_with_org_project_id_and_turn_count` (exactly
       **one** INFO line, turn count **2** for a two-turn conversation),
       `test_delete_conversation_audit_line_omits_owner_sub_and_transcript`,
       `test_delete_conversation_gate_miss_emits_no_audit_line`.
-- [ ] 5.2 **GREEN** — one `logger.info` in `api/routers/conversations.py` **after the commit**,
+- [x] 5.2 **GREEN** — one `logger.info` in `api/routers/conversations.py` **after the commit**,
       carrying `org_id`, `project_id`, `conversation_id` and `turns_deleted` (already returned by
       `DeletedConversationRef` from 2.4 — no extra query). Mirrors `delete_source`'s lines.
-- [ ] 5.3 Record the assumption **in the handler docstring**: **the user has NOT ruled on D6.** The
+- [x] 5.3 Record the assumption **in the handler docstring**: **the user has NOT ruled on D6.** The
       line cannot answer *who* — `owner_sub` is what would, and it is barred from projections,
       responses and spans on privacy grounds (module docblock of
       `ports/conversation_repository_port.py`) — and a product persisting user questions may carry a
