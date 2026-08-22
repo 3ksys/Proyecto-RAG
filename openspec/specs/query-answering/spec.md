@@ -15,6 +15,16 @@
 > `query-response-expone-confidence` (disclaimer más fuerte: no es suficiencia de contexto ni
 > validez aritmética). Ver `sdd/tabular-aggregation-guard/archive-report` (Engram) para
 > evidencia completa.
+>
+> **Tercer change que modificó esta capability:**
+> `openspec/changes/query-project-existence-check/specs/query-answering/spec.md`, archivado el
+> 2026-08-22 (fix W8 — el `project_id` fantasma que violaba la FK compuesta recién en el `INSERT`,
+> después de pagar la generación completa). Modificó `router-composition-root-set-tenant-guc-antes-de-retrieval`:
+> agrega un nuevo paso 6 (verificación de existencia de `project_id` contra `projects`, 403 si
+> ausente, ANTES de resolver conversación/retrieval/generación) y renumera los pasos posteriores en
+> uno. El bloque `MODIFIED` reemplaza el requirement completo (10 pasos → 11 pasos; 4 scenarios
+> pre-existentes se conservan + 7 nuevos, 11 total). Ver `sdd/query-project-existence-check/archive-report`
+> (Engram) para evidencia completa.
 
 | Campo | Valor |
 |-------|-------|
@@ -227,21 +237,30 @@ case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
 5. Instanciar los adaptadores por-request sobre esa conexión: `PgVectorRetrievalAdapter(conn)`, el
    lector de formato de fuente (`PostgresSourceFormatReader(conn)`, ya vigente por
    `tabular-aggregation-guard` D2) y el repositorio de conversación.
-6. Si el body trae `conversation_id`, **resolverlo bajo RLS con una lectura barata**: invisible o
+6. **Verificar que `project_id` (del body) existe como fila real en `projects`**, sobre la MISMA
+   conexión ya armada con el GUC del paso 4: `SELECT 1 FROM projects WHERE id = :project_id AND
+   org_id = :org_id` (mismo shape de consulta que ya usa `GET /projects`,
+   `api/routers/projects.py:43-44`). Ausente ⇒ **403**, nada escrito, ANTES de resolver la
+   conversación (paso 7) y ANTES de gastar retrieval y generación — el mismo principio que ya
+   protege el paso de resolución de conversación, aplicado ahora a la existencia del proyecto en sí.
+   Esta verificación corre para las DOS ramas del paso 7 (con y sin `conversation_id`), porque el
+   `project_id` del body se usa en ambas; en la práctica, solo la rama SIN `conversation_id` puede
+   disparar el 403 (ver nota de alcance verificado en el encabezado de este delta).
+7. Si el body trae `conversation_id`, resolverlo bajo RLS con una lectura barata: invisible o
    inexistente ⇒ **404** y **nada escrito**, ANTES de gastar retrieval y generación. Ausente ⇒ no se
    crea nada todavía.
-7. Construir `QueryKnowledgeUseCase(...)` con los ports inyectados.
-8. `await uc.execute(...)`.
-9. **Escrituras, al final de la transacción y en este orden**: si no había `conversation_id`, crear
-   la conversación con el título derivado de la primera pregunta (D8, sin LLM); insertar el turno en
-   `conversation_messages` con `turn_index` siguiente, `question`, `answer` (NULL si no se produjo),
-   `confidence`, `retrieval_agreement`, `sources` y `usage`.
-10. `UPDATE conversations SET updated_at = now() WHERE id = :conversation_id` como **último
+8. Construir `QueryKnowledgeUseCase(...)` con los ports inyectados.
+9. `await uc.execute(...)`.
+10. **Escrituras, al final de la transacción y en este orden**: si no había `conversation_id`, crear
+    la conversación con el título derivado de la primera pregunta (D8, sin LLM); insertar el turno en
+    `conversation_messages` con `turn_index` siguiente, `question`, `answer` (NULL si no se produjo),
+    `confidence`, `retrieval_agreement`, `sources` y `usage`.
+11. `UPDATE conversations SET updated_at = now() WHERE id = :conversation_id` como **último
     statement** de la transacción: un INSERT en la hija **no** dispara el `BEFORE UPDATE` del padre,
     así que sin este *touch* explícito el listado no se ordena por actividad (D9). Ubicarlo al final
     acota la ventana de lock sobre la fila padre, que es la mitigación del riesgo "la transacción
     larga de `/query` pasa de lectura larga a ESCRITURA larga".
-11. Retornar `QueryResponse(...)` con `answer`, `sources`, `status`, `usage`, **los dos** campos de
+12. Retornar `QueryResponse(...)` con `answer`, `sources`, `status`, `usage`, **los dos** campos de
     confianza (`confidence` **y** `retrieval_agreement`, valor idéntico) y ahora `conversation_id` y
     `message_id`.
 
@@ -265,15 +284,17 @@ El router MUST obtener `LLMPort`, `EmbeddingPort` y `SearchPort` via `Depends` (
 el repositorio de conversación MUST instanciarse por-request (no singleton) porque llevan la conexión
 de la txn activa. El campo `org_id` MUST tomarse de los `claims` JWT (nunca del body) y `owner_sub`
 MUST tomarse de `claims.sub` (nunca del body). El campo `project_id` MUST tomarse del body
-(`QueryRequest`).
+(`QueryRequest`), y el paso 6 MUST usar ese mismo `org_id` de `claims` (nunca del body) en su
+verificación de existencia.
 
 MUST reemplazar el stub `not_implemented_until_b5` completamente; ese stub MUST NOT existir en el
 handler definitivo.
 
-(Previamente: la secuencia eran 7 pasos que terminaban en "Retornar `QueryResponse(...)`", sin
-guarda de `sub` vacío, sin resolución de `conversation_id`, sin escritura de turno, sin *touch* del
-padre, y sin nombrar el lector de formato de fuente que `tabular-aggregation-guard` ya había
-cableado entre los pasos 4 y 5.)
+(Previamente: la verificación de existencia del paso 6 no existía. Un `project_id` presente en
+`claims.project_ids` pero ausente de `projects` llegaba sin control hasta el `INSERT` en
+`conversations` [antiguo paso 9, hoy paso 10], donde la foreign key compuesta `(project_id, org_id)`
+lo rechazaba con un 500 emitido DESPUÉS de pagar la generación completa del LLM. La numeración de los
+pasos posteriores al 5 avanzó en uno para dar lugar a esta verificación.)
 
 #### Scenario: POST /query con JWT analyst retorna 200 con answer, sources, confidence y status ok
 
@@ -362,6 +383,18 @@ cableado entre los pasos 4 y 5.)
   conversación afectada
 - **AND** el listado de conversaciones devuelve esa conversación primero
 - _Verificación pytest:_ `test_updated_at_touch_is_the_last_statement_of_the_query_transaction`
+
+#### Scenario: un project_id fantasma se rechaza antes de invocar retrieval o LLM (new)
+
+- **GIVEN** un JWT válido con un `project_id` en `claims.project_ids` que NO existe como fila en
+  `projects` (token vigente para un proyecto borrado o mal aprovisionado)
+- **AND** un fake `LLMPort` cuyo `generate`/`generate_tool` lanzan `AssertionError` si se invocan
+  (mismo mecanismo que `_AggregateFakeLLM`, `test_query_endpoint.py:266-289`) y un spy sobre
+  `PgVectorRetrievalAdapter.semantic_search`
+- **WHEN** `POST /query` con ese `project_id`, probado con y sin `conversation_id`
+- **THEN** HTTP 403 en `application/problem+json`, y ni el LLM ni `semantic_search` fueron invocados
+  en ningún caso (el test no falla por `AssertionError` y el spy queda en `[]`)
+- _Verificación pytest:_ `test_phantom_project_id_rejected_before_retrieval_and_llm`
 
 ---
 

@@ -12,6 +12,20 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+**Confianza en la existencia del proyecto — guardas simétricas frontend/backend**
+
+Cierra **W8**: un `project_id` presente en el JWT (`claims.project_ids`) pero ausente como fila real
+de `projects` ya no llega al `INSERT` de `conversations` — el composition root de `POST /query`
+verifica su existencia (`SELECT 1 FROM projects WHERE id = :project_id AND org_id = :org_id`) ANTES
+de resolver la conversación, invocar retrieval o generar con el LLM, y responde 403 sin escribir
+nada. Antes: 500 genérico por violación de la FK compuesta, emitido **después** de pagar la
+generación completa. En el frontend, `authStore.setSession` ahora valida la FORMA de `project_ids`
+en el mismo límite donde decodifica el JWT (no solo su presencia): normaliza un string único a un
+array de un elemento, y rechaza el token completo (`malformed_token`) si algún elemento no es un
+string o si cualquier elemento — escalar o dentro de un array — está en blanco. Esto cierra la causa
+del lado cliente que podía alimentar ese mismo defecto: sin la guarda, un `project_id` truncado a un
+carácter podía auto-seleccionarse, persistirse, y bloquear toda consulta posterior con 403.
+
 **Conversaciones — borrado duro (hard delete) con aislamiento por proyecto (backend)**
 
 `DELETE /projects/{id}/conversations/{id}` ejecuta borrado duro (sin `deleted_at`) de una conversación propia y todos sus turnos en una transacción única. Responde 204 en éxito, 404 para desconocida/ajena/ya borrada (indistinguible). La implementación incluye: migración `a8b9c0d1e2f3` que concede `DELETE` en `conversations` y `conversation_messages` sin nueva política (la existente `FOR ALL USING` ya lo acota por dos ejes); compuerta de tres ejes con `SELECT … FOR UPDATE` que cierra `(id, project_id, owner_sub+org_id vía RLS)` antes de cualquier destructivo; tres statements ordenados en transacción; 404 levantado **dentro** de `session.begin()` para atomicidad; una línea de auditoría INFO con org_id/project_id/conversation_id/turns_deleted (sin owner_sub, que está barrado de projections por privacidad). Autoriza con `Action.READ`, la única ruta destructiva del backend con ese nivel. El borrado discrimina dos call sites opuestos del mismo `ConversationVanishedError` (410 terminal en `/query`, 409 retryable en el DELETE handler), con docstring que reconcilia ambas semanticas. Cierra W2 parcialmente: no hay DELETE, pero W2 (conversaciones derivadas de fuente borrada, employee offboarding sin admin-visible purge path, source→turn no-cascade) queda narrowed, no closed.
@@ -55,9 +69,11 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 
 ### Changed
 
-**Requirement `post-query` en `api-endpoints`** — amplía payload y salida con `conversation_id` y `message_id`, reconcilia el stub de B3 con la respuesta real de B5.
+**Requirement `post-query` en `api-endpoints`** — amplía payload y salida con `conversation_id` y `message_id`, reconcilia el stub de B3 con la respuesta real de B5; ahora también responde 403 (no 500) si el `project_id` existe en el token pero no en la tabla `projects`, ANTES de invocar retrieval o generación (fix W8, `query-project-existence-check`).
 
-**Requirement `router-composition-root-set-tenant-guc-antes-de-retrieval` en `query-answering`** — expande la secuencia de 7 a 11 pasos, suma guarda de `sub` vacío en borde, resolución de `conversation_id` bajo RLS ANTES de retrieval, y persistencia de turno en la transacción viva con touch explícito del padre.
+**Requirement `router-composition-root-set-tenant-guc-antes-de-retrieval` en `query-answering`** — expande la secuencia de 7 a 12 pasos: guarda de `sub` vacío en borde, verificación de existencia de `project_id` contra `projects` (nuevo paso 6, fix W8), resolución de `conversation_id` bajo RLS ANTES de retrieval, y persistencia de turno en la transacción viva con touch explícito del padre.
+
+**Requirement `jwt-decodificado-a-claims` en `frontend-auth`** — `authStore.setSession` valida la FORMA de `project_ids`, no solo su presencia: normaliza string único a array de 1, rechaza forma inesperada/array con elementos no-string/elemento en blanco (`frontend-claims-shape-guard`).
 
 ### Security
 
@@ -66,6 +82,8 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 - **RLS dual-axis cierre:** un turno sin su conversación es imposible (FK compuesta), un turno ajeno es invisible (política sobre dos ejes), un insert con dueño ajeno es rechazado por `WITH CHECK`.
 - **Boundary guard:** `sub` vacío es 403 antes de abrir transacción, fail-closed que espeja el patrón de `project_id` ausente.
 - **Conversation invisible:** 404 no 403, indistinguible de inexistente, sin oráculo de existencia.
+- **Project existence gate (cierra W8):** un `project_id` presente en el token pero ausente de `projects` responde 403 antes de invocar retrieval o el LLM — ya no llega a la FK compuesta del `INSERT` ni paga generación para terminar en 500. Mismo código de estado que la membresía ausente (`proyecto-invisible-retorna-403`), sin distinguir "no existe" de "no sos miembro" (no existence oracle). Defensa en profundidad medida, no inferida: `projects` es FORCE RLS y el rol de app es `NOBYPASSRLS`, así que el eje `org_id` de la consulta queda re-impuesto por Postgres aunque el SQL lo omitiera.
+- **Frontend `project_ids` shape guard:** `authStore.setSession` rechaza el token completo si `project_ids` no es un string no-vacío ni un array de strings no-vacíos — cierra tanto crashes (`TypeError` en `useCan`, `roleLabel`, `ProjectSelector`) como una clase de bug silencioso (matching por substring, o un `project_id` de un carácter auto-seleccionado y persistido) que el backend nunca ve porque ocurre enteramente en el cliente.
 
 ### Known Issues
 
@@ -73,13 +91,16 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 - **W2** — **NARROWED, NO CLOSED**: borrado de conversación es ahora self-service (nueva ruta DELETE), pero: (1) no hay camino de purga por operador; (2) fuente borrada no cascadea a turnos que la citan; (3) conversaciones de empleado que se fue quedan inalcanzables para cualquier admin bajo RLS. Tres superficies no resueltas.
 - **W7** — conflicto de `turn_index` devuelve 409 con detail opaco; no es reproducible en serie, diferido a paginación por cursor.
 - **H16** — spec cita `NULLIF` como defensa única de `sub` vacío; `CHECK (owner_sub <> '')` la cierra de forma independiente. Cosmético: requirement se cumple; redacción de precisión pendiente.
-- **W8** — un `project_id` presente en los claims pero ausente de `projects` ahora viola la FK compuesta en el `INSERT`, o sea **500 después de pagar la generación completa**, donde antes había 200 sin contexto. Es la modalidad de falla que el defecto de `authStore` del frontend puede provocar desde el cliente.
+- ~~**W8**~~ — **CERRADO** por `query-project-existence-check` + `frontend-claims-shape-guard` (ver headline de arriba). Ya no hay `project_id` fantasma que llegue a la FK compuesta.
 - **S2** — escritura muerta en `api/routers/query.py:253`: `conversation_id` se asigna y se sobrescribe más abajo sin leerse en el medio. Es la única asignación que no proviene de la base, en un archivo cuyos comentarios repiten que el id debe ser siempre el leído de la fila.
 - **S3** — `question` no tiene cota de longitud y ahora se persiste de forma durable **incluso cuando la generación falla**. Cualquier llamador con el rol mínimo puede escribir texto de tamaño arbitrario sin pagar coste de LLM. Clasificado SUGGESTION en el ledger; vale revisar esa clasificación, porque es un vector de abuso de recursos, no sólo una imprecisión.
 - **READ-002** — `ConversationVanishedError` sirve dos significados opuestos (410 terminal en `/query` vs 409 retryable en DELETE handler); necesita docstring largo para reconciliar; una tercera ubicación wired por nombre solo podría equivocar el contrato.
-- **RELI-001** — sin test standing para el `RuntimeError` net que convierte divergencia gate/statement en rollback.
+- **RELI-001** (`conversation-hard-delete`) — sin test standing para el `RuntimeError` net que convierte divergencia gate/statement en rollback.
 - **RELI-002** — sin test de concurrent DELETE-vs-DELETE race.
-- **RESI-003** — sin métrica para generaciones LLM descartadas en el path 410.
+- **RESI-003** (`conversation-hard-delete`) — sin métrica para generaciones LLM descartadas en el path 410.
+- **RELI-001** (`query-project-existence-check`, distinto del RELI-001 de arriba — IDs de ledger no son globalmente únicos entre cambios) — la cláusula `AND org_id = :org_id` del paso 6 de `router-composition-root-set-tenant-guc-antes-de-retrieval` no se puede aislar con ningún test caja-negra: `projects` es FORCE RLS y el rol de app es `NOBYPASSRLS`, así que Postgres re-impone la misma restricción aunque el SQL la omitiera — toda respuesta HTTP es idéntica con o sin la cláusula. Se mantiene como defensa en profundidad documentada en el propio código, no como brecha de cobertura de tests.
+- **RESI-002 residual** (`query-project-existence-check`) — `insert_conversation` no traduce una violación de FK a un error de dominio. Inalcanzable en producto hoy (no existe endpoint self-service de DELETE para `projects`); si la fila desaparece entre el paso 6 y el `INSERT` final, un `IntegrityError` crudo se vuelve 500 con traceback completo vía el handler genérico existente.
+- **RESI-003** (`frontend-claims-shape-guard`, distinto del RESI-003 de arriba) — un token rechazado por la guarda de forma de `project_ids` es invisible para operadores: el rechazo ocurre client-side, antes de cualquier llamada al backend, y el frontend no tiene SDK de error-tracking ni error boundary de React. Preexistente (el camino `missing_claims` tiene el mismo perfil de visibilidad); este cambio agrega una vía más al mismo canal ciego, no crea uno nuevo.
 
 ## [0.12.0] - 2026-08-18
 

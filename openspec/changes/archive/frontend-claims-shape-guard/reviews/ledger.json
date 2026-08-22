@@ -149,15 +149,24 @@
     }
   ],
   "summary": {
+    "counts_are_derived_from_the_findings_array": true,
     "blocker": 0,
     "critical_as_claimed": 3,
     "critical_surviving_verification": 2,
-    "warning_as_claimed": 4,
+    "warning_as_claimed": 5,
+    "by_status": {
+      "fixed": 4,
+      "partially_refuted": 2,
+      "refuted": 1,
+      "info": 1
+    },
     "fixed": 4,
-    "refuted_or_downgraded": 2,
-    "info": 1,
-    "open": 1,
-    "note": "Two of the three CRITICALs came from the same lens and neither survived verification. Both surviving CRITICALs were stale sequence citations -- the recurring dangling-reference pattern -- found by the readability lens, which a risk-only tier selection would not have run."
+    "refuted": 1,
+    "partially_refuted": 2,
+    "open": 0,
+    "effectively_info_after_verification": 4,
+    "note": "CORRECTED. An earlier version of this summary said 'two of the three CRITICALs came from the same lens and neither survived verification'. That is inverted and was my error. The two CRITICALs from the SAME lens (readability: READ-001, READ-002) BOTH survived and were fixed -- they were stale 'step 4b' sequence citations, the recurring dangling-reference pattern. The single CRITICAL that did NOT survive (RESI-001) came from resilience, alone, and was refuted by execution. The same earlier version also carried 'open: 1' after RELI-001 had already been resolved -- a stale count inside the very artifact that records five stale counts being fixed. Counts are now derived from the findings array rather than hand-written, so they cannot drift from it again.",
+    "what_the_tier_bought": "Readability found both surviving CRITICALs. A risk-only tier selection would not have run that lens, so the dangling citations would have shipped. Resilience produced the only two claims that did not survive verification (RESI-001 refuted, RESI-002 refuted on its load-bearing evidence). Precision across the whole review was 4 real findings out of 8 declared; the ~20 min spent disproving two of them is the cost of verifying before touching code, not an argument against the tier."
   },
   "incidents": [
     {

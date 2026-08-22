@@ -12,6 +12,13 @@
 > requirement se transcribe **verbatim** desde su delta de origen, incluidos los blockquotes de
 > reconciliación y todas las líneas `_Verificación pytest:_`.
 >
+> **Cuarto change, agregado al archivar 2026-08-22 — este ya NO es puramente aditivo:**
+> `query-project-existence-check` aportó un bloque `MODIFIED` sobre `post-query` (fix W8 — 403 para
+> `project_id` fantasma, ANTES de invocar retrieval/generación). El delta llegó completo y sin
+> degradación: los 8 scenarios pre-existentes se conservan + 1 nuevo (9 total). Ver fila 3 del mapa
+> de abajo y la sección `RESTAURADO AL ARCHIVAR` para el detalle de esta única excepción a "nada
+> restaurado".
+>
 > Los deltas de `bloque-3-api-ingesta` están redactados en español; los de agosto
 > (`web-source-upload-and-delete`, `sources-debt-paydown`) en inglés. Se preserva el idioma
 > original de cada uno — no se traduce nada al mergear.
@@ -39,7 +46,7 @@
 |---|---|---|---|
 | 1 | `dependency-require-action` | `bloque-3-api-ingesta` | `openspec/changes/bloque-3-api-ingesta/specs/api-endpoints/spec.md:32` |
 | 2 | `post-projects-sources` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:68` |
-| 3 | `post-query` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:106` |
+| 3 | `post-query` | `bloque-3-api-ingesta` → `MODIFIED` por `query-project-existence-check` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:106` → `openspec/changes/query-project-existence-check/specs/api-endpoints/spec.md:25` (403 para `project_id` fantasma; 8 scenarios base conservados + 1 nuevo, 9 total) |
 | 4 | `post-documents-generate` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:130` |
 | 5 | `post-validate-test-case` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:152` |
 | 6 | `proyecto-invisible-retorna-403` | `bloque-3-api-ingesta` | `.../bloque-3-api-ingesta/specs/api-endpoints/spec.md:176` |
@@ -188,7 +195,13 @@ endpoint READ-que-escribe, y para no producir conversaciones fantasma sin turnos
 turno se agrega a esa conversación. Un `conversation_id` invisible bajo RLS —de otro dueño o
 inexistente— MUST responder **404, no 403** (ver `conversacion-invisible-por-rls-responde-404-no-403`
 en `conversation-endpoints`); un `project_id` fuera de `claims.project_ids` sigue respondiendo **403**
-por `proyecto-invisible-retorna-403`, sin cambio.
+por `proyecto-invisible-retorna-403`, sin cambio. Un `project_id` presente en `claims.project_ids`
+**pero AUSENTE como fila real en `projects`** MUST responder también **403**, en
+`application/problem+json`, ANTES de invocar retrieval o generación (fix de W8; ver capacidad
+`query-answering`, requirement `router-composition-root-set-tenant-guc-antes-de-retrieval`, paso 6)
+— mismo código de estado que `proyecto-invisible-retorna-403`, mecanismo distinto (existencia en
+base, no membresía en el token) y misma razón: no crear un oráculo de existencia distinguible entre
+"no sos miembro" y "el proyecto no existe".
 
 **Salida.** `QueryResponse` MUST agregar `conversation_id` y `message_id`, los dos UUID en formato
 string generados por el servidor. MUST seguir emitiendo `answer`, `sources`, `status`, `usage` y
@@ -206,10 +219,10 @@ posibilidad de consultar, una regresión real de producto fijada por escenario e
 impone RLS por `owner_sub`, no el código de aplicación. MUST evaluarse como decisión por la lente de
 review.
 
-(Previamente: `POST /query` declaraba el payload `(question, project_id, top_k)` sin
-`conversation_id`, no devolvía identificadores de conversación ni de turno, y el requirement fijaba
-como contrato de 200 la forma stub de B3 `{"answer": null, "sources": [], "status":
-"not_implemented_until_b5"}`.)
+(Previamente: un `project_id` presente en `claims.project_ids` pero ausente de `projects` no tenía
+ningún control declarado en este contrato — llegaba hasta el `INSERT` en `conversations`, violaba la
+foreign key compuesta `(project_id, org_id)`, y la respuesta era un 500 genérico emitido después de
+pagar la generación completa del LLM.)
 
 > **Reconciliado con design §2.1 (B3.2) — nota histórica, se conserva:** campo `question` (no
 > `query_text`); respuesta con `status: "not_implemented_until_b5"` (no `job_id: null`). El status
@@ -291,6 +304,14 @@ como contrato de 200 la forma stub de B3 `{"answer": null, "sources": [], "statu
 - **THEN** el body trae `confidence == 0.78` y `retrieval_agreement == 0.78`
 - **AND** además `conversation_id` y `message_id`
 - _Verificación pytest:_ `test_post_query_keeps_confidence_and_retrieval_agreement_with_conversation_ids`
+
+#### Scenario: POST /query con project_id fantasma en projects responde 403 y no escribe nada (new)
+
+- **GIVEN** un JWT válido cuyo `project_ids` incluye un `project_id` ausente de `projects`
+- **WHEN** `POST /query` con ese `project_id` y sin `conversation_id`
+- **THEN** HTTP 403 en `application/problem+json`
+- **AND** no se creó ninguna fila en `conversations` ni en `conversation_messages`
+- _Verificación pytest:_ `test_post_query_with_phantom_project_id_returns_403_and_writes_nothing`
 
 ---
 
@@ -557,9 +578,16 @@ The response items of `GET /projects/{project_id}/sources` MUST include a failur
 
 ## RESTAURADO AL ARCHIVAR
 
-**Nada.** Los tres deltas de esta capability son puramente aditivos (`ADDED`), no hay ningún
-bloque `MODIFIED` ni `REMOVED`, y por lo tanto ningún requirement fue sobrescrito ni condensado.
-El merge es la concatenación literal de los 12 requirements en orden de cadena.
+**Nada, para los primeros tres deltas.** Los tres deltas originales de esta capability son
+puramente aditivos (`ADDED`), no hay ningún bloque `MODIFIED` ni `REMOVED` entre ellos, y por lo
+tanto ningún requirement fue sobrescrito ni condensado. Ese merge es la concatenación literal de
+los 12 requirements en orden de cadena.
+
+**Única excepción, agregada al archivar 2026-08-22:** el cuarto change, `query-project-existence-check`,
+sí trae un bloque `MODIFIED` sobre `post-query` (fix W8). El delta llegó **completo y sin
+degradación** — no hubo contenido de la base que perder ni restaurar: los 8 scenarios
+pre-existentes de `post-query` se conservan verbatim y se agrega 1 nuevo (9 total). No aplica
+ninguna restauración porque no hubo nada que el delta omitiera.
 
 ---
 
