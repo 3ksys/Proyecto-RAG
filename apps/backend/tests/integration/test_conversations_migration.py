@@ -1,12 +1,26 @@
-"""Integration tests: migration ``f7a8b9c0d1e2`` — catalogue shape and reversibility.
+"""Integration tests: migrations ``f7a8b9c0d1e2`` and ``a8b9c0d1e2f3`` — catalogue
+shape and reversibility.
 
 Spec: conversation-persistence
   §dos-tablas-con-rls-de-dos-ejes-en-la-misma-migracion
   §fk-compuesta-de-tres-columnas-cierra-los-dos-ejes (catalogue half)
   §updated-at-por-trigger-mas-touch-explicito-del-padre (catalogue half)
   §reversibilidad-de-la-migracion-a-revision-explicita-con-perdida-declarada
+  §migracion-a8b9c0d1e2f3-amplia-el-grant-en-un-privilegio-sin-politica-nueva
+  §borrado-acotado-por-rls-en-los-dos-ejes-verificado-por-comportamiento
+  §el-eje-de-proyecto-no-lo-cubre-rls-y-la-tabla-hija-no-lo-tiene
 Design: Decision 10 (statement order, ``FOR ALL``, no duplicate index, no
 ``DELETE`` grant, no CSV dump)
+
+EXTENDED BY ``conversation-hard-delete`` (U1, 2026-08-21) — ``a8b9c0d1e2f3``
+widens the grant by exactly ``DELETE`` on both tables, on top of
+``f7a8b9c0d1e2``. No new policy, FK, index or column. The most important
+consequence for THIS file: once ``a8b9c0d1e2f3`` exists, ``f7a8b9c0d1e2`` is no
+longer ``head`` — see the fix inside
+``test_conversation_migration_downgrade_removes_everything_and_upgrade_restores``
+below, which used to compare the re-upgraded ``alembic_version`` against a
+hardcoded ``f7a8b9c0d1e2`` and would otherwise fail the moment any migration
+lands on top of it.
 
 Precedent: ``tests/integration/test_vector_persistence.py`` — module-scoped
 container, ``alembic upgrade head``, explicit downgrade target, re-upgrade so the
@@ -46,6 +60,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 import sqlalchemy as sa
+from alembic.script import ScriptDirectory
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from tests.support.postgres_endpoint import (
@@ -70,6 +85,14 @@ _APP_PASSWORD = "mobeats_app_local"  # noqa: S105 - throwaway test container cre
 _REVISION = "f7a8b9c0d1e2"
 _DOWN_REVISION = "e6f7a8b9c0d1"
 
+#: ``conversation-hard-delete`` (U1): the revision directly on top of
+#: ``_REVISION``. Declared separately because, once this file exists on disk,
+#: "head" no longer equals ``_REVISION`` — every assertion below that used to
+#: compare a re-upgraded ``alembic_version`` against ``_REVISION`` had to be
+#: re-checked for that assumption (see the fix on the pre-existing
+#: reversibility test further down).
+_HARD_DELETE_REVISION = "a8b9c0d1e2f3"
+
 #: Objects the migration owns. Enumerated once so "downgrade removes everything"
 #: is a checked list rather than a sampled one.
 _TABLES = ("conversations", "conversation_messages")
@@ -81,10 +104,50 @@ _TRIGGER = "conversations_set_updated_at"
 _TRIGGER_FUNCTION = "conversations_touch_updated_at"
 _ACTIVITY_INDEX = "ix_conversations_owner_activity"
 
+#: The exact column sets ``f7a8b9c0d1e2`` created. ``a8b9c0d1e2f3`` MUST NOT
+#: add to either — used by ``test_conversation_tables_have_no_soft_delete_column``
+#: to catch ANY new column, not merely one literally named ``deleted_at``.
+_EXPECTED_COLUMNS = {
+    "conversations": frozenset(
+        {"id", "org_id", "project_id", "owner_sub", "title", "created_at", "updated_at"}
+    ),
+    "conversation_messages": frozenset(
+        {
+            "id",
+            "org_id",
+            "owner_sub",
+            "conversation_id",
+            "turn_index",
+            "question",
+            "answer",
+            "confidence",
+            "retrieval_agreement",
+            "sources",
+            "usage",
+            "created_at",
+        }
+    ),
+}
+
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+#: The real ``script_location``, resolved absolutely — same technique as
+#: ``test_alembic_single_head.py``: ``ScriptDirectory`` must never resolve a
+#: relative ``alembic.ini`` path against the process CWD.
+_SCRIPT_LOCATION = (
+    _BACKEND_DIR / "src" / "mobeats_kb" / "infrastructure" / "persistence" / "postgres"
+)
 
 ORG_A = str(uuid.uuid4())
 OWNER_A = "auth0|owner-a"
+
+#: A second, REAL organization — used only by the grant-boundary test below. A
+#: bare, unfiltered ``DELETE`` run under ``ORG_A``/``OWNER_A`` must still
+#: affect zero of org B's rows, because RLS rewrites the statement with an
+#: implicit ``WHERE`` the caller never wrote. Nothing else in this module may
+#: seed rows under ``ORG_B``/``OWNER_B`` before that test runs.
+ORG_B = str(uuid.uuid4())
+OWNER_B = "auth0|owner-b"
 
 
 # ---------------------------------------------------------------------------
@@ -129,6 +192,54 @@ async def app_conn(app_engine_url: str) -> AsyncIterator[AsyncConnection]:
     async with engine.connect() as conn:
         yield conn
     await engine.dispose()
+
+
+@pytest.fixture(scope="module")
+async def org_b_seeded_conversation(owner_engine_url: str) -> dict[str, str]:
+    """Seed ONE conversation (+ one turn) for org B, with the OWNER role.
+
+    Module-scoped and shared by the grant-boundary probe below and its
+    survivorship check, so "the rows still exist" is valid regardless of which
+    of the two pytest happens to run first — neither depends on the other's
+    local state, only on this fixture having run once.
+    """
+    project_b = str(uuid.uuid4())
+    conversation_id = str(uuid.uuid4())
+    message_id = str(uuid.uuid4())
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            await _seed_org_project(conn, ORG_B, project_b)
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO conversations (id, org_id, project_id, owner_sub, title) "
+                    "VALUES (:id, :org, :proj, :sub, :title)"
+                ),
+                {
+                    "id": conversation_id,
+                    "org": ORG_B,
+                    "proj": project_b,
+                    "sub": OWNER_B,
+                    "title": "org B's own thread",
+                },
+            )
+            await conn.execute(
+                sa.text(
+                    "INSERT INTO conversation_messages "
+                    "(id, org_id, owner_sub, conversation_id, turn_index, question) "
+                    "VALUES (:id, :org, :sub, :conv, 0, :q)"
+                ),
+                {
+                    "id": message_id,
+                    "org": ORG_B,
+                    "sub": OWNER_B,
+                    "conv": conversation_id,
+                    "q": "org B's own question",
+                },
+            )
+    finally:
+        await engine.dispose()
+    return {"conversation_id": conversation_id, "message_id": message_id}
 
 
 # ---------------------------------------------------------------------------
@@ -440,38 +551,116 @@ async def test_turn_index_unique_constraint_admits_zero(owner_conn: AsyncConnect
 # ---------------------------------------------------------------------------
 
 
-async def test_conversation_delete_is_denied_by_grants(
-    app_conn: AsyncConnection, owner_engine_url: str
+async def test_conversation_delete_is_granted_and_filtered_by_rls(
+    app_conn: AsyncConnection,
+    owner_conn: AsyncConnection,
+    org_b_seeded_conversation: dict[str, str],
 ) -> None:
-    """``mobeats_app`` was granted SELECT, INSERT, UPDATE — and NOT DELETE.
+    """``mobeats_app`` now holds DELETE — RLS, not a privilege denial, scopes it.
 
-    Spec §dos-tablas-con-rls-de-dos-ejes: deletion is out of scope with an open
-    product decision (soft vs hard), and Postgres refusing the statement is a
-    stronger guarantee than a convention nobody re-reads. Precedent:
-    ``test_reconciler_role_policy.py::test_cannot_delete_or_insert``.
+    Renamed from ``test_conversation_delete_is_denied_by_grants``. Spec:
+    conversation-persistence §borrado-acotado-por-rls-en-los-dos-ejes-verificado-por-comportamiento
+      §Scenario: otra organización borra cero filas y las filas sobreviven
 
-    Note this asserts a PRIVILEGE failure ("permission denied"), which is a
-    different mechanism from RLS returning zero rows: a DELETE filtered to zero
-    rows by a policy would succeed with a 0 row count and look identical to a
-    successful no-op.
+    THE MINE THIS TEST DEFUSES. The pre-image ran ``DELETE FROM {table}`` with
+    NO ``WHERE`` under the caller's OWN GUCs, harmless only because the
+    privilege denial aborted the statement first. Once ``DELETE`` is granted,
+    that exact statement destroys every row the caller's own GUC pair owns,
+    and a policy-filtered DELETE that matches nothing still succeeds — so the
+    test would keep passing while doing something catastrophic. This version
+    keeps the statement BARE and UNFILTERED (proving RLS, not application
+    code, is the only thing standing between an unfiltered ``DELETE`` and
+    every row in the table) but runs it under org A's REAL but FOREIGN
+    identity — never org B's own, and never its own seeded rows — so RLS's
+    implicit ``WHERE`` is the only reason zero rows are affected.
+
+    Ends in an explicit ROLLBACK: there is no exception left to abort the
+    transaction, and per the delta this MUST NOT rely on one.
+    """
+    async with app_conn.begin() as txn:
+        await _set_gucs(app_conn, ORG_A, OWNER_A)  # a REAL identity, FOREIGN to org B
+        for table in _TABLES:
+            result = await app_conn.execute(sa.text(f"DELETE FROM {table}"))  # noqa: S608
+            assert result.rowcount == 0, (
+                f"a bare DELETE FROM {table} under a foreign GUC pair affected "
+                f"{result.rowcount} row(s); RLS must filter it to zero"
+            )
+        await txn.rollback()
+
+    remaining = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) FROM conversations WHERE id = :id"),
+            {"id": org_b_seeded_conversation["conversation_id"]},
+        )
+    ).scalar_one()
+    remaining_messages = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) FROM conversation_messages WHERE id = :id"),
+            {"id": org_b_seeded_conversation["message_id"]},
+        )
+    ).scalar_one()
+    assert remaining == 1, "org B's conversation must survive the foreign-GUC probe"
+    assert remaining_messages == 1, "org B's turn must survive the foreign-GUC probe"
+
+
+async def test_inverted_delete_guard_rolls_back_and_leaves_seeded_rows_intact(
+    owner_conn: AsyncConnection, org_b_seeded_conversation: dict[str, str]
+) -> None:
+    """Spec §Scenario: el guard invertido no destruye las filas que sembró.
+
+    Independent of execution order relative to the guard-inversion test above:
+    ``org_b_seeded_conversation`` is module-scoped, so these rows exist whether
+    this test runs before or after it. This is what fails if a regression
+    reintroduces a bare ``DELETE`` under the caller's OWN GUCs — exactly the
+    mine ``GRANT DELETE`` activates.
+    """
+    remaining = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) FROM conversations WHERE id = :id"),
+            {"id": org_b_seeded_conversation["conversation_id"]},
+        )
+    ).scalar_one()
+    remaining_messages = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) FROM conversation_messages WHERE id = :id"),
+            {"id": org_b_seeded_conversation["message_id"]},
+        )
+    ).scalar_one()
+    assert remaining == 1, "org B's seeded conversation must still exist"
+    assert remaining_messages == 1, "org B's seeded turn must still exist"
+
+
+async def test_conversation_delete_privilege_is_granted_on_both_tables(
+    owner_conn: AsyncConnection,
+) -> None:
+    """Spec §Scenario: el privilegio DELETE queda concedido en las dos tablas.
+
+    Pinned to ``a8b9c0d1e2f3``'s OWN ADDED requirement, independent of the
+    composed-grant positive control below (which asserts the current state of
+    all four privileges together).
     """
     for table in _TABLES:
-        with pytest.raises(Exception, match="permission denied|denegado"):
-            async with app_conn.begin():
-                await _set_gucs(app_conn, ORG_A, OWNER_A)
-                await app_conn.execute(sa.text(f"DELETE FROM {table}"))  # noqa: S608
+        row = (
+            await owner_conn.execute(
+                sa.text("SELECT has_table_privilege(:role, :t, 'DELETE')"),
+                {"role": _APP_USER, "t": table},
+            )
+        ).first()
+        assert row is not None and row[0] is True, f"{_APP_USER} must hold DELETE on {table}"
 
 
 async def test_conversation_select_insert_update_are_granted(
     owner_conn: AsyncConnection,
 ) -> None:
-    """The negative above must not pass vacuously: the other three ARE granted.
+    """The composed grant after ``a8b9c0d1e2f3``: all FOUR privileges are held.
 
-    Without this, revoking every privilege by accident would make
-    ``test_conversation_delete_is_denied_by_grants`` pass for the wrong reason.
+    Name kept (pinned, extended never renamed): only the DELETE assertion
+    flips ``False`` → ``True``. Without this, revoking every privilege by
+    accident — or granting a fifth nobody asked for — would make the other
+    tests in this module pass for the wrong reason.
     """
     for table in _TABLES:
-        for privilege in ("SELECT", "INSERT", "UPDATE"):
+        for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
             row = (
                 await owner_conn.execute(
                     sa.text("SELECT has_table_privilege(:role, :t, :p)"),
@@ -479,17 +668,9 @@ async def test_conversation_select_insert_update_are_granted(
                 )
             ).first()
             assert row is not None and row[0] is True, (
-                f"{_APP_USER} must hold {privilege} on {table}"
+                f"{_APP_USER} must hold {privilege} on {table} "
+                f"(SELECT/INSERT/UPDATE from f7a8b9c0d1e2 + DELETE from a8b9c0d1e2f3)"
             )
-        row = (
-            await owner_conn.execute(
-                sa.text("SELECT has_table_privilege(:role, :t, 'DELETE')"),
-                {"role": _APP_USER, "t": table},
-            )
-        ).first()
-        assert row is not None and row[0] is False, (
-            f"{_APP_USER} must NOT hold DELETE on {table} (design deviation C)"
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -594,16 +775,30 @@ async def test_conversation_migration_downgrade_removes_everything_and_upgrade_r
                 )
             ).fetchall()
             assert trg, f"{_TRIGGER} did not come back"
-            # And the stamped revision is THIS one, not merely "some head": if an
-            # unrelated migration lands on top, `upgrade head` would restore the
-            # schema and still leave a different version_num, and the assertions
-            # above would all pass while testing the wrong revision.
+            # And the stamped revision is THE CHAIN'S CURRENT HEAD, not an
+            # arbitrary value: if `upgrade head` silently restored the schema
+            # while landing on a DIFFERENT version_num than the graph's real
+            # tip, the assertions above would all pass while testing the
+            # wrong revision.
+            #
+            # FIX (conversation-hard-delete, U1): this used to hardcode
+            # `_REVISION` (`f7a8b9c0d1e2`) here, which was correct only while
+            # `f7a8b9c0d1e2` WAS head. `a8b9c0d1e2f3` lands directly on top of
+            # it, so a literal `_REVISION` comparison would now fail this
+            # pinned, spec-referenced test on every run — not because
+            # anything is broken, but because the hardcoded expectation went
+            # stale the moment a new migration existed. Resolving the head
+            # dynamically (the same `ScriptDirectory` technique
+            # `test_alembic_single_head.py` uses) fixes this permanently: it
+            # is correct today AND the next time a migration lands on top.
             stamped = (
                 await conn.execute(sa.text("SELECT version_num FROM alembic_version"))
             ).scalar()
-            assert stamped == _REVISION, (
-                f"after re-upgrade the stamped revision must be {_REVISION}, got {stamped!r} — "
-                f"this test targets one specific migration, not whatever the head happens to be"
+            expected_head = ScriptDirectory(str(_SCRIPT_LOCATION)).get_current_head()
+            assert stamped == expected_head, (
+                f"after re-upgrade the stamped revision must be the chain's current head "
+                f"({expected_head!r}), got {stamped!r} — this test targets a precise, known "
+                f"revision, not whatever 'head' happens to mean without checking"
             )
     finally:
         await engine.dispose()
@@ -682,3 +877,270 @@ async def test_conversation_downgrade_loses_persisted_rows_by_design(
                 )
     finally:
         await engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# a8b9c0d1e2f3 — reversibility scoped to the grant alone
+# ---------------------------------------------------------------------------
+
+
+async def test_hard_delete_migration_is_reversible_and_downgrade_revokes_only_delete(
+    owner_engine_url: str,
+) -> None:
+    """Spec §Scenario: la migración es reversible y el downgrade revoca sólo DELETE.
+
+    Deliberately narrower than
+    ``test_conversation_migration_downgrade_removes_everything_and_upgrade_restores``:
+    THIS migration only grants/revokes one privilege, so its reversibility
+    test downgrades ONE step, to ``_REVISION`` (``f7a8b9c0d1e2``), not all the
+    way to ``_DOWN_REVISION`` — and must find the policy, FK and index
+    completely undisturbed throughout, because none of them belongs to this
+    migration. The byte-exact "qual/with_check unchanged" claim, and the
+    project_id/soft-delete column claims, get their OWN dedicated tests below
+    (RED batch B) so their non-vacuity can be proven independently via
+    MUTATION M6.
+    """
+    down = _run_alembic(_REVISION, owner_engine_url)
+    if down.returncode != 0:
+        pytest.fail(
+            f"alembic downgrade {_REVISION} failed:\nSTDOUT:\n{down.stdout}\nSTDERR:\n{down.stderr}"
+        )
+
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            for table in _TABLES:
+                for privilege, expected in (
+                    ("SELECT", True),
+                    ("INSERT", True),
+                    ("UPDATE", True),
+                    ("DELETE", False),
+                ):
+                    row = (
+                        await conn.execute(
+                            sa.text("SELECT has_table_privilege(:role, :t, :p)"),
+                            {"role": _APP_USER, "t": table, "p": privilege},
+                        )
+                    ).first()
+                    got = row[0] if row is not None else None
+                    assert got is expected, (
+                        f"after downgrade to {_REVISION}, {_APP_USER} {privilege} on {table} "
+                        f"must be {expected}, got {got!r}"
+                    )
+            for table, policy in _POLICIES:
+                pol_count = (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT count(*) FROM pg_policies "
+                            "WHERE tablename = :t AND policyname = :p"
+                        ),
+                        {"t": table, "p": policy},
+                    )
+                ).scalar_one()
+                assert pol_count == 1, (
+                    f"downgrading {_HARD_DELETE_REVISION} must not touch the policy {policy} "
+                    f"on {table}"
+                )
+            project_id_cols = (
+                await conn.execute(
+                    sa.text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_name = 'conversation_messages' AND column_name = 'project_id'"
+                    )
+                )
+            ).scalar_one()
+            assert project_id_cols == 0, (
+                f"downgrading {_HARD_DELETE_REVISION} must not touch conversation_messages' columns"
+            )
+            idx_count = (
+                await conn.execute(
+                    sa.text("SELECT count(*) FROM pg_indexes WHERE indexname = :i"),
+                    {"i": _ACTIVITY_INDEX},
+                )
+            ).scalar_one()
+            assert idx_count == 1, (
+                f"downgrading {_HARD_DELETE_REVISION} must not touch {_ACTIVITY_INDEX}"
+            )
+    finally:
+        await engine.dispose()
+
+    up = _run_alembic("head", owner_engine_url)
+    if up.returncode != 0:
+        pytest.fail(f"alembic upgrade head failed:\nSTDOUT:\n{up.stdout}\nSTDERR:\n{up.stderr}")
+
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            for table in _TABLES:
+                for privilege in ("SELECT", "INSERT", "UPDATE", "DELETE"):
+                    row = (
+                        await conn.execute(
+                            sa.text("SELECT has_table_privilege(:role, :t, :p)"),
+                            {"role": _APP_USER, "t": table, "p": privilege},
+                        )
+                    ).first()
+                    assert row is not None and row[0] is True, (
+                        f"after re-upgrade to head, {_APP_USER} must hold {privilege} on {table}"
+                    )
+            stamped = (
+                await conn.execute(sa.text("SELECT version_num FROM alembic_version"))
+            ).scalar()
+            expected_head = ScriptDirectory(str(_SCRIPT_LOCATION)).get_current_head()
+            assert stamped == expected_head, (
+                f"after re-upgrade the stamped revision must be the chain's current head "
+                f"({expected_head!r}), got {stamped!r}"
+            )
+    finally:
+        await engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# a8b9c0d1e2f3 — RED batch B: pure guards, non-vacuous only via MUTATION M6
+#
+# Every assertion below is true BOTH before and after this migration exists,
+# because a8b9c0d1e2f3 never touches a policy, a column, or the trigger. That
+# is the point of the migration (privilege-only) and also why a first-run RED
+# proves nothing here — see the mandatory mutation protocol in tasks.md (M6).
+# ---------------------------------------------------------------------------
+
+
+async def test_hard_delete_migration_adds_no_policy_and_leaves_qual_unchanged(
+    owner_engine_url: str,
+) -> None:
+    """Spec §Scenario: la migración no agrega ni cambia ninguna política.
+
+    Captures ``cmd``/``qual``/``with_check`` at ``_REVISION`` (one migration
+    BEHIND ``a8b9c0d1e2f3``) and again at head, and compares them byte-for-
+    byte. A plain "still exactly one policy" count would already catch
+    MUTATION M6's "add a FOR DELETE policy" (a second row appears); the
+    byte-for-byte qual/with_check comparison is what would ALSO catch a
+    mutation that edited the EXISTING policy's predicate instead of adding a
+    new one.
+    """
+    down = _run_alembic(_REVISION, owner_engine_url)
+    if down.returncode != 0:
+        pytest.fail(f"alembic downgrade {_REVISION} failed:\n{down.stdout}\n{down.stderr}")
+
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    before: dict[str, tuple[str, str, str]] = {}
+    try:
+        async with engine.connect() as conn:
+            for table, _policy in _POLICIES:
+                rows = (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT cmd, qual, with_check FROM pg_policies WHERE tablename = :t"
+                        ),
+                        {"t": table},
+                    )
+                ).fetchall()
+                assert len(rows) == 1, (
+                    f"{table} must carry exactly one policy at {_REVISION}, found {len(rows)}"
+                )
+                before[table] = tuple(rows[0])
+    finally:
+        await engine.dispose()
+
+    up = _run_alembic("head", owner_engine_url)
+    if up.returncode != 0:
+        pytest.fail(f"alembic upgrade head failed:\n{up.stdout}\n{up.stderr}")
+
+    engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.connect() as conn:
+            for table, policy in _POLICIES:
+                rows = (
+                    await conn.execute(
+                        sa.text(
+                            "SELECT cmd, qual, with_check FROM pg_policies WHERE tablename = :t"
+                        ),
+                        {"t": table},
+                    )
+                ).fetchall()
+                assert len(rows) == 1, (
+                    f"{table} must carry exactly one policy at head, found {len(rows)} — a "
+                    f"second policy is exactly what MUTATION M6 (a FOR DELETE policy) would add"
+                )
+                after = tuple(rows[0])
+                assert after == before[table], (
+                    f"{policy}'s (cmd, qual, with_check) changed between {_REVISION} and head: "
+                    f"before={before[table]!r} after={after!r}"
+                )
+                assert after[0] == "ALL", (
+                    f"{policy} must stay FOR ALL (cmd='ALL'), got {after[0]!r}"
+                )
+    finally:
+        await engine.dispose()
+
+
+async def test_conversation_messages_still_has_no_project_id_column(
+    owner_conn: AsyncConnection,
+) -> None:
+    """Spec §Scenario: la tabla hija sigue sin columna project_id.
+
+    Non-vacuous only via MUTATION M6 (add a project_id column to the child).
+    Also re-asserts the FK's three columns, independently of
+    ``test_conversation_messages_composite_fk_has_three_columns`` above: that
+    is a DIFFERENT pinned scenario (§el-eje-de-proyecto-no-lo-cubre-rls-...)
+    and gets its own verification.
+    """
+    columns = (
+        await owner_conn.execute(
+            sa.text(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_name = 'conversation_messages'"
+            )
+        )
+    ).fetchall()
+    names = {row[0] for row in columns}
+    assert "project_id" not in names, (
+        f"conversation_messages must NOT gain a project_id column; found columns: {sorted(names)!r}"
+    )
+
+    fk_rows = (
+        await owner_conn.execute(
+            sa.text(
+                """
+                SELECT (SELECT array_agg(att.attname ORDER BY u.ord)
+                          FROM unnest(con.conkey) WITH ORDINALITY AS u(attnum, ord)
+                          JOIN pg_attribute att
+                            ON att.attrelid = con.conrelid AND att.attnum = u.attnum)
+                FROM pg_constraint con
+                JOIN pg_class rel ON rel.oid = con.conrelid
+                JOIN pg_class ref ON ref.oid = con.confrelid
+                WHERE con.contype = 'f'
+                  AND rel.relname = 'conversation_messages'
+                  AND ref.relname = 'conversations'
+                """
+            )
+        )
+    ).fetchall()
+    assert len(fk_rows) == 1, f"expected exactly one FK to conversations, got {fk_rows!r}"
+    assert list(fk_rows[0][0]) == ["conversation_id", "org_id", "owner_sub"], (
+        f"the FK must stay exactly (conversation_id, org_id, owner_sub), got {fk_rows[0][0]!r}"
+    )
+
+
+async def test_conversation_tables_have_no_soft_delete_column(
+    owner_conn: AsyncConnection,
+) -> None:
+    """Spec §Scenario: el borrado es duro — no hay marca de visibilidad en ninguna de las dos tablas.
+
+    Non-vacuous only via MUTATION M6. Compares against the EXACT column set
+    ``f7a8b9c0d1e2`` created (``_EXPECTED_COLUMNS``), not merely the absence of
+    a column literally named ``deleted_at`` — the delete is HARD by design
+    (rejected soft-delete alternative), and this is a stricter reading of
+    "MUST NOT add any column" than a name-based guess would be.
+    """
+    for table, expected in _EXPECTED_COLUMNS.items():
+        columns = (
+            await owner_conn.execute(
+                sa.text("SELECT column_name FROM information_schema.columns WHERE table_name = :t"),
+                {"t": table},
+            )
+        ).fetchall()
+        names = {row[0] for row in columns}
+        assert names == expected, (
+            f"{table} must have EXACTLY {sorted(expected)!r}; got {sorted(names)!r}. The delete "
+            f"is HARD, not soft — no deleted_at or any other visibility column may appear."
+        )
