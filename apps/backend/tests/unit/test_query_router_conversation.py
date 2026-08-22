@@ -173,9 +173,24 @@ class _TxnRecorder:
         return False  # never suppress — mirrors AsyncSessionTransaction
 
 
-def _make_sm(calls: list[str]) -> Any:
+def _make_sm(calls: list[str], *, project_exists: bool = True) -> Any:
     """Build a sessionmaker mock whose transaction exit is recorded."""
-    conn = MagicMock()  # only ever handed to (patched) adapter constructors
+    # `conn` USED to be inert -- "only ever handed to (patched) adapter
+    # constructors" -- and that comment is what let 18 tests here break silently
+    # when step 4b was added. `/query` now calls `await conn.execute(...)`
+    # DIRECTLY on this connection to verify the project row exists, so a bare
+    # MagicMock raises `TypeError: object MagicMock can't be used in 'await'
+    # expression` before any assertion in this file is reached.
+    #
+    # `project_exists=True` is the right default: every test in this file
+    # exercises a path where the project is present, and the 403 branch has
+    # dedicated integration coverage against a real database. The parameter
+    # exists so that branch is reachable from a unit test too, without another
+    # container round-trip.
+    conn = MagicMock()
+    project_probe = MagicMock()
+    project_probe.first = MagicMock(return_value=(1,) if project_exists else None)
+    conn.execute = AsyncMock(return_value=project_probe)
 
     session = MagicMock()
     session.connection = AsyncMock(return_value=conn)
@@ -220,6 +235,7 @@ async def _call_handler(
     body: Any,
     uc: Any,
     repo: _RecordingRepo,
+    project_exists: bool = True,
 ) -> Any:
     """Invoke the handler with every infrastructure edge patched out."""
     from mobeats_kb.api.routers.query import query_knowledge_base
@@ -237,7 +253,7 @@ async def _call_handler(
         return await query_knowledge_base(
             body=body,
             claims=_make_claims(),
-            sm=_make_sm(calls),
+            sm=_make_sm(calls, project_exists=project_exists),
             llm=MagicMock(),
             fast_llm=MagicMock(),
             embedding=MagicMock(),
@@ -448,6 +464,47 @@ async def test_invisible_conversation_returns_404_before_spending_generation() -
     assert calls[-1] == _TXN_EXIT_ERROR, (
         "the 404 must leave the transaction with an exception, i.e. a ROLLBACK, "
         f"so nothing can be written; got {calls}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The phantom project — 403, before any spend
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_project_that_no_longer_exists_is_a_403_before_generation() -> None:
+    """Step 4b rejects a vanished project BEFORE the LLM is paid for (W8).
+
+    This is the unit-level twin of the integration coverage, and the only fast
+    test of the branch: RBAC confirms `project_id` is in the token's claims, but
+    a token outlives the row it names, so membership at token time is not
+    existence at request time. Without step 4b the composite FK fires at the
+    final INSERT instead -- a 500 AFTER a full generation was already paid for.
+
+    403 and not 404, for the same reason the invisible conversation above is 404
+    and not 403: the response must not become an existence oracle over projects.
+    """
+    from fastapi import HTTPException
+
+    calls: list[str] = []
+    repo = _RecordingRepo(calls, find_own_result=ConversationRef(id=_DB_CONVERSATION_ID))
+    uc = _make_uc(calls, result=_uc_result())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await _call_handler(calls=calls, body=_make_body(), uc=uc, repo=repo, project_exists=False)
+
+    assert exc_info.value.status_code == 403, (
+        f"a vanished project MUST be 403, not {exc_info.value.status_code} -- "
+        f"a 404 would confirm the row is absent rather than merely unreachable"
+    )
+    assert _GENERATE not in calls, (
+        f"the whole point is that the 403 lands BEFORE generation is paid for; got {calls}"
+    )
+    assert _INSERT_CONVERSATION not in calls
+    assert _INSERT_MESSAGE not in calls
+    assert calls[-1] == _TXN_EXIT_ERROR, (
+        f"the 403 must leave the transaction with an exception, i.e. a ROLLBACK; got {calls}"
     )
 
 
