@@ -1,4 +1,4 @@
-"""Integration tests: the three conversation routes over real Postgres and real RLS.
+"""Integration tests: the four conversation routes over real Postgres and real RLS.
 
 Spec: conversation-endpoints
   §guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion (connection-level half)

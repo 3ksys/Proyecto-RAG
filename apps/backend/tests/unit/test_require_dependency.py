@@ -754,7 +754,7 @@ def test_empty_sub_claim_returns_403_before_opening_transaction() -> None:
     matches no row — but the caller would then see a 404 on a conversation that
     really is theirs, or a 500 from a WITH CHECK violation on a write. Neither
     tells the truth. The noisy failure belongs at the edge, in ONE place, so it
-    covers `/query`, the three conversation routes, and every protected endpoint
+    covers `/query`, the four conversation routes, and every protected endpoint
     added later.
 
     Same shape as the treatment `_resolve_project_id` already gives

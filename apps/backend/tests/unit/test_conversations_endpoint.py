@@ -1,4 +1,4 @@
-"""Unit tests: the three conversation routes — contract, bounds, RBAC, GUC order.
+"""Unit tests: the four conversation routes — contract, bounds, RBAC, GUC order.
 
 Spec: conversation-endpoints
   §rutas-de-conversacion-anidadas-bajo-projects
@@ -61,7 +61,7 @@ _STAMP = datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
 _LIST_PATH = f"/projects/{_PROJECT_ID}/conversations"
 _DETAIL_PATH = f"/projects/{_PROJECT_ID}/conversations/{_CONVERSATION_ID}"
 
-#: The OpenAPI path templates the three routes MUST register under.
+#: The OpenAPI path templates the four routes MUST register under.
 _LIST_TEMPLATE = "/projects/{project_id}/conversations"
 _DETAIL_TEMPLATE = "/projects/{project_id}/conversations/{conversation_id}"
 
@@ -285,7 +285,7 @@ def _assert_problem_json(resp: Any, expected_status: int) -> dict[str, Any]:
 
 
 def test_conversation_routes_are_nested_under_projects() -> None:
-    """spec §Scenario: las tres rutas están registradas bajo el prefijo de proyecto.
+    """spec §Scenario: las cuatro rutas están registradas bajo el prefijo de proyecto.
 
     Nesting is MECHANICAL, not aesthetic. ``_resolve_project_id`` reads the
     ``project_id`` from the path or from the JSON body, and a protected route
@@ -348,7 +348,7 @@ def test_conversation_router_is_included_and_documented_in_openapi() -> None:
 
 
 def test_conversation_routes_are_tagged_conversations() -> None:
-    """The tag is what groups the three routes in the generated client and in the docs."""
+    """The tag is what groups the four routes in the generated client and in the docs."""
     from mobeats_kb.api.main import app
 
     paths = app.openapi()["paths"]
@@ -356,6 +356,7 @@ def test_conversation_routes_are_tagged_conversations() -> None:
         (_LIST_TEMPLATE, "get"),
         (_DETAIL_TEMPLATE, "get"),
         (_DETAIL_TEMPLATE, "patch"),
+        (_DETAIL_TEMPLATE, "delete"),
     ):
         tags = paths[path][method].get("tags", [])
         assert "conversations" in tags, f"{method.upper()} {path} tags were {tags!r}"
