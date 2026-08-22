@@ -30,7 +30,17 @@ export interface AppModule {
   label: string;
   /** Card body text. */
   description: string;
-  /** Batch #1: both modules point to /chat (decisión zanjada 7). */
+  /**
+   * Batch #1 pointed BOTH modules at /chat (decisión zanjada 7) because
+   * per-module routing hadn't landed yet. Batch #3 (B.7,
+   * figma-migration-ledger.json batch "B") gives `project-assistant` its own
+   * route (`/project-assistant`) — this is what resolves the double
+   * module-highlight declared deviation (CHANGELOG.md:39,
+   * chat-module-rail-double-highlight-declared-deviation): `AppNav.tsx`'s
+   * `isCurrentPage` exclusivity guard only suppresses `aria-current` when more
+   * than one item matches `activePath`; a distinct href removes the collision
+   * at the source instead of masking it.
+   */
   href: string;
   icon: LucideIcon;
   requires: Action;
@@ -53,7 +63,7 @@ export const MODULE_REGISTRY: AppModule[] = [
     id: "project-assistant",
     label: "Asistente de Proyecto",
     description: "Consultá la información específica de proyectos",
-    href: "/chat",
+    href: "/project-assistant",
     icon: FileText,
     requires: "READ",
   },

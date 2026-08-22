@@ -265,11 +265,21 @@ describe("AppSidebarClient", () => {
     ).toBeInTheDocument();
   });
 
-  it("test_chat_module_rail_shows_both_icons_active_when_hrefs_collide", () => {
-    // Re-exercises aria-current-exclusivity against the new rail — AppNav's own
-    // active-match logic is untouched (chat-module-rail-double-highlight-declared-
-    // deviation). Both batch-1 modules share href "/chat", so on this route both
-    // MUST carry the active visual pair and NEITHER may carry aria-current="page".
+  it("test_chat_module_rail_highlights_exactly_one_module_now_that_hrefs_differ", () => {
+    // REPLACES test_chat_module_rail_shows_both_icons_active_when_hrefs_collide.
+    //
+    // That test pinned `chat-module-rail-double-highlight-declared-deviation`, a
+    // declared divergence from Figma caused by two modules sharing href "/chat".
+    // The requirement named its own only compliant fix -- "per-module routing
+    // (distinct hrefs para distinct modules)" -- and B.7 landed exactly that, so
+    // the collision no longer exists and the old assertion cannot hold. It was
+    // NOT edited to make a build pass: the deviation it documented is gone, which
+    // is why the requirement itself was rewritten in the same change.
+    //
+    // `aria-current-exclusivity` (frontend-design-system:396-404) is untouched and
+    // still governs: at most one nav element may carry aria-current="page". What
+    // changed is that the match is no longer ambiguous, so the support agent now
+    // legitimately claims it instead of exclusivity suppressing it for both.
     mockUsePathname.mockReturnValue("/chat");
     projectStore.getState().setActiveProjectId("p-1");
     mockConversations({ data: [], isLoading: false });
@@ -279,9 +289,11 @@ describe("AppSidebarClient", () => {
 
     const supportLink = screen.getByRole("link", { name: /Agente de Soporte/i });
     const projectLink = screen.getByRole("link", { name: /Asistente de Proyecto/i });
+
     expect(supportLink.className).toMatch(/bg-accent\/20/);
-    expect(projectLink.className).toMatch(/bg-accent\/20/);
-    expect(supportLink).not.toHaveAttribute("aria-current", "page");
+    expect(supportLink).toHaveAttribute("aria-current", "page");
+
+    expect(projectLink.className).not.toMatch(/bg-accent\/20/);
     expect(projectLink).not.toHaveAttribute("aria-current", "page");
   });
 
@@ -331,4 +343,57 @@ describe("AppSidebarClient", () => {
     expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
   });
 
+  // -------------------------------------------------------------------------
+  // B.6/B.7 (figma-migration-ledger.json, batch B "Asistente de Proyecto"): new
+  // tests only — every test above stays exactly as written.
+  // -------------------------------------------------------------------------
+
+  it("test_app_sidebar_client_renders_asistente_de_proyecto_variant_under_its_own_route", () => {
+    mockUsePathname.mockReturnValue("/project-assistant");
+    projectStore.getState().setActiveProjectId("p-1");
+    authenticateWithRecognizedRole("u-12");
+
+    render(<AppSidebarClient />);
+
+    expect(screen.getByText("ASISTENTE DE PROYECTO")).toBeInTheDocument();
+    expect(screen.queryByText("AGENTE DE SOPORTE")).not.toBeInTheDocument();
+  });
+
+  it("test_module_rail_no_longer_double_highlights_now_that_hrefs_differ (B.7 resolves chat-module-rail-double-highlight-declared-deviation)", () => {
+    // Direct evidence the deviation is closed: on /chat, ONLY "Agente de Soporte"
+    // (href /chat) is active; "Asistente de Proyecto" (now href /project-assistant)
+    // is not — and the exclusivity guard can now unambiguously mark the one real
+    // match as aria-current="page", exactly as AppNav.tsx's own header comment
+    // predicted ("this resolves cleanly once ... hrefs diverge").
+    mockUsePathname.mockReturnValue("/chat");
+    projectStore.getState().setActiveProjectId("p-1");
+    mockConversations({ data: [], isLoading: false });
+    authenticateWithRecognizedRole("u-13");
+
+    render(<AppSidebarClient />);
+
+    const supportLink = screen.getByRole("link", { name: /Agente de Soporte/i });
+    const projectLink = screen.getByRole("link", { name: /Asistente de Proyecto/i });
+    expect(supportLink.className).toMatch(/bg-accent\/20/);
+    expect(projectLink.className).not.toMatch(/bg-accent\/20/);
+    expect(supportLink).toHaveAttribute("aria-current", "page");
+    expect(projectLink).not.toHaveAttribute("aria-current");
+  });
+
+  it("test_module_rail_highlights_project_assistant_exclusively_on_its_own_route", () => {
+    // Mirror of the previous test on the OTHER route: proves the fix is symmetric,
+    // not a one-sided patch that only happens to look right on /chat.
+    mockUsePathname.mockReturnValue("/project-assistant");
+    projectStore.getState().setActiveProjectId("p-1");
+    authenticateWithRecognizedRole("u-14");
+
+    render(<AppSidebarClient />);
+
+    const supportLink = screen.getByRole("link", { name: /Agente de Soporte/i });
+    const projectLink = screen.getByRole("link", { name: /Asistente de Proyecto/i });
+    expect(projectLink.className).toMatch(/bg-accent\/20/);
+    expect(supportLink.className).not.toMatch(/bg-accent\/20/);
+    expect(projectLink).toHaveAttribute("aria-current", "page");
+    expect(supportLink).not.toHaveAttribute("aria-current");
+  });
 });

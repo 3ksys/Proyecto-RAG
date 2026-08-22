@@ -25,16 +25,32 @@ function makeClaims(overrides: Partial<Claims> = {}): Claims {
 }
 
 describe("MODULE_REGISTRY", () => {
-  it("declares exactly the two batch #1 modules, both requiring READ and pointing to /chat", () => {
+  it("declares exactly the two modules, both requiring READ", () => {
     expect(MODULE_REGISTRY).toHaveLength(2);
     for (const mod of MODULE_REGISTRY) {
       expect(mod.requires).toBe("READ");
-      expect(mod.href).toBe("/chat");
     }
     expect(MODULE_REGISTRY.map((m) => m.id).sort()).toEqual([
       "project-assistant",
       "support-agent",
     ]);
+  });
+
+  // B.7 (figma-migration-ledger.json, batch B "Asistente de Proyecto"): batch #1
+  // pointed BOTH modules at /chat (decisión zanjada 7) because per-module routing
+  // hadn't landed yet. This test replaces the old batch #1 assertion ("both...
+  // pointing to /chat") now that project-assistant gets its own route — that is
+  // exactly what resolves the double module-highlight declared deviation
+  // (CHANGELOG.md:39, chat-module-rail-double-highlight-declared-deviation):
+  // AppNav.tsx's `isCurrentPage` exclusivity guard only suppresses `aria-current`
+  // when activePath matches more than one item; giving project-assistant a
+  // distinct href removes the collision at the source instead of masking it.
+  it("test_project_assistant_has_its_own_route_distinct_from_support_agent (B.7)", () => {
+    const supportAgent = MODULE_REGISTRY.find((m) => m.id === "support-agent");
+    const projectAssistant = MODULE_REGISTRY.find((m) => m.id === "project-assistant");
+    expect(supportAgent?.href).toBe("/chat");
+    expect(projectAssistant?.href).toBe("/project-assistant");
+    expect(projectAssistant?.href).not.toBe(supportAgent?.href);
   });
 });
 

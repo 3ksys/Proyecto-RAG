@@ -474,31 +474,43 @@ mover al top del sidebar list una vez `conversation-mutations-invalidate-sidebar
 
 ---
 
-### Requirement: chat-module-rail-double-highlight-declared-deviation (agregado por `figma-conversation-chrome`)
+### Requirement: chat-module-rail-double-highlight-declared-deviation (agregado por `figma-conversation-chrome`, RESUELTO por el chrome del asistente de proyecto)
 
-**Declared deviation, not a defect to fix in this slice.** En cualquier ruta bajo `/chat`, el
-`sidebar-agente-de-soporte-variant-renders-conversation-list` icon rail MUST renderizar usando el
-mismo module registry y `AppNav` active-match logic como la variante `tipo=inicio`. Porque ambos
-el "Chat" module y un segundo module actualmente share `href: "/chat"` (`modules.ts:48,56`), y
-`aria-current-exclusivity` (`frontend-design-system:396-404`) es un live, 4R-derived requirement
-mandatando que el visual active style mantiene highlighting cada matching item mientras la
-destination match es ambiguous (mientras `aria-current="page"` itself permanece absent de todos
-ellos), el icon rail en `/chat` MUST mostrar ambos module icons en el active visual state — donde
-Figma muestra exactamente uno highlighted.
+**DESVIACION RESUELTA.** Este requirement documentaba una divergencia deliberada de Figma: en
+cualquier ruta bajo `/chat`, el icon rail mostraba DOS module icons en estado activo donde Figma
+muestra exactamente uno. La causa era que el modulo "Agente de Soporte" y el modulo "Asistente de
+Proyecto" compartian `href: "/chat"`, y `aria-current-exclusivity`
+(`frontend-design-system:396-404`) — un requirement vivo derivado de un 4R — manda que el estilo
+visual activo siga marcando cada item que matchea mientras el destino sea ambiguo, con
+`aria-current="page"` ausente de todos ellos.
 
-Este requirement existe para hacer esa divergencia de Figma explícita y attributable, no para
-cambiarla. Este delta MUST NOT alter `aria-current-exclusivity`, `modules.ts`, u `AppNav`'s
-active-match logic para forzar un single highlighted icon — haciendo así dentro de un chrome slice
-silenciosamente revertiría un requirement producido por un prior 4R review. El único requirement-
-compliant fix es per-module routing (distinct hrefs para distinct modules), que es un routing
-change fuera de este slice's scope.
+El requirement nombraba su propio unico fix admisible: "per-module routing (distinct hrefs para
+distinct modules)", declarandolo fuera del alcance de aquel slice de chrome. Ese fix ya aterrizo:
+`modules.ts` apunta el modulo de asistente de proyecto a `/project-assistant`, su propia ruta. Los
+hrefs ya no colisionan, el match dejo de ser ambiguo, y el rail marca exactamente un modulo por
+ruta — coincidiendo con Figma.
 
-#### Scenario: ambos module icons muestran el active style en /chat
+`aria-current-exclusivity` NO se modifico, ni tampoco la logica de active-match de `AppNav`, y vale
+entender por que: la exclusividad nunca fue el problema. Estaba haciendo exactamente su trabajo,
+suprimiendo `aria-current` ante un destino ambiguo. Lo que cambio es que el destino dejo de ser
+ambiguo, asi que el Agente de Soporte ahora reclama legitimamente el `aria-current="page"` que la
+exclusividad le suprimia a ambos. Un fix que hubiera tocado la exclusividad para forzar un solo
+icono habria revertido en silencio un requirement producido por un review 4R previo — exactamente
+lo que el texto original prohibia.
 
-- GIVEN el rail renderizado en ruta `/chat`, con dos modules ambos configurados con
-  `href: "/chat"`
+Se conserva el requirement con su ID original en vez de borrarlo, para que cualquier referencia
+siga resolviendo y para que la desviacion quede trazable: existio, estuvo declarada, y se cerro por
+la via que ella misma sanciono.
+
+#### Scenario: exactamente un module icon activo en /chat, ahora que los hrefs difieren
+
+- GIVEN el rail renderizado en ruta `/chat`, con el modulo de soporte en `href: "/chat"` y el de
+  asistente de proyecto en `href: "/project-assistant"`
 - WHEN el rail renderiza
-- THEN ambos module icons llevan el active visual style, y ninguno lleva
+- THEN el module icon de Agente de Soporte lleva el estilo visual activo Y lleva
   `aria-current="page"`
-- _Verificacion vitest:_ `test_chat_module_rail_shows_both_icons_active_when_hrefs_collide`
-  (re-ejercita `aria-current-exclusivity`'s existente guard contra el nuevo rail, no lo modifica)
+- AND el module icon de Asistente de Proyecto NO lleva el estilo visual activo ni
+  `aria-current="page"`
+- _Verificacion vitest:_ `test_chat_module_rail_highlights_exactly_one_module_now_that_hrefs_differ`
+  (reemplaza `test_chat_module_rail_shows_both_icons_active_when_hrefs_collide`, cuya premisa —la
+  colision de hrefs— ya no existe)
