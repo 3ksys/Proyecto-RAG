@@ -87,8 +87,17 @@ _TURN_ROW = (
 
 
 class _FakeResult:
+    """Canned result. ``rowcount`` defaults to ``len(rows)`` — good enough for
+    a ``RETURNING`` statement, where the row list and the affected count
+    coincide. The delete's CHILD statement has no ``RETURNING`` (see
+    ``_DELETE_CONVERSATION_MESSAGES_SQL``), so its canned "rows" are dummy
+    placeholders whose CONTENT nothing reads — only ``len()`` matters there,
+    to make ``rowcount`` (``turns_deleted``) the number a test wants.
+    """
+
     def __init__(self, rows: list[tuple[Any, ...]]) -> None:
         self._rows = rows
+        self.rowcount = len(rows)
 
     def fetchone(self) -> tuple[Any, ...] | None:
         return self._rows[0] if self._rows else None
@@ -212,6 +221,43 @@ def _make_client(
     return TestClient(app, raise_server_exceptions=False), spy
 
 
+def _make_delete_client(
+    claims: Claims | None,
+    *,
+    results: list[list[tuple[Any, ...]]] | None = None,
+) -> tuple[TestClient, _SpyConnection, AsyncMock]:
+    """Same wiring as ``_make_client``, plus the ``session.begin()`` double itself.
+
+    Needed ONLY by the two delete-transaction-boundary tests below, which must
+    tell a clean COMMIT exit (``__aexit__(None, None, None)``) apart from a
+    ROLLBACK exit (``__aexit__`` invoked with a propagated exception's type) —
+    the one behavioural difference design D5's "404 raised INSIDE
+    ``session.begin()``" deviation exists to produce. Kept separate from
+    ``_make_sessionmaker``/`_make_client`` (used by every other test in this
+    file) so this inspection channel does not change either signature.
+    """
+    from mobeats_kb.api.main import app
+
+    spy = _SpyConnection(results or [])
+    rbac = MagicMock(spec=RbacService)
+
+    session = AsyncMock()
+    session.connection = AsyncMock(return_value=spy)
+    begin_ctx = AsyncMock()
+    begin_ctx.__aenter__ = AsyncMock(return_value=None)
+    begin_ctx.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_ctx)
+    session_ctx = AsyncMock()
+    session_ctx.__aenter__ = AsyncMock(return_value=session)
+    session_ctx.__aexit__ = AsyncMock(return_value=False)
+    sm = MagicMock(return_value=session_ctx)
+
+    app.dependency_overrides[get_auth_port] = lambda: _auth_mock(claims)
+    app.dependency_overrides[get_rbac_service] = lambda: rbac
+    app.dependency_overrides[get_sessionmaker] = lambda: sm
+    return TestClient(app, raise_server_exceptions=False), spy, begin_ctx
+
+
 def _cleanup() -> None:
     from mobeats_kb.api.main import app
 
@@ -262,6 +308,7 @@ def test_conversation_routes_are_nested_under_projects() -> None:
     assert "get" in paths[_LIST_TEMPLATE]
     assert "get" in paths[_DETAIL_TEMPLATE]
     assert "patch" in paths[_DETAIL_TEMPLATE]
+    assert "delete" in paths[_DETAIL_TEMPLATE]
 
     conversation_paths = [p for p in paths if "conversations" in p]
     offenders = [p for p in conversation_paths if not p.startswith("/projects/{project_id}/")]
@@ -274,9 +321,13 @@ def test_conversation_routes_are_nested_under_projects() -> None:
 def test_conversation_router_is_included_and_documented_in_openapi() -> None:
     """spec §Scenario: el router de conversaciones está incluido en la app.
 
-    The three routes must document 401/403/404 (and 422 where there is input to
+    The four routes must document 401/403/404 (and 422 where there is input to
     validate). An endpoint whose OpenAPI claims only 200 is a contract the client
     generator will believe, and #2b-2 generates from this schema.
+
+    The DELETE additionally documents 204 (success, no body) and 409 (a turn
+    committed mid-delete, translated from a foreign-key conflict) — spec
+    §handlers-de-conversacion-setean-el-guc-antes-de-cualquier-sql-de-negocio.
     """
     from mobeats_kb.api.main import app
 
@@ -285,6 +336,7 @@ def test_conversation_router_is_included_and_documented_in_openapi() -> None:
         (_LIST_TEMPLATE, "get", {"401", "403", "422"}),
         (_DETAIL_TEMPLATE, "get", {"401", "403", "404", "422"}),
         (_DETAIL_TEMPLATE, "patch", {"401", "403", "404", "422"}),
+        (_DETAIL_TEMPLATE, "delete", {"204", "401", "403", "404", "409", "422"}),
     )
     for path, method, required in expectations:
         documented = set(paths[path][method]["responses"])
@@ -664,6 +716,39 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
             f"GUCs: {spy.guc_statements!r}"
         )
 
+    # The delete handler's first business statement is the GATE
+    # (SELECT ... FOR UPDATE), not a plain read — this SAME assertion,
+    # extended to the fourth route (design D2). Canned results: the gate
+    # matches one row, the child delete affects 3 dummy rows (rowcount only,
+    # no RETURNING), the parent delete's RETURNING produces one row.
+    client, spy = _make_client(
+        _claims(),
+        results=[[(_CONVERSATION_ID,)], [(), (), ()], [(_CONVERSATION_ID,)]],
+    )
+    try:
+        resp = client.delete(_DETAIL_PATH, headers=_BEARER)
+        assert resp.status_code == 204, f"delete: {resp.text}"
+    finally:
+        _cleanup()
+
+    assert len(spy.guc_statements) == 3, (
+        f"delete: expected all THREE tenant GUCs to be armed, got {spy.guc_statements!r}"
+    )
+    assert spy.business_statements, (
+        f"delete: no business statement was captured — the spy did not hook and the ordering "
+        f"assertion below would be vacuous. Statements: {spy.statements!r}"
+    )
+    first_business = spy.statements.index(spy.business_statements[0])
+    last_guc = max(spy.statements.index(s) for s in spy.guc_statements)
+    assert last_guc < first_business, (
+        f"delete: set_tenant_guc MUST complete before the gate, which is the first business "
+        f"statement of the delete handler. Order: {spy.statements!r}"
+    )
+    assert "FOR UPDATE" in spy.business_statements[0].upper(), (
+        f"delete: the first business statement MUST be the gate (SELECT ... FOR UPDATE); got "
+        f"{spy.business_statements[0]!r}"
+    )
+
 
 def test_conversation_handlers_ignore_client_supplied_org_id() -> None:
     """spec §Scenario: el org_id de la respuesta nunca proviene del cliente.
@@ -694,6 +779,31 @@ def test_conversation_handlers_ignore_client_supplied_org_id() -> None:
     assert "set_config" in forged_gucs
     assert spy_plain.guc_statements == spy_forged.guc_statements, (
         "the GUC statements must be identical regardless of what the client sent"
+    )
+
+    # In the delete too: a forged org_id/owner_sub in the query string MUST NOT
+    # change what is bound into the tenant GUCs. `project_id` is unaffected —
+    # it comes from the path, which the query string cannot forge.
+    delete_results = [[(_CONVERSATION_ID,)], [(), (), ()], [(_CONVERSATION_ID,)]]
+    client, spy_plain_delete = _make_client(_claims(), results=list(delete_results))
+    try:
+        plain_delete = client.delete(_DETAIL_PATH, headers=_BEARER)
+    finally:
+        _cleanup()
+
+    client, spy_forged_delete = _make_client(_claims(), results=list(delete_results))
+    try:
+        forged_delete = client.delete(
+            f"{_DETAIL_PATH}?org_id={uuid.uuid4()}&owner_sub=auth0%7Csomebody-else",
+            headers=_BEARER,
+        )
+    finally:
+        _cleanup()
+
+    assert plain_delete.status_code == 204, plain_delete.text
+    assert forged_delete.status_code == 204, forged_delete.text
+    assert spy_plain_delete.guc_statements == spy_forged_delete.guc_statements, (
+        "delete: the GUC statements must be identical regardless of what the client sent"
     )
 
 
@@ -816,4 +926,165 @@ def test_nonexistent_and_foreign_conversation_bodies_are_identical() -> None:
     assert bodies[0] == bodies[1], (
         f"an unknown conversation and a foreign one must be indistinguishable apart from the "
         f"echoed path; got {bodies[0]!r} vs {bodies[1]!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# conversation-hard-delete — the fourth route (DELETE), container-free half
+# ---------------------------------------------------------------------------
+
+
+def test_delete_gate_miss_rolls_back_and_never_commits() -> None:
+    """spec §Scenario: la compuerta sin match hace ROLLBACK y nunca commitea.
+
+    The gate's ``SELECT ... FOR UPDATE`` matches no row ⇒ ``delete_own``
+    returns ``None`` ⇒ the handler raises 404 INSIDE ``session.begin()``
+    (design D5's declared deviation from the other three handlers, which
+    raise AFTER their block closes). That exception MUST propagate through
+    the transaction context manager as a ROLLBACK — ``__aexit__`` invoked
+    with a non-``None`` exception type — never a clean COMMIT exit.
+    """
+    client, spy, begin_ctx = _make_delete_client(_claims(), results=[[]])
+    try:
+        resp = client.delete(_DETAIL_PATH, headers=_BEARER)
+        _assert_problem_json(resp, 404)
+    finally:
+        _cleanup()
+
+    assert spy.business_statements, (
+        f"the gate must have been issued before the 404; statements: {spy.statements!r}"
+    )
+    assert len(spy.business_statements) == 1, (
+        f"a gate miss MUST NOT issue either delete statement; statements: "
+        f"{spy.business_statements!r}"
+    )
+    assert begin_ctx.__aexit__.await_args is not None, (
+        "session.begin()'s __aexit__ was never invoked — the handler never opened or never "
+        "closed the transaction block"
+    )
+    exc_type = begin_ctx.__aexit__.await_args.args[0]
+    assert exc_type is not None, (
+        f"a gate miss MUST exit the transaction via a propagated exception (ROLLBACK), never a "
+        f"clean exit (COMMIT); __aexit__ was called with {begin_ctx.__aexit__.await_args.args!r}"
+    )
+
+
+def test_delete_executes_gate_before_any_destructive_statement() -> None:
+    """spec §Scenario: la compuerta corre antes de cualquier statement destructivo.
+
+    Statement recorder over a successful delete: the gate (``SELECT ... FOR
+    UPDATE``) is the FIRST business statement, the two DELETEs come after
+    (child before parent), and no DELETE appears before the gate.
+    """
+    client, spy, _begin_ctx = _make_delete_client(
+        _claims(),
+        results=[[(_CONVERSATION_ID,)], [(), (), ()], [(_CONVERSATION_ID,)]],
+    )
+    try:
+        resp = client.delete(_DETAIL_PATH, headers=_BEARER)
+        assert resp.status_code == 204, resp.text
+    finally:
+        _cleanup()
+
+    assert len(spy.business_statements) == 3, (
+        f"expected exactly 3 business statements (gate, child delete, parent delete); got "
+        f"{spy.business_statements!r}"
+    )
+    gate_sql, child_sql, parent_sql = (s.upper() for s in spy.business_statements)
+    assert "SELECT" in gate_sql and "FOR UPDATE" in gate_sql, (
+        f"the first business statement MUST be the gate: {spy.business_statements[0]!r}"
+    )
+    assert "DELETE" in child_sql and "CONVERSATION_MESSAGES" in child_sql, (
+        f"the second business statement MUST be the child delete: {spy.business_statements[1]!r}"
+    )
+    assert "DELETE" in parent_sql and "FROM CONVERSATIONS" in parent_sql, (
+        f"the third business statement MUST be the parent delete: {spy.business_statements[2]!r}"
+    )
+    delete_indexes = [i for i, sql in enumerate(spy.business_statements) if "DELETE" in sql.upper()]
+    assert min(delete_indexes) > 0, (
+        f"no DELETE may appear before the gate; statements: {spy.business_statements!r}"
+    )
+
+
+def test_delete_conversation_with_malformed_uuid_returns_404_and_destroys_nothing() -> None:
+    """spec §Scenario: un conversation_id malformado responde 404 y no destruye nada.
+
+    ``_canonical_conversation_id`` parses the path parameter BEFORE the
+    transaction opens (unchanged from the read/rename handlers), so a
+    malformed id never even reaches the gate: zero business statements.
+    """
+    malformed = "not-a-uuid-at-all"
+    client, spy = _make_client(_claims())
+    try:
+        resp = client.delete(f"/projects/{_PROJECT_ID}/conversations/{malformed}", headers=_BEARER)
+        _assert_problem_json(resp, 404)
+        assert spy.business_statements == [], (
+            f"a malformed id MUST NOT reach the database; statements: {spy.statements!r}"
+        )
+    finally:
+        _cleanup()
+
+
+def test_owner_scoped_conversation_handlers_all_authorize_with_action_read() -> None:
+    """spec §autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones.
+
+    A RULE, not three scattered per-route deviation notes (design D4): every
+    owner-scoped handler — the four conversation routes plus ``POST
+    /query`` — authorizes with ``Action.READ``. Walks the real dependency
+    tree with the SAME detection technique
+    ``test_no_protected_endpoint_allows_optional_project_id``
+    (``tests/unit/test_require_dependency.py``) uses to find a protected
+    route, extended to read WHICH action ``require()``'s returned closure was
+    built with: ``action`` is a free variable of ``_dep``, so its value is
+    read straight off the closure cell instead of re-invoking ``require()``
+    and hoping the two calls would compare equal.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+    from mobeats_kb.application.services.rbac import Action
+
+    def _walk(dependant: Any) -> Any:
+        stack = list(dependant.dependencies)
+        while stack:
+            dep = stack.pop()
+            yield dep
+            stack.extend(dep.dependencies)
+
+    def _required_action(route: APIRoute) -> str | None:
+        for dep in _walk(route.dependant):
+            call = getattr(dep, "call", None)
+            qn = getattr(call, "__qualname__", "")
+            if qn.startswith("require.") and "_dep" in qn:
+                freevars = call.__code__.co_freevars
+                closure = call.__closure__
+                if closure is not None and "action" in freevars:
+                    return closure[freevars.index("action")].cell_contents
+        return None
+
+    owner_scoped = (
+        (_LIST_TEMPLATE, "GET"),
+        (_DETAIL_TEMPLATE, "GET"),
+        (_DETAIL_TEMPLATE, "PATCH"),
+        (_DETAIL_TEMPLATE, "DELETE"),
+        ("/query", "POST"),
+    )
+    routes_by_key = {
+        (route.path, method): route
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods
+    }
+
+    offenders = []
+    for path, method in owner_scoped:
+        route = routes_by_key.get((path, method))
+        assert route is not None, f"{method} {path} is not a registered route"
+        action = _required_action(route)
+        if action != Action.READ:
+            offenders.append((method, path, action))
+
+    assert offenders == [], (
+        f"every owner-scoped handler MUST authorize with Action.READ; these do not "
+        f"(method, path, action found): {offenders!r}"
     )

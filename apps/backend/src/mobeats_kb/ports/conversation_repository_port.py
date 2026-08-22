@@ -1,6 +1,10 @@
 """ConversationRepositoryPort — persistence interface for conversations and turns.
 
-Seven methods, five projections, one translated conflict (design Decision 8).
+Eight methods, six projections, one translated conflict (design Decision 8).
+The eighth method, ``delete_own`` (conversation-hard-delete), adds the sixth
+projection (``DeletedConversationRef``) but no new translated conflict: the
+23503-on-delete → 409 translation and the ``ConversationVanishedError`` it
+pairs with on the ``/query`` side land in a later phase of the same change.
 
 THERE IS NO ``AsyncConnection`` ANYWHERE IN THIS FILE, AND ``TYPE_CHECKING``
 WOULD NOT HAVE HELPED
@@ -165,6 +169,24 @@ class ConversationDetail:
     title: str
     updated_at: datetime
     turns: tuple[ConversationTurn, ...]
+
+
+@dataclass(frozen=True)
+class DeletedConversationRef:
+    """What a successful ``delete_own()`` reports (conversation-hard-delete).
+
+    ``id`` is read back from the parent DELETE's ``RETURNING id::text``, never
+    echoed from the caller's raw string — same RISK-001 correction as
+    ``ConversationRef.id`` and ``DeletedSourceRef.id``.
+
+    ``turns_deleted`` is the rowcount of the CHILD delete statement, read
+    inside the SAME transaction as the parent delete — never a second,
+    separate query. It exists so the audit line the delete emits can carry a
+    turn count without an extra round trip.
+    """
+
+    id: str
+    turns_deleted: int
 
 
 class ConversationTurnConflictError(Exception):
@@ -332,4 +354,32 @@ class ConversationRepositoryPort(abc.ABC):
 
         Returns ``None`` when no visible row matched, which the caller maps to
         404.
+        """
+
+    @abc.abstractmethod
+    async def delete_own(
+        self, conversation_id: str, project_id: str
+    ) -> DeletedConversationRef | None:
+        """Hard-delete the caller's own conversation and every one of its turns.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        THREE ORDERED STATEMENTS, GATED (design D1/D2): a ``SELECT ... FOR
+        UPDATE`` on ``conversations`` closing ALL THREE axes (``id``,
+        ``project_id``, and identity via the existing policy) MUST run and
+        MUST match BEFORE either delete. ``conversation_messages`` carries no
+        ``project_id`` column, so a delete of its rows filtered only by
+        ``conversation_id`` cannot be scoped by project on its own — the gate
+        is what closes that axis before anything destructive runs. Never
+        ``ON DELETE CASCADE``: the child FK is ``NO ACTION`` on purpose, so a
+        parent delete that skipped the child statement fails loudly (23503)
+        instead of orphaning turns silently.
+
+        Returns ``None`` when the gate matches no row — unknown, already
+        deleted, belonging to somebody else, or the RIGHT ``conversation_id``
+        with the WRONG ``project_id`` — and in every one of those cases NO
+        delete statement is issued. The caller maps ``None`` to 404, never
+        403, for the same existence-oracle reason every other read on this
+        port does.
         """

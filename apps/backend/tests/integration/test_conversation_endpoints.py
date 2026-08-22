@@ -1025,8 +1025,8 @@ async def test_non_empty_sub_claim_passes_the_edge_guard(
 # ---------------------------------------------------------------------------
 
 
-def test_empty_sub_claim_returns_403_before_opening_transaction(
-    app_engine_url: str,
+async def test_empty_sub_claim_returns_403_before_opening_transaction(
+    app_engine_url: str, app_conn: AsyncConnection
 ) -> None:
     """spec §guarda-de-sub-vacio-en-el-borde — the STATEMENT-level corroboration.
 
@@ -1034,9 +1034,16 @@ def test_empty_sub_claim_returns_403_before_opening_transaction(
     in ``tests/unit/test_require_dependency.py``, which spies the SESSION FACTORY:
     that proves literally what the scenario name says (*before opening
     transaction*), it is unitary, and it cannot skip itself away. This one adds
-    the other half over all FOUR routes — the three conversation routes and
+    the other half over all FIVE routes — the four conversation routes and
     ``POST /query`` — against a real engine: not one business statement reached
     PostgreSQL.
+
+    conversation-hard-delete extends this to the DELETE route with the extra
+    obligation the spec names for it: not merely "no business SQL", but "no
+    row removed from either table" — a real conversation with a real turn,
+    seeded BEFORE the request and re-read AFTER it, under the OWNER's own GUCs
+    (never the empty-sub caller's, which would just see nothing under RLS
+    either way and prove nothing).
 
     The ``before_cursor_execute`` listener is INLINE, copied from
     ``tests/integration/test_guc_runtime_wiring.py`` (the same shape appears
@@ -1047,6 +1054,18 @@ def test_empty_sub_claim_returns_403_before_opening_transaction(
     """
     from mobeats_kb.api.main import app
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+
+    async with app_conn.begin():
+        delete_target = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, title="untouched by the empty-sub guard"
+        )
+        await _seed_turn(
+            app_conn,
+            owner_sub=_OWNER_A,
+            conversation_id=delete_target,
+            turn_index=0,
+            question="does the empty-sub guard destroy this?",
+        )
 
     engine = create_async_engine(app_engine_url, poolclass=sa.pool.NullPool)
     sm = async_sessionmaker(engine, expire_on_commit=False)
@@ -1083,6 +1102,7 @@ def test_empty_sub_claim_returns_403_before_opening_transaction(
             "rename": client.patch(
                 _detail_path(conversation_id), json={"title": "x"}, headers=_BEARER
             ),
+            "delete": client.delete(_detail_path(delete_target), headers=_BEARER),
             "query": client.post(
                 "/query",
                 json={"project_id": _PROJECT_ID, "question": "anything"},
@@ -1093,7 +1113,7 @@ def test_empty_sub_claim_returns_403_before_opening_transaction(
     finally:
         app.dependency_overrides.clear()
         sa_event.remove(engine.sync_engine, "before_cursor_execute", _capture)
-        asyncio.run(engine.dispose())
+        await engine.dispose()
 
     for name, resp in responses.items():
         assert resp.status_code == 403, (
@@ -1113,4 +1133,314 @@ def test_empty_sub_claim_returns_403_before_opening_transaction(
     assert business == [], (
         f"no business statement may reach PostgreSQL when the subject claim is empty; these did: "
         f"{business!r}"
+    )
+
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": _OWNER_A}
+        )
+        surviving_conversation = (
+            await app_conn.execute(
+                sa.text("SELECT id FROM conversations WHERE id = :cid"),
+                {"cid": delete_target},
+            )
+        ).fetchone()
+        surviving_turns = (
+            await app_conn.execute(
+                sa.text("SELECT count(*) FROM conversation_messages WHERE conversation_id = :cid"),
+                {"cid": delete_target},
+            )
+        ).scalar_one()
+    assert surviving_conversation is not None, (
+        "the empty-sub guard on DELETE MUST NOT remove the conversation row"
+    )
+    assert surviving_turns == 1, (
+        f"the empty-sub guard on DELETE MUST NOT remove any turn; found {surviving_turns}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# conversation-hard-delete — the fourth route (DELETE), real Postgres + real RLS
+# ---------------------------------------------------------------------------
+
+
+async def _turn_count(app_conn: AsyncConnection, *, owner_sub: str, conversation_id: str) -> int:
+    """Read the surviving turn count under the OWNER's own GUCs — never the
+    caller who is being tested, so a hidden-by-RLS row cannot be mistaken for
+    an actually-deleted one."""
+    await app_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await app_conn.execute(
+        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+    )
+    return int(
+        (
+            await app_conn.execute(
+                sa.text("SELECT count(*) FROM conversation_messages WHERE conversation_id = :cid"),
+                {"cid": conversation_id},
+            )
+        ).scalar_one()
+    )
+
+
+async def _conversation_row_exists(
+    app_conn: AsyncConnection, *, owner_sub: str, conversation_id: str
+) -> bool:
+    await app_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await app_conn.execute(
+        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+    )
+    row = (
+        await app_conn.execute(
+            sa.text("SELECT id FROM conversations WHERE id = :cid"), {"cid": conversation_id}
+        )
+    ).fetchone()
+    return row is not None
+
+
+async def test_delete_own_conversation_returns_204_and_removes_it_from_list_and_detail(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: borrar la conversación propia con turnos devuelve 204 y desaparece.
+
+    Seeds THREE turns deliberately: this is the scenario that fails with
+    23503 ("violates foreign key constraint") if the child DELETE statement
+    (statement 2 of ``delete_own``) is ever dropped — mutation M1's
+    executioner.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, title="to be deleted"
+        )
+        for index in range(3):
+            await _seed_turn(
+                app_conn,
+                owner_sub=_OWNER_A,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"question {index}",
+            )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+    assert resp.content == b"", f"a 204 MUST have no body, got {resp.content!r}"
+
+    listing = client.get(_list_path(), headers=_BEARER).json()
+    assert conversation_id not in {c["id"] for c in listing["conversations"]}, (
+        f"the deleted conversation still appears in the list: {listing!r}"
+    )
+    _assert_problem_json(client.get(_detail_path(conversation_id), headers=_BEARER), 404)
+
+    async with app_conn.begin():
+        remaining = await _turn_count(app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id)
+    assert remaining == 0, f"expected 0 remaining turns after delete, found {remaining}"
+
+
+async def test_delete_conversation_removes_only_its_own_turns(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el borrado elimina sólo los turnos de su propia conversación.
+
+    Positive control: the sibling conversation and its two turns MUST
+    survive, so "zero rows" elsewhere cannot pass for an empty reason.
+    """
+    async with app_conn.begin():
+        deleted_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="to delete")
+        sibling_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="sibling")
+        for conversation_id in (deleted_id, sibling_id):
+            for index in range(2):
+                await _seed_turn(
+                    app_conn,
+                    owner_sub=_OWNER_A,
+                    conversation_id=conversation_id,
+                    turn_index=index,
+                    question=f"q{index}",
+                )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    resp = client.delete(_detail_path(deleted_id), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+
+    sibling_detail = client.get(_detail_path(sibling_id), headers=_BEARER)
+    assert sibling_detail.status_code == 200, sibling_detail.text
+    assert len(sibling_detail.json()["turns"]) == 2, (
+        f"the sibling's two turns MUST survive, unharmed by the sibling's delete: "
+        f"{sibling_detail.json()!r}"
+    )
+
+    async with app_conn.begin():
+        remaining = await _turn_count(app_conn, owner_sub=_OWNER_A, conversation_id=deleted_id)
+    assert remaining == 0, (
+        f"expected 0 remaining turns for the deleted conversation, found {remaining}"
+    )
+
+
+async def test_second_delete_of_same_conversation_returns_404(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un segundo borrado del mismo id responde 404.
+
+    Not idempotent by design: a repeated DELETE is 404, never a second 204.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="once")
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    first = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert first.status_code == 204, first.text
+
+    second = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    _assert_problem_json(second, 404)
+
+
+async def test_delete_nonexistent_foreign_and_already_deleted_are_indistinguishable(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: inexistente, ajena y ya borrada son indistinguibles en el borrado."""
+    async with app_conn.begin():
+        foreign_id = await _seed_conversation(app_conn, owner_sub=_OWNER_B, title="B's")
+        already_deleted_id = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, title="gone soon"
+        )
+    unknown_id = str(uuid.uuid4())
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    predelete = client.delete(_detail_path(already_deleted_id), headers=_BEARER)
+    assert predelete.status_code == 204, predelete.text
+
+    bodies: dict[str, dict[str, Any]] = {}
+    for name, cid in (
+        ("unknown", unknown_id),
+        ("foreign", foreign_id),
+        ("already_deleted", already_deleted_id),
+    ):
+        body = _assert_problem_json(client.delete(_detail_path(cid), headers=_BEARER), 404)
+        body.pop("instance")
+        bodies[name] = body
+
+    assert bodies["unknown"] == bodies["foreign"] == bodies["already_deleted"], (
+        f"the three cases MUST be indistinguishable: {bodies!r}"
+    )
+
+
+async def test_other_owner_conversation_delete_returns_404_and_leaves_it_intact(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: borrar la conversación de otro dueño responde 404 y no destruye nada.
+
+    Positive control: B's own DELETE of the SAME conversation returns 204 and
+    leaves zero turns — without it, "still exists" could pass merely because
+    the fixture never seeded anything reachable at all.
+    """
+    async with app_conn.begin():
+        b_conversation = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_B, title="B's conversation"
+        )
+        for index in range(3):
+            await _seed_turn(
+                app_conn,
+                owner_sub=_OWNER_B,
+                conversation_id=b_conversation,
+                turn_index=index,
+                question=f"q{index}",
+            )
+
+    a_client = client_factory(_claims(sub=_OWNER_A))
+    _assert_problem_json(a_client.delete(_detail_path(b_conversation), headers=_BEARER), 404)
+
+    async with app_conn.begin():
+        still_there = await _conversation_row_exists(
+            app_conn, owner_sub=_OWNER_B, conversation_id=b_conversation
+        )
+        remaining_turns = await _turn_count(
+            app_conn, owner_sub=_OWNER_B, conversation_id=b_conversation
+        )
+    assert still_there, "A's DELETE on B's conversation MUST NOT remove it"
+    assert remaining_turns == 3, f"A's DELETE MUST NOT remove B's turns; found {remaining_turns}"
+
+    # Positive control: B's own DELETE succeeds and really does remove them.
+    b_client = client_factory(_claims(sub=_OWNER_B))
+    own_delete = b_client.delete(_detail_path(b_conversation), headers=_BEARER)
+    assert own_delete.status_code == 204, own_delete.text
+
+    async with app_conn.begin():
+        remaining_after_b = await _turn_count(
+            app_conn, owner_sub=_OWNER_B, conversation_id=b_conversation
+        )
+    assert remaining_after_b == 0, (
+        f"B's own DELETE MUST leave zero turns; found {remaining_after_b}"
+    )
+
+
+async def test_delete_with_wrong_project_id_destroys_nothing_and_returns_404(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: un project_id equivocado no destruye NADA.
+
+    THIS is the scenario that would have caught the data-loss bug design D2
+    exists to prevent: without the three-axis gate, "children then parent"
+    with a WRONG ``project_id`` (one the caller is still a MEMBER of, per
+    ``_claims``'s default ``project_ids``) destroys every turn (the child
+    delete cannot filter by a column ``conversation_messages`` does not
+    have), matches zero parents, commits, and answers 404 — turns destroyed,
+    caller told nothing happened. Mutation M3 targets exactly this.
+
+    Positive control: the SAME delete, this time against the RIGHT
+    ``project_id`` (``_PROJECT_ID``), returns 204 and leaves zero turns —
+    without it, "nothing destroyed" above could pass merely because the
+    fixture never seeded anything reachable at all.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn, owner_sub=_OWNER_A, project_id=_PROJECT_ID, title="in proj-1"
+        )
+        for index in range(3):
+            await _seed_turn(
+                app_conn,
+                owner_sub=_OWNER_A,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"q{index}",
+            )
+
+    # The caller is a member of BOTH projects (`_claims`'s default
+    # `project_ids`), so RBAC authorizes a DELETE against `_OTHER_PROJECT_ID`
+    # even though the conversation itself lives in `_PROJECT_ID`.
+    client = client_factory(_claims(sub=_OWNER_A))
+    wrong_project_resp = client.delete(
+        _detail_path(conversation_id, project_id=_OTHER_PROJECT_ID), headers=_BEARER
+    )
+    _assert_problem_json(wrong_project_resp, 404)
+
+    async with app_conn.begin():
+        parent_still_there = await _conversation_row_exists(
+            app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id
+        )
+        remaining_turns = await _turn_count(
+            app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id
+        )
+    assert parent_still_there, "a wrong project_id MUST NOT remove the conversation row"
+    assert remaining_turns == 3, (
+        f"a wrong project_id MUST destroy NOTHING — this is the data-loss bug design D2 exists "
+        f"to prevent; found {remaining_turns} of 3 turns remaining"
+    )
+
+    # Positive control: the SAME delete against the RIGHT project succeeds and
+    # really does remove everything.
+    right_project_resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert right_project_resp.status_code == 204, right_project_resp.text
+
+    async with app_conn.begin():
+        remaining_after_right = await _turn_count(
+            app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id
+        )
+    assert remaining_after_right == 0, (
+        f"the positive control MUST leave zero turns; found {remaining_after_right}"
     )

@@ -23,14 +23,29 @@ never rolls back, and never sets a GUC. Instances are built PER REQUEST from
 ``await session.connection()`` — never cached, because the object holds one live
 transaction's connection.
 
-EIGHT MODULE-LEVEL STATEMENTS, AND NO DECLARATIVE MODELS
--------------------------------------------------------
+ELEVEN MODULE-LEVEL STATEMENTS, AND NO DECLARATIVE MODELS
+----------------------------------------------------------
 ``env.py`` keeps ``target_metadata = None``: this change adds zero ORM models,
 so autogenerate stays impossible and every DDL change stays an explicit
 migration. The statements are module constants (not inline strings) so the
 integration suite can import and assert over the SQL that actually ships —
 ``test_list_sources_rls.py`` records what happens when a test keeps its own copy
 of a query instead: the copy stops covering the shipped SQL and nobody notices.
+The count grew from eight to eleven with ``delete_own()``
+(conversation-hard-delete): a gate, a child delete, and a parent delete — see
+the section below on why the gate exists at all.
+
+THE DELETE GATE CLOSES THE PROJECT AXIS THAT ``conversation_messages`` CANNOT
+------------------------------------------------------------------------------
+``conversation_messages`` has NO ``project_id`` column (see the next section),
+so a ``DELETE ... WHERE conversation_id = :conversation_id`` on that table
+cannot be bounded by project on its own. Without a prior gate, "children then
+parent" with a real ``conversation_id`` and a WRONG ``project_id`` (any
+project the caller is a member of) destroys every turn, matches zero parents,
+and answers 404 — turns destroyed, caller told nothing happened. The gate
+(``SELECT ... FOR UPDATE`` on ``conversations``, filtered on BOTH ``id`` and
+``project_id``) MUST run and MUST match before either delete statement; see
+``delete_own()`` below and design D2.
 
 WHY ``project_id`` IS IN THE WHERE CLAUSE WHEN RLS ALREADY FILTERS
 -----------------------------------------------------------------
@@ -71,6 +86,7 @@ from mobeats_kb.ports.conversation_repository_port import (
     ConversationSummary,
     ConversationTurn,
     ConversationTurnConflictError,
+    DeletedConversationRef,
     InsertedMessageRef,
 )
 
@@ -262,6 +278,55 @@ _RENAME_CONVERSATION_SQL = sa.text(
     "FROM renamed r"
 )
 
+# THE DELETE GATE (design D1/D2, conversation-hard-delete) — MUST run and MUST
+# match BEFORE either delete statement below. Closes all THREE axes at once:
+# ``id`` and ``project_id`` are in this WHERE clause, identity (``org_id`` +
+# ``owner_sub``) is closed by the existing FOR ALL policy's USING clause,
+# which a plain SELECT is subject to exactly like every other read on this
+# connection. ``FOR UPDATE`` takes the row lock for the rest of THIS
+# transaction — microseconds here, unlike ``find_own``'s deliberate omission
+# of it (that probe precedes a 5-30 s generation; this handler has no
+# generation phase). MUST NOT be "simplified" away: without it, the lock that
+# makes the ``/query`` interleave deterministic (design D3) is gone too.
+#
+# Reads exactly one column (``id::text``) because this statement's only job is
+# existence + a lock, never a value the caller could instead have supplied.
+_DELETE_GATE_SQL = sa.text(
+    "SELECT id::text AS id "
+    "FROM conversations "
+    "WHERE id = :conversation_id AND project_id = :project_id "
+    "FOR UPDATE"
+)
+
+# Statement 2 of 3 — the CHILD delete. Filtered ONLY by ``conversation_id``:
+# ``conversation_messages`` has no ``project_id`` column (see the module
+# docstring), so the project axis is closed by the gate above, not by this
+# WHERE clause. RLS still applies (``org_id`` + ``owner_sub``), but by the
+# time this statement runs the gate has already proven this exact
+# ``(id, project_id)`` pair is the caller's own, so it is scoped in practice
+# to exactly the turns of the one conversation the gate just locked.
+#
+# NO ``RETURNING``: the caller reads ``rowcount`` instead (``turns_deleted``),
+# which is one integer rather than N rows nobody needs the content of. NEVER
+# ``ON DELETE CASCADE`` — the FK is ``NO ACTION`` on purpose (design D1), so a
+# parent delete that ever skipped this statement fails loudly with 23503
+# instead of orphaning turns silently.
+_DELETE_CONVERSATION_MESSAGES_SQL = sa.text(
+    "DELETE FROM conversation_messages WHERE conversation_id = :conversation_id"
+)
+
+# Statement 3 of 3 — the PARENT delete. Repeats the gate's two-column WHERE
+# (``id`` AND ``project_id``) rather than trusting the gate's lock alone, so
+# this statement carries the same three-axis guarantee on its own terms.
+# ``RETURNING id::text`` is read back for ``DeletedConversationRef.id``, never
+# echoed from the caller's raw string (RISK-001) — same reasoning as every
+# other ``id::text`` in this module.
+_DELETE_CONVERSATION_SQL = sa.text(
+    "DELETE FROM conversations "
+    "WHERE id = :conversation_id AND project_id = :project_id "
+    "RETURNING id::text"
+)
+
 
 def _is_unique_violation(exc: sa_exc.DBAPIError) -> bool:
     """True when the driver reported SQLSTATE 23505 (unique_violation)."""
@@ -269,7 +334,7 @@ def _is_unique_violation(exc: sa_exc.DBAPIError) -> bool:
 
 
 class PostgresConversationRepository(ConversationRepositoryPort):
-    """Persist and read conversations and turns over a SQLAlchemy async connection.
+    """Persist, read, and hard-delete conversations and turns over a SQLAlchemy async connection.
 
     Args:
         conn: An already-open ``AsyncConnection`` belonging to the caller's
@@ -485,3 +550,46 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             updated_at=row[2],
             message_count=int(row[3]),
         )
+
+    async def delete_own(
+        self, conversation_id: str, project_id: str
+    ) -> DeletedConversationRef | None:
+        """See ``ConversationRepositoryPort.delete_own``.
+
+        Three ordered statements, gated (design D1/D2). The gate MUST run and
+        MUST match before either delete — see ``_DELETE_GATE_SQL``'s comment
+        for why. When it does not match, this method returns immediately:
+        NEITHER delete statement is ever issued, so nothing is destroyed for
+        an unknown, foreign, already-deleted, or wrong-project id.
+        """
+        gate = await self._conn.execute(
+            _DELETE_GATE_SQL,
+            {"conversation_id": conversation_id, "project_id": project_id},
+        )
+        if gate.fetchone() is None:
+            return None
+
+        children = await self._conn.execute(
+            _DELETE_CONVERSATION_MESSAGES_SQL,
+            {"conversation_id": conversation_id},
+        )
+        turns_deleted = children.rowcount
+
+        result = await self._conn.execute(
+            _DELETE_CONVERSATION_SQL,
+            {"conversation_id": conversation_id, "project_id": project_id},
+        )
+        row = result.fetchone()
+        if row is None:
+            # Unreachable by construction: the gate above just matched this
+            # EXACT (id, project_id) pair under a FOR UPDATE lock held on THIS
+            # SAME connection's transaction, so nothing could have removed or
+            # changed it since. If this ever fires, an invariant is broken and
+            # it must fail loudly rather than return a silently wrong count.
+            raise RuntimeError(
+                f"The parent-delete statement matched no row for conversation "
+                f"{conversation_id} in project {project_id} after the gate had "
+                f"just matched it under FOR UPDATE; its RETURNING clause "
+                f"produced nothing."
+            )
+        return DeletedConversationRef(id=str(row[0]), turns_deleted=turns_deleted)
