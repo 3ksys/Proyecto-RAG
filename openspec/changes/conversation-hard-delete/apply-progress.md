@@ -805,3 +805,195 @@ distinguishability gap the original design/tasks did not fully resolve).
 - The owner-scoped action tier (D4's deferred item) and the RI-cascade-under-RLS question (D1's
   unmeasured item) remain untouched — both were explicitly deferred by design, not part of any
   task in this batch.
+
+# U6 — stale-count reconciliation, then the (four static) gates
+
+## Scope of this record
+
+U6 ONLY, per explicit instruction to implement work unit U6 alone. Read `tasks.md`, both spec
+deltas under `specs/`, and this file's own U1-U5 evidence before starting. Per the same
+instruction, the full test suite, the coverage gate, and `task ci:validate` were explicitly
+reserved for the orchestrator and NOT run here — only targeted tests and the four static gates.
+
+## Files changed
+
+| File | Action | What changed |
+|---|---|---|
+| `src/mobeats_kb/api/dependencies/rbac.py` | Modified | `require()`'s own docstring: "three conversation routes ... Four per-router copies" → "four conversation routes ... Five per-router copies" (comment-only, zero behavior change) |
+| `tests/unit/test_require_dependency.py` | Modified | `test_empty_sub_claim_returns_403_before_opening_transaction`'s docstring: "the three conversation routes" → "the four conversation routes" (docstring-only) |
+| `tests/unit/test_conversations_endpoint.py` | Modified | Module docstring "three" → "four" conversation routes; `_LIST_TEMPLATE`/`_DETAIL_TEMPLATE` comment "three routes" → "four routes"; `test_conversation_routes_are_nested_under_projects`'s docstring spec-quote "las tres rutas..." → "las cuatro rutas..."; `test_conversation_routes_are_tagged_conversations`'s docstring "three" → "four" AND its loop extended with `(_DETAIL_TEMPLATE, "delete")` |
+| `tests/integration/test_conversation_endpoints.py` | Modified | Module docstring "three" → "four" conversation routes (docstring-only) |
+| `openspec/changes/conversation-hard-delete/tasks.md` | Modified | Phase 6 checkboxes 6.1/6.2/6.3a marked `[x]` with verification notes; 6.3 split into 6.3a (done)/6.3b (deferred); 6.4/6.5 annotated as orchestrator-scope |
+
+No file under `openspec/specs/` was touched — those five stale sites are all covered by the delta's
+MODIFIED blocks and merge at archive time, per instruction.
+
+## Task 6.1 — stale-count reconciliation, in full
+
+### The five-site inventory, each verified against the delta's ACTUAL text (not just presence of a MODIFIED header)
+
+1. `conversation-endpoints/spec.md:32,50,54` ("las tres rutas" in the MUST, scenario title, THEN) —
+   the delta's MODIFIED `rutas-de-conversacion-anidadas-bajo-projects` block reads, verbatim: "Las
+   **cuatro** rutas de conversación MUST estar anidadas..." with a 4-row auth table (adds `DELETE`)
+   and a renamed scenario "las cuatro rutas están registradas...". **Covered, genuinely.**
+2. Same file `:73,81` ("cuatro handlers ... las tres rutas") — MODIFIED
+   `guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion` reads: "La guarda MUST aplicarse a
+   los **cinco** handlers ... las **cuatro** rutas de conversación y `POST /query`", plus a new
+   scenario clause for the DELETE case (no row destroyed). **Covered, genuinely.**
+3. Same file `:296` ("las tres rutas de conversación") — MODIFIED
+   `conversacion-invisible-por-rls-responde-404-no-403` reads: "MUST aplicarse a las **cuatro**
+   rutas de conversación —incluido el borrado—", plus a new no-destruction obligation and two new
+   scenarios (delete-of-foreign-owner's row, three-way indistinguishability including "ya
+   borrada"). **Covered, genuinely.**
+4. Same file `:374,375,382,388` (three scenarios counting three routes) — MODIFIED
+   `handlers-de-conversacion-setean-el-guc-antes-de-cualquier-sql-de-negocio` reads: "cada una de
+   las **cuatro** rutas", "en las **cuatro**", "las **cuatro** rutas ... documentadas ... el borrado
+   documenta además 204 y 409", "cualquiera de las **cuatro** rutas", plus a new declared deviation
+   (the delete handler raises its 404 INSIDE the transaction block, unlike the other three).
+   **Covered, genuinely.**
+5. `conversation-persistence/spec.md:232` (`GRANT ... sin DELETE`) — MODIFIED
+   `dos-tablas-con-rls-de-dos-ejes-en-la-misma-migracion` moves the "sin DELETE" clause to a
+   "Nota histórica" and states the new composite contract: "El privilegio vigente ... es por lo
+   tanto SELECT, INSERT, UPDATE, DELETE". **Covered, genuinely.**
+
+No unclaimed site found in `openspec/specs/`.
+
+### Own grep, beyond the five-site inventory
+
+Searched for `three|four` (and Spanish `tres|cuatro|cinco`) adjacent to `route|handler|endpoint`
+across the whole `apps/backend/{src,tests}` tree, then read every hit in context (not just the
+keyword match) to separate genuine stale counts from unrelated coincidences. Also grepped for
+`len(...)` / numeric equality near `route|handler|endpoint`, and for `parametrize` over route/handler
+lists.
+
+**Seven genuine stale counts found, none in the five-site inventory, all fixed** — see Files changed
+above for the exact diffs. Two are worth calling out specifically:
+
+- `rbac.py`'s `require()` docstring is the CODE-side twin of stale site #2 above (same guard,
+  same "how many routes does this cover" claim) — but it lives in production source, which no
+  spec delta ever touches. Left alone, it would have survived the archive merge unchanged, still
+  claiming "three conversation routes" and "Four per-router copies" (now wrong on both counts:
+  four routes, and five per-router copies) forever.
+- `test_conversation_routes_are_tagged_conversations` (in `test_conversations_endpoint.py`) is the
+  DIRECT sibling, three lines above, of `test_conversation_router_is_included_and_documented_in_openapi`
+  — the OpenAPI-response test was extended for DELETE by U2/U3; the tag test was not. Same file,
+  same pattern, one extended and one forgotten — this is exactly the shape of miss the task
+  description warned about for the two copies of the empty-sub test.
+
+### Non-vacuity check on the one behavioral addition (the tag-loop extension)
+
+The other six fixes are docstring/comment-only (zero test-observable behavior change, so no RED/GREEN
+cycle applies — verified by re-running the affected test files and confirming identical pass counts
+before and after). The one real addition — `(_DETAIL_TEMPLATE, "delete")` in
+`test_conversation_routes_are_tagged_conversations`'s loop — got the same "prove non-vacuity by
+disabling the covered logic" treatment this whole cycle uses for production code:
+
+1. Backed up `src/mobeats_kb/api/routers/conversations.py` (`cp` to scratchpad).
+2. Mutated the DELETE route's own decorator: `tags=["conversations"]` → `tags=["mutated-away"]`.
+3. Ran `uv run pytest -v tests/unit/test_conversations_endpoint.py -k
+   test_conversation_routes_are_tagged_conversations` → **PASSED**, unexpectedly.
+4. Investigated: `api/main.py` calls
+   `app.include_router(conversations.router, tags=["conversations"], ...)`, and FastAPI's
+   `include_router(tags=...)` UNIONS its tags onto every route in that router rather than replacing
+   the route's own tags. Confirmed directly: `paths[detail]["delete"]["tags"]` was
+   `["conversations", "mutated-away"]` — the router-level tag alone was enough to keep
+   `"conversations" in tags` true regardless of the mutated per-route tag.
+5. Reverted from backup, `diff -q` confirmed byte-identical, removed the backup.
+6. Re-ran the same three tests → 3 passed (baseline restored).
+
+**Honest finding, not concealed**: given this double-tagging architecture (per-route AND
+per-router), no mutation can break DELETE's `"conversations"` tag without ALSO breaking the other
+three routes' tags via the same `include_router` call — so the new 4th tuple is a TRUE assertion
+and matches the corrected docstring, but it provides no INDEPENDENTLY mutation-provable coverage
+beyond what the pre-existing 3-tuple version already exercised transitively through the same
+`include_router` mechanism. Kept anyway: it is correct, harmless, and makes the test's literal
+scope match its "four routes" docstring; if a future refactor ever made tagging per-route-only,
+this tuple is what would then catch a delete-specific regression the other three would not.
+
+## Task 6.2 — the two deliberate non-modifications, verified
+
+(a) `esquemas-de-conversacion-no-exponen-owner-sub-ni-org-id` (spec `:338,346`, "ninguna de las tres
+rutas" / "las tres rutas") — the delta explicitly declares this NOT modified because the DELETE
+route responds 204 with no body, so the count of conversation routes with a response SCHEMA stays
+exactly three. Verified directly against the router source: `@router.delete(...)` at
+`api/routers/conversations.py:364` declares `status_code=204` and no `response_model=` kwarg — the
+claim holds. Same reasoning applies to `api/schemas/conversations.py`'s own module docstring ("the
+three conversation routes") — read the whole module: five schema classes exist
+(`ConversationSummaryOut`, `ListConversationsResponse`, `ConversationTurnOut`,
+`ConversationDetailResponse`, `RenameConversationRequest`), none referenced by `delete_conversation`.
+Left unchanged.
+
+(b) `conversation-persistence/puerto-de-conversacion-corre-dentro-de-transaccion-ajena` ("cada
+método", no count) — verified `delete_own`'s docstring in
+`ports/conversation_repository_port.py:398-431` carries the identical lifecycle sentence every
+other one of the port's eight methods has: "Runs inside an already-open transaction with the
+tenant GUCs already set; the caller owns the transaction lifecycle." No count anywhere in the
+requirement to go stale.
+
+Also verified `api/main.py` still satisfies the `include_router` MUST without an edit: the
+conversations router is wired at lines 146-149
+(`app.include_router(conversations.router, tags=["conversations"], ...)`), unchanged since U2 —
+the DELETE route rides the already-included router object, no new `include_router` call needed.
+
+## TDD Cycle Evidence
+
+Strict TDD's RED→GREEN→REFACTOR cycle does not apply to six of the seven fixes: they are
+docstring/comment corrections with zero test-observable behavior, so there is no RED to obtain.
+For the one behavioral addition, the applicable discipline in this batch was "verify-then-mutate",
+not "RED-then-GREEN" — the underlying behavior (`delete_conversation` tagged `"conversations"`)
+was already implemented and green from U2, so there was no new design to implement.
+
+| Task | RED / non-vacuity check | GREEN | REFACTOR |
+|---|---|---|---|
+| 6.1 rbac.py + 4 test docstring/comment fixes | N/A — comment-only, no behavior | Re-ran the affected test files after each edit; identical pass counts before/after | None needed |
+| 6.1 tag-loop extension (`test_conversation_routes_are_tagged_conversations`) | Mutated `conversations.py`'s DELETE tag to `["mutated-away"]`; test still PASSED — investigated and found the router-level `include_router(tags=[...])` union as the reason (see above); this is a recorded non-kill, not a silently-accepted one | 3/3 passed after revert, `diff -q` byte-identical | None needed |
+| 6.2 | N/A — read-only verification, no code changed | N/A | N/A |
+
+## Work Unit Evidence
+
+| Evidence | Value |
+|---|---|
+| Focused test command and exact result | `uv run pytest -v tests/unit/test_conversations_endpoint.py tests/unit/test_require_dependency.py` → `51 passed, 18 warnings in 20.54s`, 0 skipped, exit 0 |
+| Runtime harness command/scenario and exact result | `KB_REQUIRE_INTEGRATION=1 uv run pytest -v tests/integration/test_conversation_endpoints.py -k "test_empty_sub_claim_returns_403_before_opening_transaction or test_conversation_router_is_included_and_documented_in_openapi"` → `1 passed, 29 deselected, 2 warnings in 23.99s`, 0 skipped, exit 0 (real PostgreSQL via testcontainers, Docker 28.1.1 confirmed up with `docker version` before the run) |
+| Rollback boundary | Revert the four listed files independently — each edit is a self-contained docstring/comment change or a one-line test-loop addition; none depends on another. `tasks.md`'s Phase 6 edit reverts independently of all of them. |
+
+## Static gates (task 6.3a)
+
+All four run from `apps/backend`, in the order the task specifies, each on the FIRST try — no
+fix-and-reverify pass needed this time (U1, U2, and U3/U4/U5 all needed one for `ruff format
+--check`):
+
+1. `uv run ruff check .` → exit 0, `All checks passed!`
+2. `uv run ruff format --check .` → exit 0, `313 files already formatted`
+3. `uv run mypy src` → exit 0, `Success: no issues found in 146 source files`
+4. `uv run lint-imports` → exit 0, `Contracts: 3 kept, 0 broken.` (`Hexagonal layers are respected`,
+   `Domain/application/ports/rag are pure (no external SDKs)`, `Only adapters touch infrastructure
+   SDKs`, all `KEPT`)
+
+## Explicitly NOT done, and why (U6)
+
+- **The full backend test suite** (`KB_REQUIRE_INTEGRATION=1 uv run pytest -v`, task 6.3b) — NOT
+  run. Explicit instruction for this batch: "Do NOT run the full suite, the coverage gate, or `task
+  ci:validate` — those are the orchestrator's, and they run once." Only the targeted files above
+  ran.
+- **The coverage gate** — NOT run, same instruction.
+- **`task ci:validate` (task 6.4)** — NOT run, same instruction; orchestrator-owned.
+- **`openspec/metrics/sdd-cycle-times.jsonl` (task 6.5)** — NOT appended. The row needs
+  `duration_ms`, `subagent_tokens`, and `tool_uses`, and the task's own text says these "arrive in
+  the completion notification" — i.e., they are only known to the caller once this sub-agent's run
+  has finished and been reported on, so this sub-agent cannot author that row from inside its own
+  execution.
+- **No commit, no branch** — the tree is left dirty for the orchestrator, as instructed.
+- **`openspec/specs/` was not touched** — confirmed by design (the delta merges at archive) and by
+  this record: every edit listed above is under `apps/backend/` or `tasks.md`.
+
+## Timing
+
+Wall-clock was not captured from an explicit start marker at launch (none was logged at the first
+tool call of this batch), so no precise `duration_ms` figure is reported here — task 6.5 already
+defers that exact number to the orchestrator's own completion-notification data for the same
+reason. Qualitatively: this unit's work was dominated by verification breadth (reading both delta
+files' MODIFIED blocks against the live spec line-by-line, then a broad multi-pattern grep across
+`apps/backend/{src,tests}` and reading every hit's context to separate real gaps from
+coincidental matches) rather than by authoring volume — the actual text changes are seven small,
+independent edits plus one test-loop line.

@@ -314,36 +314,97 @@ is a FAILURE of that task, not a caveat.
 
 ## Phase 6 (U6) — stale-count reconciliation, then the gates
 
-- [ ] 6.1 **Stale-count reconciliation.** Deltas merge into `openspec/specs/` at **archive**, so this
+- [x] 6.1 **Stale-count reconciliation.** Deltas merge into `openspec/specs/` at **archive**, so this
       task edits nothing there — it **proves every stale site is claimed by a MODIFIED block**, and
       fails loudly if one is not. A stale count left standing is the dangling-MUST defect this repo
       has already hit four times.
 
       | Stale site | Claimed by |
       |---|---|
-      | `openspec/specs/conversation-endpoints/spec.md` **:32**, **:50**, **:54** ("las tres rutas" in the MUST, the scenario title and its THEN) | MODIFIED `rutas-de-conversacion-anidadas-bajo-projects` |
-      | same file **:73**, **:81** ("cuatro handlers … las tres rutas") | MODIFIED `guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion` (→ cinco / cuatro) |
-      | same file **:296** ("las tres rutas de conversación") | MODIFIED `conversacion-invisible-por-rls-responde-404-no-403` |
-      | same file **:374**, **:375**, **:382**, **:388** (three scenarios counting three routes) | MODIFIED `handlers-de-conversacion-setean-el-guc-antes-de-cualquier-sql-de-negocio` |
-      | `openspec/specs/conversation-persistence/spec.md` **:232** (`GRANT SELECT, INSERT, UPDATE … ` **sin `DELETE`**) | MODIFIED `dos-tablas-con-rls-de-dos-ejes-en-la-misma-migracion` — the clause leaves the normative text and becomes a historical note |
+      | `openspec/specs/conversation-endpoints/spec.md` **:32**, **:50**, **:54** ("las tres rutas" in the MUST, the scenario title and its THEN) | MODIFIED `rutas-de-conversacion-anidadas-bajo-projects` — **verified** |
+      | same file **:73**, **:81** ("cuatro handlers … las tres rutas") | MODIFIED `guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion` (→ cinco / cuatro) — **verified** |
+      | same file **:296** ("las tres rutas de conversación") | MODIFIED `conversacion-invisible-por-rls-responde-404-no-403` — **verified** |
+      | same file **:374**, **:375**, **:382**, **:388** (three scenarios counting three routes) | MODIFIED `handlers-de-conversacion-setean-el-guc-antes-de-cualquier-sql-de-negocio` — **verified** |
+      | `openspec/specs/conversation-persistence/spec.md` **:232** (`GRANT SELECT, INSERT, UPDATE … ` **sin `DELETE`**) | MODIFIED `dos-tablas-con-rls-de-dos-ejes-en-la-misma-migracion` — the clause leaves the normative text and becomes a historical note — **verified** |
 
-- [ ] 6.2 **Verify the two deliberate non-modifications are still true**, otherwise they become
+      All five claimed sites checked against the delta's actual MODIFIED block text (not just its
+      presence): every one genuinely rewrites the count, not a placeholder. **No unclaimed site
+      found in `openspec/specs/`.**
+
+      **Beyond the inventory — own grep found seven more stale counts, all on the CODE/TEST side no
+      delta touches, all fixed** (production comment: 1, test docstrings/comments: 6):
+      - `src/mobeats_kb/api/dependencies/rbac.py` (`require()`'s own docstring) — "three conversation
+        routes … Four per-router copies" to "four conversation routes … Five per-router copies". This
+        is the exact code-side twin of the `guarda-de-sub-vacio` spec fix above; no delta reaches it.
+      - `tests/unit/test_require_dependency.py` (`test_empty_sub_claim_returns_403_before_opening_transaction`
+        docstring) — "the three conversation routes" to "the four conversation routes".
+      - `tests/unit/test_conversations_endpoint.py`: module docstring ("three" to "four" conversation
+        routes); the `_LIST_TEMPLATE`/`_DETAIL_TEMPLATE` comment ("three routes" to "four routes");
+        `test_conversation_routes_are_nested_under_projects`'s docstring spec-quote ("las tres rutas
+        estan registradas" to "las cuatro rutas estan registradas", matching the delta's renamed
+        scenario title); `test_conversation_routes_are_tagged_conversations` — docstring "three" to
+        "four" AND the loop extended with `(_DETAIL_TEMPLATE, "delete")` (was untested: the sibling
+        OpenAPI-response test right above it was already extended for DELETE, this one was not).
+      - `tests/integration/test_conversation_endpoints.py` — module docstring ("three" to "four"
+        conversation routes).
+
+      **Reviewed and deliberately left unchanged, with reason** (same discipline as the delta's own
+      declared non-modifications):
+      - `src/mobeats_kb/api/schemas/conversations.py:1` ("Pydantic schemas for the three conversation
+        routes") — verified correct AS-IS: `delete_conversation` uses zero schema classes from this
+        module (no `response_model`, no request body); only 3 of 4 routes ever use a schema here.
+        Changing this to "four" would make it FALSE.
+      - "the other three handlers" language in `api/routers/conversations.py` (:408) and
+        `test_conversations_endpoint.py` (:942, :1078) — contrastive ("3 others + this 1 = 4"), true
+        as written, not a total-count claim.
+      - `test_conversation_routes_with_viewer_role_are_allowed` (:628, "All three routes authorize
+        with Action.READ") — a true subset statement, not a total-scope claim; the DELETE+viewer+
+        Action.READ case is separately covered by the dedicated integration test
+        `test_delete_own_conversation_with_viewer_role_returns_204`. Left alone to avoid scope creep.
+      - `test_destructive_route_authorization.py:167` (`len(routes) >= 2`) — tolerant bound, not an
+        exact stale count.
+      - Several unrelated Spanish "tres/cuatro/cinco" hits (the three-column composite FK, the
+        three-axis gate, three OTel span attributes, five value-object siblings, four listing-
+        projection fields, five Keycloak roles, three arq/uvicorn namespaces, four readiness
+        services) — read in context and confirmed unrelated to conversation route/handler counts;
+        false positives from the broad grep.
+
+- [x] 6.2 **Verify the two deliberate non-modifications are still true**, otherwise they become
       dangling MUSTs by omission: (a) `esquemas-de-conversacion-no-exponen-owner-sub-ni-org-id`
       (**:338**, **:346**, "las tres rutas") stays literally true only because the DELETE answers
-      **204 with no body** — confirm the new route declares **no** `response_model`; (b)
+      **204 with no body** — confirmed the new route declares **no** `response_model` (router source
+      inspected directly); (b)
       `conversation-persistence/puerto-de-conversacion-corre-dentro-de-transaccion-ajena` says "cada
-      método" with no count — confirm task 2.4's docstring actually carries the lifecycle clause.
-      Also confirm `api/main.py` still satisfies the `include_router` MUST **without an edit** (the
-      router object is already wired; the new route rides it).
-- [ ] 6.3 **Gates, from `apps/backend`, in this order**: `uv run ruff check .` →
-      `uv run ruff format --check .` → `uv run mypy src` → `uv run lint-imports` →
-      `KB_REQUIRE_INTEGRATION=1 uv run pytest -v` (**full suite ONCE**, per project policy; inside
-      apply only the focused sets above). `ruff format --check` has already reddened this pipeline
-      once when skipped.
+      método" with no count — confirmed `delete_own`'s docstring carries the exact lifecycle
+      sentence every other method has ("Runs inside an already-open transaction with the tenant GUCs
+      already set; the caller owns the transaction lifecycle."). Also confirmed `api/main.py` still
+      satisfies the `include_router` MUST **without an edit** (the router object is already wired at
+      `app.include_router(conversations.router, tags=["conversations"], ...)`; the new route rides
+      it) — no code change made for this task, verification only.
+- [x] 6.3a **Four static gates, from `apps/backend`**: `uv run ruff check .` →
+      `uv run ruff format --check .` → `uv run mypy src` → `uv run lint-imports` — all four green on
+      the first try (no fix-and-reverify pass needed this time, unlike U1-U5). Exact output in
+      `apply-progress.md`.
+- [ ] 6.3b `KB_REQUIRE_INTEGRATION=1 uv run pytest -v` (**full suite ONCE**, per project policy) —
+      **explicitly NOT run in this batch**: reserved for the orchestrator's single global run per
+      this batch's own instruction ("Do NOT run the full suite, the coverage gate, or `task
+      ci:validate`"). Targeted/focused runs only (see apply-progress.md): the two unit files touched
+      by this unit's edits (51 passed, 0 skipped) and the integration empty-sub guard test with
+      `KB_REQUIRE_INTEGRATION=1` (1 passed, 0 skipped).
 - [ ] 6.4 `task ci:validate` from the repo root before handing off — a broken yml runs 0 jobs.
+      **Orchestrator-owned, explicitly out of scope for this batch** (same instruction as 6.3b).
 - [ ] 6.5 Append the phase rows to `openspec/metrics/sdd-cycle-times.jsonl` (`duration_ms`,
       `subagent_tokens`, `tool_uses` arrive in the completion notification; record `levers` on the
-      `cycle` row).
+      `cycle` row). **Not done here**: those three fields are only known to the caller AFTER this
+      sub-agent's own completion notification fires, so this row cannot be self-authored from inside
+      the run that produces the data it needs.
+
+> **U6 status: PARTIAL.** 6.1 and 6.2 (the actual "stale-count reconciliation" deliverable) are
+> DONE — verified, not just checked off. 6.3 is split: the four static gates (6.3a) are DONE and
+> green; the full suite (6.3b) is deliberately NOT run here, matching this batch's explicit
+> instruction and the work-unit table's own "inside apply only the focused sets above" caveat.
+> 6.4 and 6.5 are orchestrator-scope, same as Phase 7, and were never assigned to this batch. See
+> `apply-progress.md` for exact commands and results.
 
 ---
 
