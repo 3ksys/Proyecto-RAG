@@ -4,7 +4,16 @@
  * Mirrors useSources.ts (`lib/api/useSources.ts:24-36`): a plain useQuery
  * over a GET endpoint, no mutation.
  *
- * Spec: conversation-turns-load-from-server-on-mount.
+ * `conversationTurnsQueryOptions` (chat-url-canonicalization) is the SAME key +
+ * queryFn the hook itself consumes, exported so an imperative caller
+ * (`queryClient.prefetchQuery` in `app/(app)/chat/page.tsx`) warms the exact cache
+ * entry this hook reads. The last test below proves that by cache identity, not by
+ * comparing two literals — the anti-flash guarantee of the canonicalizing
+ * navigation depends on the two keys being the same entry, so a drift between them
+ * must fail here rather than surface as a loading flash in a browser.
+ *
+ * Spec: conversation-turns-load-from-server-on-mount,
+ *       new-chat-url-is-canonicalized-after-first-answer.
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -104,5 +113,56 @@ describe("useConversationTurns", () => {
     expect(result.current.isPending).toBe(true);
     expect(result.current.isFetching).toBe(false);
     expect(apiClient).not.toHaveBeenCalled();
+  });
+
+  // -------------------------------------------------------------------------
+  // chat-url-canonicalization — the shared query-options factory
+  // -------------------------------------------------------------------------
+
+  it("test_conversation_turns_query_options_request_the_same_endpoint_as_the_hook", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_DETAIL);
+
+    const { conversationTurnsQueryOptions } = await import(
+      "@/lib/api/useConversationTurns"
+    );
+
+    const options = conversationTurnsQueryOptions("proj-1", "conv-1");
+    expect(options.queryKey).toEqual(["conversation", "proj-1", "conv-1"]);
+
+    await expect(options.queryFn()).resolves.toEqual(MOCK_DETAIL);
+    expect(apiClient).toHaveBeenCalledWith("/projects/proj-1/conversations/conv-1");
+  });
+
+  it("test_prefetching_with_the_query_options_warms_the_exact_entry_the_hook_reads", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    vi.mocked(apiClient).mockResolvedValue(MOCK_DETAIL);
+
+    const { useConversationTurns, conversationTurnsQueryOptions } = await import(
+      "@/lib/api/useConversationTurns"
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+    });
+    function Wrapper({ children }: { children: ReactNode }) {
+      return createElement(QueryClientProvider, { client: queryClient }, children);
+    }
+
+    // An imperative prefetch, exactly as `chat/page.tsx` performs it before the
+    // canonicalizing `router.replace`.
+    await queryClient.prefetchQuery(
+      conversationTurnsQueryOptions("proj-1", "conv-1")
+    );
+
+    // The remounted panel's hook must find that entry ALREADY populated. `isLoading`
+    // false on the very first render is the whole anti-flash guarantee: a cold cache
+    // here is the loading state that would replace the answer the user is reading.
+    const { result } = renderHook(() => useConversationTurns("proj-1", "conv-1"), {
+      wrapper: Wrapper,
+    });
+
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.data).toEqual(MOCK_DETAIL);
   });
 });
