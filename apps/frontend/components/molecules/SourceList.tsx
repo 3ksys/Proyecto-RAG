@@ -53,7 +53,13 @@ interface StatusBadgeConfig {
   classes: string;
 }
 
-function getStatusConfig(status: SourceStatus): StatusBadgeConfig {
+/**
+ * Exported (additive — was module-private) so `SourceTableRow.tsx` (ledger
+ * C.2, the Figma table-row fragment) can reuse the EXACT SAME status→label/
+ * colour mapping instead of re-declaring a second copy that could drift.
+ * Behaviour is unchanged for every existing caller in this file.
+ */
+export function getStatusConfig(status: SourceStatus): StatusBadgeConfig {
   switch (status) {
     case "completed":
       return { label: "Completado", variant: "success", classes: "bg-success/10 text-success" };

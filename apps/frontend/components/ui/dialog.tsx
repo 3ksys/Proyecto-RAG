@@ -38,12 +38,20 @@ interface DialogContentProps
    * existed, the X stayed visually enabled while being functionally inert.
    */
   closeDisabled?: boolean
+  /**
+   * Overrides the header close icon's size/className (default `"h-4 w-4"`,
+   * unchanged for every existing caller that omits this prop). Additive —
+   * added for `CreateSourceModal` (ledger C.3), whose Figma frame specifies
+   * a 24×24 close control (`"h-6 w-6"`) instead of the 16×16 this primitive
+   * ships everywhere else. No other consumer passes this prop today.
+   */
+  closeIconClassName?: string
 }
 
 const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   DialogContentProps
->(({ className, children, closeDisabled, ...props }, ref) => (
+>(({ className, children, closeDisabled, closeIconClassName, ...props }, ref) => (
   <DialogPortal>
     <DialogOverlay />
     <DialogPrimitive.Content
@@ -59,7 +67,7 @@ const DialogContent = React.forwardRef<
         disabled={closeDisabled}
         className="absolute right-4 top-4 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:pointer-events-none disabled:opacity-40 data-[state=open]:bg-accent data-[state=open]:text-muted-foreground"
       >
-        <X className="h-4 w-4" />
+        <X className={cn("h-4 w-4", closeIconClassName)} />
         <span className="sr-only">Close</span>
       </DialogPrimitive.Close>
     </DialogPrimitive.Content>

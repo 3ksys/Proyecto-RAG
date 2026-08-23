@@ -235,7 +235,34 @@ function submitErrorMessageFor(
 // CreateSourceForm
 // ---------------------------------------------------------------------------
 
-export function CreateSourceForm() {
+export interface CreateSourceFormProps {
+  /**
+   * Suppresses the internal "Crear fuente" heading. Additive/optional
+   * (default `false`) — every pre-existing render omits this prop and keeps
+   * the exact heading it has today. Used by `CreateSourceModal` (ledger
+   * C.3), whose own `DialogTitle` already supplies an equivalent title
+   * ("Cargar nueva fuente"); rendering both would duplicate it.
+   */
+  hideHeading?: boolean;
+  /**
+   * Replaces the default submit button with caller-supplied markup,
+   * rendered in the SAME position inside the real `<form>` (so a
+   * `type="submit"` button inside it still submits natively — no `form=`
+   * attribute association needed, and no risk of two competing submit
+   * controls). Receives the CURRENT pending state so the caller's button
+   * can disable/label itself exactly like the default one does. Additive/
+   * optional (default `undefined`, which renders the ORIGINAL button
+   * unchanged) — used by `CreateSourceModal` to place a Figma-styled
+   * "Cancelar"/"Crear fuente" footer without reimplementing any of this
+   * component's validation, mutation, or duplicate-dialog logic.
+   */
+  renderActions?: (state: { isPending: boolean }) => React.ReactNode;
+}
+
+export function CreateSourceForm({
+  hideHeading = false,
+  renderActions,
+}: CreateSourceFormProps = {}) {
   const activeProjectId = useActiveProjectId();
   const canWrite = useCan("WRITE", activeProjectId ?? "");
   const { mutate, isPending, isSuccess, isError, error, data, reset } = useCreateSource();
@@ -610,7 +637,9 @@ export function CreateSourceForm() {
 
   return (
     <div className="mx-auto max-w-lg">
-      <h2 className="mb-4 text-lg font-semibold text-foreground">Crear fuente</h2>
+      {!hideHeading && (
+        <h2 className="mb-4 text-lg font-semibold text-foreground">Crear fuente</h2>
+      )}
 
       {/* Success: show queued result WITHOUT polling */}
       {activeIsSuccess && activeData && (
@@ -722,16 +751,22 @@ export function CreateSourceForm() {
           </div>
         )}
 
-        {/* Submit button */}
-        <button
-          type="submit"
-          disabled={activeIsPending}
-          aria-busy={activeIsPending}
-          data-testid="add-source-btn"
-          className="w-full rounded-md bg-cta px-4 py-2 text-sm font-medium text-cta-foreground shadow-sm hover:bg-cta-hover focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 disabled:cursor-not-allowed"
-        >
-          {activeIsPending ? "Cargando..." : "Crear fuente"}
-        </button>
+        {/* Submit button — replaced by `renderActions` when the caller
+            supplies one (see CreateSourceFormProps above); still rendered
+            inside THIS <form> either way, so both paths submit natively. */}
+        {renderActions ? (
+          renderActions({ isPending: activeIsPending })
+        ) : (
+          <button
+            type="submit"
+            disabled={activeIsPending}
+            aria-busy={activeIsPending}
+            data-testid="add-source-btn"
+            className="w-full rounded-md bg-cta px-4 py-2 text-sm font-medium text-cta-foreground shadow-sm hover:bg-cta-hover focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            {activeIsPending ? "Cargando..." : "Crear fuente"}
+          </button>
+        )}
       </form>
 
       {/* source-duplicate-detection (task 3.5) — the decision point for a
