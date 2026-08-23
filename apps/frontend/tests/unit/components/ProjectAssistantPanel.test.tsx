@@ -1,21 +1,28 @@
 /**
  * ProjectAssistantPanel.test.tsx — Strict TDD (RED first).
  *
- * figma-migration-ledger.json, batch B ("Asistente de Proyecto"), sub-batch B-ii-a.
- * `ProjectAssistantPanel` is a MOCK organism (explicit instruction: no data fetching,
- * no mutations) composing `ProjectAssistantEmptyState` (B.1), `ProjectAssistantLoadingState`
- * (B.2), a generic error block, and the already-shipped `ChatComposer` — switching
- * between them via local `phase` state only, never a real hook.
+ * figma-migration-ledger.json, batch B ("Asistente de Proyecto"), sub-batches B-ii-a
+ * and B-ii-b. `ProjectAssistantPanel` is a MOCK organism (explicit instruction: no
+ * data fetching, no mutations) composing `ProjectAssistantEmptyState` (B.1),
+ * `ProjectAssistantLoadingState` (B.2), `ProjectAssistantAnsweredState` (B.3, plus the
+ * B.4 sources-drawer wiring and the B.5 fragment tooltip it owns internally), a
+ * generic error block, and the already-shipped `ChatComposer` — switching between them
+ * via local `phase` state only, never a real hook.
  *
- * `initialPhase`/`initialQuestion` exist so every variant (including "error", which
- * this mock never reaches on its own — there is no fetch to fail) has a render test,
- * per the explicit-variant requirement.
+ * `initialPhase`/`initialQuestion` exist so every variant (including "error" and
+ * "answered", neither of which this mock can reach on its own today — there is no
+ * fetch to fail, and no timer/hook simulates a completed answer) has a render test,
+ * per the explicit-variant requirement. `ProjectAssistantPanel` also owns the
+ * `SourcesDrawer`'s `open` state and the feedback row's `value`, mirroring how
+ * `ChatPanel` owns the equivalent state for the general chat flow (B-ii-b).
  *
  * Tests:
  *   test_default_phase_renders_the_empty_state_and_an_enabled_composer
  *   test_clicking_a_suggestion_chip_switches_to_the_loading_state_with_that_question
  *   test_submitting_the_composer_also_switches_to_the_loading_state
  *   test_initial_phase_error_renders_a_generic_alert
+ *   test_initial_phase_answered_renders_the_answer_block_with_the_initial_question
+ *   test_clicking_the_sources_button_in_answered_phase_opens_the_sources_drawer
  */
 
 import { describe, it, expect } from "vitest";
@@ -86,5 +93,40 @@ describe("ProjectAssistantPanel", () => {
     expect(
       screen.queryByText("Elegí un proyecto para empezar")
     ).not.toBeInTheDocument();
+  });
+
+  it("test_initial_phase_answered_renders_the_answer_block_with_the_initial_question", () => {
+    render(
+      <ProjectAssistantPanel
+        initialPhase="answered"
+        initialQuestion="¿Cómo está el proyecto Ripio?"
+      />
+    );
+
+    expect(
+      screen.getByText("¿Cómo está el proyecto Ripio?")
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Fundamentado en 1 fuente" })
+    ).toBeInTheDocument();
+    // Phase switch, not an addition — the empty state's own title is gone.
+    expect(
+      screen.queryByText("Elegí un proyecto para empezar")
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_clicking_the_sources_button_in_answered_phase_opens_the_sources_drawer", async () => {
+    const user = userEvent.setup();
+    render(<ProjectAssistantPanel initialPhase="answered" />);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    await user.click(
+      screen.getByRole("button", { name: "Fundamentado en 1 fuente" })
+    );
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    expect(screen.getByText("Fuentes")).toBeInTheDocument();
   });
 });
