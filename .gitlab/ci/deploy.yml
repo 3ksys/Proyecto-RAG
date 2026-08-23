@@ -80,14 +80,14 @@ deploy:dev:
       set -euo pipefail
       : "${IMAGE_TAG:?IMAGE_TAG vacío — debería venir del global de .gitlab-ci.yml}"
 
-      echo "== 1/7 == kubeconfig + FQDN del endpoint privado"
+      echo "== 1/9 == kubeconfig + FQDN del endpoint privado"
       aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
       CLUSTER_ARN="$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" --query 'cluster.arn' --output text)"
       EKS_EP="$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" --query 'cluster.endpoint' --output text)"
       EKS_HOST="${EKS_EP#https://}"
       echo "cluster: $CLUSTER_ARN | endpoint: $EKS_HOST"
 
-      echo "== 2/7 == verificar que ${CLUSTER_NAME}/api:${IMAGE_TAG} existe en ECR (fail-fast)"
+      echo "== 2/9 == verificar que ${CLUSTER_NAME}/api:${IMAGE_TAG} existe en ECR (fail-fast)"
       aws ecr describe-images --region "$AWS_REGION" \
         --repository-name "${CLUSTER_NAME}/api" --image-ids "imageTag=$IMAGE_TAG" >/dev/null \
         || { echo "ERROR: no existe ${CLUSTER_NAME}/api:${IMAGE_TAG} en ECR (¿build:api falló?)"; exit 1; }
@@ -95,7 +95,7 @@ deploy:dev:
         --repository-name "${CLUSTER_NAME}/frontend" --image-ids "imageTag=$IMAGE_TAG" >/dev/null \
         || { echo "ERROR: no existe ${CLUSTER_NAME}/frontend:${IMAGE_TAG} en ECR (¿build:frontend falló?)"; exit 1; }
 
-      echo "== 3/7 == jump host: un NODO del EKS Online en SSM (NO cualquier instancia)"
+      echo "== 3/9 == jump host: un NODO del EKS Online en SSM (NO cualquier instancia)"
       NODE_IDS="$(aws ec2 describe-instances --region "$AWS_REGION" \
         --filters "Name=tag:eks:cluster-name,Values=$CLUSTER_NAME" "Name=instance-state-name,Values=running" \
         --query 'Reservations[].Instances[].InstanceId' --output text)"
@@ -110,7 +110,7 @@ deploy:dev:
       [ -n "$TARGET" ] || { echo "ERROR: ningún nodo del cluster está Online en SSM"; exit 1; }
       echo "jump host: $TARGET"
 
-      echo "== 4/7 == abrir túnel SSM (nodo -> ${EKS_HOST}:443 -> localhost:${LOCAL_PORT})"
+      echo "== 4/9 == abrir túnel SSM (nodo -> ${EKS_HOST}:443 -> localhost:${LOCAL_PORT})"
       aws ssm start-session --region "$AWS_REGION" --target "$TARGET" \
         --document-name AWS-StartPortForwardingSessionToRemoteHost \
         --parameters "{\"host\":[\"$EKS_HOST\"],\"portNumber\":[\"443\"],\"localPortNumber\":[\"$LOCAL_PORT\"]}" \
@@ -128,7 +128,7 @@ deploy:dev:
       }
       trap cleanup EXIT
 
-      echo "== 5/7 == esperar a que el túnel responda (máx 60s)"
+      echo "== 5/9 == esperar a que el túnel responda (máx 60s)"
       READY=""
       for _ in $(seq 1 30); do
         if curl -sk --max-time 3 "https://localhost:${LOCAL_PORT}/livez" -o /dev/null; then READY=1; break; fi
@@ -138,11 +138,11 @@ deploy:dev:
       [ -n "$READY" ] || { echo "ERROR: el túnel SSM no respondió en 60s"; cat /tmp/ssm.log; exit 1; }
       echo "túnel OK"
 
-      echo "== 6/7 == apuntar kubectl/helm al túnel (cert validado contra el FQDN real)"
+      echo "== 6/9 == apuntar kubectl/helm al túnel (cert validado contra el FQDN real)"
       kubectl config set-cluster "$CLUSTER_ARN" --server="https://localhost:${LOCAL_PORT}" --tls-server-name="$EKS_HOST"
       kubectl version -o yaml --request-timeout=20s >/dev/null
 
-      echo "== 7/7 == helm deps (repos públicos) + upgrade (api+worker @ ${IMAGE_TAG})"
+      echo "== 7/9 == helm deps (repos públicos) — necesarias para templatear el chart"
       helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts >/dev/null
       helm repo add opensearch https://opensearch-project.github.io/helm-charts >/dev/null
       helm repo add valkey https://valkey.io/valkey-helm/ >/dev/null
@@ -150,6 +150,59 @@ deploy:dev:
       helm repo add signoz https://charts.signoz.io >/dev/null
       helm repo update >/dev/null
       helm dependency update charts/mobeats-kb
+
+      echo "== 8/9 == migración (alembic upgrade head) ANTES de rotar la app"
+      # POR QUÉ ESTE PASO EXISTE
+      # ------------------------
+      # Hasta 2026-08-23 este job NUNCA corrió una migración: `migrationJob.enabled`
+      # es `false` por default en values.yaml, values-dev.yaml no lo prende, y el
+      # `helm upgrade` de abajo tampoco. Funcionó por accidente mientras las
+      # migraciones se corrían a mano (Fase D del runbook). La primera que llegó
+      # sólo por CI —la de conversaciones— no se aplicó, y el síntoma apareció recién
+      # cuando el código nuevo la necesitó: 500 en /conversations y en /query, con
+      # `relation "conversations" does not exist` en el log del pod.
+      #
+      # POR QUÉ NO ES UN `--set` EN EL `helm upgrade` DE ABAJO
+      # -----------------------------------------------------
+      # Eso metería el Job dentro del release, y `--atomic` implica `--wait`: un fallo
+      # de migración haría rollback del release completo, dejando schema a medias y la
+      # app en la versión vieja. `templates/migration-job.yaml` documenta esa decisión
+      # y rechaza explícitamente ser un hook de Helm por la misma razón. Este paso
+      # respeta eso: aplica el Job aparte, con el orden que el plan de deploy ya fija
+      # (RDS → migración → app).
+      #
+      # CAMBIO DE SEMÁNTICA, DECLARADO: a partir de acá una migración fallida ABORTA
+      # el deploy. Antes no lo hacía porque no corría en absoluto. Es el
+      # comportamiento buscado — desplegar código que necesita un schema que no
+      # existe es el incidente que este paso previene.
+      JOB_NAME="$(helm template "$RELEASE" charts/mobeats-kb         -f charts/mobeats-kb/values-dev.yaml         -n "$NAMESPACE"         --set migrationJob.enabled=true         --set image.tag="$IMAGE_TAG"         -s templates/migration-job.yaml         | kubectl apply -n "$NAMESPACE" -f - -o name | head -1 | cut -d/ -f2)"
+      [ -n "$JOB_NAME" ] || { echo "ERROR: no se pudo aplicar el Job de migración"; exit 1; }
+      echo "job de migración: $JOB_NAME"
+
+      # Poll explícito en vez de `kubectl wait --for=condition=complete`: ese wait no
+      # detecta el fallo, se queda hasta el timeout. Acá se chequean las DOS
+      # condiciones, así un fallo se ve en segundos y no en cinco minutos.
+      MIG_STATUS=""
+      for _ in $(seq 1 60); do
+        if [ "$(kubectl -n "$NAMESPACE" get job "$JOB_NAME" -o jsonpath='{.status.succeeded}' 2>/dev/null)" = "1" ]; then
+          MIG_STATUS="ok"; break
+        fi
+        if [ -n "$(kubectl -n "$NAMESPACE" get job "$JOB_NAME" -o jsonpath='{.status.failed}' 2>/dev/null)" ]; then
+          MIG_STATUS="failed"; break
+        fi
+        sleep 5
+      done
+
+      # Los logs SIEMPRE, antes de decidir. Un fallo sin logs es indiagnosticable, que
+      # es exactamente lo que costó la mañana del 2026-08-23.
+      kubectl -n "$NAMESPACE" logs "job/$JOB_NAME" --tail=100 || true
+      case "$MIG_STATUS" in
+        ok) echo "migración OK" ;;
+        failed) echo "ERROR: la migración falló — la app NO se despliega"; exit 1 ;;
+        *) echo "ERROR: la migración no terminó en 300s — la app NO se despliega"; exit 1 ;;
+      esac
+
+      echo "== 9/9 == helm upgrade de la app (api+worker+frontend @ ${IMAGE_TAG})"
       helm upgrade --install "$RELEASE" charts/mobeats-kb \
         -f charts/mobeats-kb/values-dev.yaml \
         -n "$NAMESPACE" \

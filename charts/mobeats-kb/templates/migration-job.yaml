@@ -23,8 +23,27 @@ bloquear despliegues que hoy no bloquea. Ese es un cambio de semántica que mere
 su propia decisión. Este Job se aplica deliberadamente, que además es el orden que
 el plan ya fija: RDS → ExternalSecrets → migración → app.
 
-USO
----
+QUIÉN LO APLICA (actualizado 2026-08-23)
+---------------------------------------
+Desde 2026-08-23 lo aplica el CI: `deploy:dev` tiene un paso 8/9 que lo renderiza y
+espera su resultado ANTES del `helm upgrade` de la app. Sigue sin ser un hook y sigue
+aplicándose deliberadamente — lo que cambió es que el "deliberadamente" ya no depende
+de que alguien se acuerde.
+
+El motivo del cambio: `migrationJob.enabled` es `false` por default, `values-dev.yaml`
+no lo prende y el `helm upgrade` del CI tampoco, así que en dev NUNCA corrió. Anduvo
+por accidente mientras las migraciones se hacían a mano; la primera que llegó sólo por
+CI —la de conversaciones— no se aplicó, y el síntoma apareció recién cuando el código
+la necesitó: `relation "conversations" does not exist` en /conversations y en /query.
+
+El paso del CI declara además un cambio de semántica: una migración fallida ahora
+ABORTA el deploy. Antes no lo hacía porque no corría. La objeción de la sección de
+arriba —"un fallo de migración pasaría a bloquear despliegues"— sigue siendo cierta y
+ahora es la conducta buscada: desplegar código que necesita un schema inexistente es
+el incidente que esto previene.
+
+USO MANUAL (sigue válido, p. ej. sin CI o para desbloquear a mano)
+-----------------------------------------------------------------
     helm template mobeats-kb charts/mobeats-kb \
       -f charts/mobeats-kb/values-dev.yaml \
       --set migrationJob.enabled=true \

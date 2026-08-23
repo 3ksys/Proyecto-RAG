@@ -64,7 +64,16 @@ Add-ons (Helm), en este orden:
 1. **ServiceAccount del backend** (chart): `mobeats-kb-backend` anotado con
    `eks.amazonaws.com/role-arn: <iam_backend_role_arn>`. Los deployments api/worker/rag lo referencian.
 2. **ExternalSecret CRs** → apuntan a Secrets Manager (`mobeats-kb/dev/valkey` + el secret dinámico de RDS) → ESO crea las K8s Secrets (`mobeats-kb-valkey-secret`, `mobeats-kb-postgres-secret`).
-3. **Migración** (job/pod con la imagen del backend):
+3. **Migración** — **YA NO ES UN PASO MANUAL desde 2026-08-23.** La corre `deploy:dev`
+   (paso 8/9) antes del `helm upgrade` de la app, con el mismo orden que esta fase fija.
+   Este item queda como referencia para un deploy sin CI, o para desbloquear a mano.
+
+   > Por qué se automatizó: `migrationJob.enabled` es `false` por default y ni
+   > `values-dev.yaml` ni el CI lo prendían, así que en dev nunca corrió. Anduvo mientras
+   > las migraciones se hacían a mano acá; la primera que llegó sólo por CI no se aplicó y
+   > rompió `/conversations` y `/query` con `relation "conversations" does not exist`.
+
+   (job/pod con la imagen del backend):
    ```bash
    alembic upgrade head   # crea el schema + CREATE EXTENSION vector (pgvector)
    ```
