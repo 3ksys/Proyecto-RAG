@@ -16,6 +16,13 @@
  * heading or a second, competing submit button. This modal owns none of
  * the create-source state itself.
  *
+ * SHELL EXTRACTED (ledger D-ii): the Dialog/header/content-wrapper chrome below
+ * moved to `components/organisms/FormModalShell.tsx` so the "Nuevo usuario"/
+ * "Editar usuario" modals (ledger D.3/D.4/D.5) reuse the exact same recipe
+ * instead of forking a copy of it. This refactor is behavior-preserving — same
+ * DOM/classes as before, verified against this file's own pre-existing,
+ * UNMODIFIED test suite (`CreateSourceModal.test.tsx`).
+ *
  * DEVIATIONS FROM THE FIGMA FRAME, and why:
  *
  * 1. Fields 4/5 ("File name" / "Content Type" as free-text) are NOT
@@ -55,12 +62,7 @@
 "use client";
 
 import { Check, ChevronDown } from "lucide-react";
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { FormModalShell } from "@/components/organisms/FormModalShell";
 import { TextField } from "@/components/ui/text-field";
 import { CreateSourceForm } from "@/components/organisms/CreateSourceForm";
 import { useActiveProjectId } from "@/stores/projectStore";
@@ -88,59 +90,46 @@ export function CreateSourceModal({ open, onOpenChange }: CreateSourceModalProps
     projects?.find((p) => p.id === activeProjectId)?.name ?? activeProjectId ?? "—";
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
-        closeIconClassName="h-6 w-6"
-        className="max-w-lg gap-0 rounded-xl bg-card p-0 shadow-m3-1 sm:rounded-xl"
-      >
-        <DialogHeader className="space-y-0 px-8 pt-6">
-          <DialogTitle className="text-2xl font-medium leading-8 text-card-foreground">
-            Cargar nueva fuente
-          </DialogTitle>
-        </DialogHeader>
+    <FormModalShell open={open} onOpenChange={onOpenChange} title="Cargar nueva fuente">
+      {/* Proyecto/s — see module docstring. Disabled: not a real
+          multi-select, and not editable at all (there is nothing else
+          to pick from the create-source form's own POV). */}
+      <TextField
+        label="Proyecto/s"
+        value={activeProjectName}
+        readOnly
+        disabled
+        trailingIcon={<ChevronDown className="h-4 w-4" />}
+        supportingText="Esta fuente se crea en el proyecto activo únicamente: POST /sources no admite varios proyectos por fuente."
+        className="disabled:cursor-not-allowed disabled:opacity-60"
+        data-testid="create-source-modal-project-field"
+      />
 
-        <div className="flex flex-col gap-5 px-8 pb-6 pt-4">
-          {/* Proyecto/s — see module docstring. Disabled: not a real
-              multi-select, and not editable at all (there is nothing else
-              to pick from the create-source form's own POV). */}
-          <TextField
-            label="Proyecto/s"
-            value={activeProjectName}
-            readOnly
-            disabled
-            trailingIcon={<ChevronDown className="h-4 w-4" />}
-            supportingText="Esta fuente se crea en el proyecto activo únicamente: POST /sources no admite varios proyectos por fuente."
-            className="disabled:cursor-not-allowed disabled:opacity-60"
-            data-testid="create-source-modal-project-field"
-          />
-
-          {/* The real creation form/logic — restyled, not reimplemented. */}
-          <CreateSourceForm
-            hideHeading
-            renderActions={({ isPending }) => (
-              <div className="flex justify-end gap-[10px] pt-[14px]">
-                <button
-                  type="button"
-                  onClick={() => onOpenChange(false)}
-                  className="rounded-xl px-4 py-2 text-sm font-medium leading-5 text-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="submit"
-                  disabled={isPending}
-                  aria-busy={isPending}
-                  data-testid="create-source-modal-submit-btn"
-                  className="flex items-center gap-2 rounded-xl bg-success px-4 py-2 text-sm font-medium text-success-foreground hover:bg-success/90 focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  <Check className="h-5 w-5" aria-hidden="true" />
-                  {isPending ? "Cargando..." : "Crear fuente"}
-                </button>
-              </div>
-            )}
-          />
-        </div>
-      </DialogContent>
-    </Dialog>
+      {/* The real creation form/logic — restyled, not reimplemented. */}
+      <CreateSourceForm
+        hideHeading
+        renderActions={({ isPending }) => (
+          <div className="flex justify-end gap-[10px] pt-[14px]">
+            <button
+              type="button"
+              onClick={() => onOpenChange(false)}
+              className="rounded-xl px-4 py-2 text-sm font-medium leading-5 text-foreground hover:bg-muted focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={isPending}
+              aria-busy={isPending}
+              data-testid="create-source-modal-submit-btn"
+              className="flex items-center gap-2 rounded-xl bg-success px-4 py-2 text-sm font-medium text-success-foreground hover:bg-success/90 focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <Check className="h-5 w-5" aria-hidden="true" />
+              {isPending ? "Cargando..." : "Crear fuente"}
+            </button>
+          </div>
+        )}
+      />
+    </FormModalShell>
   );
 }
