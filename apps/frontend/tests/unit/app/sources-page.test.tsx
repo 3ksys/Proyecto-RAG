@@ -1,0 +1,269 @@
+/**
+ * sources-page.test.tsx — Strict TDD (RED first).
+ *
+ * Figma migration ledger C.1 ("Gestion de fuentes - page",
+ * openspec/metrics/figma-migration-ledger.json batch C). REPLACES the
+ * pre-Figma `app/(app)/sources/page.tsx` (F3/AD-B6-4) with the Figma table,
+ * while keeping every piece of REAL wiring the old page had: `useAuth`,
+ * `useActiveProjectId`, `ProjectSelector`-driven project switching,
+ * `CreateSourceForm` (via `CreateSourceModal`), and `SourcesPanel`'s
+ * fetch/RBAC/delete state machine (via its new `renderList` prop).
+ *
+ * Backend-blocked capabilities, handled honestly rather than faked:
+ *   - Pagination: no `limit`/`offset` on `GET /projects/{project_id}/sources`
+ *     -> client-side over the real list (lib/pagination.ts).
+ *   - "Proyecto" filter: the endpoint is per-project by path -> rendered as
+ *     a real project SWITCHER (reuses `ProjectSelector`), not a decorative
+ *     disabled field.
+ *   - "Estado" filter: CAN work -> real client-side filter on `.status`.
+ *
+ * This is an INTEGRATION-level test over the composition; each piece's full
+ * variant matrix is already covered by its own unit test
+ * (SourcesTable/TablePagination/SourcesFilterBar/SourcesTableSection).
+ */
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+vi.mock("@/lib/auth/useAuth", () => ({ useAuth: vi.fn() }));
+vi.mock("@/lib/api/useProjects", () => ({ useProjects: vi.fn() }));
+vi.mock("@/lib/api/useSources", () => ({ useSources: vi.fn() }));
+vi.mock("@/lib/api/useDeleteSource", () => ({ useDeleteSource: vi.fn() }));
+vi.mock("@/lib/auth/useCan", () => ({ useCan: vi.fn() }));
+vi.mock("@/lib/api/useCreateSource", () => ({ useCreateSource: vi.fn() }));
+vi.mock("@/lib/api/useUploadSource", () => ({ useUploadSource: vi.fn() }));
+vi.mock("@/lib/api/useSupportedFormats", () => ({ useSupportedFormats: vi.fn() }));
+
+const mockSetActiveProjectId = vi.fn();
+vi.mock("@/stores/projectStore", () => ({
+  useActiveProjectId: vi.fn(),
+  projectStore: { getState: () => ({ setActiveProjectId: mockSetActiveProjectId }) },
+}));
+
+import SourcesPage from "@/app/(app)/sources/page";
+import { useAuth } from "@/lib/auth/useAuth";
+import { useActiveProjectId } from "@/stores/projectStore";
+import { useProjects } from "@/lib/api/useProjects";
+import { useSources } from "@/lib/api/useSources";
+import { useDeleteSource } from "@/lib/api/useDeleteSource";
+import { useCan } from "@/lib/auth/useCan";
+import { useCreateSource } from "@/lib/api/useCreateSource";
+import { useUploadSource } from "@/lib/api/useUploadSource";
+import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
+import type { SourceSummary } from "@/types/api";
+
+const mockUseAuth = vi.mocked(useAuth);
+const mockUseActiveProjectId = vi.mocked(useActiveProjectId);
+const mockUseProjects = vi.mocked(useProjects);
+const mockUseSources = vi.mocked(useSources);
+const mockUseDeleteSource = vi.mocked(useDeleteSource);
+const mockUseCan = vi.mocked(useCan);
+const mockUseCreateSource = vi.mocked(useCreateSource);
+const mockUseUploadSource = vi.mocked(useUploadSource);
+const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
+
+function buildSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
+  return {
+    id: "src-1",
+    name: "Propuesta Comercial",
+    type: "manual",
+    status: "completed",
+    chunk_count: 8,
+    ...overrides,
+  };
+}
+
+function setupMocks(overrides?: {
+  sources?: SourceSummary[];
+  canDelete?: boolean;
+  activeProjectId?: string | null;
+}) {
+  mockUseAuth.mockReturnValue({
+    claims: {
+      sub: "u-1",
+      org_id: "org-1",
+      project_ids: ["proj-1", "proj-2"],
+      roles: { "proj-1": "org_admin" },
+      jti: "jti-1",
+      exp: 9999999999,
+    },
+    isAuthed: true,
+    status: "authed",
+    login: vi.fn(),
+    logout: vi.fn(),
+  });
+  mockUseActiveProjectId.mockReturnValue(
+    overrides?.activeProjectId === undefined ? "proj-1" : overrides.activeProjectId
+  );
+  mockUseProjects.mockReturnValue({
+    data: [
+      { id: "proj-1", name: "Tienda Nube" },
+      { id: "proj-2", name: "Otro Proyecto" },
+    ],
+    isLoading: false,
+    isSuccess: true,
+    isError: false,
+    error: null,
+  } as unknown as ReturnType<typeof useProjects>);
+  mockUseSources.mockReturnValue({
+    data: overrides?.sources ?? [buildSource()],
+    isLoading: false,
+    isSuccess: true,
+    isError: false,
+  } as unknown as ReturnType<typeof useSources>);
+  mockUseCan.mockImplementation(
+    (action: string) => (action === "DELETE" ? overrides?.canDelete ?? true : true)
+  );
+  mockUseDeleteSource.mockReturnValue({
+    mutate: vi.fn(),
+    reset: vi.fn(),
+    isPending: false,
+    isError: false,
+    error: null,
+  } as unknown as ReturnType<typeof useDeleteSource>);
+  mockUseCreateSource.mockReturnValue({
+    mutate: vi.fn(),
+    isPending: false,
+    isSuccess: false,
+    isError: false,
+    isIdle: true,
+    reset: vi.fn(),
+  } as unknown as ReturnType<typeof useCreateSource>);
+  mockUseUploadSource.mockReturnValue({
+    mutate: vi.fn(),
+    isPending: false,
+    isSuccess: false,
+    isError: false,
+    isIdle: true,
+    reset: vi.fn(),
+  } as unknown as ReturnType<typeof useUploadSource>);
+  mockUseSupportedFormats.mockReturnValue({
+    data: { formats: [], max_bytes: 26_214_400 },
+    isLoading: false,
+    isSuccess: true,
+    isError: false,
+  } as unknown as ReturnType<typeof useSupportedFormats>);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  setupMocks();
+});
+
+describe("SourcesPage — title and layout", () => {
+  it("test_sources_page_renders_the_figma_title_and_subtitle", () => {
+    render(<SourcesPage />);
+
+    expect(screen.getByRole("heading", { name: "Gestión de fuentes" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Consultá qué documentos están disponibles y agregá nuevos.")
+    ).toBeInTheDocument();
+  });
+});
+
+describe("SourcesPage — table renders real fetched data", () => {
+  it("test_sources_page_renders_a_row_per_fetched_source", () => {
+    setupMocks({ sources: [buildSource({ id: "1", name: "Doc A" }), buildSource({ id: "2", name: "Doc B" })] });
+    render(<SourcesPage />);
+
+    expect(screen.getByText("Doc A")).toBeInTheDocument();
+    expect(screen.getByText("Doc B")).toBeInTheDocument();
+  });
+
+  it("test_sources_page_renders_the_active_projects_name_in_every_row", () => {
+    render(<SourcesPage />);
+    expect(screen.getByTitle("Tienda Nube")).toBeInTheDocument();
+  });
+
+  it("test_sources_page_empty_project_variant_renders_sourcespanels_own_prompt: no active project -> inherited SourcesPanel message, not a broken table", () => {
+    setupMocks({ activeProjectId: null });
+    render(<SourcesPage />);
+
+    expect(screen.getByText("Seleccioná un proyecto para ver sus fuentes.")).toBeInTheDocument();
+  });
+});
+
+describe("SourcesPage — Proyecto switches the active project", () => {
+  it("test_sources_page_selecting_a_different_project_updates_the_store", async () => {
+    const user = userEvent.setup();
+    render(<SourcesPage />);
+
+    await user.selectOptions(screen.getByLabelText("Seleccionar proyecto"), "proj-2");
+
+    expect(mockSetActiveProjectId).toHaveBeenCalledWith("proj-2");
+  });
+});
+
+describe("SourcesPage — Estado and search filter the visible rows", () => {
+  it("test_sources_page_status_filter_narrows_the_rendered_rows", async () => {
+    const user = userEvent.setup();
+    setupMocks({
+      sources: [
+        buildSource({ id: "1", name: "Doc Completado", status: "completed" }),
+        buildSource({ id: "2", name: "Doc Fallido", status: "failed" }),
+      ],
+    });
+    render(<SourcesPage />);
+
+    await user.selectOptions(screen.getByLabelText("Estado"), "failed");
+
+    expect(screen.getByText("Doc Fallido")).toBeInTheDocument();
+    expect(screen.queryByText("Doc Completado")).not.toBeInTheDocument();
+  });
+
+  it("test_sources_page_search_narrows_the_rendered_rows", async () => {
+    const user = userEvent.setup();
+    setupMocks({
+      sources: [
+        buildSource({ id: "1", name: "Propuesta Comercial" }),
+        buildSource({ id: "2", name: "Reporte Anual" }),
+      ],
+    });
+    render(<SourcesPage />);
+
+    await user.type(screen.getByPlaceholderText("Buscar por nombre"), "reporte");
+
+    expect(screen.getByText("Reporte Anual")).toBeInTheDocument();
+    expect(screen.queryByText("Propuesta Comercial")).not.toBeInTheDocument();
+  });
+});
+
+describe("SourcesPage — Nueva fuente opens the modal (reuses the real CreateSourceForm)", () => {
+  it("test_sources_page_nueva_fuente_button_opens_the_create_source_modal", async () => {
+    const user = userEvent.setup();
+    render(<SourcesPage />);
+
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Nueva fuente" }));
+
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Cargar nueva fuente")).toBeInTheDocument();
+  });
+});
+
+describe("SourcesPage — delete affordance survives the migration (anti-regression)", () => {
+  it("test_sources_page_renders_a_delete_button_when_the_role_has_delete_permission", () => {
+    setupMocks({ canDelete: true });
+    render(<SourcesPage />);
+
+    expect(screen.getByRole("button", { name: /eliminar/i })).toBeInTheDocument();
+  });
+
+  it("test_sources_page_renders_no_delete_button_when_the_role_lacks_delete_permission", () => {
+    setupMocks({ canDelete: false });
+    render(<SourcesPage />);
+
+    expect(screen.queryByRole("button", { name: /eliminar/i })).not.toBeInTheDocument();
+  });
+});
+
+describe("SourcesPage — pagination readout (client-side, real counts)", () => {
+  it("test_sources_page_renders_the_real_count_not_the_figma_literal_1_4_de_100", () => {
+    setupMocks({ sources: [buildSource({ id: "1" }), buildSource({ id: "2" })] });
+    render(<SourcesPage />);
+
+    expect(screen.getByText("1 - 2 de 2")).toBeInTheDocument();
+    expect(screen.queryByText("1 - 4 de 100")).not.toBeInTheDocument();
+  });
+});

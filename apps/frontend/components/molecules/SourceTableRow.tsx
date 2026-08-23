@@ -52,13 +52,29 @@
  * toggle or resync anything. Rendered ALWAYS disabled/unchecked — see
  * `SyncToggle` below — never wired to an `onClick` that would look live.
  *
- * Renders as a `<tr>`/`<td>` set (no `<table>` wrapper — that belongs to the
- * future C.1 page); tests wrap it in a minimal `<table><tbody>`.
+ * Renders as a `<tr>`/`<td>` set (no `<table>` wrapper — ledger C.1's
+ * `SourcesTable` molecule supplies it via `components/ui/table`); tests wrap
+ * it in a minimal `<table><tbody>`.
  *
  * PURE: no hooks, no store reads, no HTTP calls — mirrors SourceList.tsx's
- * own documented contract.
+ * own documented contract. A pure component with an optional callback prop
+ * (below) still satisfies that contract exactly the way `SourceList`'s own
+ * `SourceRow` already does with `onRequestDelete`.
+ *
+ * ANTI-REGRESSION (ledger C.1): the working `/sources` page can delete a
+ * source (RBAC-gated, `SourcesPanel`/`SourceList`'s established
+ * `onRequestDelete` contract) but the Figma frame's row has NO delete
+ * affordance at all — verified above, exactly 5 cells. Migrating to this
+ * component verbatim would silently drop a real, shipped capability. Fixed
+ * the SAME way `SourceList`'s `SourceRow` already does it: `onRequestDelete`
+ * is ADDITIVE and optional (default `undefined`, every existing render and
+ * the 5-cell contract above are UNCHANGED). When supplied, a 6th `<td>`
+ * renders a delete button — ABSENT (not disabled) when omitted, mirroring
+ * `SourcesPanel`'s own "delete control is asymmetric with create, absent
+ * for every role without the DELETE tier" decision.
  */
 
+import { Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { getStatusConfig } from "@/components/molecules/SourceList";
 import { SOURCE_TYPE_LABELS } from "@/components/atoms/SourceTypeSelector";
@@ -110,6 +126,15 @@ export interface SourceTableRowProps {
    * `useProjects`/the project store.
    */
   projectName: string;
+  /**
+   * Optional. When supplied, renders a 6th "Acciones" `<td>` with a delete
+   * button that calls this with the row's `source.id` — mirrors
+   * `SourceList`'s own `onRequestDelete` contract exactly. Omit it to keep
+   * the EXACT 5-cell Figma-verified rendering (every existing caller/test
+   * that omits this prop is unaffected). See the module docstring's
+   * "ANTI-REGRESSION" note.
+   */
+  onRequestDelete?: (sourceId: string) => void;
 }
 
 /**
@@ -117,7 +142,7 @@ export interface SourceTableRowProps {
  * future "Gestión de fuentes" page (ledger C.1). See module docstring for
  * the verified column mapping and the Switch's always-disabled contract.
  */
-export function SourceTableRow({ source, projectName }: SourceTableRowProps) {
+export function SourceTableRow({ source, projectName, onRequestDelete }: SourceTableRowProps) {
   const statusConfig = getStatusConfig(source.status);
   const chunkDisplay = source.chunk_count > 0 ? String(source.chunk_count) : "—";
 
@@ -177,6 +202,25 @@ export function SourceTableRow({ source, projectName }: SourceTableRowProps) {
           <SyncToggle sourceName={source.name} />
         </div>
       </td>
+
+      {/* Acciones — NOT a Figma column (see module docstring's
+          ANTI-REGRESSION note). Renders ONLY when the caller supplies
+          onRequestDelete; absent otherwise, keeping the Figma-verified
+          5-cell row exactly as documented above. */}
+      {onRequestDelete && (
+        <td className="w-[72px] border-b border-muted px-4 py-[18px] align-middle">
+          <div className="flex items-center justify-center">
+            <button
+              type="button"
+              aria-label={`Eliminar ${source.name}`}
+              onClick={() => onRequestDelete(source.id)}
+              className="rounded-md p-1.5 text-muted-foreground hover:bg-danger/10 hover:text-danger focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              <Trash2 className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </td>
+      )}
     </tr>
   );
 }

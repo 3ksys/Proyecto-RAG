@@ -380,8 +380,21 @@
           "name": "Gestion de fuentes - page",
           "kind": "full_page",
           "points": 3,
-          "status": "pending",
-          "note": "Replaces app/(app)/sources/page.tsx, which is still structurally the PRE-Figma page (its docstring cites F3 / AD-B6-4 from bloque-6-frontend) and only ever received the global dark-token re-theme."
+          "status": "done",
+          "sub_batch": "C-ii",
+          "note": "Replaced app/(app)/sources/page.tsx with the Figma table, keeping every piece of real wiring (useAuth/useActiveProjectId, CreateSourceForm via CreateSourceModal, SourcesPanel's fetch/RBAC/delete state machine via its new renderList prop). Closed the dead-code gap C-i deliberately left: SourceTableRow and CreateSourceModal now have a real production consumer. Built the first components/ui/table.tsx primitive plus SourcesTable/TablePagination/SourcesFilterBar/SourcesTableSection molecules and lib/pagination.ts + lib/sourcesFilter.ts. Two additive props (SourceTableRow.onRequestDelete, SourcesPanel.renderList) preserve the working page's delete capability, which the Figma row has no affordance for at all. Batch C (C.1/C.2/C.3) is now COMPLETE.",
+          "measured": {
+            "wall_clock_min": null,
+            "subagent_tokens": null,
+            "tool_uses": null,
+            "sub_batch": "C-ii",
+            "commits": [],
+            "gates": "full frontend suite 100 files / 906 passed + 2 pre-existing skipped (ChatPanel, unrelated) / 0 failed, typecheck 0, lint 0 (same 2 pre-existing unrelated warnings), coverage 94.09/88.44/95.19/95.59 (stmts/branch/funcs/lines)",
+            "note_on_measured_fields": "wall_clock_min/subagent_tokens/tool_uses left null deliberately -- those come from the harness's own agent-completion notification to the orchestrator, not from inside the executing agent itself; filling them with a self-estimate would be exactly the kind of invented-data-presented-as-real this same ledger's batch C backend note argues against. commits is empty because this batch was not committed by the implementing agent (user commits per instruction) -- fill in once committed.",
+            "anti_regression": "The working /sources page could delete a source (RBAC-gated); the Figma table row has zero delete affordance. Fixed via two additive, opt-in props (SourceTableRow.onRequestDelete, SourcesPanel.renderList) mirroring this batch's own hideHeading/renderActions/closeIconClassName idiom -- default behaviour unchanged, every pre-existing test (8 pinned files) passes unmodified.",
+            "briefing_corrections": "No standalone 'Todos' filter chip exists -- verified against the design dump, the frame has 2 dropdown fields (Proyecto/Estado) each showing 'Todos' as their own default value, plus an unbriefed 'Buscar por nombre' search box (implemented anyway, same risk tier as Estado). Proyecto rendered as a real project SWITCHER (reuses ProjectSelector) rather than a decorative disabled field. Figma's literal opacity-38 is not a valid Tailwind class in this repo -- used opacity-40.",
+            "known_debt": "SourceList.tsx's exported component now has zero production render call sites (only reachable via SourcesPanel's now-bypassed default branch and its own pinned test) -- not deleted this batch because SourceList.test.tsx is one of the 8 pinned pre-existing test files required to pass unmodified; flagged for a future retirement decision rather than left silent."
+          }
         },
         {
           "ref": "C.2",

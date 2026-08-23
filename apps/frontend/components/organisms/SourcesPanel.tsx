@@ -41,6 +41,7 @@ import { useCan } from "@/lib/auth/useCan";
 import { SourceList } from "@/components/molecules/SourceList";
 import { DeleteConfirmDialog } from "@/components/molecules/DeleteConfirmDialog";
 import { Skeleton } from "@/components/ui/skeleton";
+import type { SourceSummary } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Props
@@ -48,6 +49,26 @@ import { Skeleton } from "@/components/ui/skeleton";
 
 interface SourcesPanelProps {
   projectId: string | null | undefined;
+  /**
+   * Overrides the default `<SourceList>` rendering with caller-supplied
+   * markup for the SAME sources + delete-permission wiring this organism
+   * already owns (fetch, RBAC gate, delete mutation, confirmation dialog).
+   * Additive/optional — default `undefined` renders `<SourceList>` exactly
+   * as before, so every existing caller/test is unaffected.
+   *
+   * Used by the Figma "Gestion de fuentes" table page (ledger C.1,
+   * openspec/metrics/figma-migration-ledger.json batch C) to swap the
+   * flat-list presentation for the Figma table (`SourcesTableSection`)
+   * WITHOUT duplicating this organism's already-hardened fetch/RBAC/delete
+   * state machine (see the handlers below — RISK-001, READABILITY-005,
+   * design.md D13 all live here and stay exactly as they are). Mirrors the
+   * SAME additive-render-prop idiom `CreateSourceForm.tsx`'s
+   * `renderActions` already established.
+   */
+  renderList?: (props: {
+    sources: SourceSummary[];
+    onRequestDelete?: (sourceId: string) => void;
+  }) => React.ReactNode;
 }
 
 // ---------------------------------------------------------------------------
@@ -58,7 +79,7 @@ interface SourcesPanelProps {
  * SourcesPanel — organism.
  * Fetches sources for the active project and renders the appropriate state.
  */
-export function SourcesPanel({ projectId }: SourcesPanelProps) {
+export function SourcesPanel({ projectId, renderList }: SourcesPanelProps) {
   const { data, isLoading, isError, isSuccess } = useSources(projectId);
   const canDelete = useCan("DELETE", projectId ?? "");
   const deleteMutation = useDeleteSource();
@@ -162,12 +183,14 @@ export function SourcesPanel({ projectId }: SourcesPanelProps) {
   }
 
   // R-DP-01 — render source list
+  const onRequestDelete = canDelete ? handleRequestDelete : undefined;
   return (
     <div data-testid="sources-list-container">
-      <SourceList
-        sources={data ?? []}
-        onRequestDelete={canDelete ? handleRequestDelete : undefined}
-      />
+      {renderList ? (
+        renderList({ sources: data ?? [], onRequestDelete })
+      ) : (
+        <SourceList sources={data ?? []} onRequestDelete={onRequestDelete} />
+      )}
       <DeleteConfirmDialog
         open={pendingDelete !== null}
         sourceName={pendingDelete?.name ?? ""}

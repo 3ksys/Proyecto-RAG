@@ -639,7 +639,9 @@ Esta frontera es verificable en CI via import linting (análogo al `lint-imports
 
 ### Requirement: delete-affordance-gated-by-delete-tier
 
-`SourceList` MUST accept an optional `onRequestDelete?: (sourceId) => void` prop; a delete control MUST render only when this prop is supplied, otherwise the component stays exactly as before (no delete control). `SourcesPanel` MUST own the delete flow: a `useCan("DELETE", projectId)` check, `DeleteConfirmDialog` open/close state, and the `useDeleteSource` mutation. The delete control MUST be visible only when `useCan("DELETE", …)` is true (`org_admin`/`project_manager`) and MUST stay absent — not merely disabled — for every other role, including `analyst`/`qa` who hold `Action.WRITE` but not `Action.DELETE`.
+El componente que RENDERIZA las filas de fuentes MUST aceptar un prop opcional `onRequestDelete?: (sourceId) => void`; el control de borrado MUST renderizarse solo cuando ese prop se provee, y en su ausencia el componente queda exactamente como antes (sin control de borrado).
+
+> **Referencia actualizada al migrar `/sources` a la tabla de Figma.** Este requirement nombraba `SourceList`, que era el componente de fila cuando se escribio. Hoy la pagina renderiza `SourceTableRow` dentro de `SourcesTable`, y `SourceTableRow` lleva el MISMO contrato de prop. `SourceList` sigue existiendo y sigue cumpliendo el contrato, pero ya no tiene call site de produccion: su unico consumidor era la rama default de `SourcesPanel`, que la tabla ahora sustituye via `renderList`. Se conserva en el arbol y NO se borro porque este requirement y `source-list-keyed-by-source-id` lo nombran normativamente — borrarlo dejaria dos MUST colgados, que es el defecto que este proyecto ya pago cinco veces. Retirarlo de verdad es una decision de producto que exige su propio delta de spec, no un barrido de codigo muerto. `SourcesPanel` MUST own the delete flow: a `useCan("DELETE", projectId)` check, `DeleteConfirmDialog` open/close state, and the `useDeleteSource` mutation. The delete control MUST be visible only when `useCan("DELETE", …)` is true (`org_admin`/`project_manager`) and MUST stay absent — not merely disabled — for every other role, including `analyst`/`qa` who hold `Action.WRITE` but not `Action.DELETE`.
 
 #### Scenario: analyst, qa, and viewer see no delete affordance
 
@@ -669,12 +671,12 @@ Esta frontera es verificable en CI via import linting (análogo al `lint-imports
 
 ### Requirement: source-list-keyed-by-source-id
 
-`SourceList` MUST key and reference each row by the source's `id` field (added to the list response by the `api-endpoints` delta) instead of a `name`+`type` composite key.
+El componente que renderiza las filas MUST indexar y referenciar cada fila por el campo `id` de la fuente (agregado a la respuesta del listado por el delta de `api-endpoints`) en vez de una clave compuesta `name`+`type`. Aplica hoy a `SourceTableRow`; ver la nota de referencia actualizada en `delete-affordance-gated-by-delete-tier` para por que `SourceList` se conserva.
 
 #### Scenario: rows are keyed and referenced by id
 
 - GIVEN a list of sources including two with the same `name` and `type` but different ids
-- WHEN `SourceList` renders and the user requests deletion of one row
+- WHEN el componente de fila renderiza y el usuario pide borrar una fila
 - THEN `onRequestDelete` is called with that row's actual `id`, not a derived composite key
 
 ---

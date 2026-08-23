@@ -1,20 +1,60 @@
 "use client";
 
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useAuth } from "@/lib/auth/useAuth";
 import { projectStore, useActiveProjectId } from "@/stores/projectStore";
-import { ProjectSelector } from "@/components/molecules/ProjectSelector";
-import { CreateSourceForm } from "@/components/organisms/CreateSourceForm";
+import { useProjects } from "@/lib/api/useProjects";
+import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
+import { SourcesTableSection } from "@/components/molecules/SourcesTableSection";
 import { SourcesPanel } from "@/components/organisms/SourcesPanel";
+import { CreateSourceModal } from "@/components/organisms/CreateSourceModal";
+import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
+import type { SourceStatus } from "@/types/api";
 
 /**
- * Sources management page — F3.
- * Mirrors chat/page.tsx: renders ProjectSelector populated from claims.project_ids,
- * then renders CreateSourceForm scoped to the active project.
- * The form distinguishes "no project selected" (prompt) from "no WRITE permission" (RBAC).
+ * Sources management page — Figma migration ledger C.1 ("Gestion de
+ * fuentes - page", frame 932:22366, openspec/metrics/figma-migration-ledger.json
+ * batch C). REPLACES the pre-Figma page (F3/AD-B6-4/AD-B6-5) with the Figma
+ * table, while keeping every piece of its REAL wiring: `useAuth`/
+ * `useActiveProjectId`, `CreateSourceForm` (now via `CreateSourceModal`),
+ * and `SourcesPanel`'s fetch/RBAC/delete state machine (now driving the
+ * table via its `renderList` prop instead of `<SourceList>`).
  *
- * Design §5 (AD-B6-4, AD-B6-5)
+ * Elements this page owns beyond the table: the title + subtitle (rendered
+ * here, NOT pushed into `AppTopBarClient`'s `leftSlot` — that mechanism
+ * exists for genuinely DYNAMIC per-route titles, `/chat`'s conversation
+ * title and `/project-assistant`'s project name; "Gestion de fuentes" is a
+ * static page heading, exactly like the page it replaces already rendered
+ * locally, so extending shared, already-tested chrome for one more static
+ * string was judged out of scope/unnecessary risk for this batch). The
+ * Figma frame's own "navbar" node (title + subtitle + a "User Info
+ * Container" showing a mock "[user]"/"Rol: Soporte tecnico") is Figma's
+ * flat per-mockup chrome duplicate of `AppTopBarClient` — as with every
+ * other migrated page, only the page-specific title/subtitle is taken from
+ * it; the identity chrome is already live globally and is not
+ * re-implemented here.
+ *
+ * Backend-blocked capabilities (openspec/metrics/figma-migration-ledger.json
+ * batch C's own backend note), handled so the UI never presents invented
+ * data as real:
+ *   - Pagination: `GET /projects/{project_id}/sources` has no
+ *     `limit`/`offset` -> paginated CLIENT-SIDE over the real fetched list
+ *     (lib/pagination.ts), so the "N - M de TOTAL" readout is always real.
+ *   - "Proyecto": the endpoint is per-project by path (no cross-project
+ *     list exists to filter) -> rendered as a real project SWITCHER
+ *     (reuses `ProjectSelector` inside `SourcesFilterBar`) rather than a
+ *     decorative disabled field — switching projects is real, already-
+ *     shipped capability, not an invented one.
+ *   - "Estado": CAN work -> a real client-side filter on `.status`
+ *     (lib/sourcesFilter.ts).
+ *
+ * Anti-regression: the page it replaces supports deleting a source
+ * (RBAC-gated). The Figma table row has no delete affordance at all —
+ * preserved via `SourceTableRow`'s additive `onRequestDelete` prop, wired
+ * through `SourcesPanel.renderList` exactly like the RBAC gate already
+ * worked before this batch.
+ *
  * Spec requirement: sources-management (B6.4), project-selector-populado-desde-claims
  */
 export default function SourcesPage() {
@@ -35,37 +75,82 @@ export default function SourcesPage() {
 function SourcesPageContent() {
   const { claims } = useAuth();
   const activeProjectId = useActiveProjectId();
+  const { data: projects } = useProjects();
 
   const projectIds = claims?.project_ids ?? [];
+  const projectNames: Record<string, string> = {};
+  for (const project of projects ?? []) {
+    projectNames[project.id] = project.name;
+  }
+  const activeProjectName = activeProjectId
+    ? projectNames[activeProjectId] ?? activeProjectId
+    : "—";
+
+  const [searchTerm, setSearchTerm] = useState("");
+  const [statusFilter, setStatusFilter] = useState<SourceStatus | "all">("all");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [createModalOpen, setCreateModalOpen] = useState(false);
 
   function handleProjectSelect(id: string) {
     projectStore.getState().setActiveProjectId(id);
+    setPage(1);
+  }
+
+  function handleSearchChange(value: string) {
+    setSearchTerm(value);
+    setPage(1);
+  }
+
+  function handleStatusFilterChange(value: SourceStatus | "all") {
+    setStatusFilter(value);
+    setPage(1);
+  }
+
+  function handlePageSizeChange(size: number) {
+    setPageSize(size);
+    setPage(1);
   }
 
   return (
-    <main className="flex min-h-screen flex-col p-8">
-      <h1 className="mb-6 text-2xl font-bold text-foreground">Gestión de fuentes</h1>
+    <main className="flex min-h-screen flex-col gap-6 p-8">
+      <div>
+        <h1 className="text-2xl font-medium text-foreground">Gestión de fuentes</h1>
+        <p className="text-base text-foreground">
+          Consultá qué documentos están disponibles y agregá nuevos.
+        </p>
+      </div>
 
-      {/* Project selector — populated from JWT claims, mirrors chat/page.tsx */}
-      <section aria-label="Selección de proyecto" className="mb-6">
-        <label className="block text-sm font-medium text-foreground mb-1">
-          Proyecto activo
-        </label>
-        <ProjectSelector
-          projectIds={projectIds}
-          activeProjectId={activeProjectId}
-          onSelect={handleProjectSelect}
-        />
-      </section>
+      <SourcesFilterBar
+        searchValue={searchTerm}
+        onSearchChange={handleSearchChange}
+        statusFilter={statusFilter}
+        onStatusFilterChange={handleStatusFilterChange}
+        projectIds={projectIds}
+        activeProjectId={activeProjectId}
+        projectNames={projectNames}
+        onProjectSelect={handleProjectSelect}
+        onNewSourceClick={() => setCreateModalOpen(true)}
+      />
 
-      {/* SourcesPanel — shows ingested sources for the active project, with
-          a delete affordance gated by the DELETE permission tier */}
-      <section aria-label="Documentos ingresados" className="mb-6">
-        <h2 className="mb-3 text-lg font-semibold text-foreground">Documentos ingresados</h2>
-        <SourcesPanel projectId={activeProjectId} />
-      </section>
+      <SourcesPanel
+        projectId={activeProjectId}
+        renderList={({ sources, onRequestDelete }) => (
+          <SourcesTableSection
+            sources={sources}
+            projectName={activeProjectName}
+            searchTerm={searchTerm}
+            statusFilter={statusFilter}
+            page={page}
+            pageSize={pageSize}
+            onPageChange={setPage}
+            onPageSizeChange={handlePageSizeChange}
+            onRequestDelete={onRequestDelete}
+          />
+        )}
+      />
 
-      <CreateSourceForm />
+      <CreateSourceModal open={createModalOpen} onOpenChange={setCreateModalOpen} />
     </main>
   );
 }
