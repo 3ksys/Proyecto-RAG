@@ -67,6 +67,46 @@ for change, ph in by.items():
   se empezara a registrar `duration_ms`, así que su total de 127 min **no es comparable** con un
   ciclo completo. No usarlo como base.
 
+## Migracion de Figma — donde retomarla
+
+Tres archivos, cada uno con un trabajo distinto. Se separaron a proposito: el alcance cambia por
+decisiones de producto, los tiempos solo se agregan, y el checklist se ejecuta a mano.
+
+| Archivo | Qué contiene |
+|---|---|
+| `figma-migration-ledger.json` | **El alcance.** Los 30 items enumerados desde el archivo de Figma (no desde la prosa del roadmap, que omitia una seccion entera), con puntos ponderados, estado, medicion por sub-lote, y el motivo exacto de cada bloqueo. Tambien lo que quedo fuera de alcance y por decision de quien. |
+| `figma-progress.py` | **El porcentaje, calculado.** No se escribe a mano en ningun lado. Separa lo bloqueado por backend, lo atado a un consumidor, y lo construible — sin eso el numero parece estancarse sin decir por que. Correr: `python openspec/metrics/figma-progress.py` |
+| `figma-migration-smoke-test.md` | **La verificacion a mano**, ordenada por riesgo y no por pantalla. Dice que esperar y, donde importa, que NO esperar: varias cosas estan deliberadamente deshabilitadas y confundirlas con bugs cuesta tiempo. |
+
+### Estado al 2026-08-23
+
+**36 de 36 puntos construibles hechos.** Lotes B (Asistente de Proyecto), C (Gestion de fuentes) y
+D (Modulo de usuarios) cerrados al 100%. Todo lo pendiente esta en el lote F, y nada de eso es
+trabajo de estilos:
+
+- **8 puntos** los desbloquea UN endpoint de usuarios/destinatarios: el modal de compartir (F.26,
+  F.27), su selector de personas (F.31), y el item "Compartir" del menu de conversacion (F.30).
+- **1 punto** necesita un campo de estado en la entidad `Project` (F.29, tooltip de proyecto
+  bloqueado).
+- **1 punto** necesita un consumidor: el toast (F.28) solo lo usa el flujo de compartir.
+- **3 puntos** son variantes de navbar (F.32, F.34, F.35) que se desbloquean solas cuando aparezca
+  una pantalla que las use. Construirlas antes seria el caso `SourceCitation` otra vez.
+
+Fuera de alcance por decision del usuario: **login** (5 frames, pasa a Google Workspace) y
+**roles y permisos** (9 puntos, desarrollo aparte).
+
+### La medicion que cambia decisiones
+
+La tasa por punto no depende de si un lote es greenfield: depende de **si sus primitivos existen**.
+Medido: 17,5 min/pt construyendo desde cero (F.25), 4,9 extendiendo componentes que ya estaban (B),
+11,6 creando el primer `<table>`/paginador/filtro de la app (C), 8,2 consumiendo esos mismos
+primitivos sin modificarlos (D). Construir el primer `<table>` fue caro en C precisamente para que
+D lo encontrara hecho.
+
+Corolario del otro lado: D.6 fueron 2 puntos a 10,7 min/pt, contra 6,9 del sub-lote de 6 puntos
+anterior. Un lote chico paga el costo fijo de arranque y gates entero. Es la leccion del batcheo
+medida al reves.
+
 ## Trampas del instrumento
 
 Las tres se descubrieron consultando los datos el 2026-08-22, y las tres hacen que una lectura
