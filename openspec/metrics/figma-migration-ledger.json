@@ -558,8 +558,26 @@
           "name": "Nuevo usuario - modal",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending",
-          "note": "Same shell as C.3's 'Cargar nueva fuente' modal -- surface, radius, elevation, header and actions patterns are identical, so CreateSourceModal is the reuse target. Fields: Nombre, Email, Rol (dropdown), plus a Switch labelled 'Activo'. The switch fill is role `primary`, whose light-mode hex #20b7c6 is DENYLISTED by name AND hex in no-light-mode-tokens.test.ts -- mapping by hex here breaks the guard."
+          "status": "done",
+          "note": "Same shell as C.3's 'Cargar nueva fuente' modal -- surface, radius, elevation, header and actions patterns are identical, so CreateSourceModal is the reuse target. Fields: Nombre, Email, Rol (dropdown), plus a Switch labelled 'Activo'. The switch fill is role `primary`, whose light-mode hex #20b7c6 is DENYLISTED by name AND hex in no-light-mode-tokens.test.ts -- mapping by hex here breaks the guard.",
+          "measured": {
+            "wall_clock_min": 41.5,
+            "subagent_tokens": 312799,
+            "tool_uses": 98,
+            "sub_batch": "D-ii",
+            "commits": [
+              "ef76e71",
+              "f6f062d",
+              "f8f8bba"
+            ],
+            "gates": "full frontend suite 1025 passed / 114 files, typecheck 0, lint 0, coverage 94.48/89.02/95.85",
+            "extraction": "FormModalShell was EXTRACTED from CreateSourceModal, not copied -- its Dialog/header/content recipe was identical class-by-class to what these modals needed, and with three consumers forking was clearly worse. CreateSourceModal's own pre-existing suite passes unmodified (7 files, 69 assertions), zero DOM or class changes. Switch was built fresh: my briefing wrongly claimed D-i had built a disabled switch in UserTableRow -- it is in SourceTableRow, batch C-i. I conflated the two batches; there was nothing to extract.",
+            "two_gate_caught_defects": [
+              "no-light-mode-tokens failed on ui/switch.tsx because the DOCSTRING spelled the denylisted hex #20B7C6 to explain why it was avoided as a value. The guard scans raw file text, not just code -- documenting a forbidden value trips the ban.",
+              "lint failed with two no-unused-vars on mock default params. The repo's `_`-prefix precedent only escapes the rule because a USED parameter follows it (after-used semantics), not via a general prefix ignore. Fixed by dropping the params: a 0-arg function is assignable where a 1- or 2-arg prop type is expected."
+            ],
+            "wiring": "Wired the modal to the button, retiring the eighth stale-justification of the session: the button was disabled because 'no create-user modal exists', a reason I wrote myself in D-i. The fix was NOT to enable it but to make `disabled` track the ABSENCE OF A HANDLER, so a control with nothing to do still looks disabled. Proof the design is right: of three tests pinning the disabled state only ONE broke -- the page composition test. UsersFilterBar's two stayed green and still pin something true, because they pass no handler."
+          }
         },
         {
           "ref": "D.4",
@@ -567,8 +585,26 @@
           "name": "Editar usuario - modal, PRISTINE state (save disabled)",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending",
-          "note": "CORRECTED. The Figma frame is NAMED 'nuevo usuario - modal' but its CONTENT reads 'Editar usuario' -- a designer copy-paste that was never renamed. My ledger inherited that lie and called it 'nuevo usuario state 2'. Verified by screenshot: title 'Editar usuario', Email field DISABLED, Rol pre-filled, switch ON, 'Guardar cambios' greyed out."
+          "status": "done",
+          "note": "CORRECTED. The Figma frame is NAMED 'nuevo usuario - modal' but its CONTENT reads 'Editar usuario' -- a designer copy-paste that was never renamed. My ledger inherited that lie and called it 'nuevo usuario state 2'. Verified by screenshot: title 'Editar usuario', Email field DISABLED, Rol pre-filled, switch ON, 'Guardar cambios' greyed out.",
+          "measured": {
+            "wall_clock_min": 41.5,
+            "subagent_tokens": 312799,
+            "tool_uses": 98,
+            "sub_batch": "D-ii",
+            "commits": [
+              "ef76e71",
+              "f6f062d",
+              "f8f8bba"
+            ],
+            "gates": "full frontend suite 1025 passed / 114 files, typecheck 0, lint 0, coverage 94.48/89.02/95.85",
+            "extraction": "FormModalShell was EXTRACTED from CreateSourceModal, not copied -- its Dialog/header/content recipe was identical class-by-class to what these modals needed, and with three consumers forking was clearly worse. CreateSourceModal's own pre-existing suite passes unmodified (7 files, 69 assertions), zero DOM or class changes. Switch was built fresh: my briefing wrongly claimed D-i had built a disabled switch in UserTableRow -- it is in SourceTableRow, batch C-i. I conflated the two batches; there was nothing to extract.",
+            "two_gate_caught_defects": [
+              "no-light-mode-tokens failed on ui/switch.tsx because the DOCSTRING spelled the denylisted hex #20B7C6 to explain why it was avoided as a value. The guard scans raw file text, not just code -- documenting a forbidden value trips the ban.",
+              "lint failed with two no-unused-vars on mock default params. The repo's `_`-prefix precedent only escapes the rule because a USED parameter follows it (after-used semantics), not via a general prefix ignore. Fixed by dropping the params: a 0-arg function is assignable where a 1- or 2-arg prop type is expected."
+            ],
+            "wiring": "Wired the modal to the button, retiring the eighth stale-justification of the session: the button was disabled because 'no create-user modal exists', a reason I wrote myself in D-i. The fix was NOT to enable it but to make `disabled` track the ABSENCE OF A HANDLER, so a control with nothing to do still looks disabled. Proof the design is right: of three tests pinning the disabled state only ONE broke -- the page composition test. UsersFilterBar's two stayed green and still pin something true, because they pass no handler."
+          }
         },
         {
           "ref": "D.5",
@@ -576,8 +612,26 @@
           "name": "Editar usuario - modal, DIRTY state (save enabled)",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending",
-          "note": "Same modal as D.4 with the switch toggled OFF and 'Guardar cambios' ENABLED. Together D.4 and D.5 encode a real interaction contract: the save button enables only once something changed. Neither frame alone shows that -- it is only visible by diffing the pair."
+          "status": "done",
+          "note": "Same modal as D.4 with the switch toggled OFF and 'Guardar cambios' ENABLED. Together D.4 and D.5 encode a real interaction contract: the save button enables only once something changed. Neither frame alone shows that -- it is only visible by diffing the pair.",
+          "measured": {
+            "wall_clock_min": 41.5,
+            "subagent_tokens": 312799,
+            "tool_uses": 98,
+            "sub_batch": "D-ii",
+            "commits": [
+              "ef76e71",
+              "f6f062d",
+              "f8f8bba"
+            ],
+            "gates": "full frontend suite 1025 passed / 114 files, typecheck 0, lint 0, coverage 94.48/89.02/95.85",
+            "extraction": "FormModalShell was EXTRACTED from CreateSourceModal, not copied -- its Dialog/header/content recipe was identical class-by-class to what these modals needed, and with three consumers forking was clearly worse. CreateSourceModal's own pre-existing suite passes unmodified (7 files, 69 assertions), zero DOM or class changes. Switch was built fresh: my briefing wrongly claimed D-i had built a disabled switch in UserTableRow -- it is in SourceTableRow, batch C-i. I conflated the two batches; there was nothing to extract.",
+            "two_gate_caught_defects": [
+              "no-light-mode-tokens failed on ui/switch.tsx because the DOCSTRING spelled the denylisted hex #20B7C6 to explain why it was avoided as a value. The guard scans raw file text, not just code -- documenting a forbidden value trips the ban.",
+              "lint failed with two no-unused-vars on mock default params. The repo's `_`-prefix precedent only escapes the rule because a USED parameter follows it (after-used semantics), not via a general prefix ignore. Fixed by dropping the params: a 0-arg function is assignable where a 1- or 2-arg prop type is expected."
+            ],
+            "wiring": "Wired the modal to the button, retiring the eighth stale-justification of the session: the button was disabled because 'no create-user modal exists', a reason I wrote myself in D-i. The fix was NOT to enable it but to make `disabled` track the ABSENCE OF A HANDLER, so a control with nothing to do still looks disabled. Proof the design is right: of three tests pinning the disabled state only ONE broke -- the page composition test. UsersFilterBar's two stayed green and still pin something true, because they pass no handler."
+          }
         },
         {
           "ref": "D.6",
