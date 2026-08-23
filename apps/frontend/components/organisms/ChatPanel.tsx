@@ -36,6 +36,16 @@
  *     Spinner above (gated on `queryPhase === "processing"`) can now coexist once
  *     feedback is wired here — see `suppressConfirmation` below and
  *     `ChatPanel.test.tsx`'s integration test.
+ *   - Bugfix (dev smoke test): "Nueva consulta" on the SAME route (`/chat` ->
+ *     `/chat?new=1`) re-renders this component with a DIFFERENT `conversationId`
+ *     prop but never remounts it — `activeConversationId` and `resumeAttemptedRef`
+ *     now react to the prop CHANGING, not just to its value at mount (see the
+ *     `conversationId` prop doc and the render-phase adjustment below it). Product
+ *     decision: an unsent composer draft is DISCARDED on that transition (same
+ *     behavior as Claude Code) — `ChatComposer` is keyed by the prop so remounting
+ *     (and clearing its own uncontrolled input) happens exactly when the PROP
+ *     changes, never when `activeConversationId` changes internally from a
+ *     mutation response.
  *
  * Spec: spinner-durante-loading, render-answer-y-sources-como-citaciones,
  *       caso-sin-contexto-renderiza-answer-backend-con-badge-gris-o-rojo,
@@ -181,6 +191,12 @@ interface ChatPanelProps {
    * `useLatestConversation` resolves it. `null` explicitly means "no conversation,
    * start a fresh one" (figma-conversation-domain, slice b). Optional so slice (a)
    * stays additive — existing callers that pass only `projectId` keep working.
+   *
+   * Adopted into `activeConversationId` both at mount AND whenever this prop's
+   * VALUE changes on an already-mounted instance (bugfix, dev smoke test) — a
+   * parent re-render that keeps the SAME prop value must still NOT clobber a
+   * conversation this panel already adopted internally from a mutation response;
+   * see the render-phase adjustment right below `resumeAttemptedRef`.
    */
   conversationId?: string | null;
 }
@@ -216,9 +232,37 @@ export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
   );
   const resumeAttemptedRef = useRef(false);
 
-  // Adopt the resolved latest conversation exactly once, when resuming (D2). Guarded
-  // by a ref (not `activeConversationId === null`) rather than re-running on every
-  // render of `latestConversationQuery.data`.
+  // Bugfix (dev smoke test): the `useState` initializer above only runs once, at
+  // mount — it adopts `conversationId` but never notices the PROP changing on an
+  // already-mounted instance. `/chat` -> `/chat?new=1` is exactly that case (same
+  // page file, only `searchParams` change, so `ChatPanel` re-renders without
+  // remounting); `/chat/<id>` -> `/chat?new=1` happened to work, but only because
+  // those are two DIFFERENT page files, so Next remounts this component — an
+  // accident of routing, not a property of this component.
+  //
+  // Tracking the previous PROP (not `activeConversationId`, which this panel also
+  // owns internally after a mutation response) and comparing during render is
+  // React's documented "adjusting state when a prop changes" pattern — it adopts
+  // the new prop exactly when it differs, without an extra effect-driven render
+  // that would flash the stale conversation for one paint. A re-render with the
+  // SAME prop value leaves `activeConversationId` untouched, which is exactly the
+  // "adopt once" guarantee the prop doc above describes — this only adds a reaction
+  // to the prop CHANGING, it does not weaken that guarantee.
+  const [prevConversationIdProp, setPrevConversationIdProp] = useState(conversationId);
+  if (conversationId !== prevConversationIdProp) {
+    setPrevConversationIdProp(conversationId);
+    setActiveConversationId(shouldResumeLatest ? null : conversationId ?? null);
+    // The prop change re-opens the resume-latest question too: `resumeAttemptedRef`
+    // must not stay permanently spent from the FIRST time this panel ever resumed,
+    // or leaving `?new=1` back to bare `/chat` would never resume-latest again
+    // (the second bugfix — same root cause: a guard reacting to a VALUE, not to
+    // the prop CHANGING).
+    resumeAttemptedRef.current = false;
+  }
+
+  // Adopt the resolved latest conversation exactly once per resume attempt (D2).
+  // Guarded by a ref (not `activeConversationId === null`) rather than re-running
+  // on every render of `latestConversationQuery.data`.
   useEffect(() => {
     if (
       shouldResumeLatest &&
@@ -423,8 +467,23 @@ export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
 
       {/* Input + send. figma-conversation-chrome, slice a, unit 1: the inline
           "new chat" action that used to render here is gone — its replacement is the
-          sidebar's "+ Nueva consulta" (chat-composer-drops-new-chat-button). */}
-      <ChatComposer isPending={isPending} onSubmit={handleSubmit} />
+          sidebar's "+ Nueva consulta" (chat-composer-drops-new-chat-button).
+
+          Bugfix (dev smoke test) + product decision: keyed by the `conversationId`
+          PROP (as a string, so `undefined` and `null` are distinct keys, unlike a
+          raw `key={conversationId}` where both collapse to "no key") — remounting
+          this ONE leaf clears its own uncontrolled input state exactly when the
+          prop changes, discarding an unsent draft on "Nueva consulta" (same
+          behavior as Claude Code). Scoped to this leaf, not a `key` on the whole
+          `ChatPanel`: the rest of this component's state (history, the sources
+          drawer, feedback) must NOT be thrown away by every intent change, and
+          `activeConversationId` changing internally from a mutation response must
+          NOT remount this either — only the PROP identity does. */}
+      <ChatComposer
+        key={String(conversationId)}
+        isPending={isPending}
+        onSubmit={handleSubmit}
+      />
 
       {/* ONE drawer for every message (design.md Decisión 4) — cero fetch, reads
           whichever message's sources are already in `history`. */}

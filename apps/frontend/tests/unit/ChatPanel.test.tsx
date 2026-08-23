@@ -988,4 +988,146 @@ describe("ChatPanel", () => {
     // ...and it is the Spinner, not the (suppressed) confirmation, that survives.
     expect(screen.getByRole("status")).toHaveAccessibleName(/procesando/i);
   });
+
+  // -------------------------------------------------------------------------
+  // Bugfix (dev smoke test) — "Nueva consulta" on the SAME route
+  // (`/chat` -> `/chat?new=1`) re-renders `ChatPanel` with a DIFFERENT
+  // `conversationId` prop but never remounts it (same page file, only
+  // `searchParams` changed) — unlike `/chat/<id>` -> `/chat?new=1`, which DOES
+  // remount (two different page files, so it happened to work by accident).
+  // `activeConversationId` used to be adopted from the prop only once, at
+  // mount, so it never noticed the prop actually changing. `resumeAttemptedRef`
+  // had the identical flaw for `bare-chat-resumes-latest-conversation`.
+  //
+  // Every test here uses `rerender` (a fresh `render` would remount and prove
+  // nothing about a prop CHANGING on an already-mounted instance).
+  // -------------------------------------------------------------------------
+
+  const RESUMED_CONVERSATION: ConversationDetail = {
+    id: "conv-resumed",
+    title: "conversación retomada",
+    updated_at: "2026-08-21T00:00:00Z",
+    turns: [
+      {
+        id: "turn-resumed",
+        turn_index: 0,
+        question: "pregunta retomada",
+        answer: "respuesta retomada",
+        confidence: 0.9,
+        retrieval_agreement: 0.9,
+        sources: [],
+        usage: null,
+        created_at: "2026-08-21T00:00:00Z",
+      },
+    ],
+  };
+
+  const RESUMED_CONVERSATION_SUMMARY: Conversation = {
+    id: "conv-resumed",
+    title: "conversación retomada",
+    updated_at: "2026-08-21T00:00:00Z",
+    message_count: 1,
+  };
+
+  it("test_prop_change_from_resume_latest_to_null_clears_history", () => {
+    mockHook({});
+    mockLatestConversation({ data: RESUMED_CONVERSATION_SUMMARY, isLoading: false });
+    mockConversationTurns({ data: RESUMED_CONVERSATION, isLoading: false });
+
+    const { rerender } = render(
+      <ChatPanel projectId="p1" conversationId={undefined} />
+    );
+    expect(screen.getByText("pregunta retomada")).toBeInTheDocument();
+
+    // "Nueva consulta" while staying on the SAME page file — same as
+    // app/(app)/chat/page.tsx's `isDetachedNewChat ? null : undefined`.
+    rerender(<ChatPanel projectId="p1" conversationId={null} />);
+
+    expect(screen.queryByText("pregunta retomada")).not.toBeInTheDocument();
+    expect(screen.queryByText("respuesta retomada")).not.toBeInTheDocument();
+  });
+
+  it("test_prop_change_from_explicit_id_to_null_clears_history", () => {
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+
+    const { rerender } = render(
+      <ChatPanel projectId="p1" conversationId="conv-1" />
+    );
+    expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
+
+    rerender(<ChatPanel projectId="p1" conversationId={null} />);
+
+    expect(
+      screen.queryByText("primera pregunta del servidor")
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("segunda pregunta del servidor")
+    ).not.toBeInTheDocument();
+  });
+
+  // The regression guard that protects the ORIGINAL "adopt once" design (see
+  // ChatPanel.tsx's `conversationId` prop doc): a parent re-render that keeps
+  // the SAME prop value must NOT clobber a conversation this panel already
+  // adopted internally from a mutation response. A prop-change fix that is too
+  // eager (reacting to any re-render instead of the prop's VALUE changing)
+  // would reintroduce exactly the bug "adopt once" was written to prevent.
+  it("test_same_prop_rerender_preserves_conversation_adopted_from_mutation_response", async () => {
+    mockHookWithAsyncSubmit(FULL_RESPONSE);
+    const { rerender } = render(
+      <ChatPanel projectId="p1" conversationId={undefined} />
+    );
+    await submitQuestion("una pregunta de prueba");
+
+    await waitFor(() =>
+      expect(screen.getByText(FULL_RESPONSE.answer as string)).toBeInTheDocument()
+    );
+
+    // Parent re-renders with the SAME prop (still `undefined`).
+    rerender(<ChatPanel projectId="p1" conversationId={undefined} />);
+
+    expect(screen.getByText(FULL_RESPONSE.answer as string)).toBeInTheDocument();
+  });
+
+  it("test_returning_to_bare_chat_after_new_resumes_latest_again", async () => {
+    mockHook({});
+    mockLatestConversation({ data: RESUMED_CONVERSATION_SUMMARY, isLoading: false });
+    mockConversationTurns({ data: RESUMED_CONVERSATION, isLoading: false });
+
+    const { rerender } = render(
+      <ChatPanel projectId="p1" conversationId={undefined} />
+    );
+    expect(screen.getByText("pregunta retomada")).toBeInTheDocument();
+
+    // "Nueva consulta" — detach.
+    rerender(<ChatPanel projectId="p1" conversationId={null} />);
+    expect(screen.queryByText("pregunta retomada")).not.toBeInTheDocument();
+
+    // Back to bare `/chat` (`undefined` again) — `resumeAttemptedRef` must not
+    // still be spent from the FIRST resume, or `bare-chat-resumes-latest-
+    // conversation` silently stops working the second time.
+    rerender(<ChatPanel projectId="p1" conversationId={undefined} />);
+    await waitFor(() =>
+      expect(screen.getByText("pregunta retomada")).toBeInTheDocument()
+    );
+  });
+
+  it("test_unsent_draft_is_discarded_when_new_conversation_intent_activates", async () => {
+    const user = userEvent.setup();
+    mockHook({});
+
+    const { rerender } = render(
+      <ChatPanel projectId="p1" conversationId={undefined} />
+    );
+
+    const input = screen.getByRole("textbox", { name: /pregunta/i });
+    await user.type(input, "un borrador sin enviar");
+    expect(input).toHaveValue("un borrador sin enviar");
+
+    // "Nueva consulta" — product decision: an unsent draft is DISCARDED (same
+    // behavior as Claude Code), not preserved across the intent change.
+    rerender(<ChatPanel projectId="p1" conversationId={null} />);
+
+    expect(screen.getByRole("textbox", { name: /pregunta/i })).toHaveValue("");
+  });
 });
