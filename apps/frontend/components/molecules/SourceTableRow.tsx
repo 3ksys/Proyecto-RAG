@@ -37,6 +37,22 @@
  * here because it is easy to get backwards, and getting it backwards would
  * put the Switch under the wrong header and drop the status chip's home.
  *
+ * DEVIATION FROM THE FIGMA DESIGN — "Formato" column (product addition):
+ * the Figma frame for this page ("Gestion de fuentes - page", frame
+ * 932:22366, openspec/metrics/figma-migration-ledger.json batch C) has
+ * EXACTLY the 5 columns verified above and no format column at all. The
+ * user explicitly asked for a 6th column, requested during the dev smoke
+ * test, showing the ingested file's format (docx/pdf/json/csv/etc.) — this
+ * is a real product need beyond the design, not a design-fidelity gap, so
+ * it is recorded here as a deliberate deviation rather than silently
+ * matched to the frame. Placed right after "Documento" (position 2 of 6,
+ * before "Proyecto") because the format describes the document itself.
+ * Backed by `SourceSummary.format_label` (already labelled by the backend —
+ * see `types/api.ts`'s docstring for why labelling happens there, not
+ * here). A `null` `format_label` (a connector-ingested source has no
+ * `content_type` at all) renders an explicit "Sin formato" with an
+ * explanatory `title`, never a blank cell or the literal "undefined".
+ *
  * "Proyecto" — BLOCKED the same way as `CreateSourceModal`'s "Proyecto/s"
  * field (see that file): `GET /projects/{project_id}/sources` is scoped to
  * ONE project by path and `SourceSummary` carries no project field at all,
@@ -151,6 +167,23 @@ export function SourceTableRow({ source, projectName, onRequestDelete }: SourceT
       {/* Documento */}
       <td className="border-b border-muted p-4 align-top text-sm text-foreground [word-break:break-word]">
         {source.name}
+      </td>
+
+      {/* Formato — product addition, NOT a Figma column (see module
+          docstring's DEVIATION note). `format_label == null` covers both
+          `null` (a connector source with no content_type) and `undefined`
+          (an omitted key) identically — both get the SAME explained empty
+          state, never a blank cell or the literal "undefined". */}
+      <td
+        className="whitespace-nowrap border-b border-muted p-4 align-top text-sm text-muted-foreground"
+        data-testid="format-cell"
+        title={
+          source.format_label == null
+            ? "Esta fuente no tiene un formato de archivo registrado."
+            : undefined
+        }
+      >
+        {source.format_label ?? "Sin formato"}
       </td>
 
       {/* Proyecto — see module docstring: BLOCKED beyond "the one project

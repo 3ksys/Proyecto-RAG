@@ -144,12 +144,15 @@ describe("SourceTableRow", () => {
     expect(toggle).toBeDisabled();
   });
 
-  it("test_source_table_row_renders_as_a_table_row_with_five_cells", () => {
+  // Cell count was 5 (the Figma-verified contract) before the "Formato"
+  // column below — a product addition, NOT in the Figma frame (932:22366).
+  // Updated to 6 deliberately; see the module docstring's DEVIATION note.
+  it("test_source_table_row_renders_as_a_table_row_with_six_cells", () => {
     const { container } = renderRow(buildSource());
     const row = screen.getByTestId("source-table-row");
 
     expect(row.tagName).toBe("TR");
-    expect(within(row).getAllByRole("cell")).toHaveLength(5);
+    expect(within(row).getAllByRole("cell")).toHaveLength(6);
     // Sanity: it actually landed inside the <table> fixture, not detached.
     expect(container.querySelector("table tbody tr")).toBe(row);
   });
@@ -161,5 +164,47 @@ describe("SourceTableRow", () => {
       "data-source-id",
       "src-xyz"
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Formato — product addition (requested by the user during the dev smoke
+// test), NOT part of the verified Figma column mapping above. Placed right
+// after "Documento" (see module docstring's DEVIATION note).
+// ---------------------------------------------------------------------------
+
+describe("SourceTableRow — Formato (product addition, not in the Figma frame)", () => {
+  it("test_source_table_row_renders_the_backend_supplied_format_label", () => {
+    renderRow(buildSource({ format_label: "PDF Document" }));
+
+    expect(screen.getByTestId("format-cell")).toHaveTextContent("PDF Document");
+  });
+
+  it("test_source_table_row_renders_an_explained_empty_state_when_format_label_is_null: connector sources have no content_type at all", () => {
+    renderRow(buildSource({ format_label: null }));
+
+    const cell = screen.getByTestId("format-cell");
+    // An explained empty state, never a blank cell or the literal "undefined".
+    expect(cell).not.toHaveTextContent("undefined");
+    expect(cell.textContent?.trim()).not.toBe("");
+    expect(cell).toHaveAttribute("title");
+    expect(cell.getAttribute("title")).not.toBe("");
+  });
+
+  it("test_source_table_row_renders_the_same_explained_empty_state_when_format_label_is_omitted: backend always sends the key, but the cell must degrade safely if a caller omits it too", () => {
+    renderRow(buildSource());
+
+    const cell = screen.getByTestId("format-cell");
+    expect(cell).not.toHaveTextContent("undefined");
+    expect(cell.textContent?.trim()).not.toBe("");
+  });
+
+  it("test_source_table_row_renders_format_as_the_second_cell_right_after_documento", () => {
+    renderRow(buildSource({ format_label: "CSV Document" }));
+
+    const row = screen.getByTestId("source-table-row");
+    const cells = within(row).getAllByRole("cell");
+    expect(cells[0]).toHaveTextContent("Propuesta Comercial (PC-DEV-389)");
+    expect(cells[1]).toHaveTextContent("CSV Document");
   });
 });

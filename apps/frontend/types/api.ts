@@ -280,7 +280,8 @@ export type SourceStatus =
  * SourceSummary — one source entry returned by GET /projects/{project_id}/sources.
  * Mirrors the SourceSummary Pydantic model in api/schemas/sources.py.
  * Spec R-GS-07: { name, type (SourceType), status (SourceStatus), chunk_count, id,
- * failure_code } — `failure_code` added by sources-debt-paydown (slice B).
+ * failure_code } — `failure_code` added by sources-debt-paydown (slice B);
+ * `format_label` added as a product addition (dev smoke test, slice below).
  *
  * `id` (web-source-upload-and-delete): the source's unique identifier, required
  * so a specific row can be targeted for deletion. Declared after the original 4
@@ -293,6 +294,19 @@ export type SourceStatus =
  * non-`failed` source, or on a legacy `failed` row that predates this field
  * (both degrade to generic copy in `SourceList.tsx`'s `failureReasonFor`). The
  * raw server-side diagnostic string is NEVER part of this contract (U1).
+ *
+ * `format_label` (product addition, requested by the user during the dev
+ * smoke test — NOT part of R-GS-07 and NOT in the Figma frame for the
+ * sources table, `SourceTableRow.tsx` renders the DEVIATION note): the
+ * human-readable label for the source's ingested file format (e.g. "PDF
+ * Document"), already LABELLED by the backend via `label_for_content_type`
+ * (`api/schemas/formats.py`) — the SAME `_FORMAT_META` table
+ * `SupportedFormat.label` above already comes from. `null` when the source
+ * has no recorded `content_type` at all (every connector-ingested source —
+ * google_drive/openproject/transcript/video — has none; only a `manual`
+ * upload's config carries the field). The frontend never re-derives or
+ * hardcodes this mapping — see `SourceTableRow.tsx`'s render for how the
+ * `null` case gets an explained empty state, never a blank cell.
  */
 export interface SourceSummary {
   name: string;
@@ -301,6 +315,7 @@ export interface SourceSummary {
   chunk_count: number;
   id: string;
   failure_code?: string | null;
+  format_label?: string | null;
 }
 
 /**

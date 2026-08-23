@@ -32,8 +32,11 @@ function buildSource(overrides: Partial<SourceSummary> = {}): SourceSummary {
   };
 }
 
-describe("SourcesTable — header (verified Figma column mapping)", () => {
-  it("test_sources_table_renders_the_five_headers_in_document_order", () => {
+describe("SourcesTable — header (verified Figma column mapping + Formato addition)", () => {
+  // "Formato" is a product addition (dev smoke test), NOT in the Figma
+  // frame (932:22366) — see SourceTableRow.tsx's DEVIATION note. Placed
+  // right after "Documento", so 5 Figma-verified headers become 6.
+  it("test_sources_table_renders_the_six_headers_in_document_order_with_formato_after_documento", () => {
     render(<SourcesTable sources={[]} projectName="Tienda Nube" />);
 
     const headerRow = screen.getAllByRole("row")[0];
@@ -41,7 +44,14 @@ describe("SourcesTable — header (verified Figma column mapping)", () => {
       .getAllByRole("columnheader")
       .map((cell) => cell.textContent);
 
-    expect(headers).toEqual(["Documento", "Proyecto", "Fragmentos", "Sincronización", "Estado"]);
+    expect(headers).toEqual([
+      "Documento",
+      "Formato",
+      "Proyecto",
+      "Fragmentos",
+      "Sincronización",
+      "Estado",
+    ]);
   });
 
   it("test_sources_table_renders_no_acciones_header_when_onRequestDelete_is_omitted: absent, not disabled — mirrors SourceList's own RBAC contract", () => {
@@ -90,18 +100,38 @@ describe("SourcesTable — empty state (variant required by the apply bar)", () 
     expect(screen.queryAllByTestId("source-table-row")).toHaveLength(0);
   });
 
-  it("test_sources_table_empty_message_spans_every_visible_column: 5 columns without delete, 6 with it — never overflows or underflows the header width", () => {
+  it("test_sources_table_empty_message_spans_every_visible_column: 6 columns without delete, 7 with it (Formato added one column to both) — never overflows or underflows the header width", () => {
     const { rerender } = render(<SourcesTable sources={[]} projectName="Tienda Nube" />);
     expect(screen.getByTestId("sources-table-empty-row").querySelector("td")).toHaveAttribute(
       "colspan",
-      "5"
+      "6"
     );
 
     rerender(<SourcesTable sources={[]} projectName="Tienda Nube" onRequestDelete={vi.fn()} />);
     expect(screen.getByTestId("sources-table-empty-row").querySelector("td")).toHaveAttribute(
       "colspan",
-      "6"
+      "7"
     );
+  });
+});
+
+describe("SourcesTable — horizontal scroll containment (transversal expectation: tables scroll inside their own container, never the page)", () => {
+  // Approval test (documents pre-existing, unmodified behaviour from
+  // components/ui/table.tsx): its wrapper div is `overflow-auto`, so a wide
+  // <table> (now 7 columns with delete, up from 6 before Formato) scrolls
+  // WITHIN that div at a narrow viewport instead of pushing the page. Not a
+  // new behaviour introduced by this change — this test just proves it
+  // still holds now that the table is one column wider.
+  it("test_sources_table_table_element_sits_inside_an_overflow_auto_scroll_container", () => {
+    const sources = [buildSource()];
+    render(
+      <SourcesTable sources={sources} projectName="Tienda Nube" onRequestDelete={vi.fn()} />
+    );
+
+    const tableEl = screen.getByRole("table");
+    const scrollContainer = tableEl.parentElement;
+    expect(scrollContainer).not.toBeNull();
+    expect(scrollContainer!.className).toContain("overflow-auto");
   });
 });
 
@@ -130,21 +160,24 @@ describe("SourcesTable — delete affordance (anti-regression: the old page coul
     expect(onRequestDelete).toHaveBeenCalledWith("src-xyz");
   });
 
-  it("test_sources_table_still_renders_exactly_five_cells_per_row_when_onRequestDelete_is_omitted: SourceTableRow's own pinned contract is unchanged", () => {
+  // Cell count was 5 before the "Formato" column (product addition, not in
+  // the Figma frame — see SourceTableRow.tsx's DEVIATION note). Updated to
+  // 6: the onRequestDelete-additive contract itself is unchanged.
+  it("test_sources_table_still_renders_exactly_six_cells_per_row_when_onRequestDelete_is_omitted: SourceTableRow's own onRequestDelete-additive contract is unchanged", () => {
     const sources = [buildSource()];
     render(<SourcesTable sources={sources} projectName="Tienda Nube" />);
 
     const row = screen.getByTestId("source-table-row");
-    expect(within(row).getAllByRole("cell")).toHaveLength(5);
+    expect(within(row).getAllByRole("cell")).toHaveLength(6);
   });
 
-  it("test_sources_table_renders_six_cells_per_row_when_onRequestDelete_is_supplied", () => {
+  it("test_sources_table_renders_seven_cells_per_row_when_onRequestDelete_is_supplied", () => {
     const sources = [buildSource()];
     render(
       <SourcesTable sources={sources} projectName="Tienda Nube" onRequestDelete={vi.fn()} />
     );
 
     const row = screen.getByTestId("source-table-row");
-    expect(within(row).getAllByRole("cell")).toHaveLength(6);
+    expect(within(row).getAllByRole("cell")).toHaveLength(7);
   });
 });

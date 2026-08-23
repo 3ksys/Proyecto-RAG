@@ -9,17 +9,23 @@
  * `components/ui/table` primitive (this batch's first real `<table>`).
  *
  * Widths mirror `SourceTableRow.tsx`'s own `<td>` widths exactly (flex-1 /
- * 300px / 150px / 250px / 150px), verified against the Figma header cells
- * (`939:22432`..`939:22434`) at those same widths. Header border uses
+ * auto / 300px / 150px / 250px / 150px), verified against the Figma header
+ * cells (`939:22432`..`939:22434`) at those same widths. Header border uses
  * `border-border` (Outline Variant role) — the Figma header cells use that
  * role, while the DATA rows use Surface Variant (`border-muted`, already
  * implemented in `SourceTableRow.tsx`); the two are deliberately different
  * colours in the source design, not an inconsistency to "fix".
  *
+ * DEVIATION FROM THE FIGMA DESIGN — "Formato" header (product addition):
+ * see `SourceTableRow.tsx`'s module docstring for the full rationale. The
+ * Figma frame (932:22366) has exactly 5 columns; this header is a 6th,
+ * requested by the user during the dev smoke test, placed right after
+ * "Documento" to mirror the cell placement in `SourceTableRow.tsx`.
+ *
  * ANTI-REGRESSION "Acciones" column: see `SourceTableRow.tsx`'s module
  * docstring. Rendered ONLY when `onRequestDelete` is supplied — absent
  * otherwise, so the common (no DELETE permission) case renders the
- * Figma-exact 5 columns.
+ * Figma-5-columns-plus-Formato 6 columns.
  *
  * Empty-after-filter state: renders the table SHELL (headers) with a single
  * full-width message row rather than an empty `<tbody>` — this is DIFFERENT
@@ -50,7 +56,7 @@ export interface SourcesTableProps {
 }
 
 export function SourcesTable({ sources, projectName, onRequestDelete }: SourcesTableProps) {
-  const columnCount = onRequestDelete ? 6 : 5;
+  const columnCount = onRequestDelete ? 7 : 6;
 
   return (
     <div className="w-full overflow-hidden rounded-lg shadow-m3-1">
@@ -59,6 +65,11 @@ export function SourcesTable({ sources, projectName, onRequestDelete }: SourcesT
           <TableRow>
             <TableHead scope="col" className="border-b border-border px-4 py-[18px] text-left text-sm">
               Documento
+            </TableHead>
+            {/* Formato — product addition, NOT a Figma column. See module
+                docstring's DEVIATION note. */}
+            <TableHead scope="col" className="border-b border-border px-4 py-[18px] text-left text-sm">
+              Formato
             </TableHead>
             <TableHead
               scope="col"
