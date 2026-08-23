@@ -114,3 +114,11 @@ export interface EditableUserFields {
  * decision, not a rendering accident).
  */
 export type EditUserChanges = Pick<EditableUserFields, "name" | "role" | "active">;
+
+/**
+ * Target user for the "Desactivar usuario" modal (ledger D.6, frame 943:23591). Only
+ * `id` (the mock deactivate call's argument) and `email` (interpolated into the
+ * confirmation copy, "Al desactivar al usuario {email} ...") are needed — unlike
+ * `EditableUserFields`, this modal shows or changes nothing else about the user.
+ */
+export type DeactivateUserTarget = Pick<UserRecord, "id" | "email">;
