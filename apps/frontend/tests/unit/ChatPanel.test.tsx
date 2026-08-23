@@ -6,7 +6,8 @@
  *       api-error-rfc7807-dispara-toast, user-question-bubble-uses-accent-token-pair,
  *       empty-state-renders-icon-copy-and-suggestion-chips,
  *       answer-sources-drawer-opens-without-new-fetch,
- *       feedback-confirmation-is-an-announced-live-region-not-a-tooltip
+ *       feedback-confirmation-is-an-announced-live-region-not-a-tooltip,
+ *       new-chat-url-is-canonicalized-after-first-answer
  *
  * Tests:
  *   test_spinner_visible_when_is_pending_true
@@ -67,6 +68,7 @@ vi.mock("@/lib/api/useConversationTurns");
 vi.mock("@/lib/api/useLatestConversation");
 
 import { useQueryKnowledge } from "@/lib/api/useQueryKnowledge";
+import type { QueryInput } from "@/lib/api/useQueryKnowledge";
 import { useConversationTurns } from "@/lib/api/useConversationTurns";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
@@ -75,6 +77,23 @@ import type { Conversation, ConversationDetail, QueryResponse } from "@/types/ap
 // ---------------------------------------------------------------------------
 // Helpers to mock the hook return value
 // ---------------------------------------------------------------------------
+
+/**
+ * MockOnSuccess — the shape `useQueryKnowledge` invokes on its caller.
+ *
+ * The SECOND argument is load-bearing and every mock below forwards it, because the
+ * real TanStack does: `Mutation.execute(variables)` keeps the object `mutate()` was
+ * called with and hands it to `onSuccess` unchanged (`mutation.js:123`), while the
+ * CALLBACK ITSELF is re-read from the latest render (`useMutation.js:20-21` ->
+ * `mutationObserver.js:34-35`). A mock that dropped `variables` would let
+ * `ChatPanel` look correct while reading its issuing project from a post-switch
+ * prop — the RELI-002 defect. Both halves are pinned against the real library in
+ * `tests/unit/lib/api/useQueryKnowledge.test.ts`'s
+ * `test_caller_on_success_receives_the_variables_the_mutation_was_issued_with`.
+ */
+type MockOnSuccess = (data: QueryResponse, variables: QueryInput) => void;
+
+type MockHookOptions = { onSuccess?: MockOnSuccess };
 
 function mockHook(overrides: Partial<ReturnType<typeof useQueryKnowledge>>) {
   vi.mocked(useQueryKnowledge).mockReturnValue({
@@ -139,13 +158,13 @@ function mockLatestConversation(
  *    committed. This mock mirrors that with a microtask.
  */
 function mockHookWithAsyncSubmit(response: QueryResponse) {
-  const latestOnSuccessRef: { current?: (data: QueryResponse) => void } = {};
-  const stableMutate = () => {
-    Promise.resolve().then(() => latestOnSuccessRef.current?.(response));
+  const latestOnSuccessRef: { current?: MockOnSuccess } = {};
+  const stableMutate = (variables: QueryInput) => {
+    Promise.resolve().then(() => latestOnSuccessRef.current?.(response, variables));
   };
 
   vi.mocked(useQueryKnowledge).mockImplementation(
-    (options?: { onSuccess?: (data: QueryResponse) => void }) => {
+    (options?: MockHookOptions) => {
       latestOnSuccessRef.current = options?.onSuccess;
       return {
         mutate: stableMutate,
@@ -198,15 +217,15 @@ async function openInfoTooltip() {
  */
 function mockHookWithSequentialResponses(responses: QueryResponse[]) {
   let callIndex = 0;
-  const latestOnSuccessRef: { current?: (data: QueryResponse) => void } = {};
-  const stableMutate = () => {
+  const latestOnSuccessRef: { current?: MockOnSuccess } = {};
+  const stableMutate = (variables: QueryInput) => {
     const response = responses[Math.min(callIndex, responses.length - 1)];
     callIndex += 1;
-    Promise.resolve().then(() => latestOnSuccessRef.current?.(response));
+    Promise.resolve().then(() => latestOnSuccessRef.current?.(response, variables));
   };
 
   vi.mocked(useQueryKnowledge).mockImplementation(
-    (options?: { onSuccess?: (data: QueryResponse) => void }) => {
+    (options?: MockHookOptions) => {
       latestOnSuccessRef.current = options?.onSuccess;
       return {
         mutate: stableMutate,
@@ -239,15 +258,19 @@ function mockHookWithSequentialResponses(responses: QueryResponse[]) {
 function mockHookWithManuallyResolvedPending() {
   const stateRef: {
     setIsPending: ((v: boolean) => void) | null;
-    onSuccess?: (data: QueryResponse) => void;
+    onSuccess?: MockOnSuccess;
+    variables?: QueryInput;
   } = { setIsPending: null };
 
-  function useMockHook(options?: { onSuccess?: (data: QueryResponse) => void }) {
+  function useMockHook(options?: MockHookOptions) {
     const [isPending, setIsPending] = React.useState(false);
     stateRef.setIsPending = setIsPending;
     stateRef.onSuccess = options?.onSuccess;
     return {
-      mutate: () => setIsPending(true),
+      mutate: (variables: QueryInput) => {
+        stateRef.variables = variables;
+        setIsPending(true);
+      },
       isPending,
       isSuccess: false,
       data: undefined,
@@ -263,7 +286,43 @@ function mockHookWithManuallyResolvedPending() {
   return {
     resolve(data: QueryResponse) {
       stateRef.setIsPending?.(false);
-      stateRef.onSuccess?.(data);
+      stateRef.onSuccess?.(data, stateRef.variables as QueryInput);
+    },
+  };
+}
+
+/**
+ * mockHookWithDeferredSubmit — like `mockHookWithAsyncSubmit`, but the test decides
+ * WHEN the answer lands, so it can change props in between.
+ *
+ * `mockHookWithAsyncSubmit` resolves on a microtask, which `await user.click(...)`
+ * already flushes — there is no window in which to re-render the panel with a
+ * different `projectId`. `/query` runs an LLM pipeline, so in production that window
+ * is seconds wide. `resolve()` here invokes the LATEST render's `onSuccess` with the
+ * variables the FIRST `mutate()` was issued with, exactly as `mutation.js:123` does.
+ */
+function mockHookWithDeferredSubmit(response: QueryResponse) {
+  const latestOnSuccessRef: { current?: MockOnSuccess } = {};
+  let issuedVariables: QueryInput | undefined;
+  const stableMutate = (variables: QueryInput) => {
+    issuedVariables = variables;
+  };
+
+  vi.mocked(useQueryKnowledge).mockImplementation((options?: MockHookOptions) => {
+    latestOnSuccessRef.current = options?.onSuccess;
+    return {
+      mutate: stableMutate,
+      isPending: false,
+      isSuccess: false,
+      data: undefined,
+      error: null,
+      reset: vi.fn(),
+    } as unknown as ReturnType<typeof useQueryKnowledge>;
+  });
+
+  return {
+    resolve() {
+      latestOnSuccessRef.current?.(response, issuedVariables as QueryInput);
     },
   };
 }
@@ -1110,6 +1169,183 @@ describe("ChatPanel", () => {
     await waitFor(() =>
       expect(screen.getByText("pregunta retomada")).toBeInTheDocument()
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // chat-url-canonicalization — `onConversationAdopted`
+  //
+  // The panel keeps owning conversation STATE and stays ignorant of route shapes
+  // (no `/chat/...` literal may appear in it); it only announces the FIRST
+  // server-assigned id it adopts, and the page decides whether that means a URL
+  // change. The "first" part is load-bearing: a follow-up turn returns the SAME
+  // conversation_id, and re-announcing it would make the page prefetch and
+  // re-navigate on every single answer.
+  // -------------------------------------------------------------------------
+
+  it("test_first_adopted_conversation_id_is_announced_to_the_parent", async () => {
+    mockHookWithAsyncSubmit(FULL_RESPONSE);
+    const onConversationAdopted = vi.fn();
+
+    render(
+      <ChatPanel
+        projectId="p1"
+        conversationId={null}
+        onConversationAdopted={onConversationAdopted}
+      />
+    );
+    await submitQuestion("una pregunta de prueba");
+
+    // TWO arguments: the adopted id AND the project the mutation was ISSUED with.
+    // The second one exists so the page can verify at resolution time that the
+    // context which issued the query is still current (see the abandonment tests in
+    // `ChatPage.test.tsx`); without it the page would have to guess.
+    await waitFor(() =>
+      expect(onConversationAdopted).toHaveBeenCalledWith(
+        FULL_RESPONSE.conversation_id,
+        "p1"
+      )
+    );
+    expect(onConversationAdopted).toHaveBeenCalledTimes(1);
+  });
+
+  // RELI-002 — the announced project is the ISSUING one, not the current prop.
+  //
+  // A `ProjectSelector` switch re-renders this panel with a new `projectId`; it does
+  // NOT remount it (the page puts no `key` on it), so a `/query` still in flight keeps
+  // running and TanStack hands it THIS render's `onSuccess`
+  // (`mutationObserver.js:34-35` -> `mutation.js:123`). Reading `projectId` from the
+  // closure would therefore report the project the user switched TO, and the page —
+  // comparing it against its own equally-new `activeProjectId` — would find them equal
+  // and navigate to a conversation belonging to the OLD project.
+  it("test_adoption_announces_the_project_the_mutation_was_issued_with", async () => {
+    const submit = mockHookWithDeferredSubmit(FULL_RESPONSE);
+    const onConversationAdopted = vi.fn();
+
+    const { rerender } = render(
+      <ChatPanel
+        projectId="p-issuing"
+        conversationId={null}
+        onConversationAdopted={onConversationAdopted}
+      />
+    );
+    await submitQuestion("una pregunta en el proyecto original");
+
+    // The switch happens WHILE /query is in flight — re-render, not remount.
+    rerender(
+      <ChatPanel
+        projectId="p-switched"
+        conversationId={null}
+        onConversationAdopted={onConversationAdopted}
+      />
+    );
+
+    await act(async () => {
+      submit.resolve();
+    });
+
+    expect(onConversationAdopted).toHaveBeenCalledWith(
+      FULL_RESPONSE.conversation_id,
+      "p-issuing"
+    );
+  });
+
+  it("test_follow_up_turn_on_the_same_conversation_is_not_announced_again", async () => {
+    // A real follow-up returns the SAME conversation_id with a NEW message_id.
+    mockHookWithSequentialResponses([
+      FULL_RESPONSE,
+      { ...FULL_RESPONSE, message_id: "msg-second-turn" },
+    ]);
+    const onConversationAdopted = vi.fn();
+
+    render(
+      <ChatPanel
+        projectId="p1"
+        conversationId={null}
+        onConversationAdopted={onConversationAdopted}
+      />
+    );
+    await submitQuestion("primera pregunta");
+    await waitFor(() => expect(onConversationAdopted).toHaveBeenCalledTimes(1));
+
+    await submitQuestion("segunda pregunta");
+    await waitFor(() =>
+      expect(screen.getByText("segunda pregunta")).toBeInTheDocument()
+    );
+    // The panel already owns that conversation — nothing new to announce, so the
+    // page never prefetches or re-navigates on a follow-up.
+    expect(onConversationAdopted).toHaveBeenCalledTimes(1);
+  });
+
+  it("test_an_already_pinned_conversation_never_announces_an_adoption", async () => {
+    // `/chat/{id}`: the panel was mounted already attached to this conversation, so
+    // the mutation response cannot be a NEW adoption — the URL is already canonical
+    // and must not be rewritten.
+    mockHookWithAsyncSubmit(FULL_RESPONSE);
+    const onConversationAdopted = vi.fn();
+
+    render(
+      <ChatPanel
+        projectId="p1"
+        conversationId={FULL_RESPONSE.conversation_id}
+        onConversationAdopted={onConversationAdopted}
+      />
+    );
+    await submitQuestion("una pregunta en una conversación abierta");
+
+    await waitFor(() =>
+      expect(screen.getByText(FULL_RESPONSE.answer as string)).toBeInTheDocument()
+    );
+    expect(onConversationAdopted).not.toHaveBeenCalled();
+  });
+
+  it("test_chat_panel_contains_no_chat_route_literal", async () => {
+    // The panel is a reusable organism: routing belongs to the pages that mount it.
+    // A `/chat/{id}` URL built in here would be the canonicalization leaking into the
+    // component that must not know route shapes.
+    //
+    // Scoped to CODE, not prose: this component's own header legitimately narrates
+    // the `/chat/<id>` -> `/chat?new=1` transition and names `next/navigation` as the
+    // thing it must NOT import, so a whole-file scan would fail on its own
+    // documentation. The import graph is checked on import lines only (same technique
+    // as `test_chat_page_does_not_import_two_pane_layout_or_documents_sidebar`), and
+    // the two constructs that can only be routing are checked over the whole file.
+    const { readFileSync } = await import("fs");
+    const { resolve } = await import("path");
+    const { ROOT } = await import("@/tests/unit/helpers/tsxScan");
+    const source = readFileSync(
+      resolve(ROOT, "components/organisms/ChatPanel.tsx"),
+      "utf-8"
+    );
+    const importLines = source
+      .split("\n")
+      .filter((line) => /^\s*import\b/.test(line))
+      .join("\n");
+    expect(importLines).not.toMatch(/next\/navigation/);
+    expect(source).not.toMatch(/router\.(replace|push)\(/);
+    expect(source).not.toMatch(/`\/chat\/\$\{/);
+  });
+
+  it("test_new_conversation_intent_after_a_canonicalized_url_yields_a_clean_panel", () => {
+    // The now-primary path. `/chat/{id}` -> `/chat?new=1` crosses two page FILES, so
+    // Next unmounts and remounts this component rather than re-rendering it. Proven
+    // as a remount (unmount + fresh render), not a `rerender`, because that is the
+    // transition the fixed "Nueva consulta" href actually produces once the URL is
+    // canonical.
+    mockHook({});
+    mockConversationTurns({ data: SERVER_CONVERSATION, isLoading: false });
+
+    const first = render(
+      <ChatPanel projectId="p1" conversationId="conv-1" />
+    );
+    expect(screen.getByText("primera pregunta del servidor")).toBeInTheDocument();
+    first.unmount();
+
+    render(<ChatPanel projectId="p1" conversationId={null} />);
+
+    expect(
+      screen.queryByText("primera pregunta del servidor")
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /pregunta/i })).toHaveValue("");
   });
 
   it("test_unsent_draft_is_discarded_when_new_conversation_intent_activates", async () => {

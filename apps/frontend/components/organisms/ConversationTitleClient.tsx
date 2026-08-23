@@ -16,15 +16,24 @@
  * renders nothing — there is no conversation to rename until the first answer
  * creates one.
  *
- * KNOWN GAP (flagged, not silently resolved): `ChatPanel.tsx` adopts a
- * server-assigned conversation id internally (its own `activeConversationId` state)
- * without changing the URL — a `?new=1` tab that already answered its first question
- * stays at `?new=1` (unit 11's own test name says so:
- * "the ?new=1 URL is not canonicalized after first answer"). This component lives in
- * the navbar, a sibling of `ChatPanel`, not a descendant, with no shared store
- * between them — so it cannot see that adoption and still renders nothing on such a
- * tab. No test in this unit's list exercises that sub-case; closing it needs a shared
- * mechanism (store or route change) that is arguably unit 11's job, not this one's.
+ * GAP CLOSED by `chat-url-canonicalization` — no logic change here. This component
+ * used to carry a KNOWN GAP: `ChatPanel` adopted a server-assigned conversation id
+ * internally while the URL stayed at `?new=1`, and this component is a navbar sibling
+ * of the panel (not a descendant, no shared store), so it could not see that adoption
+ * and rendered nothing on a tab that demonstrably had a conversation. The gap needed
+ * "a shared mechanism (store or route change)" that belonged to the route, not here —
+ * and the route change is exactly what `new-chat-url-is-canonicalized-after-first-
+ * answer` now performs. Once the tab becomes `/chat/{id}`, `isFreshComposer` is
+ * `false` and `idFromPath` names the conversation, so the ORDINARY `/chat/{id}` branch
+ * below renders the title: covered by the composition of
+ * `test_navbar_renders_active_conversation_title_in_left_slot` (pathname -> title) and
+ * `test_new_param_url_is_canonicalized_after_first_answer` (answer -> pathname).
+ *
+ * One transient remains, and it is not the old gap: the title appears only once the
+ * `["conversations", projectId]` list refetch triggered by
+ * `conversation-mutations-invalidate-sidebar-list-query` lands, so there is a brief
+ * window where the lookup misses and this renders nothing. Previously it rendered
+ * nothing FOREVER on such a tab.
  *
  * ASSUMPTION FLAG (ok to revisit, cheap to change): the activation trigger — click,
  * or Enter/Space while focused, on the title text itself — is not shown in any Figma

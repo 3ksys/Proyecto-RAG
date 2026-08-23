@@ -46,6 +46,19 @@
  *     (and clearing its own uncontrolled input) happens exactly when the PROP
  *     changes, never when `activeConversationId` changes internally from a
  *     mutation response.
+ *   - chat-url-canonicalization: adopting a conversation id internally is no longer
+ *     the END of the story. `onConversationAdopted` announces the first adoption to
+ *     the mounting page, which canonicalizes a `?new=1` tab to `/chat/{id}` (and
+ *     which prefetches this conversation's turns before navigating, so the remount
+ *     that navigation causes finds a warm cache instead of flashing a loading state).
+ *     Routing stays entirely in the page: NO `/chat/...` URL is built in this file,
+ *     and this component imports nothing from `next/navigation` — guarded by
+ *     `test_chat_panel_contains_no_chat_route_literal`. This is what fixed the
+ *     reported dead "Nueva consulta": on a `?new=1` tab that had already answered,
+ *     the sidebar's fixed `href="/chat?new=1"` pointed at the URL the user was
+ *     ALREADY on, so the prop never changed and the render-phase guard compared
+ *     `null !== null`. Canonicalizing first turns every case into the cross-page-file
+ *     remount that already worked.
  *
  * Spec: spinner-durante-loading, render-answer-y-sources-como-citaciones,
  *       caso-sin-contexto-renderiza-answer-backend-con-badge-gris-o-rojo,
@@ -199,9 +212,38 @@ interface ChatPanelProps {
    * see the render-phase adjustment right below `resumeAttemptedRef`.
    */
   conversationId?: string | null;
+  /**
+   * Announces the FIRST server-assigned conversation id this panel adopts that it
+   * was not already attached to (chat-url-canonicalization). This panel keeps owning
+   * conversation STATE and stays ignorant of route shapes — no `/chat/{id}` URL is
+   * ever built here; the mounting PAGE decides whether an adoption should become a
+   * URL change, because only the page knows which route it is.
+   *
+   * Fires at most once per adopted conversation. A follow-up turn returns the SAME
+   * `conversation_id`, and re-announcing it would make the page prefetch and
+   * re-navigate on every single answer.
+   *
+   * The SECOND argument is the project the `/query` mutation was ISSUED with, and it
+   * is what lets the page decide whether the announcement is still actionable. It
+   * cannot be read from this component's own `projectId` prop at announcement time: a
+   * `ProjectSelector` switch RE-RENDERS this panel (the page puts no `key` on it), the
+   * in-flight mutation survives, and TanStack then invokes the LATEST render's
+   * `onSuccess` (`useMutation.js:20-21` -> `mutationObserver.js:34-35` ->
+   * `mutation.js:123`) — so the prop would already be the project the user switched
+   * TO. It comes from the mutation's own `variables` instead, which TanStack captures
+   * once per mutation and never rewrites.
+   *
+   * Optional, so existing callers that pass only `projectId` (and
+   * `/chat/{id}`, which is already canonical) keep working untouched.
+   */
+  onConversationAdopted?: (conversationId: string, projectId: string) => void;
 }
 
-export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
+export function ChatPanel({
+  projectId,
+  conversationId,
+  onConversationAdopted,
+}: ChatPanelProps) {
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [pendingQuestion, setPendingQuestion] = useState<string | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -302,7 +344,7 @@ export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
       : turnsQuery.isLoading;
 
   const { mutate, isPending, error } = useQueryKnowledge({
-    onSuccess(data) {
+    onSuccess(data, variables) {
       if (pendingQuestion) {
         setHistory((prev) => [
           ...prev,
@@ -312,7 +354,23 @@ export function ChatPanel({ projectId, conversationId }: ChatPanelProps) {
       }
       // query-request-response-carries-conversation-and-message-id: adopt the
       // server-assigned conversation id for every subsequent turn in this session.
+      //
+      // chat-url-canonicalization: an adoption is only worth announcing when it
+      // ATTACHES this panel to a conversation it was not already on. Comparing
+      // against `activeConversationId` (not against the prop) is what makes this
+      // fire exactly once: TanStack reads `onSuccess` from a mutable options ref on
+      // every render, so this closure sees the current value, and by the second turn
+      // the ids are equal. Announcing on every turn instead would have the page
+      // prefetch and re-navigate after every answer.
+      const isNewAttachment = data.conversation_id !== activeConversationId;
       setActiveConversationId(data.conversation_id);
+      if (isNewAttachment) {
+        // `variables.project_id`, NOT the `projectId` prop: this closure is the
+        // LATEST render's, so after a mid-query project switch the prop is already
+        // the project the user switched TO, while `variables` still holds the one
+        // this mutation was issued with. See the prop's own doc above.
+        onConversationAdopted?.(data.conversation_id, variables.project_id);
+      }
     },
   });
 
