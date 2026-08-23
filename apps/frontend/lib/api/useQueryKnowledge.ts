@@ -55,7 +55,23 @@ export interface QueryInput {
  * MUST NOT hardcode the URL base — apiClient prepends NEXT_PUBLIC_API_URL.
  */
 interface UseQueryKnowledgeOptions {
-  onSuccess?: (data: QueryResponse) => void;
+  /**
+   * Invoked after this hook's own cache invalidation.
+   *
+   * `variables` is the SECOND argument on purpose: it is the only thing a resolving
+   * mutation carries that identifies the context it was ISSUED with. TanStack keeps it
+   * per mutation — `Mutation.execute(variables)` is called once and hands that same
+   * object to `onSuccess` (`mutation.js:123`) — whereas the CALLBACK is re-read from
+   * the latest render on every re-render while the mutation is pending
+   * (`useMutation.js:20-21` -> `mutationObserver.js:34-35`). So anything the callback
+   * closes over is post-navigation, post-project-switch state; `variables` is not.
+   *
+   * `ChatPanel` needs exactly that to tell the chat page which project a late answer
+   * belongs to (see `new-chat-url-is-canonicalized-after-first-answer`'s abandonment
+   * contract). Pinned against the real library by
+   * `test_caller_on_success_receives_the_variables_the_mutation_was_issued_with`.
+   */
+  onSuccess?: (data: QueryResponse, variables: QueryInput) => void;
 }
 
 export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
@@ -81,7 +97,7 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
       queryClient.invalidateQueries({
         queryKey: ["conversations", variables.project_id],
       });
-      options.onSuccess?.(data);
+      options.onSuccess?.(data, variables);
     },
   });
 }

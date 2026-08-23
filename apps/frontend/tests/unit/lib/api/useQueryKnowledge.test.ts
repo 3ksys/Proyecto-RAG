@@ -291,6 +291,74 @@ describe("useQueryKnowledge", () => {
     );
   });
 
+  // -------------------------------------------------------------------------
+  // chat-url-canonicalization / abandonment contract — WHICH `onSuccess` fires, and
+  // WHICH variables it receives.
+  //
+  // This one test pins the two library facts the panel-side guard rests on, against
+  // the real TanStack (no mocked mutation), because both are counter-intuitive and
+  // invisible to a type check:
+  //
+  //   1. The `onSuccess` that runs is the LATEST RENDER's closure, not the one from
+  //      the render `mutate()` was called in. `useMutation` pushes its options onto
+  //      the observer on every render (`useMutation.js:20-21`), and while the mutation
+  //      is pending the observer forwards them to the running mutation
+  //      (`mutationObserver.js:34-35`), which then awaits `this.options.onSuccess`
+  //      (`mutation.js:123`). So anything the callback reads from props or state is
+  //      whatever those became AFTER the user navigated or switched project — a
+  //      resolving mutation cannot identify its own issuing context from them.
+  //   2. `variables` CAN identify it. `Mutation.execute(variables)` is called once
+  //      with the arguments `mutate()` was given (`mutationObserver.js:61`) and passes
+  //      that same object to `onSuccess` (`mutation.js:123`). It is immune to
+  //      re-render, which is why `useQueryKnowledge` forwards it to the caller.
+  //
+  // `test_adoption_announces_the_project_the_mutation_was_issued_with` (ChatPanel) and
+  // the three abandonment tests in `ChatPage.test.tsx` depend on both halves.
+  it("test_caller_on_success_receives_the_variables_the_mutation_was_issued_with", async () => {
+    let resolveRequest!: (v: QueryResponse) => void;
+    vi.mocked(apiClient).mockReturnValueOnce(
+      new Promise<QueryResponse>((res) => {
+        resolveRequest = res;
+      })
+    );
+
+    // What each invocation saw: `renderMarker` comes from the closure (props/state),
+    // `issuedProjectId` comes from the forwarded variables.
+    const seen: Array<{ renderMarker: string; issuedProjectId: string }> = [];
+
+    const { result, rerender } = renderHook(
+      ({ renderMarker }: { renderMarker: string }) =>
+        useQueryKnowledge({
+          onSuccess: (_data, variables) => {
+            seen.push({ renderMarker, issuedProjectId: variables.project_id });
+          },
+        }),
+      { wrapper: makeWrapper(), initialProps: { renderMarker: "render-at-submit" } }
+    );
+
+    act(() => {
+      result.current.mutate({
+        project_id: "p-issuing",
+        question: "q",
+        conversation_id: null,
+      });
+    });
+
+    // The user switches project / navigates while /query is still in flight: the
+    // component re-renders, so a NEW `onSuccess` closure reaches the pending mutation.
+    rerender({ renderMarker: "render-after-switch" });
+
+    await act(async () => {
+      resolveRequest(MOCK_RESPONSE);
+    });
+    await waitFor(() => expect(seen).toHaveLength(1));
+
+    // Fact 1 — the closure is the post-switch one, so reading context from it lies.
+    expect(seen[0].renderMarker).toBe("render-after-switch");
+    // Fact 2 — the variables are still the ones the mutation was issued with.
+    expect(seen[0].issuedProjectId).toBe("p-issuing");
+  });
+
   it("test_no_component_imports_api_client_directly", async () => {
     // Static analysis: no file under components/ or app/ should import lib/api/client
     const { readFileSync, readdirSync, statSync } = await import("fs");
