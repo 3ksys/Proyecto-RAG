@@ -228,8 +228,21 @@
           "name": "tus consultas - answered",
           "kind": "full_page",
           "points": 3,
-          "status": "pending",
-          "note": "Cheapest of the three: the answer block's feedback row is AnswerFeedbackControls.tsx and the fragment row is the SourcesDrawer entry point -- both already built."
+          "status": "done",
+          "note": "Cheapest of the three: the answer block's feedback row is AnswerFeedbackControls.tsx and the fragment row is the SourcesDrawer entry point -- both already built.",
+          "measured": {
+            "wall_clock_min": 22.7,
+            "subagent_tokens": 251821,
+            "tool_uses": 67,
+            "sub_batch": "B-ii-b",
+            "lines": {
+              "authored_total": 435
+            },
+            "gates": "full frontend suite 781 passed / 90 files, typecheck 0, lint 0, coverage 93.73/87.91/95.3",
+            "reuse": "AnswerFeedbackControls, SourcesDrawer, SourceGroupList, ui/tooltip, ui/sheet -- all consumed UNMODIFIED. Only the composition molecule was new.",
+            "b4_verified_identical": "Frame 922:12697 was diffed against the built SourcesDrawer and is identical; no second drawer was forked.",
+            "open_assumption": "The fragment tooltip is anchored to the count badge, not the sources button. The copy is singular and the badge reads '1', so it explains what that number means; the frame does not disambiguate (it draws the tooltip as a separate floating frame). Nesting it in the button would also have nested interactive elements."
+          }
         },
         {
           "ref": "B.4",
@@ -237,8 +250,21 @@
           "name": "fuentes drawer",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending",
-          "note": "Verify against the already-built SourcesDrawer.tsx (built from 1873:18764/1873:18782) -- may be the same component reused rather than new work."
+          "status": "done",
+          "note": "Verify against the already-built SourcesDrawer.tsx (built from 1873:18764/1873:18782) -- may be the same component reused rather than new work.",
+          "measured": {
+            "wall_clock_min": 22.7,
+            "subagent_tokens": 251821,
+            "tool_uses": 67,
+            "sub_batch": "B-ii-b",
+            "lines": {
+              "authored_total": 435
+            },
+            "gates": "full frontend suite 781 passed / 90 files, typecheck 0, lint 0, coverage 93.73/87.91/95.3",
+            "reuse": "AnswerFeedbackControls, SourcesDrawer, SourceGroupList, ui/tooltip, ui/sheet -- all consumed UNMODIFIED. Only the composition molecule was new.",
+            "b4_verified_identical": "Frame 922:12697 was diffed against the built SourcesDrawer and is identical; no second drawer was forked.",
+            "open_assumption": "The fragment tooltip is anchored to the count badge, not the sources button. The copy is singular and the badge reads '1', so it explains what that number means; the frame does not disambiguate (it draws the tooltip as a separate floating frame). Nesting it in the button would also have nested interactive elements."
+          }
         },
         {
           "ref": "B.5",
@@ -246,7 +272,20 @@
           "name": "fragmento tooltip",
           "kind": "fragment",
           "points": 1,
-          "status": "pending"
+          "status": "done",
+          "measured": {
+            "wall_clock_min": 22.7,
+            "subagent_tokens": 251821,
+            "tool_uses": 67,
+            "sub_batch": "B-ii-b",
+            "lines": {
+              "authored_total": 435
+            },
+            "gates": "full frontend suite 781 passed / 90 files, typecheck 0, lint 0, coverage 93.73/87.91/95.3",
+            "reuse": "AnswerFeedbackControls, SourcesDrawer, SourceGroupList, ui/tooltip, ui/sheet -- all consumed UNMODIFIED. Only the composition molecule was new.",
+            "b4_verified_identical": "Frame 922:12697 was diffed against the built SourcesDrawer and is identical; no second drawer was forked.",
+            "open_assumption": "The fragment tooltip is anchored to the count badge, not the sources button. The copy is singular and the badge reads '1', so it explains what that number means; the frame does not disambiguate (it draws the tooltip as a separate floating frame). Nesting it in the button would also have nested interactive elements."
+          }
         },
         {
           "ref": "B.6",
