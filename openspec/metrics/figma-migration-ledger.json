@@ -470,7 +470,26 @@
           "name": "usuarios - page",
           "kind": "full_page",
           "points": 3,
-          "status": "pending"
+          "status": "done",
+          "measured": {
+            "wall_clock_min": 35.4,
+            "subagent_tokens": 332801,
+            "tool_uses": 128,
+            "sub_batch": "D-i",
+            "commits": [
+              "40a943a",
+              "cdd3aa1"
+            ],
+            "lines": {
+              "total": 1554
+            },
+            "gates": "full frontend suite 970 passed / 108 files, typecheck 0, lint 0, coverage 94.15/88.59/95.61",
+            "reuse_from_batch_C": "ui/table.tsx, TablePagination, lib/pagination.ts and ui/badge.tsx all consumed UNMODIFIED. Only generalization: an `export` added to ROLE_LABELS. This is why D-i cost 8.9 min/point against C's 11.6 -- building C's primitives paid for itself one batch later.",
+            "role_vocabulary_decision": "The design shows SEVEN roles (Admin, Lider de area Loc, Lider de area Producto, Asesor comercial, Consultor, Lider proyecto, PM); the system implements five labelled plus `none`. Different MODELS, not renames -- the two 'lider de area' have no counterpart at all. Chose the IMPLEMENTED vocabulary because it matches what RBAC can actually authorize (_ROLE_CHECK in the RLS migration constrains the DB to those values). Rendering a role the authorization layer cannot represent would be a UI promise the system cannot keep, and in the users module that promise IS the feature. WARNING FOR BATCH E: its two screens are named `detalle roles - lider de area` and `- consultor`, so E is built ENTIRELY on the design's vocabulary. Picking a vocabulary for mocks will not be enough there -- the screens ARE about those roles.",
+            "contrast_finding": "The frame's literal 'Inactivo' pairing (Surface Variant fill + Outline text) measures ~2.96:1, below even the 3:1 non-text floor. Used On Surface Variant instead -- the M3-correct counterpart. But that pair was NOT covered by the contrast guard, so the fix traded a measured-bad pair for an UNMEASURED one. Added `muted-foreground / muted` to token-contrast.test.ts; it measures 5.55:1.",
+            "nav_wiring": "Wired /users into the user menu, which retired the seventh stale-justification case of the session: test_user_menu_does_not_render_usuarios_or_roles_entries_yet justified the omission in its own name as 'routes do not exist yet', and that stopped being true. Split into two independently-retirable halves. Deliberately NOT role-gated: useCan is project-scoped and user management is not, so there is no existing permission to reuse and inventing one would be a guess. Recorded in code that it MUST be gated before a real users endpoint lands.",
+            "orchestrator_error": "My first commit attempt used glob paths that matched nothing, so `git add -A` swept everything into the SECOND commit, whose message described only the nav wiring. A false commit message -- the same error I made earlier in this session. Undone with `git reset --soft` (nothing lost) and re-split, then verified each commit's stat against its own message."
+          }
         },
         {
           "ref": "D.2",
@@ -478,7 +497,26 @@
           "name": "status usuario backoffice",
           "kind": "fragment",
           "points": 1,
-          "status": "pending"
+          "status": "done",
+          "measured": {
+            "wall_clock_min": 35.4,
+            "subagent_tokens": 332801,
+            "tool_uses": 128,
+            "sub_batch": "D-i",
+            "commits": [
+              "40a943a",
+              "cdd3aa1"
+            ],
+            "lines": {
+              "total": 1554
+            },
+            "gates": "full frontend suite 970 passed / 108 files, typecheck 0, lint 0, coverage 94.15/88.59/95.61",
+            "reuse_from_batch_C": "ui/table.tsx, TablePagination, lib/pagination.ts and ui/badge.tsx all consumed UNMODIFIED. Only generalization: an `export` added to ROLE_LABELS. This is why D-i cost 8.9 min/point against C's 11.6 -- building C's primitives paid for itself one batch later.",
+            "role_vocabulary_decision": "The design shows SEVEN roles (Admin, Lider de area Loc, Lider de area Producto, Asesor comercial, Consultor, Lider proyecto, PM); the system implements five labelled plus `none`. Different MODELS, not renames -- the two 'lider de area' have no counterpart at all. Chose the IMPLEMENTED vocabulary because it matches what RBAC can actually authorize (_ROLE_CHECK in the RLS migration constrains the DB to those values). Rendering a role the authorization layer cannot represent would be a UI promise the system cannot keep, and in the users module that promise IS the feature. WARNING FOR BATCH E: its two screens are named `detalle roles - lider de area` and `- consultor`, so E is built ENTIRELY on the design's vocabulary. Picking a vocabulary for mocks will not be enough there -- the screens ARE about those roles.",
+            "contrast_finding": "The frame's literal 'Inactivo' pairing (Surface Variant fill + Outline text) measures ~2.96:1, below even the 3:1 non-text floor. Used On Surface Variant instead -- the M3-correct counterpart. But that pair was NOT covered by the contrast guard, so the fix traded a measured-bad pair for an UNMEASURED one. Added `muted-foreground / muted` to token-contrast.test.ts; it measures 5.55:1.",
+            "nav_wiring": "Wired /users into the user menu, which retired the seventh stale-justification case of the session: test_user_menu_does_not_render_usuarios_or_roles_entries_yet justified the omission in its own name as 'routes do not exist yet', and that stopped being true. Split into two independently-retirable halves. Deliberately NOT role-gated: useCan is project-scoped and user management is not, so there is no existing permission to reuse and inventing one would be a guess. Recorded in code that it MUST be gated before a real users endpoint lands.",
+            "orchestrator_error": "My first commit attempt used glob paths that matched nothing, so `git add -A` swept everything into the SECOND commit, whose message described only the nav wiring. A false commit message -- the same error I made earlier in this session. Undone with `git reset --soft` (nothing lost) and re-split, then verified each commit's stat against its own message."
+          }
         },
         {
           "ref": "D.3",
