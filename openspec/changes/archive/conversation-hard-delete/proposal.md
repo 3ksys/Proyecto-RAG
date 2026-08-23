@@ -39,7 +39,25 @@ policy, permanently. Recorded as history; design proceeds for hard delete.
 **Out of scope**
 
 - **The UI.** The navbar chevron that would expose deletion is UNDESIGNED in Figma. A follow-up UI
-  change owns the menu, its confirmation step and its error handling. The backend/UI split already
+  change owns the menu, its confirmation step and its error handling.
+
+  > **NOTA AGREGADA 2026-08-23: la afirmacion de arriba es FALSA, y no quedo vieja — era
+  > incorrecta cuando se escribio.** El menu SI estaba diseñado, en el frame `1873:18819`, que
+  > muestra "Renombrar" + "Compartir" con iconos de lapiz y de compartir. Sobrevivio sin detectarse
+  > porque el frame se llama `Opciones proyecto`, y a nadie se le ocurre buscar un menu de
+  > conversacion ahi. En ese archivo de Figma hay TRES instancias con ese mismo nombre y son tres
+  > menus sin relacion: `1873:17598` es un switcher de proyectos, `1873:18819` es este menu, y
+  > `1873:18820` es un selector de personas.
+  >
+  > No se reescribe la decision, que fue correcta por otras razones: el split backend/UI se
+  > sostiene solo. Se anota porque esta linea justifica un diferimiento, y quien la lea para
+  > entender por que el menu no existia heredaria una premisa equivocada.
+  >
+  > Consecuencia real: el menu se construyo despues como "Renombrar" + "Eliminar", sin conocer
+  > este frame. "Eliminar" es defendible —el borrado se pidio explicitamente y el endpoint ya
+  > existia— pero "Compartir" quedo afuera, y esta bloqueado: abre el modal de compartir, que
+  > necesita un endpoint de destinatarios inexistente. Detalle completo en
+  > `openspec/metrics/figma-migration-ledger.json`, items F.30/F.31. The backend/UI split already
   worked twice here (`conversation-domain-backend` → `figma-conversation-domain` /
   `figma-conversation-chrome`); keeping a migration out of a UI slice is the point.
 - Per-turn deletion. It would let `turn_index` be reused inside a surviving conversation and reopen
