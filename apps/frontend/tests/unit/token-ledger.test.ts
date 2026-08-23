@@ -277,12 +277,14 @@ const BATCH_2A_LANDED_KEYS = [
  * verified consumer, and requires any token without one to be recorded with its reason.
  * `BATCH_2A_LEDGER` covers the tokens that did NOT land; this covers the inverse case.
  */
-const LANDED_WITHOUT_CONSUMER: Record<string, string> = {
-  "title-lg":
-    "costura anti-deriva: aterriza sin consumidor a proposito, con el precedente de body-lg y " +
-    "label-lg del lote #1 (design.md Decision 2 fila 9). Su consumidor llega con el correctivo " +
-    "de ModuleCard, que necesita Static/Title Large 22px para el titulo de la card.",
-};
+// "title-lg" landed here as an anti-drift seam with no consumer yet (design.md
+// Decision 2, fila 9). The comment that used to live in this map predicted its
+// consumer would arrive with "the ModuleCard corrective" — that correction shipped
+// using `text-headline-sm` instead (see `ModuleCard.tsx`'s own header note), so the
+// prediction was stale. The real first consumer is `ProjectAssistantEmptyState.tsx`
+// (figma-migration-ledger.json batch B, item B.1, sub-batch B-ii-a), so this map is
+// empty again — every batch #2a landed key now has a live consumer.
+const LANDED_WITHOUT_CONSUMER: Record<string, string> = {};
 
 describe("token-ledger — landed batch #2a tokens (VER-001)", () => {
   let tsxFiles: string[];
