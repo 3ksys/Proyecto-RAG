@@ -268,19 +268,32 @@ describe("UserMenuClient — Gestión de fuentes (D1, relocated C2)", () => {
     ).toBeInTheDocument();
   });
 
-  it("test_user_menu_does_not_render_usuarios_or_roles_entries_yet: Usuarios/Roles y permisos are deferred to batch #5 (routes do not exist yet)", async () => {
+  it("test_user_menu_renders_usuarios_but_still_omits_roles_y_permisos", () => {
+    // REPLACES test_user_menu_does_not_render_usuarios_or_roles_entries_yet, whose own
+    // name and docstring justified the omission as "routes do not exist yet". That
+    // premise stopped being true for /users when the users page landed, so the old test
+    // was pinning a stale reason rather than a wrong behaviour -- leaving it would have
+    // kept a built screen unreachable from the UI and called that correct.
+    //
+    // "Roles y permisos" is still absent, and that half of the original reason still
+    // holds: its route genuinely does not exist. The two halves are now asserted
+    // separately so the next person can retire them independently.
     mockUseAuth.mockReturnValue(
       makeAuthState({ name: "Ana García", email: "ana@tekiio.com" })
     );
+
     render(<UserMenuClient />);
-    await userEvent.click(
-      screen.getByRole("button", { name: /abrir menú de usuario/i })
-    );
-    const menu = screen.getByRole("menu");
-    expect(within(menu).queryByText(/^Usuarios$/i)).not.toBeInTheDocument();
-    expect(
-      within(menu).queryByText(/Roles y permisos/i)
-    ).not.toBeInTheDocument();
+
+    return userEvent
+      .click(screen.getByRole("button", { name: /abrir menú de usuario/i }))
+      .then(() => {
+        const menu = screen.getByRole("menu");
+        const usuarios = within(menu).getByRole("menuitem", { name: /^Usuarios$/i });
+        expect(usuarios).toHaveAttribute("href", "/users");
+        expect(
+          within(menu).queryByText(/Roles y permisos/i)
+        ).not.toBeInTheDocument();
+      });
   });
 
   it("test_user_menu_closes_after_clicking_gestion_de_fuentes (F1, review lote 12): the panel must not survive the client-side navigation to /sources — (app) is a shared route group, so app/(app)/layout.tsx -> AppTopBarClient -> UserMenuClient is NOT remounted by the transition, and a stale open===true would overlay the destination page", async () => {

@@ -54,7 +54,7 @@
 
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { FileSearch, LogOut } from "lucide-react";
+import { Users, FileSearch, LogOut } from "lucide-react";
 import { useAuth } from "@/lib/auth/useAuth";
 import { getDisplayName } from "@/lib/auth/displayName";
 
@@ -187,6 +187,37 @@ export function UserMenuClient() {
                 data-testid="user-menu-sources-icon"
               />
               Gestión de fuentes
+            </Link>
+
+            {/* Usuarios — added when /users landed. Figma shows this entry and the app
+                had deliberately omitted it while the route did not exist; that condition
+                is now false, so leaving it out would keep a built screen unreachable.
+
+                NOT role-gated yet, deliberately. `useCan` is project-scoped and users
+                management is not, so there is no existing permission to reuse and
+                inventing one would be a guess the authorization layer never agreed to.
+                The screen currently renders mock data only, so nothing is exposed. This
+                MUST be gated before a real users endpoint lands — that decision belongs
+                with the backend, not with a styles migration.
+
+                "Roles y permisos" stays omitted: its route genuinely does not exist yet. */}
+            <Link
+              href="/users"
+              role="menuitem"
+              onClick={() => setOpen(false)}
+              className={[
+                "w-full flex items-center gap-2 text-left text-sm px-2 py-1.5 rounded",
+                "text-popover-foreground hover:bg-accent/10",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                "cursor-pointer",
+              ].join(" ")}
+            >
+              <Users
+                className="h-4 w-4"
+                aria-hidden="true"
+                data-testid="user-menu-users-icon"
+              />
+              Usuarios
             </Link>
           </div>
 
