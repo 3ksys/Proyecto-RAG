@@ -97,6 +97,38 @@ def resolve_max_bytes(content_type: str, settings: Settings) -> int:
     return min(global_cap, own_cap)
 
 
+def label_for_content_type(content_type: str | None) -> str | None:
+    """Human-readable label for a source's MIME ``content_type``.
+
+    Reused by ``GET /projects/{project_id}/sources`` (the sources list's
+    "format" column, product addition — not in the Figma frame) so that
+    label can NEVER diverge from the one this module already serves at
+    ``GET .../sources/formats``: both read the SAME ``_FORMAT_META`` table,
+    the single hand-maintained source of truth guarded by
+    ``tests/unit/test_formats_contract.py``'s drift gate.
+
+    ``None`` in -> ``None`` out. A connector-ingested source (google_drive,
+    openproject, transcript, video) carries no ``content_type`` in its
+    ``config`` at all — only ``ManualConfig`` has the field
+    (``api/schemas/source_config.py``) — and
+    ``PostgresSourceFormatReader``'s own docstring documents this exact
+    "absent means unknown" contract for the same JSONB key. The caller is
+    responsible for rendering that ``None`` as an explained empty state,
+    never as a blank cell with no explanation.
+
+    Any non-``None`` MIME degrades the SAME way the ``/formats`` endpoint
+    already does for a registered-but-unmapped type:
+    ``_FORMAT_META.get(content_type, (content_type, ()))`` returns the raw
+    MIME itself as the label rather than a generic placeholder or a 500 — a
+    real (if unpolished) value beats silently hiding a format that
+    legitimately exists.
+    """
+    if content_type is None:
+        return None
+    label, _extensions = _FORMAT_META.get(content_type, (content_type, ()))
+    return label
+
+
 class SupportedFormat(BaseModel):
     """One entry in the supported-formats list.
 

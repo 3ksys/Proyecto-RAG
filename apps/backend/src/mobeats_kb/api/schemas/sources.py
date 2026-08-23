@@ -80,6 +80,23 @@ class SourceSummary(BaseModel):
             in `config` (e.g. `api_key` for `openproject` sources, PRD §11.3)
             never reaches the query result. The raw diagnostic string itself
             is NEVER placed on this model — only its classification (U1).
+        format_label: Human-readable label for the ingested file format
+            (e.g. "PDF Document", "CSV Document") — a product addition
+            requested by the user during the dev smoke test, NOT part of the
+            original R-GS-02 scenario and NOT present in the Figma frame for
+            this table. Computed by `api/schemas/formats.py::
+            label_for_content_type` from `s.config->>'content_type'`
+            (appended LAST, after `failure_code`) — the SAME `_FORMAT_META`
+            table `GET .../sources/formats` already serves labels from, so
+            the two endpoints can never disagree about a source's format.
+            `None` when the source carries no `content_type` at all (every
+            connector type — google_drive/openproject/transcript/video —
+            has none; only `ManualConfig` does, per `source_config.py`).
+            Labelled here (backend), NOT as a raw MIME the frontend maps
+            itself: `_FORMAT_META` and its "unmapped MIME degrades to
+            itself" fallback already live on the backend, and duplicating
+            that map in the frontend would create a second, driftable
+            source of truth for the exact same fact.
 
     ALIAS RATIONALE (R-GS-02):
         The DB column is ``source_type`` (to avoid a reserved word collision) but the
@@ -98,6 +115,7 @@ class SourceSummary(BaseModel):
     chunk_count: int
     id: str
     failure_code: str | None = None
+    format_label: str | None = None
 
 
 class DuplicateSourceNameProblem(ProblemDetail):

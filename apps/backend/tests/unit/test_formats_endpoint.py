@@ -266,3 +266,41 @@ def test_get_formats_lists_xlsx_with_its_own_stricter_max_bytes() -> None:
         )
     finally:
         _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# label_for_content_type — pure helper reused by GET /projects/{id}/sources
+# (the sources list's new "format" column, product addition requested during
+# the dev smoke test — not part of the Figma frame). Direct unit tests, no
+# TestClient/mocks needed: this is a total pure function over _FORMAT_META,
+# the SAME table /formats already serves from.
+# ---------------------------------------------------------------------------
+
+
+def test_label_for_content_type_returns_the_mapped_label_for_a_known_mime() -> None:
+    from mobeats_kb.api.schemas.formats import label_for_content_type
+
+    assert label_for_content_type("application/pdf") == "PDF Document"
+
+
+def test_label_for_content_type_returns_none_for_a_none_content_type() -> None:
+    """A connector-ingested source has no recorded content_type at all
+    (source_config.py: only ManualConfig carries the field) — this must
+    degrade to None, not a placeholder string. The caller (the sources
+    router) decides how to render "unknown"; this function does not invent
+    a display value for an absent fact.
+    """
+    from mobeats_kb.api.schemas.formats import label_for_content_type
+
+    assert label_for_content_type(None) is None
+
+
+def test_label_for_content_type_degrades_to_the_raw_mime_for_an_unmapped_type() -> None:
+    """Mirrors the /formats endpoint's own degrade path (formats.py module
+    docstring): a real but unmapped MIME returns itself, never a 500 or a
+    generic placeholder that would hide the source's actual format.
+    """
+    from mobeats_kb.api.schemas.formats import label_for_content_type
+
+    bogus = "application/x-bogus-fake-format"
+    assert label_for_content_type(bogus) == bogus

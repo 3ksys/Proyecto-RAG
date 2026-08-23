@@ -59,6 +59,7 @@ from mobeats_kb.api.schemas.formats import (
     _FORMAT_META,
     SupportedFormat,
     SupportedFormatsResponse,
+    label_for_content_type,
     resolve_max_bytes,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
@@ -259,7 +260,8 @@ _LIST_SOURCES_SQL = text(
         s.status,
         COUNT(c.id) FILTER (WHERE c.deleted_at IS NULL) AS chunk_count,
         s.id::text,
-        s.config->>'error'
+        s.config->>'error',
+        s.config->>'content_type'
     FROM sources s
     LEFT JOIN chunks c ON c.source_id = s.id AND c.org_id = s.org_id
     WHERE s.project_id = :pid
@@ -276,7 +278,14 @@ sources-debt-paydown, task 3.4) is appended AFTER it, so the index-4 `id` pin
 for `openproject` sources (PRD §11.3, design.md U1) — so a credential can never
 reach this query's result in the first place. The raw value is read into the
 API process solely so `_failure_code` below can classify it; it is never placed
-on a response model. Imported directly by
+on a response model. `s.config->>'content_type'` (index 6, product addition —
+"format" column requested during the dev smoke test, not in the Figma frame)
+is appended AFTER `error`, so indices 0..5 (including the index-4 `id` pin and
+the index-5 `error` pin) are unaffected. Selects ONLY that one JSONB key, for
+the same reason as `error` — never the whole `config` blob. Read into the API
+process solely so `label_for_content_type` below can map it to a display
+label; the raw MIME is not sensitive, but the same "select the one key you
+need, never the blob" discipline is kept regardless. Imported directly by
 tests/integration/test_list_sources_rls.py instead of being re-declared there,
 so that real-Postgres suite always covers the SQL actually shipped."""
 
@@ -401,15 +410,22 @@ async def list_sources(
       - WHERE s.deleted_at IS NULL excludes soft-deleted sources.
       - GROUP BY s.id so each source appears exactly once regardless of chunk count.
 
-    Response shape (web-source-upload-and-delete + sources-debt-paydown — 4
-    fields became 5, now 6):
-      {sources: [{name, type, status, chunk_count, id, failure_code}]}
+    Response shape (web-source-upload-and-delete + sources-debt-paydown +
+    a product addition — 4 fields became 5, then 6, now 7):
+      {sources: [{name, type, status, chunk_count, id, failure_code, format_label}]}
       Field 'type' is populated from the source_type DB column via Pydantic alias.
       Field 'id' is the source's unique identifier, so a specific row can be
       targeted for deletion (DELETE /projects/{project_id}/sources/{source_id},
       below). Field 'failure_code' (sources-debt-paydown) is the CLOSED-set
       classification of a `failed` source's raw diagnostic — see `_failure_code`
       above; the raw diagnostic itself never reaches this response (design.md U1).
+      Field 'format_label' (product addition, dev smoke test — NOT in the Figma
+      frame for this table) is the human-readable label for the source's
+      ingested file format, derived from `s.config->>'content_type'` via
+      `label_for_content_type` (api/schemas/formats.py) — the SAME `_FORMAT_META`
+      table `GET .../sources/formats` already serves labels from. `None` for a
+      source with no recorded content_type (every connector type — only
+      `ManualConfig` carries the field).
     """
     async with sm() as session:
         async with session.begin():
@@ -426,6 +442,7 @@ async def list_sources(
             chunk_count=int(row[3]),
             id=row[4],
             failure_code=_failure_code(row[2], row[5]),
+            format_label=label_for_content_type(row[6]),
         )
         for row in rows
     ]

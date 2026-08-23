@@ -87,16 +87,19 @@ def _make_mock_sessionmaker(rows: list[tuple[Any, ...]] | None = None) -> Any:
 
     Default rows (None): two source rows with different chunk_counts, mirroring
     the shape returned by the SQL query in list_sources. Row shape is
-    (name, source_type, status, chunk_count, id, error) — `id` is appended
-    after the original 4 columns (web-source-upload-and-delete), and
+    (name, source_type, status, chunk_count, id, error, content_type) — `id`
+    is appended after the original 4 columns (web-source-upload-and-delete),
     `error` (the raw `config->>'error'` diagnostic, classified into
     `failure_code` by the endpoint, never serialized as-is — sources-debt-paydown
-    U1) is appended LAST after `id`, so `id`'s index (4) is unchanged.
+    U1) is appended after `id` so `id`'s index (4) is unchanged, and
+    `content_type` (mapped to `format_label` by the endpoint via
+    `label_for_content_type` — product addition, dev smoke test) is appended
+    LAST after `error`, so indices 0..5 are unchanged.
     """
     if rows is None:
         rows = [
-            ("Source Alpha", "manual", "completed", 3, str(uuid.uuid4()), None),
-            ("Source Beta", "google_drive", "queued", 0, str(uuid.uuid4()), None),
+            ("Source Alpha", "manual", "completed", 3, str(uuid.uuid4()), None, None),
+            ("Source Beta", "google_drive", "queued", 0, str(uuid.uuid4()), None, None),
         ]
 
     mock_execute_result = MagicMock()
@@ -268,14 +271,20 @@ def test_get_sources_analyst_returns_200() -> None:
 
 def test_get_sources_200_response_shape() -> None:
     """200 response MUST be {sources: [{name, type, status, chunk_count, id,
-    failure_code}]} (R-GS-02; `failure_code` added by sources-debt-paydown 3.4/3.5).
+    failure_code, format_label}]} (R-GS-02; `failure_code` added by
+    sources-debt-paydown 3.4/3.5; `format_label` is a product addition
+    requested during the dev smoke test — see api/schemas/formats.py's
+    `label_for_content_type`, NOT part of the original R-GS-02 scenario).
     """
     claims = _make_claims()
     alpha_id = str(uuid.uuid4())
     beta_id = str(uuid.uuid4())
     rows = [
-        ("Alpha Doc", "manual", "completed", 5, alpha_id, None),
-        ("Beta Drive", "google_drive", "queued", 0, beta_id, None),
+        ("Alpha Doc", "manual", "completed", 5, alpha_id, None, "application/pdf"),
+        # Beta is a google_drive (connector) source — GoogleDriveConfig carries
+        # no content_type at all (source_config.py), so its 7th column is None,
+        # exactly like a real row would be.
+        ("Beta Drive", "google_drive", "queued", 0, beta_id, None, None),
     ]
     client = _make_client(claims, rows=rows)
     try:
@@ -290,7 +299,15 @@ def test_get_sources_200_response_shape() -> None:
         assert len(sources) == 2, f"Expected 2 sources, got {len(sources)}"
 
         # Verify shape of each item
-        required_keys = {"name", "type", "status", "chunk_count", "id", "failure_code"}
+        required_keys = {
+            "name",
+            "type",
+            "status",
+            "chunk_count",
+            "id",
+            "failure_code",
+            "format_label",
+        }
         for item in sources:
             assert set(item.keys()) == required_keys, (
                 f"Source item keys mismatch. Expected {required_keys}, got {set(item.keys())!r}"
@@ -309,6 +326,9 @@ def test_get_sources_200_response_shape() -> None:
             "A non-failed source MUST carry no failure_code (scenario "
             f"'a non-failed source carries no failure code'), got {alpha['failure_code']!r}"
         )
+        assert alpha["format_label"] == "PDF Document", (
+            f"application/pdf must label as 'PDF Document', got {alpha['format_label']!r}"
+        )
 
         # Verify 0-chunk source appears with chunk_count=0
         beta = sources[1]
@@ -319,6 +339,80 @@ def test_get_sources_200_response_shape() -> None:
         )
         assert beta["id"] == beta_id
         assert beta["failure_code"] is None
+        assert beta["format_label"] is None, (
+            "A connector source with no recorded content_type MUST report "
+            f"format_label=None, not a placeholder, got {beta['format_label']!r}"
+        )
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
+# Product addition (requested during the dev smoke test, not in R-GS-02):
+# `format_label` — the sources-list "format" column. Reuses
+# `label_for_content_type` (api/schemas/formats.py), the SAME `_FORMAT_META`
+# table `/formats` already serves from, so the two endpoints can never
+# disagree about a source's format.
+# ---------------------------------------------------------------------------
+
+
+def test_get_sources_format_label_maps_a_known_content_type_to_its_human_label() -> None:
+    """A `manual` source's `content_type` (7th column) maps through
+    `label_for_content_type` to the SAME human label `/formats` would report
+    for that MIME.
+    """
+    claims = _make_claims()
+    rows = [
+        (
+            "Contrato.docx",
+            "manual",
+            "completed",
+            3,
+            str(uuid.uuid4()),
+            None,
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        ),
+    ]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        item = resp.json()["sources"][0]
+        assert item["format_label"] == "Word Document (DOCX)", (
+            f"Expected the DOCX MIME to label as 'Word Document (DOCX)', got {item['format_label']!r}"
+        )
+    finally:
+        _cleanup()
+
+
+def test_get_sources_format_label_is_none_for_a_source_with_no_content_type() -> None:
+    """A source ingested by a connector (openproject/transcript/video/
+    google_drive) carries no `content_type` at all — the 7th column is
+    `None` — and the response MUST report `format_label: null`, never an
+    empty string, the literal MIME `None`, or an omitted key (R-GS-02's
+    `required_keys` pin above already proves the key is always present).
+    """
+    claims = _make_claims()
+    rows = [
+        (
+            "Reunion semanal",
+            "transcript",
+            "pending_transcription",
+            0,
+            str(uuid.uuid4()),
+            None,
+            None,
+        ),
+    ]
+    client = _make_client(claims, rows=rows)
+    try:
+        resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        item = resp.json()["sources"][0]
+        assert "format_label" in item, "format_label key MUST always be present, even when null"
+        assert item["format_label"] is None, (
+            f"A source with no content_type MUST report format_label=None, got {item['format_label']!r}"
+        )
     finally:
         _cleanup()
 
@@ -343,7 +437,7 @@ def test_get_sources_type_field_uses_json_name_type() -> None:
     This test verifies the aliasing works end-to-end.
     """
     claims = _make_claims()
-    rows = [("My Source", "transcript", "processing", 2, str(uuid.uuid4()), None)]
+    rows = [("My Source", "transcript", "processing", 2, str(uuid.uuid4()), None, None)]
     client = _make_client(claims, rows=rows)
     try:
         resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
@@ -365,7 +459,7 @@ def test_get_sources_type_field_uses_json_name_type() -> None:
 def test_get_sources_chunk_count_is_integer() -> None:
     """chunk_count MUST be an integer in the JSON response (R-GS-02)."""
     claims = _make_claims()
-    rows = [("Doc", "manual", "completed", 7, str(uuid.uuid4()), None)]
+    rows = [("Doc", "manual", "completed", 7, str(uuid.uuid4()), None, None)]
     client = _make_client(claims, rows=rows)
     try:
         resp = client.get(f"/projects/{_PROJECT_ID}/sources", headers=_BEARER)
@@ -513,7 +607,7 @@ def test_failure_code_classifies_storage_retrieval_failure_as_its_own_sentinel()
 def test_get_sources_maps_id_index4_and_failure_code_index5_never_leaking_raw_or_credential() -> (
     None
 ):
-    """A 6-tuple row maps `id` from index 4 and `failure_code` from index 5 (3.2).
+    """A 7-tuple row maps `id` from index 4 and `failure_code` from index 5 (3.2).
 
     The raw fixture error text (which stands in for a credential-adjacent
     diagnostic per U1) MUST be absent from the serialized response, and no
@@ -523,7 +617,7 @@ def test_get_sources_maps_id_index4_and_failure_code_index5_never_leaking_raw_or
     failed_id = str(uuid.uuid4())
     raw_error = "Traceback: boom while calling https://openproject.example/api key=sk-do-not-leak"
     rows = [
-        ("Failing Source", "openproject", "failed", 0, failed_id, raw_error),
+        ("Failing Source", "openproject", "failed", 0, failed_id, raw_error, None),
     ]
     client = _make_client(claims, rows=rows)
     try:

@@ -518,6 +518,89 @@ async def test_failed_source_row_carries_error_at_index5_and_hides_config_api_ke
 
 
 # ---------------------------------------------------------------------------
+# Product addition (requested during the dev smoke test, not in the original
+# R-GS-02 scenario): the appended `config->>'content_type'` expression, real
+# Postgres — index 6, after `error` (index 5). A DEDICATED org/project (not
+# the shared `seeded` fixture above) so this addition cannot perturb any
+# count-based assertion on the pre-existing module-scoped seed data.
+#
+# This is the layer the mocked unit test (test_list_sources_endpoint.py)
+# cannot cover: `s.config->>'content_type'` is a per-row expression on `s`
+# that is NOT itself in `GROUP BY s.id, s.name, s.source_type, s.status` —
+# real Postgres only allows this because `s.id` (the primary key) IS in that
+# list, making every other column of `s` functionally dependent on it. A
+# Python mock cannot catch a real "column must appear in the GROUP BY
+# clause" error; only a real Postgres execution can.
+# ---------------------------------------------------------------------------
+
+
+async def test_content_type_row_carries_the_manual_configs_mime_at_index6(
+    app_conn: AsyncConnection,
+    owner_engine_url: str,
+) -> None:
+    """A `manual` source's `config->>'content_type'` is index 6 — appended
+    AFTER the index-5 `error` pin — and a connector-type source with NO
+    `content_type` key in its `config` at all reports `None` at that same
+    index (PostgresSourceFormatReader's own "absent means unknown" contract,
+    read via the SAME JSONB key here).
+    """
+    org_id = str(uuid.uuid4())
+    project_id = str(uuid.uuid4())
+    manual_source_id = str(uuid.uuid4())
+    connector_source_id = str(uuid.uuid4())
+
+    engine = create_async_engine(owner_engine_url)
+    async with engine.begin() as conn:
+        await _insert_org(conn, org_id, "Content-type column test org")
+        await _insert_project(conn, project_id, org_id, "Content-type column test project")
+        await _insert_source(
+            conn,
+            manual_source_id,
+            org_id,
+            project_id,
+            "Manual PDF Source",
+            source_type="manual",
+            status="completed",
+            config={"content_type": "application/pdf", "filename": "contrato.pdf"},
+        )
+        # google_drive (connector) — GoogleDriveConfig carries no content_type
+        # field at all (source_config.py), so a real ingested row's config
+        # never has that key either.
+        await _insert_source(
+            conn,
+            connector_source_id,
+            org_id,
+            project_id,
+            "Connector Source",
+            source_type="google_drive",
+            status="completed",
+            config={"folder_id": "abc123"},
+        )
+    await engine.dispose()
+
+    async with app_conn.begin():
+        await _set_org(app_conn, org_id)
+        rows = (await app_conn.execute(_LIST_SOURCES_SQL, {"pid": project_id})).fetchall()
+
+    assert len(rows) == 2, f"Expected exactly the 2 seeded sources, got {len(rows)}"
+    by_id = {row[4]: row for row in rows}
+
+    manual_row = by_id[manual_source_id]
+    assert manual_row[6] == "application/pdf", (
+        f"Index 6 must be the manual source's config->>'content_type', got {manual_row[6]!r}"
+    )
+    assert manual_row[5] is None, (
+        f"Index 5 (error) must be unaffected by the appended column, got {manual_row[5]!r}"
+    )
+
+    connector_row = by_id[connector_source_id]
+    assert connector_row[6] is None, (
+        "A connector source with no content_type key MUST report None at index 6, "
+        f"got {connector_row[6]!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
 # RLS cross-tenant isolation (R-GS-04)
 # ---------------------------------------------------------------------------
 
