@@ -644,7 +644,19 @@
           "name": "Desactivar usuario - modal",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending"
+          "status": "done",
+          "measured": {
+            "wall_clock_min": 21.3,
+            "subagent_tokens": 203118,
+            "tool_uses": 91,
+            "sub_batch": "D.6",
+            "gates": "full frontend suite 1037 passed / 115 files, typecheck 0, lint 0, coverage 94.55/89.12/95.91",
+            "reuse": "Fourth consumer of FormModalShell. Also reused the success-button recipe and the idle|pending|error state machine from its two sibling modals.",
+            "declared_deviation": "No <form onSubmit> wrapper, unlike the two sibling form-modals. There is no field and nothing to submit via Enter, so DeleteConfirmDialog is the closer precedent. Declared rather than silently copied.",
+            "green_confirm_on_a_destructive_action": "The design paints Confirmar in success green. Followed it, and it is defensible: deactivation is REVERSIBLE -- EditUserModal has an Activo switch to undo it -- so this is 'confirm this change', not 'destroy this thing'. This repo reserves destructive for real deletion.",
+            "ships_unwired": "Stated rather than papered over. UserTableRow's only action control is a disabled arrow_forward, and its own docstring already lists 'desactivar usuario' among the modals it does not open. The design shows no deactivate button in the table. Same state EditUserModal shipped in.",
+            "correction_to_my_note": "The agent found a stale note claiming 'Nuevo usuario' was left unwired in D-ii. False: commit f8f8bba wired it. The stale claim was D-ii's own apply-progress record, written before I did the wiring, which I never went back to update. Only EditUserModal and DeactivateUserModal actually ship unwired."
+          }
         }
       ],
       "backend": "Nothing exists. No users.py router. Containers are mocks by the user's explicit decision: styles and navigation now, integration later."
