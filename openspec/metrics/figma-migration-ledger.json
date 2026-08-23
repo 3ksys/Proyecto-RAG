@@ -166,8 +166,30 @@
           "name": "tus consultas - empty / project picker",
           "kind": "full_page",
           "points": 3,
-          "status": "pending",
-          "note": "AMBIGUITY RESOLVED by screenshot comparison, and my hypothesis was WRONG. 909:22129 and 913:22233 differ ONLY in the composer: empty field + disabled Enviar vs focused field + typed text + enabled Enviar. NOT a sidebar variant as I had guessed -- the sidebar is identical in both. Two states of one screen, and the composer already ships those states from the Agente de Soporte batch, so this is cheaper than the 3 points suggest."
+          "status": "done",
+          "note": "AMBIGUITY RESOLVED by screenshot comparison, and my hypothesis was WRONG. 909:22129 and 913:22233 differ ONLY in the composer: empty field + disabled Enviar vs focused field + typed text + enabled Enviar. NOT a sidebar variant as I had guessed -- the sidebar is identical in both. Two states of one screen, and the composer already ships those states from the Agente de Soporte batch, so this is cheaper than the 3 points suggest.",
+          "measured": {
+            "wall_clock_min": 27.0,
+            "subagent_tokens": 244617,
+            "tool_uses": 81,
+            "sub_batch": "B-ii-a",
+            "commits": [
+              "37c96ec",
+              "9e4c55e",
+              "9c03f54"
+            ],
+            "lines": {
+              "code": 334,
+              "tests": 270,
+              "total": 604
+            },
+            "gates": "full frontend suite 774 passed / 89 files, typecheck 0, lint 0, coverage 93.67/87.88/95.26",
+            "orchestrator_decisions": [
+              "Question-bubble colour aligned to the app's accent pair instead of the frame's Secondary Container: same element, two modules, two different hexes (#9fcbf2 vs #c7e1f1) is almost certainly a Figma slip. Split by governance -- the token pair follows the requirement, the geometry follows the frame. Pinned with a test AND a mutation, because the component's behavioural tests passed identically before and after the colour change.",
+              "Fixed a pre-existing wrong glyph: EmptyQueryState rendered SearchCheck for Figma's manage_search, justified by a docstring claiming manage_search is 'a magnifier with a checkmark' and that lucide had no match. Both false. Found only because this batch built the SAME glyph a second time and they did not match.",
+              "'On Primary Container' is not landed; text-primary used as a declared best-fit placeholder rather than a silent choice."
+            ]
+          }
         },
         {
           "ref": "B.2",
@@ -175,8 +197,30 @@
           "name": "tus consultas - loading",
           "kind": "full_page",
           "points": 3,
-          "status": "pending",
-          "note": "question bubble + spinner + 'Procesando...'"
+          "status": "done",
+          "note": "question bubble + spinner + 'Procesando...'",
+          "measured": {
+            "wall_clock_min": 27.0,
+            "subagent_tokens": 244617,
+            "tool_uses": 81,
+            "sub_batch": "B-ii-a",
+            "commits": [
+              "37c96ec",
+              "9e4c55e",
+              "9c03f54"
+            ],
+            "lines": {
+              "code": 334,
+              "tests": 270,
+              "total": 604
+            },
+            "gates": "full frontend suite 774 passed / 89 files, typecheck 0, lint 0, coverage 93.67/87.88/95.26",
+            "orchestrator_decisions": [
+              "Question-bubble colour aligned to the app's accent pair instead of the frame's Secondary Container: same element, two modules, two different hexes (#9fcbf2 vs #c7e1f1) is almost certainly a Figma slip. Split by governance -- the token pair follows the requirement, the geometry follows the frame. Pinned with a test AND a mutation, because the component's behavioural tests passed identically before and after the colour change.",
+              "Fixed a pre-existing wrong glyph: EmptyQueryState rendered SearchCheck for Figma's manage_search, justified by a docstring claiming manage_search is 'a magnifier with a checkmark' and that lucide had no match. Both false. Found only because this batch built the SAME glyph a second time and they did not match.",
+              "'On Primary Container' is not landed; text-primary used as a declared best-fit placeholder rather than a silent choice."
+            ]
+          }
         },
         {
           "ref": "B.3",
