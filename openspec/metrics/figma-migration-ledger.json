@@ -391,7 +391,21 @@
           "points": 1,
           "status": "done",
           "sub_batch": "C-i",
-          "note": "New component (components/molecules/SourceTableRow.tsx), no page consumer yet (C.1 lands it). COLUMN MAPPING CORRECTED from this ledger's own earlier note: verified against the actual Figma-generated markup (not the header labels read in isolation) that the 'Estado' header (w-150) aligns with the Switch cell, and the ingestion-status chip (Completado/Fallido/...) is packed INSIDE the 'Sincronización' cell (w-250) alongside the type chip -- 'Estado' does not label a status badge. Switch rendered always-disabled (no sync/resync endpoint exists in sources.py, reconfirmed by listing its 5 routes). Reused getStatusConfig (newly exported from SourceList.tsx, additive) and SOURCE_TYPE_LABELS (already exported from SourceTypeSelector.tsx) instead of duplicating the status/type maps a third time."
+          "note": "New component (components/molecules/SourceTableRow.tsx), no page consumer yet (C.1 lands it). COLUMN MAPPING CORRECTED from this ledger's own earlier note: verified against the actual Figma-generated markup (not the header labels read in isolation) that the 'Estado' header (w-150) aligns with the Switch cell, and the ingestion-status chip (Completado/Fallido/...) is packed INSIDE the 'Sincronizaci\u00f3n' cell (w-250) alongside the type chip -- 'Estado' does not label a status badge. Switch rendered always-disabled (no sync/resync endpoint exists in sources.py, reconfirmed by listing its 5 routes). Reused getStatusConfig (newly exported from SourceList.tsx, additive) and SOURCE_TYPE_LABELS (already exported from SourceTypeSelector.tsx) instead of duplicating the status/type maps a third time.",
+          "measured": {
+            "wall_clock_min": 25.4,
+            "subagent_tokens": 300609,
+            "tool_uses": 74,
+            "sub_batch": "C-i",
+            "commits": [
+              "3c80360",
+              "b4287ed"
+            ],
+            "gates": "full frontend suite 815 passed / 92 files, typecheck 0, lint 0, coverage 93.79/88.08/95.35",
+            "column_mapping_corrected": "My briefing had it BACKWARDS and the agent caught it: the 'Estado' header aligns with the SWITCH cell, and the ingestion-status chip travels INSIDE the 'Sincronizacion' cell next to the type chip. My error came from conflating the screen's FILTER chips ('Todos / Proyecto / Estado') with the column headers. Row ordering confirms it: type and status are adjacent, switch last. Final visual confirmation deferred to C.1, when headers and rows render together and a screenshot diff is meaningful.",
+            "dead_path_avoided": "The frame's 'File name' and 'Content Type' free-text boxes correspond to a DEAD path in CreateSourceForm -- its own docstring calls it 'a knowingly retained, separate failing path'. The working manual flow uses a content_type select plus a real file input. Built the working one: fidelity to a dead path would have shipped a broken form that looked right.",
+            "known_debt": "Neither component has a production consumer until C.1 lands. Same tension the ledger already records for the navbar variants; C.1 goes next for exactly that reason."
+          }
         },
         {
           "ref": "C.3",
@@ -401,7 +415,21 @@
           "points": 2,
           "status": "done",
           "sub_batch": "C-i",
-          "note": "New component (components/organisms/CreateSourceModal.tsx) wrapping the REAL CreateSourceForm (two additive opt-in props added: hideHeading, renderActions -- zero behaviour change for every existing render). Frame 939:22972 was NOT present in the saved design-context artifact available this batch (only C.1/C.2's page+row were); built from the orchestrator's written frame description instead. Two literal-fidelity deviations, both because the reused form is real/tested code, not a re-skin target: (1) Figma's 'File name'/'Content Type' free-text fields model the JSON 'manual' config path CreateSourceForm's own docstring calls 'a knowingly retained, separate failing path' -- the real manual flow renders a content_type <select> + an actual file input instead; (2) 'Tipo de fuente' is a native <select>, not a custom arrow_drop_down control. 'Proyecto/s' rendered as a disabled single-value field (resolved via useProjects), documented as backend-blocked (POST /projects/{project_id}/sources takes one project by path)."
+          "note": "New component (components/organisms/CreateSourceModal.tsx) wrapping the REAL CreateSourceForm (two additive opt-in props added: hideHeading, renderActions -- zero behaviour change for every existing render). Frame 939:22972 was NOT present in the saved design-context artifact available this batch (only C.1/C.2's page+row were); built from the orchestrator's written frame description instead. Two literal-fidelity deviations, both because the reused form is real/tested code, not a re-skin target: (1) Figma's 'File name'/'Content Type' free-text fields model the JSON 'manual' config path CreateSourceForm's own docstring calls 'a knowingly retained, separate failing path' -- the real manual flow renders a content_type <select> + an actual file input instead; (2) 'Tipo de fuente' is a native <select>, not a custom arrow_drop_down control. 'Proyecto/s' rendered as a disabled single-value field (resolved via useProjects), documented as backend-blocked (POST /projects/{project_id}/sources takes one project by path).",
+          "measured": {
+            "wall_clock_min": 25.4,
+            "subagent_tokens": 300609,
+            "tool_uses": 74,
+            "sub_batch": "C-i",
+            "commits": [
+              "3c80360",
+              "b4287ed"
+            ],
+            "gates": "full frontend suite 815 passed / 92 files, typecheck 0, lint 0, coverage 93.79/88.08/95.35",
+            "column_mapping_corrected": "My briefing had it BACKWARDS and the agent caught it: the 'Estado' header aligns with the SWITCH cell, and the ingestion-status chip travels INSIDE the 'Sincronizacion' cell next to the type chip. My error came from conflating the screen's FILTER chips ('Todos / Proyecto / Estado') with the column headers. Row ordering confirms it: type and status are adjacent, switch last. Final visual confirmation deferred to C.1, when headers and rows render together and a screenshot diff is meaningful.",
+            "dead_path_avoided": "The frame's 'File name' and 'Content Type' free-text boxes correspond to a DEAD path in CreateSourceForm -- its own docstring calls it 'a knowingly retained, separate failing path'. The working manual flow uses a content_type select plus a real file input. Built the working one: fidelity to a dead path would have shipped a broken form that looked right.",
+            "known_debt": "Neither component has a production consumer until C.1 lands. Same tension the ledger already records for the navbar variants; C.1 goes next for exactly that reason."
+          }
         }
       ],
       "backend": "CORRECTED 2026-08-22 after reading the design. The earlier note here claimed 'Complete ... needs no new endpoint' and that was FALSE -- it was written from the endpoint list without checking what the designed screen actually needs. The frame is a paginated DATA TABLE, not a re-skin of the current form+list page. Column-by-column against GET /projects/{project_id}/sources -> {sources: [SourceSummary{name,type,status,chunk_count,id}]}:\n  Documento      -> name         AVAILABLE\n  Estado         -> status       AVAILABLE (completed/failed among 5 values)\n  Fragmentos     -> chunk_count  AVAILABLE\n  Sincronizacion -> type         AVAILABLE (manual among 5 types)\n  Proyecto       -> BLOCKED. The endpoint is per-project by path; the design shows five different projects in one table, which needs a cross-project listing that does not exist.\n  Pagination     -> BLOCKED. No limit/offset params. Design shows 'Rows por pagina' and '1 - 4 de 100'.\n  Per-row Switch -> BLOCKED. No sync/resync endpoint anywhere in sources.py.\nResolution chosen, so the UI never shows invented data as if it were real: the Proyecto column renders the ACTIVE project's name for every row, which is TRUE under the per-project endpoint rather than mock; pagination is client-side over the real list, so its counts are real; and the per-row switch renders DISABLED -- present as the design requires, honestly non-functional. The cross-project table is the actual product question and it belongs to a backend decision, not to this batch.",
