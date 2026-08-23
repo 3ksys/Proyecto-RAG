@@ -34,6 +34,40 @@
         "906:21604",
         "906:21623"
       ]
+    },
+    "roles_y_permisos_section": {
+      "id": "943:23077",
+      "frames": 3,
+      "points_removed": 9,
+      "reason": "Excluded by the user on 2026-08-23: roles and permissions move to a separate development, same call as the login section. Revisit only if that changes.",
+      "why_it_was_going_to_be_expensive_anyway": "Batch D surfaced that the design's role vocabulary is a different MODEL from the implemented one -- seven roles including two 'lider de area' with no counterpart, against five labelled plus `none`. In D it was enough to pick the implemented vocabulary for mock data. E could not have done that: its two screens are literally named `detalle roles - lider de area` and `- consultor`, so the screens ARE about those roles. Either choice was wrong for a styles migration -- the implemented vocabulary would have meant redesigning the screens' content, and the design's would have meant rendering roles RBAC cannot authorize. Deferring it is the right call, not a postponement of work.",
+      "items": [
+        {
+          "ref": "E.1",
+          "frame": "943:23078",
+          "name": "roles y permisos - page",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending"
+        },
+        {
+          "ref": "E.2",
+          "frame": "943:23176",
+          "name": "detalle roles - lider de area",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending",
+          "note": "1920x1964 -- more than twice a normal screen's height, so it carries more content per frame than the average unit assumes. Same for E.3."
+        },
+        {
+          "ref": "E.3",
+          "frame": "943:23339",
+          "name": "detalle roles - consultor",
+          "kind": "full_page",
+          "points": 3,
+          "status": "pending"
+        }
+      ]
     }
   },
   "batches": [
@@ -521,26 +555,29 @@
         {
           "ref": "D.3",
           "frame": "943:23543",
-          "name": "nuevo usuario - modal (state 1)",
+          "name": "Nuevo usuario - modal",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending"
+          "status": "pending",
+          "note": "Same shell as C.3's 'Cargar nueva fuente' modal -- surface, radius, elevation, header and actions patterns are identical, so CreateSourceModal is the reuse target. Fields: Nombre, Email, Rol (dropdown), plus a Switch labelled 'Activo'. The switch fill is role `primary`, whose light-mode hex #20b7c6 is DENYLISTED by name AND hex in no-light-mode-tokens.test.ts -- mapping by hex here breaks the guard."
         },
         {
           "ref": "D.4",
           "frame": "943:23559",
-          "name": "nuevo usuario - modal (state 2)",
+          "name": "Editar usuario - modal, PRISTINE state (save disabled)",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending"
+          "status": "pending",
+          "note": "CORRECTED. The Figma frame is NAMED 'nuevo usuario - modal' but its CONTENT reads 'Editar usuario' -- a designer copy-paste that was never renamed. My ledger inherited that lie and called it 'nuevo usuario state 2'. Verified by screenshot: title 'Editar usuario', Email field DISABLED, Rol pre-filled, switch ON, 'Guardar cambios' greyed out."
         },
         {
           "ref": "D.5",
           "frame": "943:23575",
-          "name": "editar usuario - modal",
+          "name": "Editar usuario - modal, DIRTY state (save enabled)",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending"
+          "status": "pending",
+          "note": "Same modal as D.4 with the switch toggled OFF and 'Guardar cambios' ENABLED. Together D.4 and D.5 encode a real interaction contract: the save button enables only once something changed. Neither frame alone shows that -- it is only visible by diffing the pair."
         },
         {
           "ref": "D.6",
@@ -552,40 +589,6 @@
         }
       ],
       "backend": "Nothing exists. No users.py router. Containers are mocks by the user's explicit decision: styles and navigation now, integration later."
-    },
-    {
-      "id": "E",
-      "name": "Roles y permisos en el Backoffice",
-      "section": "943:23077",
-      "roadmap_batch": 5,
-      "items": [
-        {
-          "ref": "E.1",
-          "frame": "943:23078",
-          "name": "roles y permisos - page",
-          "kind": "full_page",
-          "points": 3,
-          "status": "pending"
-        },
-        {
-          "ref": "E.2",
-          "frame": "943:23176",
-          "name": "detalle roles - lider de area",
-          "kind": "full_page",
-          "points": 3,
-          "status": "pending",
-          "note": "1920x1964 -- more than twice a normal screen's height, so it carries more content per frame than the average unit assumes. Same for E.3."
-        },
-        {
-          "ref": "E.3",
-          "frame": "943:23339",
-          "name": "detalle roles - consultor",
-          "kind": "full_page",
-          "points": 3,
-          "status": "pending"
-        }
-      ],
-      "backend": "Nothing exists. No roles.py router."
     }
   ],
   "reporting_contract": {
