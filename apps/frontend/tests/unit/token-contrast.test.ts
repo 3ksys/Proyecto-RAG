@@ -112,6 +112,12 @@ describe("token-contrast — M3 dark on-color pairs meet WCAG 2.1", () => {
     { label: "accent-foreground / accent", fg: "accent-foreground", bg: "accent", minRatio: 4.5 },
     { label: "success-foreground / success", fg: "success-foreground", bg: "success", minRatio: 4.5 },
     { label: "muted-foreground / background", fg: "muted-foreground", bg: "background", minRatio: 4.5 },
+    // Added with the users module: the "Inactivo" status pill puts On Surface Variant text on a
+    // Surface Variant fill. The Figma frame pairs that fill with OUTLINE text instead, which
+    // computes to ~2.96:1 -- below even the 3:1 non-text floor, so it was not adopted. This pair
+    // is the M3-correct counterpart AND clears 4.5:1 (measured 5.55:1), but nothing verified it
+    // until now: the fix swapped a measured-bad pair for an unmeasured one.
+    { label: "muted-foreground / muted", fg: "muted-foreground", bg: "muted", minRatio: 4.5 },
     { label: "input / card (Surface) — WCAG 1.4.11 non-text UI component", fg: "input", bg: "card", minRatio: 3 },
     {
       label: "accent-foreground / on-secondary-container (batch #2a, D2 row 1 — numbered badge on the source card)",

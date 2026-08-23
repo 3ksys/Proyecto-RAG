@@ -28,7 +28,15 @@
 
 import type { Claims } from "@/types/api";
 
-const ROLE_LABELS: Record<string, string> = {
+/**
+ * Exported (additive — was module-private) so the "Usuarios" mock module
+ * (ledger batch D, `lib/users/mockUsers.ts`) can reuse the EXACT SAME role-key
+ * -> Spanish-label mapping instead of re-declaring a second copy that could
+ * drift — the same additive-export idiom `SourceList.tsx` already established
+ * for `getStatusConfig`. Zero behavior change for `roleLabel()` below, which
+ * reads the same const it always did.
+ */
+export const ROLE_LABELS: Record<string, string> = {
   org_admin: "Administrador",
   project_manager: "Gerente de proyecto",
   analyst: "Analista",
