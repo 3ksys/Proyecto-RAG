@@ -80,8 +80,13 @@ export default function UsersPage() {
     setPage(1);
   }
 
+  // `min-h-full`, not `min-h-screen` — same fix and same reason as `sources/page.tsx`:
+  // no inner scroll container here, so the page grows and the shell's `<main>` stays
+  // the single scroller. `min-h-screen` exceeded `main`'s `100vh - 70px` height
+  // unconditionally and forced a second scrollbar. Guarded by
+  // `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
   return (
-    <main className="flex min-h-screen flex-col gap-6 p-8">
+    <main className="flex min-h-full flex-col gap-6 p-8">
       <div>
         <h1 className="text-2xl font-medium text-foreground">Usuarios</h1>
         <p className="text-base text-foreground">

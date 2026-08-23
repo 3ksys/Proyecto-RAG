@@ -72,8 +72,14 @@ function ChatPageContent() {
     projectStore.getState().setActiveProjectId(id);
   }
 
+  // Bounded to the shell's `<main>` (`h-full`), never to the viewport. `main` is
+  // `flex-1 overflow-y-auto` inside a `h-screen` column, so its height is
+  // `100vh - 70px`; the `min-h-screen` this replaces made the page unconditionally
+  // taller than its own parent, forcing `main` to scroll ON TOP OF the inner
+  // `overflow-y-auto` transcript container below — the reported two scrollbars.
+  // Guarded by `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
   return (
-    <div className="flex min-h-screen flex-col gap-4 p-4 md:p-6">
+    <div className="flex h-full min-h-0 flex-col gap-4 p-4 md:p-6">
       {/* Header row: project selector */}
       <div className="flex items-center gap-4 shrink-0">
         <h1 className="text-lg font-bold text-foreground hidden md:block">Chat</h1>

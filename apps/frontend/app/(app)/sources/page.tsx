@@ -112,8 +112,14 @@ function SourcesPageContent() {
     setPage(1);
   }
 
+  // `min-h-full`, not `min-h-screen`: this page has NO inner scroll container, so it
+  // must be free to grow past the shell's `<main>` and let that single
+  // `overflow-y-auto` be the only scroller — short content fits with no scrollbar, a
+  // long table scrolls `main`. `min-h-screen` (`100vh`) exceeded `main`'s
+  // `100vh - 70px` unconditionally, so `main` painted a scrollbar even when empty.
+  // Guarded by `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
   return (
-    <main className="flex min-h-screen flex-col gap-6 p-8">
+    <main className="flex min-h-full flex-col gap-6 p-8">
       <div>
         <h1 className="text-2xl font-medium text-foreground">Gestión de fuentes</h1>
         <p className="text-base text-foreground">
