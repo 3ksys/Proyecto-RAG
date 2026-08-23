@@ -100,9 +100,17 @@ por el mismo camino que el submit normal.
 - **THEN** se dispara el submit con el texto exacto del chip como pregunta
 - _Verificación vitest:_ `test_clicking_suggestion_chip_submits_it_as_the_question`
 
-> **Nota de implementación registrada al archivar.** El chip de ícono se implementó con
-> `SearchCheck` de `lucide-react` — el análogo visual más cercano a `manage_search` sin agregar
-> una dependencia nueva. La cobertura de integración la agregó `RELI-004`
+> **Nota de implementación registrada al archivar, CORREGIDA despues.** El chip de ícono se
+> implementó originalmente con `SearchCheck` de `lucide-react`, descrito aqui como "el análogo
+> visual más cercano a `manage_search`". Eso era falso en los dos extremos: `manage_search` de
+> Material es una lupa sobre LINEAS horizontales, no una lupa con un checkmark, y lucide sí trae
+> ese glyph exacto como `TextSearch` (tres paths de linea horizontal mas una lupa superpuesta,
+> confirmado comparando el path data de los dos iconos). `SearchCheck` es un checkmark dentro de
+> un circulo: otro dibujo. Se corrigio a `TextSearch` al migrar el estado vacio del asistente de
+> proyecto, que renderiza el MISMO glyph de Figma — dejarlo como estaba habria shipeado dos
+> iconos distintos para un solo elemento de diseño. La justificacion original no la desmintio
+> ningun test porque nada fijaba el icono; lo que la desmintio fue construir el mismo glyph una
+> segunda vez y ver que no coincidian. La cobertura de integración la agregó `RELI-004`
 > (`test_clicking_an_empty_state_suggestion_chip_reaches_mutate_with_that_question`): el test del
 > molecule ejercitaba `onSubmit` con un `vi.fn`, así que un cableado inerte en `ChatPanel` habría
 > dejado los 3 chips sin efecto con la suite entera verde.

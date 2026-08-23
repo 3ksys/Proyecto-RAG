@@ -6,9 +6,16 @@
  * via `FollowUpChips`'s `layout="two-plus-one"` (design.md Decision 3 reuse table — this
  * molecule composes it rather than building a parallel chip).
  *
- * The icon Figma names `manage_search` (a magnifying glass with a checkmark) has no
- * lucide-react match by that exact name; `SearchCheck` is the closest visual analog
- * already available in the dependency the codebase already uses (no new npm package).
+ * CORRECTED. The previous version of this comment claimed `manage_search` is "a
+ * magnifying glass with a checkmark" with "no lucide-react match", and used
+ * `SearchCheck`. Both claims are wrong. Material's `manage_search` is a magnifier over
+ * horizontal LINES, and lucide ships exactly that as `TextSearch` -- three horizontal
+ * line paths plus an overlapping magnifier, confirmed by comparing the two icons' SVG
+ * path data. `SearchCheck` is a checkmark inside a plain circle: a different glyph.
+ *
+ * Found while migrating the project-assistant empty state, which renders the SAME Figma
+ * glyph. Leaving this as-is would have shipped two different icons for one design
+ * element, which is the inconsistency worth more than the churn of this fix.
  *
  * PURE: no hooks, no store reads, no HTTP calls. Wiring this into `ChatPanel`'s empty
  * phase is Fase 7 (WU-7b) — out of scope here; this batch lands the molecule with its own
@@ -17,7 +24,7 @@
  * Spec: empty-state-renders-icon-copy-and-suggestion-chips
  */
 
-import { SearchCheck } from "lucide-react";
+import { TextSearch } from "lucide-react";
 import { FollowUpChips } from "@/components/molecules/FollowUpChips";
 
 const SUGGESTION_PROMPTS = [
@@ -38,7 +45,7 @@ export function EmptyQueryState({ onSubmit }: EmptyQueryStateProps) {
         aria-hidden="true"
         className="flex h-11 w-11 items-center justify-center rounded-full bg-secondary text-secondary-foreground"
       >
-        <SearchCheck className="h-5 w-5" />
+        <TextSearch className="h-5 w-5" />
       </span>
 
       <div className="flex flex-col gap-1">
