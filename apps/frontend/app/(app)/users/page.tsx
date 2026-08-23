@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMockUsers } from "@/lib/users/useMockUsers";
 import { MOCK_RESPONSIBLE_OPTIONS } from "@/lib/users/mockUsers";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
+import { NewUserModal } from "@/components/organisms/NewUserModal";
 import { UsersTableSection } from "@/components/molecules/UsersTableSection";
 import type { UserRole } from "@/types/users";
 
@@ -61,6 +62,7 @@ export default function UsersPage() {
   const [roleFilter, setRoleFilter] = useState<UserRole | "all">("all");
   const [responsibleFilter, setResponsibleFilter] = useState<string | "all">("all");
   const [page, setPage] = useState(1);
+  const [newUserOpen, setNewUserOpen] = useState(false);
   const [pageSize, setPageSize] = useState(10);
 
   function handleRoleFilterChange(value: UserRole | "all") {
@@ -93,6 +95,7 @@ export default function UsersPage() {
         responsibleFilter={responsibleFilter}
         onResponsibleFilterChange={handleResponsibleFilterChange}
         responsibleOptions={MOCK_RESPONSIBLE_OPTIONS}
+        onNewUser={() => setNewUserOpen(true)}
       />
 
       <UsersTableSection
@@ -104,6 +107,13 @@ export default function UsersPage() {
         onPageChange={setPage}
         onPageSizeChange={handlePageSizeChange}
       />
+
+      {/* NewUserModal (ledger D.3) mounted here so the "Nuevo usuario" button has a
+          real destination. Its onCreateUser is left to the component's own mock
+          default: no users backend exists (no `users.py` router), and supplying a
+          fake handler from the page would only move the mock one layer up without
+          making anything more real. */}
+      <NewUserModal open={newUserOpen} onOpenChange={setNewUserOpen} />
     </main>
   );
 }

@@ -23,8 +23,14 @@
  * `SourcesFilterBar.tsx`'s `projectIds`/`projectNames` props) so this
  * component stays pure — it does not import mock data itself.
  *
- * "Nuevo usuario": rendered `disabled`. No create-user modal exists yet
- * (ledger D.3/D.4, out of scope for this sub-batch) — same rationale as
+ * "Nuevo usuario": disabled ONLY when no `onNewUser` callback is supplied.
+ * The original version was unconditionally disabled because no create-user modal
+ * existed; that reason expired when `NewUserModal` (ledger D.3) landed, so leaving
+ * it hard-disabled would have kept a built modal unreachable and called it correct.
+ *
+ * The contract stays honest rather than merely enabled: a control with nothing real
+ * to do must still LOOK and BEHAVE disabled, so the disabled state now tracks the
+ * ABSENCE OF A HANDLER instead of a hardcoded flag. Same principle as before — same rationale as
  * `SourceTableRow.tsx`'s `SyncToggle`/`UserTableRow.tsx`'s arrow_forward
  * action: a control with nothing real to do must also LOOK and BEHAVE
  * disabled, not fire a silent no-op. Styling reuses "Nueva fuente"'s exact
@@ -50,6 +56,8 @@ export interface UsersFilterBarProps {
   responsibleFilter: string | "all";
   onResponsibleFilterChange: (value: string | "all") => void;
   responsibleOptions: string[];
+  /** Omit to keep the "Nuevo usuario" button disabled -- see the header note. */
+  onNewUser?: () => void;
 }
 
 export function UsersFilterBar({
@@ -58,6 +66,7 @@ export function UsersFilterBar({
   responsibleFilter,
   onResponsibleFilterChange,
   responsibleOptions,
+  onNewUser,
 }: UsersFilterBarProps) {
   return (
     <div className="flex items-center justify-between gap-6">
@@ -111,8 +120,11 @@ export function UsersFilterBar({
 
       <button
         type="button"
-        disabled
-        title="Disponible cuando el alta de usuarios esté implementada."
+        onClick={onNewUser}
+        disabled={!onNewUser}
+        title={
+          onNewUser ? undefined : "Disponible cuando el alta de usuarios esté implementada."
+        }
         className="flex items-center gap-2 rounded-xl bg-accent px-4 py-2.5 text-sm font-medium text-accent-foreground disabled:cursor-not-allowed disabled:opacity-60"
       >
         <Plus className="size-5" aria-hidden="true" />

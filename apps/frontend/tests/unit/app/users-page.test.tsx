@@ -21,6 +21,7 @@
 
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import UsersPage from "@/app/(app)/users/page";
 import { MOCK_USERS } from "@/lib/users/mockUsers";
 
@@ -30,11 +31,30 @@ describe("UsersPage — composition", () => {
     expect(screen.getByRole("heading", { name: "Usuarios" })).toBeInTheDocument();
   });
 
-  it("test_users_page_renders_the_filter_bar_and_the_disabled_nuevo_usuario_button", () => {
+  it("test_users_page_renders_the_filter_bar_and_an_enabled_nuevo_usuario_button", async () => {
+    // REPLACES ..._and_the_disabled_nuevo_usuario_button. That test pinned the button
+    // as disabled, and its reason -- no create-user modal existed -- expired when
+    // NewUserModal landed. Keeping it would have kept a built modal unreachable from
+    // the UI and asserted that as correct.
+    //
+    // UsersFilterBar's OWN tests still pin the disabled state, and they are still
+    // right: the component disables the button when no `onNewUser` handler is given.
+    // What changed is that the PAGE now supplies one. The contract stayed honest --
+    // a control with nothing to do still looks disabled -- so only the composition
+    // test needed rewriting, not the component's.
     render(<UsersPage />);
+
     expect(screen.getByLabelText("Rol")).toBeInTheDocument();
     expect(screen.getByLabelText("Responsable")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Nuevo usuario" })).toBeDisabled();
+
+    const button = screen.getByRole("button", { name: "Nuevo usuario" });
+    expect(button).toBeEnabled();
+
+    await userEvent.click(button);
+
+    expect(
+      screen.getByRole("heading", { name: "Nuevo usuario" })
+    ).toBeInTheDocument();
   });
 
   it("test_users_page_renders_every_mock_user_on_the_default_single_page: 7 mock rows, pageSize 10 -> everything fits on page 1", () => {
