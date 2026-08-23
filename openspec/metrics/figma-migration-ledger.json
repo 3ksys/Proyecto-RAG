@@ -129,7 +129,8 @@
           "kind": "fragment",
           "points": 1,
           "status": "pending",
-          "note": "No toast primitive exists in the app at all; ChatPanel.tsx:412-420 has only an ad hoc inline alert."
+          "note": "No toast primitive exists in the app at all; ChatPanel.tsx:412-420 has only an ad hoc inline alert.",
+          "blocked_by": "its only consumer is the share flow (F.26/F.27), which is blocked. A toast primitive with no caller is dead code; the app currently has no toast at all and no other surface asks for one yet."
         },
         {
           "ref": "F.29",
@@ -143,18 +144,22 @@
         {
           "ref": "F.30",
           "frame": "1873:18819",
-          "name": "Opciones proyecto - popover (compact)",
+          "name": "Conversation menu (mislabeled 'Opciones proyecto') -- Renombrar / Compartir",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending"
+          "status": "pending",
+          "note": "MAJOR CORRECTION, found 2026-08-23 while scoping the last of batch F. This frame is the CONVERSATION CHEVRON MENU, and it shows 'Renombrar' + 'Compartir' with a pencil and a share icon. Two consequences:\n1. The repo's claim that the menu was UNDESIGNED is FALSE. `openspec/changes/archive/conversation-hard-delete/proposal.md:41` states 'The navbar chevron that would expose deletion is UNDESIGNED in Figma', and that is why the menu was deferred in the first place. The design existed all along, mislabeled as 'Opciones proyecto' -- the same component name carries at least three unrelated menus in this file (1873:17598 is a PROJECT switcher, 1873:18819 is this conversation menu, 1873:18820 is a PEOPLE picker).\n2. F.25 therefore diverges from a design I believed did not exist. I built 'Renombrar' + 'Eliminar'; the design shows 'Renombrar' + 'Compartir'.\nThe divergence is defensible in one direction and a real gap in the other. 'Eliminar' belongs: the user explicitly asked for hard delete, the DELETE endpoint shipped with authorization and tests, and a conversation list with no delete affordance was exactly the gap F.25 existed to close. 'Compartir' is genuinely missing, and it is BLOCKED -- it opens the share modal (F.26/F.27), which needs a recipients endpoint that does not exist.\nSTATUS: substantially built by F.25. What remains is the 'Compartir' item, blocked with the share flow. Building it now would be a menu entry that opens nothing.",
+          "blocked_by": "the 'Compartir' item opens the share modal, which needs a recipients/users endpoint that does not exist"
         },
         {
           "ref": "F.31",
           "frame": "1873:18820",
-          "name": "Opciones proyecto - popover (wide)",
+          "name": "Recipient picker for the share modal (mislabeled 'Opciones proyecto')",
           "kind": "panel_or_modal",
           "points": 2,
-          "status": "pending"
+          "status": "pending",
+          "note": "CORRECTION: not a project menu at all. Four rows, each a PERSON -- name at 14/20 medium plus email at 12/16 regular (Valentina Castro, Martin Fernandez, Lucia Gomez, Nicolas Herrera). This is the recipient picker the share-conversation modal needs, which is why the original inventory flagged that modal as needing 'a users list endpoint that does not exist'. It is not an independent component: building it now yields dead code fed by data the system cannot produce.",
+          "blocked_by": "needs a users/recipients endpoint that does not exist -- same root cause as F.26/F.27"
         },
         {
           "ref": "F.32",
