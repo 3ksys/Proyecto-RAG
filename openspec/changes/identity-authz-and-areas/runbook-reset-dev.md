@@ -69,6 +69,38 @@ Los cuatro `DELETE` van en **una sola transacción** — si algo falla a mitad d
 una FK que este runbook no previó porque el esquema cambió), `ROLLBACK` deja la base exactamente
 como estaba, sin un estado a medio borrar.
 
+### 6b. Vaciar el índice de OpenSearch — NO OMITIR
+
+**Este paso faltaba y es el que deja el sistema en un estado incoherente si se saltea.** Los chunks
+se escriben en DOS lados (ADR-024, dual-write): las filas de `chunks` en Postgres y los documentos
+del índice `mobeats-kb-chunks` en OpenSearch. El paso 4 borró solo las filas.
+
+Si se omite este paso, el retrieval queda partido: la pata **semántica** lee pgvector sobre
+`chunks` y devuelve vacío, mientras la pata **léxica** consulta OpenSearch y sigue devolviendo
+contenido de fuentes borradas. El síntoma es una respuesta fundamentada en documentos que ya no
+existen, y nada en Postgres lo señala.
+
+**No se hace con un `curl` desde una laptop.** En dev, OpenSearch es AWS OpenSearch Service
+**dentro de la VPC** y con auth **SigV4** (`values-dev.yaml:33-36`), así que el endpoint no es
+alcanzable desde afuera y las requests hay que firmarlas. Corre desde adentro de la VPC — un
+`kubectl exec` en el pod de la API, que ya tiene el adaptador con SigV4 resuelto.
+
+Dos opciones, y la elección importa:
+
+| Opción | Mecanismo | Cuándo |
+|---|---|---|
+| **Borrar documentos** | `delete_by_term(DEFAULT_INDEX, "org_id", "<uuid-org>")` — usa `delete_by_query` con `refresh=True` (`opensearch_adapter.py:336-363`) | Si querés conservar el mapping actual del índice |
+| **Borrar el índice entero** | `DELETE /mobeats-kb-chunks` contra el endpoint de la VPC | **Recomendado para un reset total** |
+
+Por qué se recomienda borrar el índice: `ensure_index` hace `indices.create(..., ignore=400)`
+(`opensearch_adapter.py:224-226`), que sobre un índice existente es un **no-op silencioso**. O sea
+que un mapping nuevo NUNCA se aplica a un índice que ya existe, y no hay ningún `put_mapping` en el
+backend. Borrar el índice es la única forma de que se recree con el mapping vigente en la próxima
+ingesta — y es exactamente lo que querés después de un reset que precede a cambios de esquema.
+
+Verificación: el conteo de documentos del índice tiene que dar **0** (o el índice no debe existir,
+si se eligió borrarlo).
+
 ### 7. Recrear las collections (`projects`) vacías
 
 Las filas de `projects` (las "collections" de cara al producto) **no se borran** — quedan como
@@ -83,7 +115,7 @@ adivinar.
 
 ### 8. Verificación post-reset
 
-Correr las cuatro consultas siguientes contra `dev` y confirmar que el resultado es el esperado:
+Correr las verificaciones siguientes contra `dev` y confirmar que el resultado es el esperado:
 
 ```sql
 -- (a) las tablas de conversación quedaron en cero
@@ -97,13 +129,18 @@ SELECT count(*) FROM chunks;   -- esperado: 0
 -- (c) las collections existen y están vacías de contenido, pero NO fueron borradas
 SELECT id, name FROM projects;  -- esperado: las filas que el paso 7 dejó, no cero filas
 
--- (d) el storage de MinIO/S3 para los objetos crudos de las fuentes borradas
+-- (d) OpenSearch: el conteo del indice `mobeats-kb-chunks` tiene que dar 0, o el
+--     indice no debe existir. NO se verifica con SQL — es el paso 6b, contra el
+--     endpoint de la VPC. Si este conteo no es 0, la pata lexica del retrieval
+--     sigue devolviendo contenido borrado y la semantica no: estado incoherente.
+
+-- (e) el storage de MinIO/S3 para los objetos crudos de las fuentes borradas
 --     NO se limpia con este runbook — es un bucket aparte, sin FK a Postgres.
 --     Si hace falta liberar ese espacio, es un paso operativo distinto (fuera
 --     de este runbook) contra el bucket `mobeats-kb-raw` (o su equivalente S3).
 ```
 
-El punto (d) se declara para que nadie asuma que este runbook también vació el storage de
+El punto (e) se declara para que nadie asuma que este runbook también vació el storage de
 objetos — no lo hace, y confundir "la fila de Postgres desapareció" con "el archivo también
 desapareció" deja bytes huérfanos en el bucket sin que nada lo señale.
 
