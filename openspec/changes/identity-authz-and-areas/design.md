@@ -563,7 +563,37 @@ fail-closed por diseño. De ahí la decisión:
 | Semántica | Costo | Veredicto |
 |---|---|---|
 | Acceso compartido: tabla `conversation_shares` + política `owner_sub = GUC OR EXISTS (SELECT 1 FROM conversation_shares …)` en **las dos** tablas | migración con cambio de política sobre el aislamiento por persona; un `EXISTS` en subconsulta en **cada** query de conversación, incluido el listado del sidebar | **Rechazada** |
-| **Copia/snapshot**: `INSERT` con `owner_sub` = el destinatario | cero cambios de política | **Elegida (D10)** |
+| **Copia/snapshot**: `INSERT` con `owner_sub` = el destinatario | cero cambios de política, **pero dos fases de GUC dentro de una transacción** — ver la corrección de abajo | **Elegida (D10)** |
+
+> **CORRECCIÓN (durante apply de S3-B, 2026-08-24).** La columna de costo de arriba decía
+> simplemente "cero cambios de política". Es cierto —ninguna política se tocó— pero estaba
+> incompleta de una forma que hacía imposible el mecanismo que este documento prescribía más
+> abajo. La política real (`b9c0d1e2f3a4`) usa el **mismo** predicado de dos ejes en `USING` y en
+> `WITH CHECK`:
+>
+> ```
+> (org_id = NULLIF(current_setting('app.current_org_id', true), '')::uuid
+>  AND owner_user_id = NULLIF(current_setting('app.current_user_id', true), ''))
+> ```
+>
+> `WITH CHECK` rige el INSERT, así que insertar una fila cuya dueña es el destinatario mientras el
+> GUC tiene a quien comparte falla con 42501. Y un `INSERT … SELECT` único tendría que **leer** las
+> filas de quien comparte y **escribir** filas del destinatario: una sola sentencia no puede
+> satisfacer las dos mitades del predicado. Verificado en el apply — tras cambiar el GUC al
+> destinatario, un `SELECT` contra las filas de origen devuelve **cero filas**.
+>
+> **Cómo se resolvió:** una transacción, dos fases. Primero se leen la conversación y sus turnos a
+> memoria bajo el GUC de quien comparte (lectura ordinaria de datos propios); después, dentro de la
+> misma transacción, se re-emite `set_config('app.current_user_id', <destinatario>, true)` —es
+> transaction-local, gana el último valor y se revierte en el COMMIT— y recién ahí se insertan las
+> filas nuevas. `turn_index` viaja verbatim en los VALUES.
+>
+> **Lo que se rechazó y por qué:** una política permisiva de INSERT del tipo
+> `WITH CHECK (org_id = GUC_org AND shared_by_user_id = GUC_user)` habría hecho funcionar el
+> `INSERT … SELECT` literal. Se descartó porque las políticas permisivas se combinan con **OR**:
+> ensancharía la superficie de RLS de forma permanente a "cualquier autenticado puede insertar filas
+> en la lista de conversaciones de otra persona", a nivel base de datos y para todo camino de código
+> futuro, no solo para este endpoint.
 
 **El aislamiento se mantiene por construcción.** La copia es del destinatario, así que su propia
 política se la muestra sin excepciones. No hay rama nueva en ninguna política, y por lo tanto no hay
@@ -592,8 +622,17 @@ Tres detalles que parecen menores y no lo son:
 
 1. **`turn_index` se preserva; NO se reusa el `INSERT` normal.** El insert de un turno calcula
    `COALESCE(MAX(m.turn_index) + 1, 0)` (`…/conversation_repository.py:183`). Reusarlo para la copia
-   renumeraría los turnos de a uno; la copia va por `INSERT … SELECT` preservando el índice, que ya
-   es contiguo base 0 y satisface `UNIQUE (conversation_id, turn_index)`.
+   renumeraría los turnos de a uno; la copia preserva el índice verbatim, que ya es contiguo base 0
+   y satisface `UNIQUE (conversation_id, turn_index)`.
+
+   **Corrección (apply de S3-B):** esta línea decía "la copia va por `INSERT … SELECT` preservando
+   el índice". Esa sentencia es imposible bajo la RLS vigente — ver la corrección de la tabla de
+   decisión de arriba. El requisito de R12 es que **`turn_index` se preserve** para que la
+   paginación por cursor (`turn_index < :before`) siga devolviendo las ventanas correctas;
+   `INSERT … SELECT` era el medio propuesto, nunca el requisito. La copia lo lleva verbatim en los
+   VALUES y R12 queda cumplido igual. El test siembra los turnos en índices **no contiguos**
+   (0, 3, 7) a propósito: con un sembrado contiguo, la implementación correcta y la que renumera
+   coincidirían por casualidad y la aserción no discriminaría.
 2. **`created_at`/`updated_at` no se nombran, y el detalle no se rompe por eso.** El writer existente
    los deja a la BD deliberadamente (`…/conversation_repository.py:141`), así que todos los turnos
    de la copia comparten timestamp. Verificado que es inocuo: la paginación del detalle es un

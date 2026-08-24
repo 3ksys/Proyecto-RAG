@@ -72,7 +72,8 @@ _ALL_PROJECTIONS = (
     ConversationDetail,
 )
 
-#: The eight methods: Decision 8's seven plus `delete_own` (conversation-hard-delete).
+#: The nine methods: Decision 8's seven, plus `delete_own` (conversation-hard-delete),
+#: plus `share_as_copy` (identity-authz-and-areas, design §7 S3b / D10).
 _EXPECTED_METHODS = frozenset(
     {
         "find_own",
@@ -86,6 +87,10 @@ _EXPECTED_METHODS = frozenset(
         # part of its contract: a name asserting "seven" while the body asserts
         # eight is a test that passes for a different reason than it claims.
         "delete_own",
+        # Added by `identity-authz-and-areas` S3b (task 5.5-5.8, D10). Same
+        # contract-in-the-name discipline: a name asserting "eight" while the
+        # body asserts nine is exactly the defect this test exists to prevent.
+        "share_as_copy",
     }
 )
 
@@ -110,19 +115,20 @@ def _import_lines(path: pathlib.Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_repository_port_is_abstract_with_eight_methods() -> None:
-    """Decision 8 plus `conversation-hard-delete`: exactly eight abstract async
-    methods, no more, no fewer.
+def test_conversation_repository_port_is_abstract_with_nine_methods() -> None:
+    """Decision 8 plus `conversation-hard-delete` plus S3b's `share_as_copy`:
+    exactly nine abstract async methods, no more, no fewer.
 
-    Renamed from ``..._with_seven_methods``: no live requirement pinned that name
-    (the only reference is an ARCHIVED apply-progress record of a past run), and
-    leaving a factual count in the name that the body contradicts is the defect
-    this test exists to prevent.
+    Renamed from ``..._with_eight_methods`` (which was itself renamed from
+    ``..._with_seven_methods``): no live requirement pins either older name
+    (the only references are ARCHIVED apply-progress records of past runs),
+    and leaving a factual count in the name that the body contradicts is the
+    defect this test exists to prevent.
     """
     assert inspect.isabstract(ConversationRepositoryPort)
     assert set(ConversationRepositoryPort.__abstractmethods__) == _EXPECTED_METHODS, (
-        "the port must declare exactly the eight methods of Decision 8 plus the "
-        "hard-delete addition; got "
+        "the port must declare exactly the eight methods of Decision 8, the "
+        "hard-delete addition, and S3b's share_as_copy; got "
         f"{sorted(ConversationRepositoryPort.__abstractmethods__)}"
     )
     for name in sorted(_EXPECTED_METHODS):

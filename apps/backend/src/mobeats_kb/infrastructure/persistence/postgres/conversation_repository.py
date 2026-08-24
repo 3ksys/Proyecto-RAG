@@ -23,7 +23,7 @@ never rolls back, and never sets a GUC. Instances are built PER REQUEST from
 ``await session.connection()`` — never cached, because the object holds one live
 transaction's connection.
 
-ELEVEN MODULE-LEVEL STATEMENTS, AND NO DECLARATIVE MODELS
+FIFTEEN MODULE-LEVEL STATEMENTS, AND NO DECLARATIVE MODELS
 ----------------------------------------------------------
 ``env.py`` keeps ``target_metadata = None``: this change adds zero ORM models,
 so autogenerate stays impossible and every DDL change stays an explicit
@@ -33,7 +33,11 @@ integration suite can import and assert over the SQL that actually ships —
 of a query instead: the copy stops covering the shipped SQL and nobody notices.
 The count grew from eight to eleven with ``delete_own()``
 (conversation-hard-delete): a gate, a child delete, and a parent delete — see
-the section below on why the gate exists at all.
+the section below on why the gate exists at all. It grew again to fifteen with
+``share_as_copy()`` (identity-authz-and-areas, design §7 S3b): a header read, an
+all-turns read, the GUC-switch statement, and the two copy INSERTs — see
+``share_as_copy``'s own docstring and the port's for the two-GUC-phase
+reasoning.
 
 THE DELETE GATE CLOSES THE PROJECT AXIS THAT ``conversation_messages`` CANNOT
 ------------------------------------------------------------------------------
@@ -74,6 +78,7 @@ casts are written out rather than relied upon.
 from __future__ import annotations
 
 import json
+import uuid
 from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
@@ -117,7 +122,7 @@ _UNIQUE_VIOLATION_SQLSTATE = "23505"
 _FK_VIOLATION_SQLSTATE = "23503"
 
 # ---------------------------------------------------------------------------
-# The eleven statements
+# The fifteen statements
 # ---------------------------------------------------------------------------
 
 # The hot path's existence/ownership probe. A plain SELECT with NO ``FOR
@@ -339,6 +344,81 @@ _DELETE_CONVERSATION_SQL = sa.text(
     "DELETE FROM conversations "
     "WHERE id = :conversation_id AND project_id = :project_id "
     "RETURNING id::text"
+)
+
+# ---- share_as_copy (identity-authz-and-areas, design §7 S3b / D10) -------- #
+#
+# STEP 1 of 2 — read the header and every turn under the SHARER's GUC, the
+# one the CALLER already set before calling this method. Unlike
+# `_FIND_OWN_CONVERSATION_SQL`, this also reads `title`: the copy needs it,
+# verbatim, with no prefix (see the port method's docstring).
+_FIND_OWN_FOR_SHARE_SQL = sa.text(
+    "SELECT id::text AS id, title "
+    "FROM conversations "
+    "WHERE id = :conversation_id AND project_id = :project_id"
+)
+
+# Deliberately UNBOUNDED — no LIMIT. A share is a snapshot of EVERY turn that
+# exists at the moment of sharing (design §7 S3b), not a page of them; this
+# repository's own detail read (`_LIST_TURNS_SQL`) is capped at
+# `DETAIL_TURNS_MAX_LIMIT` for a very different reason (bounding an HTTP
+# response), and reusing it here would silently drop the oldest turns of any
+# conversation longer than that cap. `ORDER BY turn_index ASC` because the
+# copy INSERTs turns one at a time, explicitly carrying each source index —
+# the read order here has no bearing on the values written (see
+# `share_as_copy` below), but ASC keeps the Python-side data in the same
+# order a reader would expect if they ever printed it.
+_LIST_ALL_TURNS_FOR_SHARE_SQL = sa.text(
+    "SELECT id::text AS id, turn_index, question, answer, confidence, "
+    "retrieval_agreement, sources, usage "
+    "FROM conversation_messages "
+    "WHERE conversation_id = :conversation_id "
+    "ORDER BY turn_index ASC"
+)
+
+# STEP 2 of 2, statement 1 of 3 — the GUC switch. `is_local=true`, the SAME
+# transaction-scoped discipline `set_tenant_guc` uses: this changes what the
+# two-axis policy's WITH CHECK compares against for every statement issued
+# through THIS connection from here on, and Postgres resets it automatically
+# at COMMIT/ROLLBACK — nothing leaks onto the next request on a pooled
+# connection. See the port method's docstring for why this is unavoidable:
+# no single GUC value can satisfy both a READ of the sharer's rows and a
+# WRITE of rows owned by the recipient inside one statement.
+_SWITCH_GUC_TO_RECIPIENT_SQL = sa.text(
+    "SELECT set_config('app.current_user_id', :recipient_user_id, true)"
+)
+
+# STEP 2 of 2, statement 2 of 3 — the new conversation. A plain INSERT ...
+# VALUES (no jsonb columns here), so PostgreSQL resolves every parameter's
+# type from the target column and no CAST is needed — same reasoning as
+# `_INSERT_CONVERSATION_SQL`. Runs AFTER the GUC switch above, so `owner_user_id
+# = :owner_user_id` (the recipient) satisfies the policy's WITH CHECK against
+# the now-recipient GUC.
+_INSERT_SHARED_CONVERSATION_SQL = sa.text(
+    "INSERT INTO conversations "
+    "(id, org_id, project_id, owner_user_id, shared_by_user_id, title) "
+    "VALUES (:id, :org_id, :project_id, :owner_user_id, :shared_by_user_id, :title) "
+    "RETURNING id::text"
+)
+
+# STEP 2 of 2, statement 3 of 3 — one copied turn. `turn_index` is a BOUND
+# PARAMETER carrying the SOURCE row's own value verbatim (R12) — this is
+# NOT `COALESCE(MAX(turn_index) + 1, 0)` and MUST NEVER become it: that
+# aggregate is correct for the NORMAL writer appending ONE new turn to an
+# existing conversation, and wrong here, where every turn of a whole
+# conversation is being inserted into a BRAND-NEW, initially empty table —
+# reusing it would renumber the copy from whatever order the INSERTs happen
+# to run in, decoupling each index from the CONTENT it originally paired
+# with. `sources`/`usage` ARE jsonb columns, so — unlike the conversation
+# INSERT just above — they DO need an explicit CAST even in a plain VALUES
+# form; same reasoning `source_repository.py`'s `config` column already
+# established for this codebase.
+_INSERT_SHARED_TURN_SQL = sa.text(
+    "INSERT INTO conversation_messages "
+    "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer, "
+    "confidence, retrieval_agreement, sources, usage) "
+    "VALUES (:id, :org_id, :owner_user_id, :conversation_id, :turn_index, :question, "
+    ":answer, :confidence, :retrieval_agreement, CAST(:sources AS jsonb), CAST(:usage AS jsonb))"
 )
 
 
@@ -664,3 +744,88 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 f"produced nothing."
             )
         return DeletedConversationRef(id=str(row[0]), turns_deleted=turns_deleted)
+
+    async def share_as_copy(
+        self,
+        conversation_id: str,
+        project_id: str,
+        org_id: str,
+        sharer_user_id: str,
+        recipient_user_id: str,
+    ) -> ConversationRef | None:
+        """See ``ConversationRepositoryPort.share_as_copy`` for the full contract.
+
+        The caller MUST have already verified the recipient's effective
+        access to ``project_id`` (R11) — this method only copies.
+        """
+        # ---- STEP 1: READ under the SHARER's GUC (already set by the caller) --- #
+        header = (
+            await self._conn.execute(
+                _FIND_OWN_FOR_SHARE_SQL,
+                {"conversation_id": conversation_id, "project_id": project_id},
+            )
+        ).fetchone()
+        if header is None:
+            return None
+        title = header[1]
+
+        turns = (
+            await self._conn.execute(
+                _LIST_ALL_TURNS_FOR_SHARE_SQL, {"conversation_id": conversation_id}
+            )
+        ).fetchall()
+
+        # ---- STEP 2: SWITCH the GUC, then WRITE as the RECIPIENT ---------------- #
+        # Transaction-local (`is_local=true`) — see the module constant's own
+        # comment for why this is the only way a single transaction can
+        # satisfy both halves of the two-axis WITH CHECK.
+        await self._conn.execute(
+            _SWITCH_GUC_TO_RECIPIENT_SQL, {"recipient_user_id": recipient_user_id}
+        )
+
+        new_conversation_id = str(uuid.uuid4())
+        inserted_conversation = (
+            await self._conn.execute(
+                _INSERT_SHARED_CONVERSATION_SQL,
+                {
+                    "id": new_conversation_id,
+                    "org_id": org_id,
+                    "project_id": project_id,
+                    "owner_user_id": recipient_user_id,
+                    "shared_by_user_id": sharer_user_id,
+                    "title": title,
+                },
+            )
+        ).fetchone()
+        if inserted_conversation is None:
+            # Unreachable for an INSERT ... VALUES that did not raise — same
+            # assertion posture as `insert_conversation`'s own RETURNING guard.
+            raise RuntimeError(
+                f"INSERT INTO conversations returned no row for the share-copy of "
+                f"conversation {conversation_id}; the RETURNING clause produced nothing."
+            )
+
+        if turns:
+            turn_params = [
+                {
+                    "id": str(uuid.uuid4()),
+                    "org_id": org_id,
+                    "owner_user_id": recipient_user_id,
+                    "conversation_id": new_conversation_id,
+                    # R12: the SOURCE row's OWN turn_index, verbatim — never
+                    # COALESCE(MAX(turn_index) + 1, 0). See the module
+                    # constant's comment for why reusing the normal writer's
+                    # aggregate here would be wrong, not merely different.
+                    "turn_index": int(row[1]),
+                    "question": row[2],
+                    "answer": row[3],
+                    "confidence": row[4],
+                    "retrieval_agreement": row[5],
+                    "sources": json.dumps(list(row[6] or [])),
+                    "usage": json.dumps(row[7]),
+                }
+                for row in turns
+            ]
+            await self._conn.execute(_INSERT_SHARED_TURN_SQL, turn_params)
+
+        return ConversationRef(id=str(inserted_conversation[0]))

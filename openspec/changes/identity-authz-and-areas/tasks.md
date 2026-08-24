@@ -187,16 +187,37 @@ Chain strategy: feature-branch-chain
   `GET /users/directory` (solo autenticado, payload sin `role`/`status`/`idp_subject`).
 - [x] 5.4 RED: token de `viewer` contra `/users` → 403; contra `/users/directory` → 200 con
   aserción sobre **claves ausentes** (R10).
-- [ ] 5.5 Migración `conversations.shared_by_user_id` (nullable, FK compuesta a `users`).
-- [ ] 5.6 RED: compartir a destinatario **sin** la collection en su conjunto efectivo → rechazo,
-  cero filas insertadas (mutación nombrada: quitar el chequeo de `project_id` en el conjunto
-  efectivo del destinatario debe producir un 201 que filtra conocimiento — R11).
-- [ ] 5.7 RED: copiar conversación de N turnos, aserción sobre la **secuencia** de `turn_index`,
-  no solo el conteo (mutación nombrada: reusar `COALESCE(MAX(turn_index)+1, 0)` del writer normal
-  en vez de `INSERT … SELECT` preservando índice debe romper la secuencia — R12).
-- [ ] 5.8 GREEN: endpoint de compartir — valida acceso del destinatario (5.6), copia por
-  `INSERT … SELECT` preservando `turn_index` (5.7), título verbatim sin prefijo, `owner_user_id`
-  = destinatario, `shared_by_user_id` = quien comparte.
+- [x] 5.5 Migración `conversations.shared_by_user_id` (nullable, FK **compuesta** a
+  `users (id, org_id)` — una FK simple aceptaría un sharer de otra org). Archivo:
+  `20260824_0004_e2f3a4b5c6d7_conversations_shared_by_user_id.py`. Sin cambio de política RLS: la
+  columna no participa de ningún predicado existente.
+- [x] 5.6 RED: compartir a destinatario **sin** la collection en su conjunto efectivo → 403, cero
+  filas insertadas (mutación nombrada: comentar el chequeo de `_recipient_has_project_access`
+  produce un 201 que filtra conocimiento — R11; matada y revertida con `cp` desde backup,
+  `diff -q` confirmó byte-a-byte).
+- [x] 5.7 RED: copiar conversación de 3 turnos sembrados con `turn_index` **no contiguo** (0, 3, 7,
+  a propósito — con una secuencia contigua ambas implementaciones coinciden por casualidad),
+  aserción sobre la **secuencia** exacta y sobre el contenido por índice, no solo el conteo
+  (mutación nombrada: reemplazar el índice verbatim por un `enumerate` equivalente a
+  `COALESCE(MAX(turn_index)+1, 0)` produce `[0, 1, 2]` en vez de `[0, 3, 7]` — R12; matada y
+  revertida con `cp` desde backup, `diff -q` confirmó byte-a-byte).
+- [x] 5.8 GREEN: endpoint `POST .../conversations/{id}/share` — valida acceso del destinatario
+  (5.6, `resolve_effective_grants` reutilizada, no `PostgresIdentityAdapter.resolve()`), copia
+  preservando `turn_index` (5.7), título verbatim sin prefijo, `owner_user_id` = destinatario,
+  `shared_by_user_id` = quien comparte.
+
+  **Corrección al diseño, reportada y no trabajada en silencio:** `design.md:594-595` prescribe la
+  copia por `INSERT … SELECT` — imposible bajo la política de dos ejes existente (`WITH CHECK`
+  exige `owner_user_id = GUC`; ningún valor único de GUC satisface leer filas del sharer Y escribir
+  filas del destinatario en una sola sentencia). Implementado en cambio en DOS fases de GUC dentro
+  de la MISMA transacción: (1) lectura del header + turnos bajo el GUC del sharer (ya seteado por
+  `set_tenant_guc`); (2) `set_config('app.current_user_id', destinatario, true)` — local a la
+  transacción, se resetea solo al COMMIT/ROLLBACK — y luego los dos INSERT explícitos. Verificado
+  con test real: las 8 pruebas de `test_conversation_sharing.py` pasan, incluida la que arma la
+  copia y la lee de vuelta bajo el GUC del destinatario. `turn_index` viaja como parámetro
+  explícito en cada fila del INSERT (nunca `INSERT … SELECT` con agregado), que es lo único que
+  R12 pedía en realidad — la mención a `INSERT … SELECT` en el design era el medio propuesto, no el
+  requisito.
 - [ ] 5.9 Frontend: pantalla Usuarios cableada (modales ya existen), selector de destinatarios
   desde `/users/directory`, ítem "Compartir" en el menú de F.25/F.30, modal F.26/F.27, toast F.28
   (átomo nuevo, `role="status"`, respeta "a lo sumo un status a la vez" de `ChatPanel`).

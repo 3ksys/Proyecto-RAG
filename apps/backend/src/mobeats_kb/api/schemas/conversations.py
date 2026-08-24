@@ -41,6 +41,7 @@ itself produced.
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
 from typing import Any
 
@@ -162,3 +163,34 @@ class RenameConversationRequest(BaseModel):
         is a better message than an ``AttributeError`` raised from here.
         """
         return value.strip() if isinstance(value, str) else value
+
+
+class ShareConversationRequest(BaseModel):
+    """``POST /projects/{project_id}/conversations/{conversation_id}/share`` body.
+
+    ``recipient_user_id`` is the KB's own ``users.id`` — the same id
+    ``GET /users/directory`` (design §7 S3b) lists as ``UserDirectoryItem.id`` —
+    NOT an email and NOT an OIDC subject. Validated as a UUID shape here so a
+    malformed value 422s before it ever reaches a query, rather than silently
+    resolving to zero grants and surfacing as an indistinguishable 403.
+    """
+
+    recipient_user_id: str
+
+    @field_validator("recipient_user_id")
+    @classmethod
+    def _must_be_a_uuid(cls, value: str) -> str:
+        try:
+            return str(uuid.UUID(value))
+        except (TypeError, ValueError) as exc:
+            raise ValueError("recipient_user_id must be a valid UUID") from exc
+
+
+class ShareConversationResponse(BaseModel):
+    """``201`` body — only the new copy's id (design §7 S3b's minimal contract).
+
+    No ``owner_user_id``/``org_id``/``shared_by_user_id`` here either, same
+    module-wide rule as every other response model above.
+    """
+
+    id: str
