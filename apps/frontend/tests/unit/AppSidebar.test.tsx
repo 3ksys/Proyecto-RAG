@@ -26,7 +26,7 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { AppSidebar } from "@/components/organisms/AppSidebar";
 
 // Mirrors MODULE_REGISTRY (lib/navigation/modules.ts): both batch-1 modules point to
@@ -39,6 +39,30 @@ const items = [
 // Scenario: el sidebar renderiza la navegación de módulos "inicio"
 // _Verificacion vitest:_ test_sidebar_consultas_renders_inicio_variant
 describe("AppSidebar", () => {
+  it("test_wordmark_links_to_home_in_every_variant", () => {
+    // El logo es un afordance de inicio en las TRES variantes. Vive en un solo
+    // elemento compartido: los tres bloques inline que reemplaza llevaban cada uno un
+    // comentario pidiendole al proximo lector mantenerlos identicos a mano, y un solo
+    // elemento vuelve eso estructural en vez de un pedido.
+    //
+    // El nombre accesible va en el Link y no se deja al "Tekiio" del propio wordmark:
+    // un link llamado solo por la marca no le dice a un lector de pantalla adonde va.
+    const variants = ["inicio", "agente-de-soporte", "asistente-de-proyecto"] as const;
+
+    for (const variant of variants) {
+      const { unmount } = render(
+        <AppSidebar items={items} activePath="/chat" variant={variant} />
+      );
+
+      const home = screen.getByRole("link", { name: /inicio/i });
+      expect(home).toHaveAttribute("href", "/");
+      // El wordmark esta DENTRO del link, no al lado: clickear la marca navega.
+      expect(home).toContainElement(screen.getByRole("img", { name: "Tekiio" }));
+
+      unmount();
+    }
+  });
+
   it("test_sidebar_consultas_renders_inicio_variant", () => {
     render(<AppSidebar items={items} activePath="/chat" />);
 
@@ -57,7 +81,11 @@ describe("AppSidebar", () => {
     });
     expect(supportLink).toBeInTheDocument();
     expect(projectLink).toBeInTheDocument();
-    expect(screen.getAllByRole("link")).toHaveLength(2);
+    // Acotado al landmark de navegacion: la intencion es "un link por modulo", no
+    // "dos links en toda la pantalla". El logo tambien es un link (va al inicio) y
+    // contarlo aca haria que la asercion dijera algo distinto de lo que quiere decir.
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(within(nav).getAllByRole("link")).toHaveLength(2);
   });
 
   it("test_sidebar_never_marks_more_than_one_item_current_when_hrefs_collide", () => {
@@ -78,7 +106,14 @@ describe("AppSidebar", () => {
     render(<AppSidebar items={[]} activePath="/chat" />);
 
     expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
-    expect(screen.queryAllByRole("link")).toHaveLength(0);
+    // Acotado al landmark: el nombre de este test dice "zero NAV links", y eso es
+    // exactamente lo que afirma ahora. `AppNav` rendea el <nav> incluso con items
+    // vacio, asi que el landmark existe y el conteo es 0.
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(within(nav).queryAllByRole("link")).toHaveLength(0);
+    // El logo NO esta gateado por rol: fail-closed aplica a los modulos, no a la
+    // salida hacia el inicio. Dejarlo afirmado evita que alguien lo "arregle" luego.
+    expect(screen.getByRole("link", { name: /inicio/i })).toBeInTheDocument();
   });
 
   // -------------------------------------------------------------------------

@@ -81,6 +81,35 @@ interface AppSidebarProps {
   isProjectResolved?: boolean;
 }
 
+/**
+ * HomeWordmark — the brand lockup, and the app's home affordance.
+ *
+ * All three variants render this identically, so it lives here ONCE. The three inline
+ * copies it replaces each carried a comment asking the next reader to keep them in sync
+ * by hand; a single element makes that structural instead of a request.
+ *
+ * The accessible name sits on the `Link`, not on the wordmark's own `aria-label="Tekiio"`:
+ * a link named only after the brand tells a screen-reader user what it IS, never where it
+ * GOES. `/` is `app/(app)/page.tsx` (inicio), inside the authenticated shell — not the
+ * pre-`(app)` bare redirect that route replaced.
+ *
+ * Focus ring mirrors `ModuleCard.tsx`, the repo's existing convention for an interactive
+ * surface that is not a button.
+ */
+function HomeWordmark() {
+  return (
+    <div className="flex items-center px-6 py-5">
+      <Link
+        href="/"
+        aria-label="Ir al inicio"
+        className="inline-flex rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <TekiioWordmark height={28} className="select-none text-foreground" />
+      </Link>
+    </div>
+  );
+}
+
 export function AppSidebar({
   items,
   activePath,
@@ -112,11 +141,8 @@ export function AppSidebar({
         {/* The wordmark spans the FULL width above the rail/panel split, exactly as
             in `tipo=inicio`. Figma variant `1080:21062` shows it, and omitting it
             would make the logo vanish on entering /chat — a visible regression the
-            variant switch must not introduce. Same markup as the inicio branch so
-            the two variants cannot drift. */}
-        <div className="flex items-center px-6 py-5">
-          <TekiioWordmark height={28} className="select-none text-foreground" />
-        </div>
+            variant switch must not introduce. */}
+        <HomeWordmark />
 
         <div className="flex min-h-0 flex-1">
         <div className="flex flex-col items-center gap-2 px-2 py-5">
@@ -190,11 +216,7 @@ export function AppSidebar({
           className
         )}
       >
-        {/* Same full-width wordmark placement as "inicio"/"agente-de-soporte" —
-            see that variant's comment for why omitting it would be a regression. */}
-        <div className="flex items-center px-6 py-5">
-          <TekiioWordmark height={28} className="select-none text-foreground" />
-        </div>
+        <HomeWordmark />
 
         <div className="flex min-h-0 flex-1">
           <div className="flex flex-col items-center gap-2 px-2 py-5">
@@ -252,9 +274,7 @@ export function AppSidebar({
         className
       )}
     >
-      <div className="flex items-center px-6 py-5">
-        <TekiioWordmark height={28} className="select-none text-foreground" />
-      </div>
+      <HomeWordmark />
 
       <div className="px-6 pb-2">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">

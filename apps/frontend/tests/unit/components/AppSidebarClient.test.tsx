@@ -52,7 +52,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import { projectStore } from "@/stores/projectStore";
 import { AppSidebarClient } from "@/components/organisms/AppSidebarClient";
@@ -172,7 +172,11 @@ describe("AppSidebarClient", () => {
     expect(
       screen.getByRole("link", { name: /Asistente de Proyecto/i })
     ).toBeInTheDocument();
-    expect(screen.getAllByRole("link")).toHaveLength(2);
+    // Acotado al landmark de navegacion: "ONLY the two modules" es una afirmacion
+    // sobre los MODULOS, no sobre cuantos links hay en pantalla. El logo tambien es
+    // un link (va al inicio) y contarlo aca cambiaria lo que el test dice.
+    const nav = screen.getByRole("navigation", { name: "Main navigation" });
+    expect(within(nav).getAllByRole("link")).toHaveLength(2);
   });
 
   // -------------------------------------------------------------------------
