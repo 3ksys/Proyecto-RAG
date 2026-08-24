@@ -60,10 +60,12 @@ def resolve_effective_grants(
 
     Args:
         grants: the user's raw ``role_grants`` rows.
-        areas: ``area_id -> (collection_id, ...)`` membership, from
-            ``projects.area_id`` (empty until S4 ships that column — an
-            ``"area"`` grant with no entry here expands to nothing, not an
-            error, since there is nothing yet for it to mean).
+        areas: ``area_id -> (collection_id, ...)`` membership, read from
+            ``projects.area_id``. An area with no collections assigned to it
+            is absent from this mapping rather than present-and-empty, so an
+            ``"area"`` grant pointing at it expands to nothing instead of
+            raising — an area nobody has filled yet is a real state, not an
+            error.
         all_collection_ids: every collection in the org — what an ``"org"``
             grant expands to.
 

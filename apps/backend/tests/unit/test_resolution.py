@@ -51,6 +51,23 @@ def test_area_grant_expands_to_its_collections() -> None:
     assert resolved == {"c1": ANALYST, "c2": ANALYST}
 
 
+def test_area_grant_for_area_with_no_collections_resolves_to_empty_set() -> None:
+    """An area grant for an area with NO collections expands to nothing — not an error.
+
+    ``areas.get(scope_id, ())`` MUST return the empty tuple, not raise and not
+    fall back to every collection in the org — an area that owns zero
+    collections grants zero access, silently (design.md §2 Paso 1; task 6.1).
+    """
+    grants = (Grant(scope_type="area", scope_id="area-empty", role=ANALYST),)
+    resolved = resolve_effective_grants(
+        grants=grants, areas={}, all_collection_ids=("c1", "c2", "c3")
+    )
+    assert resolved == {}, (
+        "an area grant for an area absent from the `areas` mapping (no collections) "
+        "must resolve to an empty set, never to every org collection and never a crash"
+    )
+
+
 def test_org_grant_covers_all_org_collections_when_no_more_specific_grant() -> None:
     """A lone org grant covers every collection in the org."""
     grants = (Grant(scope_type="org", scope_id=None, role=VIEWER),)

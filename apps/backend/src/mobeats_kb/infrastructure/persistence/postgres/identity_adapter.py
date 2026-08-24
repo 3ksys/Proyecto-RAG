@@ -42,9 +42,19 @@ _ACTIVATE_PENDING_SQL = sa.text(
 
 _REREAD_STATUS_SQL = sa.text("SELECT status, idp_subject FROM users WHERE id = :id")
 
-_GRANTS_SQL = sa.text("SELECT scope_type, collection_id, role FROM role_grants WHERE user_id = :id")
+_GRANTS_SQL = sa.text(
+    "SELECT scope_type, collection_id, area_id, role FROM role_grants WHERE user_id = :id"
+)
 
-_ALL_COLLECTIONS_SQL = sa.text("SELECT id FROM projects WHERE org_id = :org")
+# design.md §6, Paso 1: ONE query answers both expansions. An `org` grant
+# expands to every collection in the org; an `area` grant to that area's
+# subset. Both live in the same `projects` rows, so reading `area_id`
+# alongside `id` costs nothing over reading `id` alone — and this runs on
+# identity resolution, which is the path EVERY protected request takes, so a
+# second round trip here is a second round trip on every request.
+#
+# Read under the org GUC already set (ordinary RLS, role `mobeats_app`).
+_ORG_COLLECTIONS_SQL = sa.text("SELECT id, area_id FROM projects WHERE org_id = :org")
 
 
 class PostgresIdentityAdapter(IdentityResolverPort):
@@ -100,10 +110,10 @@ class PostgresIdentityAdapter(IdentityResolverPort):
                 status = await self._activate_pending(connection, user_id, sub)
 
             grants = await self._fetch_grants(connection, user_id)
-            all_collection_ids = await self._fetch_all_collections(connection, org_id)
+            all_collection_ids, areas = await self._fetch_org_collections(connection, org_id)
 
         effective = resolve_effective_grants(
-            grants=grants, areas={}, all_collection_ids=all_collection_ids
+            grants=grants, areas=areas, all_collection_ids=all_collection_ids
         )
         return ResolvedIdentity(
             user_id=user_id,
@@ -152,17 +162,45 @@ class PostgresIdentityAdapter(IdentityResolverPort):
 
     async def _fetch_grants(self, connection: AsyncConnection, user_id: str) -> tuple[Grant, ...]:
         rows = (await connection.execute(_GRANTS_SQL, {"id": user_id})).all()
-        return tuple(
-            Grant(
-                scope_type=str(scope_type),
-                scope_id=str(collection_id) if collection_id is not None else None,
-                role=str(role),
+        grants = []
+        for scope_type, collection_id, area_id, role in rows:
+            # Exactly one of collection_id/area_id is non-NULL per row — the
+            # role_grants_scope_shape CHECK (design §1.2) is what guarantees
+            # that, so picking "whichever one is set" never has to guess.
+            scope_id = collection_id if collection_id is not None else area_id
+            grants.append(
+                Grant(
+                    scope_type=str(scope_type),
+                    scope_id=str(scope_id) if scope_id is not None else None,
+                    role=str(role),
+                )
             )
-            for scope_type, collection_id, role in rows
-        )
+        return tuple(grants)
 
-    async def _fetch_all_collections(
+    async def _fetch_org_collections(
         self, connection: AsyncConnection, org_id: str
-    ) -> tuple[str, ...]:
-        rows = (await connection.execute(_ALL_COLLECTIONS_SQL, {"org": org_id})).all()
-        return tuple(str(project_id) for (project_id,) in rows)
+    ) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+        """Read the org's collections once, as both shapes the resolution needs.
+
+        Returns ``(all_collection_ids, area_id -> (collection_id, ...))`` —
+        what an ``org`` grant expands to, and what an ``area`` grant expands
+        to. One query, because both answers come from the same rows.
+
+        An area with zero collections never appears as a key in the mapping.
+        That is deliberate: ``resolve_effective_grants`` treats a missing key
+        as the empty set (task 6.1), so an area nobody has filled yet grants
+        access to nothing rather than raising.
+        """
+        rows = (await connection.execute(_ORG_COLLECTIONS_SQL, {"org": org_id})).all()
+
+        all_collection_ids: list[str] = []
+        areas: dict[str, list[str]] = {}
+        for project_id, area_id in rows:
+            all_collection_ids.append(str(project_id))
+            if area_id is not None:
+                areas.setdefault(str(area_id), []).append(str(project_id))
+
+        return (
+            tuple(all_collection_ids),
+            {area_id: tuple(project_ids) for area_id, project_ids in areas.items()},
+        )

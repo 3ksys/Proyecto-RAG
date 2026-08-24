@@ -35,6 +35,7 @@ El spec solo reescribió 5 requirements de `conversation-persistence`. Hay **64*
 | Reset de datos en dev | Lo ejecuta el usuario | Runbook escrito y revisado (Fase 3) |
 | Google Cloud project + OAuth client | Necesita acceso del usuario | S2 se escribe; claims/revocación/copy con test, sin E2E |
 | Terraform/AWS | Fuera de alcance de este ciclo | Ningún archivo de `infra/terraform` se toca |
+| 6.4 — pantalla de gestión de áreas | Espera diseño de Figma (decisión del usuario, 2026-08-24). No existe frame de áreas: los 27 puntos del Figma migrado nunca las incluyeron porque el concepto no existía cuando se dibujó el diseño | Todo el backend de áreas (6.1-6.3) embarca y queda ejercitado por tests. Las áreas quedan administrables por SQL hasta que exista la pantalla |
 
 ## Review Workload Forecast
 
@@ -202,13 +203,48 @@ Chain strategy: feature-branch-chain
 
 ## Phase 6 — S4: Áreas
 
-- [ ] 6.1 RED: `tests/unit/test_resolution.py -k area` — expansión de grant de área al conjunto de
+- [x] 6.1 RED: `tests/unit/test_resolution.py -k area` — expansión de grant de área al conjunto de
   collections.
-- [ ] 6.2 Migración: `areas`, RLS, `projects.area_id`, `role_grants.area_id` + CHECK de forma en 3
-  ramas + índice único parcial.
-- [ ] 6.3 GREEN: paso 1 de la regla de resolución expande `area`→collections; sin tocar
-  `RbacService`.
-- [ ] 6.4 Frontend: gestión de áreas en pantalla (crear/asignar).
+  **Desviación:** la función pura (`resolve_effective_grants`) ya soportaba los tres niveles desde
+  2.1 (escrita así a propósito para no reescribirla en S4 — ver su docstring), así que
+  `test_area_grant_expands_to_its_collections` y
+  `test_area_scope_wins_over_org_scope_but_loses_to_collection_scope` YA EXISTÍAN y ya estaban
+  verdes antes de este batch. Se agregó el caso faltante que el brief pidió explícitamente y que no
+  estaba cubierto — `test_area_grant_for_area_with_no_collections_resolves_to_empty_set` (área sin
+  collections → conjunto vacío, no error) — también verde de inmediato contra la función pura por
+  la misma razón. El RED verdadero de esta fase está a nivel de ADAPTADOR (ver 6.3): antes de la
+  migración y del wiring, `tests/integration/test_areas_provisioning.py` fallaba con
+  `relation "areas" does not exist` (7 tests, confirmado) y, tras la migración, con
+  `assert set() == {...}` (1 test: `test_adapter_resolves_area_grant_to_its_collections` — los
+  otros dos tests de wiring pasaban vacuamente contra `areas={}`, señalado en el reporte de apply).
+- [x] 6.2 Migración: `areas`, RLS, `projects.area_id`, `role_grants.area_id` + CHECK de forma en 3
+  ramas + índice único parcial. Archivo:
+  `20260824_0003_d1e2f3a4b5c6_areas_and_role_grants_scope.py`. `UNIQUE (id, org_id)` en `areas`
+  (requisito de la FK compuesta), RLS `ENABLE`+`FORCE` con el mismo idioma `NULLIF(...)` que el
+  resto de las tablas, y el downgrade declara explícitamente que borra los grants `area` antes de
+  restaurar el CHECK angosto de S1 (si no, el propio downgrade fallaría por violar la constraint
+  contra filas existentes). Single head confirmado
+  (`tests/unit/test_alembic_single_head.py`, 3 passed).
+- [x] 6.3 GREEN: paso 1 de la regla de resolución expande `area`→collections; sin tocar
+  `RbacService`. La función pura ya lo hacía (ver 6.1); el trabajo real acá fue el ADAPTADOR:
+  `PostgresIdentityAdapter` traía `area_id` de `role_grants` (antes solo `collection_id`) y
+  construye el mapping `area_id -> (collection_id, ...)` que antes llegaba hardcodeado como
+  `areas={}`. Archivo: `infrastructure/persistence/postgres/identity_adapter.py`.
+
+  **Revisión del orquestador sobre el trabajo del agente:** el apply dejó DOS queries a `projects`
+  en `_resolve` — `SELECT id` para la expansión de `org` y `SELECT area_id, id ... WHERE area_id IS
+  NOT NULL` para la de `area`. La segunda es un subconjunto estricto de las filas de la primera con
+  una columna más, así que `SELECT id, area_id FROM projects WHERE org_id = :org` responde las dos
+  en una sola query, sin cambio semántico. Se unificó en `_fetch_org_collections`. Importa porque
+  esto corre en la resolución de identidad, que es el camino de **toda** request protegida: un
+  round trip de más acá es un round trip de más en cada request, y es exactamente la superficie que
+  la deuda R6 (p95 sin medir) todavía tiene abierta.
+- [ ] 6.4 Frontend: gestión de áreas en pantalla (crear/asignar). **BLOQUEADA — no pendiente.**
+  Espera el diseño de Figma de las pantallas de áreas (decisión del usuario, 2026-08-24). Ver la
+  fila correspondiente en la tabla de bloqueados. Consecuencia operativa mientras siga bloqueada:
+  las áreas son **administrables solo por SQL** — el modelo de permisos funciona completo, pero
+  crear un área o asignarle collections es un `INSERT`, no un click. Alcanza para probar S4; no
+  alcanza para operarlo.
 
 ## Corrección acotada del 4R de S1 (una sola transacción)
 
