@@ -158,6 +158,7 @@ from mobeats_kb.api.routers import (  # noqa: E402
     projects,
     query,
     sources,
+    users,
     validate,
 )
 
@@ -197,6 +198,13 @@ app.include_router(
 app.include_router(
     validate.router,
     tags=["validate"],
+)
+# identity-authz-and-areas, S3: GET /users, POST /users (require_org(ADMIN)),
+# GET /users/directory (authenticated only, R10). Org-scoped — not nested
+# under /projects/{project_id} (design §7 S3's guardián table).
+app.include_router(
+    users.router,
+    tags=["users"],
 )
 
 

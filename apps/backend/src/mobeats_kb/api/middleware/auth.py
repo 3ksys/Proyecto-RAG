@@ -113,6 +113,12 @@ async def get_current_claims(
     )
     request.state.claims = claims
     request.state.identity_status = identity.status
+    # identity-authz-and-areas (design §7 S3): the ORG-scoped role, read by
+    # require_org() on every org-scoped admin endpoint — see
+    # ResolvedIdentity.org_role for why this cannot be derived from
+    # claims.roles/project_ids. Same request.state precedent as
+    # identity_status just above (a real reader, not a decorative field).
+    request.state.identity_org_role = identity.org_role
     return claims
 
 
@@ -142,3 +148,30 @@ def get_current_identity_status(
             headers=_WWW_AUTHENTICATE,
         )
     return str(status_value)
+
+
+def get_current_org_role(
+    request: Request,
+    claims: Claims = Depends(get_current_claims),
+) -> str | None:
+    """Read the caller's ORG-scoped role, resolved by ``get_current_claims``.
+
+    Used by ``require_org()`` (``api/dependencies/rbac.py``, design §7 S3).
+    Same explicit-dependency-edge pattern as ``get_current_identity_status``
+    right above: declaring ``claims: Claims = Depends(get_current_claims)``
+    here — even though the value is unused — is what makes FastAPI resolve
+    ``get_current_claims`` (and therefore populate
+    ``request.state.identity_org_role``) BEFORE this function runs. Two
+    independent ``Depends()`` parameters on the same endpoint have no
+    guaranteed ordering against each other; only an explicit dependency edge
+    does.
+
+    Returns ``None`` when the caller holds no org-scoped grant at all — a
+    legitimate state (e.g. a person with only collection-scoped grants), not
+    an error. ``require_org()`` maps that to ``Role.NONE`` (empty
+    permissions), not to a 401 — the caller IS authenticated, they simply
+    hold no org-scoped authority.
+    """
+    del claims
+    org_role = getattr(request.state, "identity_org_role", None)
+    return str(org_role) if org_role is not None else None

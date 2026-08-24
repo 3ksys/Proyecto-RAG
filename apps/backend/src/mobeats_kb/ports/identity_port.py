@@ -25,6 +25,17 @@ class ResolvedIdentity:
     (adding it there for the sole benefit of ``GET /me`` would be the same
     "field with one reader" smell as ``app.current_project_ids``); callers
     that need it read it from the same resolution result, not from ``Claims``.
+
+    ``org_role`` (identity-authz-and-areas, S3) is DIFFERENT from ``status``:
+    it has a real reader, ``require_org()``, on every org-scoped admin
+    endpoint added in S3. ``resolve_effective_grants`` EXPANDS every grant
+    into ``{collection_id: role}``, which destroys the scope a grant came
+    from — an org grant and a collection grant that happens to cover the
+    same single collection are indistinguishable in that expanded map. This
+    field is sourced from the RAW ``role_grants`` row with ``scope_type =
+    'org'`` (at most one per user — ``role_grants_org_uq``), never inferred
+    from the expanded ``roles``/``project_ids``. ``None`` means the caller
+    holds no org-scoped grant at all (only collection-scoped ones, or none).
     """
 
     user_id: str
@@ -32,6 +43,7 @@ class ResolvedIdentity:
     status: str
     project_ids: tuple[str, ...]
     roles: dict[str, str]
+    org_role: str | None = None
 
 
 class IdentityResolutionError(Exception):

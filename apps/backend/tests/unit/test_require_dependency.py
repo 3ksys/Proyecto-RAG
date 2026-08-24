@@ -327,8 +327,31 @@ def test_require_no_auth_header_returns_401() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_require_missing_project_id_in_body_returns_422() -> None:
-    """Body without project_id field → 422 Pydantic error BEFORE RBAC check."""
+def test_require_missing_project_id_in_body_returns_403_not_422() -> None:
+    """Body without a ``project_id`` key → 403 fail-closed from require()
+    itself, NOT 422 from Pydantic.
+
+    CORRECTED BEHAVIOR (discovered while implementing identity-authz-and-areas
+    S3/5.1-5.2, contradicts this test's OWN previous name and assertion, and
+    the module docstrings' old "422 antes que RBAC" / "Pydantic validates
+    body params before dependency body is executed" claim): FastAPI resolves
+    an endpoint's ``Depends()`` sub-dependencies BEFORE it validates the
+    request body against the Pydantic model
+    (``fastapi/dependencies/utils.py``'s ``solve_dependencies()``: the
+    sub-dependency loop runs, THEN ``request_body_to_args``). That ordering
+    was ALWAYS true — it stayed invisible only because the historical
+    fail-open branch never raised when ``project_id`` resolved to ``None``;
+    it silently returned claims and let Pydantic's 422 "win" a race it was
+    never actually running concurrently with. Task 5.2 makes require()
+    unconditionally fail-closed on ``project_id is None``, which exposes the
+    real order: this request never reaches Pydantic's body validation at
+    all, and require() itself provides the fail-closed 403.
+
+    This test previously asserted 422 and was named accordingly
+    (``test_require_missing_project_id_in_body_returns_422``); renamed and
+    re-asserted here rather than silently left green under a name that would
+    now be lying about what it verifies.
+    """
     from pydantic import BaseModel
 
     from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
@@ -361,11 +384,11 @@ def test_require_missing_project_id_in_body_returns_422() -> None:
     test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
 
     client = TestClient(test_app, raise_server_exceptions=False)
-    # POST with body that is missing project_id → Pydantic 422
+    # POST with body that is missing project_id → require() rejects first (403)
     resp = client.post("/query", json={"question": "hello"}, headers=_BEARER)
-    assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
     assert "application/problem+json" in resp.headers.get("content-type", "")
-    # rbac.authorize must NOT have been called
+    # rbac.authorize must NOT have been called — require() raised before it
     mock_rbac.authorize.assert_not_called()
 
 
@@ -501,94 +524,443 @@ def test_require_empty_string_project_id_in_body_for_generate_returns_403() -> N
 
 
 # ---------------------------------------------------------------------------
-# Finding 1 [MEDIUM — seguridad]: _dep es FAIL-OPEN cuando _resolve_project_id
-# devuelve None (sin path param ni body field). La dependency debe ser
-# fail-closed incondicional: si project_id is None → ForbiddenError, NUNCA
-# retornar claims sin autorizar.
+# identity-authz-and-areas (tasks.md 5.1/5.2) — the guard generalizes.
 #
-# RED: demuestra el fail-open ACTUAL (sin fix) en un endpoint que no declara
-# project_id en path ni en un body model con project_id requerido. El endpoint
-# recibe un body sin la key "project_id" → _resolve_project_id retorna None →
-# _dep retorna claims SIN autorizar (200, fail-open).
+# Finding 1 [MEDIUM — seguridad], historical: _dep era FAIL-OPEN cuando
+# _resolve_project_id devuelve None (sin path param ni body field). Cerrado
+# solo por el guardrail de abajo, nunca por la propia función — y S3 agrega
+# endpoints de alcance ORG (GET /users, POST /users) que no tienen NINGÚN
+# project_id, así que "inalcanzable hoy" deja de ser cierto en cuanto existen.
 #
-# GREEN: después del fix _dep lanza ForbiddenError → 403 (fail-closed).
-# RbacService.authorize NO debe ser llamado (el raise ocurre antes).
+# 5.1 (RED, mutación nombrada): el test siguiente ejercita ``require()._dep``
+# directamente (no solo la introspección estática del guardrail) contra un
+# endpoint sin project_id en path ni en el body — el caso exacto que la rama
+# fail-open dejaba pasar. Restaurar la rama vieja (``return claims`` en vez de
+# ``raise ForbiddenError``) DEBE volver este test rojo.
+#
+# 5.2 (GREEN): api/dependencies/rbac.py ahora lanza ForbiddenError
+# incondicionalmente. RbacService.authorize NO debe ser llamado (el raise
+# ocurre antes).
+#
+# El guardrail se generaliza al invariante real: todo endpoint protegido usa
+# require() **o** require_org() — nunca ninguno de los dos, y los de
+# require() siguen debiendo exigir project_id.
 # ---------------------------------------------------------------------------
 
 
+def test_require_with_project_id_none_raises_forbidden_unconditionally() -> None:
+    """spec api-endpoints §dependency-require-action:
+    'require con project_id ausente rechaza incondicionalmente'.
+
+    An endpoint protected by ``require(Action)`` whose body has NO
+    ``project_id`` key at all (and no ``{project_id}`` path param) resolves
+    ``project_id`` to ``None``. ``require()`` MUST raise ``ForbiddenError``
+    (→ 403) — it must NEVER return the claims unauthorized.
+
+    NAMED MUTATION (tasks.md 5.1): restoring the historical branch —
+    ``if project_id is not None: rbac.authorize(...); return claims`` (i.e.
+    silently returning claims when ``project_id is None`` instead of
+    raising) turns this test GREEN→RED. If it stayed green under that
+    mutation the test would not be discriminating anything.
+    """
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+    from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
+    from mobeats_kb.api.error_handlers import register_exception_handlers
+
+    c = _claims()
+
+    test_app = FastAPI()
+    register_exception_handlers(test_app)
+
+    mock_auth = AsyncMock()
+    mock_auth.verify_token.return_value = c
+
+    mock_rbac = MagicMock(spec=RbacService)
+
+    # Deliberately NO {project_id} path param and a body model with no
+    # project_id field at all — the exact shape _resolve_project_id cannot
+    # resolve anything from.
+    @test_app.post("/test-no-project-id-anywhere")
+    async def endpoint(
+        body: dict[str, Any],
+        claims: Claims = Depends(require(Action.READ)),
+    ) -> dict[str, Any]:
+        return {"ok": True}
+
+    test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
+    test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
+
+    client = TestClient(test_app, raise_server_exceptions=False)
+    resp = client.post(
+        "/test-no-project-id-anywhere",
+        json={"unrelated": "value"},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 403, (
+        f"project_id resolving to None MUST raise ForbiddenError unconditionally "
+        f"(never return claims unauthorized), got {resp.status_code}: {resp.text}"
+    )
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+    body_json = resp.json()
+    _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
+    assert set(body_json.keys()) == _RFC7807_KEYS
+    mock_rbac.authorize.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Module-level guardrail introspection helpers — shared by the guardrail test
+# itself and by the direct unit check that require_org() is recognized as a
+# valid authorization decision (spec §require-org-para-endpoints-de-
+# alcance-organizacion).
+# ---------------------------------------------------------------------------
+
+
+def _walk_dependant(dependant: Any) -> Any:
+    """Yield every (sub-)dependency in a route's dependency tree."""
+    stack = list(dependant.dependencies)
+    while stack:
+        dep = stack.pop()
+        yield dep
+        stack.extend(dep.dependencies)
+
+
+def _has_dependency_qualname_prefix(route: Any, prefix: str) -> bool:
+    """True if some dependency's ``__qualname__`` starts with ``prefix`` and is a ``_dep``.
+
+    ``require(Action)``/``require_org(Action)`` both return closures whose
+    ``__qualname__`` is ``"require.<locals>._dep"`` / ``"require_org.<locals>._dep"``
+    respectively. The trailing ``.`` in each prefix is deliberate: it is what
+    keeps ``"require_org.<locals>._dep"`` from matching the ``"require."``
+    prefix too.
+    """
+    for dep in _walk_dependant(route.dependant):
+        qn = getattr(getattr(dep, "call", None), "__qualname__", "")
+        if qn.startswith(prefix) and "_dep" in qn:
+            return True
+    return False
+
+
+def _uses_require(route: Any) -> bool:
+    return _has_dependency_qualname_prefix(route, "require.")
+
+
+def _uses_require_org(route: Any) -> bool:
+    return _has_dependency_qualname_prefix(route, "require_org.")
+
+
+def _is_protected(route: Any) -> bool:
+    """spec §require-org-para-endpoints-de-alcance-organizacion: the REAL
+    invariant is 'require() OR require_org()' — either is a valid
+    authorization decision, neither alone is mandatory.
+    """
+    return _uses_require(route) or _uses_require_org(route)
+
+
+# Routes that legitimately carry NO authorization decision. This set is the
+# ONLY escape hatch from the invariant in
+# `test_every_route_carries_an_authorization_decision`, so every entry states
+# WHY — an unexplained entry is indistinguishable from a forgotten guard.
+#
+# Keyed by (method, path). A route not protected by require()/require_org()
+# and not listed here FAILS, which is the point: adding an unguarded endpoint
+# has to be a visible, reviewable act rather than a silent omission.
+_NO_AUTHORIZATION_DECISION: dict[tuple[str, str], str] = {
+    ("GET", "/projects"): (
+        "Authorization is INTRINSIC, not absent: the handler returns only the ids already "
+        "in claims.project_ids, which identity resolution computed. There is no wider set "
+        "for it to leak, so a guard would have nothing to decide."
+    ),
+    ("GET", "/me"): (
+        "Returns the caller's OWN identity and nothing else. An authorization decision "
+        "here could only compare the caller against themselves."
+    ),
+    ("GET", "/users/directory"): (
+        "R10 recipient picker. A viewer MUST be able to pick someone to share with, so it "
+        "cannot demand ADMIN; its protection is the narrowed payload (no role/status/"
+        "idp_subject), verified by test_get_users_directory_payload_omits_role_status_idp_subject."
+    ),
+    ("GET", "/health"): (
+        "Liveness/readiness probe. Reached by the kubelet with no token at all, so it "
+        "sits before authentication, let alone authorization."
+    ),
+    ("POST", "/auth/logout"): (
+        "Revokes the CALLER'S OWN token, read from their own claims — the same "
+        "self-referential shape as GET /me. Slated for removal: Google publishes no "
+        "end_session_endpoint and its ID tokens carry no `jti`, so this endpoint cannot "
+        "work once Google is the IdP (S2). When it goes, the staleness assertion below "
+        "forces this entry out with it."
+    ),
+}
+
+
+def _body_model(route: Any) -> Any:
+    # FastAPI + Pydantic v2: the body model is at body_field.field_info.annotation.
+    # (Older layouts exposed body_field.type_; try both for resilience.)
+    body_field = getattr(route, "body_field", None)
+    if body_field is None:
+        return None
+    fi = getattr(body_field, "field_info", None)
+    return getattr(fi, "annotation", None) or getattr(body_field, "type_", None)
+
+
+def _requires_project_id(route: Any) -> bool:
+    # 1. Path param /projects/{project_id}/...
+    if "{project_id}" in route.path:
+        return True
+    # 2. A REQUIRED field named project_id in the request body model.
+    model = _body_model(route)
+    field = getattr(model, "model_fields", {}).get("project_id")
+    return field is not None and field.is_required()
+
+
 def test_no_protected_endpoint_allows_optional_project_id() -> None:
-    """GUARDRAIL (design §3 + B3.2 review): TODO endpoint protegido por
-    require(Action) DEBE exigir project_id — como path param
-    (/projects/{project_id}/...) o como campo REQUERIDO de su body model.
+    """GUARDRAIL (design §3, §7 S3 + B3.2/S3 review): TODO endpoint protegido
+    por ``require()`` **o** ``require_org()`` DEBE tener una decisión de
+    autorización real. Los protegidos por ``require()`` además DEBEN exigir
+    project_id — como path param (/projects/{project_id}/...) o como campo
+    REQUERIDO de su body model. Los protegidos por ``require_org()`` NUNCA
+    necesitan project_id — es exactamente lo que los distingue.
 
-    POR QUÉ existe este guardrail (decisión B del review B3.2):
-      require()._dep autoriza SÓLO cuando _resolve_project_id devuelve un valor;
-      si devuelve None, retorna claims SIN llamar rbac.authorize (el handler
-      correría sin RBAC = fail-open). Para todos los endpoints actuales ese caso
-      None es inalcanzable porque project_id es obligatorio (path param, o campo
-      Pydantic requerido → 422 antes del handler, design §3). Este test convierte
-      ese invariante en ALGO VERIFICADO, no meramente convencional: un endpoint
-      futuro que proteja con require() pero deje project_id opcional/ausente
-      FALLA acá, antes de poder introducir un bypass de autorización real.
+    POR QUÉ existe este guardrail (decisión B del review B3.2, generalizada
+    en S3): require()._dep autorizaba SÓLO cuando _resolve_project_id
+    devolvía un valor; si devolvía None, retornaba claims SIN llamar
+    rbac.authorize (el handler correría sin RBAC = fail-open). S3 cerró esa
+    rama en la propia función (5.1/5.2) — este guardrail sigue existiendo
+    como defensa en profundidad.
 
-    Traza a: design §3 ("422 antes que RBAC"), review adversarial B3.2
-    (fail-open latente de require cuando project_id is None).
+    LO QUE ESTE TEST **NO** VERIFICA, dicho explícitamente porque su versión
+    anterior afirmaba lo contrario: NO verifica el invariante más amplio de
+    "todo endpoint protegido usa require() o require_org()". No puede.
+    Deriva ``protected`` de ``_is_protected``, o sea de la propiedad misma
+    que después chequea, así que un endpoint que no use ninguno de los dos
+    queda FUERA del conjunto escaneado en vez de aparecer como ofensor. Ese
+    invariante lo verifica ``test_every_route_carries_an_authorization_decision``,
+    que recorre en la dirección opuesta: todas las rutas menos una lista de
+    excepciones razonada.
+
+    Traza a: design §3 ("422 antes que RBAC"), design §7 S3 (generalización
+    del guardrail), review adversarial B3.2 (fail-open latente de require
+    cuando project_id is None).
     """
     from fastapi.routing import APIRoute
 
     from mobeats_kb.api.main import app
 
-    def _walk(dependant: Any) -> Any:
-        """Yield every (sub-)dependency in the route's dependency tree."""
-        stack = list(dependant.dependencies)
-        while stack:
-            dep = stack.pop()
-            yield dep
-            stack.extend(dep.dependencies)
-
-    def _is_protected(route: APIRoute) -> bool:
-        # require(Action) returns a closure whose __qualname__ is "require.<locals>._dep".
-        for dep in _walk(route.dependant):
-            qn = getattr(getattr(dep, "call", None), "__qualname__", "")
-            if qn.startswith("require.") and "_dep" in qn:
-                return True
-        return False
-
-    def _body_model(route: APIRoute) -> Any:
-        # FastAPI + Pydantic v2: the body model is at body_field.field_info.annotation.
-        # (Older layouts exposed body_field.type_; try both for resilience.)
-        body_field = getattr(route, "body_field", None)
-        if body_field is None:
-            return None
-        fi = getattr(body_field, "field_info", None)
-        return getattr(fi, "annotation", None) or getattr(body_field, "type_", None)
-
-    def _requires_project_id(route: APIRoute) -> bool:
-        # 1. Path param /projects/{project_id}/...
-        if "{project_id}" in route.path:
-            return True
-        # 2. A REQUIRED field named project_id in the request body model.
-        model = _body_model(route)
-        field = getattr(model, "model_fields", {}).get("project_id")
-        return field is not None and field.is_required()
-
     protected = [r for r in app.routes if isinstance(r, APIRoute) and _is_protected(r)]
 
     # Sanity: the introspection MUST find the protected endpoints, otherwise the
-    # guardrail would pass vacuously (false green) if require() detection broke.
-    assert len(protected) >= 4, (
+    # guardrail would pass vacuously (false green) if require()/require_org()
+    # detection broke. 14 = the 12 pre-S3 require()-protected endpoints
+    # (sources x4, query, conversations x4, generate, validate) plus the 2
+    # require_org()-protected endpoints S3 adds (GET /users, POST /users).
+    # GET /users/directory and GET /me are deliberately NOT in this count —
+    # both authorize with plain Depends(get_current_claims), by design (§7 S3b).
+    assert len(protected) >= 14, (
         f"Guardrail introspection found only {len(protected)} protected routes; "
-        "expected >= 4 (sources, query, generate, validate). The require() detection "
-        "is broken — fix the guardrail before trusting it."
+        "expected >= 14 (sources, query, conversations, generate, validate, "
+        "GET /users, POST /users). The require()/require_org() detection is "
+        "broken — fix the guardrail before trusting it."
     )
 
-    offenders = [r.path for r in protected if not _requires_project_id(r)]
+    require_protected = [r for r in protected if _uses_require(r)]
+    offenders = [r.path for r in require_protected if not _requires_project_id(r)]
     assert not offenders, (
         "FAIL-OPEN RISK (design §3): these endpoints are protected by require(Action) "
         f"but do NOT require a project_id (path param or required body field): {offenders}. "
-        "require() would return claims WITHOUT authorizing when project_id resolves to "
-        "None. Make project_id mandatory (path param or required body field)."
+        "require() would previously return claims WITHOUT authorizing when project_id "
+        "resolved to None (now closed, 5.1/5.2) — but an endpoint like this still needs "
+        "either a real project_id or require_org() instead. Make project_id mandatory "
+        "(path param or required body field), or switch to require_org()."
     )
+
+
+def test_every_route_carries_an_authorization_decision() -> None:
+    """GUARDRAIL (spec api-endpoints §require-org-para-endpoints-de-alcance-organizacion):
+    "todo endpoint protegido MUST usar ``require()`` **o** ``require_org()``".
+
+    THIS is the test that verifies that MUST, and it exists because the
+    neighbouring guardrail CANNOT. That one derives its route set from
+    ``_is_protected``, i.e. from the very property it then checks — so an
+    endpoint using NEITHER guard is not reported as an offender, it is simply
+    absent from the set it scans. A circular filter cannot detect the case it
+    filters out. (Its docstring used to claim it verified this wider
+    invariant; that claim was corrected when this test was added.)
+
+    Direction matters: this one walks EVERY route and subtracts an explicit,
+    reasoned allowlist. The default for a new endpoint is therefore FAILURE,
+    not silence.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+
+    api_routes = [r for r in app.routes if isinstance(r, APIRoute)]
+
+    # Non-vacuity, same convention as the sibling guardrail: an empty scan
+    # would make the assertion below pass while checking nothing.
+    assert len(api_routes) >= 14, (
+        f"Route introspection found only {len(api_routes)} APIRoutes — the app failed to "
+        "build or the introspection broke. Fix that before trusting this guardrail."
+    )
+
+    unguarded = sorted(
+        f"{method} {route.path}"
+        for route in api_routes
+        if not _is_protected(route)
+        for method in route.methods
+        if (method, route.path) not in _NO_AUTHORIZATION_DECISION
+    )
+    assert not unguarded, (
+        "These routes carry NO authorization decision — neither require() nor "
+        f"require_org() — and are not in the reasoned allowlist: {unguarded}. Either "
+        "guard them, or add them to _NO_AUTHORIZATION_DECISION with the reason why "
+        "authentication alone is sufficient. Do NOT add an entry to silence this test "
+        "without that reason: the allowlist is the only place an endpoint can legally "
+        "have no guard, so an unexplained entry is a fail-open with a comment on it."
+    )
+
+    # The allowlist must not rot. A stale entry pre-approves whatever claims
+    # that path next. This is not hypothetical: POST /auth/logout is listed
+    # today and disappears in S2, and this assertion is what forces its entry
+    # out at the same time instead of leaving a blanket exemption behind.
+    live = {(method, route.path) for route in api_routes for method in route.methods}
+    stale = sorted(f"{m} {p}" for (m, p) in _NO_AUTHORIZATION_DECISION if (m, p) not in live)
+    assert not stale, (
+        f"_NO_AUTHORIZATION_DECISION lists routes that no longer exist: {stale}. Remove "
+        "them — a stale exemption pre-approves whatever takes that path next."
+    )
+
+
+def test_guard_accepts_require_org_as_valid_authorization_decision() -> None:
+    """spec api-endpoints §require-org-para-endpoints-de-alcance-organizacion:
+    'el guardián acepta require_org como decisión de autorización válida'.
+
+    An ad hoc endpoint protected ONLY by ``require_org()`` — no
+    ``{project_id}`` path param, no ``project_id`` body field, nothing —
+    MUST be recognized by the guardrail's introspection as PROTECTED, and
+    MUST NOT be flagged as a fail-open offender: require() and require_org()
+    are the two valid authorization decisions, and only require()-protected
+    routes are held to the project_id requirement.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.dependencies.rbac import require_org
+
+    test_app = FastAPI()
+
+    @test_app.post("/org-scoped-probe")
+    async def endpoint(
+        claims: Claims = Depends(require_org(Action.ADMIN)),
+    ) -> dict[str, Any]:
+        return {"ok": True}
+
+    route = next(
+        r for r in test_app.routes if isinstance(r, APIRoute) and r.path == "/org-scoped-probe"
+    )
+
+    assert _uses_require_org(route), "require_org()-protected route must be detected as such"
+    assert not _uses_require(route), "require_org() must NOT be mistaken for require()"
+    assert _is_protected(route), (
+        "the guardian must recognize require_org() as protected, not flag it as a bypass"
+    )
+    # And the project_id requirement — which DOES apply to require()-protected
+    # routes — must never be evaluated against a require_org() route.
+    require_protected_offenders = (
+        [route.path] if _uses_require(route) and not _requires_project_id(route) else []
+    )
+    assert require_protected_offenders == [], (
+        "a require_org()-protected route must never be flagged as a project_id offender"
+    )
+
+
+# ---------------------------------------------------------------------------
+# require_org(action) — authorizes against the caller's ORG-scoped grant,
+# never resolves project_id (spec §require-org-para-endpoints-de-alcance-
+# organizacion).
+# ---------------------------------------------------------------------------
+
+
+def _app_with_require_org(*, action: str, org_role: str | None, sub: str = "user-1") -> FastAPI:
+    """Build a minimal app exercising require_org(action) via TestClient.
+
+    Overrides get_identity_resolver directly (not make_identity_override's
+    passthrough, which never sets org_role) so the resolved identity carries
+    the exact org_role this test wants to exercise.
+    """
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+    from mobeats_kb.api.dependencies.rbac import require_org
+    from mobeats_kb.api.error_handlers import register_exception_handlers
+    from mobeats_kb.ports.identity_port import ResolvedIdentity
+
+    test_app = FastAPI()
+    register_exception_handlers(test_app)
+
+    c = _claims(project_ids=(), roles={})
+    mock_auth = AsyncMock()
+    mock_auth.verify_token.return_value = c
+
+    class _OrgRoleResolver:
+        async def resolve(
+            self, *, email: str, sub: str, iat: int | None, raw: dict[str, Any] | None = None
+        ) -> ResolvedIdentity:
+            del email, sub, iat, raw
+            return ResolvedIdentity(
+                user_id="user-1",
+                org_id=c.org_id,
+                status="active",
+                project_ids=(),
+                roles={},
+                org_role=org_role,
+            )
+
+    @test_app.post("/org-only")
+    async def endpoint(
+        claims: Claims = Depends(require_org(action)),
+    ) -> dict[str, Any]:
+        return {"ok": True, "sub": claims.sub}
+
+    test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = lambda: _OrgRoleResolver()
+    return test_app
+
+
+def test_require_org_authorizes_without_project_id() -> None:
+    """spec api-endpoints §require-org-para-endpoints-de-alcance-organizacion:
+    'require_org autoriza sin mirar project_id'.
+
+    A caller with an org-scoped 'org_admin' grant passes require_org(ADMIN)
+    with NO project_id anywhere in the request — the endpoint declares no
+    {project_id} path param and no project_id body field at all.
+    """
+    app = _app_with_require_org(action=Action.ADMIN, org_role="org_admin")
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post("/org-only", headers=_BEARER)
+    assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+    assert resp.json()["ok"] is True
+
+
+def test_require_org_without_org_grant_raises_403() -> None:
+    """A caller with NO org-scoped grant at all (org_role is None) MUST be
+    refused by require_org(ADMIN) — None maps to Role.NONE (empty
+    permissions), never to an implicit pass.
+    """
+    app = _app_with_require_org(action=Action.ADMIN, org_role=None)
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post("/org-only", headers=_BEARER)
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+    assert "application/problem+json" in resp.headers.get("content-type", "")
+
+
+def test_require_org_with_insufficient_org_role_raises_403() -> None:
+    """An org-scoped 'viewer' grant does NOT satisfy require_org(ADMIN) —
+    the permission matrix is checked exactly like it is for require().
+    """
+    app = _app_with_require_org(action=Action.ADMIN, org_role="viewer")
+    client = TestClient(app, raise_server_exceptions=False)
+    resp = client.post("/org-only", headers=_BEARER)
+    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
 
 
 # ===========================================================================

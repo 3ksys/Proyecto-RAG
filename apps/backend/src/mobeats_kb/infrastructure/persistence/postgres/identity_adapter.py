@@ -115,12 +115,18 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         effective = resolve_effective_grants(
             grants=grants, areas=areas, all_collection_ids=all_collection_ids
         )
+        # org_role comes from the RAW grant row, never from `effective` (design
+        # §7 S3 — see ResolvedIdentity.org_role docstring for why the expanded
+        # map cannot answer "does this user hold an ORG grant"). At most one
+        # `scope_type == 'org'` row exists per user (role_grants_org_uq).
+        org_role = next((g.role for g in grants if g.scope_type == "org"), None)
         return ResolvedIdentity(
             user_id=user_id,
             org_id=org_id,
             status=status,
             project_ids=tuple(effective.keys()),
             roles=effective,
+            org_role=org_role,
         )
 
     async def _lookup(self, email: str) -> tuple[str, str, str, str | None, datetime | None]:

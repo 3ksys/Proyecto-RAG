@@ -177,14 +177,15 @@ Chain strategy: feature-branch-chain
 
 ## Phase 5 — S3: Endpoints de usuarios, guard generalizado, compartir (S3b)
 
-- [ ] 5.1 RED: extender `tests/unit/test_require_dependency.py` para exigir `require` **o**
+- [x] 5.1 RED: extender `tests/unit/test_require_dependency.py` para exigir `require` **o**
   `require_org` en todo endpoint protegido (mutación nombrada: la rama `project_id is None` de
   `api/dependencies/rbac.py:185-188` debe volver a aparecer fail-open y el test debe matarla).
-- [ ] 5.2 GREEN: `require()` → `ForbiddenError` si `project_id is None`; `require_org(action)`
-  contra grant de alcance org; guardián reescrito al invariante real, piso `>= 4` subido.
-- [ ] 5.3 `GET /users` (`require_org(Action.ADMIN)`), `POST /users` (pending + rol),
+- [x] 5.2 GREEN: `require()` → `ForbiddenError` si `project_id is None`; `require_org(action)`
+  contra grant de alcance org; guardián reescrito al invariante real, piso `>= 4` subido (piso real
+  `>= 14` tras 5.3).
+- [x] 5.3 `GET /users` (`require_org(Action.ADMIN)`), `POST /users` (pending + rol),
   `GET /users/directory` (solo autenticado, payload sin `role`/`status`/`idp_subject`).
-- [ ] 5.4 RED: token de `viewer` contra `/users` → 403; contra `/users/directory` → 200 con
+- [x] 5.4 RED: token de `viewer` contra `/users` → 403; contra `/users/directory` → 200 con
   aserción sobre **claves ausentes** (R10).
 - [ ] 5.5 Migración `conversations.shared_by_user_id` (nullable, FK compuesta a `users`).
 - [ ] 5.6 RED: compartir a destinatario **sin** la collection en su conjunto efectivo → rechazo,

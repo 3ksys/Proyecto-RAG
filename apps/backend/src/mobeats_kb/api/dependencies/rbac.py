@@ -1,4 +1,5 @@
-"""RBAC dependency factory — require(Action) (B3.2, design §3, G6).
+"""RBAC dependency factories — require(Action) and require_org(Action) (B3.2,
+design §3, §7 S3, G6).
 
 ``require(action)`` is a dependency FACTORY: it takes a required action and
 returns a FastAPI dependency that composes authentication (B2 get_current_claims)
@@ -6,14 +7,50 @@ with authorization (B2 RbacService) in a single declarative line per endpoint::
 
     claims: Claims = Depends(require(Action.WRITE))
 
-Design decisions (design §3):
+``require_org(action)`` (identity-authz-and-areas, design §7 S3) is the same
+shape for endpoints scoped to the ORGANIZATION rather than a project —
+authorizes against the caller's org-scoped grant and never resolves a
+``project_id``::
+
+    claims: Claims = Depends(require_org(Action.ADMIN))
+
+The generalized invariant this module now enforces: **every protected
+endpoint uses ``require()`` or ``require_org()``** —
+``tests/unit/test_require_dependency.py`` guards it.
+
+Design decisions (design §3, §7 S3):
 - Fail-closed: any failure in auth or RBAC raises a 401/403 exception. NEVER
-  falls through to a default 200.
+  falls through to a default 200. ``require()``'s ``project_id is None``
+  branch is UNCONDITIONALLY fail-closed (S3) — it no longer relies on every
+  caller happening to make ``project_id`` mandatory.
 - project_id resolution: _resolve_project_id reads from the path param
   ``project_id`` if it exists; otherwise from the parsed JSON body.
-  If neither is present the endpoint's Pydantic model validation raises 422
-  BEFORE this dependency is evaluated (Pydantic validates body params before
-  dependency body is executed).
+
+  **CORRECTED ORDERING NOTE (discovered while implementing S3, contradicts
+  the module's OLD claim of "422 antes que RBAC"):** FastAPI's
+  ``solve_dependencies()`` resolves an endpoint's sub-dependencies —
+  including this one — BEFORE it validates the request body against the
+  Pydantic model (``fastapi/dependencies/utils.py``: the ``for sub_dependant
+  in dependant.dependencies`` loop runs before the later
+  ``request_body_to_args`` call). The comment that used to live here claimed
+  the opposite ("Pydantic validates body params before dependency body is
+  executed"), and design §3's "422 antes que RBAC" repeats the same claim.
+  That was ALWAYS the real execution order; it was merely invisible before
+  S3 because the old fail-open branch never raised on ``project_id is
+  None`` — it silently returned claims and let Pydantic's 422 win a race it
+  was never actually running concurrently with. Now that this branch raises
+  unconditionally, a request that omits ``project_id`` entirely from a
+  body-validated endpoint (``/query``, ``/documents/generate``,
+  ``/validate/test-case``) gets **403 fail-closed from require(), not 422
+  from Pydantic** — the dependency never reaches the point where Pydantic
+  would have run. This is a real, narrow behavior change for those three
+  endpoints (previously 422, now 403, for a body that omits the
+  ``project_id`` key specifically) — see
+  ``test_require_missing_project_id_in_body_returns_403_not_422`` and the
+  apply-progress report for identity-authz-and-areas Phase 5 for the full
+  account. It is arguably the SAFER ordering (no request-shape information
+  leaks before authorization), and no existing test outside this one
+  exercised this exact scenario.
 - RbacService is pure (no I/O) → get_rbac_service returns a singleton via
   lru_cache. It is injectable via dependency_overrides in tests.
 
@@ -28,7 +65,7 @@ from functools import lru_cache
 
 from fastapi import Depends, Request
 
-from mobeats_kb.api.middleware.auth import get_current_claims
+from mobeats_kb.api.middleware.auth import get_current_claims, get_current_org_role
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.domain.value_objects.ids import ProjectId
@@ -54,9 +91,13 @@ async def _resolve_project_id(request: Request) -> str | None:
        ``/projects/{project_id}/sources``.
     2. JSON body field ``project_id`` — present on routes like ``/query``,
        ``/documents/generate``, ``/validate/test-case``.
-    3. None — if neither is present the caller handles 422 via Pydantic
-       (the body model declares project_id as required, so Pydantic raises
-       RequestValidationError before this dependency body is even reached).
+    3. None — if neither is present, ``require()`` (design §7 S3) now rejects
+       unconditionally with ``ForbiddenError`` (403) BEFORE Pydantic's body
+       validation ever runs — see the corrected ordering note on the module
+       docstring above. This is NOT the same as Pydantic's 422: a body that
+       merely fails OTHER field validations (wrong type, extra required
+       field) while still carrying a truthy ``project_id`` key reaches
+       Pydantic normally, since this function already returned a value.
     """
     # 1. Path parameter
     path_pid = request.path_params.get("project_id")
@@ -129,24 +170,31 @@ def require(action: str) -> Callable[..., Awaitable[Claims]]:
     ) -> Claims:
         """Inner async dependency — resolves project_id and authorizes.
 
-        SECURITY MODEL (design §3 — "422 antes que RBAC" + guardrail):
-        El ``project_id`` SIEMPRE debe estar presente — del path param
+        SECURITY MODEL (design §7 S3 — fail-closed UNCONDITIONALLY):
+        El ``project_id`` SIEMPRE debe estar presente para un endpoint
+        protegido por ``require()`` — del path param
         (``/projects/{project_id}/...``) o como campo REQUERIDO del body model.
         Cuando falta en el body, FastAPI/Pydantic devuelve 422 (validación del
-        campo requerido) ANTES de ejecutar el handler — el orden correcto del
-        design §3 (validar la forma del request antes de autorizar).
+        campo requerido) ANTES de ejecutar esta dependency — el orden correcto
+        del design §3 (validar la forma del request antes de autorizar).
 
-        ``_resolve_project_id`` devuelve ``None`` SÓLO cuando el body no trae la
-        key (caso que Pydantic ya convierte en 422) — por eso NO se lanza aquí:
-        hacerlo degradaría ese 422 a un 403 confuso. El caso ``project_id=""``
-        (falsy) sí se rechaza con 403 en ``_resolve_project_id`` (evita el 500
-        de ``ProjectId("")``).
+        ``_resolve_project_id`` devuelve ``None`` cuando el body no trae la key
+        (caso que Pydantic normalmente ya convirtió en 422 para un endpoint bien
+        formado) O cuando el endpoint simplemente no tiene ningún project_id que
+        resolver. **Previamente** esta rama hacía ``return claims`` sin llamar
+        ``rbac.authorize`` — fail-OPEN, cerrado solo por el guardrail de abajo,
+        nunca por esta función. S3 agrega endpoints de alcance ORG (``GET
+        /users``, sin project_id en ningún lado), así que "inalcanzable hoy"
+        deja de ser cierto en el momento en que existen. Ahora ``project_id is
+        None`` lanza ``ForbiddenError`` INCONDICIONALMENTE, sin excepción: un
+        endpoint que necesita alcance de organización usa ``require_org()``,
+        nunca ``require()`` con project_id opcional.
 
-        La garantía fail-closed NO descansa en esta rama: descansa en el
-        GUARDRAIL ``test_no_protected_endpoint_allows_optional_project_id``, que
-        falla si CUALQUIER endpoint protegido no exige project_id (path o body
-        requerido). Así, un endpoint futuro con project_id opcional —el único
-        caso donde ``None`` llegaría a un handler sin RBAC— NO puede mergearse.
+        El GUARDRAIL ``test_no_protected_endpoint_allows_optional_project_id``
+        sigue existiendo y sigue fallando si CUALQUIER endpoint protegido por
+        ``require()`` no exige project_id (path o body requerido) — pero ya no
+        es la ÚNICA capa: es defensa en profundidad sobre una función que ahora
+        también es fail-closed por sí misma.
 
         EMPTY-``sub`` GUARD (conversation-domain-backend, design Decision 6).
         Rejected HERE, before ``rbac.authorize`` and therefore before any
@@ -179,12 +227,73 @@ def require(action: str) -> Callable[..., Awaitable[Claims]]:
             raise ForbiddenError("Forbidden")
 
         project_id = await _resolve_project_id(request)
-        if project_id is not None:
-            # Raises ForbiddenError (→ 403 via error handler) on authorization failure.
-            rbac.authorize(claims, action, ProjectId(project_id))
-        # project_id is None ⟹ body sin la key requerida ⟹ Pydantic ya emitió 422
-        # (design §3). El guardrail test garantiza que ningún endpoint protegido
-        # permita project_id opcional, así esta rama nunca alcanza un handler sin RBAC.
+        if project_id is None:
+            # identity-authz-and-areas (design §7 S3): this branch used to
+            # `return claims` — fail-OPEN, reachable only because every
+            # endpoint using require() happened to make project_id mandatory
+            # (path param or required body field), enforced by the guardrail
+            # test rather than by this function itself. S3 adds endpoints
+            # scoped to the ORG (no project_id anywhere), so "inalcanzable
+            # hoy" stops being true the moment they exist. require() is now
+            # fail-closed UNCONDITIONALLY: no project_id means no project-scoped
+            # authorization decision was made, so this MUST reject — never
+            # fall through to a handler with unauthorized claims. An endpoint
+            # with no project in scope belongs on require_org(), not require().
+            raise ForbiddenError("Forbidden")
+        # Raises ForbiddenError (→ 403 via error handler) on authorization failure.
+        rbac.authorize(claims, action, ProjectId(project_id))
+        return claims
+
+    return _dep
+
+
+def require_org(action: str) -> Callable[..., Awaitable[Claims]]:
+    """Dependency factory: authorize against the caller's ORG-scoped grant.
+
+    Usage::
+
+        @router.get("/users")
+        async def list_users(
+            claims: Claims = Depends(require_org(Action.ADMIN)),
+        ) -> ...:
+            ...
+
+    Unlike ``require(action)``, this dependency MUST NOT resolve or require a
+    ``project_id`` anywhere in the request — it exists precisely for
+    endpoints that have no collection/project in scope at all (design §7 S3,
+    spec api-endpoints §require-org-para-endpoints-de-alcance-organizacion).
+    Every endpoint protected by this change MUST use ``require()`` **or**
+    ``require_org()`` — never neither (the generalized guardrail,
+    ``tests/unit/test_require_dependency.py``, enforces this invariant).
+
+    The returned dependency ``_dep``:
+    1. Resolves ``Claims`` via ``get_current_claims`` (401 on missing/invalid token).
+    2. Resolves the caller's org-scoped role via ``get_current_org_role``.
+    3. Calls ``rbac.authorize_org(org_role, action)`` — raises ForbiddenError
+       (→ 403) if the caller holds no org-scoped grant, or the grant's role
+       lacks the permission.
+    4. Returns the verified ``Claims`` to the endpoint handler.
+
+    FAIL-CLOSED, same posture as ``require()``: an empty ``claims.sub`` is
+    rejected before authorization is even attempted (same edge guard,
+    documented at length on ``require()`` above — it applies equally here).
+
+    Args:
+        action: One of ``Action.READ``, ``Action.WRITE``, ``Action.DELETE``,
+            ``Action.ADMIN`` (from ``application.services.rbac``).
+
+    Returns:
+        An async FastAPI dependency that resolves to ``Claims``.
+    """
+
+    async def _dep(
+        claims: Claims = Depends(get_current_claims),
+        org_role: str | None = Depends(get_current_org_role),
+        rbac: RbacService = Depends(get_rbac_service),
+    ) -> Claims:
+        if not claims.sub:
+            raise ForbiddenError("Forbidden")
+        rbac.authorize_org(org_role, action)
         return claims
 
     return _dep
