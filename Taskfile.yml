@@ -193,6 +193,18 @@ tasks:
   demo:up:
     desc: "Demo local con frontend funcional (login): build frontend localhost + deploy + port-forwards"
     cmds:
+      # 0) Build de la imagen del API desde el arbol ACTUAL.
+      #
+      #    POR QUE ESTO EXISTE, y es el defecto mas caro que encontro un smoke test:
+      #    hasta 2026-08-24 NADA en el repo construia `api:local` — ni esta tarea ni
+      #    `demo-bootstrap.ps1`, que solo hacian el frontend. Y el chart la consume con
+      #    `pullPolicy: Never`, asi que el pod usa la que haya en Docker. La que habia era
+      #    de DOS MESES antes.
+      #
+      #    Consecuencia: un smoke test del backend corria contra codigo viejo y PASABA sin
+      #    probar nada de lo que se acababa de escribir. Un falso verde silencioso, que es
+      #    peor que un rojo. Construir las dos imagenes hace imposible ese error.
+      - docker build -t git.mobeats.com.ar:5050/mobeatsproducts/ai-knowledgebase/api:local apps/backend
       # 1) Build de la imagen del frontend con los NEXT_PUBLIC_* localhost horneados en build-time
       - docker build -t git.mobeats.com.ar:5050/mobeatsproducts/ai-knowledgebase/frontend:local --build-arg NEXT_PUBLIC_OIDC_ISSUER=http://localhost:8080/realms/mobeats --build-arg NEXT_PUBLIC_API_URL=http://localhost:8000 --build-arg NEXT_PUBLIC_OIDC_REDIRECT_URI=http://localhost:3000/auth/callback --build-arg NEXT_PUBLIC_OIDC_CLIENT_ID=mobeats-frontend apps/frontend
       - helm dependency update {{.CHART}}
