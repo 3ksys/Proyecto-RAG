@@ -96,6 +96,10 @@ ya llega solo: `duration_ms`, `subagent_tokens` y `tool_uses` vienen en la notif
 que terminó. No hay que instrumentar nada, solo escribir la fila. Formato y consulta en
 `openspec/metrics/README.md`.
 
+La fila MUST llevar **modelo y `effort`**. Sin los dos, un ciclo más lento no se puede atribuir al
+modelo, al effort o al trabajo: hubo 82 filas registrando el modelo y ninguna el effort, y el effort
+es el dial más caro de los dos.
+
 **La fila la escribe SIEMPRE el orquestador, nunca el agente.** Un agente NO PUEDE ver su propio
 wall clock ni su consumo de tokens: ese dato solo existe en la notificación. Cuando se le pidió que
 la escribiera, declaró **76 min contra 55,2 medidos** — 38% de sobredeclaración — y todas las

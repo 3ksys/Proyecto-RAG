@@ -9,12 +9,26 @@ costo dominante.
 ## Formato
 
 ```json
-{"change":"...","date":"YYYY-MM-DD","lane":"chico|medio|grande","phase":"explore|propose|spec|design|tasks|apply|review|correction|verify|archive","agent":"...","wall_clock_min":0.0,"subagent_tokens":0,"tool_uses":0,"note":"..."}
+{"change":"...","date":"YYYY-MM-DD","lane":"chico|medio|grande","phase":"explore|propose|spec|design|tasks|apply|review|correction|verify|archive","agent":"...","effort":"low|medium|high|xhigh","wall_clock_min":0.0,"subagent_tokens":0,"tool_uses":0,"note":"..."}
 ```
 
 - `wall_clock_min` — de `duration_ms` de la notificación del agente, dividido 60000.
 - `lane` — el carril del cambio según `CLAUDE.md` (`process_lanes` en `openspec/config.yaml`).
+- `agent` — rol y **modelo**, porque sin el modelo la comparación entre fases no es atribuible.
+- `effort` — el reasoning effort de esa ejecución. **Agregado el 2026-08-24; las 82 filas anteriores
+  no lo tienen**, así que cualquier consulta que lo use debe tratar su ausencia como desconocido y
+  no como un valor por defecto.
 - `note` — para qué sirvió la fase, no qué hizo. Lo que importa después es el rendimiento.
+
+### Por qué `effort` y no solo el modelo
+
+Es probablemente el dial más caro de los dos, y era el único sin instrumentar. Las reglas globales
+dicen que `xhigh` en implementación rutinaria es la mayor fuente de lentitud evitable — pero con 82
+filas registrando el modelo y ninguna el effort, un ciclo más lento no se podía atribuir a uno, al
+otro, o al trabajo. Registrar el modelo sin el effort deja la mitad de la respuesta afuera.
+
+**La escribe siempre el orquestador, nunca el agente**, por lo mismo que el resto de la fila: un
+agente no ve su propio wall clock ni su consumo, y cuando se le pidió la fila sobredeclaró 38%.
 
 ## Por qué JSONL y no una tabla markdown
 
