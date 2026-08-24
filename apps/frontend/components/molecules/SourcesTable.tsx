@@ -2,114 +2,368 @@
  * SourcesTable.tsx — Pure presentation molecule.
  *
  * Figma migration ledger C.1 ("Gestion de fuentes - page",
- * openspec/metrics/figma-migration-ledger.json batch C). Wraps the Figma
- * table's header row (Documento/Proyecto/Fragmentos/Sincronizacion/Estado —
- * the verified column mapping recorded in `SourceTableRow.tsx`, not
- * re-litigated here) around one `SourceTableRow` per source, using the new
- * `components/ui/table` primitive (this batch's first real `<table>`).
+ * openspec/metrics/figma-migration-ledger.json batch C), NORMALIZED to one
+ * fact per column and then given per-column sort and filter controls by
+ * `sources-table-column-normalization-and-sorting`. Wraps the header
+ * (Documento/Formato/Proyecto/Fragmentos/Tipo/Estado/Sincronizacion) around
+ * one `SourceTableRow` per source, using the `components/ui/table` primitive.
+ *
+ * This component owns the CONTROLS, never the ordering: it renders exactly the
+ * rows it is handed and reports a new view state upward. The
+ * filter -> sort -> paginate pipeline those controls drive lives in
+ * `SourcesTableSection`, which is the only place that sees the unpaginated
+ * set — the split exists so the header can never be the thing that decides
+ * what a page contains.
+ *
+ * COLUMNS ARE A TABLE, NOT HAND-WRITTEN JSX (`COLUMNS` below). The header has
+ * TWO rows now — labels plus filter controls — and writing 8 cells twice by
+ * hand is how the two rows end up with different lengths, which silently
+ * misaligns every filter under the wrong column. Deriving both rows from one
+ * list makes that impossible rather than merely unlikely.
  *
  * Widths mirror `SourceTableRow.tsx`'s own `<td>` widths exactly (flex-1 /
- * auto / 300px / 150px / 250px / 150px), verified against the Figma header
- * cells (`939:22432`..`939:22434`) at those same widths. Header border uses
+ * auto / 300px / 150px / 150px / 150px / 150px / 72px). Header border uses
  * `border-border` (Outline Variant role) — the Figma header cells use that
  * role, while the DATA rows use Surface Variant (`border-muted`, already
  * implemented in `SourceTableRow.tsx`); the two are deliberately different
  * colours in the source design, not an inconsistency to "fix".
  *
- * DEVIATION FROM THE FIGMA DESIGN — "Formato" header (product addition):
- * see `SourceTableRow.tsx`'s module docstring for the full rationale. The
- * Figma frame (932:22366) has exactly 5 columns; this header is a 6th,
- * requested by the user during the dev smoke test, placed right after
- * "Documento" to mirror the cell placement in `SourceTableRow.tsx`.
+ * DEVIATION FROM THE FIGMA DESIGN — now LARGER and DELIBERATE. The frame
+ * (932:22366) has exactly 5 columns and no sort or filter affordance at all;
+ * this header renders 7 columns (8 with "Acciones") plus controls. The full
+ * rationale for both column additions ("Formato" as a product addition, and
+ * the "Tipo"/"Estado" split that retired the old two-chip "Sincronización"
+ * cell) lives in `SourceTableRow.tsx`'s module docstring and is not
+ * re-litigated here. None of it is a fidelity debt waiting to be closed.
  *
  * ANTI-REGRESSION "Acciones" column: see `SourceTableRow.tsx`'s module
  * docstring. Rendered ONLY when `onRequestDelete` is supplied — absent
- * otherwise, so the common (no DELETE permission) case renders the
- * Figma-5-columns-plus-Formato 6 columns.
+ * otherwise, so the common (no DELETE permission) case renders 7 columns.
  *
- * Empty-after-filter state: renders the table SHELL (headers) with a single
- * full-width message row rather than an empty `<tbody>` — this is DIFFERENT
- * from `SourcesPanel`'s "zero sources fetched at all" placeholder (which
- * replaces the whole panel, including headers, and is unchanged/inherited
- * here); this one is specifically "the fetched list is non-empty but the
- * current search/status filter matches nothing".
+ * Empty-after-filter state: renders the table SHELL (headers and controls)
+ * with a single full-width message row rather than an empty `<tbody>` — this
+ * is DIFFERENT from `SourcesPanel`'s "zero sources fetched at all"
+ * placeholder (which replaces the whole panel, including headers, and is
+ * unchanged/inherited here); this one is specifically "the fetched list is
+ * non-empty but the current filters match nothing". Keeping the controls
+ * mounted matters: they are the only way back out of a filter that matched
+ * nothing.
  *
  * PURE: no hooks, no store reads, no HTTP calls — mirrors SourceList.tsx's
  * own documented contract.
+ *
+ * Spec requirements: tabla-de-fuentes-una-columna-un-hecho,
+ * orden-de-columna-solo-donde-ordenar-significa-algo,
+ * filtro-por-columna-conjuntos-cerrados-con-dropdown
  */
 
+import { ChevronDown, ChevronUp, ChevronsUpDown } from "lucide-react";
 import { Table, TableHeader, TableBody, TableRow, TableHead } from "@/components/ui/table";
 import { SourceTableRow } from "@/components/molecules/SourceTableRow";
-import type { SourceSummary } from "@/types/api";
+import { toggleSourcesSort, type SourcesViewState } from "@/lib/sourcesView";
+import type { SourceSortKey } from "@/lib/sourcesSort";
+import type { SourceFilterOptions } from "@/lib/sourcesFilter";
+import type { SourceSummary, SourceStatus, SourceType } from "@/types/api";
+
+// ---------------------------------------------------------------------------
+// Column table — the single source of truth for BOTH header rows
+// ---------------------------------------------------------------------------
+
+/**
+ * Which control, if any, the column's filter cell renders. `"none"` is spelled
+ * out rather than left implicit so every column has to state its answer.
+ */
+type ColumnFilterKind = "none" | "name" | "format" | "type" | "status";
+
+interface SourceColumnDef {
+  label: string;
+  /** `null` = no sort control at all. See each entry's comment for why. */
+  sortKey: SourceSortKey | null;
+  filter: ColumnFilterKind;
+  /** Width + alignment, mirroring `SourceTableRow.tsx`'s matching `<td>`. */
+  className: string;
+}
+
+const LEFT_ALIGNED = "px-4 py-[18px] text-left text-sm";
+const CENTERED = "px-4 py-[18px] text-center text-sm";
+
+const COLUMNS: SourceColumnDef[] = [
+  // The only genuinely open-ended column, so the only one with a text box.
+  { label: "Documento", sortKey: "name", filter: "name", className: LEFT_ALIGNED },
+  // Closed set: a text box would invite typing "PDF" and matching nothing,
+  // because the value is the label "PDF Document".
+  { label: "Formato", sortKey: "format_label", filter: "format", className: LEFT_ALIGNED },
+  // NOT sortable and NOT filterable: `GET /projects/{project_id}/sources` is
+  // scoped to ONE project by path, so this cell holds the SAME value in every
+  // row. A control here would advertise capability it does not have.
+  { label: "Proyecto", sortKey: null, filter: "none", className: `w-[300px] ${CENTERED}` },
+  // Sortable, but deliberately NOT filterable: a numeric range is two more
+  // inputs for a need nobody stated, and sorting already answers "which are
+  // the biggest".
+  { label: "Fragmentos", sortKey: "chunk_count", filter: "none", className: `w-[150px] ${CENTERED}` },
+  { label: "Tipo", sortKey: "type", filter: "type", className: `w-[150px] ${CENTERED}` },
+  // This is the field the status filter has always filtered — it just used to
+  // be displayed under the "Sincronización" header and controlled from the
+  // toolbar. Both halves now live here.
+  { label: "Estado", sortKey: "status", filter: "status", className: `w-[150px] ${CENTERED}` },
+  // NOT sortable and NOT filterable: this column holds a Switch with no
+  // backing field anywhere in the backend (`sources.py` has exactly 5 routes,
+  // none of them a sync/resync). Sorting rows by a control that has no state
+  // is sorting by nothing.
+  { label: "Sincronización", sortKey: null, filter: "none", className: `w-[150px] ${CENTERED}` },
+];
+
+/** NOT sortable and NOT filterable: not data. Appended only when the role allows delete. */
+const ACTIONS_COLUMN: SourceColumnDef = {
+  label: "Acciones",
+  sortKey: null,
+  filter: "none",
+  className: `w-[72px] ${CENTERED}`,
+};
+
+// ---------------------------------------------------------------------------
+// Header controls
+// ---------------------------------------------------------------------------
+
+/**
+ * Shared geometry/typography for the four filter controls. The BACKGROUND is
+ * deliberately NOT in here: `tests/unit/native-control-themed-background.test.ts`
+ * is a TEXTUAL scan of each opening tag, so a `bg-*` hidden behind a constant
+ * is invisible to it and the control reads as having no resting-state
+ * background at all. That guard exists because a native control with no
+ * background falls back to the browser's white UA box on a dark screen, so it
+ * is right to insist the class be visible on the tag itself — `bg-background`
+ * is written inline on all four below.
+ */
+const CONTROL_CLASSES =
+  "rounded-md border border-input px-2 py-1 text-sm font-normal text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring";
+
+interface SortControlProps {
+  column: SourceColumnDef & { sortKey: SourceSortKey };
+  view: SourcesViewState;
+  onViewChange: (next: SourcesViewState) => void;
+}
+
+/**
+ * SortControl — a real `<button>` INSIDE the `<th>`, never an `onClick` on the
+ * `<th>` itself: a header cell is neither focusable nor keyboard-activatable,
+ * so a handler there leaves the column unreachable without a mouse.
+ *
+ * The accessible name is just the column label; the DIRECTION is announced by
+ * `aria-sort` on the `<th>` (the W3C table-sorting pattern), so the button's
+ * name stays stable instead of changing under the user between presses. The
+ * chevron is `aria-hidden` — it duplicates `aria-sort` for sighted readers and
+ * would otherwise contribute noise to the name.
+ */
+function SortControl({ column, view, onViewChange }: SortControlProps) {
+  const isActive = view.sortKey === column.sortKey;
+  const Icon = !isActive ? ChevronsUpDown : view.sortDirection === "asc" ? ChevronUp : ChevronDown;
+
+  return (
+    <button
+      type="button"
+      onClick={() => onViewChange(toggleSourcesSort(view, column.sortKey))}
+      className="inline-flex items-center gap-1 rounded-md focus:outline-none focus:ring-2 focus:ring-ring"
+    >
+      {column.label}
+      <Icon
+        className={isActive ? "size-4 text-foreground" : "size-4 text-muted-foreground"}
+        aria-hidden="true"
+      />
+    </button>
+  );
+}
+
+interface ColumnFilterProps {
+  column: SourceColumnDef;
+  view: SourcesViewState;
+  onViewChange: (next: SourcesViewState) => void;
+  filterOptions: SourceFilterOptions;
+}
+
+/**
+ * ColumnFilter — one control per column that has one, `null` for the rest.
+ *
+ * Closed sets get a `<select>`; only "Documento" gets a text box. Every option
+ * list is DERIVED (by `SourcesTableSection`) from the unfiltered rows, so no
+ * option here can ever match zero rows.
+ *
+ * Every native control carries an unconditional `bg-background`: a form
+ * control with no resting-state background falls back to the browser's
+ * user-agent white box, which is a white box on a dark screen here. Guarded by
+ * `tests/unit/native-control-themed-background.test.ts`.
+ */
+function ColumnFilter({ column, view, onViewChange, filterOptions }: ColumnFilterProps) {
+  if (column.filter === "none") return null;
+
+  if (column.filter === "name") {
+    return (
+      <input
+        type="text"
+        value={view.name}
+        onChange={(e) => onViewChange({ ...view, name: e.target.value })}
+        aria-label={`Filtrar por ${column.label}`}
+        placeholder="Filtrar"
+        className={`w-full bg-background ${CONTROL_CLASSES}`}
+      />
+    );
+  }
+
+  if (column.filter === "format") {
+    return (
+      <select
+        value={view.format}
+        onChange={(e) => onViewChange({ ...view, format: e.target.value })}
+        aria-label={`Filtrar por ${column.label}`}
+        className={`w-full bg-background ${CONTROL_CLASSES}`}
+      >
+        <option value="all">Todos</option>
+        {filterOptions.formats.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    );
+  }
+
+  if (column.filter === "type") {
+    return (
+      <select
+        value={view.type}
+        onChange={(e) =>
+          onViewChange({
+            ...view,
+            type: e.target.value === "all" ? "all" : (e.target.value as SourceType),
+          })
+        }
+        aria-label={`Filtrar por ${column.label}`}
+        className={`w-full bg-background ${CONTROL_CLASSES}`}
+      >
+        <option value="all">Todos</option>
+        {filterOptions.types.map((option) => (
+          <option key={option.value} value={option.value}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+    );
+  }
+
+  return (
+    <select
+      value={view.status}
+      onChange={(e) =>
+        onViewChange({
+          ...view,
+          status: e.target.value === "all" ? "all" : (e.target.value as SourceStatus),
+        })
+      }
+      aria-label={`Filtrar por ${column.label}`}
+      className={`w-full bg-background ${CONTROL_CLASSES}`}
+    >
+      <option value="all">Todos</option>
+      {filterOptions.statuses.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/**
+ * `aria-sort` belongs ONLY on a column that can actually be sorted. Emitting
+ * `"none"` on an unsortable column would announce "sortable, just not active"
+ * — the opposite of the truth — so those cells get no attribute at all.
+ */
+function ariaSortFor(column: SourceColumnDef, view: SourcesViewState) {
+  if (column.sortKey === null) return undefined;
+  if (view.sortKey !== column.sortKey) return "none" as const;
+  return view.sortDirection === "asc" ? ("ascending" as const) : ("descending" as const);
+}
+
+// ---------------------------------------------------------------------------
+// SourcesTable
+// ---------------------------------------------------------------------------
 
 export interface SourcesTableProps {
-  /** Already filtered + paginated — this component renders exactly what it is given. */
+  /** Already filtered + sorted + paginated — this component renders exactly what it is given. */
   sources: SourceSummary[];
   /** The display name of the ONE project every row belongs to — see SourceTableRow.tsx. */
   projectName: string;
+  /** Filters + sort as one object, so this never grows a prop per control. */
+  view: SourcesViewState;
+  /** Called with the COMPLETE next view state; the caller also resets the page. */
+  onViewChange: (next: SourcesViewState) => void;
+  /** Derived from the UNFILTERED rows by the caller — see `deriveSourceFilterOptions`. */
+  filterOptions: SourceFilterOptions;
   /**
    * Optional. When supplied, every row gets a delete button wired to it (see
    * `SourceTableRow.tsx`'s ANTI-REGRESSION note) and the header grows an
-   * "Acciones" column. Omit it to render the Figma-exact 5 columns.
+   * "Acciones" column. Omit it to render the 7 base columns.
    */
   onRequestDelete?: (sourceId: string) => void;
 }
 
-export function SourcesTable({ sources, projectName, onRequestDelete }: SourcesTableProps) {
-  const columnCount = onRequestDelete ? 7 : 6;
+export function SourcesTable({
+  sources,
+  projectName,
+  view,
+  onViewChange,
+  filterOptions,
+  onRequestDelete,
+}: SourcesTableProps) {
+  const columns = onRequestDelete ? [...COLUMNS, ACTIONS_COLUMN] : COLUMNS;
 
   return (
     <div className="w-full overflow-hidden rounded-lg shadow-m3-1">
       <Table>
         <TableHeader>
           <TableRow>
-            <TableHead scope="col" className="border-b border-border px-4 py-[18px] text-left text-sm">
-              Documento
-            </TableHead>
-            {/* Formato — product addition, NOT a Figma column. See module
-                docstring's DEVIATION note. */}
-            <TableHead scope="col" className="border-b border-border px-4 py-[18px] text-left text-sm">
-              Formato
-            </TableHead>
-            <TableHead
-              scope="col"
-              className="w-[300px] border-b border-border px-4 py-[18px] text-center text-sm"
-            >
-              Proyecto
-            </TableHead>
-            <TableHead
-              scope="col"
-              className="w-[150px] border-b border-border px-4 py-[18px] text-center text-sm"
-            >
-              Fragmentos
-            </TableHead>
-            <TableHead
-              scope="col"
-              className="w-[250px] border-b border-border px-4 py-[18px] text-center text-sm"
-            >
-              Sincronización
-            </TableHead>
-            <TableHead
-              scope="col"
-              className="w-[150px] border-b border-border px-4 py-[18px] text-center text-sm"
-            >
-              Estado
-            </TableHead>
-            {onRequestDelete && (
+            {columns.map((column) => (
               <TableHead
+                key={column.label}
                 scope="col"
-                className="w-[72px] border-b border-border px-4 py-[18px] text-center text-sm"
+                aria-sort={ariaSortFor(column, view)}
+                className={`border-b border-border ${column.className}`}
               >
-                Acciones
+                {column.sortKey === null ? (
+                  column.label
+                ) : (
+                  <SortControl
+                    column={{ ...column, sortKey: column.sortKey }}
+                    view={view}
+                    onViewChange={onViewChange}
+                  />
+                )}
               </TableHead>
-            )}
+            ))}
+          </TableRow>
+          {/*
+            The filter row uses `<td>`, not `<th>`: a second row of column
+            headers would double every `columnheader` in the accessibility
+            tree and in `getAllByRole("columnheader")`, making "the 8 headers"
+            read as 16 to a screen reader walking the table.
+          */}
+          <TableRow>
+            {columns.map((column) => (
+              <td key={column.label} className="border-b border-border px-4 pb-3 align-top">
+                <ColumnFilter
+                  column={column}
+                  view={view}
+                  onViewChange={onViewChange}
+                  filterOptions={filterOptions}
+                />
+              </td>
+            ))}
           </TableRow>
         </TableHeader>
         <TableBody>
           {sources.length === 0 ? (
             <TableRow data-testid="sources-table-empty-row">
               <td
-                colSpan={columnCount}
+                colSpan={columns.length}
                 className="p-8 text-center text-sm text-muted-foreground"
               >
                 No se encontraron fuentes con los filtros aplicados.

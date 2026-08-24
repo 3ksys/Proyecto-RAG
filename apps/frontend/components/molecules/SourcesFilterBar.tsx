@@ -3,20 +3,35 @@
  *
  * Figma migration ledger C.1 ("Gestion de fuentes - page",
  * openspec/metrics/figma-migration-ledger.json batch C). The left-hand
- * filter group (search + Proyecto + Estado) plus the "Nueva fuente" button,
+ * control group (global search + Proyecto) plus the "Nueva fuente" button,
  * mirroring the Figma row (node `1882:20425`, `justify-between`).
+ *
+ * CHANGED by `sources-table-column-normalization-and-sorting`, two moves that
+ * both remove an inconsistency rather than add a feature:
+ *
+ *   1. The "Estado" dropdown MOVED OUT of this toolbar into the table's
+ *      "Estado" column. Two controls filtering one field is two sources of
+ *      truth for one piece of state — the exact shape behind the bugs this
+ *      page already paid for. `SourcesFilterBar.test.tsx` now asserts its
+ *      ABSENCE, so it cannot creep back silently.
+ *   2. The search box became GLOBAL — it matches the name plus the format,
+ *      type and status labels. Name-only would have made it an exact
+ *      duplicate of the new "Documento" column filter, so the copy and the
+ *      `aria-label` say "todas las columnas" instead of "por nombre".
+ *
+ * Spec requirement: un-solo-control-por-campo-filtrado
  *
  * CORRECTION to the original briefing, verified directly against the design
  * context dump (not re-guessed): there is NO standalone "Todos" filter chip.
  * The frame has exactly 2 dropdown "Text field" controls — "Proyecto"
  * (node 939:22932) and "Estado" (node 939:22948) — each independently
  * showing "Todos" as ITS OWN current value (i.e. "no filter" for that one
- * dimension), plus a THIRD control the briefing never mentioned: a
- * "Buscar por nombre" search box (node 939:22428, leading icon, a
- * `Placeholder text container` at `opacity-50` — placeholder text, not a
- * floating label). Implemented here because it is real, visible design
- * content and, like the Estado filter, purely client-side over data already
- * fetched — omitting it would silently drop a rendered control.
+ * dimension), plus a THIRD control the briefing never mentioned: a search box
+ * (node 939:22428, leading icon, a `Placeholder text container` at
+ * `opacity-50` — placeholder text, not a floating label). The search box is
+ * implemented here because it is real, visible design content, purely
+ * client-side over data already fetched; the frame's "Estado" dropdown now
+ * lives in the table column instead (see above).
  *
  * "Proyecto" dropdown: reuses `ProjectSelector` UNCHANGED (pure, already
  * tested, `ProjectSelector.test.tsx` is one of the 8 pinned files). Renders
@@ -27,11 +42,6 @@
  * own selector), and reusing it here is strictly more honest than a control
  * that looks like a filter but does nothing.
  *
- * "Estado" dropdown: a plain `<select>` (no equivalent primitive exists
- * yet) with "Todos" + the 5 real `SourceStatus` values, labelled via
- * `getStatusConfig` (SourceList.tsx's single source of truth for that
- * mapping — not duplicated a third time).
- *
  * "Nueva fuente" button: `bg-accent text-accent-foreground` — this repo
  * labels `--accent` as M3 "Secondary" and `--secondary` as M3 "Secondary
  * Container" (see app/globals.css's header); the Figma frame's button uses
@@ -39,28 +49,24 @@
  * `--accent-foreground` here, NOT `--secondary` despite the token's name.
  *
  * PURE: no hooks, no store reads, no HTTP calls. `onProjectSelect` /
- * `onStatusFilterChange` / `onSearchChange` / `onNewSourceClick` are all
- * caller-supplied callbacks — this component owns no state.
+ * `onSearchChange` / `onNewSourceClick` are all caller-supplied callbacks —
+ * this component owns no state.
  */
 
 import { Plus, Search } from "lucide-react";
 import { ProjectSelector } from "@/components/molecules/ProjectSelector";
-import { getStatusConfig } from "@/components/molecules/SourceList";
-import type { SourceStatus } from "@/types/api";
 
-const ALL_STATUSES: SourceStatus[] = [
-  "completed",
-  "failed",
-  "processing",
-  "queued",
-  "pending_transcription",
-];
+/**
+ * The one place this copy is written. It is BOTH the placeholder and the
+ * `aria-label`, so a screen-reader user and a sighted user are told the same
+ * thing about what the box searches.
+ */
+const GLOBAL_SEARCH_LABEL = "Buscar en todas las columnas";
 
 export interface SourcesFilterBarProps {
+  /** The GLOBAL search term — matches name, format, type and status labels. */
   searchValue: string;
   onSearchChange: (value: string) => void;
-  statusFilter: SourceStatus | "all";
-  onStatusFilterChange: (value: SourceStatus | "all") => void;
   projectIds: string[];
   activeProjectId: string | null;
   projectNames?: Record<string, string>;
@@ -71,8 +77,6 @@ export interface SourcesFilterBarProps {
 export function SourcesFilterBar({
   searchValue,
   onSearchChange,
-  statusFilter,
-  onStatusFilterChange,
   projectIds,
   activeProjectId,
   projectNames,
@@ -82,8 +86,9 @@ export function SourcesFilterBar({
   return (
     <div className="flex items-center justify-between gap-6">
       <div className="flex flex-wrap items-end gap-6">
-        {/* Buscar por nombre — client-side name search, not in the original briefing
-            (see module docstring's CORRECTION note). */}
+        {/* GLOBAL search — matches every text column (name + format/type/status
+            labels), so it is not a duplicate of the "Documento" column filter.
+            Client-side over the already-fetched list. */}
         <div className="relative flex h-[50px] w-[280px] items-center">
           <Search
             className="pointer-events-none absolute left-3 size-5 text-muted-foreground"
@@ -93,8 +98,8 @@ export function SourcesFilterBar({
             type="text"
             value={searchValue}
             onChange={(e) => onSearchChange(e.target.value)}
-            placeholder="Buscar por nombre"
-            aria-label="Buscar por nombre"
+            placeholder={GLOBAL_SEARCH_LABEL}
+            aria-label={GLOBAL_SEARCH_LABEL}
             className="h-full w-full rounded-md border border-input bg-background pl-10 pr-3 text-sm text-foreground focus:border-ring focus:outline-none focus:ring-1 focus:ring-ring"
           />
         </div>
@@ -110,30 +115,8 @@ export function SourcesFilterBar({
           />
         </div>
 
-        {/* Estado — client-side status filter over the already-fetched list. */}
-        <div className="flex flex-col gap-1">
-          <label htmlFor="sources-filter-status" className="text-xs text-muted-foreground">
-            Estado
-          </label>
-          <select
-            id="sources-filter-status"
-            aria-label="Estado"
-            value={statusFilter}
-            onChange={(e) =>
-              onStatusFilterChange(
-                e.target.value === "all" ? "all" : (e.target.value as SourceStatus)
-              )
-            }
-            className="rounded-md border border-input bg-background px-3 py-1.5 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-          >
-            <option value="all">Todos</option>
-            {ALL_STATUSES.map((status) => (
-              <option key={status} value={status}>
-                {getStatusConfig(status).label}
-              </option>
-            ))}
-          </select>
-        </div>
+        {/* NO "Estado" dropdown here — it lives in the table's own "Estado"
+            column now. See the module docstring: one control per field. */}
       </div>
 
       <button

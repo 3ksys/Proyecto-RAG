@@ -10,7 +10,7 @@ import { SourcesTableSection } from "@/components/molecules/SourcesTableSection"
 import { SourcesPanel } from "@/components/organisms/SourcesPanel";
 import { CreateSourceModal } from "@/components/organisms/CreateSourceModal";
 import { DEFAULT_PAGE_SIZE } from "@/lib/pagination";
-import type { SourceStatus } from "@/types/api";
+import { DEFAULT_SOURCES_VIEW, type SourcesViewState } from "@/lib/sourcesView";
 
 /**
  * Sources management page — Figma migration ledger C.1 ("Gestion de
@@ -47,7 +47,15 @@ import type { SourceStatus } from "@/types/api";
  *     decorative disabled field — switching projects is real, already-
  *     shipped capability, not an invented one.
  *   - "Estado": CAN work -> a real client-side filter on `.status`
- *     (lib/sourcesFilter.ts).
+ *     (lib/sourcesFilter.ts), owned by the "Estado" COLUMN since
+ *     `sources-table-column-normalization-and-sorting` moved it out of the
+ *     toolbar (one control per field).
+ *   - Sorting and per-column filtering: no ordering or filtering params
+ *     exist either -> both are pure client-side over the fully-loaded set
+ *     (lib/sourcesSort.ts, lib/sourcesFilter.ts). That is the ONLY reason a
+ *     sort header here cannot lie; see `lib/sourcesSort.ts`'s scaling
+ *     boundary note for what has to change if a project ever holds thousands
+ *     of sources.
  *
  * Anti-regression: the page it replaces supports deleting a source
  * (RBAC-gated). The Figma table row has no delete affordance at all —
@@ -86,8 +94,10 @@ function SourcesPageContent() {
     ? projectNames[activeProjectId] ?? activeProjectId
     : "—";
 
-  const [searchTerm, setSearchTerm] = useState("");
-  const [statusFilter, setStatusFilter] = useState<SourceStatus | "all">("all");
+  // Filters + sort in ONE piece of state with ONE setter (`lib/sourcesView.ts`
+  // explains why). That is what makes the page-reset rule below a single line
+  // that cannot be forgotten for a newly added control.
+  const [view, setView] = useState<SourcesViewState>(DEFAULT_SOURCES_VIEW);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -97,13 +107,15 @@ function SourcesPageContent() {
     setPage(1);
   }
 
-  function handleSearchChange(value: string) {
-    setSearchTerm(value);
-    setPage(1);
-  }
-
-  function handleStatusFilterChange(value: SourceStatus | "all") {
-    setStatusFilter(value);
+  /**
+   * EVERY view change — any column filter, the global search, and any sort —
+   * resets the page to 1. A narrowed filter or a new order can leave the
+   * current page past the end of the result, and the user lands on an empty
+   * table. `SourcesTableSection`'s `clampPage` is the safety net that keeps the
+   * render in range; this is the rule that keeps it CORRECT.
+   */
+  function handleViewChange(next: SourcesViewState) {
+    setView(next);
     setPage(1);
   }
 
@@ -128,10 +140,8 @@ function SourcesPageContent() {
       </div>
 
       <SourcesFilterBar
-        searchValue={searchTerm}
-        onSearchChange={handleSearchChange}
-        statusFilter={statusFilter}
-        onStatusFilterChange={handleStatusFilterChange}
+        searchValue={view.globalSearch}
+        onSearchChange={(value) => handleViewChange({ ...view, globalSearch: value })}
         projectIds={projectIds}
         activeProjectId={activeProjectId}
         projectNames={projectNames}
@@ -145,8 +155,8 @@ function SourcesPageContent() {
           <SourcesTableSection
             sources={sources}
             projectName={activeProjectName}
-            searchTerm={searchTerm}
-            statusFilter={statusFilter}
+            view={view}
+            onViewChange={handleViewChange}
             page={page}
             pageSize={pageSize}
             onPageChange={setPage}

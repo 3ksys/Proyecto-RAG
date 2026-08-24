@@ -3,55 +3,68 @@
  *
  * Figma migration ledger C.2 ("fuentes - row", frame 939:22683, file
  * 7325bmdNoMfqj4s4vtkvyV) — see openspec/metrics/figma-migration-ledger.json.
- * Renders ONE row of the future "Gestión de fuentes" data table (ledger C.1,
- * NOT part of this sub-batch — this component has no page consumer yet and
- * is built standalone, per the C-i/C-ii split the orchestrator chose for
- * this batch).
+ * Renders ONE row of the "Gestión de fuentes" data table. Written standalone
+ * ahead of its consumer (the C-i/C-ii split of ledger batch C); ledger C.1
+ * has since landed `SourcesTable`/`SourcesTableSection` and the `/sources`
+ * page, so this component is live rather than pending a consumer.
  *
  * DELIBERATELY DISTINCT from the existing (private) `SourceRow` inside
- * `SourceList.tsx`: that one renders the CURRENT working `/sources` page's
+ * `SourceList.tsx`: that one renders the pre-Figma `/sources` page's
  * flex-list-item layout (name + 2 badges + chunk count + delete button) and
- * MUST NOT be touched by this batch (8 pinned tests depend on it). This
- * component renders the Figma table's 5-COLUMN layout instead. The two will
- * likely converge when ledger C.1 replaces the current page — that
- * consolidation is out of scope here.
+ * MUST NOT be touched. This component renders the table layout instead.
+ * `SourceList` is kept because `delete-affordance-gated-by-delete-tier` and
+ * `source-list-keyed-by-source-id` name it normatively — see the note inside
+ * the former in `openspec/specs/sources-management/spec.md`.
  *
- * COLUMN MAPPING — verified against the actual Figma-generated markup, not
- * assumed from the header labels alone. The generated header row
- * ("Question header", node 939:22431) and the row's own cells align by
- * POSITION + WIDTH like this:
+ * COLUMN MAPPING — NORMALIZED to one fact per column by
+ * `sources-table-column-normalization-and-sorting`. Spec requirement:
+ * `tabla-de-fuentes-una-columna-un-hecho`.
  *
- *   Header cell         Row cell content                          Backend source
- *   ------------------  ----------------------------------------  --------------------------
- *   Documento (flex-1)  source name                               SourceSummary.name
- *   Proyecto  (w-300)   the ONE project this source lives in      caller-supplied (see below)
- *   Fragmentos(w-150)   chunk_count, "—" when 0                    SourceSummary.chunk_count
- *   Sincronización(w-250) TWO chips: source type + ingestion status SourceSummary.type + .status
- *   Estado    (w-150)   a Switch control                          NOTHING (no backend field)
+ *   Header cell           Row cell content                    Backend source
+ *   --------------------  ----------------------------------  --------------------------
+ *   Documento  (flex-1)   source name                         SourceSummary.name
+ *   Formato    (auto)     format label, "Sin formato" if null SourceSummary.format_label
+ *   Proyecto   (w-300)    the ONE project this source lives in caller-supplied (see below)
+ *   Fragmentos (w-150)    chunk_count, "—" when 0             SourceSummary.chunk_count
+ *   Tipo       (w-150)    ONE chip: the source type           SourceSummary.type
+ *   Estado     (w-150)    ONE chip: the ingestion status      SourceSummary.status
+ *   Sincronización(w-150) a Switch control                    NOTHING (no backend field)
+ *   Acciones   (w-72)     delete button, role-gated           — (optional prop, see below)
  *
- * The "Estado" header therefore does NOT label a status chip — the row's
- * ingestion-status chip ("Completado"/"Fallido"/...) is packed into the
- * "Sincronización" cell ALONGSIDE the type chip, and "Estado" instead labels
- * the per-row Switch. This directly contradicts a plausible reading of the
- * header names in isolation (Estado → status); it is called out explicitly
- * here because it is easy to get backwards, and getting it backwards would
- * put the Switch under the wrong header and drop the status chip's home.
+ * WHAT THIS REPLACED, and why the replacement is not cosmetic. The previous
+ * mapping was Figma-exact and is recorded here so the change is auditable:
+ * "Sincronización" (w-250) packed TWO chips — source type AND ingestion
+ * status — into one cell, and the "Estado" header labelled the SWITCH, not a
+ * status chip. That shape had a real defect attached to it: the toolbar's
+ * "Estado" dropdown filtered `.status`, which was DISPLAYED under the
+ * "Sincronización" header, so the control's name and the column it visibly
+ * affected disagreed. Splitting the cell fixes the names in both directions —
+ * "Estado" now labels the ingestion status (the field the filter has always
+ * filtered) and "Sincronización" now labels the Switch, which genuinely IS
+ * "whether sync is active".
  *
- * DEVIATION FROM THE FIGMA DESIGN — "Formato" column (product addition):
- * the Figma frame for this page ("Gestion de fuentes - page", frame
- * 932:22366, openspec/metrics/figma-migration-ledger.json batch C) has
- * EXACTLY the 5 columns verified above and no format column at all. The
- * user explicitly asked for a 6th column, requested during the dev smoke
- * test, showing the ingested file's format (docx/pdf/json/csv/etc.) — this
- * is a real product need beyond the design, not a design-fidelity gap, so
- * it is recorded here as a deliberate deviation rather than silently
- * matched to the frame. Placed right after "Documento" (position 2 of 6,
- * before "Proyecto") because the format describes the document itself.
- * Backed by `SourceSummary.format_label` (already labelled by the backend —
- * see `types/api.ts`'s docstring for why labelling happens there, not
- * here). A `null` `format_label` (a connector-ingested source has no
- * `content_type` at all) renders an explicit "Sin formato" with an
- * explanatory `title`, never a blank cell or the literal "undefined".
+ * DEVIATION FROM THE FIGMA DESIGN — now LARGER and DELIBERATE. The Figma
+ * frame for this page ("Gestion de fuentes - page", frame 932:22366,
+ * openspec/metrics/figma-migration-ledger.json batch C) has EXACTLY 5
+ * columns. This row renders 7 (8 with "Acciones"). Two independent, both
+ * intentional, additions:
+ *
+ *   1. "Formato" (product addition, requested during the dev smoke test) —
+ *      the ingested file's format (docx/pdf/json/csv/...). A real product
+ *      need beyond the design, not a fidelity gap. Placed right after
+ *      "Documento" because the format describes the document itself. Backed
+ *      by `SourceSummary.format_label` (already labelled by the backend — see
+ *      `types/api.ts`'s docstring for why labelling happens there, not here).
+ *      A `null` `format_label` (a connector-ingested source has no
+ *      `content_type` at all) renders an explicit "Sin formato" with an
+ *      explanatory `title`, never a blank cell or the literal "undefined".
+ *   2. The "Tipo"/"Estado" split described above — chosen explicitly over
+ *      keeping the Figma shape, because a header that does not name its own
+ *      cell's content is a naming bug the design cannot excuse.
+ *
+ * Neither is a TODO. Nothing here is waiting to be reconciled back to the
+ * frame; a future reader who "fixes" this back to 5 columns would be
+ * re-introducing the naming defect on purpose.
  *
  * "Proyecto" — BLOCKED the same way as `CreateSourceModal`'s "Proyecto/s"
  * field (see that file): `GET /projects/{project_id}/sources` is scoped to
@@ -77,28 +90,28 @@
  * (below) still satisfies that contract exactly the way `SourceList`'s own
  * `SourceRow` already does with `onRequestDelete`.
  *
- * ANTI-REGRESSION (ledger C.1): the working `/sources` page can delete a
- * source (RBAC-gated, `SourcesPanel`/`SourceList`'s established
- * `onRequestDelete` contract) but the Figma frame's row has NO delete
- * affordance at all — verified above, exactly 5 cells. Migrating to this
- * component verbatim would silently drop a real, shipped capability. Fixed
- * the SAME way `SourceList`'s `SourceRow` already does it: `onRequestDelete`
- * is ADDITIVE and optional (default `undefined`, every existing render and
- * the 5-cell contract above are UNCHANGED). When supplied, a 6th `<td>`
- * renders a delete button — ABSENT (not disabled) when omitted, mirroring
- * `SourcesPanel`'s own "delete control is asymmetric with create, absent
- * for every role without the DELETE tier" decision.
+ * ANTI-REGRESSION (ledger C.1): the `/sources` page can delete a source
+ * (RBAC-gated, `SourcesPanel`/`SourceList`'s established `onRequestDelete`
+ * contract) but the Figma frame's row has NO delete affordance at all —
+ * exactly 5 cells. Migrating to this component verbatim would silently drop a
+ * real, shipped capability. Fixed the SAME way `SourceList`'s `SourceRow`
+ * already does it: `onRequestDelete` is ADDITIVE and optional (default
+ * `undefined`, so the 7-cell base row above is UNCHANGED). When supplied, an
+ * 8th `<td>` renders a delete button — ABSENT (not disabled) when omitted,
+ * mirroring `SourcesPanel`'s own "delete control is asymmetric with create,
+ * absent for every role without the DELETE tier" decision.
  */
 
 import { Trash2 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { getStatusConfig } from "@/components/molecules/SourceList";
 import { SOURCE_TYPE_LABELS } from "@/components/atoms/SourceTypeSelector";
+import { NO_FORMAT_LABEL } from "@/lib/sourcesFilter";
 import { cn } from "@/lib/utils";
 import type { SourceSummary } from "@/types/api";
 
 // ---------------------------------------------------------------------------
-// SyncToggle — the "Estado" column's Switch, always disabled
+// SyncToggle — the "Sincronización" column's Switch, always disabled
 // ---------------------------------------------------------------------------
 
 interface SyncToggleProps {
@@ -143,20 +156,19 @@ export interface SourceTableRowProps {
    */
   projectName: string;
   /**
-   * Optional. When supplied, renders a 6th "Acciones" `<td>` with a delete
+   * Optional. When supplied, renders an 8th "Acciones" `<td>` with a delete
    * button that calls this with the row's `source.id` — mirrors
    * `SourceList`'s own `onRequestDelete` contract exactly. Omit it to keep
-   * the EXACT 5-cell Figma-verified rendering (every existing caller/test
-   * that omits this prop is unaffected). See the module docstring's
-   * "ANTI-REGRESSION" note.
+   * the 7-cell base rendering (every existing caller/test that omits this
+   * prop is unaffected). See the module docstring's "ANTI-REGRESSION" note.
    */
   onRequestDelete?: (sourceId: string) => void;
 }
 
 /**
- * SourceTableRow — pure molecule. Renders one Figma-table row for the
- * future "Gestión de fuentes" page (ledger C.1). See module docstring for
- * the verified column mapping and the Switch's always-disabled contract.
+ * SourceTableRow — pure molecule. Renders one row of the "Gestión de fuentes"
+ * table. See module docstring for the normalized column mapping and the
+ * Switch's always-disabled contract.
  */
 export function SourceTableRow({ source, projectName, onRequestDelete }: SourceTableRowProps) {
   const statusConfig = getStatusConfig(source.status);
@@ -183,7 +195,7 @@ export function SourceTableRow({ source, projectName, onRequestDelete }: SourceT
             : undefined
         }
       >
-        {source.format_label ?? "Sin formato"}
+        {source.format_label ?? NO_FORMAT_LABEL}
       </td>
 
       {/* Proyecto — see module docstring: BLOCKED beyond "the one project
@@ -203,10 +215,13 @@ export function SourceTableRow({ source, projectName, onRequestDelete }: SourceT
         {chunkDisplay}
       </td>
 
-      {/* Sincronización — type chip + ingestion-status chip, see module
-          docstring's column-mapping note for why BOTH live here. */}
-      <td className="w-[250px] border-b border-muted px-4 py-[18px] align-middle">
-        <div className="flex h-8 flex-wrap items-center gap-2.5">
+      {/* Tipo — ONE chip: the source type. Split out of the old two-chip
+          "Sincronización" cell (see module docstring). */}
+      <td
+        className="w-[150px] border-b border-muted px-4 py-[18px] align-middle"
+        data-testid="tipo-cell"
+      >
+        <div className="flex h-8 items-center justify-center">
           <Badge
             variant="secondary"
             className="rounded-full border-transparent px-3 py-1.5 text-sm font-medium"
@@ -214,6 +229,16 @@ export function SourceTableRow({ source, projectName, onRequestDelete }: SourceT
           >
             {SOURCE_TYPE_LABELS[source.type]}
           </Badge>
+        </div>
+      </td>
+
+      {/* Estado — ONE chip: the ingestion status. This is the field the
+          status filter has always filtered; now the header names it. */}
+      <td
+        className="w-[150px] border-b border-muted px-4 py-[18px] align-middle"
+        data-testid="estado-cell"
+      >
+        <div className="flex h-8 items-center justify-center">
           <Badge
             variant="outline"
             className={cn(
@@ -227,10 +252,13 @@ export function SourceTableRow({ source, projectName, onRequestDelete }: SourceT
         </div>
       </td>
 
-      {/* Estado — the Switch. See module docstring: NOT the ingestion
-          status, and always disabled (no backend field or endpoint backs
-          it). */}
-      <td className="w-[150px] border-b border-muted px-4 py-[18px] align-middle">
+      {/* Sincronización — the Switch, which IS "whether sync is active", so
+          this header is now true. Still ALWAYS disabled: renaming a header
+          adds no backend field or endpoint (see module docstring). */}
+      <td
+        className="w-[150px] border-b border-muted px-4 py-[18px] align-middle"
+        data-testid="sincronizacion-cell"
+      >
         <div className="flex items-center justify-center">
           <SyncToggle sourceName={source.name} />
         </div>
@@ -238,8 +266,8 @@ export function SourceTableRow({ source, projectName, onRequestDelete }: SourceT
 
       {/* Acciones — NOT a Figma column (see module docstring's
           ANTI-REGRESSION note). Renders ONLY when the caller supplies
-          onRequestDelete; absent otherwise, keeping the Figma-verified
-          5-cell row exactly as documented above. */}
+          onRequestDelete; absent otherwise, keeping the 7-cell base row
+          exactly as documented above. */}
       {onRequestDelete && (
         <td className="w-[72px] border-b border-muted px-4 py-[18px] align-middle">
           <div className="flex items-center justify-center">

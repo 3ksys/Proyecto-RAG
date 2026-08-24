@@ -3,34 +3,64 @@
  *
  * Figma migration ledger C.1 ("Gestion de fuentes - page"). The glue between
  * "the whole project's fetched sources" (what `SourcesPanel` provides) and
- * "the current page of filtered rows" a real `<table>` renders: applies
- * `filterSourcesBySearchAndStatus` (lib/sourcesFilter.ts) then
- * `paginate`/`getPageCount`/`clampPage` (lib/pagination.ts) to the RAW
- * `sources` prop, and renders `SourcesTable` + `TablePagination` for the
- * result.
+ * "the current page of filtered, sorted rows" a real `<table>` renders.
+ *
+ * ORDER OF OPERATIONS — filter, then sort, then paginate. Exactly that order,
+ * and it is the single most important line in this file. Paginating first
+ * would sort only the visible page while the header claims the whole set is
+ * ordered: a UI that lies without ever failing. Sorting before filtering would
+ * merely waste work on rows about to be dropped; sorting after paginating
+ * would be wrong. `tests/unit/components/SourcesTableSection.test.tsx` pins it
+ * with a case whose second page differs depending on the direction — the only
+ * shape of test that can tell the two implementations apart.
+ *
+ * Filter OPTIONS are derived from the RAW `sources` prop, never from
+ * `filtered`. Deriving from the filtered set makes options vanish as the user
+ * narrows, which reads as data loss instead of as a filter.
  *
  * `clampPage` matters here specifically: narrowing a filter can shrink the
- * total below the caller's current `page` (e.g. page 3 of an unfiltered
- * list becomes page 1 once a filter leaves only 2 rows) — this component
- * clamps so the table never renders a page number that no longer exists,
- * without needing the caller to reset `page` itself on every filter change.
+ * total below the caller's current `page` (e.g. page 3 of an unfiltered list
+ * becomes page 1 once a filter leaves only 2 rows) — this component clamps so
+ * the table never renders a page number that no longer exists. That is a
+ * SAFETY NET, not the mechanism: the page also resets to 1 on every view
+ * change, which is what keeps the pagination readout honest rather than merely
+ * in-range.
  *
- * PURE: no hooks, no store reads, no HTTP calls — all filtering/pagination
- * inputs are plain props.
+ * PURE: no hooks, no store reads, no HTTP calls — all filtering, sorting and
+ * pagination inputs are plain props.
+ *
+ * Spec requirement: orden-de-operaciones-filtrar-ordenar-paginar
  */
 
-import { filterSourcesBySearchAndStatus } from "@/lib/sourcesFilter";
-import { getPageCount, clampPage, paginate } from "@/lib/pagination";
+import { SOURCE_TYPE_LABELS } from "@/components/atoms/SourceTypeSelector";
+import { getStatusConfig } from "@/components/molecules/SourceList";
 import { SourcesTable } from "@/components/molecules/SourcesTable";
 import { TablePagination } from "@/components/molecules/TablePagination";
-import type { SourceSummary, SourceStatus } from "@/types/api";
+import { filterSources, deriveSourceFilterOptions } from "@/lib/sourcesFilter";
+import { sortSources, type SourceLabelResolvers } from "@/lib/sourcesSort";
+import { getPageCount, clampPage, paginate } from "@/lib/pagination";
+import type { SourcesViewState } from "@/lib/sourcesView";
+import type { SourceSummary } from "@/types/api";
+
+/**
+ * The visible labels the pure `lib/` functions need, wired here from the two
+ * existing single sources of truth. Assembled in the COMPONENT layer on
+ * purpose: no file under `lib/` imports from `components/` anywhere in this
+ * repo, and duplicating either map into `lib/` would be the third copy of a
+ * table this project has repeatedly refused to duplicate.
+ */
+const SOURCE_LABELS: SourceLabelResolvers = {
+  typeLabel: (type) => SOURCE_TYPE_LABELS[type],
+  statusLabel: (status) => getStatusConfig(status).label,
+};
 
 export interface SourcesTableSectionProps {
-  /** RAW, unfiltered/unpaginated — the full per-project list `SourcesPanel` fetched. */
+  /** RAW, unfiltered/unsorted/unpaginated — the full per-project list `SourcesPanel` fetched. */
   sources: SourceSummary[];
   projectName: string;
-  searchTerm: string;
-  statusFilter: SourceStatus | "all";
+  /** Filters + sort in one object; see `lib/sourcesView.ts` for why it is not one prop each. */
+  view: SourcesViewState;
+  onViewChange: (next: SourcesViewState) => void;
   page: number;
   pageSize: number;
   onPageChange: (page: number) => void;
@@ -41,31 +71,39 @@ export interface SourcesTableSectionProps {
 export function SourcesTableSection({
   sources,
   projectName,
-  searchTerm,
-  statusFilter,
+  view,
+  onViewChange,
   page,
   pageSize,
   onPageChange,
   onPageSizeChange,
   onRequestDelete,
 }: SourcesTableSectionProps) {
-  const filtered = filterSourcesBySearchAndStatus(sources, searchTerm, statusFilter);
-  const pageCount = getPageCount(filtered.length, pageSize);
+  // 1. filter -> 2. sort -> 3. paginate. Do not reorder; see module docstring.
+  const filtered = filterSources(sources, view, SOURCE_LABELS);
+  const sorted = sortSources(filtered, view.sortKey, view.sortDirection, SOURCE_LABELS);
+  const pageCount = getPageCount(sorted.length, pageSize);
   const currentPage = clampPage(page, pageCount);
-  const pageItems = paginate(filtered, currentPage, pageSize);
+  const pageItems = paginate(sorted, currentPage, pageSize);
+
+  // Derived from `sources`, NOT from `filtered` — see module docstring.
+  const filterOptions = deriveSourceFilterOptions(sources, SOURCE_LABELS);
 
   return (
     <div className="flex flex-col gap-4">
       <SourcesTable
         sources={pageItems}
         projectName={projectName}
+        view={view}
+        onViewChange={onViewChange}
+        filterOptions={filterOptions}
         onRequestDelete={onRequestDelete}
       />
       <TablePagination
         page={currentPage}
         pageCount={pageCount}
         pageSize={pageSize}
-        totalItems={filtered.length}
+        totalItems={sorted.length}
         onPageChange={onPageChange}
         onPageSizeChange={onPageSizeChange}
       />

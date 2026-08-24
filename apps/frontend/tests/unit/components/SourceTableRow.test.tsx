@@ -1,9 +1,18 @@
 /**
  * SourceTableRow.test.tsx — Strict TDD (RED first).
  *
- * Figma migration ledger C.2 ("fuentes - row"). See
- * components/molecules/SourceTableRow.tsx for the verified column mapping
- * and why the Switch is always disabled.
+ * Figma migration ledger C.2 ("fuentes - row"), NORMALIZED by
+ * `sources-table-column-normalization-and-sorting` to one fact per column.
+ * See components/molecules/SourceTableRow.tsx for the current column mapping
+ * and why the Switch is still always disabled.
+ *
+ * The old mapping packed TWO chips (source type + ingestion status) into the
+ * "Sincronización" cell and let the "Estado" header label the Switch. This
+ * file's positional assertions pin the replacement: "Tipo" and "Estado" are
+ * now separate cells carrying one chip each, and "Sincronización" is the
+ * Switch — the header name and the data it labels finally agree.
+ *
+ * Spec requirement: tabla-de-fuentes-una-columna-un-hecho
  */
 
 import { describe, it, expect } from "vitest";
@@ -49,12 +58,14 @@ describe("SourceTableRow", () => {
     expect(screen.getByTestId("chunk-count")).toHaveTextContent("—");
   });
 
-  it("test_source_table_row_renders_type_chip_in_sincronizacion_cell", () => {
+  it("test_source_table_row_renders_type_chip_in_tipo_cell", () => {
     renderRow(buildSource({ type: "google_drive" }));
 
-    expect(screen.getByTestId("type-badge-google_drive")).toHaveTextContent(
-      "Google Drive"
-    );
+    const badge = screen.getByTestId("type-badge-google_drive");
+    expect(badge).toHaveTextContent("Google Drive");
+    // The chip lives under its OWN header now, not packed next to the status
+    // chip under "Sincronización".
+    expect(screen.getByTestId("tipo-cell")).toContainElement(badge);
   });
 
   // Scenario: cada uno de los 5 tipos de fuente se etiqueta correctamente
@@ -89,13 +100,36 @@ describe("SourceTableRow", () => {
     }
   );
 
-  it("test_source_table_row_renders_both_type_and_status_chips_together", () => {
-    // Pins the verified column mapping: the "Sincronización" cell carries
-    // BOTH chips, not one each under separate headers.
+  it("test_source_table_row_renders_type_and_status_chips_in_separate_cells", () => {
+    // Pins the NORMALIZED column mapping. The predecessor of this test
+    // (`test_source_table_row_renders_both_type_and_status_chips_together`)
+    // asserted the opposite — both chips in ONE "Sincronización" cell — and
+    // is retired here, not merely renumbered: that shape is exactly what made
+    // the toolbar's "Estado" filter appear to filter a column it did not
+    // label.
     renderRow(buildSource({ type: "video", status: "failed" }));
 
-    expect(screen.getByTestId("type-badge-video")).toBeInTheDocument();
-    expect(screen.getByTestId("status-badge-failed")).toBeInTheDocument();
+    const typeBadge = screen.getByTestId("type-badge-video");
+    const statusBadge = screen.getByTestId("status-badge-failed");
+
+    expect(screen.getByTestId("tipo-cell")).toContainElement(typeBadge);
+    expect(screen.getByTestId("estado-cell")).toContainElement(statusBadge);
+    expect(screen.getByTestId("tipo-cell")).not.toContainElement(statusBadge);
+    expect(screen.getByTestId("estado-cell")).not.toContainElement(typeBadge);
+  });
+
+  it("test_source_table_row_estado_cell_holds_the_status_chip_and_sincronizacion_cell_holds_the_switch", () => {
+    renderRow(buildSource({ status: "processing" }));
+
+    const statusBadge = screen.getByTestId("status-badge-processing");
+    const toggle = screen.getByTestId("sync-toggle");
+
+    // "Estado" names the ingestion status — the field the status filter has
+    // always filtered.
+    expect(screen.getByTestId("estado-cell")).toContainElement(statusBadge);
+    // "Sincronización" names the Switch, which IS whether sync is active.
+    expect(screen.getByTestId("sincronizacion-cell")).toContainElement(toggle);
+    expect(screen.getByTestId("estado-cell")).not.toContainElement(toggle);
   });
 
   it("test_source_table_row_renders_project_name_with_full_value_in_title", () => {
@@ -144,17 +178,74 @@ describe("SourceTableRow", () => {
     expect(toggle).toBeDisabled();
   });
 
-  // Cell count was 5 (the Figma-verified contract) before the "Formato"
-  // column below — a product addition, NOT in the Figma frame (932:22366).
-  // Updated to 6 deliberately; see the module docstring's DEVIATION note.
-  it("test_source_table_row_renders_as_a_table_row_with_six_cells", () => {
+  // Cell count history, so the number is never just bumped silently: 5 (the
+  // Figma-verified frame) -> 6 ("Formato", a product addition) -> 7 (this
+  // change split the old two-chip "Sincronización" cell into "Tipo" and
+  // "Estado"). 8 with "Acciones". The test NAME carries the number for the
+  // same reason: a name saying "six" while asserting seven is the
+  // prose-that-lies pattern this repo keeps paying for.
+  it("test_source_table_row_renders_as_a_table_row_with_seven_cells", () => {
     const { container } = renderRow(buildSource());
     const row = screen.getByTestId("source-table-row");
 
     expect(row.tagName).toBe("TR");
-    expect(within(row).getAllByRole("cell")).toHaveLength(6);
+    expect(within(row).getAllByRole("cell")).toHaveLength(7);
     // Sanity: it actually landed inside the <table> fixture, not detached.
     expect(container.querySelector("table tbody tr")).toBe(row);
+  });
+
+  it("test_source_table_row_renders_eight_cells_when_onRequestDelete_is_supplied", () => {
+    render(
+      <table>
+        <tbody>
+          <SourceTableRow
+            source={buildSource()}
+            projectName="Tienda Nube"
+            onRequestDelete={() => undefined}
+          />
+        </tbody>
+      </table>
+    );
+
+    const row = screen.getByTestId("source-table-row");
+    expect(within(row).getAllByRole("cell")).toHaveLength(8);
+  });
+
+  it("test_source_table_row_places_every_fact_in_its_own_positional_cell", () => {
+    // Positional, deliberately: the whole point of this change is that the
+    // Nth header labels the Nth fact. Every value below is distinguishable
+    // from every other, so a swapped pair cannot pass by coincidence.
+    render(
+      <table>
+        <tbody>
+          <SourceTableRow
+            source={buildSource({
+              name: "Contrato Marco",
+              format_label: "PDF Document",
+              chunk_count: 42,
+              type: "google_drive",
+              status: "failed",
+            })}
+            projectName="Tienda Nube"
+            onRequestDelete={() => undefined}
+          />
+        </tbody>
+      </table>
+    );
+
+    const cells = within(screen.getByTestId("source-table-row")).getAllByRole("cell");
+
+    expect(cells).toHaveLength(8);
+    expect(cells[0]).toHaveTextContent("Contrato Marco"); // Documento
+    expect(cells[1]).toHaveTextContent("PDF Document"); // Formato
+    expect(cells[2]).toHaveTextContent("Tienda Nube"); // Proyecto
+    expect(cells[3]).toHaveTextContent("42"); // Fragmentos
+    expect(cells[4]).toHaveTextContent("Google Drive"); // Tipo
+    expect(cells[5]).toHaveTextContent("Fallido"); // Estado
+    expect(within(cells[6]).getByTestId("sync-toggle")).toBeInTheDocument(); // Sincronización
+    expect(
+      within(cells[7]).getByRole("button", { name: /eliminar contrato marco/i })
+    ).toBeInTheDocument(); // Acciones
   });
 
   it("test_source_table_row_tags_the_row_with_the_source_id", () => {

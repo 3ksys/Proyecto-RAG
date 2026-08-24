@@ -17,6 +17,19 @@
  * box (node 939:22428, leading search icon, placeholder text — not a
  * floating label). All three sit left of "Nueva fuente" in one flex row
  * (node 1882:20425, `justify-between`).
+ *
+ * CHANGED by `sources-table-column-normalization-and-sorting`, two moves:
+ *
+ *   1. The "Estado" dropdown MOVED OUT of this toolbar into the table's
+ *      "Estado" column. Two controls filtering one field is two sources of
+ *      truth for one piece of state. The describe block that covered it here
+ *      is retired and replaced by an assertion that it is GONE — deleting a
+ *      test without replacing what it protected is how a control comes back.
+ *   2. The search box became GLOBAL (name + format/type/status labels)
+ *      instead of name-only, which would have made it an exact duplicate of
+ *      the new "Documento" column filter. Its label and placeholder say so.
+ *
+ * Spec requirement: un-solo-control-por-campo-filtrado
  */
 
 import { useState } from "react";
@@ -25,12 +38,12 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
 
+const GLOBAL_SEARCH_PLACEHOLDER = "Buscar en todas las columnas";
+
 function renderBar(overrides: Partial<Parameters<typeof SourcesFilterBar>[0]> = {}) {
   const props = {
     searchValue: "",
     onSearchChange: vi.fn(),
-    statusFilter: "all" as const,
-    onStatusFilterChange: vi.fn(),
     projectIds: ["proj-1", "proj-2"],
     activeProjectId: "proj-1",
     projectNames: { "proj-1": "Tienda Nube", "proj-2": "Otro Proyecto" },
@@ -41,10 +54,14 @@ function renderBar(overrides: Partial<Parameters<typeof SourcesFilterBar>[0]> = 
   return { ...render(<SourcesFilterBar {...props} />), props };
 }
 
-describe("SourcesFilterBar — search box", () => {
-  it("test_filter_bar_renders_a_search_input_with_the_figma_placeholder", () => {
+describe("SourcesFilterBar — global search box", () => {
+  it("test_filter_bar_renders_a_global_search_input_whose_copy_says_it_searches_every_column", () => {
     renderBar();
-    expect(screen.getByPlaceholderText("Buscar por nombre")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(GLOBAL_SEARCH_PLACEHOLDER)).toBeInTheDocument();
+    expect(screen.getByLabelText(GLOBAL_SEARCH_PLACEHOLDER)).toBeInTheDocument();
+    // The old name-only copy is gone: it would now describe behaviour the
+    // control no longer has.
+    expect(screen.queryByPlaceholderText("Buscar por nombre")).not.toBeInTheDocument();
   });
 
   it("test_filter_bar_search_input_calls_onSearchChange_with_the_typed_value", async () => {
@@ -59,8 +76,6 @@ describe("SourcesFilterBar — search box", () => {
         <SourcesFilterBar
           searchValue={value}
           onSearchChange={setValue}
-          statusFilter="all"
-          onStatusFilterChange={vi.fn()}
           projectIds={["proj-1"]}
           activeProjectId="proj-1"
           onProjectSelect={vi.fn()}
@@ -72,14 +87,14 @@ describe("SourcesFilterBar — search box", () => {
     const user = userEvent.setup();
     render(<ControlledWrapper />);
 
-    await user.type(screen.getByPlaceholderText("Buscar por nombre"), "Comercial");
+    await user.type(screen.getByPlaceholderText(GLOBAL_SEARCH_PLACEHOLDER), "Comercial");
 
-    expect(screen.getByPlaceholderText("Buscar por nombre")).toHaveValue("Comercial");
+    expect(screen.getByPlaceholderText(GLOBAL_SEARCH_PLACEHOLDER)).toHaveValue("Comercial");
   });
 
   it("test_filter_bar_search_input_reflects_the_controlled_value", () => {
     renderBar({ searchValue: "Reporte" });
-    expect(screen.getByPlaceholderText("Buscar por nombre")).toHaveValue("Reporte");
+    expect(screen.getByPlaceholderText(GLOBAL_SEARCH_PLACEHOLDER)).toHaveValue("Reporte");
   });
 });
 
@@ -105,44 +120,19 @@ describe("SourcesFilterBar — Proyecto dropdown (reuses ProjectSelector, switch
   });
 });
 
-describe("SourcesFilterBar — Estado dropdown (client-side status filter)", () => {
-  it("test_filter_bar_renders_todos_plus_the_five_real_status_options", () => {
+describe("SourcesFilterBar — the Estado dropdown moved to the Estado column", () => {
+  it("test_filter_bar_renders_no_status_dropdown_the_estado_column_owns_it", () => {
+    // Replaces the retired "Estado dropdown" block. The four tests that used
+    // to live here (options list, selecting a status, selecting "Todos",
+    // controlled value) now belong to the column control and are covered in
+    // `SourcesTable.test.tsx` / `SourcesTableSection.test.tsx`. What is
+    // asserted HERE is the removal itself — a duplicate control silently
+    // creeping back is exactly the two-sources-of-truth defect this move
+    // fixed.
     renderBar();
-    const select = screen.getByLabelText("Estado");
-    const options = Array.from(select.querySelectorAll("option")).map((o) => o.textContent);
-    expect(options).toEqual([
-      "Todos",
-      "Completado",
-      "Fallido",
-      "Procesando",
-      "En cola",
-      "Transcripción pendiente",
-    ]);
-  });
 
-  it("test_filter_bar_selecting_a_status_calls_onStatusFilterChange", async () => {
-    const user = userEvent.setup();
-    const onStatusFilterChange = vi.fn();
-    renderBar({ onStatusFilterChange });
-
-    await user.selectOptions(screen.getByLabelText("Estado"), "failed");
-
-    expect(onStatusFilterChange).toHaveBeenCalledWith("failed");
-  });
-
-  it("test_filter_bar_selecting_todos_calls_onStatusFilterChange_with_all", async () => {
-    const user = userEvent.setup();
-    const onStatusFilterChange = vi.fn();
-    renderBar({ statusFilter: "failed", onStatusFilterChange });
-
-    await user.selectOptions(screen.getByLabelText("Estado"), "Todos");
-
-    expect(onStatusFilterChange).toHaveBeenCalledWith("all");
-  });
-
-  it("test_filter_bar_reflects_the_controlled_status_value", () => {
-    renderBar({ statusFilter: "processing" });
-    expect(screen.getByLabelText("Estado")).toHaveValue("processing");
+    expect(screen.queryByLabelText("Estado")).not.toBeInTheDocument();
+    expect(screen.queryByText("Todos")).not.toBeInTheDocument();
   });
 });
 

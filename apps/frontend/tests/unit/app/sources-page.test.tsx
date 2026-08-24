@@ -195,7 +195,7 @@ describe("SourcesPage — Proyecto switches the active project", () => {
   });
 });
 
-describe("SourcesPage — Estado and search filter the visible rows", () => {
+describe("SourcesPage — the Estado column filter and the global search narrow the visible rows", () => {
   it("test_sources_page_status_filter_narrows_the_rendered_rows", async () => {
     const user = userEvent.setup();
     setupMocks({
@@ -206,7 +206,9 @@ describe("SourcesPage — Estado and search filter the visible rows", () => {
     });
     render(<SourcesPage />);
 
-    await user.selectOptions(screen.getByLabelText("Estado"), "failed");
+    // The status filter lives in the "Estado" COLUMN now, not the toolbar —
+    // one control per field.
+    await user.selectOptions(screen.getByLabelText("Filtrar por Estado"), "failed");
 
     expect(screen.getByText("Doc Fallido")).toBeInTheDocument();
     expect(screen.queryByText("Doc Completado")).not.toBeInTheDocument();
@@ -222,10 +224,99 @@ describe("SourcesPage — Estado and search filter the visible rows", () => {
     });
     render(<SourcesPage />);
 
-    await user.type(screen.getByPlaceholderText("Buscar por nombre"), "reporte");
+    await user.type(
+      screen.getByPlaceholderText("Buscar en todas las columnas"),
+      "reporte"
+    );
 
     expect(screen.getByText("Reporte Anual")).toBeInTheDocument();
     expect(screen.queryByText("Propuesta Comercial")).not.toBeInTheDocument();
+  });
+
+  it("test_sources_page_global_search_matches_a_non_name_column", async () => {
+    // THE behaviour change in the toolbar search: "pdf" appears in no name,
+    // only in a format label. Under the old name-only search this row was
+    // invisible.
+    const user = userEvent.setup();
+    setupMocks({
+      sources: [
+        buildSource({ id: "1", name: "Reporte Anual", format_label: "PDF Document" }),
+        buildSource({ id: "2", name: "Propuesta Comercial", format_label: "CSV Document" }),
+      ],
+    });
+    render(<SourcesPage />);
+
+    await user.type(screen.getByPlaceholderText("Buscar en todas las columnas"), "pdf");
+
+    expect(screen.getByText("Reporte Anual")).toBeInTheDocument();
+    expect(screen.queryByText("Propuesta Comercial")).not.toBeInTheDocument();
+  });
+
+  it("test_sources_page_toolbar_no_longer_carries_a_second_status_filter", () => {
+    setupMocks();
+    render(<SourcesPage />);
+
+    // Exactly ONE control filters `.status`, and it is the column's.
+    expect(screen.getAllByLabelText("Filtrar por Estado")).toHaveLength(1);
+    expect(screen.queryByLabelText("Estado")).not.toBeInTheDocument();
+  });
+});
+
+describe("SourcesPage — page resets to 1 on every view change", () => {
+  /** 6 sources at the default page size of 4 means page 2 exists and holds 2 rows. */
+  function sixSources() {
+    return [
+      buildSource({ id: "1", name: "Doc 1", status: "completed" }),
+      buildSource({ id: "2", name: "Doc 2", status: "completed" }),
+      buildSource({ id: "3", name: "Doc 3", status: "completed" }),
+      buildSource({ id: "4", name: "Doc 4", status: "completed" }),
+      buildSource({ id: "5", name: "Doc 5", status: "failed" }),
+      buildSource({ id: "6", name: "Doc 6", status: "failed" }),
+    ];
+  }
+
+  it("test_sources_page_resets_to_page_one_on_a_filter_change", async () => {
+    const user = userEvent.setup();
+    setupMocks({ sources: sixSources() });
+    render(<SourcesPage />);
+
+    await user.click(screen.getByRole("button", { name: /página siguiente/i }));
+    expect(screen.getByText("5 - 6 de 6")).toBeInTheDocument();
+
+    // Without the reset the user lands on page 2 of a 4-row result — an empty
+    // page.
+    await user.selectOptions(screen.getByLabelText("Filtrar por Estado"), "completed");
+
+    expect(screen.getByText("1 - 4 de 4")).toBeInTheDocument();
+  });
+
+  it("test_sources_page_resets_to_page_one_on_a_sort_change", async () => {
+    const user = userEvent.setup();
+    setupMocks({ sources: sixSources() });
+    render(<SourcesPage />);
+
+    await user.click(screen.getByRole("button", { name: /página siguiente/i }));
+    expect(screen.getByText("5 - 6 de 6")).toBeInTheDocument();
+
+    const documentoHeader = within(screen.getAllByRole("row")[0])
+      .getAllByRole("columnheader")
+      .find((cell) => cell.textContent === "Documento");
+    await user.click(within(documentoHeader!).getByRole("button"));
+
+    expect(screen.getByText("1 - 4 de 6")).toBeInTheDocument();
+  });
+
+  it("test_sources_page_resets_to_page_one_on_a_global_search_change", async () => {
+    const user = userEvent.setup();
+    setupMocks({ sources: sixSources() });
+    render(<SourcesPage />);
+
+    await user.click(screen.getByRole("button", { name: /página siguiente/i }));
+    expect(screen.getByText("5 - 6 de 6")).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText("Buscar en todas las columnas"), "Doc 1");
+
+    expect(screen.getByText("1 - 1 de 1")).toBeInTheDocument();
   });
 });
 

@@ -15,14 +15,27 @@ deliberadamente deshabilitadas o mockeadas, y confundir eso con un bug cuesta ti
 Es el único lote que **reemplazó una página en producción**. Todo lo demás es nuevo.
 
 - [ ] La tabla lista fuentes reales del proyecto activo.
-- [ ] Columnas en este orden: **Documento · Proyecto · Fragmentos · Sincronización · Estado**.
-  - `Sincronización` lleva **dos** chips en una celda: tipo de fuente y estado de ingesta.
-  - `Estado` es la columna del **switch**, no un badge. Suena al revés y es correcto: el switch es
-    si la sincronización está activa; "Sincronización" describe cómo y qué tan bien salió.
+- [ ] Columnas en este orden: **Documento · Formato · Proyecto · Fragmentos · Tipo · Estado ·
+      Sincronización** (más `Acciones` con rol que tenga `DELETE`).
+  - **ACTUALIZADO** por `sources-table-column-normalization-and-sorting`. El checklist anterior
+    describía el mapeo viejo, hoy retirado: `Sincronización` llevaba **dos** chips en una celda
+    (tipo + estado de ingesta) y `Estado` etiquetaba el **switch**. Ese mapeo era fiel a Figma y era
+    la fuente de un defecto de nombres — el dropdown "Estado" filtraba `.status`, que se mostraba
+    bajo el header `Sincronización`.
+  - Hoy: `Tipo` y `Estado` son **una celda con un chip cada una**, y `Sincronización` es la columna
+    del **switch**. El nombre y el dato coinciden en las tres.
 - [ ] La columna `Proyecto` muestra el **proyecto activo en todas las filas**. Es correcto: el
   endpoint es por proyecto, no hay listado cruzado.
-- [ ] El filtro **Estado** filtra de verdad.
-- [ ] El buscador por nombre filtra de verdad.
+- [ ] El filtro **Estado** vive en la columna `Estado`, **no** en la toolbar, y filtra de verdad.
+- [ ] Ordenar por `Documento`, `Formato`, `Fragmentos`, `Tipo` o `Estado` ordena **todo el
+      conjunto**, no la página visible: cambiar el orden con más de una página debe cambiar qué
+      filas trae la página 2.
+- [ ] `Proyecto`, `Sincronización` y `Acciones` **NO** tienen control de orden (valor único, control
+      sin backing, y no-dato respectivamente).
+- [ ] Las fuentes sin formato ("Sin formato") quedan **últimas** al ordenar por `Formato`, en las
+      dos direcciones.
+- [ ] El buscador de la toolbar es **global**: buscar "pdf" encuentra una fila por su formato,
+      aunque su nombre no contenga "pdf".
 - [ ] La paginación muestra números **reales** ("1 - N de N"), no el "1 - 4 de 100" del diseño.
 - [ ] **Borrado**: sigue funcionando, y solo aparece con rol que tenga `DELETE`
       (`org_admin`/`project_manager`). Con `analyst`/`qa`/`viewer` debe estar **ausente**, no
