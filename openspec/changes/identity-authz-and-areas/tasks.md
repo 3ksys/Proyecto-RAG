@@ -1,0 +1,174 @@
+# Tasks: identity-authz-and-areas
+
+> **Nota de tamaño.** Carril Grande, mismo motivo que `design.md`/`spec.md`: el presupuesto de 530
+> palabras no cabe en 4 slices con migraciones, RLS, redisño de revocación y un forecast de PRs
+> encadenadas. Desviación deliberada.
+
+## Corrección heredada de la fase de spec — antes de cualquier otra tarea
+
+El spec solo reescribió 5 requirements de `conversation-persistence`. Hay **64** ocurrencias de
+`owner_sub`/`current_user_sub` vivas en 4 capabilities (`conversation-persistence` 46,
+`conversation-endpoints` 14, `query-answering` 3, `api-endpoints` 1). `query-answering` y
+`api-endpoints` no tienen delta en este cambio.
+
+- [ ] 0.1 Completar los deltas faltantes: agregar MODIFIED Requirements a
+  `openspec/changes/identity-authz-and-areas/specs/query-answering/spec.md` (nuevo archivo, 3
+  ocurrencias, `openspec/specs/query-answering/spec.md:236,279,285`) y a
+  `specs/api-endpoints/spec.md` (1 ocurrencia, `openspec/specs/api-endpoints/spec.md:219`).
+  Expandir `conversation-persistence`/`conversation-endpoints` hasta cubrir sus 46+14.
+- [ ] 0.2 Verificación ejecutable (criterio de hecho, no "revisé los archivos"):
+  `grep -rn "owner_sub\|current_user_sub" openspec/specs/ apps/backend/src apps/frontend` →
+  **cero** resultados fuera de notas históricas deliberadas (p. ej. comentarios que documentan
+  la migración vieja `f7a8b9c0d1e2`).
+
+## Bloqueado este ciclo — no ejecutable, solo preparado
+
+| Ítem | Por qué | Qué SÍ se hace |
+|---|---|---|
+| Reset de datos en dev | Lo ejecuta el usuario | Runbook escrito y revisado (Fase 3) |
+| Google Cloud project + OAuth client | Necesita acceso del usuario | S2 se escribe; claims/revocación/copy con test, sin E2E |
+| Terraform/AWS | Fuera de alcance de este ciclo | Ningún archivo de `infra/terraform` se toca |
+
+## Review Workload Forecast
+
+| Field | Value |
+|-------|-------|
+| Estimated changed lines | ~2800-3400 (3 migraciones, 2 roles de BD, port+adapter nuevos, redisño de revocación, 5 endpoints, guard generalizado, mecanismo de copia, pantalla Usuarios, 9 pts Figma, áreas) |
+| 400-line budget risk | High |
+| Chained PRs recommended | Yes |
+| Suggested split | S1 (3 PRs) → S2 (2 PRs) → S3 (4 PRs) → S4 (2 PRs) |
+| Delivery strategy | ask-on-risk |
+| Chain strategy | feature-branch-chain |
+
+Decision needed before apply: Yes
+Chained PRs recommended: Yes
+Chain strategy: feature-branch-chain
+400-line budget risk: High
+
+### Suggested Work Units
+
+| Unit | Goal | PR | Focused test | Runtime harness | Rollback boundary |
+|---|---|---|---|---|---|
+| 1 | Rename global `owner_sub`→`owner_user_id`, GUC→`app.current_user_id` (specs+migración+código) | S1-PR1 (base: tracker) | `pytest tests/unit -k conversation_repository`, guard grep de 0.2 | testcontainers, migración aplicada | revert migración + revert de refs; nada más lo consume aún |
+| 2 | `users` cols, `role_grants`, `mobeats_identity`, regla de resolución, `GET /me`, wiring `IdentityResolverPort` | S1-PR2 (base: PR1) | `pytest tests/unit/test_resolution.py tests/integration/test_identity_role.py` | testcontainers + Docker arriba | `alembic downgrade` de la migración S1b; Cognito no se tocó |
+| 3 | Runbook de reset de datos (doc) | S1-PR3 (base: PR2) | N/A — es doc; revisión de que cubre D1 completo | N/A (no ejecuta el reset) | revert del archivo, cero acoplamiento a código |
+| 4 | Config OIDC Google, retiro `jti`, revocación por `status`/`tokens_valid_from`, retiro blacklist | S2-PR1 (base: PR3) | `pytest tests/unit/test_oidc_adapter.py -k "jti or iss or email_verified"` | N/A — sin credencial Google real; test con payload armado a mano | revert adapter + restaurar `BlacklistPort` si hace falta rollback de emergencia |
+| 5 | Copy de login (2 locales), `devAutoLogin` gateado a Keycloak, build args Google | S2-PR2 (base: PR1 de S2) | `npm run test:coverage -- authStore login` | N/A — bloqueado por credencial; smoke manual queda pendiente al usuario | revert de `.gitlab/ci/build.yml` + values de Helm, Cognito sigue vivo |
+| 6 | `require_org`, cierre de `project_id is None`, guardián generalizado, CRUD `/users` | S3-PR1 (base: tracker S3, sobre S2-PR2) | `pytest tests/unit/test_require_dependency.py` | testcontainers | revert de `rbac.py` + router `/users`; guardián vuelve al piso `>=4` |
+| 7 | `GET /users/directory`, mecanismo de copia (R11+R12), migración `shared_by_user_id` | S3-PR2 (base: PR1) | `pytest tests/integration/test_conversation_share.py` | testcontainers, dos identidades | `alembic downgrade` de `shared_by_user_id`; copias ya creadas quedan como conversaciones normales (aceptado, ver `proposal.md` §6) |
+| 8 | Pantalla Usuarios cableada + directorio en selector | S3-PR3 (base: PR2) | `npm run test:coverage -- UsersScreen` | N/A | revert de componentes, pantalla vuelve a mock |
+| 9 | 9 pts Figma: F.26/F.27/F.30/F.31 (modal, menú, selector) + F.28 (toast nuevo) | S3-PR4 (base: PR3) | `npm run test:coverage -- ShareModal Toast` | N/A | revert de componentes nuevos, sin tocar `ChatPanel` existente |
+| 10 | Migración `areas`, `projects.area_id`, alcance `area` en `role_grants` y en la resolución | S4-PR1 (base: tracker S4, sobre S3-PR4) | `pytest tests/unit/test_resolution.py -k area` | testcontainers | `alembic downgrade` de la migración de áreas |
+| 11 | Gestión de áreas en pantalla | S4-PR2 (base: PR1) | `npm run test:coverage -- AreasScreen` | N/A | revert de componentes |
+
+## Phase 1 — S1a: Rename global (fundación, bloquea todo lo que nombra estos campos)
+
+- [ ] 1.1 RED: extender `tests/integration/test_conversation_repository.py` con aserciones sobre
+  `owner_user_id` (fallan contra el esquema actual).
+- [ ] 1.2 Migración Alembic: `ALTER TABLE conversations/conversation_messages RENAME COLUMN
+  owner_sub TO owner_user_id`; políticas RLS reescritas contra `app.current_user_id` sin cast
+  (mismo patrón sin cast que hoy, ver `design.md` §1.1).
+  Un solo lugar, `tenant_guc.py`, redenomina el GUC.
+- [ ] 1.3 GREEN: renombrar en código (`conversation_repository.py`, `rbac.py:178`, worker de
+  ingesta, routers) y en `openspec/specs/*` per tarea 0.1/0.2.
+- [ ] 1.4 Correr guard grep de 0.2 + `pytest tests/unit -k conversation` + `tests/integration/test_conversation_repository.py`.
+
+## Phase 2 — S1b: Esquema de identidad, `mobeats_identity`, resolución, `GET /me`
+
+- [ ] 2.1 RED: `tests/unit/test_resolution.py` con los tres alcances (org/collection) y colisión
+  "específico gana" (mutación nombrada: cambiar la regla a "el más permisivo gana" debe matar el
+  test).
+- [ ] 2.2 Migración: `users` (`status`, `idp_subject`, `activated_at`, `tokens_valid_from`),
+  `role_grants` con FKs compuestas + 2 índices únicos parciales, rol `mobeats_identity` con
+  `GRANT SELECT` de 6 columnas y política `identity_lookup_users` (mutación nombrada: quitar la
+  condición de GUC vacío debe abrir la ventana fuera de su rango — test negativo en 2.5 debe
+  matar la mutación).
+- [ ] 2.3 `ports/identity_port.py` (`IdentityResolverPort`) +
+  `infrastructure/persistence/postgres/identity_adapter.py`; wiring en `get_current_claims`
+  (`api/middleware/auth.py:66-84`) sin tocar `set_tenant_guc`/`RbacService`.
+- [ ] 2.4 `GET /me` con `Depends(get_current_claims)`, sin `require()`, molde de `GET /projects`.
+- [ ] 2.5 Integración: `mobeats_identity` con GUC puesto → 0 filas; `mobeats_app` sin GUC → 0
+  filas (R4). Los 4 caminos de D6 (no existe/pending/active/inactive) + activación concurrente
+  (R2, `UPDATE … WHERE status='pending' RETURNING id`).
+- [ ] 2.6 Decisión de apertura resuelta: bootstrap del primer admin como **comando CLI**
+  idempotente (`identity-provisioning` req. `bootstrap-del-primer-admin-por-comando-cli-idempotente`).
+  `role_grants.granted_by` queda **nullable** para ese admin bootstrapeado.
+- [ ] 2.7 Retirar `_REQUIRED_CUSTOM_CLAIMS = ("org_id",)` de `oidc_adapter.py:67`; frontend migra
+  a `/me` (authStore, ProjectSelector, useCan dejan de leer claims custom). `jti` se mantiene en
+  S1 (su retiro es de S2).
+- [ ] 2.8 Mutación final contra el código embarcado: regla de resolución (2.1), política
+  `identity_lookup_users` (2.2). Set dirigido + guards transversales + `test_require_dependency.py`.
+
+## Phase 3 — S1c: Runbook de reset de datos (bloqueado a ejecución del usuario)
+
+- [ ] 3.1 Escribir runbook (`openspec/changes/identity-authz-and-areas/runbook-reset-dev.md`):
+  orden de `TRUNCATE`/`DELETE` de conversaciones + fuentes ingestadas, recreación de collections
+  vacías, verificación post-reset. Estado de hecho: **runbook escrito y revisado**, no "reset
+  ejecutado" — el reset lo corre el usuario.
+
+## Phase 4 — S2: Google como identidad (parcialmente bloqueado — sin credencial no hay E2E)
+
+- [ ] 4.1 RED: `tests/unit/test_oidc_adapter.py` con payload sin `jti`, `email_verified: false`,
+  `hd` ajeno, `iss` en las dos formas de Google (`accounts.google.com` /
+  `https://accounts.google.com`) — payloads armados a mano, **verificable sin credencial**.
+- [ ] 4.2 GREEN: retirar `jti` de `_REQUIRED_STANDARD_CLAIMS`, `require_iat: True`, `iss` como
+  tupla, `email_verified`/`hd` exigidos, setting `google_workspace_hd`.
+- [ ] 4.3 Revocación: `UPDATE users SET status='inactive'` invalida en el próximo request;
+  `UPDATE … SET tokens_valid_from=now()` invalida tokens con `iat` anterior. Eliminar
+  `BlacklistPort`/`ValkeyBlacklistAdapter`/`AuthPort.revoke`.
+- [ ] 4.4 Integración: `tokens_valid_from` invalida `iat` anterior (verificable sin credencial —
+  usa un token armado con `iat` sintético contra el flujo interno).
+- [ ] 4.5 Copy de login: `messages/es.json`/`en.json` claves `loginWith`, `errorNoAccess` — cubrir
+  los 3 denegados de D6. `devAutoLogin` gateado a Keycloak local; `.gitlab/ci/build.yml:79-81` +
+  values de Helm apuntan a Google. **Bloqueado sin credencial**: build args reales, consentimiento
+  y client OAuth requieren el proyecto de Google Cloud del usuario — se documenta como pendiente,
+  no se marca hecho.
+- [ ] 4.6 Decisión resuelta: mail de invitación de D6 tras retirar Cognito → **ninguno** (el admin
+  avisa por fuera; `pending` no lo necesita). Si el usuario pide SES después, es alcance nuevo.
+
+## Phase 5 — S3: Endpoints de usuarios, guard generalizado, compartir (S3b)
+
+- [ ] 5.1 RED: extender `tests/unit/test_require_dependency.py` para exigir `require` **o**
+  `require_org` en todo endpoint protegido (mutación nombrada: la rama `project_id is None` de
+  `api/dependencies/rbac.py:185-188` debe volver a aparecer fail-open y el test debe matarla).
+- [ ] 5.2 GREEN: `require()` → `ForbiddenError` si `project_id is None`; `require_org(action)`
+  contra grant de alcance org; guardián reescrito al invariante real, piso `>= 4` subido.
+- [ ] 5.3 `GET /users` (`require_org(Action.ADMIN)`), `POST /users` (pending + rol),
+  `GET /users/directory` (solo autenticado, payload sin `role`/`status`/`idp_subject`).
+- [ ] 5.4 RED: token de `viewer` contra `/users` → 403; contra `/users/directory` → 200 con
+  aserción sobre **claves ausentes** (R10).
+- [ ] 5.5 Migración `conversations.shared_by_user_id` (nullable, FK compuesta a `users`).
+- [ ] 5.6 RED: compartir a destinatario **sin** la collection en su conjunto efectivo → rechazo,
+  cero filas insertadas (mutación nombrada: quitar el chequeo de `project_id` en el conjunto
+  efectivo del destinatario debe producir un 201 que filtra conocimiento — R11).
+- [ ] 5.7 RED: copiar conversación de N turnos, aserción sobre la **secuencia** de `turn_index`,
+  no solo el conteo (mutación nombrada: reusar `COALESCE(MAX(turn_index)+1, 0)` del writer normal
+  en vez de `INSERT … SELECT` preservando índice debe romper la secuencia — R12).
+- [ ] 5.8 GREEN: endpoint de compartir — valida acceso del destinatario (5.6), copia por
+  `INSERT … SELECT` preservando `turn_index` (5.7), título verbatim sin prefijo, `owner_user_id`
+  = destinatario, `shared_by_user_id` = quien comparte.
+- [ ] 5.9 Frontend: pantalla Usuarios cableada (modales ya existen), selector de destinatarios
+  desde `/users/directory`, ítem "Compartir" en el menú de F.25/F.30, modal F.26/F.27, toast F.28
+  (átomo nuevo, `role="status"`, respeta "a lo sumo un status a la vez" de `ChatPanel`).
+- [ ] 5.10 Mutación final: 5.1 (guard), 5.6 (R11), 5.7 (R12), autorización de `/users/directory`.
+
+## Phase 6 — S4: Áreas
+
+- [ ] 6.1 RED: `tests/unit/test_resolution.py -k area` — expansión de grant de área al conjunto de
+  collections.
+- [ ] 6.2 Migración: `areas`, RLS, `projects.area_id`, `role_grants.area_id` + CHECK de forma en 3
+  ramas + índice único parcial.
+- [ ] 6.3 GREEN: paso 1 de la regla de resolución expande `area`→collections; sin tocar
+  `RbacService`.
+- [ ] 6.4 Frontend: gestión de áreas en pantalla (crear/asignar).
+
+## Phase 7 — Gates finales
+
+- [ ] 7.1 Docker arriba (`docker version`, nunca puertos) antes de cualquier suite de integración.
+- [ ] 7.2 Suite completa backend por slice: `ruff check`, `ruff format --check`, `mypy`,
+  import-linter, `pytest` con `KB_REQUIRE_INTEGRATION=1` — comandos verbatim de
+  `.gitlab/ci/lint.yml`/`test.yml`.
+- [ ] 7.3 Suite completa frontend por slice: `npm run typecheck`, `npm run lint`,
+  `npm run test:coverage`.
+- [ ] 7.4 Set dirigido de cada batch de apply incluye siempre `token-ledger`, `text-field`,
+  contraste, `no-light-mode`, `test_require_dependency.py`.
