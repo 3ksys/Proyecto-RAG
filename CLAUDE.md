@@ -12,20 +12,40 @@ Los hechos viven en otro lado y no se duplican acá:
 
 ## Velocidad — premisa nº 1 (decidido 2026-08-21, con medición)
 
-Medido sobre el lote `conversation-domain-backend`: **7,3 h de wall clock de agentes**, repartidas
-en **apply 82%**, planificación 14%, review 4%. El review es lo más barato y encontró los dos
-CRITICAL; **apply es donde está el tiempo.**
+Medido sobre **4 días y 21 cambios**: 28 h de wall clock de agentes, 15,5 M de tokens
+(`openspec/metrics/sdd-cycle-times.jsonl`). Reparto post-ajuste: **apply 62,7%**, verify/gates 16%,
+corrección 7,6%, review 7,2%, planificación 6,5%.
+
+Lo que el ajuste consiguió: **planificación cayó de 26,1% a 6,5%** — son los tres carriles
+salteando `propose` y `design`. Esa ganancia ya está cobrada.
+
+Lo que queda: **apply es el costo dominante**, y **3 cambios de carril Grande se comieron 53% de
+las 28 h**. La palanca no es ejecutar Grande más rápido, es entrar menos veces.
+
+El review es la fase más barata y la de mayor rendimiento por minuto: 7,2% del ciclo, y en dos
+cambios encontró un CRITICAL, un WARNING y tres tests vacuos que 1140 tests verdes no veían. Que la
+corrección pasara de 0% a 7,6% no es una regresión: en la línea base no había corrección porque el
+review no encontraba nada.
 
 1. **Docker arriba antes de cualquier fase que toque persistencia.** Los tests de integración usan
    testcontainers y solo necesitan el daemon; los puertos fijos son irrelevantes. Verificar con
    `docker version`, NUNCA con los puertos. Sin daemon, 46 tests de integración cuestan 30 s y dan
    cero señal: se auto-saltean y la suite reporta éxito igual.
-2. **Suite completa UNA vez por cambio**, en la fase de gates. Dentro de apply, solo dirigido.
-   El set dirigido MUST incluir siempre los guards transversales (`token-ledger`, `text-field`,
-   contraste, `no-light-mode`) porque son los que cruzan archivos.
-3. **Batches de apply por clúster de dependencias**, techo ~250k tokens. **Mantener el checkpoint
-   del orquestador entre clústeres**: el batcheo es lo que atrapó tres errores de planificación
-   antes de que llegaran al final.
+2. **Suite completa UNA vez por cambio, NO NEGOCIABLE**, en la fase de gates. Dentro de apply,
+   solo dirigido. El set dirigido MUST incluir siempre los guards transversales (`token-ledger`,
+   `text-field`, contraste, `no-light-mode`, `no-viewport-height-in-app-shell-pages`) porque son
+   los que cruzan archivos.
+   Medido: estuvo apagada en **14 de 24** filas que la registran, y saltearla ya costó **18 tests
+   rotos en un commit reportado como verde** — el set dirigido omitía el único archivo que mockeaba
+   la función cambiada. **Un set dirigido es ciego exactamente donde está el cambio.** Cuesta ~5 min
+   de frontend, y es lo único de esta lista que AGREGA tiempo.
+3. **Batches de apply por clúster de dependencias**, techo ~250k tokens y **piso ~4 unidades**.
+   **Mantener el checkpoint del orquestador entre clústeres**: el batcheo es lo que atrapó tres
+   errores de planificación antes de que llegaran al final.
+   El piso tiene contraprueba en los propios datos: `D.6` hizo 2 puntos a **10,7 min/punto** y
+   `D-ii` hizo 6 a **6,9**. El costo fijo por agente —arranque, lectura de contexto, gates— no se
+   divide entre 2 igual que entre 6. Batchear mide **2,14× más barato por unidad** y estuvo apagado
+   en 14 de 22. No delegar menos de ~4 unidades salvo que sea bloqueante.
 4. **Tres carriles por RIESGO** (no por conteo de archivos — el tamaño NUNCA escala el tier):
 
    | Carril | Criterio | Proceso |
@@ -36,6 +56,33 @@ CRITICAL; **apply es donde está el tiempo.**
 
    Revisable: si un cambio cosmético de muchos archivos cae en Chico y se revisa de menos, se
    ajusta el criterio.
+
+5. **Agrupar en UN ciclo lo que exige carril Grande.** Dos migraciones separadas cuestan dos ciclos
+   completos; juntas cuestan uno. Antes de abrir un Grande, preguntar qué otra necesidad conocida de
+   schema, auth o RLS puede entrar en el mismo ciclo.
+
+## Antes de delegar — tres preguntas que ya fallaron
+
+El costo dominante ya no es el proceso, es **lo que se decide antes de delegar**. Los dos hallazgos
+más caros de la sesión del 08-23 eran sabibles en diseño y no requerían un lente ni un test.
+
+Antes de escribir el brief, responder las tres:
+
+1. **¿Qué pierde el usuario que hoy tiene?** Atrapó un ciclo de orden de dos estados que volvía
+   inalcanzable el orden de fetch (`created_at DESC`, y el cliente no puede reconstruirlo porque el
+   campo no viaja en la respuesta). Ningún gate hace esta pregunta.
+2. **¿Qué pasa si esta operación async resuelve cuando el componente ya no está?** El `onSuccess`
+   de nivel hook de TanStack sobrevive al desmontaje. Habría atrapado un CRITICAL que costó
+   **25,5 min y 198k tokens** de transacción de corrección.
+3. **¿Qué controles navegan a la URL que este cambio congela?** Un `<Link>` a la URL actual no
+   produce cambio de estado. Es el bug de "Nueva consulta", reportado dos veces.
+
+**Y el brief lleva el diseño RESUELTO, no la consigna de resolverlo.** Medido: cuando el
+diagnóstico va resuelto, el agente no gasta presupuesto redescubriéndolo y encima aporta lo que
+faltó — apareció una dependencia de `box-sizing` que el orquestador no había visto. Pedirle
+explícitamente que **reporte contradicciones con el brief** es la palanca más barata que hay: van
+cuatro correcciones de agente en un día y las cuatro acertadas, una de ellas invalidando una
+prescripción que habría dejado una guarda tautológica.
 
 ## Medir, y declarar el carril
 
@@ -49,9 +96,21 @@ ya llega solo: `duration_ms`, `subagent_tokens` y `tool_uses` vienen en la notif
 que terminó. No hay que instrumentar nada, solo escribir la fila. Formato y consulta en
 `openspec/metrics/README.md`.
 
+**La fila la escribe SIEMPRE el orquestador, nunca el agente.** Un agente NO PUEDE ver su propio
+wall clock ni su consumo de tokens: ese dato solo existe en la notificación. Cuando se le pidió que
+la escribiera, declaró **76 min contra 55,2 medidos** — 38% de sobredeclaración — y todas las
+filas con `subagent_tokens: 0`. Una autoestimación indistinguible de una medición envenena la
+comparación, que es lo único para lo que existe el archivo. **Si no hay medición, la fila va sin
+número y se dice por qué; no se inventa.**
+
 Registrar también **qué palancas estuvieron activas** en el ciclo (`levers` en la fila de tipo
 `cycle`). Sin eso la comparación entre ciclos no es atribuible: se vería que un ciclo tardó menos
-sin poder decir por qué.
+sin poder decir por qué. Palancas vigentes: `1_docker_up`, `2_suite_once`, `3_big_batches`,
+`4_lanes`, `5_group_grande`, `6_scoped_mutation`, `7_design_resolved_before_delegating`.
+
+**`7_short_briefs` queda RETIRADA.** Figuraba 0-on / 35-off: nunca se activó, así que su premisa
+nunca se probó, y la evidencia la contradice — las dos mayores ganancias de apply vinieron de
+briefs LARGOS con el diseño resuelto. La reemplaza `7_design_resolved_before_delegating`.
 
 Advertencia honesta sobre este mecanismo: es una regla pasiva y depende de que la recuerde. Por eso
 va atada al checkpoint del orquestador entre clústeres, que es un ritual que ya existe, en vez de
@@ -68,6 +127,15 @@ ser un paso suelto.
   autoría y se recibe cero señal. Si el stack no está, se declara y se difiere.
 - **Un test se marca hecho solo con evidencia ejecutada.** Un test salteado es indistinguible de
   uno que pasa. Con `KB_REQUIRE_INTEGRATION=1` un salteo es un fallo.
+- **La unidad de cobertura es la mutación, no el porcentaje.** El frontend está en ~95% de
+  statements contra un gate de 80, y los tests son el **60-70% de las líneas escritas** de un
+  cambio. Pero más tests no fue más cobertura: en dos cambios aparecieron **tres tests que no
+  podían fallar**, inflando el porcentaje sin verificar nada. Los tres compartían forma — la
+  aserción pasaba con la implementación correcta Y con la incorrecta, y **el nombre del test era lo
+  que mentía, no el código**. Ninguno lo encontró la suite verde: dos por mutación, uno por el
+  lente. Antes de dar por cubierto un contrato, mutar lo que la aserción lee y confirmar el rojo.
+- **La mutación se corre AL FINAL, contra el código que se embarca.** La evidencia de mutación
+  caduca: si un gate obliga a tocar el código después de correrla, ya no cubre lo que se commitea.
 
 ## Tooling — gotchas que ya costaron tiempo
 
@@ -95,4 +163,12 @@ ser un paso suelto.
 - Conventional commits, subjects en español. **Nunca** `Co-Authored-By` ni atribución de IA.
 - `task ci:validate` antes de push: un yml roto corre 0 jobs.
 - **Borrar o reemplazar código exige revisar si algún requirement lo nombra normativamente.** El
-  typecheck atrapa el import colgado; nada atrapa el MUST colgado. Van cuatro casos.
+  typecheck atrapa el import colgado; nada atrapa el MUST colgado. Van cinco casos.
+- **Grepear cada nombre de test citado en un spec contra el código** es uno de los controles más
+  baratos que hay, y se usó tres veces en un día para cazar MUSTs colgados. Estado actual auditado:
+  **92 de 843 nombres citados (11%) no resuelven a ningún test existente**, concentrados en
+  `ollama-helm-deploy` (17), `rag-evaluation` (15) y `rag-graph` (8). Esa concentración sugiere
+  capabilities retiradas cuyo spec quedó, no citas mal escritas. Pendiente de auditoría propia.
+  Ojo con el modo de falla del propio control: si una cita nombra un instrumento que **no puede**
+  hacer el trabajo (un test de vitest para afirmar la forma de una interfaz de TypeScript, que se
+  borra en compilación), el requirement puede estar perfectamente verificado por otro medio.
