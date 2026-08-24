@@ -210,6 +210,85 @@ Chain strategy: feature-branch-chain
   `RbacService`.
 - [ ] 6.4 Frontend: gestión de áreas en pantalla (crear/asignar).
 
+## Corrección acotada del 4R de S1 (una sola transacción)
+
+- [x] C.1 **RISK-001 (CRITICAL) — la guarda de sujeto fallaba ABIERTA.**
+  `identity_adapter.py` exigía `idp_subject is not None and idp_subject != sub`: con
+  `idp_subject IS NULL` en una fila `active` la condición cortocircuitaba y **no se verificaba el
+  sujeto en absoluto**, concediendo identidad resuelta con `project_ids` y `roles` para cualquier
+  `sub`. Corregido a coincidencia **positiva** (`idp_subject != sub` → rechazo), simétrica con la
+  guarda hermana de `_activate_pending`. Defensa en dos capas: la migración agrega
+  `CHECK (status <> 'active' OR idp_subject IS NOT NULL)`
+  (`users_active_requires_idp_subject`) para que el estado sea inalcanzable. No era explotable hoy
+  (el único escritor de `active` es `_ACTIVATE_PENDING_SQL`, que escribe ambas columnas en la misma
+  sentencia) pero se activaba con el `POST /users` que S3 ya planifica.
+- [x] C.2 **RESI-001 + READ-002 (BLOCKER) — dos mitigaciones prometidas por design §8 R3 que no
+  existían.** (a) `settings.py` afirmaba que un valor vacío era un error de arranque y las cuatro
+  líneas siguientes le ponían un DSN hardcodeado con la password de dev, haciendo el caso vacío
+  inalcanzable: ahora el default es `""` y `_require_identity_database_url` rechaza vacío/blanco.
+  (b) No había health check de arranque y `create_async_engine` es lazy, así que un
+  `mobeats_identity` mal configurado pasaba el deploy en silencio: `lifespan` ahora abre una
+  conexión de identidad y aborta ruidosamente, **antes** del pool de Arq.
+  (c) Pieza que ninguna lente reportó: Helm **nunca seteaba** `IDENTITY_DATABASE_URL`, así que el
+  entorno desplegado usaba el default hardcodeado. Agregada al Secret `mobeats-kb-app-secret` y —
+  necesariamente, ver el reporte — al env del Job de Alembic, porque `alembic/env.py` construye el
+  objeto `Settings` completo. También al `.env` de `docs/setup/local-run-backend.md`.
+- [x] C.3 **RISK-003 (WARNING) — la revocación por persona se salteaba sin `iat`.** Con
+  `require_iat: False` en el adaptador OIDC, un token sin `iat` omitía todo el chequeo de
+  `tokens_valid_from`. Ahora falla cerrado. **`require_iat` NO se tocó** (es de S2).
+  **Consecuencia declarada:** `tokens_valid_from` es `NOT NULL DEFAULT now()`, así que el piso
+  existe siempre y esto hace que `iat` sea de hecho obligatorio en el resolver. Cognito siempre lo
+  emite, pero tres tests de integración que pasaban `iat=None` para caminos exitosos tuvieron que
+  pasar un `iat` real.
+- [x] C.4 **RISK-002 + READ-001 — el docstring afirmaba más de lo que la base cumple.** El resumen
+  de la migración decía que `mobeats_identity` ve `users` "ONLY when the org GUC is unset". Falso:
+  `tenant_isolation_users` es preexistente, no lleva `TO`, y Postgres hace OR de las permisivas —
+  el predicado real es `org_id = GUC OR GUC IS NULL`. Docstring, comentario de la política y spec
+  alineados a la propiedad **verdadera**, y test nuevo
+  (`test_mobeats_identity_with_a_matching_org_guc_sees_that_orgs_users`) que ejercita el caso que
+  el test viejo evitaba a propósito, para que angostar `identity_lookup_users` no parezca cerrar
+  una ventana que no cierra.
+- [x] C.5 **RELI-001 (WARNING) — el test de concurrencia no ejercitaba su escenario.** Usaba el
+  **mismo** `sub` para las dos corrutinas, con lo cual la aserción del perdedor era trivialmente
+  cierta. Reescrito con dos `sub` distintos —el riesgo que R2 nombra— y aserción sobre el **tipo**
+  de la excepción del perdedor (`IdentityResolutionError` → 401, nunca un error de base escapando
+  como 500). Pasó sin fase roja: el código ya era correcto, el test era el defecto.
+- [x] C.6 **READ-003 (WARNING) — el CLI nombraba el IdP equivocado.** `bootstrap_admin.py` decía
+  "puede entrar con Google"; en S1 la identidad es **Cognito** (Google es S2). Corregido, con
+  aserción en `test_bootstrap_admin_cli.py` para que la copia cambie deliberadamente cuando S2
+  aterrice.
+- [x] C.7 **RESI-003 (WARNING) — `resolving` podía colgarse para siempre.** `fetchMe` usaba un
+  `fetch` pelado sin cota: un backend que acepta y no responde dejaba al usuario en `resolving` con
+  un spinner sin reintento. Agregado `AbortController` + `ME_REQUEST_TIMEOUT_MS` (10s), timer
+  limpiado en el camino feliz, y el vencimiento tratado como el fallo de `/me` ya manejado
+  (fail-closed). Tests con fake timers, sin temporizadores reales.
+- [x] C.8 **RESI-002 — registrado, no arreglado.** Ver la sección siguiente.
+
+## Deuda abierta de S1 — medición de latencia de R6 (RESI-002)
+
+- [ ] R6.1 **La mitigación de R6 quedó sin evidencia.** `design.md:674` se comprometió a medir el
+  p95 de `/query` y `/projects` **antes y después de S1, con el mismo instrumento**, y ninguna
+  tarea de las Fases 1-3 lo hizo. Nadie midió; **no hay número, y no se inventa uno**. Lo que S1
+  agrega al camino de cada request protegido son dos transacciones cortas extra antes del handler
+  (paso (A) como `mobeats_identity` sin GUC, paso (B) como `mobeats_app` con GUC), más una
+  conexión de identidad en el arranque.
+
+  **Qué falta medir, y con qué instrumento** — la nota de memoria sobre comparar solo mediciones
+  del mismo instrumento aplica de lleno acá, porque el "antes" ya no es reproducible sin volver
+  atrás en la historia:
+
+  | Ítem | Detalle |
+  |---|---|
+  | Métrica | p95 de latencia de request, no promedio |
+  | Endpoints | `GET /projects` (el más liviano protegido) y `POST /query` (el más caro) |
+  | Instrumento | Los histogramas OTel que ya emite el propio servicio (`api/telemetry.py`, `configure_otel`), leídos del collector. **NO** un cronómetro del cliente ni `curl -w`: mezclaría red y arranque del cliente con el tiempo de servidor, y el "después" no sería comparable con nada |
+  | Baseline "antes" | `git checkout` del commit anterior a `3e2c830` (`feat(backend): autorizacion desde la BD...`), mismo entorno, misma carga, mismo collector |
+  | Carga | Idéntica en ambas corridas: mismo usuario, misma collection, mismo cuerpo de query, mismo número de requests |
+  | Criterio | Sin umbral prometido en el design. Registrar el delta; el cache sigue **fuera de alcance** hasta tener el número (un cache de estado de usuario reintroduce la latencia de revocación que S1 elimina) |
+
+  Riesgo si se queda así: R6 nombra el modo de falla como "invisible sin medición", y sin medición
+  el riesgo no está mitigado — está sin observar.
+
 ## Phase 7 — Gates finales
 
 - [ ] 7.1 Docker arriba (`docker version`, nunca puertos) antes de cualquier suite de integración.

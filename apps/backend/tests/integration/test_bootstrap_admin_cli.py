@@ -83,6 +83,18 @@ async def test_bootstrap_cli_creates_first_admin_pending_with_org_grant(
     result = _run_bootstrap(owner_url, email, org_id)
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
 
+    # READ-003: the closing line told the operator the new admin "puede entrar con
+    # Google". In S1 the IdP is still Cognito — Google is S2. The message has to
+    # name the state the code actually ships in, otherwise the operator waits for a
+    # login flow that does not exist yet. When S2 lands this assertion is the thing
+    # that forces the copy to be updated deliberately instead of drifting.
+    assert "Google" not in result.stdout, (
+        f"the CLI must not promise a Google login while S1 ships Cognito (stdout={result.stdout!r})"
+    )
+    assert "Cognito" in result.stdout, (
+        f"the CLI should name the IdP that is actually wired (stdout={result.stdout!r})"
+    )
+
     engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
     async with engine.begin() as conn:
         await conn.execute(

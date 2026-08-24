@@ -99,6 +99,12 @@ spec:
               : "${PG_USER:?falta username en el Secret {{ .Values.externalPostgres.secretRef }}}"
               : "${PG_PASSWORD:?falta password en el Secret {{ .Values.externalPostgres.secretRef }}}"
               export DATABASE_URL="postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@${PG_HOST}:${PG_PORT}/${PG_DB}"
+              # Este Job NUNCA conecta como mobeats_identity — migra con el rol owner. La
+              # variable existe porque `alembic/env.py` construye el objeto Settings COMPLETO
+              # al importarse, y `identity_database_url` ya no admite vacío (design §8 R3).
+              # Sin esto el Job muere con un ValidationError de pydantic antes de mirar una
+              # sola revisión. Sin password: no se usa para conectar, solo para validar.
+              export IDENTITY_DATABASE_URL="postgresql+asyncpg://mobeats_identity@${PG_HOST}:${PG_PORT}/${PG_DB}"
               echo "migrando ${PG_DB} en ${PG_HOST}:${PG_PORT} como ${PG_USER}"
               alembic upgrade head
               echo "alembic upgrade head OK"

@@ -35,6 +35,23 @@ import type { Claims, MeResponse } from "@/types/api";
 
 export const SESSION_STORAGE_KEY = "mobeats_kb.access_token";
 
+/**
+ * Ceiling on the GET /me round trip (RESI-003).
+ *
+ * `fetchMe` had no bound at all. A backend that accepts the connection and then
+ * never answers left the promise pending forever, the store stuck in 'resolving',
+ * and `AuthGuard` — which treats 'resolving' like 'authenticating' — showing a
+ * spinner with no bound and no retry. Neither `fetch` nor the browser imposes a
+ * ceiling of its own, so 'resolving' was only as bounded as the backend chose to
+ * be.
+ *
+ * 10s is deliberately generous for one small authenticated GET: it exists to
+ * convert "hangs forever" into "fails and says why", not to police latency. When
+ * it fires, the request is treated as the /me failure it is (fail-closed, see
+ * `setSession`) — never as an optimistic 'authed'.
+ */
+export const ME_REQUEST_TIMEOUT_MS = 10_000;
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -130,13 +147,26 @@ function isClaimAbsent(value: unknown): boolean {
  */
 async function fetchMe(token: string): Promise<MeResponse> {
   const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
-  const response = await fetch(`${baseUrl}/me`, {
-    headers: { Authorization: `Bearer ${token}` },
-  });
-  if (!response.ok) {
-    throw new Error(`GET /me failed with status ${response.status}`);
+  // AbortController + a timer, not `AbortSignal.timeout` — the latter is not
+  // available in every runtime this bundle targets, and an explicit controller is
+  // what lets the timer be cleared on the happy path. Clearing matters: a stale
+  // timer that fired after a successful resolve would abort nothing but keep the
+  // event loop busy, and any future use of the same controller would tear down a
+  // healthy session with no cause.
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), ME_REQUEST_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${baseUrl}/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`GET /me failed with status ${response.status}`);
+    }
+    return (await response.json()) as MeResponse;
+  } finally {
+    clearTimeout(timeout);
   }
-  return (await response.json()) as MeResponse;
 }
 
 // ---------------------------------------------------------------------------

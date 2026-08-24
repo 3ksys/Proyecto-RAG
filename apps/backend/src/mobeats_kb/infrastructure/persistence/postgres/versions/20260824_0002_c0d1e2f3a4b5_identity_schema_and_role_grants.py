@@ -22,7 +22,24 @@ WHAT THIS MIGRATION ADDS (design.md §1.1, §2, §4)
 3. The ``mobeats_identity`` role and its ``identity_lookup_users`` policy —
    the egg-and-chicken answer of design §4: to read the row that reveals
    ``org_id``, the caller needs ``org_id`` already. This role can see EXACTLY
-   six columns of ``users``, and ONLY when the org GUC is unset.
+   six columns of ``users``.
+
+   WHAT THE POLICY DOES **NOT** SAY: it does not restrict this role to the
+   GUC-unset window. ``identity_lookup_users`` opens that window, but
+   ``tenant_isolation_users`` (pre-existing, B2 migration) has no ``TO`` clause,
+   so it applies to this role too, and Postgres ORs PERMISSIVE policies. The
+   real predicate is therefore
+
+       ``org_id = current GUC``  **OR**  ``GUC IS NULL``
+
+   — with the GUC set to a real org, this role DOES see that org's rows. Not an
+   exposure in this slice (the identity connection is a physically separate
+   engine and ``_lookup`` runs with NO GUC, and the six columns are a subset of
+   what ``mobeats_app`` already reads), but stating the tidier property would
+   leave a future change resting on an invariant the database never enforced.
+   ``tenant_isolation_users`` is the policy that would have to move to close the
+   window, not this one. Pinned by
+   ``test_mobeats_identity_with_a_matching_org_guc_sees_that_orgs_users``.
 
 TWO UNIQUE INDEXES, NOT ONE ``UNIQUE (user_id, scope_type, collection_id)``
 -----------------------------------------------------------------------------
@@ -97,6 +114,20 @@ def upgrade() -> None:
           ADD COLUMN activated_at timestamptz NULL,
           ADD COLUMN tokens_valid_from timestamptz NOT NULL DEFAULT now()
         """
+    )
+    # An `active` row MUST carry the subject it was activated for. Without this,
+    # `status = 'active' AND idp_subject IS NULL` is a state the resolver's
+    # subject guard has nothing to compare against, and the guard's earlier
+    # `idp_subject is not None and ...` form resolved it for ANY token subject.
+    # The code guard was made a positive match; this is the layer that does not
+    # depend on remembering. Existing rows all default to 'pending', so the
+    # constraint is satisfiable at migration time. The only writer today
+    # (`_ACTIVATE_PENDING_SQL`) already sets both columns in one statement — the
+    # constraint exists for the writers that do not exist yet (the `POST /users`
+    # of S3).
+    op.execute(
+        "ALTER TABLE users ADD CONSTRAINT users_active_requires_idp_subject "
+        "CHECK (status <> 'active' OR idp_subject IS NOT NULL)"
     )
 
     # ---- role_grants: (user, scope, role) ---------------------------------- #
@@ -177,9 +208,12 @@ def upgrade() -> None:
         "ON users TO mobeats_identity"
     )
 
-    # The window: only when the org GUC is empty/absent. With the GUC set this
-    # policy matches nothing and `tenant_isolation_users` (no TO clause, so it
-    # also applies to this role) is the only one left standing.
+    # The window this policy opens: the org GUC being empty/absent. With the GUC
+    # set this policy matches nothing and `tenant_isolation_users` (no TO clause,
+    # so it also applies to this role) is the only one left standing — which is
+    # why the EFFECTIVE predicate for this role is the OR of the two, not this
+    # one alone. See the module docstring; narrowing THIS policy does not close
+    # the GUC-set path.
     op.execute(
         """
         CREATE POLICY identity_lookup_users ON users FOR SELECT
@@ -215,6 +249,11 @@ def downgrade() -> None:
     op.execute("DROP INDEX IF EXISTS role_grants_collection_uq")
     op.execute("DROP INDEX IF EXISTS role_grants_org_uq")
     op.execute("DROP TABLE IF EXISTS role_grants")
+
+    # Explicit, though `DROP COLUMN` would cascade to a CHECK that references
+    # only dropped columns: naming it keeps the rollback readable and survives a
+    # future revision that keeps one of the two columns.
+    op.execute("ALTER TABLE users DROP CONSTRAINT IF EXISTS users_active_requires_idp_subject")
 
     op.execute(
         """

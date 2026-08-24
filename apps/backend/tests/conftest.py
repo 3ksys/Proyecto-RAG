@@ -500,6 +500,18 @@ def pytest_configure(config: pytest.Config) -> None:
     inherits the key. (Regression caught by the B5 F1/F2 adversarial review.)
     """
     os.environ.setdefault("ANTHROPIC_API_KEY", "sk-test-dummy")
+    # Same reasoning, same hook, for IDENTITY_DATABASE_URL: `Settings` now REJECTS
+    # an empty value (design §8 R3 — the `mobeats_identity` role is on the hot
+    # path of every protected request, so a silent fallback DSN was the defect).
+    # `alembic/env.py` builds the whole Settings object at import time and runs in
+    # a SUBPROCESS that inherits os.environ, so a function-scoped fixture would be
+    # too late for module-scoped container fixtures. Tests that need a REAL
+    # identity DSN (test_identity_provisioning) overwrite this with their
+    # container's URL; tests that only need Settings to construct never connect.
+    os.environ.setdefault(
+        "IDENTITY_DATABASE_URL",
+        "postgresql+asyncpg://mobeats_identity:mobeats_identity_dev@localhost:5432/mobeats_kb",
+    )
 
 
 @pytest.fixture(autouse=True)

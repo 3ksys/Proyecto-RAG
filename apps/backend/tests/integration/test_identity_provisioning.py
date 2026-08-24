@@ -52,6 +52,14 @@ _IDENTITY_PASSWORD = "mobeats_identity_dev"  # noqa: S105 - throwaway test conta
 
 ORG_A = str(uuid.uuid4())
 
+# `users.tokens_valid_from` is `NOT NULL DEFAULT now()`, so EVERY row carries a
+# revocation floor and the resolver (RISK-003, fail-closed) rejects a token with
+# no `iat` rather than skipping the comparison. Every resolve that is expected to
+# SUCCEED therefore has to pass one — which is also what production does, since
+# Cognito always emits `iat`. A far-future value keeps these tests independent of
+# when the row was inserted.
+_FRESH_IAT = 4_000_000_000
+
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -187,7 +195,7 @@ async def test_login_pending_user_activates_and_stores_idp_subject(
     email = "pending@example.com"
     user_id = await _insert_user(owner_conn, org_id=org, email=email, status="pending")
 
-    identity = await adapter.resolve(email=email, sub="sub-new", iat=None)
+    identity = await adapter.resolve(email=email, sub="sub-new", iat=_FRESH_IAT)
     assert identity.status == "active"
     assert identity.user_id == user_id
 
@@ -262,6 +270,105 @@ async def test_mobeats_identity_sees_nothing_with_org_guc_set(
     assert rows == []
 
 
+async def test_mobeats_identity_with_a_matching_org_guc_sees_that_orgs_users(
+    identity_engine_url: str, owner_conn: AsyncConnection, org: str
+) -> None:
+    """The TRUE property of the pair of policies — pinned, not wished for.
+
+    The sibling test above deliberately uses an org that owns NO rows, so it says
+    nothing about what happens when the GUC matches a REAL org. This one closes
+    that gap, and the answer is not the tidy one: ``tenant_isolation_users`` is
+    pre-existing (B2 migration), has NO ``TO`` clause, and is PERMISSIVE, so
+    Postgres ORs it with ``identity_lookup_users``. The effective predicate for
+    ``mobeats_identity`` over ``users`` is therefore
+
+        ``org_id = current GUC``  **OR**  ``GUC IS NULL``
+
+    — NOT "only when the GUC is unset". With the GUC pointing at a real org this
+    role DOES see that org's rows.
+
+    Not an exposure today (R1's judgement): the identity connection is a
+    physically separate engine and ``_lookup`` runs with no GUC at all, and the
+    six granted columns are a subset of what ``mobeats_app`` already reads. The
+    reason this assertion exists is the NEXT change: if someone narrows
+    ``identity_lookup_users`` believing that closes the window, this test shows
+    them it does not — the other policy is what has to move.
+    """
+    await _insert_user(owner_conn, org_id=org, email="or-combination@example.com")
+
+    engine = create_async_engine(identity_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+            )
+            rows = (await conn.execute(sa.text("SELECT id, org_id FROM users"))).all()
+    finally:
+        await engine.dispose()
+
+    assert rows, (
+        "expected `mobeats_identity` to see this org's users through the OR'd, "
+        "TO-clause-less `tenant_isolation_users` policy. An empty result means the "
+        "policy set changed: re-read the migration's summary, which documents this "
+        "OR combination as the real predicate."
+    )
+    assert {str(r.org_id) for r in rows} == {org}, (
+        "the OR'd policy still scopes to the GUC's org — a row from another org "
+        "here would be a genuine cross-tenant leak, not the documented combination"
+    )
+
+
+async def test_active_row_without_idp_subject_is_rejected_by_the_database(
+    owner_conn: AsyncConnection, org: str
+) -> None:
+    """The DATABASE half of the RISK-001 defence: the bad state is unstorable.
+
+    ``users_active_requires_idp_subject`` makes ``status = 'active'`` with
+    ``idp_subject IS NULL`` impossible, so no future writer (the ``POST /users``
+    of S3 among them) can create the row that used to resolve for ANY token
+    subject. The code guard in ``identity_adapter.resolve`` is the other half;
+    it is unit-tested with a hand-fed row precisely because this constraint
+    stops the database from producing one.
+
+    Both an INSERT and an UPDATE are checked: a CHECK constraint covers every
+    write path, and asserting only the INSERT would leave "activate without
+    recording a subject" untested.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+    )
+
+    with pytest.raises(IntegrityError, match="users_active_requires_idp_subject"):
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO users (id, org_id, email, display_name, status, idp_subject) "
+                "VALUES (:id, :org, :email, :name, 'active', NULL)"
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "org": org,
+                "email": "active-without-subject@example.com",
+                "name": "no subject",
+            },
+        )
+    await owner_conn.rollback()
+
+    # UPDATE path: a pending row promoted to active without recording a subject.
+    user_id = await _insert_user(
+        owner_conn, org_id=org, email="promote-without-subject@example.com", status="pending"
+    )
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+    )
+    with pytest.raises(IntegrityError, match="users_active_requires_idp_subject"):
+        await owner_conn.execute(
+            sa.text("UPDATE users SET status = 'active' WHERE id = :id"), {"id": user_id}
+        )
+    await owner_conn.rollback()
+
+
 async def test_mobeats_app_sees_nothing_without_org_guc(
     app_engine_url: str, owner_conn: AsyncConnection, org: str
 ) -> None:
@@ -297,12 +404,26 @@ async def test_mobeats_identity_grant_covers_exactly_six_columns(
 # ---------------------------------------------------------------------------
 
 
-async def test_concurrent_pending_activation_is_idempotent(
+async def test_concurrent_pending_activation_with_two_distinct_subjects(
     identity_sessionmaker: async_sessionmaker[AsyncSession],
     app_sessionmaker: async_sessionmaker[AsyncSession],
     owner_conn: AsyncConnection,
     org: str,
 ) -> None:
+    """TWO DISTINCT ``sub`` values racing on the same ``pending`` row (design R2).
+
+    The risk R2 actually names is not two identical subjects — with the same
+    ``sub`` the loser's re-read matches and the assertion is trivially true. It
+    is two DIFFERENT subjects hitting one row: the failure mode to rule out is a
+    ``UNIQUE (idp_subject)`` violation surfacing as a 500 instead of the clean
+    401 the resolver is supposed to produce.
+
+    Expected shape: EXACTLY ONE winner (activated, ``status == 'active'``) and
+    exactly one loser rejected with ``IdentityResolutionError`` — which
+    ``api/middleware/auth.py`` maps to 401. An ``IntegrityError`` /
+    ``DBAPIError`` leaking out here is the 500 R2 warns about, so the assertion
+    checks the exception TYPE, not merely that something was raised.
+    """
     email = "concurrent@example.com"
     await _insert_user(owner_conn, org_id=org, email=email, status="pending")
 
@@ -312,14 +433,34 @@ async def test_concurrent_pending_activation_is_idempotent(
     import asyncio
 
     results = await asyncio.gather(
-        adapter_a.resolve(email=email, sub="sub-race", iat=None),
-        adapter_b.resolve(email=email, sub="sub-race", iat=None),
+        adapter_a.resolve(email=email, sub="sub-race-A", iat=_FRESH_IAT),
+        adapter_b.resolve(email=email, sub="sub-race-B", iat=_FRESH_IAT),
         return_exceptions=True,
     )
-    for result in results:
-        if isinstance(result, BaseException):
-            raise result
-        assert result.status == "active"
+
+    winners = [r for r in results if not isinstance(r, BaseException)]
+    losers = [r for r in results if isinstance(r, BaseException)]
+
+    assert len(winners) == 1, f"expected exactly one activation to win, got {results!r}"
+    assert winners[0].status == "active"
+    assert len(losers) == 1, f"expected exactly one clean rejection, got {results!r}"
+    # The TYPE is the assertion: a clean 401-mapped rejection, not a database
+    # error escaping as a 500.
+    assert isinstance(losers[0], IdentityResolutionError), (
+        f"the losing request must be rejected cleanly (-> 401), not fail with "
+        f"{type(losers[0]).__name__}: {losers[0]!r}"
+    )
+
+    # And the row records the WINNER's subject — exactly one of the two, never a
+    # half-written state.
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT status, idp_subject FROM users WHERE email = :e"), {"e": email}
+        )
+    ).first()
+    assert row is not None
+    assert row.status == "active"
+    assert row.idp_subject in {"sub-race-A", "sub-race-B"}
 
 
 # ---------------------------------------------------------------------------
@@ -357,7 +498,7 @@ async def test_deactivating_user_blocks_next_request_without_logout(
 ) -> None:
     email = "deactivate-me@example.com"
     await _insert_user(owner_conn, org_id=org, email=email, status="active", idp_subject="sub-d")
-    identity = await adapter.resolve(email=email, sub="sub-d", iat=None)
+    identity = await adapter.resolve(email=email, sub="sub-d", iat=_FRESH_IAT)
     assert identity.status == "active"
 
     await owner_conn.execute(
@@ -366,7 +507,7 @@ async def test_deactivating_user_blocks_next_request_without_logout(
     await owner_conn.commit()
 
     with pytest.raises(IdentityResolutionError):
-        await adapter.resolve(email=email, sub="sub-d", iat=None)
+        await adapter.resolve(email=email, sub="sub-d", iat=_FRESH_IAT)
 
 
 # ---------------------------------------------------------------------------

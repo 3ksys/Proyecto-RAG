@@ -69,9 +69,26 @@ class PostgresIdentityAdapter(IdentityResolverPort):
 
         if status == "inactive":
             raise IdentityResolutionError("user is inactive")
-        if status == "active" and idp_subject is not None and idp_subject != sub:
+        # POSITIVE match required, symmetric with the sibling guard in
+        # `_activate_pending` below (RISK-001). The earlier
+        # `idp_subject is not None and idp_subject != sub` form short-circuited on
+        # a NULL `idp_subject`, so an `active` row with no subject recorded
+        # resolved for ANY token subject — fail-OPEN. `users` now also carries
+        # `users_active_requires_idp_subject`, which makes that row unstorable;
+        # this branch is the code half of the two-layer defence, kept because the
+        # code layer is the one a future writer forgets.
+        if status == "active" and idp_subject != sub:
             raise IdentityResolutionError("subject does not match the activated user")
-        if iat is not None and tokens_valid_from is not None:
+        if tokens_valid_from is not None:
+            # FAIL-CLOSED on a missing `iat` (RISK-003). `oidc_adapter.py` sets
+            # `require_iat: False`, so a validly-signed token can arrive with no
+            # `iat` at all — and `tokens_valid_from` is `NOT NULL DEFAULT now()`,
+            # so a revocation floor ALWAYS exists to check against. Skipping the
+            # comparison would let a revoked person back in through the absence
+            # of an optional claim. Cognito always emits `iat`, so this rejects
+            # nothing that the production IdP issues.
+            if iat is None:
+                raise IdentityResolutionError("token has no iat to check against tokens_valid_from")
             if iat < int(tokens_valid_from.timestamp()):
                 raise IdentityResolutionError("token issued before tokens_valid_from")
 

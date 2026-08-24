@@ -82,10 +82,16 @@ class Settings(BaseSettings):
     # arranque, no un default silencioso (R3): este rol está en el camino
     # caliente de CADA request protegido desde el día en que esta migración se
     # aplica, mientras que el reconciler puede quedar inerte indefinidamente.
-    identity_database_url: str = (
-        "postgresql+asyncpg://mobeats_identity:mobeats_identity_dev"
-        "@mobeats-kb-postgres-rw:5432/mobeats_kb"
-    )
+    #
+    # El default es VACÍO y `_require_identity_database_url` lo rechaza. Antes
+    # había acá un DSN hardcodeado con la password de dev, lo cual hacía que el
+    # caso vacío fuera inalcanzable: el comentario prometía un error de arranque
+    # que las líneas siguientes volvían imposible. Quien lo setea:
+    # `IDENTITY_DATABASE_URL` en el Secret `mobeats-kb-app-secret`
+    # (charts/mobeats-kb/templates/secrets.yaml) y, para migraciones, el env del
+    # Job de Alembic (charts/mobeats-kb/templates/migration-job.yaml) — `env.py`
+    # construye TODO el objeto Settings, incluso cuando no toca este rol.
+    identity_database_url: str = ""
 
     # Cuanto tiempo sin tocar convierte a una fuente no-terminal en huerfana.
     # 7200s = 2h, MAS estricto que el piso de 1h que la propia policy impone: el
@@ -638,6 +644,31 @@ class Settings(BaseSettings):
     # graph logic itself never changes, and the frontend needs no action either way
     # (`confidence` never stops being emitted regardless of this flag).
     aggregate_guard_enabled: bool = True
+
+    @field_validator("identity_database_url")
+    @classmethod
+    def _require_identity_database_url(cls, v: str) -> str:
+        """Reject an empty/blank ``IDENTITY_DATABASE_URL`` (design §8 R3).
+
+        The OPPOSITE of ``_coerce_empty_endpoint_to_none`` right below, and the
+        opposite of ``reconciler_database_url``'s empty default, on purpose:
+        ``mobeats_identity`` resolves ``email -> (user_id, org_id, status)``
+        before any org GUC exists, on EVERY protected request. An unset value
+        used to fall back to a DSN with the dev password compiled into this file,
+        so a mis-wired environment looked configured and failed later, per
+        request, as an indistinguishable 401.
+
+        Whitespace counts as empty: a stray space in a K8s Secret would otherwise
+        pass this gate and fail at connection time instead.
+        """
+        if not v.strip():
+            raise ValueError(
+                "IDENTITY_DATABASE_URL must be set to a non-empty DSN for the "
+                "`mobeats_identity` role. Unlike RECONCILER_DATABASE_URL there is no "
+                "inert mode: every protected request resolves identity through it. "
+                "See design.md §8 R3 and charts/mobeats-kb/templates/secrets.yaml."
+            )
+        return v
 
     @field_validator("storage_endpoint_url", mode="before")
     @classmethod

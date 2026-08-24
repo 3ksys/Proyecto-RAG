@@ -14,6 +14,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   createAuthStore,
   rehydrateFromSessionStorage,
+  ME_REQUEST_TIMEOUT_MS,
   SESSION_STORAGE_KEY,
   type AuthStore,
 } from "@/stores/authStore";
@@ -299,6 +300,91 @@ describe("setSession — token-shape rejections never call GET /me", () => {
     expect(store.getState().claims).toBeNull();
     expect(store.getState().accessToken).toBeNull();
     expect(sessionStorage.getItem("mobeats_kb.access_token")).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /me hanging — 'resolving' must be BOUNDED (RESI-003).
+//
+// `fetchMe` used a bare `fetch` with no AbortController and no timeout. A backend
+// that accepts the connection and never answers left the promise pending forever:
+// the store stayed in 'resolving' and `AuthGuard`, which treats 'resolving' like
+// 'authenticating', showed a spinner with no bound and no retry. Nothing in the
+// stack imposed a ceiling — jsdom, the browser and `fetch` all wait indefinitely.
+//
+// Fake timers, not real ones: a test that waits out a real timeout either takes
+// the timeout's length or asserts against a shortened value that is not the one
+// shipping.
+// ---------------------------------------------------------------------------
+
+/** Stubs fetch with a request that NEVER answers but does honour `signal`. */
+function mockMeHangs(): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(
+    (_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("The operation was aborted.", "AbortError"));
+        });
+      })
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock as unknown as ReturnType<typeof vi.fn>;
+}
+
+describe("setSession — GET /me hanging is bounded by a timeout", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("aborts a hung GET /me and fails closed instead of pending forever", async () => {
+    vi.useFakeTimers();
+    mockMeHangs();
+
+    const promise = store.getState().setSession(VALID_JWT);
+    expect(store.getState().status).toBe("resolving");
+
+    // Nothing has timed out yet — the ceiling must not fire early either.
+    await vi.advanceTimersByTimeAsync(ME_REQUEST_TIMEOUT_MS - 1);
+    expect(store.getState().status).toBe("resolving");
+
+    await vi.advanceTimersByTimeAsync(2);
+    const result = await promise;
+
+    // A timeout is handled as the /me failure it is — the SAME fail-closed path as
+    // a 401 or a network error, never an optimistic 'authed'.
+    expect(result).toEqual({ ok: false, reason: "me_request_failed" });
+    expect(store.getState().status).toBe("anon");
+    expect(store.getState().claims).toBeNull();
+    expect(store.getState().accessToken).toBeNull();
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
+  });
+
+  it("passes an AbortSignal to fetch", async () => {
+    vi.useFakeTimers();
+    const fetchMock = mockMeHangs();
+
+    const promise = store.getState().setSession(VALID_JWT);
+    await vi.advanceTimersByTimeAsync(ME_REQUEST_TIMEOUT_MS + 1);
+    await promise;
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("does not abort a request that already succeeded", async () => {
+    // The timer must be CLEARED on the happy path. Without that, a session that
+    // resolved fine would be torn down when the stale timeout fired later — a
+    // logout with no cause, minutes after login.
+    vi.useFakeTimers();
+    mockMe(ME_ACTIVE);
+
+    await store.getState().setSession(VALID_JWT);
+    expect(store.getState().status).toBe("authed");
+
+    await vi.advanceTimersByTimeAsync(ME_REQUEST_TIMEOUT_MS * 3);
+
+    expect(store.getState().status).toBe("authed");
+    expect(store.getState().claims).not.toBeNull();
   });
 });
 

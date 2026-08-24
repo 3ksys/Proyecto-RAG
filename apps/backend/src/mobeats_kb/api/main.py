@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
+import sqlalchemy as sa
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -24,6 +25,10 @@ from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.logging_config import configure_logging
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.api.telemetry import configure_otel
+from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
+    get_identity_engine,
+    get_identity_sessionmaker,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_engine, get_sessionmaker
 
 
@@ -34,10 +39,21 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     Startup (B3.0): build the AsyncEngine + sessionmaker singletons.
     Startup (B3.4/Fase 6): create ArqRedis pool for the QueuePort adapter.
 
+    Startup (identity-authz-and-areas, design §8 R3): PROBE the
+    ``mobeats_identity`` connection.
+
     NOTE: ``create_async_engine`` is LAZY — no connection is opened here.
     ArqRedis pool (arq.create_pool) IS eager — it connects to Valkey at startup.
     If Valkey is unreachable, startup will fail. This is intentional for the queue:
     the worker needs a live connection to accept jobs.
+
+    That laziness is exactly why the identity probe below is explicit. The
+    ``mobeats_identity`` role resolves ``email -> (user_id, org_id, status)``
+    before any org GUC exists, on EVERY protected request. Left ``NOLOGIN``,
+    given a wrong password, or missing its column grants, it produced a deploy
+    that went green and then answered every user with a generic 401 —
+    indistinguishable from an invalid token (R3). One round trip at startup turns
+    that into a failed rollout, which is the recoverable version.
 
     Shutdown (B3.0): dispose the engine.
     Shutdown (B3.4): close the ArqRedis pool.
@@ -48,6 +64,24 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # --- Startup ---
     engine = get_engine()
     get_sessionmaker()
+
+    # BEFORE the Arq pool on purpose: this check is local and cheap, and running
+    # it first keeps a broken identity role from being reported behind (or masked
+    # by) a Valkey connection failure.
+    identity_engine = get_identity_engine()
+    get_identity_sessionmaker()
+    try:
+        async with identity_engine.connect() as identity_connection:
+            await identity_connection.execute(sa.text("SELECT 1"))
+    except Exception as exc:  # noqa: BLE001 - any failure here must abort startup
+        raise RuntimeError(
+            "startup health check failed: cannot connect as the `mobeats_identity` "
+            "role. Every protected request resolves identity through it, so the API "
+            "refuses to start rather than answer 401 to everyone. Check "
+            "IDENTITY_DATABASE_URL, and that the role has LOGIN plus a password "
+            "(`ALTER ROLE mobeats_identity LOGIN PASSWORD ...`) and its column "
+            f"grants on `users`. Underlying error: {exc}"
+        ) from exc
 
     settings = get_settings()
     # Create ArqRedis pool via the adapter factory — keeps arq imports inside
@@ -60,8 +94,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # --- Shutdown ---
     await arq_pool.aclose()
     await engine.dispose()
+    await identity_engine.dispose()
     get_engine.cache_clear()
     get_sessionmaker.cache_clear()
+    get_identity_engine.cache_clear()
+    get_identity_sessionmaker.cache_clear()
 
 
 app = FastAPI(

@@ -21,6 +21,27 @@ requirement base. Tras D3, el token solo prueba identidad; los permisos vienen d
 Si `GET /me` falla (401/403/network), MUST llamar `authStore.clear()` y NO marcar
 `status: 'authed'` — el mismo criterio fail-closed que el guard de claims ausentes.
 
+La llamada a `GET /me` MUST tener un **timeout acotado** vía `AbortController`. Un `fetch` pelado no
+tiene cota propia: si el backend acepta la conexión y no responde nunca, la promesa nunca resuelve,
+el store queda en `resolving` para siempre y `AuthGuard` —que trata `resolving` como
+`authenticating`— muestra un spinner sin cota ni reintento. Al expirar, el timeout MUST tratarse
+como el fallo de `/me` que ya está manejado (limpiar sesión, fail-closed), **nunca** como un
+`authed` optimista. El timer MUST limpiarse en el camino feliz, para que un timeout viejo no
+desarme una sesión sana.
+
+#### Scenario: un GET /me colgado se aborta y falla cerrado
+
+- **GIVEN** un JWT válido y un `GET /me` que acepta la conexión y no responde nunca
+- **WHEN** `authStore.setSession(jwt)` y transcurre `ME_REQUEST_TIMEOUT_MS`
+- **THEN** la promesa resuelve `{ ok: false, reason: 'me_request_failed' }`, `status` es `'anon'`,
+  y `accessToken`/`claims`/`sessionStorage` quedan limpios
+- **AND** antes de que expire, `status` MUST seguir siendo `'resolving'` (la cota no dispara antes)
+- **AND** una resolución exitosa MUST NOT ser abortada por un timer viejo
+- _Verificación vitest (fake timers, sin temporizadores reales):_
+  `aborts a hung GET /me and fails closed instead of pending forever`,
+  `passes an AbortSignal to fetch`,
+  `does not abort a request that already succeeded`
+
 #### Scenario: setSession decodifica identidad y puebla permisos desde GET /me
 
 - **GIVEN** un JWT válido con `sub`

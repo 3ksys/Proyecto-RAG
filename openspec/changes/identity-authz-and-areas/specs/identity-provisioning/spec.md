@@ -48,21 +48,70 @@ por subject. El resultado MUST seguir la tabla de D6: sin fila → 401; `pending
 - **THEN** HTTP 401 (el email no prueba identidad si el subject no coincide)
 - _Verificación pytest:_ `test_login_active_user_with_mismatched_subject_returns_401`
 
+#### Scenario: usuario active sin subject registrado es rechazado (coincidencia POSITIVA)
+
+La guarda de subject MUST exigir coincidencia **positiva** (`idp_subject == sub`), no ausencia de
+discrepancia. Una guarda de la forma `idp_subject is not None and idp_subject != sub` cortocircuita
+sobre el NULL y **concede identidad resuelta, con `project_ids` y `roles`, para CUALQUIER `sub`** —
+falla ABIERTA. Esta es la mitad de código de una defensa en dos capas.
+
+- **GIVEN** una fila `status='active'` con `idp_subject IS NULL`
+- **WHEN** llega un token con cualquier `sub`
+- **THEN** HTTP 401
+- _Verificación pytest (unit, fila entregada a mano):_
+  `test_active_row_with_null_idp_subject_rejects_any_subject`
+
+#### Scenario: la base hace imposible el estado `active` sin `idp_subject`
+
+La otra mitad de la defensa. La capa de código es la que se olvida; la de base es la que no.
+
+- **GIVEN** la migración de S1 aplicada
+- **WHEN** un escritor intenta `INSERT` o `UPDATE` de una fila con `status='active'` y
+  `idp_subject IS NULL`
+- **THEN** Postgres MUST rechazar la escritura por la constraint
+  `users_active_requires_idp_subject`
+- _Verificación pytest (integración, testcontainers):_
+  `test_active_row_without_idp_subject_is_rejected_by_the_database`
+
 ---
 
 ### Requirement: mobeats-identity-rol-de-lectura-pre-guc
 
 MUST existir el rol de base `mobeats_identity`: `LOGIN`, `NOINHERIT`, `NOSUPERUSER`,
 `NOBYPASSRLS`, con `GRANT SELECT` de exactamente `(id, org_id, email, status, idp_subject,
-tokens_valid_from)` sobre `users`, y una política `identity_lookup_users` que solo matchea cuando
-`app.current_org_id` está vacío/ausente.
+tokens_valid_from)` sobre `users`, y una política `identity_lookup_users` cuyo `USING` solo matchea
+cuando `app.current_org_id` está vacío/ausente.
 
-#### Scenario: mobeats_identity no ve nada con el GUC de org puesto
+**Lo que esa política NO garantiza.** `tenant_isolation_users` es preexistente (migración B2), **no
+lleva cláusula `TO`** —así que aplica también a este rol— y Postgres hace **OR** de las políticas
+permisivas. El predicado efectivo de `mobeats_identity` sobre `users` es por lo tanto
+`org_id = GUC` **OR** `GUC IS NULL`, **no** "solo con el GUC vacío". Con el GUC apuntando a un org
+real, este rol **sí** ve las filas de ese org. No es exposición en este slice (la conexión de
+identidad es un engine físicamente separado, `_lookup` corre **sin** GUC, y las seis columnas son
+subconjunto de lo que `mobeats_app` ya lee), pero afirmar la propiedad prolija dejaría un invariante
+que la base nunca hizo cumplir. **Angostar `identity_lookup_users` NO cierra la ventana con el GUC
+puesto**: la política que habría que mover es `tenant_isolation_users`.
 
-- **GIVEN** una conexión como `mobeats_identity` con `app.current_org_id` seteado
+#### Scenario: mobeats_identity no ve nada con un GUC de org que no posee filas
+
+- **GIVEN** una conexión como `mobeats_identity` con `app.current_org_id` seteado a un org **sin
+  filas propias**
 - **WHEN** se hace `SELECT` sobre `users`
-- **THEN** 0 filas
+- **THEN** 0 filas (ambas políticas deniegan, por la misma razón inequívoca)
 - _Verificación pytest (integración, testcontainers):_ `test_mobeats_identity_sees_nothing_with_org_guc_set`
+
+#### Scenario: con un GUC que SÍ matchea, mobeats_identity ve las filas de ese org
+
+La conducta real de la combinación OR, fijada a propósito para que un cambio futuro no se apoye en
+la propiedad que la base no cumple.
+
+- **GIVEN** una conexión como `mobeats_identity` con `app.current_org_id` seteado a un org **que
+  tiene filas**
+- **WHEN** se hace `SELECT` sobre `users`
+- **THEN** ve las filas de **ese** org (vía `tenant_isolation_users`), y **solo** de ese org — una
+  fila de otro org sí sería una fuga cross-tenant
+- _Verificación pytest (integración, testcontainers):_
+  `test_mobeats_identity_with_a_matching_org_guc_sees_that_orgs_users`
 
 #### Scenario: mobeats_app no ve nada sobre users sin el GUC de org puesto
 
@@ -148,7 +197,20 @@ RETURNING id` condicional; si devuelve 0 filas, MUST releerse el estado en vez d
 - **WHEN** ambas ejecutan la activación
 - **THEN** exactamente una ejecuta el `UPDATE` condicional con éxito y la otra relee `status='active'`
   con el mismo `idp_subject` y continúa sin error
-- _Verificación pytest (integración, dos sesiones):_ `test_concurrent_pending_activation_is_idempotent`
+
+#### Scenario: dos requests concurrentes con `sub` DISTINTOS producen un rechazo limpio, no un 500
+
+El riesgo que `design.md` R2 nombra no es el escenario de arriba —con el mismo `sub` la
+aserción del perdedor es trivialmente cierta— sino **dos `sub` distintos** sobre la misma fila:
+el modo de falla a descartar es una violación de `UNIQUE (idp_subject)` emergiendo como 500 en
+vez del 401 que corresponde.
+
+- **GIVEN** dos sesiones concurrentes resolviendo el mismo usuario `pending` con `sub` **distintos**
+- **WHEN** ambas ejecutan la activación
+- **THEN** exactamente una queda `active` con su `idp_subject`, y la otra MUST recibir
+  `IdentityResolutionError` (→ 401), **nunca** un error de base de datos escapando como 500
+- _Verificación pytest (integración, dos sesiones):_
+  `test_concurrent_pending_activation_with_two_distinct_subjects`
 
 ---
 
@@ -173,6 +235,60 @@ invalidar cualquier token con `iat < tokens_valid_from`, incluso si la persona s
 - **THEN** HTTP 401
 - **AND** un token nuevo con `iat >= T` pasa
 - _Verificación pytest (integración):_ `test_tokens_valid_from_invalidates_older_iat_tokens`
+
+#### Scenario: un token SIN `iat` no puede saltear la revocación (fail-closed)
+
+`oidc_adapter.py` valida con `require_iat: False` (su endurecimiento es alcance de S2), así que un
+token firmado válido puede llegar **sin** `iat`. Y `users.tokens_valid_from` es
+`NOT NULL DEFAULT now()`, o sea que el piso de revocación **siempre** existe. Saltear la comparación
+por ausencia de un claim opcional dejaría entrar a una persona revocada — falla ABIERTA.
+
+- **GIVEN** un usuario con `tokens_valid_from` seteado (siempre, por el default de la columna)
+- **WHEN** llega un token válido que **no trae** `iat`
+- **THEN** HTTP 401 — MUST rechazarse, no omitir el chequeo
+- **AND** esto NO cambia `require_iat` en el adaptador OIDC (S2); el rechazo ocurre en el resolver,
+  que es la única capa que sabe que existe un piso de revocación para esta persona
+- _Verificación pytest (unit, fila entregada a mano):_
+  `test_missing_iat_is_rejected_when_tokens_valid_from_is_set`
+
+---
+
+### Requirement: la-conexion-de-identidad-se-verifica-en-el-arranque
+
+`IDENTITY_DATABASE_URL` MUST NOT tener un default no vacío: un valor vacío o en blanco MUST ser un
+error de arranque, **no** un default silencioso (design §8 R3). Esto es lo OPUESTO a
+`reconciler_database_url`, que es vacío a propósito porque ese rol se crea `NOLOGIN` y un entorno
+sin cablear es su estado esperado; `mobeats_identity` está en el camino caliente de **cada** request
+protegido.
+
+Además, el arranque de la API MUST **abrir** una conexión con el rol `mobeats_identity` y fallar
+ruidosamente si no puede. `create_async_engine` es **lazy**: construir el engine no prueba nada. Sin
+esta verificación, un rol dejado `NOLOGIN`, con la password equivocada o sin sus `GRANT` de columnas
+pasaba el deploy en silencio y aparecía en el primer request real de un usuario como un 401
+genérico — el mismo síntoma que un token inválido.
+
+#### Scenario: IDENTITY_DATABASE_URL vacío es un error de arranque
+
+- **GIVEN** `IDENTITY_DATABASE_URL` vacío o solo espacios
+- **WHEN** se construye `Settings`
+- **THEN** MUST fallar con `ValidationError` nombrando la variable
+- **AND** `RECONCILER_DATABASE_URL` MUST seguir aceptando vacío (la asimetría es el punto)
+- _Verificación pytest (unit):_ `test_empty_identity_database_url_is_rejected`,
+  `test_blank_identity_database_url_is_rejected`,
+  `test_identity_database_url_default_is_empty`,
+  `test_reconciler_database_url_stays_optional`
+
+#### Scenario: el arranque abre una conexión de identidad y aborta si falla
+
+- **GIVEN** un rol `mobeats_identity` inalcanzable (sin `LOGIN`, password equivocada, sin grants)
+- **WHEN** corre el `lifespan` de la API
+- **THEN** MUST levantar un error que nombre el rol y `IDENTITY_DATABASE_URL`, abortando el arranque
+- **AND** la verificación MUST correr **antes** de crear el pool de Arq, para que un rol mal
+  configurado se reporte como sí mismo y no detrás de una falla de Valkey
+- _Verificación pytest (unit):_ `test_lifespan_opens_an_identity_connection_at_startup`,
+  `test_lifespan_fails_loudly_when_the_identity_connection_is_refused`,
+  `test_identity_check_runs_before_the_arq_pool_is_created`,
+  `test_identity_failure_message_names_the_role`
 
 ---
 

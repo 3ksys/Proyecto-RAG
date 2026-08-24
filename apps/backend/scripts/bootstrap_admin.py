@@ -119,7 +119,11 @@ async def bootstrap(email: str, org_id: str, display_name: str) -> None:
     finally:
         await conn.close()
 
-    print(f"\nListo. {email!r} puede entrar con Google — su primer login activa la fila.")
+    # Cognito, NO Google: en S1 la identidad sigue siendo Cognito y Google es S2
+    # (tasks.md Fase 4). Nombrar el IdP equivocado deja al operador esperando un
+    # flujo de login que todavía no existe. Cuando S2 aterrice, esta línea y la
+    # aserción de `test_bootstrap_admin_cli.py` cambian juntas.
+    print(f"\nListo. {email!r} puede entrar con Cognito — su primer login activa la fila.")
 
 
 def main() -> None:
