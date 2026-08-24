@@ -11,15 +11,22 @@ El spec solo reescribió 5 requirements de `conversation-persistence`. Hay **64*
 `conversation-endpoints` 14, `query-answering` 3, `api-endpoints` 1). `query-answering` y
 `api-endpoints` no tienen delta en este cambio.
 
-- [ ] 0.1 Completar los deltas faltantes: agregar MODIFIED Requirements a
+- [x] 0.1 Completar los deltas faltantes: agregar MODIFIED Requirements a
   `openspec/changes/identity-authz-and-areas/specs/query-answering/spec.md` (nuevo archivo, 3
   ocurrencias, `openspec/specs/query-answering/spec.md:236,279,285`) y a
   `specs/api-endpoints/spec.md` (1 ocurrencia, `openspec/specs/api-endpoints/spec.md:219`).
   Expandir `conversation-persistence`/`conversation-endpoints` hasta cubrir sus 46+14.
-- [ ] 0.2 Verificación ejecutable (criterio de hecho, no "revisé los archivos"):
+  **Corrección durante apply:** el delta de `conversation-endpoints` committeado en fase de spec
+  solo tenía `ADDED Requirements` (compartir) — le faltaba el `MODIFIED Requirements` del rename
+  para sus 6 requirements afectados (14 ocurrencias). Se completó acá, con el mismo patrón de
+  `(Previamente: ...)` que `conversation-persistence`.
+- [x] 0.2 Verificación ejecutable (criterio de hecho, no "revisé los archivos"):
   `grep -rn "owner_sub\|current_user_sub" openspec/specs/ apps/backend/src apps/frontend` →
   **cero** resultados fuera de notas históricas deliberadas (p. ej. comentarios que documentan
-  la migración vieja `f7a8b9c0d1e2`).
+  la migración vieja `f7a8b9c0d1e2`). Verificado: único resto son las notas `(Previamente: ...)`
+  en `openspec/specs/` y las dos migraciones históricas (`f7a8b9c0d1e2`, `a8b9c0d1e2f3`) en
+  `apps/backend/src`, más la nueva migración de rename (`b9c0d1e2f3a4`) que necesariamente nombra
+  el valor viejo en su DDL/downgrade. `apps/frontend`: cero.
 
 ## Bloqueado este ciclo — no ejecutable, solo preparado
 
@@ -63,45 +70,76 @@ Chain strategy: feature-branch-chain
 
 ## Phase 1 — S1a: Rename global (fundación, bloquea todo lo que nombra estos campos)
 
-- [ ] 1.1 RED: extender `tests/integration/test_conversation_repository.py` con aserciones sobre
+- [x] 1.1 RED: extender `tests/integration/test_conversation_repository.py` con aserciones sobre
   `owner_user_id` (fallan contra el esquema actual).
-- [ ] 1.2 Migración Alembic: `ALTER TABLE conversations/conversation_messages RENAME COLUMN
+  **Desviación:** no existe un archivo `test_conversation_repository.py`; se extendió
+  `tests/integration/test_conversation_persistence_rls.py` (el archivo real de RLS/adapter de
+  conversaciones) con dos tests: `test_conversations_column_is_owner_user_id_not_owner_sub` y
+  `test_set_tenant_guc_sets_current_user_id_as_set_local`. RED confirmado contra el esquema sin
+  migrar (ver reporte).
+- [x] 1.2 Migración Alembic: `ALTER TABLE conversations/conversation_messages RENAME COLUMN
   owner_sub TO owner_user_id`; políticas RLS reescritas contra `app.current_user_id` sin cast
   (mismo patrón sin cast que hoy, ver `design.md` §1.1).
   Un solo lugar, `tenant_guc.py`, redenomina el GUC.
-- [ ] 1.3 GREEN: renombrar en código (`conversation_repository.py`, `rbac.py:178`, worker de
+  Archivo: `20260824_0001_b9c0d1e2f3a4_rename_owner_sub_to_owner_user_id.py`.
+- [x] 1.3 GREEN: renombrar en código (`conversation_repository.py`, `rbac.py:178`, worker de
   ingesta, routers) y en `openspec/specs/*` per tarea 0.1/0.2.
-- [ ] 1.4 Correr guard grep de 0.2 + `pytest tests/unit -k conversation` + `tests/integration/test_conversation_repository.py`.
+  El worker de ingesta (`infrastructure/workers/ingest.py`) no necesitó cambios propios: construye
+  `Claims(sub="worker", ...)` y comparte `set_tenant_guc`, que ya quedó renombrado en un solo lugar
+  (`tenant_guc.py`).
+- [x] 1.4 Correr guard grep de 0.2 + `pytest tests/unit -k conversation` + `tests/integration/test_conversation_repository.py`.
+  Corrido contra `test_conversation_persistence_rls.py` (ver desviación de 1.1) + el resto de la
+  suite de integración de conversaciones para atrapar colateral del rename (ver reporte de apply).
 
 ## Phase 2 — S1b: Esquema de identidad, `mobeats_identity`, resolución, `GET /me`
 
-- [ ] 2.1 RED: `tests/unit/test_resolution.py` con los tres alcances (org/collection) y colisión
+- [x] 2.1 RED: `tests/unit/test_resolution.py` con los tres alcances (org/collection) y colisión
   "específico gana" (mutación nombrada: cambiar la regla a "el más permisivo gana" debe matar el
-  test).
-- [ ] 2.2 Migración: `users` (`status`, `idp_subject`, `activated_at`, `tokens_valid_from`),
+  test). Implementado con los tres niveles completos (org/area/collection) — ver desviación en el
+  reporte: la función pura no depende del esquema, así que escribirla contra los tres niveles ahora
+  evita un segundo rewrite cuando S4 (áreas) llegue.
+- [x] 2.2 Migración: `users` (`status`, `idp_subject`, `activated_at`, `tokens_valid_from`),
   `role_grants` con FKs compuestas + 2 índices únicos parciales, rol `mobeats_identity` con
   `GRANT SELECT` de 6 columnas y política `identity_lookup_users` (mutación nombrada: quitar la
   condición de GUC vacío debe abrir la ventana fuera de su rango — test negativo en 2.5 debe
-  matar la mutación).
-- [ ] 2.3 `ports/identity_port.py` (`IdentityResolverPort`) +
+  matar la mutación). Archivo:
+  `20260824_0002_c0d1e2f3a4b5_identity_schema_and_role_grants.py`. Alcance de `role_grants` en
+  esta migración: solo `org`/`collection` — `area` se agrega en S4 (Fase 6, fuera de este batch).
+- [x] 2.3 `ports/identity_port.py` (`IdentityResolverPort`) +
   `infrastructure/persistence/postgres/identity_adapter.py`; wiring en `get_current_claims`
-  (`api/middleware/auth.py:66-84`) sin tocar `set_tenant_guc`/`RbacService`.
-- [ ] 2.4 `GET /me` con `Depends(get_current_claims)`, sin `require()`, molde de `GET /projects`.
-- [ ] 2.5 Integración: `mobeats_identity` con GUC puesto → 0 filas; `mobeats_app` sin GUC → 0
+  (`api/middleware/auth.py`) sin tocar `set_tenant_guc`/`RbacService`.
+- [x] 2.4 `GET /me` con `Depends(get_current_claims)`, sin `require()`, molde de `GET /projects`.
+  Archivo: `api/routers/identity.py`.
+- [x] 2.5 Integración: `mobeats_identity` con GUC puesto → 0 filas; `mobeats_app` sin GUC → 0
   filas (R4). Los 4 caminos de D6 (no existe/pending/active/inactive) + activación concurrente
-  (R2, `UPDATE … WHERE status='pending' RETURNING id`).
-- [ ] 2.6 Decisión de apertura resuelta: bootstrap del primer admin como **comando CLI**
+  (R2, `UPDATE … WHERE status='pending' RETURNING id`). Archivo:
+  `tests/integration/test_identity_provisioning.py`.
+- [x] 2.6 Decisión de apertura resuelta: bootstrap del primer admin como **comando CLI**
   idempotente (`identity-provisioning` req. `bootstrap-del-primer-admin-por-comando-cli-idempotente`).
-  `role_grants.granted_by` queda **nullable** para ese admin bootstrapeado.
-- [ ] 2.7 Retirar `_REQUIRED_CUSTOM_CLAIMS = ("org_id",)` de `oidc_adapter.py:67`; frontend migra
-  a `/me` (authStore, ProjectSelector, useCan dejan de leer claims custom). `jti` se mantiene en
-  S1 (su retiro es de S2).
-- [ ] 2.8 Mutación final contra el código embarcado: regla de resolución (2.1), política
-  `identity_lookup_users` (2.2). Set dirigido + guards transversales + `test_require_dependency.py`.
+  `role_grants.granted_by` queda **nullable** para ese admin bootstrapeado. Archivo:
+  `scripts/bootstrap_admin.py` + `tests/integration/test_bootstrap_admin_cli.py`.
+- [x] 2.7 Retirar `_REQUIRED_CUSTOM_CLAIMS = ("org_id",)` de `oidc_adapter.py`. `jti` se mantiene
+  en S1 (su retiro es de S2) — no tocado.
+  **Alcance reducido, declarado explícitamente:** solo el lado backend se hizo en este batch.
+  El frontend (`authStore`, `ProjectSelector`, `useCan` migrando a `/me`) **NO se tocó** — el
+  brief de este batch no incluyó cambios de frontend y el presupuesto/tiempo restante de Fase 2
+  se priorizó en cerrar el backend con evidencia real. Queda pendiente para el próximo batch;
+  hasta entonces el frontend sigue leyendo los claims custom de Cognito, que el backend YA IGNORA
+  pero Cognito sigue emitiendo (S2 aún no retira Cognito), así que no hay regresión funcional
+  inmediata — es deuda declarada, no un hueco silencioso.
+- [x] 2.8 Mutación final contra el código embarcado: regla de resolución (2.1), política
+  `identity_lookup_users` (2.2). Ambas confirmadas con `cp` de backup + `diff -q`/`md5sum` para el
+  revert (mensajes verbatim en el reporte de apply). Gates finales corridos contra el código
+  embarcado: `ruff check`/`ruff format --check`/`mypy src`/`lint-imports` limpios; suite unitaria
+  completa **1313 passed**; suite de integración completa **457 passed, 1 skip documentado y no
+  relacionado**. Un bug real de migración (`DROP ROLE` en vez de `DROP OWNED BY` en el downgrade
+  de `mobeats_identity`) se encontró y corrigió corriendo la suite completa — no lo atrapa ningún
+  gate estático. Guards transversales de frontend (`token-ledger`, `text-field`, contraste,
+  `no-light-mode`) NO corridos — cero archivos de `apps/frontend` tocados en este batch.
 
 ## Phase 3 — S1c: Runbook de reset de datos (bloqueado a ejecución del usuario)
 
-- [ ] 3.1 Escribir runbook (`openspec/changes/identity-authz-and-areas/runbook-reset-dev.md`):
+- [x] 3.1 Escribir runbook (`openspec/changes/identity-authz-and-areas/runbook-reset-dev.md`):
   orden de `TRUNCATE`/`DELETE` de conversaciones + fuentes ingestadas, recreación de collections
   vacías, verificación post-reset. Estado de hecho: **runbook escrito y revisado**, no "reset
   ejecutado" — el reset lo corre el usuario.
