@@ -138,7 +138,7 @@ MUST pasar sin errores sobre este archivo.
 - **THEN** exit code 0 (sin errores de tipos)
 - **AND** la interfaz contiene `answer: string | null`, `sources: QuerySource[]`,
   `confidence: number | null` y `status: string`
-- _Verificación vitest:_ `test_query_response_type_has_all_backend_fields`
+- _Verificación:_ `tsc --noEmit` (`npm run typecheck`, gate de CI en `.gitlab/ci/lint.yml`)
 
 #### Scenario: QuerySource contiene source_url y chunk_index
 
@@ -146,7 +146,10 @@ MUST pasar sin errores sobre este archivo.
   a una variable de tipo `QuerySource`
 - **WHEN** `tsc --noEmit`
 - **THEN** exit code 0 (la asignación es válida — los campos requeridos están presentes)
-- _Verificación vitest:_ `test_query_source_type_requires_source_url_and_chunk_index`
+- _Verificación:_ `tsc --noEmit` (`npm run typecheck`, gate de CI en `.gitlab/ci/lint.yml`)
+
+> **El instrumento de estos escenarios es el typecheck, NO vitest.** Sus cláusulas `THEN` afirman la forma de una interfaz de TypeScript, y las interfaces se borran en compilación: un test de vitest no puede leerlas en runtime. Las citas anteriores nombraban tres tests de vitest que nunca existieron — no por un olvido, sino porque no podían hacer el trabajo. Este repo no usa `expectTypeOf` ni `assertType` en ninguna parte. Los requirements SÍ están verificados: `tsc --noEmit` corre en cada pipeline. Si alguna vez hace falta afirmar una forma de tipo desde la suite, eso exige adoptar el testeo de tipos de vitest primero, y esa es una decisión aparte.
+
 
 ---
 
@@ -1296,7 +1299,10 @@ ambos).
 - WHEN `tsc --noEmit` corre sobre el proyecto
 - THEN exit code 0 y la interfaz contiene `answer: string | null`, `confidence: number | null`,
   `retrieval_agreement: number | null`
-- _Verificación vitest:_ `test_conversation_turn_type_has_nullable_answer_and_both_confidence_fields`
+- _Verificación:_ `tsc --noEmit` (`npm run typecheck`, gate de CI en `.gitlab/ci/lint.yml`)
+
+> **El instrumento de estos escenarios es el typecheck, NO vitest.** Sus cláusulas `THEN` afirman la forma de una interfaz de TypeScript, y las interfaces se borran en compilación: un test de vitest no puede leerlas en runtime. Las citas anteriores nombraban tres tests de vitest que nunca existieron — no por un olvido, sino porque no podían hacer el trabajo. Este repo no usa `expectTypeOf` ni `assertType` en ninguna parte. Los requirements SÍ están verificados: `tsc --noEmit` corre en cada pipeline. Si alguna vez hace falta afirmar una forma de tipo desde la suite, eso exige adoptar el testeo de tipos de vitest primero, y esa es una decisión aparte.
+
 
 ---
 
