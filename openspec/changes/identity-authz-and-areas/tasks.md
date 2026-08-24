@@ -120,13 +120,23 @@ Chain strategy: feature-branch-chain
   `scripts/bootstrap_admin.py` + `tests/integration/test_bootstrap_admin_cli.py`.
 - [x] 2.7 Retirar `_REQUIRED_CUSTOM_CLAIMS = ("org_id",)` de `oidc_adapter.py`. `jti` se mantiene
   en S1 (su retiro es de S2) — no tocado.
-  **Alcance reducido, declarado explícitamente:** solo el lado backend se hizo en este batch.
-  El frontend (`authStore`, `ProjectSelector`, `useCan` migrando a `/me`) **NO se tocó** — el
-  brief de este batch no incluyó cambios de frontend y el presupuesto/tiempo restante de Fase 2
-  se priorizó en cerrar el backend con evidencia real. Queda pendiente para el próximo batch;
-  hasta entonces el frontend sigue leyendo los claims custom de Cognito, que el backend YA IGNORA
-  pero Cognito sigue emitiendo (S2 aún no retira Cognito), así que no hay regresión funcional
-  inmediata — es deuda declarada, no un hueco silencioso.
+  **Mitad frontend cerrada en un batch posterior** (la deuda declarada arriba): `authStore.ts`
+  ya no lee `org_id`/`project_ids`/`roles` del JWT — `setSession` ahora decodifica solo identidad
+  (`sub`/`jti`/`exp`) y resuelve permisos con `GET /me`, async. Se agregó el estado `resolving`
+  (token válido, `/me` en vuelo) entre `anon`/`authenticating` y `authed`, con dos causas
+  distinguibles de `no_access` (`inactive_status` | `empty_project_ids`) y fail-closed explícito
+  si `GET /me` falla (network/401/403/5xx) — nunca deja al usuario `authed` con permisos vacíos.
+  `AuthGuard` trata `resolving` como `authenticating` (spinner, sin redirect, sin "sin acceso").
+  `useCan`/`ProjectSelector` no necesitaron cambios propios: ya leían `authStore.claims`
+  reactivamente, así que la migración de la FUENTE alcanzó. Copy de `errorNoAccess` corregido
+  (ya no promete "una organización y un proyecto"). Mutación confirmada: quitar la guarda de
+  `resolving` en `AuthGuard.tsx` puso en rojo `test_auth_guard_does_not_redirect_or_show_no_access_while_resolving`
+  (`Unable to find an element by: [data-testid="auth-spinner"]`); revertido con `cp` desde backup,
+  diff -q confirmó bytes idénticos. Archivos: `stores/authStore.ts`, `lib/auth/oidc.ts`,
+  `lib/auth/useAuth.ts`, `components/organisms/AuthGuard.tsx`, `app/providers.tsx`,
+  `types/api.ts` (+`MeResponse`), `messages/{es,en}.json`, y los tests unitarios que mockeaban
+  `authStore`/`useCan` (grep dirigido, 13 archivos). Typecheck limpio; suite completa
+  **1136 passed, 2 skipped** (no relacionados).
 - [x] 2.8 Mutación final contra el código embarcado: regla de resolución (2.1), política
   `identity_lookup_users` (2.2). Ambas confirmadas con `cp` de backup + `diff -q`/`md5sum` para el
   revert (mensajes verbatim en el reporte de apply). Gates finales corridos contra el código

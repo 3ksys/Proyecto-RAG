@@ -6,14 +6,28 @@
  *   2. sessionStorage under key 'mobeats_kb.access_token' (reload survival)
  *   NEVER localStorage (XSS risk — AD-B6-2, spec token-en-memoria-nunca-localStorage)
  *
- * setSession(token): decodes JWT via jwt-decode -> Claims; validates required fields.
+ * setSession(token): decodes JWT via jwt-decode -> identity (sub/jti/exp only), then
+ * asynchronously calls GET /me to resolve org_id/project_ids/roles from the database
+ * (identity-authz-and-areas, frontend-auth delta, requirement jwt-decodificado-a-claims).
+ * The JWT's custom claims (org_id, project_ids, roles_json) are no longer read as a
+ * permission source — the backend already ignores them.
+ *
+ * setSession is therefore async and goes through an explicit intermediate status,
+ * 'resolving': the token is valid (proves identity) but permissions are still in
+ * flight. Without this state a caller reading `status !== 'authed'` right after
+ * setSession would see a token-shaped-but-not-yet-'authed' store and could
+ * misclassify it as "no access" before the network round trip even returned —
+ * flashing a wrong error where the OLD synchronous, JWT-only design never had a gap
+ * to flash into. `AuthGuard` MUST treat 'resolving' like 'authenticating' (spinner,
+ * no redirect, no "no access" message).
+ *
  * clear(): wipes both memory and sessionStorage.
  */
 
 import { createStore } from "zustand/vanilla";
 import type { StoreApi } from "zustand";
 import { jwtDecode } from "jwt-decode";
-import type { Claims } from "@/types/api";
+import type { Claims, MeResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -25,20 +39,42 @@ export const SESSION_STORAGE_KEY = "mobeats_kb.access_token";
 // Types
 // ---------------------------------------------------------------------------
 
-export type AuthStatus = "anon" | "authenticating" | "authed";
+/**
+ * 'resolving': token decoded and structurally valid (sub/jti/exp present, not
+ * expired), but GET /me is still in flight — org_id/project_ids/roles are not
+ * known yet. Neither "authed" (permissions unknown) nor "anon"/"no_access" (the
+ * token IS valid) — a genuine third state, not a transient flicker to paper over.
+ */
+export type AuthStatus = "anon" | "authenticating" | "resolving" | "authed";
 
 /**
- * Why setSession refused a token. Returned instead of failing mute: a caller that
- * cannot tell "the token is unreadable" from "this user has no claims provisioned"
+ * Why setSession refused a token/session. Returned instead of failing mute: a
+ * caller that cannot tell "the token is unreadable" from "this user has no access"
  * has nothing to show the user and nothing to log — which is how a mis-provisioned
  * account turned into an endless /login -> /auth/callback -> /login loop with a blank
  * screen and an empty console.
+ *
+ * - malformed_token / expired: the JWT itself is unusable — retrying (re-login,
+ *   silent renew) may fix it.
+ * - missing_claims: the JWT is missing `sub`, `jti`, or `exp` — the identity half
+ *   the token is responsible for (permissions are no longer read from the token,
+ *   see the file header).
+ * - no_access: GET /me resolved successfully but the backend says this identity
+ *   has no usable access — TWO distinct causes are carried in `cause` rather than
+ *   collapsed into one, because they call for different operator action: an
+ *   inactive user needs reactivating, an active user with zero project_ids needs a
+ *   role_grants row.
+ * - me_request_failed: GET /me itself failed (network, 401, 403, 5xx, timeout).
+ *   Deliberately fail-CLOSED — see setSession for the reasoning — rather than
+ *   leaving the user 'authed' with empty permissions (fail-open, silently).
  */
 export type SetSessionResult =
   | { ok: true }
   | { ok: false; reason: "malformed_token" }
   | { ok: false; reason: "missing_claims"; missing: string[] }
-  | { ok: false; reason: "expired" };
+  | { ok: false; reason: "expired" }
+  | { ok: false; reason: "no_access"; cause: "inactive_status" | "empty_project_ids" }
+  | { ok: false; reason: "me_request_failed" };
 
 export interface AuthStore {
   accessToken: string | null;
@@ -46,10 +82,13 @@ export interface AuthStore {
   status: AuthStatus;
 
   /**
-   * Decodes JWT, stores token in memory + sessionStorage, sets claims.
-   * Returns why it refused the token — callers MUST NOT assume success.
+   * Decodes the JWT's identity fields (sub/jti/exp), stores the token in memory +
+   * sessionStorage, sets status 'resolving', then calls GET /me to resolve
+   * org_id/project_ids/roles and settles to 'authed' or clears the session.
+   * Returns the FINAL settled outcome — callers MUST NOT assume success, and MUST
+   * await the promise before reading `status`/`claims`.
    */
-  setSession: (token: string) => SetSessionResult;
+  setSession: (token: string) => Promise<SetSessionResult>;
   /** Clears token from memory and sessionStorage. Status -> 'anon'. */
   clear: () => void;
 }
@@ -77,59 +116,27 @@ function isClaimAbsent(value: unknown): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// project_ids — shape guard (fail closed)
+// fetchMe — raw `fetch`, deliberately NOT `apiClient` (lib/api/client.ts)
 // ---------------------------------------------------------------------------
 
 /**
- * project_ids MUST be validated by SHAPE here, not only by presence: a bare cast
- * (`decoded.project_ids as string[]`) is compile-time only and lets ANY runtime shape
- * through unchecked. Every consumer downstream (useCan, canDoAnywhere, roleLabel,
- * ProjectSelector, chat/page.tsx's `projectIds[0]`) assumes a real string array — some
- * throw on a wrong shape, others silently misbehave (substring matching, a
- * one-character project id persisted to sessionStorage and sent to the backend).
- * Guarding once at this parse boundary is what keeps that assumption true everywhere
- * else, instead of patching each symptom site individually.
- *
- * A single non-empty string is normalized to a one-element array — mirrors the
- * backend's `_parse_project_ids` (oidc_adapter.py:353-366): a multivalued claim with
- * exactly one value can legitimately serialize as a scalar depending on the IdP's
- * attribute mapper, and the backend already treats that as valid membership.
- * Rejecting it here would refuse a user the backend authenticates.
- *
- * Anything else — wrong primitive, or an array with any non-string element — returns
- * null so the caller refuses the token instead of accepting a shape no consumer
- * actually expects.
+ * `lib/api/client.ts` imports `authStore` (reads the token off it for the
+ * Authorization header, and clears it on 401). Importing `apiClient` back INTO
+ * `authStore.ts` would be a circular import between the two modules — the same
+ * reasoning `oidc.ts`'s `revokeAccessTokenServerSide` already documents for its own
+ * raw-fetch call. Using `fetch` directly here, with the token already in hand as a
+ * local variable, avoids the cycle entirely instead of relying on it happening to
+ * work at call time.
  */
-function normalizeProjectIds(value: unknown): string[] | null {
-  // RISK-101: BOTH branches apply the same per-value strictness. The scalar branch
-  // originally required a non-blank string while the array branch only checked the
-  // type, so `[""]` and `["   "]` passed — stricter validation for the one-project
-  // case than for the N-project case, inside the very function whose job is closing
-  // a shape gap. `isClaimAbsent` does not catch it either: for arrays it only tests
-  // `length === 0`, so `["", "real-id"]` is neither absent nor rejected.
-  //
-  // A blank element is not merely untidy: `chat/page.tsx` auto-selects
-  // `projectIds[0]`, so a leading blank becomes the active project id, gets
-  // persisted, and every subsequent query is refused 403 by the backend's own
-  // falsy-value guard — a self-locking session from a token the backend would have
-  // rejected outright.
-  //
-  // Deliberately NOT validating UUID shape here. The backend rejects a non-UUID
-  // element for the whole token, and duplicating that format rule in the frontend
-  // would couple this boundary to a representation the backend owns.
-  const isUsable = (item: unknown): item is string =>
-    typeof item === "string" && item.trim() !== "";
-
-  // No emptiness check on the array: `isClaimAbsent` already treats `[]` as an
-  // ABSENT claim and returns `missing_claims` before this function is reached
-  // (line ~162 vs ~217). Re-checking it here would be unreachable code that also
-  // muddies which guard owns emptiness, and would report the wrong reason if the
-  // order ever changed.
-  if (isUsable(value)) return [value];
-  if (Array.isArray(value) && value.every(isUsable)) {
-    return value;
+async function fetchMe(token: string): Promise<MeResponse> {
+  const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
+  const response = await fetch(`${baseUrl}/me`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) {
+    throw new Error(`GET /me failed with status ${response.status}`);
   }
-  return null;
+  return (await response.json()) as MeResponse;
 }
 
 // ---------------------------------------------------------------------------
@@ -142,7 +149,7 @@ export function createAuthStore() {
     claims: null,
     status: "anon",
 
-    setSession(token: string): SetSessionResult {
+    async setSession(token: string): Promise<SetSessionResult> {
       let decoded: Record<string, unknown>;
 
       try {
@@ -152,18 +159,14 @@ export function createAuthStore() {
         return { ok: false, reason: "malformed_token" };
       }
 
-      // Validate required claims fields
-      const requiredFields: Array<keyof Claims> = [
-        "sub",
-        "org_id",
-        "project_ids",
-        "jti",
-        "exp",
-      ];
+      // Validate required IDENTITY fields only. `org_id`/`project_ids`/`roles` are
+      // NO LONGER read from the token (frontend-auth delta, requirement
+      // jwt-decodificado-a-claims) — they come from GET /me below. `jti` stays
+      // required in S1 (its retirement is S2 scope, not touched here).
+      const requiredFields = ["sub", "jti", "exp"] as const;
 
-      // Collect ALL missing claims, not just the first: the caller reports them, and
-      // "org_id, project_ids" points straight at an unprovisioned Cognito user while a
-      // lone "org_id" is a different (partial) provisioning mistake.
+      // Collect ALL missing claims, not just the first, for the same diagnosability
+      // reason as before: which identity field is absent matters to whoever debugs it.
       const missing = requiredFields.filter((field) => isClaimAbsent(decoded[field]));
 
       if (missing.length > 0) {
@@ -171,7 +174,7 @@ export function createAuthStore() {
         return { ok: false, reason: "missing_claims", missing };
       }
 
-      // Reject an already-expired token — do NOT mark 'authed'. The spec
+      // Reject an already-expired token — do NOT proceed to GET /me. The spec
       // (token-en-memoria-nunca-localStorage) mandates validating exp HERE, not only on
       // rehydration: handleCallback() and silentRenew() both call setSession, so a
       // clock-skewed / replayed / just-expired token must not leave the UI authed.
@@ -180,56 +183,56 @@ export function createAuthStore() {
         return { ok: false, reason: "expired" };
       }
 
-      // RBAC: el realm + el backend (_parse_roles) emiten el claim `roles_json` — un STRING
-      // JSON (p.ej. '{"proj-1":"analyst"}'), NO un objeto `roles`. Hay que parsearlo; si se
-      // lee decoded.roles queda SIEMPRE {} → useCan() niega todo → los controles de WRITE
-      // quedan invisibles (analyst-local no puede escribir). Parseo defensivo (fail-closed).
-      //
-      // 4R correction transaction (finding C3): fail-closed (roles={}) is the correct
-      // behavior on a malformed claim — but this used to do it in complete silence (a bare
-      // comment, no console.*), which is part of what turned a misprovisioned session into
-      // an operator-invisible dead end. console.warn here is consistent with the existing
-      // logged path below (rehydrateFromSessionStorage -> console.error) without changing
-      // the fail-closed outcome itself.
-      let roles: Record<string, string> = {};
-      const rolesJson = decoded.roles_json;
-      if (typeof rolesJson === "string") {
-        try {
-          const parsed = JSON.parse(rolesJson);
-          if (parsed && typeof parsed === "object") {
-            roles = Object.fromEntries(
-              Object.entries(parsed).map(([k, v]) => [String(k), String(v)]),
-            );
-          } else {
-            console.warn(
-              `[auth] roles_json claim parsed to a non-object value, discarded (fail-closed, roles={}): ${rolesJson}`,
-            );
-          }
-        } catch {
-          // claim malformado → sin roles (fail-closed)
-          console.warn(
-            `[auth] roles_json claim is malformed JSON, discarded (fail-closed, roles={}): ${rolesJson}`,
-          );
-        }
+      // Token proves identity. Permissions are still unknown — enter 'resolving',
+      // NOT 'authed', while GET /me is in flight. `accessToken`/sessionStorage are
+      // written now (not after /me resolves) for two reasons: (1) subscribers
+      // (AuthGuard, useAuth) must see 'resolving' immediately, synchronously, not
+      // after a network round trip; (2) `lib/api/client.ts`'s `apiClient` reads
+      // `accessToken` straight off this store for EVERY OTHER request the app makes
+      // — a component that fires a query while /me is still in flight must send the
+      // real bearer token, not none.
+      sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+      set({ accessToken: token, claims: null, status: "resolving" });
+
+      let me: MeResponse;
+      try {
+        me = await fetchMe(token);
+      } catch {
+        // GET /me failing (network, 401, 403, 5xx, timeout) MUST NOT leave the user
+        // 'authed' with empty/stale permissions — that would be a SILENT fail-open:
+        // every `useCan` check would read `claims: null` as "not authenticated" and
+        // hide controls, but a caller checking only `status === 'authed'` (none exist
+        // today, but the invariant is what matters) would wrongly assume access was
+        // resolved and denied, not "unknown". Fail-closed instead: clear the whole
+        // session so the caller re-authenticates from scratch. A transient network
+        // blip is retried the same way an expired token is — reason distinguishes it
+        // from a real "no access" so oidc.ts can decide whether retrying makes sense.
+        get().clear();
+        return { ok: false, reason: "me_request_failed" };
       }
 
-      // Shape-guard project_ids at this boundary — see normalizeProjectIds above.
-      // Semantically this IS a malformed token (the payload decoded, but this field's
-      // shape is not one any consumer can use), not a missing-claims case: the claim IS
-      // present, so `missing_claims` (-> `no_access`, "no custom attributes set in the
-      // identity provider") would misdirect anyone debugging it straight at the wrong
-      // cause.
-      const normalizedProjectIds = normalizeProjectIds(decoded.project_ids);
-      if (normalizedProjectIds === null) {
+      const projectIds = Array.isArray(me.project_ids) ? me.project_ids : [];
+      const isActive = me.status === "active";
+      const hasProjects = !isClaimAbsent(projectIds);
+
+      if (!isActive || !hasProjects) {
         get().clear();
-        return { ok: false, reason: "malformed_token" };
+        return {
+          ok: false,
+          reason: "no_access",
+          // Two distinct causes on purpose (design note in the apply brief): an
+          // inactive user needs reactivating; an active user with zero project_ids
+          // needs a role_grants row. Collapsing them into one reason would hide
+          // which operator action actually fixes it.
+          cause: !isActive ? "inactive_status" : "empty_project_ids",
+        };
       }
 
       const claims: Claims = {
         sub: decoded.sub as string,
-        org_id: decoded.org_id as string,
-        project_ids: normalizedProjectIds,
-        roles,
+        org_id: me.org_id,
+        project_ids: projectIds,
+        roles: { ...me.roles },
         jti: decoded.jti as string,
         exp: decoded.exp as number,
         // OIDC profile scope — optional, must not fail validation when absent
@@ -237,10 +240,7 @@ export function createAuthStore() {
         ...(typeof decoded.name === "string" ? { name: decoded.name } : {}),
       };
 
-      // Store in sessionStorage (NOT localStorage) for reload survival
-      sessionStorage.setItem(SESSION_STORAGE_KEY, token);
-
-      set({ accessToken: token, claims, status: "authed" });
+      set({ claims, status: "authed" });
       return { ok: true };
     },
 
@@ -265,32 +265,37 @@ export function createAuthStore() {
 export const authStore = createAuthStore();
 
 /**
- * Reads the stored token and seeds the session. Returns the setSession result, or null
- * when there was nothing stored (not a failure — a first visit).
+ * Reads the stored token and seeds the session. Resolves to the setSession result,
+ * or null when there was nothing stored (not a failure — a first visit).
  *
- * Extracted from the module body so it is testable, and so a REFUSED stored token gets
- * logged. It cannot redirect (there is no router at module scope), but staying mute
- * reproduced the original symptom from a different entry point: on a hard reload with a
- * stale token the session is wiped, AuthGuard bounces to a bare /login, and the console
- * says nothing.
+ * Async now: setSession itself calls GET /me. Extracted from the module body so it
+ * is testable, and so a REFUSED stored token gets logged. It cannot redirect (there
+ * is no router at module scope), but staying mute reproduced the original symptom
+ * from a different entry point: on a hard reload with a stale/no-access token the
+ * session is wiped, AuthGuard bounces to a bare /login, and the console says nothing.
  */
-export function rehydrateFromSessionStorage(
+export async function rehydrateFromSessionStorage(
   store: StoreApi<AuthStore> = authStore,
-): SetSessionResult | null {
+): Promise<SetSessionResult | null> {
   const stored = window.sessionStorage.getItem(SESSION_STORAGE_KEY);
   if (!stored) return null;
 
-  const result = store.getState().setSession(stored);
+  const result = await store.getState().setSession(stored);
   if (!result.ok) {
     console.error(
       `[auth] stored session discarded on load: ${result.reason}` +
-        (result.reason === "missing_claims" ? ` (${result.missing.join(", ")})` : ""),
+        (result.reason === "missing_claims" ? ` (${result.missing.join(", ")})` : "") +
+        (result.reason === "no_access" ? ` (${result.cause})` : ""),
     );
   }
   return result;
 }
 
-// Eager rehydration — browser only, runs synchronously at module import time
+// Eager rehydration — browser only, runs at module import time. Deliberately NOT
+// awaited here (there is nothing to await it FOR at module scope): `status` starts
+// 'resolving' synchronously (inside setSession, before its first `await`), which is
+// what lets AuthGuard's very first render already see 'resolving' instead of 'anon'
+// — same race this eager call always existed to close, just one state further now.
 if (typeof window !== "undefined") {
-  rehydrateFromSessionStorage();
+  void rehydrateFromSessionStorage();
 }

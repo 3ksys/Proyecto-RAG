@@ -22,9 +22,17 @@ import { authStore, type SetSessionResult } from "@/stores/authStore";
  * Codes carried to /login?error=<code>. The login page maps each one to a message,
  * so adding a code here without a message is a TYPE ERROR, not a blank screen.
  *
- * - no_access      : token is fine, but this user has no org_id/project_ids provisioned.
- *                    Nothing the user can do — an operator must set their attributes.
- * - invalid_token  : token unreadable or already expired. Retrying may work.
+ * - no_access      : the token was fine and GET /me answered, but this identity has
+ *                    no usable access (inactive, or active with zero project_ids —
+ *                    see `SetSessionResult`'s `no_access` variant for the two
+ *                    distinguishable causes). Post-S1 model (D4, single org): an
+ *                    admin creates the user row and assigns a role. Nothing the
+ *                    user themself can do.
+ * - invalid_token  : the JWT itself is unreadable/expired (retrying/re-login may
+ *                    work), OR GET /me itself failed (network/5xx/timeout) — grouped
+ *                    with "retrying may work" rather than "no_access", since a
+ *                    transient failure calling the backend says nothing about this
+ *                    identity's actual access.
  * - callback_failed: the authorization-code exchange itself failed (invalid_grant,
  *                    redirect_uri mismatch, lost PKCE state).
  */
@@ -33,24 +41,39 @@ export type LoginErrorCode = "no_access" | "invalid_token" | "callback_failed";
 type SetSessionFailure = Extract<SetSessionResult, { ok: false }>;
 
 const ERROR_CODE_BY_REASON: Record<SetSessionFailure["reason"], LoginErrorCode> = {
-  missing_claims: "no_access",
+  // The JWT is missing sub/jti/exp — an identity-shape problem, not an access
+  // decision (org_id/project_ids/roles no longer live on the token at all — see
+  // authStore.ts). Grouped with the other "the token itself is unusable" cases.
+  missing_claims: "invalid_token",
   malformed_token: "invalid_token",
   expired: "invalid_token",
+  no_access: "no_access",
+  me_request_failed: "invalid_token",
 };
 
 /**
- * Logs WHY the token was refused and returns the code for the /login redirect.
+ * Logs WHY the token/session was refused and returns the code for the /login redirect.
  *
  * The console line is the whole point: before it, diagnosing this meant reading the
  * redirect chain in the Network tab and decoding the ID token by hand to find out
- * which claim was absent. Now the missing claim names are right there.
+ * which claim was absent. Now the reason (and, for no_access, the specific cause) is
+ * right there.
  */
 function reportRejectedToken(failure: SetSessionFailure, origin: string): LoginErrorCode {
-  const detail =
-    failure.reason === "missing_claims"
-      ? `ID token is missing required claims: ${failure.missing.join(", ")}. ` +
-        "The user likely has no custom attributes set in the identity provider."
-      : `ID token rejected: ${failure.reason}.`;
+  let detail: string;
+  if (failure.reason === "missing_claims") {
+    detail =
+      `ID token is missing required claims: ${failure.missing.join(", ")}. ` +
+      "The token itself is malformed/incomplete (identity, not permissions).";
+  } else if (failure.reason === "no_access") {
+    detail =
+      `GET /me resolved no usable access for this identity (cause: ${failure.cause}). ` +
+      "An admin must create/activate the user row and grant a role.";
+  } else if (failure.reason === "me_request_failed") {
+    detail = "GET /me failed (network/HTTP error) — session cleared, fail-closed.";
+  } else {
+    detail = `ID token rejected: ${failure.reason}.`;
+  }
 
   console.error(`[auth] ${origin}: ${detail}`);
 
@@ -158,8 +181,8 @@ async function _devTokenRequest(body: Record<string, string>): Promise<boolean> 
     const data: { access_token?: string; refresh_token?: string; expires_in?: number } =
       await resp.json();
     if (!data.access_token) return false;
-    authStore.getState().setSession(data.access_token);
-    if (authStore.getState().status !== "authed") return false;
+    const result = await authStore.getState().setSession(data.access_token);
+    if (!result.ok) return false;
     _devRefreshToken = data.refresh_token ?? _devRefreshToken;
     _scheduleDevRenew(data.expires_in ?? 300);
     return true;
@@ -230,14 +253,13 @@ export async function handleCallback(
 ): Promise<void> {
   try {
     const user = await getUserManager().signinRedirectCallback();
-    // Mandamos el ID token al backend, NO el access token. El api valida aud=client_id
-    // (require_aud) y exige los custom claims org_id/project_ids/roles_json; en Cognito SOLO
-    // el ID token trae aud + jti, y la Pre-Token Lambda inyecta los custom claims únicamente
-    // en el ID token. El access token de Cognito no tiene aud ni esos claims → lo rechazarían
-    // tanto el backend como authStore.setSession.
+    // Mandamos el ID token al backend, NO el access token. El backend valida aud=client_id
+    // (require_aud) y firma/expiración; en Cognito SOLO el ID token trae aud + jti. Los
+    // permisos (org_id/project_ids/roles) ya NO vienen del token (ni del lado del backend
+    // ni del store) — authStore.setSession los resuelve llamando GET /me.
     if (!user.id_token) throw new Error("OIDC callback returned no id_token");
 
-    const result = authStore.getState().setSession(user.id_token);
+    const result = await authStore.getState().setSession(user.id_token);
     if (!result.ok) {
       // setSession already cleared the store. Report the reason instead of pretending
       // the login worked — the user gets a message, the dev gets a console line.
@@ -277,8 +299,8 @@ export async function silentRenew(
   try {
     const user = await getUserManager().signinSilent({ prompt: "none" });
     if (user?.id_token) {
-      // Ver handleCallback: usamos el ID token (trae aud + custom claims), no el access token.
-      const result = authStore.getState().setSession(user.id_token);
+      // Ver handleCallback: usamos el ID token (trae aud + jti), no el access token.
+      const result = await authStore.getState().setSession(user.id_token);
       if (!result.ok) {
         redirect(`/login?error=${reportRejectedToken(result, "silent renew")}`);
       }

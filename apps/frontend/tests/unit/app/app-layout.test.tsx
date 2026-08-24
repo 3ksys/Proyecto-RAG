@@ -55,15 +55,10 @@ vi.mock("@/lib/api/useRenameConversation", () => ({
 // Import AFTER the mock is set up
 import AppLayout from "@/app/(app)/layout";
 
-const VALID_JWT = makeJwt({
-  sub: "u-1",
-  org_id: "org-1",
-  project_ids: ["p-1"],
-  roles_json: JSON.stringify({ "p-1": "analyst" }),
-  name: "Ana García",
-  jti: "jti-xyz",
-  exp: 9999999999,
-});
+// Identity-only — org_id/project_ids/roles now come from GET /me (resolved inside
+// setSession), not the JWT. This token's raw string is only used below to seed
+// `accessToken` directly via `authStore.setState` (see the file header).
+const VALID_JWT = makeJwt({ sub: "u-1", name: "Ana García", jti: "jti-xyz", exp: 9999999999 });
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -91,7 +86,22 @@ describe("app/(app)/layout — shell", () => {
   });
 
   it("renders the shell chrome and children once authenticated", () => {
-    authStore.getState().setSession(VALID_JWT);
+    // Seeds the store directly (not via setSession, which is now async and calls
+    // GET /me) — this file tests the shell's composition once 'authed', not the
+    // auth resolution flow itself (see authStore.test.ts / AuthGuard.test.tsx).
+    authStore.setState({
+      accessToken: VALID_JWT,
+      status: "authed",
+      claims: {
+        sub: "u-1",
+        org_id: "org-1",
+        project_ids: ["p-1"],
+        roles: { "p-1": "analyst" },
+        jti: "jti-xyz",
+        exp: 9999999999,
+        name: "Ana García",
+      },
+    });
 
     render(
       <AppLayout>

@@ -1,8 +1,12 @@
 /**
  * AuthGuard.test.tsx — RED first, then GREEN.
  *
- * Tests: renders children when authed; redirects to /login when status!=='authed';
- * shows spinner while authenticating.
+ * Tests: renders children when authed; redirects to /login when status==='anon';
+ * shows spinner while authenticating/resolving (no redirect, no content flash).
+ *
+ * identity-authz-and-areas (frontend-auth delta): 'resolving' means the JWT is valid
+ * but GET /me is still in flight — AuthGuard MUST NOT redirect or show "no access"
+ * during it, exactly like 'authenticating'.
  *
  * Spec requirement: auth-guard-redirige-no-autenticados
  */
@@ -12,6 +16,7 @@ import { render, screen, act } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import AuthGuard from "@/components/organisms/AuthGuard";
 import { makeJwt } from "@/tests/unit/helpers/jwt";
+import type { MeResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
 // Mock next/navigation
@@ -26,14 +31,22 @@ vi.mock("next/navigation", () => ({
   }),
 }));
 
-const VALID_JWT = makeJwt({
-  sub: "u-1",
+const VALID_JWT = makeJwt({ sub: "u-1", jti: "jti-xyz", exp: 9999999999 });
+
+const ME_ACTIVE: MeResponse = {
   org_id: "org-1",
+  status: "active",
   project_ids: ["p-1"],
-  roles_json: JSON.stringify({ "p-1": "analyst" }),
-  jti: "jti-xyz",
-  exp: 9999999999,
-});
+  roles: { "p-1": "analyst" },
+};
+
+/** Stubs global fetch to answer GET /me (setSession calls it via raw fetch). */
+function stubMe(body: MeResponse = ME_ACTIVE, ok = true): void {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({ ok, status: ok ? 200 : 401, json: async () => body })
+  );
+}
 
 function ProtectedPage() {
   return <div data-testid="protected-content">Protected Content</div>;
@@ -49,6 +62,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllGlobals();
 });
 
 // ---------------------------------------------------------------------------
@@ -77,8 +91,9 @@ describe("AuthGuard", () => {
   });
 
   // Scenario: AuthGuard renderiza el children si el usuario esta autenticado
-  it("test_auth_guard_renders_children_when_authed", () => {
-    authStore.getState().setSession(VALID_JWT);
+  it("test_auth_guard_renders_children_when_authed", async () => {
+    stubMe();
+    await authStore.getState().setSession(VALID_JWT);
 
     render(
       <AuthGuard>
@@ -104,5 +119,26 @@ describe("AuthGuard", () => {
     expect(mockReplace).not.toHaveBeenCalled();
     // Protected content must NOT be shown during authenticating
     expect(screen.queryByTestId("protected-content")).toBeNull();
+  });
+
+  // identity-authz-and-areas (frontend-auth delta): the JWT is valid, GET /me is
+  // still in flight. NEITHER a redirect NOR "no access" NOR protected content may
+  // show — the whole point of the 'resolving' state existing.
+  it("test_auth_guard_does_not_redirect_or_show_no_access_while_resolving", async () => {
+    authStore.setState({ accessToken: VALID_JWT, claims: null, status: "resolving" });
+
+    render(
+      <AuthGuard>
+        <ProtectedPage />
+      </AuthGuard>
+    );
+
+    await act(async () => {
+      vi.runAllTimers();
+    });
+
+    expect(mockReplace).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("protected-content")).toBeNull();
+    expect(screen.getByTestId("auth-spinner")).toBeInTheDocument();
   });
 });

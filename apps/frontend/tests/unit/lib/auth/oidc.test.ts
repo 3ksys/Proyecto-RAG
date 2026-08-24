@@ -13,6 +13,32 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { authStore } from "@/stores/authStore";
 import { makeJwt } from "@/tests/unit/helpers/jwt";
+import type { MeResponse } from "@/types/api";
+
+// ---------------------------------------------------------------------------
+// GET /me — authStore.setSession calls this via raw `fetch` (not mocked by the
+// oidc-client-ts mock below). Every test in this file that calls setSession
+// (directly or through handleCallback/silentRenew/devAutoLogin) needs it stubbed,
+// so it defaults to an "active, has projects" response in beforeEach and can be
+// overridden per test.
+// ---------------------------------------------------------------------------
+
+const ME_ACTIVE: MeResponse = {
+  org_id: "org-1",
+  status: "active",
+  project_ids: ["p-1"],
+  roles: { "p-1": "analyst" },
+};
+
+let fetchMock: ReturnType<typeof vi.fn>;
+
+/** Stubs global fetch to answer GET /me. Any OTHER fetch call in a test (e.g. the
+ * revocation POST /auth/logout, or the dev token-request POST) is handled by that
+ * test's own `vi.stubGlobal("fetch", ...)`, which replaces this stub entirely. */
+function stubMe(body: MeResponse = ME_ACTIVE, ok = true, status = 200): void {
+  fetchMock = vi.fn().mockResolvedValue({ ok, status, json: async () => body });
+  vi.stubGlobal("fetch", fetchMock);
+}
 
 // ---------------------------------------------------------------------------
 // Mock oidc-client-ts
@@ -43,28 +69,16 @@ vi.mock("oidc-client-ts", () => {
   };
 });
 
-const VALID_JWT = makeJwt({
-  sub: "u-1",
-  org_id: "org-1",
-  project_ids: ["p-1"],
-  roles_json: JSON.stringify({ "p-1": "analyst" }),
-  jti: "jti-xyz",
-  exp: 9999999999,
-});
-
-const NEW_JWT = makeJwt({
-  sub: "u-1",
-  org_id: "org-1",
-  project_ids: ["p-1"],
-  roles_json: JSON.stringify({ "p-1": "analyst" }),
-  jti: "jti-new",
-  exp: 9999999998,
-});
+// Identity-only — org_id/project_ids/roles_json are no longer read from the token
+// by setSession (see authStore.ts), so they are deliberately absent here.
+const VALID_JWT = makeJwt({ sub: "u-1", jti: "jti-xyz", exp: 9999999999 });
+const NEW_JWT = makeJwt({ sub: "u-1", jti: "jti-new", exp: 9999999998 });
 
 beforeEach(async () => {
   sessionStorage.clear();
   authStore.setState({ accessToken: null, claims: null, status: "anon" });
   vi.clearAllMocks();
+  stubMe(); // default: GET /me resolves active with project_ids — override per test.
   // Reset the singleton so each test gets a fresh UserManager
   const oidcModule = await import("@/lib/auth/oidc");
   // Force re-creation of UserManager by resetting module state
@@ -73,6 +87,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 // ---------------------------------------------------------------------------
@@ -156,17 +171,25 @@ describe("handleCallback", () => {
 // ---------------------------------------------------------------------------
 
 describe("handleCallback — tells the failure reasons apart", () => {
-  const NO_CUSTOM_CLAIMS_JWT = makeJwt({ sub: "u-1", jti: "j-1", exp: 9999999999 });
-  const EXPIRED_JWT = makeJwt({
-    sub: "u-1",
-    org_id: "org-1",
-    project_ids: ["p-1"],
-    jti: "j-2",
-    exp: 1,
+  // sub/jti/exp present -> a shape-VALID identity token. Whether it ends up
+  // 'authed' or 'no_access' now depends entirely on GET /me, not the token itself.
+  const IDENTITY_ONLY_JWT = makeJwt({ sub: "u-1", jti: "j-1", exp: 9999999999 });
+  const EXPIRED_JWT = makeJwt({ sub: "u-1", jti: "j-2", exp: 1 });
+
+  it("redirects with error=no_access when GET /me resolves an inactive user", async () => {
+    stubMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
+    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: IDENTITY_ONLY_JWT });
+    const pushMock = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(pushMock);
+
+    expect(pushMock).toHaveBeenCalledWith("/login?error=no_access");
   });
 
-  it("redirects with error=no_access when the token carries no custom claims", async () => {
-    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: NO_CUSTOM_CLAIMS_JWT });
+  it("redirects with error=no_access when GET /me resolves zero project_ids", async () => {
+    stubMe({ org_id: "org-1", status: "active", project_ids: [], roles: {} });
+    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: IDENTITY_ONLY_JWT });
     const pushMock = vi.fn();
 
     const { handleCallback } = await import("@/lib/auth/oidc");
@@ -178,7 +201,8 @@ describe("handleCallback — tells the failure reasons apart", () => {
   it("does NOT land on /chat when the store refused the token", async () => {
     // The loop's root cause: /chat with an 'anon' store means AuthGuard sends the
     // user straight back to /login, forever.
-    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: NO_CUSTOM_CLAIMS_JWT });
+    stubMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
+    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: IDENTITY_ONLY_JWT });
     const pushMock = vi.fn();
 
     const { handleCallback } = await import("@/lib/auth/oidc");
@@ -188,8 +212,9 @@ describe("handleCallback — tells the failure reasons apart", () => {
     expect(authStore.getState().status).toBe("anon");
   });
 
-  it("logs which claims were missing, so diagnosing takes the console and not the AWS CLI", async () => {
-    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: NO_CUSTOM_CLAIMS_JWT });
+  it("logs the no_access cause, so diagnosing takes the console and not the AWS CLI", async () => {
+    stubMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
+    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: IDENTITY_ONLY_JWT });
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const { handleCallback } = await import("@/lib/auth/oidc");
@@ -197,8 +222,22 @@ describe("handleCallback — tells the failure reasons apart", () => {
 
     expect(errorSpy).toHaveBeenCalled();
     const logged = errorSpy.mock.calls.flat().join(" ");
-    expect(logged).toContain("org_id");
-    expect(logged).toContain("project_ids");
+    expect(logged).toContain("inactive_status");
+  });
+
+  it("logs which identity claims were missing when the JWT itself is incomplete", async () => {
+    mockSigninRedirectCallback.mockResolvedValueOnce({
+      id_token: makeJwt({ sub: "u-1" }), // jti/exp absent
+    });
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(vi.fn());
+
+    expect(errorSpy).toHaveBeenCalled();
+    const logged = errorSpy.mock.calls.flat().join(" ");
+    expect(logged).toContain("jti");
+    expect(logged).toContain("exp");
   });
 
   it("reports an expired token as invalid_token, not as no_access", async () => {
@@ -282,7 +321,7 @@ describe("logout — revocación server-side del JTI", () => {
   it("llama a POST /auth/logout con el token, ANTES de limpiarlo", async () => {
     // El orden importa: la llamada necesita el token, así que revocar tiene que pasar
     // antes de clear(). Si se invierte, se manda un request sin Authorization.
-    authStore.getState().setSession(VALID_JWT);
+    await authStore.getState().setSession(VALID_JWT);
     mockGetUser.mockResolvedValueOnce(null);
     const fetchSpy = vi.fn().mockResolvedValue({ ok: true, status: 204 });
     vi.stubGlobal("fetch", fetchSpy);
@@ -301,7 +340,7 @@ describe("logout — revocación server-side del JTI", () => {
     // LA invariante: la revocación es best-effort. Si un fallo del backend abortara el
     // logout, un hipo del servidor dejaría al usuario atrapado con la sesión abierta —
     // peor que el comportamiento anterior.
-    authStore.getState().setSession(VALID_JWT);
+    await authStore.getState().setSession(VALID_JWT);
     mockGetUser.mockResolvedValueOnce(null);
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("backend caído")));
 
@@ -314,7 +353,7 @@ describe("logout — revocación server-side del JTI", () => {
 
   it("cierra la sesión local IGUAL si el backend responde error", async () => {
     // Un 500 (o un 401 porque el token ya estaba revocado) tampoco debe frenar nada.
-    authStore.getState().setSession(VALID_JWT);
+    await authStore.getState().setSession(VALID_JWT);
     mockGetUser.mockResolvedValueOnce(null);
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 500 }));
 
@@ -343,7 +382,7 @@ describe("logout — revocación server-side del JTI", () => {
 describe("logout", () => {
   it("test_logout_calls_clear_then_signout_redirect", async () => {
     // Set up active session first
-    authStore.getState().setSession(VALID_JWT);
+    await authStore.getState().setSession(VALID_JWT);
     mockGetUser.mockResolvedValueOnce(null);
 
     const clearSpy = vi.spyOn(authStore.getState(), "clear");
@@ -362,7 +401,7 @@ describe("logout", () => {
 
   // Scenario: logout no deja token en sessionStorage
   it("test_logout_removes_token_from_session_storage", async () => {
-    authStore.getState().setSession(VALID_JWT);
+    await authStore.getState().setSession(VALID_JWT);
     expect(sessionStorage.getItem("mobeats_kb.access_token")).toBe(VALID_JWT);
 
     mockGetUser.mockResolvedValueOnce(null);
@@ -374,7 +413,7 @@ describe("logout", () => {
   });
 
   it("passes id_token_hint when user has id_token", async () => {
-    authStore.getState().setSession(VALID_JWT);
+    await authStore.getState().setSession(VALID_JWT);
     mockGetUser.mockResolvedValueOnce({ id_token: "id-tok-xyz" });
 
     const { logout } = await import("@/lib/auth/oidc");
@@ -386,7 +425,7 @@ describe("logout", () => {
   // Scenario: con NEXT_PUBLIC_COGNITO_DOMAIN (perfil AWS) el logout NO usa signoutRedirect
   // (Cognito no expone end_session_endpoint) sino su /logout propio del hosted UI.
   it("test_logout_uses_cognito_logout_endpoint_when_domain_set", async () => {
-    authStore.getState().setSession(VALID_JWT);
+    await authStore.getState().setSession(VALID_JWT);
     const assignSpy = vi.fn();
     const originalLocation = window.location;
     Object.defineProperty(window, "location", {
@@ -442,7 +481,8 @@ describe("silentRenew — null response", () => {
 // ---------------------------------------------------------------------------
 
 describe("silentRenew — token refused by the store", () => {
-  it("redirects with the reason when the renewed token has no custom claims", async () => {
+  it("redirects with the reason when GET /me resolves no_access for the renewed token", async () => {
+    stubMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
     mockSigninSilent.mockResolvedValueOnce({
       id_token: makeJwt({ sub: "u-1", jti: "j-9", exp: 9999999999 }),
     });

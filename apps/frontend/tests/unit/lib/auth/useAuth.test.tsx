@@ -8,7 +8,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import { useAuth } from "@/lib/auth/useAuth";
-import { makeJwt } from "@/tests/unit/helpers/jwt";
+import type { Claims } from "@/types/api";
 
 // Mock oidc.ts to prevent real OIDC calls
 vi.mock("@/lib/auth/oidc", () => ({
@@ -18,14 +18,17 @@ vi.mock("@/lib/auth/oidc", () => ({
   silentRenew: vi.fn().mockResolvedValue(undefined),
 }));
 
-const VALID_JWT = makeJwt({
+// identity-authz-and-areas: seeded directly, not via `setSession` (now async,
+// resolves permissions from GET /me) — this file tests the hook's read-through of
+// the store, not the resolution flow itself.
+const VALID_CLAIMS: Claims = {
   sub: "u-1",
   org_id: "org-1",
   project_ids: ["p-1"],
-  roles_json: JSON.stringify({ "p-1": "analyst" }),
+  roles: { "p-1": "analyst" },
   jti: "jti-xyz",
   exp: 9999999999,
-});
+};
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -42,7 +45,7 @@ describe("useAuth", () => {
   });
 
   it("returns isAuthed=true and claims when status is authed", () => {
-    authStore.getState().setSession(VALID_JWT);
+    authStore.setState({ accessToken: "test-token", status: "authed", claims: VALID_CLAIMS });
 
     const { result } = renderHook(() => useAuth());
 

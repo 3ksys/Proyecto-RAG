@@ -16,7 +16,7 @@ import type { Claims } from "@/types/api";
 export interface UseAuthReturn {
   claims: Claims | null;
   isAuthed: boolean;
-  status: "anon" | "authenticating" | "authed";
+  status: "anon" | "authenticating" | "resolving" | "authed";
   login: () => Promise<void>;
   logout: () => Promise<void>;
 }

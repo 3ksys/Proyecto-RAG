@@ -235,12 +235,18 @@ export interface CreateSourceResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Auth — JWT Claims (mirrors Claims dataclass in ports/auth_port.py)
+// Auth — Claims (mirrors Claims dataclass in ports/auth_port.py)
 // ---------------------------------------------------------------------------
 
 /**
- * Decoded JWT claims stored in the authStore.
- * Mirrors the Claims dataclass from ports/auth_port.py.
+ * Resolved auth state stored in the authStore, populated from TWO sources
+ * (identity-authz-and-areas, frontend-auth delta, requirement
+ * jwt-decodificado-a-claims):
+ * - `sub`, `jti`, `exp` (+ optional `email`/`name`) decode straight from the JWT —
+ *   identity only, never a permission source.
+ * - `org_id`, `project_ids`, `roles` are resolved from `GET /me` (see `MeResponse`
+ *   below) — the JWT's custom claims for these are ignored even though the backend
+ *   may still emit them during the S1→S2 transition.
  *
  * Note: project_ids is string[] here (not tuple) — JSON does not have tuples.
  * roles: Record<string, string> — project_id → role name.
@@ -255,10 +261,31 @@ export interface Claims {
   exp: number;
   /**
    * OIDC ID token claims — present when the IdP includes 'email profile' scope.
-   * Optional: must NOT fail validation when absent (required fields: sub, org_id, etc.).
+   * Optional: must NOT fail validation when absent (required fields: sub, jti, exp).
    */
   email?: string;
   name?: string;
+}
+
+// ---------------------------------------------------------------------------
+// GET /me — identity-authz-and-areas (design §7 S1: GET /me adelantado a S1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Response body for GET /me. Mirrors `MeResponse` in
+ * `api/routers/identity.py`. `org_id`/`project_ids`/`roles` are resolved from
+ * the database (`role_grants`), NOT from the JWT's custom claims — those are
+ * now ignored as a source of permissions (frontend-auth delta, requirement
+ * jwt-decodificado-a-claims). `status` reflects the `users` row's lifecycle
+ * (design D6: pending/active/inactive) — `pending` never reaches this
+ * response (the backend auto-activates on first successful token use), so in
+ * practice this is `"active"` or `"inactive"`.
+ */
+export interface MeResponse {
+  org_id: string;
+  status: string;
+  project_ids: string[];
+  roles: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------

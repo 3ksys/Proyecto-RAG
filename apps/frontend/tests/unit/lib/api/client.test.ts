@@ -31,14 +31,17 @@ vi.mock("@/lib/auth/oidc", () => ({
   handleCallback: vi.fn(),
 }));
 
-const VALID_JWT = makeJwt({
-  sub: "u-1",
-  org_id: "org-1",
-  project_ids: ["p-1"],
-  roles_json: JSON.stringify({ "p-1": "analyst" }),
-  jti: "jti-xyz",
-  exp: 9999999999,
-});
+const VALID_JWT = makeJwt({ sub: "u-1", jti: "jti-xyz", exp: 9999999999 });
+
+/**
+ * Seeds the store with a token directly (not via `setSession`, now async and
+ * GET-/me-backed) — every test in this file exercises `apiClient`'s use of
+ * `authStore.accessToken`, not the auth resolution flow itself (see
+ * `authStore.test.ts` for that).
+ */
+function seedToken(token: string): void {
+  authStore.setState({ accessToken: token, status: "authed", claims: null });
+}
 
 function makeFetchResponse(
   status: number,
@@ -69,7 +72,7 @@ afterEach(() => {
 describe("apiClient — bearer token", () => {
   it("test_api_client_attaches_bearer_token", async () => {
     // Set up auth store with a token
-    authStore.getState().setSession(VALID_JWT);
+    seedToken(VALID_JWT);
 
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -153,7 +156,7 @@ describe("apiClient — 403 handling", () => {
 
 describe("apiClient — 401 handling", () => {
   it("test_api_client_calls_clear_and_silent_renew_on_401", async () => {
-    authStore.getState().setSession(VALID_JWT);
+    seedToken(VALID_JWT);
 
     const clearSpy = vi.spyOn(authStore.getState(), "clear");
 
@@ -225,13 +228,13 @@ describe("apiClient — RFC 7807 parsing", () => {
       new Response(null, { status: 204 })
     );
 
-    authStore.getState().setSession(VALID_JWT);
+    seedToken(VALID_JWT);
     const result = await apiClient("/query", { method: "DELETE" });
     expect(result).toBeUndefined();
   });
 
   it("merges provided headers with Authorization", async () => {
-    authStore.getState().setSession(VALID_JWT);
+    seedToken(VALID_JWT);
 
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       makeFetchResponse(200, {})
@@ -256,7 +259,7 @@ describe("apiClient — RFC 7807 parsing", () => {
 
 describe("apiClient — FormData body handling", () => {
   it("test_api_client_omits_content_type_for_formdata_body", async () => {
-    authStore.getState().setSession(VALID_JWT);
+    seedToken(VALID_JWT);
 
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -282,7 +285,7 @@ describe("apiClient — FormData body handling", () => {
   });
 
   it("test_api_client_still_sets_json_content_type_for_non_formdata_body", async () => {
-    authStore.getState().setSession(VALID_JWT);
+    seedToken(VALID_JWT);
 
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -297,7 +300,7 @@ describe("apiClient — FormData body handling", () => {
   });
 
   it("test_api_client_explicit_content_type_header_wins_over_formdata_default", async () => {
-    authStore.getState().setSession(VALID_JWT);
+    seedToken(VALID_JWT);
 
     const fetchMock = vi
       .spyOn(globalThis, "fetch")

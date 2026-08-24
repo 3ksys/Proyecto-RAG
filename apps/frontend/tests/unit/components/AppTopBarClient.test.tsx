@@ -14,7 +14,9 @@
  * the pure-organism half of this pair.
  *
  * Same singleton-store convention as `tests/unit/lib/auth/AuthGuard.test.tsx` /
- * `useCan.hook.test.tsx` (direct `authStore.setState`/`setSession`, no mock).
+ * `useCan.hook.test.tsx` (direct `authStore.setState`, no mock). identity-authz-and-
+ * areas: sessions are seeded directly (not `setSession(jwt)`, now async/GET-/me-backed)
+ * — this file tests rendering given a resolved session, not the resolution flow.
  *
  * figma-conversation-chrome, slice a, unit 9 (navbar-conversation-title-renders-in-
  * left-slot): `AppTopBarClient` now reads `usePathname()` (mirroring
@@ -34,8 +36,8 @@ import { render, screen } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import { projectStore } from "@/stores/projectStore";
 import { AppTopBarClient } from "@/components/organisms/AppTopBarClient";
-import { makeJwt } from "@/tests/unit/helpers/jwt";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
+import type { Claims } from "@/types/api";
 import { useProjects } from "@/lib/api/useProjects";
 
 const { mockUsePathname, mockUseSearchParams } = vi.hoisted(() => ({
@@ -73,21 +75,24 @@ beforeEach(() => {
   } as unknown as ReturnType<typeof useProjects>);
 });
 
+/** Seeds an 'authed' session directly — see file header for why not `setSession`. */
+function authenticate(claims: Claims): void {
+  authStore.setState({ accessToken: `test-token-${claims.sub}`, status: "authed", claims });
+}
+
 // Scenario: el navbar renderiza el literal de rol existente del usuario autenticado
 // _Verificacion vitest:_ test_navbar_renders_existing_role_literal
 describe("AppTopBarClient", () => {
   it("test_navbar_renders_existing_role_literal", () => {
-    authStore.getState().setSession(
-      makeJwt({
-        sub: "u-1",
-        org_id: "org-1",
-        project_ids: ["p-1"],
-        roles_json: JSON.stringify({ "p-1": "analyst" }),
-        name: "Ana García",
-        jti: "jti-xyz",
-        exp: 9999999999,
-      })
-    );
+    authenticate({
+      sub: "u-1",
+      org_id: "org-1",
+      project_ids: ["p-1"],
+      roles: { "p-1": "analyst" },
+      name: "Ana García",
+      jti: "jti-xyz",
+      exp: 9999999999,
+    });
     projectStore.getState().setActiveProjectId("p-1");
 
     render(<AppTopBarClient />);
@@ -100,17 +105,15 @@ describe("AppTopBarClient", () => {
   });
 
   it("omits the role line when the role is ambiguous (no active project, multiple memberships)", () => {
-    authStore.getState().setSession(
-      makeJwt({
-        sub: "u-1",
-        org_id: "org-1",
-        project_ids: ["p-1", "p-2"],
-        roles_json: JSON.stringify({ "p-1": "analyst", "p-2": "viewer" }),
-        name: "Zeus",
-        jti: "jti-xyz",
-        exp: 9999999999,
-      })
-    );
+    authenticate({
+      sub: "u-1",
+      org_id: "org-1",
+      project_ids: ["p-1", "p-2"],
+      roles: { "p-1": "analyst", "p-2": "viewer" },
+      name: "Zeus",
+      jti: "jti-xyz",
+      exp: 9999999999,
+    });
     // No active project selected -> ambiguous, roleLabel omits the line.
 
     render(<AppTopBarClient />);

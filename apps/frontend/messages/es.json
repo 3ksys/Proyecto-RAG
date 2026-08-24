@@ -16,7 +16,7 @@
     "unauthorized": "No autorizado",
     "forbidden": "Sin permisos para esta acción",
     "sessionExpired": "Tu sesión expiró. Iniciá sesión nuevamente.",
-    "errorNoAccess": "Tu usuario todavía no tiene acceso configurado en la plataforma. Contactá al administrador para que te asigne una organización y un proyecto.",
+    "errorNoAccess": "Tu usuario todavía no tiene acceso configurado en la plataforma. Contactá al administrador para que active tu cuenta y te asigne un rol.",
     "errorInvalidToken": "El token recibido no es válido o ya venció. Volvé a iniciar sesión.",
     "errorCallbackFailed": "No pudimos completar el inicio de sesión. Intentá de nuevo."
   },
