@@ -238,16 +238,24 @@ invalidar cualquier token con `iat < tokens_valid_from`, incluso si la persona s
 
 #### Scenario: un token SIN `iat` no puede saltear la revocación (fail-closed)
 
-`oidc_adapter.py` valida con `require_iat: False` (su endurecimiento es alcance de S2), así que un
-token firmado válido puede llegar **sin** `iat`. Y `users.tokens_valid_from` es
-`NOT NULL DEFAULT now()`, o sea que el piso de revocación **siempre** existe. Saltear la comparación
-por ausencia de un claim opcional dejaría entrar a una persona revocada — falla ABIERTA.
+**Actualizado por S2 (`design.md` §5): `oidc_adapter.py` ahora valida con `require_iat: True`** — el
+endurecimiento que este mismo escenario anticipaba como "alcance de S2" ya aterrizó (ver delta de
+`oidc-jwks-validation`, requirement `require-iat-obligatorio-para-la-revocacion-por-tokens-valid-from`).
+Un token sin `iat` MUST ser rechazado ya en la capa de criptografía, antes de llegar al resolver.
+
+Este escenario sigue vivo como **defensa en profundidad, no redundancia decorativa**: prueba el
+resolver de forma AISLADA, con un `iat=None` construido a mano (nunca un token real, que el
+adaptador ya rechaza antes) — exactamente lo que exige la guarda que sobrevive en
+`identity_adapter.py`. Las dos capas son deliberadas: si un refactor futuro relaja `require_iat` en
+el adaptador OIDC, esta guarda sigue cerrando la ventana sin que nadie tenga que acordarse de las
+dos a la vez.
 
 - **GIVEN** un usuario con `tokens_valid_from` seteado (siempre, por el default de la columna)
-- **WHEN** llega un token válido que **no trae** `iat`
-- **THEN** HTTP 401 — MUST rechazarse, no omitir el chequeo
-- **AND** esto NO cambia `require_iat` en el adaptador OIDC (S2); el rechazo ocurre en el resolver,
-  que es la única capa que sabe que existe un piso de revocación para esta persona
+- **WHEN** `PostgresIdentityAdapter.resolve` recibe `iat=None` directamente (bypaseando el
+  adaptador OIDC, que ya no deja pasar este caso)
+- **THEN** `IdentityResolutionError` — MUST rechazarse, no omitir el chequeo
+- **AND** esto es defensa en profundidad respecto del `require_iat: True` del adaptador OIDC, no un
+  sustituto — las dos capas se mantienen deliberadamente
 - _Verificación pytest (unit, fila entregada a mano):_
   `test_missing_iat_is_rejected_when_tokens_valid_from_is_set`
 

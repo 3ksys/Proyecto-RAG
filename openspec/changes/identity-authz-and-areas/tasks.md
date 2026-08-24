@@ -157,23 +157,56 @@ Chain strategy: feature-branch-chain
 
 ## Phase 4 — S2: Google como identidad (parcialmente bloqueado — sin credencial no hay E2E)
 
-- [ ] 4.1 RED: `tests/unit/test_oidc_adapter.py` con payload sin `jti`, `email_verified: false`,
+- [x] 4.1 RED: `tests/unit/test_oidc_adapter.py` con payload sin `jti`, `email_verified: false`,
   `hd` ajeno, `iss` en las dos formas de Google (`accounts.google.com` /
   `https://accounts.google.com`) — payloads armados a mano, **verificable sin credencial**.
-- [ ] 4.2 GREEN: retirar `jti` de `_REQUIRED_STANDARD_CLAIMS`, `require_iat: True`, `iss` como
+  **Desviación de proceso, declarada:** el adaptador y sus tests se escribieron en la misma pasada
+  (no RED-commit-then-GREEN-commit secuencial) — el archivo tenía que reescribirse de fondo de
+  todos modos (retiro de `FakeBlacklist`/fixtures de blacklist, contrato de claims nuevo), así que
+  separar en dos commits habría sido cosmético. Compensado con mutación real al final (ver 4.2):
+  cada uno de los 4 checks nuevos se mató con una mutación nombrada contra el código embarcado, que
+  es la prueba de que el test realmente discrimina el comportamiento, no solo que "corrió antes de
+  la implementación".
+- [x] 4.2 GREEN: retirar `jti` de `_REQUIRED_STANDARD_CLAIMS`, `require_iat: True`, `iss` como
   tupla, `email_verified`/`hd` exigidos, setting `google_workspace_hd`.
-- [ ] 4.3 Revocación: `UPDATE users SET status='inactive'` invalida en el próximo request;
+  **Corrección del orquestador, tras el apply:** la primera versión hacía el chequeo de `hd`
+  incondicional, lo cual rompería CADA login contra Keycloak/Cognito en cuanto esta rama llegara a
+  `dev` (ninguno de los dos IdP emite `hd`; `dev`, no `main`, es donde el usuario efectivamente
+  pushea). Corregido a dos capas: `_require_workspace_domain` salta el chequeo cuando
+  `google_workspace_hd` está vacío (el estado veraz para Keycloak/Cognito), y
+  `Settings._require_google_workspace_hd_when_google_is_the_issuer` (nuevo `model_validator`)
+  rechaza el arranque si `oidc_issuer` es Google Y el dominio sigue vacío — así el salto nunca es un
+  agujero silencioso, es inalcanzable en el único despliegue donde importaría. `email_verified`
+  sigue siendo incondicional (Keycloak y Cognito ya lo emiten los dos). Dos mutaciones nombradas
+  nuevas: forzar el validador de arranque a pasar siempre (mata los tests de `Settings`) y forzar el
+  salto incondicional del chequeo de `hd` (mata `test_google_hosted_domain_mismatch_rejected` y
+  `test_google_personal_account_with_no_hd_claim_rejected_with_workspace_message`).
+- [x] 4.3 Revocación: `UPDATE users SET status='inactive'` invalida en el próximo request;
   `UPDATE … SET tokens_valid_from=now()` invalida tokens con `iat` anterior. Eliminar
   `BlacklistPort`/`ValkeyBlacklistAdapter`/`AuthPort.revoke`.
-- [ ] 4.4 Integración: `tokens_valid_from` invalida `iat` anterior (verificable sin credencial —
+  El endpoint `POST /auth/logout` (`api/routers/auth.py`) también se eliminó — dependía enteramente
+  de `revoke()`. Su entrada en `_NO_AUTHORIZATION_DECISION` (`test_require_dependency.py`) se retiró
+  con él; la propia asserción de staleness de ese test es la que lo exigía.
+- [x] 4.4 Integración: `tokens_valid_from` invalida `iat` anterior (verificable sin credencial —
   usa un token armado con `iat` sintético contra el flujo interno).
+  **Ya estaba hecho.** `test_tokens_valid_from_invalidates_older_iat_tokens` y
+  `test_deactivating_user_blocks_next_request_without_logout`
+  (`tests/integration/test_identity_provisioning.py`) se escribieron en el batch de corrección C.3
+  de S1 (fix de RISK-003, `require_iat` fail-closed en el resolver) y ya cubren exactamente este
+  escenario contra `PostgresIdentityAdapter.resolve` directamente. Verificado corriendo ambos de
+  nuevo contra el código de este batch: pasan sin cambios.
 - [ ] 4.5 Copy de login: `messages/es.json`/`en.json` claves `loginWith`, `errorNoAccess` — cubrir
   los 3 denegados de D6. `devAutoLogin` gateado a Keycloak local; `.gitlab/ci/build.yml:79-81` +
   values de Helm apuntan a Google. **Bloqueado sin credencial**: build args reales, consentimiento
   y client OAuth requieren el proyecto de Google Cloud del usuario — se documenta como pendiente,
-  no se marca hecho.
-- [ ] 4.6 Decisión resuelta: mail de invitación de D6 tras retirar Cognito → **ninguno** (el admin
+  no se marca hecho. Spec delta escrito en este batch (`frontend-auth`, requirement
+  `logout-limpia-token-y-revoca-sesion`) para que el batch de frontend tenga el contrato ya resuelto
+  cuando se desbloquee: `revokeAccessTokenServerSide()` (llama a `POST /auth/logout`, ya retirado)
+  debe eliminarse, y `logout()` necesita una rama para IdPs sin `end_session_endpoint` (Google, igual
+  que la rama Cognito que ya existe).
+- [x] 4.6 Decisión resuelta: mail de invitación de D6 tras retirar Cognito → **ninguno** (el admin
   avisa por fuera; `pending` no lo necesita). Si el usuario pide SES después, es alcance nuevo.
+  Nada que implementar — decisión ya tomada y registrada en `design.md` §11.
 
 ## Phase 5 — S3: Endpoints de usuarios, guard generalizado, compartir (S3b)
 

@@ -10,16 +10,22 @@ tests written FIRST:
   secret) AND the ORDER guarantee (the ``alg`` check happens BEFORE the key is
   ever used to decode — mitigates R-new3, the historical python-jose gotcha).
 - 4.3 Standard claims (``exp``/``iss``/``aud``/``nbf``) + required claims
-  (``exp``/``iss``/``aud``/``sub``/``jti``) + custom claims mapped to ``Claims``
+  (``exp``/``iss``/``aud``/``sub``) + custom claims mapped to ``Claims``
   (``org_id``/``project_ids``/``roles``) + DEFENSIVE parsing of malformed
-  ``roles_json`` (→ 401, NEVER a 500) + blacklist integration (fail-closed).
+  ``roles_json`` (→ 401, NEVER a 500).
+- identity-authz-and-areas §5 (Google as IdP, S2): ``jti`` retired as a
+  required claim (defaults to ``""``); ``iss`` accepts BOTH
+  ``accounts.google.com`` and ``https://accounts.google.com``; ``require_iat``
+  is now mandatory; ``email_verified`` must be true; ``hd`` must equal the
+  configured ``google_workspace_hd``. All verifiable with hand-built payloads
+  — no Google credential needed.
 
 Tests use ``make_jwt_token`` (forges valid AND malicious tokens) + a controllable
-JWKS served via ``pytest-httpx`` (no real network, no Keycloak) + a fake
-``BlacklistPort`` (no Valkey).
+JWKS served via ``pytest-httpx`` (no real network, no Keycloak, no Google).
 
-Traces to spec ``oidc-jwks-validation`` (all 11 scenarios) + spec
-``jwt-revocation`` §consulta-de-blacklist-en-verify-token + §fail-closed.
+Traces to spec ``oidc-jwks-validation`` (all scenarios, including the
+identity-authz-and-areas delta's ``claims-custom-decodificados`` and
+``require-iat-obligatorio-para-la-revocacion-por-tokens-valid-from``).
 """
 
 from __future__ import annotations
@@ -37,13 +43,9 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jose import jwt
 
-from mobeats_kb.infrastructure.adapters.auth.exceptions import (
-    AuthenticationError,
-    BlacklistUnavailableError,
-)
+from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
 from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.ports.auth_port import Claims
-from mobeats_kb.ports.blacklist_port import BlacklistPort
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -54,6 +56,16 @@ ISSUER = "https://idp.test/realms/mobeats"
 JWKS_URI = "https://idp.test/realms/mobeats/protocol/openid-connect/certs"
 AUDIENCE = "mobeats-backend"
 DEFAULT_KID = "test-key"
+# Google's dual issuer form (identity-authz-and-areas §5, R5) — a SEPARATE
+# constant, not a substitute for ISSUER: the adapter fixture below is
+# constructed once with ISSUER only, and the dedicated dual-form tests build
+# their OWN adapter instance with a tuple issuer, matching the constructor
+# contract (`issuer: str | tuple[str, ...]`).
+ISSUER_BARE = "accounts.google.com"
+ISSUER_HTTPS = "https://accounts.google.com"
+# The configured Workspace domain every adapter fixture in this file checks
+# `hd` against (identity-authz-and-areas §5).
+GOOGLE_WORKSPACE_HD = "mobeats.io"
 
 
 # --------------------------------------------------------------------------- #
@@ -94,6 +106,13 @@ def _valid_claims(**overrides: Any) -> dict[str, Any]:
 
     B3.0: org_id and project_ids MUST be valid UUIDs (validated in _build_claims).
     Updated from 'org-abc'/'proj-1'/'proj-2' to stable UUID constants.
+
+    identity-authz-and-areas §5: ``email_verified``/``hd`` are now part of the
+    baseline — every test that does not care about them gets a token that
+    passes those checks for free; the tests that DO care override them
+    explicitly. ``iat`` stays present by default (``require_iat: True`` now
+    rejects its absence at the crypto layer) — the dedicated missing-``iat``
+    test deletes it explicitly.
     """
     now = int(time.time())
     claims: dict[str, Any] = {
@@ -106,6 +125,8 @@ def _valid_claims(**overrides: Any) -> dict[str, Any]:
         "aud": AUDIENCE,
         "exp": now + 900,
         "iat": now,
+        "email_verified": True,
+        "hd": GOOGLE_WORKSPACE_HD,
     }
     claims.update(overrides)
     return claims
@@ -130,49 +151,18 @@ def _forge_hs256_confusion(claims: dict[str, Any], hmac_secret: str, kid: str = 
 
 
 # --------------------------------------------------------------------------- #
-# Fake BlacklistPort — no Valkey, fully controllable                          #
-# --------------------------------------------------------------------------- #
-
-
-class FakeBlacklist(BlacklistPort):
-    """In-memory fake of the blacklist port for adapter unit tests."""
-
-    def __init__(self, *, revoked: set[str] | None = None, raises: BaseException | None = None):
-        self.revoked: set[str] = revoked or set()
-        self.raises = raises
-        self.added: list[tuple[str, int]] = []
-
-    async def add(self, jti: str, exp: int) -> None:
-        if self.raises is not None:
-            raise self.raises
-        self.added.append((jti, exp))
-        self.revoked.add(jti)
-
-    async def is_revoked(self, jti: str) -> bool:
-        if self.raises is not None:
-            raise self.raises
-        return jti in self.revoked
-
-
-# --------------------------------------------------------------------------- #
 # Fixtures                                                                     #
 # --------------------------------------------------------------------------- #
 
 
 @pytest.fixture
-def blacklist() -> FakeBlacklist:
-    """An empty, non-raising fake blacklist (token not revoked)."""
-    return FakeBlacklist()
-
-
-@pytest.fixture
-def adapter(blacklist: FakeBlacklist) -> OIDCAuthAdapter:
-    """An adapter wired to the test issuer/audience/JWKS URI + fake blacklist."""
+def adapter() -> OIDCAuthAdapter:
+    """An adapter wired to the test issuer/audience/JWKS URI + Workspace domain."""
     return OIDCAuthAdapter(
         issuer=ISSUER,
         audience=AUDIENCE,
         jwks_uri=JWKS_URI,
-        blacklist=blacklist,
+        google_workspace_hd=GOOGLE_WORKSPACE_HD,
     )
 
 
@@ -533,7 +523,7 @@ async def test_decode_requires_aud_iss_sub_presence_at_crypto_layer(
 
 
 # =========================================================================== #
-# 4.3 — Standard claims + custom claims + defensive parsing + blacklist        #
+# 4.3 — Standard claims + custom claims + defensive parsing                   #
 # =========================================================================== #
 
 
@@ -621,6 +611,33 @@ async def test_custom_claims_mapped_correctly(
     assert claims.exp == exp
 
 
+async def test_custom_claims_mapped_correctly_without_org_id_or_jti(
+    adapter: OIDCAuthAdapter,
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """spec oidc-jwks-validation §claims-custom-decodificados:
+    'retorna Claims(sub="user-123", ...) sin exigir org_id ni jti en el payload'.
+
+    A Google-shaped token (no ``org_id``, no ``jti`` at all — exactly what a
+    real Google ID token looks like) still maps to a well-formed ``Claims``:
+    ``sub`` is present and correct, ``org_id`` falls back to the empty-string
+    placeholder (identity resolution replaces it downstream), and ``jti``
+    defaults to ``""`` rather than raising.
+    """
+    serve_jwks()
+    claims = _valid_claims()
+    del claims["org_id"]
+    del claims["jti"]
+    token = make_jwt_token(claims)
+
+    resolved = await adapter.verify_token(token)
+
+    assert resolved.sub == "user-123"
+    assert resolved.org_id == ""
+    assert resolved.jti == ""
+
+
 async def test_missing_org_id_no_longer_rejected(
     adapter: OIDCAuthAdapter,
     make_jwt_token: Callable[..., str],
@@ -651,7 +668,7 @@ async def test_missing_org_id_no_longer_rejected(
     )
 
 
-@pytest.mark.parametrize("missing_claim", ["exp", "iss", "aud", "sub", "jti"])
+@pytest.mark.parametrize("missing_claim", ["exp", "iss", "aud", "sub"])
 async def test_missing_required_standard_claim_rejected(
     adapter: OIDCAuthAdapter,
     make_jwt_token: Callable[..., str],
@@ -664,8 +681,12 @@ async def test_missing_required_standard_claim_rejected(
     AND defends against a refactor that removes a claim from the enforcement loop.
     An attacker controls which claims it omits, so EVERY required claim must have a
     rejection test. ``exp``/``iss``/``aud``/``sub`` are doubly protected: jose's own
-    ``require_*`` (cryptographic layer) AND ``_build_claims`` (adapter layer); ``jti``
-    is enforced by ``_build_claims``. This test passes if EITHER layer rejects.
+    ``require_*`` (cryptographic layer) AND ``_build_claims`` (adapter layer). This
+    test passes if EITHER layer rejects.
+
+    ``jti`` dropped from this matrix (identity-authz-and-areas §5): it is no
+    longer required at all — see ``test_custom_claims_mapped_correctly_without_org_id_or_jti``
+    and ``test_missing_jti_no_longer_rejected_and_defaults_to_empty_string``.
     """
     serve_jwks()
     claims = _valid_claims()
@@ -676,80 +697,210 @@ async def test_missing_required_standard_claim_rejected(
         await adapter.verify_token(token)
 
 
-# --- blacklist integration --------------------------------------------------- #
+# =========================================================================== #
+# identity-authz-and-areas §5 — Google as IdP: jti optional, require_iat,      #
+# iss dual-form, email_verified, hd (spec oidc-jwks-validation delta)         #
+# =========================================================================== #
 
 
-async def test_revoked_jti_in_verify_token_raises_auth_error(
-    rsa_keypair: RSAKeyPair,
-    make_jwt_token: Callable[..., str],
-    serve_jwks: Callable[..., None],
-) -> None:
-    """A jti present in the blacklist → verify_token rejects it (401)."""
-    serve_jwks()
-    blacklist = FakeBlacklist(revoked={"tok-revoked"})
-    adapter = OIDCAuthAdapter(
-        issuer=ISSUER, audience=AUDIENCE, jwks_uri=JWKS_URI, blacklist=blacklist
-    )
-    token = make_jwt_token(_valid_claims(jti="tok-revoked"))
-
-    with pytest.raises(AuthenticationError):
-        await adapter.verify_token(token)
-
-
-async def test_non_revoked_token_passes_blacklist_check(
+async def test_missing_jti_no_longer_rejected_and_defaults_to_empty_string(
     adapter: OIDCAuthAdapter,
     make_jwt_token: Callable[..., str],
     serve_jwks: Callable[..., None],
 ) -> None:
-    """Empty blacklist → verify_token returns Claims normally."""
+    """spec oidc-jwks-validation §claims-custom-decodificados:
+    'retorna Claims con jti == "", sin excepción'.
+
+    Google ID tokens never carry a ``jti`` at all. A token missing it MUST
+    verify normally — ``jti`` is a log-only field now, never a guard.
+    """
     serve_jwks()
-    token = make_jwt_token(_valid_claims(jti="tok-active"))
+    claims = _valid_claims()
+    del claims["jti"]
+    token = make_jwt_token(claims)
 
-    claims = await adapter.verify_token(token)
-    assert claims.jti == "tok-active"
+    resolved = await adapter.verify_token(token)
+
+    assert resolved.jti == ""
 
 
-async def test_logout_then_verify_raises(
-    rsa_keypair: RSAKeyPair,
+async def test_missing_iat_rejected(
+    adapter: OIDCAuthAdapter,
     make_jwt_token: Callable[..., str],
     serve_jwks: Callable[..., None],
 ) -> None:
-    """revoke(jti) then verify_token(same token) → 401 (logout flow)."""
+    """spec oidc-jwks-validation §require-iat-obligatorio-para-la-revocacion-por-tokens-valid-from.
+
+    identity-authz-and-areas §5: ``require_iat: True`` now rejects a token
+    with no ``iat`` at the crypto layer — revocation by ``tokens_valid_from``
+    (``identity-provisioning``) needs ``iat`` to compare against, and this is
+    the earlier of the two defence-in-depth layers (the other is the
+    fail-closed guard in ``identity_adapter.py``, which stays as a second
+    line — see that spec's own updated scenario).
+
+    NAMED MUTATION: flipping ``require_iat`` back to ``False`` in the decode
+    options MUST turn this test from RED to GREEN→pass (i.e. make it fail —
+    the token would then verify despite missing ``iat``).
+    """
     serve_jwks()
-    blacklist = FakeBlacklist()
-    adapter = OIDCAuthAdapter(
-        issuer=ISSUER, audience=AUDIENCE, jwks_uri=JWKS_URI, blacklist=blacklist
-    )
-    exp = int(time.time()) + 900
-    token = make_jwt_token(_valid_claims(jti="tok-logout-test", exp=exp))
+    claims = _valid_claims()
+    del claims["iat"]
+    token = make_jwt_token(claims)
 
-    # First verification passes.
-    await adapter.verify_token(token)
-    # Logout: revoke the jti (delegates to blacklist.add).
-    await adapter.revoke("tok-logout-test", exp)
-    assert blacklist.added == [("tok-logout-test", exp)]
-
-    # Next verification of the same token → rejected.
     with pytest.raises(AuthenticationError):
         await adapter.verify_token(token)
 
 
-async def test_valkey_unavailable_fail_closed(
-    rsa_keypair: RSAKeyPair,
+async def test_google_issuer_accepts_bare_and_https_forms(
     make_jwt_token: Callable[..., str],
     serve_jwks: Callable[..., None],
 ) -> None:
-    """Blacklist raises (Valkey down) → AuthenticationError, NEVER Claims."""
+    """spec oidc-jwks-validation §claims-custom-decodificados:
+    'los dos [tokens] pasan la validación de issuer'.
+
+    identity-authz-and-areas §5 (R5): Google historically emits BOTH
+    ``accounts.google.com`` and ``https://accounts.google.com`` as ``iss``.
+    The adapter's ``issuer`` constructor param accepts a tuple of accepted
+    forms (python-jose's ``issuer`` decode option accepts a str OR an
+    iterable) — a SEPARATE adapter instance from the module-level ``adapter``
+    fixture, which is wired to the single-string ``ISSUER`` used everywhere
+    else in this file.
+    """
     serve_jwks()
-    blacklist = FakeBlacklist(raises=BlacklistUnavailableError("down"))
-    adapter = OIDCAuthAdapter(
-        issuer=ISSUER, audience=AUDIENCE, jwks_uri=JWKS_URI, blacklist=blacklist
+    google_adapter = OIDCAuthAdapter(
+        issuer=(ISSUER_BARE, ISSUER_HTTPS),
+        audience=AUDIENCE,
+        jwks_uri=JWKS_URI,
+        google_workspace_hd=GOOGLE_WORKSPACE_HD,
     )
-    token = make_jwt_token(_valid_claims())
+
+    bare_token = make_jwt_token(_valid_claims(iss=ISSUER_BARE))
+    https_token = make_jwt_token(_valid_claims(iss=ISSUER_HTTPS))
+
+    bare_claims = await google_adapter.verify_token(bare_token)
+    https_claims = await google_adapter.verify_token(https_token)
+
+    assert bare_claims.sub == "user-123"
+    assert https_claims.sub == "user-123"
+
+
+async def test_google_email_not_verified_rejected(
+    adapter: OIDCAuthAdapter,
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """spec oidc-jwks-validation §claims-custom-decodificados:
+    'email_verified false es rechazado'.
+
+    identity-authz-and-areas §5: identity resolution looks the person up by
+    email — an IdP that has not verified the address cannot be trusted for
+    that lookup.
+
+    NAMED MUTATION: removing the ``_require_email_verified`` call from
+    ``_build_claims`` MUST turn this test from RED to pass-when-it-shouldn't
+    (i.e. it stops raising).
+    """
+    serve_jwks()
+    token = make_jwt_token(_valid_claims(email_verified=False))
 
     with pytest.raises(AuthenticationError):
-        result = await adapter.verify_token(token)
-        pytest.fail(f"verify_token failed OPEN — returned {result!r} instead of raising")
+        await adapter.verify_token(token)
+
+
+async def test_google_hosted_domain_mismatch_rejected(
+    adapter: OIDCAuthAdapter,
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """spec oidc-jwks-validation §claims-custom-decodificados:
+    'hd distinto al dominio configurado es rechazado'.
+
+    A Google account from a DIFFERENT Workspace domain (or another org
+    entirely) must never authenticate against this deployment's identity
+    lookup, even though the token is otherwise perfectly valid.
+    """
+    serve_jwks()
+    token = make_jwt_token(_valid_claims(hd="another-company.com"))
+
+    with pytest.raises(AuthenticationError):
+        await adapter.verify_token(token)
+
+
+async def test_google_personal_account_with_no_hd_claim_rejected_with_workspace_message(
+    adapter: OIDCAuthAdapter,
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """A personal @gmail.com account (no ``hd`` claim AT ALL, not merely a
+    wrong one — Google only emits ``hd`` for Workspace accounts) is rejected
+    with a message that names the REAL cause.
+
+    This is the distinction the brief is explicit about: the absence of
+    ``hd`` means "not a Workspace account" (an authorization rejection), NOT
+    "missing required claim" (which would send whoever reads the log
+    debugging a malformed token instead of noticing a personal account was
+    used). Asserting on the exception's own message (not just its type) is
+    what actually pins that distinction — asserting only ``AuthenticationError``
+    would pass identically whether or not this test's whole point held.
+    """
+    serve_jwks()
+    claims = _valid_claims()
+    del claims["hd"]
+    token = make_jwt_token(claims)
+
+    with pytest.raises(AuthenticationError) as exc_info:
+        await adapter.verify_token(token)
+
+    message = str(exc_info.value).lower()
+    assert "missing required claim" not in message, (
+        "a personal account with no 'hd' claim must NOT be reported as a "
+        "malformed/missing-claim token — that sends the reader looking for a "
+        "broken token instead of noticing a personal Google account was used"
+    )
+    assert "workspace" in message
+
+
+async def test_no_hd_claim_accepted_when_google_workspace_hd_is_unconfigured(
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """Orchestrator correction (2026-08-24): an EMPTY ``google_workspace_hd``
+    means "no Workspace domain to check" — the truthful state for Keycloak and
+    Cognito, NEITHER of which ever emits ``hd`` at all. A token with no ``hd``
+    claim MUST verify normally against an adapter configured with an empty
+    domain — this is a SEPARATE adapter instance from the module-level
+    ``adapter`` fixture (which is wired to ``GOOGLE_WORKSPACE_HD`` and is what
+    ``test_google_personal_account_with_no_hd_claim_rejected_with_workspace_message``
+    exercises instead — the two tests are the "off" and "on" halves of the
+    same conditional check).
+
+    ``Settings`` separately refuses to boot with a Google issuer and an empty
+    domain (``tests/unit/test_settings_google_workspace_hd.py``) — that is
+    what makes skipping the check here safe rather than a silent hole.
+
+    NAMED MUTATION (paired with the ``Settings`` mutation in the settings
+    test file): making ``_require_workspace_domain`` skip UNCONDITIONALLY
+    (ignoring ``self._google_workspace_hd`` entirely) would make THIS test
+    stay green for the wrong reason but turn
+    ``test_google_personal_account_with_no_hd_claim_rejected_with_workspace_message``
+    and ``test_google_hosted_domain_mismatch_rejected`` from RED to
+    pass-when-they-shouldn't (they stop raising) — that is the test that
+    catches this specific mutation.
+    """
+    serve_jwks()
+    no_domain_adapter = OIDCAuthAdapter(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        jwks_uri=JWKS_URI,
+        google_workspace_hd="",  # explicitly unconfigured — Keycloak/Cognito shape
+    )
+    claims = _valid_claims()
+    del claims["hd"]
+    token = make_jwt_token(claims)
+
+    resolved = await no_domain_adapter.verify_token(token)
+
+    assert resolved.sub == "user-123"
 
 
 # --- defensive parsing of custom claim SHAPE (closes R4, consumer side) ------ #
@@ -876,7 +1027,6 @@ async def test_kid_absent_after_refresh_rejected(
 
 
 async def test_injected_http_client_is_used_for_jwks(
-    blacklist: FakeBlacklist,
     rsa_keypair: RSAKeyPair,
     make_jwt_token: Callable[..., str],
     httpx_mock: Any,
@@ -894,7 +1044,7 @@ async def test_injected_http_client_is_used_for_jwks(
             issuer=ISSUER,
             audience=AUDIENCE,
             jwks_uri=JWKS_URI,
-            blacklist=blacklist,
+            google_workspace_hd=GOOGLE_WORKSPACE_HD,
             http_client=client,
         )
         claims = await adapter.verify_token(make_jwt_token(_valid_claims()))

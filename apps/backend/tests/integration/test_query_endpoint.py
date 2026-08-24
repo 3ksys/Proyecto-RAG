@@ -75,6 +75,7 @@ _APP_PASSWORD = "mobeats_app_local"  # noqa: S105 — throwaway test container c
 # OIDC settings matching conftest B2 make_jwt_token / fake_jwks defaults
 _ISSUER = "https://idp.test/realms/mobeats"
 _AUDIENCE = "mobeats-backend"
+_GOOGLE_WORKSPACE_HD = "mobeats.io"  # identity-authz-and-areas §5
 _JWKS_URI = "https://idp.test/realms/mobeats/protocol/openid-connect/certs"
 
 _ORG_A = str(uuid.uuid4())
@@ -321,21 +322,18 @@ class _FakeSearch:
 
 
 def _build_real_auth_adapter() -> Any:
-    """Build a real OIDCAuthAdapter using fakeredis + test OIDC settings."""
-    from fakeredis import aioredis as fake_aioredis
+    """Build a real OIDCAuthAdapter with test OIDC settings.
 
+    identity-authz-and-areas §5: no more blacklist wiring (fakeredis import
+    dropped along with it) — revocation is Postgres-side now.
+    """
     from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
-    from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
-        ValkeyBlacklistAdapter,
-    )
 
-    fake_redis = fake_aioredis.FakeRedis(decode_responses=True)
-    blacklist = ValkeyBlacklistAdapter(redis=fake_redis)
     return OIDCAuthAdapter(
         issuer=_ISSUER,
         audience=_AUDIENCE,
         jwks_uri=_JWKS_URI,
-        blacklist=blacklist,
+        google_workspace_hd=_GOOGLE_WORKSPACE_HD,
     )
 
 
@@ -357,6 +355,9 @@ def _mint_token(
         "roles_json": f'{{"{project_id}": "{role}"}}',
         "jti": f"jti-query-{uuid.uuid4()}",
         "exp": int(_time.time()) + 3600,
+        "iat": int(_time.time()),
+        "email_verified": True,
+        "hd": _GOOGLE_WORKSPACE_HD,
     }
     return make_jwt(claims)
 

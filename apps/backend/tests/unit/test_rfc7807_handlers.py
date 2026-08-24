@@ -26,10 +26,7 @@ from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.middleware.auth import get_current_claims
 from mobeats_kb.domain.exceptions import ForbiddenError
-from mobeats_kb.infrastructure.adapters.auth.exceptions import (
-    AuthenticationError,
-    BlacklistUnavailableError,
-)
+from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from tests.conftest import make_identity_override
 
@@ -202,7 +199,7 @@ def test_auth_401_body_does_not_leak_reason(client: TestClient, mock_auth: Async
     """Multiple AuthError causes → ALL return same generic detail (no oracle).
 
     The spec requires: detail == "Invalid or missing credentials" regardless of
-    the internal reason (expired, revoked, bad signature, Valkey down, …).
+    the internal reason (expired, revoked, bad signature, …).
 
     CLOSED-FORM assertion (Finding 1): the body MUST have EXACTLY the 5 RFC 7807
     fields — no more, no less.  A handler that added an extra field (e.g. a future
@@ -215,7 +212,10 @@ def test_auth_401_body_does_not_leak_reason(client: TestClient, mock_auth: Async
     causes = [
         AuthenticationError("token validation failed: signature mismatch in module jose"),
         AuthenticationError("Token expired at 2020-01-01"),
-        BlacklistUnavailableError("Valkey connection refused"),
+        # identity-authz-and-areas §5: BlacklistUnavailableError retired along
+        # with the Valkey blacklist — AuthenticationError alone still proves
+        # every AuthError cause gets the same generic detail (no oracle).
+        AuthenticationError("identity resolution failed: Postgres unavailable"),
     ]
     for exc in causes:
         mock_auth.verify_token.side_effect = exc

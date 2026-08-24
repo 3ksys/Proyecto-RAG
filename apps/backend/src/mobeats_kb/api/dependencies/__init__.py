@@ -7,8 +7,8 @@ instantiate adapters.
 B2.4 wires the auth path:
 
     get_auth_port() -> OIDCAuthAdapter(
-        issuer / jwks_uri / audience from Settings (NOT hardcoded),
-        blacklist = ValkeyBlacklistAdapter(redis.asyncio client),
+        issuer / jwks_uri / audience / google_workspace_hd from Settings (NOT
+        hardcoded),
     )
 
 B3.0 adds the transactional session dependency:
@@ -31,13 +31,13 @@ SINGLETON (critical): ``get_auth_port`` is memoized with ``lru_cache`` so the SA
 ``OIDCAuthAdapter`` instance is reused across every request. The adapter holds the
 in-memory JWKS cache as instance state — if a fresh adapter were built per request
 the JWKS would be re-fetched from the IdP on every single request (defeating the
-cache and hammering Keycloak/Cognito). The Valkey ``redis.asyncio`` client is
-likewise built once and shared (connection pooling).
+cache and hammering Keycloak/Google).
 
-The OIDC ``issuer``/``jwks_uri``/``audience`` and the Valkey ``redis_url`` come
-from :class:`Settings` (environment / ConfigMap / Secret) — the canonical audience
-``mobeats-backend`` is the default, overridable per environment with zero code
-change (Keycloak local → Cognito AWS is a values swap, design §0/§7).
+The OIDC ``issuer``/``jwks_uri``/``audience``/``google_workspace_hd`` and the
+Valkey ``redis_url`` come from :class:`Settings` (environment / ConfigMap /
+Secret) — the canonical audience ``mobeats-backend`` is the default,
+overridable per environment with zero code change (Keycloak local → Google
+AWS is a values swap, design §0/§7).
 
 NOTE ON CIRCULAR IMPORTS (B3.0 finding 4):
     ``get_db_session`` needs claims populated by ``get_current_claims`` (auth.py)
@@ -73,14 +73,10 @@ from collections.abc import AsyncIterator
 from functools import lru_cache
 
 from fastapi import Depends, Request
-from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mobeats_kb.api.settings import Settings, get_settings  # noqa: F401 — re-exported
 from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
-from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
-    ValkeyBlacklistAdapter,
-)
 from mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter import (
     BedrockEmbeddingAdapter,
 )
@@ -157,18 +153,19 @@ def get_auth_port() -> AuthPort:
     """Return the SINGLETON ``OIDCAuthAdapter`` (one JWKS cache, reused per request).
 
     Memoized: the same instance is returned on every call, so the adapter's
-    in-memory JWKS cache survives across requests (one fetch per TTL, not one per
-    request). The Valkey blacklist adapter and its ``redis.asyncio`` client are
-    built once here and shared.
+    in-memory JWKS cache survives across requests (one fetch per TTL, not one
+    per request).
+
+    identity-authz-and-areas §5: no blacklist wiring here anymore — revocation
+    moved to Postgres (`users.status`/`users.tokens_valid_from`, consumed by
+    ``PostgresIdentityAdapter``, see ``get_identity_resolver`` below).
     """
     settings = get_settings()
-    redis_client: Redis = Redis.from_url(settings.redis_url, decode_responses=True)
-    blacklist = ValkeyBlacklistAdapter(redis_client)
     return OIDCAuthAdapter(
         issuer=settings.oidc_issuer,
         audience=settings.oidc_audience,
         jwks_uri=settings.oidc_jwks_uri,
-        blacklist=blacklist,
+        google_workspace_hd=settings.google_workspace_hd,
         jwks_cache_ttl=settings.oidc_jwks_cache_ttl,
     )
 

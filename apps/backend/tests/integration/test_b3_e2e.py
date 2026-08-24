@@ -20,7 +20,8 @@ Authentication:
   - real RS256 JWT tokens via ``make_jwt_token`` + ``fake_jwks`` (conftest B2).
   - JWKS intercepted by pytest-httpx (no real Keycloak / network).
   - ``get_auth_port`` is overridden via ``dependency_overrides`` to use a real
-    ``OIDCAuthAdapter`` with ``fakeredis`` blacklist (no real Valkey).
+    ``OIDCAuthAdapter`` (identity-authz-and-areas §5: no more blacklist wiring —
+    revocation is Postgres-side now).
 
 Queue (inline pipeline execution):
   - ``get_queue_port`` is overridden with ``InlineExecutingQueuePort``.
@@ -94,6 +95,7 @@ _FIXTURES_DIR = Path(__file__).resolve().parents[1] / "fixtures"
 # OIDC settings matching conftest B2 make_jwt_token / fake_jwks defaults.
 _ISSUER = "https://idp.test/realms/mobeats"
 _AUDIENCE = "mobeats-backend"
+_GOOGLE_WORKSPACE_HD = "mobeats.io"  # identity-authz-and-areas §5
 # DEFAULT_JWKS_URI from conftest (where fake_jwks serves the JWKS document)
 _JWKS_URI = "https://idp.test/realms/mobeats/protocol/openid-connect/certs"
 
@@ -425,6 +427,9 @@ def _analyst_token(make_jwt: Callable[..., str], org_id: str, project_id: str) -
         "roles_json": f'{{"{project_id}": "analyst"}}',
         "jti": f"jti-e2e-{uuid.uuid4()}",
         "exp": int(_time.time()) + 3600,
+        "iat": int(_time.time()),
+        "email_verified": True,
+        "hd": _GOOGLE_WORKSPACE_HD,
     }
     return make_jwt(claims)
 
@@ -442,6 +447,9 @@ def _viewer_token(make_jwt: Callable[..., str], org_id: str, project_id: str) ->
         "roles_json": f'{{"{project_id}": "viewer"}}',
         "jti": f"jti-e2e-{uuid.uuid4()}",
         "exp": int(_time.time()) + 3600,
+        "iat": int(_time.time()),
+        "email_verified": True,
+        "hd": _GOOGLE_WORKSPACE_HD,
     }
     return make_jwt(claims)
 
@@ -452,21 +460,18 @@ def _viewer_token(make_jwt: Callable[..., str], org_id: str, project_id: str) ->
 
 
 def _build_real_auth_adapter() -> Any:
-    """Build a real OIDCAuthAdapter using fakeredis blacklist + test OIDC settings."""
-    from fakeredis import aioredis as fake_aioredis
+    """Build a real OIDCAuthAdapter with test OIDC settings.
 
+    identity-authz-and-areas §5: no more blacklist wiring (fakeredis import
+    dropped along with it) — revocation is Postgres-side now.
+    """
     from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
-    from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
-        ValkeyBlacklistAdapter,
-    )
 
-    fake_redis = fake_aioredis.FakeRedis(decode_responses=True)
-    blacklist = ValkeyBlacklistAdapter(redis=fake_redis)
     return OIDCAuthAdapter(
         issuer=_ISSUER,
         audience=_AUDIENCE,
         jwks_uri=_JWKS_URI,
-        blacklist=blacklist,
+        google_workspace_hd=_GOOGLE_WORKSPACE_HD,
     )
 
 

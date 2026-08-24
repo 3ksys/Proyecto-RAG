@@ -6,7 +6,16 @@
 | Fecha | 2026-06-01 |
 | Autores | Equipo Mobeats |
 
-## Estado: Decidido
+## Estado: Obsoleto (superseded by ADR-038)
+
+> **2026-08-24 (identity-authz-and-areas §5):** esta decisión asumía un IdP (Keycloak/Cognito) que
+> emite un `jti` estable por token. Google —el IdP que reemplaza a Cognito en producción— **no
+> emite `jti`** en sus ID tokens, así que una blacklist indexada por `jti` no tiene clave sobre la
+> cual operar. `BlacklistPort`/`ValkeyBlacklistAdapter`/`AuthPort.revoke`/`POST /auth/logout` fueron
+> retirados del código. Ver ADR-038 para la decisión de reemplazo (revocación por
+> `users.status`/`users.tokens_valid_from` en Postgres). Este documento se conserva sin editar más
+> abajo — es el registro histórico de por qué se eligió Redis+blacklist en su momento, no una
+> descripción del comportamiento actual.
 
 ## Contexto
 

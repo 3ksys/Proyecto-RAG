@@ -299,8 +299,8 @@ class _PassthroughIdentityResolver:
                 )
         else:
             # A plain duck-typed AuthPort implementation (not a Mock — no
-            # `.return_value` attribute at all, e.g. test_logout_endpoint.py's
-            # `_RecordingAuth`). There is no call-count assertion possible
+            # `.return_value` attribute at all — a duck-typed AuthPort with no
+            # Mock machinery at all). There is no call-count assertion possible
             # against a plain object, so calling it again is safe.
             claims = await auth.verify_token("unused-by-passthrough-duck-types")
         return ResolvedIdentity(

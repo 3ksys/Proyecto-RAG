@@ -3,8 +3,8 @@
 Fase 5 (B2.4) — closes the seam the unit suite leaves open. ``test_auth_middleware.py``
 injects an ``AsyncMock(spec=AuthPort)`` via ``dependency_overrides[get_auth_port]``,
 so the real cryptographic validation (RS256, ``alg=none`` rejection, ``iss``/``aud``/
-``exp``/``nbf``, blacklist fail-closed) is NEVER exercised over HTTP — the two halves
-(HTTP middleware + ``OIDCAuthAdapter`` validation) are joined ONLY by a mock there.
+``exp``/``nbf``) is NEVER exercised over HTTP — the two halves (HTTP middleware +
+``OIDCAuthAdapter`` validation) are joined ONLY by a mock there.
 
 This test wires the REAL ``OIDCAuthAdapter`` (no ``AuthPort`` mock) behind a protected
 endpoint and drives it with ``TestClient``, proving that middleware + real adapter +
@@ -15,18 +15,17 @@ would now be caught here.
 
 Strategy (per the audit finding):
 - ``get_auth_port`` is overridden to return a REAL ``OIDCAuthAdapter`` (NOT a mock),
-  built with ``issuer``/``audience``/``jwks_uri`` read from the real ``Settings`` and a
-  ``fakeredis`` blacklist (the only substitution — design §8.3 allows fakeredis for the
-  EXISTS/``is_revoked`` path; the TTL-expiry concern that needs a real Valkey is covered
-  separately in ``test_valkey_blacklist_ttl.py``).
+  built with ``issuer``/``audience``/``jwks_uri``/``google_workspace_hd`` read from the
+  real ``Settings`` (identity-authz-and-areas §5 retired the Valkey blacklist this
+  fixture used to also wire — revocation is now Postgres-side, covered by
+  ``test_identity_provisioning.py``).
 - The JWKS download is intercepted by ``pytest-httpx`` (``httpx_mock``) serving the test
   public key — the adapter performs its real RS256 verification against it.
 - Tokens are signed by ``make_jwt_token`` (real RSA private key) — valid and malicious.
 
-Traces to spec ``jwt-middleware`` (HTTP integration) + ``jwt-revocation`` (blacklist on
-the wire); design §3.1/§3.2.
+Traces to spec ``jwt-middleware`` (HTTP integration); design §3.1/§3.2.
 
-Requires no Docker (fakeredis + httpx interception). Marked ``integration`` because it
+Requires no Docker (httpx interception only). Marked ``integration`` because it
 exercises the real adapter wiring end-to-end through the HTTP layer.
 """
 
@@ -37,7 +36,6 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
-from fakeredis import aioredis as fake_aioredis
 from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 
@@ -45,9 +43,6 @@ from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, ge
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.middleware.auth import get_current_claims
 from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
-from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
-    ValkeyBlacklistAdapter,
-)
 from mobeats_kb.ports.auth_port import Claims
 
 # DEFAULT_JWKS_URI / DEFAULT_KID from conftest — the fake_jwks fixture serves the
@@ -57,6 +52,9 @@ from tests.conftest import DEFAULT_JWKS_URI, make_legacy_token_identity_override
 # Canonical project values — MUST match the realm clientId / config audience.
 _AUDIENCE = "mobeats-backend"
 _ISSUER = "https://idp.test/realms/mobeats"
+# identity-authz-and-areas §5: the Workspace domain this fixture's tokens carry
+# via `hd`, matching the `google_workspace_hd` the real adapter is built with.
+_GOOGLE_WORKSPACE_HD = "mobeats.io"
 
 # pytest-httpx: the alg=none case rejects BEFORE fetching the JWKS, so the
 # registered JWKS response is intentionally left unconsumed in that test.
@@ -75,6 +73,8 @@ def _valid_claims() -> dict[str, Any]:
     """A well-formed payload the REAL adapter must accept (all required claims).
 
     B3.0: org_id and project_ids must be valid UUIDs (validated in _build_claims).
+    identity-authz-and-areas §5: ``email_verified``/``hd`` are now part of the
+    claim contract every accepted token must satisfy.
     """
     now = int(time.time())
     return {
@@ -88,18 +88,9 @@ def _valid_claims() -> dict[str, Any]:
         "exp": now + 3600,
         "iat": now,
         "nbf": now - 10,
+        "email_verified": True,
+        "hd": _GOOGLE_WORKSPACE_HD,
     }
-
-
-@pytest.fixture
-def fake_blacklist() -> tuple[ValkeyBlacklistAdapter, fake_aioredis.FakeRedis]:
-    """A REAL ValkeyBlacklistAdapter backed by fakeredis (EXISTS/is_revoked work).
-
-    Returns the adapter AND the raw client so a test can pre-seed a revoked jti key
-    directly (``jwt:blacklist:{jti}``) to drive the blacklist branch over HTTP.
-    """
-    client: fake_aioredis.FakeRedis = fake_aioredis.FakeRedis(decode_responses=True)
-    return ValkeyBlacklistAdapter(redis=client), client
 
 
 # Renombrada desde `test_settings_env`: es una FIXTURE, no un test. El prefijo
@@ -131,22 +122,20 @@ def oidc_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def real_adapter(
     oidc_settings_env: None,
     fake_jwks: dict[str, Any],
-    fake_blacklist: tuple[ValkeyBlacklistAdapter, fake_aioredis.FakeRedis],
 ) -> OIDCAuthAdapter:
     """The REAL OIDCAuthAdapter under test — no mock of AuthPort whatsoever.
 
     issuer/audience/jwks_uri are read from the REAL Settings (repointed via
     ``oidc_settings_env`` BEFORE this runs) to prove the config audience flows through.
     The JWKS fetch hits the httpx-mocked endpoint (fake_jwks); signature verification
-    is real RS256.
+    is real RS256. identity-authz-and-areas §5: no blacklist wiring anymore.
     """
-    blacklist, _ = fake_blacklist
     settings = get_settings()
     return OIDCAuthAdapter(
         issuer=settings.oidc_issuer,
         audience=settings.oidc_audience,
         jwks_uri=settings.oidc_jwks_uri,
-        blacklist=blacklist,
+        google_workspace_hd=_GOOGLE_WORKSPACE_HD,
     )
 
 
@@ -169,7 +158,7 @@ def app(real_adapter: OIDCAuthAdapter) -> Iterator[FastAPI]:
         }
 
     # Override get_auth_port to return the REAL adapter (NOT a mock). This is the
-    # whole point: the HTTP path runs real RS256 + claim + blacklist validation.
+    # whole point: the HTTP path runs real RS256 + claim validation.
     test_app.dependency_overrides[get_auth_port] = lambda: real_adapter
     test_app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     yield test_app
@@ -244,22 +233,24 @@ def test_invalid_signature_token_rejected_returns_401(
 
 
 # --------------------------------------------------------------------------- #
-# (3) jti in blacklist → 401 (fail-closed revocation over HTTP)                #
+# (3) Google claim contract over HTTP (identity-authz-and-areas §5)            #
 # --------------------------------------------------------------------------- #
+# Deep coverage of the claim contract (jti optional, iss dual-form,
+# email_verified, hd) lives in tests/unit/test_oidc_adapter.py — this file's
+# job is proving the WIRING (middleware + real adapter + exception mapping),
+# not re-deriving every claim-contract branch over HTTP. One representative
+# rejection is kept here so a wiring regression in exception mapping for THIS
+# specific failure mode would still be caught on the wire.
 
 
-async def test_blacklisted_jti_rejected_returns_401(
-    client: TestClient,
-    make_jwt_token: Callable[..., str],
-    fake_blacklist: tuple[ValkeyBlacklistAdapter, fake_aioredis.FakeRedis],
+def test_token_with_mismatched_hd_rejected_returns_401(
+    client: TestClient, make_jwt_token: Callable[..., str]
 ) -> None:
-    """A cryptographically VALID token whose ``jti`` is revoked (blacklist key set)
-    is rejected by the REAL adapter's blacklist check over HTTP → 401."""
-    _, redis_client = fake_blacklist
+    """A cryptographically VALID token from the WRONG Workspace domain is
+    rejected over HTTP → 401, same exception-mapping path as any other
+    AuthenticationError."""
     claims = _valid_claims()
-    # Pre-seed the revocation directly (same key shape the adapter checks).
-    await redis_client.set(f"jwt:blacklist:{claims['jti']}", "1")
-
+    claims["hd"] = "another-company.com"
     token = make_jwt_token(claims)
     response = client.get("/protected", headers={"Authorization": f"Bearer {token}"})
 

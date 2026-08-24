@@ -685,13 +685,6 @@ _NO_AUTHORIZATION_DECISION: dict[tuple[str, str], str] = {
         "Liveness/readiness probe. Reached by the kubelet with no token at all, so it "
         "sits before authentication, let alone authorization."
     ),
-    ("POST", "/auth/logout"): (
-        "Revokes the CALLER'S OWN token, read from their own claims — the same "
-        "self-referential shape as GET /me. Slated for removal: Google publishes no "
-        "end_session_endpoint and its ID tokens carry no `jti`, so this endpoint cannot "
-        "work once Google is the IdP (S2). When it goes, the staleness assertion below "
-        "forces this entry out with it."
-    ),
 }
 
 
@@ -822,9 +815,14 @@ def test_every_route_carries_an_authorization_decision() -> None:
     )
 
     # The allowlist must not rot. A stale entry pre-approves whatever claims
-    # that path next. This is not hypothetical: POST /auth/logout is listed
-    # today and disappears in S2, and this assertion is what forces its entry
-    # out at the same time instead of leaving a blanket exemption behind.
+    # that path next. This is not hypothetical: POST /auth/logout WAS listed
+    # here (self-referential shape, same as GET /me) until identity-authz-
+    # and-areas §5 removed the endpoint outright — Google publishes no
+    # end_session_endpoint and its ID tokens carry no `jti`, so server-side
+    # logout via a jti-keyed blacklist cannot exist once Google is the IdP.
+    # This very assertion is what forced that entry out at the same time,
+    # instead of leaving a blanket exemption behind for a route that no
+    # longer exists.
     live = {(method, route.path) for route in api_routes for method in route.methods}
     stale = sorted(f"{m} {p}" for (m, p) in _NO_AUTHORIZATION_DECISION if (m, p) not in live)
     assert not stale, (

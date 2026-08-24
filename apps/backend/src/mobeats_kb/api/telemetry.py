@@ -109,7 +109,9 @@ def _install_auto_instrumentation() -> None:
 
     Instrumentors instalados (AD-B7-5 — NO asyncpg):
       - SQLAlchemy via get_engine().sync_engine (todas las queries del sessionmaker).
-      - Redis global (ValkeyBlacklistAdapter + pool arq).
+      - Redis global (pool arq — la blacklist de JWT que este instrumentor también
+        cubria fue retirada por identity-authz-and-areas §5: la revocacion ya no
+        pasa por Valkey).
       - httpx global (embeddings Ollama en ollama_adapter).
       - aiohttp-client global: captura OpenSearch — AsyncOpenSearch usa AIOHttpConnection
         (aiohttp) por defecto cuando no se especifica ``connection_class`` (ADR-036).
@@ -126,7 +128,8 @@ def _install_auto_instrumentation() -> None:
     # SQLAlchemy — instrumentar el sync_engine del async engine (AD-B7-5)
     SQLAlchemyInstrumentor().instrument(engine=get_engine().sync_engine)
 
-    # Redis — global; cubre ValkeyBlacklistAdapter y pool arq
+    # Redis — global; cubre el pool arq (la blacklist de JWT que tambien cubria
+    # fue retirada, identity-authz-and-areas §5)
     RedisInstrumentor().instrument()
 
     # httpx — global; cubre embeddings Ollama

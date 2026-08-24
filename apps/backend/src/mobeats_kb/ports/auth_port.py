@@ -1,7 +1,9 @@
 """AuthPort - abstract interface for OIDC authentication.
 
-Local adapter: Keycloak. AWS adapter: Cognito (or Keycloak on EKS).
-See ADR-002 for the JWT blacklist strategy.
+Local adapter: Keycloak. AWS/production adapter: Google (identity-authz-and-areas
+S2 — Cognito retired). See ADR-003 for the revocation strategy (superseded
+ADR-002's jti/Valkey blacklist, retired the same S2: Google ID tokens carry no
+``jti`` and publish no ``end_session_endpoint``).
 """
 
 from __future__ import annotations
@@ -30,9 +32,4 @@ class AuthPort(abc.ABC):
     @abc.abstractmethod
     async def verify_token(self, token: str) -> Claims:
         """Verify a JWT and return its decoded claims."""
-        ...
-
-    @abc.abstractmethod
-    async def revoke(self, jti: str, exp: int) -> None:
-        """Add a token jti to the Redis blacklist."""
         ...

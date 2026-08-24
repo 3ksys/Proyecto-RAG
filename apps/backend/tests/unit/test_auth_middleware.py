@@ -5,15 +5,15 @@ Fase 5 (B2.4) — Strict TDD, RED first. Covers:
 - 5.1 Bearer extraction: missing header / non-Bearer scheme / empty token → 401
   WITHOUT calling ``AuthPort`` (the 401 is decided in the middleware itself).
 - 5.2 Validation + injection + error mapping: a valid token reaches the handler
-  with ``Claims`` in ``request.state``; ``AuthenticationError`` (invalid / revoked
-  / Valkey-down fail-closed) → 401 and the handler is NOT invoked; ``/health``
+  with ``Claims`` in ``request.state``; ``AuthenticationError`` (invalid / revoked)
+  → 401 and the handler is NOT invoked; ``/health``
   bypasses auth; the 401 carries ``WWW-Authenticate: Bearer`` and a leak-free
   body; ``ForbiddenError`` → 403 ``{"detail": "Forbidden"}`` without leaking the
   role/action.
-- 5.3c Composition root: ``get_auth_port()`` wires an ``OIDCAuthAdapter`` around a
-  ``ValkeyBlacklistAdapter`` with the canonical ``audience`` from config (NOT
-  hardcoded in the module), and the JWKS cache is a SINGLETON (one adapter reused
-  across requests, so the JWKS is not re-fetched per request).
+- 5.3c Composition root: ``get_auth_port()`` wires an ``OIDCAuthAdapter`` with the
+  canonical ``audience`` from config (NOT hardcoded in the module), and the JWKS
+  cache is a SINGLETON (one adapter reused across requests, so the JWKS is not
+  re-fetched per request).
 
 The middleware is exercised with FastAPI's ``TestClient`` + a mock ``AuthPort``
 (no real Keycloak / Valkey). The mock is injected by overriding ``get_auth_port``.
@@ -35,10 +35,7 @@ from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.middleware.auth import get_current_claims
 from mobeats_kb.domain.exceptions import ForbiddenError
-from mobeats_kb.infrastructure.adapters.auth.exceptions import (
-    AuthenticationError,
-    BlacklistUnavailableError,
-)
+from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from tests.conftest import make_identity_override
 
@@ -182,14 +179,6 @@ def test_revoked_token_returns_401(client: TestClient, mock_auth: AsyncMock) -> 
     assert response.status_code == 401
 
 
-def test_valkey_unavailable_fail_closed_returns_401(
-    client: TestClient, mock_auth: AsyncMock
-) -> None:
-    mock_auth.verify_token.side_effect = BlacklistUnavailableError("Blacklist unavailable")
-    response = client.get("/protected", headers=_VALID_BEARER)
-    assert response.status_code == 401  # NEVER 200 — fail-closed (AD-002)
-
-
 def test_claims_injected_into_request_state(client: TestClient, mock_auth: AsyncMock) -> None:
     mock_auth.verify_token.return_value = _make_claims(org_id="org-1", roles={"proj-A": "analyst"})
     response = client.get("/protected", headers=_VALID_BEARER)
@@ -283,20 +272,20 @@ def test_403_body_does_not_leak_role_info(client: TestClient, mock_auth: AsyncMo
 
 
 def test_get_auth_port_returns_oidc_adapter(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``get_auth_port()`` wires an ``OIDCAuthAdapter`` around a Valkey blacklist
-    with the canonical ``audience`` taken from config (not hardcoded)."""
+    """``get_auth_port()`` wires an ``OIDCAuthAdapter`` with the canonical
+    ``audience`` taken from config (not hardcoded).
+
+    identity-authz-and-areas §5: no more blacklist wiring to assert here —
+    ``ValkeyBlacklistAdapter`` was retired (revocation moved to Postgres).
+    """
     import mobeats_kb.api.dependencies as deps
     from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
-    from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
-        ValkeyBlacklistAdapter,
-    )
 
     deps.get_auth_port.cache_clear()  # reset the singleton for a clean read
     adapter = deps.get_auth_port()
 
     assert isinstance(adapter, OIDCAuthAdapter)
     assert adapter._audience == "mobeats-backend"  # canonical, from config
-    assert isinstance(adapter._blacklist, ValkeyBlacklistAdapter)
     deps.get_auth_port.cache_clear()
 
 

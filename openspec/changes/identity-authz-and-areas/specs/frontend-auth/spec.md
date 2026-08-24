@@ -58,6 +58,71 @@ desarme una sesión sana.
 - **THEN** `authStore.clear()` es llamado y `status` no es `'authed'`
 - _Verificación vitest:_ `test_set_session_clears_store_when_get_me_fails`
 
+### Requirement: logout-limpia-token-y-revoca-sesion
+
+`lib/auth/oidc.ts` MUST exportar `logout()` que (1) llame `authStore.clear()` para limpiar token y
+claims del estado y de `sessionStorage`, y (2) redirija a la pantalla de logout del IdP SOLO cuando
+el IdP la publica/soporta. MUST NOT dejar restos del token en `sessionStorage` ni en
+`localStorage` tras el logout. MUST NOT llamar a ningún endpoint de revocación server-side propio
+del backend — no existe uno (ver más abajo).
+
+**(Previamente: "invoque `UserManager.signoutRedirect()` para cerrar la sesión en Keycloak (SLO —
+Single Logout)". La implementación real de `logout()` (`lib/auth/oidc.ts:366-389`) ya era más
+matizada que ese enunciado — tiene una rama `NEXT_PUBLIC_COGNITO_DOMAIN` porque Cognito TAMPOCO
+publica `end_session_endpoint`, y llama a `manager.signoutRedirect()` únicamente en la rama
+"ninguno de los anteriores" (hoy, Keycloak local). Google, verificado contra
+`https://accounts.google.com/.well-known/openid-configuration` (identity-authz-and-areas §5),
+tampoco publica `end_session_endpoint` — el mismo problema que motivó la rama de Cognito. La forma
+EXACTA de la rama para Google (¿un tercer `if`? ¿colapsar las dos ramas de "IdP sin SLO propio" en
+una?) es una decisión de implementación que se toma en el batch de frontend (tasks.md 4.5,
+bloqueado sin el proyecto de Google Cloud del usuario) — este requirement fija el comportamiento
+OBSERVABLE (`clear()` siempre corre; nunca se cuelga ni revienta esperando una redirección que el
+IdP no puede servir), no la forma del código.)**
+
+**(Previamente, además: "No se requiere llamar al endpoint `POST /logout` del backend en el MVP (la
+revocación del `jti` es best-effort...)" — la implementación real SÍ llama a ese endpoint hoy
+(`revokeAccessTokenServerSide()`, `lib/auth/oidc.ts:349-364`, best-effort, antes de `clear()`). Ese
+endpoint, `POST /auth/logout`, fue RETIRADO por identity-authz-and-areas §5 [`jwt-revocation`
+§insercion-en-blacklist-con-ttl, `auth-integration-tests` §escenario-token-revocado-401]: Google no
+emite `jti` estable, así que no hay clave de blacklist que insertar, y la revocación real ahora es
+una acción de ADMIN —`status`/`tokens_valid_from`— nunca algo que el botón de logout del propio
+usuario dispare. `revokeAccessTokenServerSide()` y su llamada deben ELIMINARSE en el batch de
+frontend — dejarla haría un `fetch` a una ruta 404, silenciada por el propio contrato best-effort de
+la función (no rompería nada visible), pero sería código muerto llamando a un endpoint que ya no
+existe.)**
+
+#### Scenario: logout contra Keycloak local sigue usando signoutRedirect
+
+- **GIVEN** ningún dominio Cognito configurado (`NEXT_PUBLIC_COGNITO_DOMAIN` vacío) y el IdP
+  configurado es Keycloak local, que SÍ publica `end_session_endpoint`
+- **AND** `UserManager.signoutRedirect` mockeado, `authStore.clear` espiado
+- **WHEN** `await logout()`
+- **THEN** `authStore.clear` es llamado, y luego `UserManager.signoutRedirect` exactamente una vez
+- _Verificación vitest:_ `test_logout_calls_clear_then_signout_redirect` (test YA EXISTENTE, sin
+  cambios — sigue siendo el comportamiento correcto contra Keycloak local)
+
+#### Scenario: logout ya no llama a POST /auth/logout (endpoint retirado)
+
+- **GIVEN** un usuario autenticado con un `accessToken` válido
+- **WHEN** `await logout()`
+- **THEN** ningún `fetch` se dispara contra `/auth/logout` — la función
+  `revokeAccessTokenServerSide()` y su invocación fueron eliminadas
+- _Verificación vitest:_ pendiente de implementación en el batch de frontend (tasks.md 4.5,
+  bloqueado sin credencial de Google Cloud); el test existente
+  `describe("logout — revocación server-side del JTI")` (`oidc.test.ts:316`) queda OBSOLETO y debe
+  eliminarse en ese mismo batch, no antes — este delta lo señala para que no se pierda.
+
+#### Scenario: logout contra un IdP sin end_session_endpoint no revienta (Google)
+
+- **GIVEN** el IdP configurado no publica `end_session_endpoint` (el caso real de Google — mismo
+  síntoma que ya motivó la rama de Cognito hoy)
+- **AND** `authStore.clear` espiado
+- **WHEN** `await logout()`
+- **THEN** `authStore.clear` es llamado igual, y `logout()` no lanza ni cuelga esperando una
+  redirección que el IdP no puede servir
+- _Verificación vitest:_ pendiente de implementación en el batch de frontend (tasks.md 4.5,
+  bloqueado sin credencial de Google Cloud)
+
 ## ADDED Requirements
 
 ### Requirement: copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1

@@ -151,7 +151,6 @@ register_exception_handlers(app)
 # Business routers (B3.2 — Fase 3)
 # ---------------------------------------------------------------------------
 from mobeats_kb.api.routers import (  # noqa: E402
-    auth,
     conversations,
     generate,
     identity,
@@ -162,10 +161,10 @@ from mobeats_kb.api.routers import (  # noqa: E402
     validate,
 )
 
-app.include_router(
-    auth.router,
-    tags=["auth"],
-)
+# identity-authz-and-areas §5: POST /auth/logout retired — Google publishes no
+# end_session_endpoint and its ID tokens carry no jti, so server-side logout
+# via a jti-keyed blacklist cannot exist anymore. Logout is client-side only;
+# server-side revocation is now an admin action (users.status/tokens_valid_from).
 app.include_router(
     identity.router,
     tags=["identity"],
