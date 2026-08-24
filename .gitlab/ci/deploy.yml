@@ -80,14 +80,14 @@ deploy:dev:
       set -euo pipefail
       : "${IMAGE_TAG:?IMAGE_TAG vacío — debería venir del global de .gitlab-ci.yml}"
 
-      echo "== 1/9 == kubeconfig + FQDN del endpoint privado"
+      echo "== 1/10 == kubeconfig + FQDN del endpoint privado"
       aws eks update-kubeconfig --name "$CLUSTER_NAME" --region "$AWS_REGION"
       CLUSTER_ARN="$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" --query 'cluster.arn' --output text)"
       EKS_EP="$(aws eks describe-cluster --name "$CLUSTER_NAME" --region "$AWS_REGION" --query 'cluster.endpoint' --output text)"
       EKS_HOST="${EKS_EP#https://}"
       echo "cluster: $CLUSTER_ARN | endpoint: $EKS_HOST"
 
-      echo "== 2/9 == verificar que ${CLUSTER_NAME}/api:${IMAGE_TAG} existe en ECR (fail-fast)"
+      echo "== 2/10 == verificar que ${CLUSTER_NAME}/api:${IMAGE_TAG} existe en ECR (fail-fast)"
       aws ecr describe-images --region "$AWS_REGION" \
         --repository-name "${CLUSTER_NAME}/api" --image-ids "imageTag=$IMAGE_TAG" >/dev/null \
         || { echo "ERROR: no existe ${CLUSTER_NAME}/api:${IMAGE_TAG} en ECR (¿build:api falló?)"; exit 1; }
@@ -95,7 +95,7 @@ deploy:dev:
         --repository-name "${CLUSTER_NAME}/frontend" --image-ids "imageTag=$IMAGE_TAG" >/dev/null \
         || { echo "ERROR: no existe ${CLUSTER_NAME}/frontend:${IMAGE_TAG} en ECR (¿build:frontend falló?)"; exit 1; }
 
-      echo "== 3/9 == jump host: un NODO del EKS Online en SSM (NO cualquier instancia)"
+      echo "== 3/10 == jump host: un NODO del EKS Online en SSM (NO cualquier instancia)"
       NODE_IDS="$(aws ec2 describe-instances --region "$AWS_REGION" \
         --filters "Name=tag:eks:cluster-name,Values=$CLUSTER_NAME" "Name=instance-state-name,Values=running" \
         --query 'Reservations[].Instances[].InstanceId' --output text)"
@@ -110,7 +110,7 @@ deploy:dev:
       [ -n "$TARGET" ] || { echo "ERROR: ningún nodo del cluster está Online en SSM"; exit 1; }
       echo "jump host: $TARGET"
 
-      echo "== 4/9 == abrir túnel SSM (nodo -> ${EKS_HOST}:443 -> localhost:${LOCAL_PORT})"
+      echo "== 4/10 == abrir túnel SSM (nodo -> ${EKS_HOST}:443 -> localhost:${LOCAL_PORT})"
       aws ssm start-session --region "$AWS_REGION" --target "$TARGET" \
         --document-name AWS-StartPortForwardingSessionToRemoteHost \
         --parameters "{\"host\":[\"$EKS_HOST\"],\"portNumber\":[\"443\"],\"localPortNumber\":[\"$LOCAL_PORT\"]}" \
@@ -128,7 +128,7 @@ deploy:dev:
       }
       trap cleanup EXIT
 
-      echo "== 5/9 == esperar a que el túnel responda (máx 60s)"
+      echo "== 5/10 == esperar a que el túnel responda (máx 60s)"
       READY=""
       for _ in $(seq 1 30); do
         if curl -sk --max-time 3 "https://localhost:${LOCAL_PORT}/livez" -o /dev/null; then READY=1; break; fi
@@ -138,11 +138,11 @@ deploy:dev:
       [ -n "$READY" ] || { echo "ERROR: el túnel SSM no respondió en 60s"; cat /tmp/ssm.log; exit 1; }
       echo "túnel OK"
 
-      echo "== 6/9 == apuntar kubectl/helm al túnel (cert validado contra el FQDN real)"
+      echo "== 6/10 == apuntar kubectl/helm al túnel (cert validado contra el FQDN real)"
       kubectl config set-cluster "$CLUSTER_ARN" --server="https://localhost:${LOCAL_PORT}" --tls-server-name="$EKS_HOST"
       kubectl version -o yaml --request-timeout=20s >/dev/null
 
-      echo "== 7/9 == helm deps (repos públicos) — necesarias para templatear el chart"
+      echo "== 7/10 == helm deps (repos públicos) — necesarias para templatear el chart"
       helm repo add cloudnative-pg https://cloudnative-pg.github.io/charts >/dev/null
       helm repo add opensearch https://opensearch-project.github.io/helm-charts >/dev/null
       helm repo add valkey https://valkey.io/valkey-helm/ >/dev/null
@@ -151,7 +151,46 @@ deploy:dev:
       helm repo update >/dev/null
       helm dependency update charts/mobeats-kb
 
-      echo "== 8/9 == migración (alembic upgrade head) ANTES de rotar la app"
+      echo "== 8/10 == preflight: la clave IDENTITY_DATABASE_URL existe en el Secret"
+      # POR QUÉ ESTE CHEQUEO EXISTE, Y POR QUÉ VA *ANTES* DE LA MIGRACIÓN
+      # -----------------------------------------------------------------
+      # `identity-authz-and-areas` (S1) hizo que `identity_database_url` sea un valor
+      # OBLIGATORIO: su default es vacío y un validator lo rechaza, y además el
+      # `lifespan` abre una conexión de identidad al arrancar y falla ruidosamente si
+      # no puede. Eso es deliberado — el rol resuelve la identidad de CADA request
+      # protegido, así que arrancar sin él sería contestar 401 a todo el mundo.
+      #
+      # En AWS el Secret NO lo crea este chart (`createDevSecrets: false`): lo provee
+      # External Secrets, fuera del repo. Si la clave falta, el API no arranca.
+      #
+      # Y acá está el problema que este preflight evita: el paso siguiente corre la
+      # MIGRACIÓN, y el `helm upgrade` de la app es `--atomic`. Un fallo de arranque
+      # rollbackea la APP pero NO la migración — las migraciones no son transaccionales
+      # respecto de un rollback de Helm. Resultado sin este chequeo: la base queda con
+      # el esquema nuevo (columnas renombradas) y el pod corriendo el código VIEJO, que
+      # busca los nombres anteriores. Eso es peor que no haber deployado.
+      #
+      # Abortar acá deja la base INTACTA y el deploy anterior sirviendo.
+      if ! kubectl -n "$NAMESPACE" get secret mobeats-kb-app-secret              -o jsonpath='{.data.IDENTITY_DATABASE_URL}' 2>/dev/null | grep -q .; then
+        echo ""
+        echo "ERROR: falta la clave IDENTITY_DATABASE_URL en el Secret mobeats-kb-app-secret"
+        echo "       (namespace $NAMESPACE)."
+        echo ""
+        echo "  Qué hacer: agregarla al store de External Secrets con el mismo molde que"
+        echo "  APP_DATABASE_URL, apuntando al rol mobeats_identity:"
+        echo ""
+        echo "    postgresql+asyncpg://mobeats_identity:<password>@<RDS_HOST>:5432/mobeats_kb"
+        echo ""
+        echo "  La password es la que crea la migración (_IDENTITY_PASSWORD), igual que"
+        echo "  APP_DATABASE_URL sigue a _APP_PASSWORD."
+        echo ""
+        echo "  Se aborta ANTES de migrar a propósito: la migración no se rollbackea con"
+        echo "  la app, así que dejarla correr dejaría la base adelantada al código."
+        exit 1
+      fi
+      echo "   OK — la clave está presente; se puede migrar sin dejar la base adelantada"
+
+      echo "== 9/10 == migración (alembic upgrade head) ANTES de rotar la app"
       # POR QUÉ ESTE PASO EXISTE
       # ------------------------
       # Hasta 2026-08-23 este job NUNCA corrió una migración: `migrationJob.enabled`
@@ -202,7 +241,7 @@ deploy:dev:
         *) echo "ERROR: la migración no terminó en 300s — la app NO se despliega"; exit 1 ;;
       esac
 
-      echo "== 9/9 == helm upgrade de la app (api+worker+frontend @ ${IMAGE_TAG})"
+      echo "== 10/10 == helm upgrade de la app (api+worker+frontend @ ${IMAGE_TAG})"
       helm upgrade --install "$RELEASE" charts/mobeats-kb \
         -f charts/mobeats-kb/values-dev.yaml \
         -n "$NAMESPACE" \
