@@ -184,7 +184,7 @@
           "consentRequired": false,
           "config": {
             "included.client.audience": "mobeats-backend",
-            "id.token.claim": "false",
+            "id.token.claim": "true",
             "access.token.claim": "true"
           }
         }
