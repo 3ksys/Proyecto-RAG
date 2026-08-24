@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from mobeats_kb.application.services.rbac import Action, RbacService
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.ports.auth_port import Claims
+from tests.conftest import make_identity_override
 
 # ---------------------------------------------------------------------------
 # Helpers — build Claims + mock RbacService
@@ -63,7 +64,7 @@ def _make_app(
                   /test for body-resolution)
     - use_body_project_id: if True the endpoint reads project_id from the body JSON
     """
-    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import require
     from mobeats_kb.api.error_handlers import register_exception_handlers
 
@@ -102,6 +103,7 @@ def _make_app(
             return {"ok": True, "sub": claims.sub}
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
     return test_app
 
@@ -194,7 +196,7 @@ def test_require_non_member_raises_403() -> None:
 
 def test_require_resolves_project_id_from_path() -> None:
     """require extracts project_id from the path parameter /test/{project_id}."""
-    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
     from mobeats_kb.domain.value_objects.ids import ProjectId
@@ -226,6 +228,7 @@ def test_require_resolves_project_id_from_path() -> None:
         return {"ok": True}
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
 
     client = TestClient(test_app, raise_server_exceptions=False)
@@ -251,7 +254,7 @@ def test_require_resolves_project_id_from_body() -> None:
     """
     from pydantic import BaseModel
 
-    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
     from mobeats_kb.domain.value_objects.ids import ProjectId
@@ -288,6 +291,7 @@ def test_require_resolves_project_id_from_body() -> None:
         return {"ok": True}
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
 
     client = TestClient(test_app, raise_server_exceptions=False)
@@ -327,7 +331,7 @@ def test_require_missing_project_id_in_body_returns_422() -> None:
     """Body without project_id field → 422 Pydantic error BEFORE RBAC check."""
     from pydantic import BaseModel
 
-    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
 
@@ -353,6 +357,7 @@ def test_require_missing_project_id_in_body_returns_422() -> None:
         return {"ok": True}
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
 
     client = TestClient(test_app, raise_server_exceptions=False)
@@ -389,7 +394,7 @@ def test_require_empty_string_project_id_in_body_returns_403_not_500() -> None:
     """
     from pydantic import BaseModel
 
-    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
 
@@ -415,6 +420,7 @@ def test_require_empty_string_project_id_in_body_returns_403_not_500() -> None:
         return {"ok": True}
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
 
     client = TestClient(test_app, raise_server_exceptions=False)
@@ -450,7 +456,7 @@ def test_require_empty_string_project_id_in_body_for_generate_returns_403() -> N
     """
     from pydantic import BaseModel
 
-    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
 
@@ -476,6 +482,7 @@ def test_require_empty_string_project_id_in_body_for_generate_returns_403() -> N
         return {"ok": True}
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
 
     client = TestClient(test_app, raise_server_exceptions=False)
@@ -619,11 +626,11 @@ class _StatementSpyConnection:
         self.calls.append((str(statement), parameters))
 
 
-async def test_set_tenant_guc_sets_current_user_sub_as_set_local() -> None:
-    """spec conversation-persistence §guc-app-current-user-sub-aterriza-con-politica-que-lo-consume.
+async def test_set_tenant_guc_sets_current_user_id_as_set_local() -> None:
+    """spec conversation-persistence §guc-app-current-user-id-aterriza-con-politica-que-lo-consume.
 
     `set_tenant_guc` MUST execute THREE statements, and the third MUST set
-    `app.current_user_sub` from `claims.sub`:
+    `app.current_user_id` from `claims.sub`:
 
     - via `set_config(..., true)` — the function form of SET LOCAL, so the value
       dies with the transaction. A session-global `SET` is the R7 vector the
@@ -654,9 +661,9 @@ async def test_set_tenant_guc_sets_current_user_sub_as_set_local() -> None:
         f"got {len(spy.calls)}: {[sql for sql, _ in spy.calls]!r}"
     )
 
-    user_sub_idxs = [i for i, (sql, _) in enumerate(spy.calls) if "app.current_user_sub" in sql]
+    user_sub_idxs = [i for i, (sql, _) in enumerate(spy.calls) if "app.current_user_id" in sql]
     assert user_sub_idxs == [2], (
-        f"exactly ONE statement must name app.current_user_sub, and it must be the third; "
+        f"exactly ONE statement must name app.current_user_id, and it must be the third; "
         f"found it at {user_sub_idxs!r} of {[sql for sql, _ in spy.calls]!r}"
     )
 
@@ -703,7 +710,7 @@ class _ExplodingSessionFactory:
 
 def _app_with_session_spy(claims: Claims, spy: _ExplodingSessionFactory) -> FastAPI:
     """Minimal app whose handler opens a transaction the way every real router does."""
-    from mobeats_kb.api.dependencies import get_auth_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
@@ -737,6 +744,7 @@ def _app_with_session_spy(claims: Claims, spy: _ExplodingSessionFactory) -> Fast
         return {"ok": True}
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
     test_app.dependency_overrides[get_sessionmaker] = lambda: spy
     return test_app
@@ -750,7 +758,7 @@ def test_empty_sub_claim_returns_403_before_opening_transaction() -> None:
     opened.
 
     WHY THE EDGE AND NOT RLS: with an empty `sub` the policies still fail closed
-    — `NULLIF(current_setting('app.current_user_sub', true), '')` is NULL and
+    — `NULLIF(current_setting('app.current_user_id', true), '')` is NULL and
     matches no row — but the caller would then see a 404 on a conversation that
     really is theirs, or a 500 from a WITH CHECK violation on a write. Neither
     tells the truth. The noisy failure belongs at the edge, in ONE place, so it

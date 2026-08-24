@@ -117,6 +117,7 @@ from mobeats_kb.api.routers import (  # noqa: E402
     auth,
     conversations,
     generate,
+    identity,
     projects,
     query,
     sources,
@@ -126,6 +127,10 @@ from mobeats_kb.api.routers import (  # noqa: E402
 app.include_router(
     auth.router,
     tags=["auth"],
+)
+app.include_router(
+    identity.router,
+    tags=["identity"],
 )
 app.include_router(
     projects.router,

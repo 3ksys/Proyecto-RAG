@@ -46,7 +46,7 @@ rule. See that requirement, and design D4, for the reasoning — including why
 ``Action.DELETE`` is not merely inconsistent but actively wrong here: it is
 held only by ``ORG_ADMIN``/``PROJECT_MANAGER``
 (``application/services/rbac.py:25-31``) while RLS scopes every row to
-``owner_sub``, so an analyst/qa/viewer who created a conversation through
+``owner_user_id``, so an analyst/qa/viewer who created a conversation through
 ``POST /query`` would be left holding a permanently undeletable row —
 the exact inverse of what W2 wants.
 
@@ -229,7 +229,7 @@ async def list_conversations(
 
     Isolation is per person AND per project: two projects mean two disjoint lists
     for the same person. The person axis is enforced by the database (the policy
-    compares ``owner_sub`` against ``app.current_user_sub``), and the project axis
+    compares ``owner_user_id`` against ``app.current_user_id``), and the project axis
     by the WHERE clause plus the listing index.
 
     The ordering is maintained by the database, not by the client — a new turn
@@ -318,7 +318,7 @@ async def rename_conversation(
     ``Action.WRITE`` in this codebase gates changes to the project's SHARED
     knowledge: sources, generated documents. The title of your own conversation is
     not shared knowledge — nobody else can even see the conversation, because the
-    real boundary is ``owner_sub`` and the DATABASE enforces it through RLS, not
+    real boundary is ``owner_user_id`` and the DATABASE enforces it through RLS, not
     application code. Choosing ``Action.WRITE`` would leave a ``viewer`` holding
     conversations it is allowed to create (a viewer can query) and not allowed to
     title, which is an inconsistency with no security benefit: WRITE would not
@@ -380,7 +380,7 @@ async def delete_conversation(
     RBAC: ``Action.READ`` — see the module docstring's "ALL FOUR AUTHORIZE
     WITH ``Action.READ``" section. ``Action.DELETE`` is not viable here: it is
     held only by ``ORG_ADMIN``/``PROJECT_MANAGER``, while RLS scopes this row
-    to ``owner_sub``, so an analyst/qa/viewer would be left holding a
+    to ``owner_user_id``, so an analyst/qa/viewer would be left holding a
     permanently undeletable conversation.
 
     HARD DELETE, NOT SOFT (decided 2026-08-21): physically removes the row
@@ -436,7 +436,7 @@ async def delete_conversation(
     THE AUDIT LINE (design D6) — ONE ``logger.info``, AFTER THE COMMIT, ONLY
     ON SUCCESS. **This is a STATED ASSUMPTION, NOT A USER RULING**: adopted
     because adding a line later is trivial. Two caveats stay recorded, not
-    settled: the line cannot answer WHO — ``owner_sub`` is what would, and it
+    settled: the line cannot answer WHO — ``owner_user_id`` is what would, and it
     is barred from here for the SAME privacy reason it is barred from every
     projection, response and span (module docblock of
     ``ports/conversation_repository_port.py``); and a product persisting

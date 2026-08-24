@@ -11,7 +11,7 @@ first time. The codebase's only OTHER destructive route, ``delete_source``
 tier held only by ``ORG_ADMIN``/``PROJECT_MANAGER``
 (``application/services/rbac.py:25-31``). A THIRD destructive route that
 copied the conversation delete's ``Action.READ`` pattern without also copying
-its enforcement mechanism (RLS scoping every row to ``owner_sub``) would
+its enforcement mechanism (RLS scoping every row to ``owner_user_id``) would
 silently create a much wider blast radius: any role that can reach the route
 could destroy ANY row, not just its own.
 

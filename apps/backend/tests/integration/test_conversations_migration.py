@@ -31,7 +31,7 @@ WHAT THIS FILE DOES AND DOES NOT COVER
 CATALOGUE assertions (does the policy text name both GUCs, is the trigger
 depth-guarded, does the composite FK have three columns) plus REVERSIBILITY and
 the ``GRANT`` boundary. The BEHAVIOURAL isolation proofs — org A cannot see org
-B, owner A cannot see owner B inside one org, a foreign ``owner_sub`` is
+B, owner A cannot see owner B inside one org, a foreign ``owner_user_id`` is
 rejected by WITH CHECK — live in ``test_conversation_persistence_rls.py``,
 because reading a policy's text and observing what it does are different claims
 and only the second one is worth trusting.
@@ -109,13 +109,13 @@ _ACTIVITY_INDEX = "ix_conversations_owner_activity"
 #: to catch ANY new column, not merely one literally named ``deleted_at``.
 _EXPECTED_COLUMNS = {
     "conversations": frozenset(
-        {"id", "org_id", "project_id", "owner_sub", "title", "created_at", "updated_at"}
+        {"id", "org_id", "project_id", "owner_user_id", "title", "created_at", "updated_at"}
     ),
     "conversation_messages": frozenset(
         {
             "id",
             "org_id",
-            "owner_sub",
+            "owner_user_id",
             "conversation_id",
             "turn_index",
             "question",
@@ -212,7 +212,7 @@ async def org_b_seeded_conversation(owner_engine_url: str) -> dict[str, str]:
             await _seed_org_project(conn, ORG_B, project_b)
             await conn.execute(
                 sa.text(
-                    "INSERT INTO conversations (id, org_id, project_id, owner_sub, title) "
+                    "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
                     "VALUES (:id, :org, :proj, :sub, :title)"
                 ),
                 {
@@ -226,7 +226,7 @@ async def org_b_seeded_conversation(owner_engine_url: str) -> dict[str, str]:
             await conn.execute(
                 sa.text(
                     "INSERT INTO conversation_messages "
-                    "(id, org_id, owner_sub, conversation_id, turn_index, question) "
+                    "(id, org_id, owner_user_id, conversation_id, turn_index, question) "
                     "VALUES (:id, :org, :sub, :conv, 0, :q)"
                 ),
                 {
@@ -247,15 +247,25 @@ async def org_b_seeded_conversation(owner_engine_url: str) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def _run_alembic(target: str, database_url: str) -> subprocess.CompletedProcess[str]:
+def _run_alembic(
+    target: str, database_url: str, *, verb: str | None = None
+) -> subprocess.CompletedProcess[str]:
     """Run ``alembic <upgrade|downgrade> <target>`` the way production does.
 
     A subprocess, not the Python API: ``env.py`` builds ``Settings()`` at import
     time, and this is the exact command an operator runs.
+
+    ``verb`` defaults to the historical heuristic (``"head"`` -> upgrade,
+    anything else -> downgrade), which is correct for every existing caller —
+    they only ever moved DOWN from head. A caller that needs to move UP from a
+    revision that is not "head" (identity-authz-and-areas' hard-delete-revision
+    checkpoint, which sits BEHIND the S1a rename now at head) MUST pass
+    ``verb="upgrade"`` explicitly instead of silently inferring the wrong
+    direction from the heuristic.
     """
-    verb = "upgrade" if target == "head" else "downgrade"
+    resolved_verb = verb if verb is not None else ("upgrade" if target == "head" else "downgrade")
     return subprocess.run(  # noqa: S603, ASYNC221
-        [sys.executable, "-m", "alembic", verb, target],
+        [sys.executable, "-m", "alembic", resolved_verb, target],
         cwd=str(_BACKEND_DIR),
         env={**os.environ, "DATABASE_URL": database_url},
         capture_output=True,
@@ -264,11 +274,11 @@ def _run_alembic(target: str, database_url: str) -> subprocess.CompletedProcess[
     )
 
 
-async def _set_gucs(conn: AsyncConnection, org_id: str, owner_sub: str) -> None:
+async def _set_gucs(conn: AsyncConnection, org_id: str, owner_user_id: str) -> None:
     """Set both isolation GUCs with ``SET LOCAL`` semantics (``set_config(..., true)``)."""
     await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id})
     await conn.execute(
-        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
     )
 
 
@@ -345,7 +355,7 @@ async def test_conversation_policies_reference_both_gucs_with_nullif(
         for label, expression in (("USING", row[0]), ("WITH CHECK", row[1])):
             assert expression is not None, f"{policy}: {label} must not be NULL"
             rendered = expression.lower()
-            for guc in ("app.current_org_id", "app.current_user_sub"):
+            for guc in ("app.current_org_id", "app.current_user_id"):
                 assert guc in rendered, f"{policy} {label} must reference {guc}: {rendered}"
             # Two GUCs, so two NULLIFs — one per axis, not one shared wrapper.
             assert rendered.count("nullif") >= 2, (
@@ -353,10 +363,10 @@ async def test_conversation_policies_reference_both_gucs_with_nullif(
             )
 
 
-async def test_conversation_messages_policy_includes_owner_sub_term(
+async def test_conversation_messages_policy_includes_owner_user_id_term(
     owner_conn: AsyncConnection,
 ) -> None:
-    """Spec §Scenario: la política de la tabla hija incluye el término owner_sub.
+    """Spec §Scenario: la política de la tabla hija incluye el término owner_user_id.
 
     This is the assertion that fails if the CHILD policy is written with only
     the ``org_id`` term. That defect is invisible in a single-owner fixture and
@@ -373,8 +383,8 @@ async def test_conversation_messages_policy_includes_owner_sub_term(
     ).first()
     assert row is not None, "conversation_messages has no policy at all"
     for label, expression in (("USING", row[0]), ("WITH CHECK", row[1])):
-        assert "owner_sub" in (expression or "").lower(), (
-            f"the child policy's {label} must constrain owner_sub, not just org_id: {expression}"
+        assert "owner_user_id" in (expression or "").lower(), (
+            f"the child policy's {label} must constrain owner_user_id, not just org_id: {expression}"
         )
 
 
@@ -399,8 +409,8 @@ async def test_conversations_activity_index_covers_org_owner_project_updated_at(
     indexdef = row[0].lower()
     columns = indexdef.split("(", 1)[1].rsplit(")", 1)[0]
     normalized = [part.strip() for part in columns.split(",")]
-    assert normalized == ["org_id", "owner_sub", "project_id", "updated_at desc"], (
-        f"{_ACTIVITY_INDEX} must cover (org_id, owner_sub, project_id, updated_at DESC) in "
+    assert normalized == ["org_id", "owner_user_id", "project_id", "updated_at desc"], (
+        f"{_ACTIVITY_INDEX} must cover (org_id, owner_user_id, project_id, updated_at DESC) in "
         f"that order; got {normalized!r} from {indexdef!r}"
     )
 
@@ -436,7 +446,7 @@ async def test_conversation_messages_composite_fk_has_three_columns(
 
     ONE constraint closes BOTH axes, and foreign-key validation is not subject
     to RLS — the same mechanism that closes R3/R7 for ``chunks``. It is also
-    what makes the denormalized ``owner_sub`` on the child impossible to get out
+    what makes the denormalized ``owner_user_id`` on the child impossible to get out
     of sync with its parent.
     """
     rows = (
@@ -466,18 +476,18 @@ async def test_conversation_messages_composite_fk_has_three_columns(
     ).fetchall()
     assert len(rows) == 1, f"expected exactly one FK to conversations, got {rows!r}"
     _, cols, refcols, _ = rows[0]
-    assert list(cols) == ["conversation_id", "org_id", "owner_sub"], (
-        f"the FK columns must be exactly (conversation_id, org_id, owner_sub), got {cols!r}"
+    assert list(cols) == ["conversation_id", "org_id", "owner_user_id"], (
+        f"the FK columns must be exactly (conversation_id, org_id, owner_user_id), got {cols!r}"
     )
-    assert list(refcols) == ["id", "org_id", "owner_sub"], (
-        f"the FK must reference conversations(id, org_id, owner_sub), got {refcols!r}"
+    assert list(refcols) == ["id", "org_id", "owner_user_id"], (
+        f"the FK must reference conversations(id, org_id, owner_user_id), got {refcols!r}"
     )
 
 
 async def test_conversations_unique_tuple_backs_the_composite_fk(
     owner_conn: AsyncConnection,
 ) -> None:
-    """The parent's ``UNIQUE (id, org_id, owner_sub)`` is what makes the child FK legal.
+    """The parent's ``UNIQUE (id, org_id, owner_user_id)`` is what makes the child FK legal.
 
     Postgres requires an explicit unique constraint on the EXACT referenced
     tuple; ``id`` already being the primary key is not enough. Asserted
@@ -499,8 +509,8 @@ async def test_conversations_unique_tuple_backs_the_composite_fk(
         )
     ).fetchall()
     tuples = [sorted(row[0]) for row in rows]
-    assert sorted(["id", "org_id", "owner_sub"]) in tuples, (
-        f"conversations must declare UNIQUE (id, org_id, owner_sub); found {tuples!r}"
+    assert sorted(["id", "org_id", "owner_user_id"]) in tuples, (
+        f"conversations must declare UNIQUE (id, org_id, owner_user_id); found {tuples!r}"
     )
 
 
@@ -830,7 +840,7 @@ async def test_conversation_downgrade_loses_persisted_rows_by_design(
             await _set_gucs(conn, ORG_A, OWNER_A)
             await conn.execute(
                 sa.text(
-                    "INSERT INTO conversations (id, org_id, project_id, owner_sub, title) "
+                    "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
                     "VALUES (:id, :org, :proj, :sub, :title)"
                 ),
                 {
@@ -844,7 +854,7 @@ async def test_conversation_downgrade_loses_persisted_rows_by_design(
             await conn.execute(
                 sa.text(
                     "INSERT INTO conversation_messages "
-                    "(id, org_id, owner_sub, conversation_id, turn_index, question) "
+                    "(id, org_id, owner_user_id, conversation_id, turn_index, question) "
                     "VALUES (:id, :org, :sub, :conv, 0, :q)"
                 ),
                 {
@@ -1041,9 +1051,16 @@ async def test_hard_delete_migration_adds_no_policy_and_leaves_qual_unchanged(
     finally:
         await engine.dispose()
 
-    up = _run_alembic("head", owner_engine_url)
+    # Compare against _HARD_DELETE_REVISION specifically, NOT "head". This
+    # test's invariant is scoped to the hard-delete migration (M6: does it add
+    # a FOR DELETE policy or edit the existing predicate while widening the
+    # grant?) — a LATER migration (identity-authz-and-areas' S1a rename,
+    # `b9c0d1e2f3a4`) legitimately changes this same qual/with_check on
+    # purpose (D9: owner_sub -> owner_user_id). Comparing to "head" would make
+    # this test fail for a reason that has nothing to do with M6.
+    up = _run_alembic(_HARD_DELETE_REVISION, owner_engine_url, verb="upgrade")
     if up.returncode != 0:
-        pytest.fail(f"alembic upgrade head failed:\n{up.stdout}\n{up.stderr}")
+        pytest.fail(f"alembic upgrade {_HARD_DELETE_REVISION} failed:\n{up.stdout}\n{up.stderr}")
 
     engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
     try:
@@ -1058,19 +1075,26 @@ async def test_hard_delete_migration_adds_no_policy_and_leaves_qual_unchanged(
                     )
                 ).fetchall()
                 assert len(rows) == 1, (
-                    f"{table} must carry exactly one policy at head, found {len(rows)} — a "
-                    f"second policy is exactly what MUTATION M6 (a FOR DELETE policy) would add"
+                    f"{table} must carry exactly one policy at {_HARD_DELETE_REVISION}, found "
+                    f"{len(rows)} — a second policy is exactly what MUTATION M6 (a FOR DELETE "
+                    f"policy) would add"
                 )
                 after = tuple(rows[0])
                 assert after == before[table], (
-                    f"{policy}'s (cmd, qual, with_check) changed between {_REVISION} and head: "
-                    f"before={before[table]!r} after={after!r}"
+                    f"{policy}'s (cmd, qual, with_check) changed between {_REVISION} and "
+                    f"{_HARD_DELETE_REVISION}: before={before[table]!r} after={after!r}"
                 )
                 assert after[0] == "ALL", (
                     f"{policy} must stay FOR ALL (cmd='ALL'), got {after[0]!r}"
                 )
     finally:
         await engine.dispose()
+
+    # Restore head: the module-scoped container is shared with every other test
+    # in this file, and they all assume the full migration chain is applied.
+    restore = _run_alembic("head", owner_engine_url)
+    if restore.returncode != 0:
+        pytest.fail(f"alembic upgrade head (restore) failed:\n{restore.stdout}\n{restore.stderr}")
 
 
 async def test_conversation_messages_still_has_no_project_id_column(
@@ -1116,8 +1140,8 @@ async def test_conversation_messages_still_has_no_project_id_column(
         )
     ).fetchall()
     assert len(fk_rows) == 1, f"expected exactly one FK to conversations, got {fk_rows!r}"
-    assert list(fk_rows[0][0]) == ["conversation_id", "org_id", "owner_sub"], (
-        f"the FK must stay exactly (conversation_id, org_id, owner_sub), got {fk_rows[0][0]!r}"
+    assert list(fk_rows[0][0]) == ["conversation_id", "org_id", "owner_user_id"], (
+        f"the FK must stay exactly (conversation_id, org_id, owner_user_id), got {fk_rows[0][0]!r}"
     )
 
 

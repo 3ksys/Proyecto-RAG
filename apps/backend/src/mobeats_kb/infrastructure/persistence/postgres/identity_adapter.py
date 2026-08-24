@@ -1,0 +1,151 @@
+"""PostgresIdentityAdapter — the two-step egg-and-chicken resolver (design §3, §4).
+
+Step (A) reads ``users`` as ``mobeats_identity`` — NO org GUC set, the
+``identity_lookup_users`` policy is what allows this ONE narrow read (six
+columns, one table). Step (B), once ``org_id`` is known, switches to
+``mobeats_app`` WITH the org GUC set, under the ordinary RLS every other
+query in this codebase already runs under — grants and collections are read
+there, and the pending activation UPDATE happens there too.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+import sqlalchemy as sa
+
+from mobeats_kb.application.services.permission_resolution import (
+    Grant,
+    resolve_effective_grants,
+)
+from mobeats_kb.ports.identity_port import (
+    IdentityResolutionError,
+    IdentityResolverPort,
+    ResolvedIdentity,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
+
+_LOOKUP_SQL = sa.text(
+    "SELECT id, org_id, status, idp_subject, tokens_valid_from FROM users WHERE email = :email"
+)
+
+_SET_ORG_GUC_SQL = sa.text("SELECT set_config('app.current_org_id', :org, true)")
+
+_ACTIVATE_PENDING_SQL = sa.text(
+    "UPDATE users SET status = 'active', idp_subject = :sub, activated_at = now() "
+    "WHERE id = :id AND status = 'pending' "
+    "RETURNING id"
+)
+
+_REREAD_STATUS_SQL = sa.text("SELECT status, idp_subject FROM users WHERE id = :id")
+
+_GRANTS_SQL = sa.text("SELECT scope_type, collection_id, role FROM role_grants WHERE user_id = :id")
+
+_ALL_COLLECTIONS_SQL = sa.text("SELECT id FROM projects WHERE org_id = :org")
+
+
+class PostgresIdentityAdapter(IdentityResolverPort):
+    """Resolve ``email`` -> KB identity + effective permissions from Postgres."""
+
+    def __init__(
+        self,
+        identity_sessionmaker: async_sessionmaker[AsyncSession],
+        app_sessionmaker: async_sessionmaker[AsyncSession],
+    ) -> None:
+        self._identity_sessionmaker = identity_sessionmaker
+        self._app_sessionmaker = app_sessionmaker
+
+    async def resolve(
+        self, *, email: str, sub: str, iat: int | None, raw: dict[str, object] | None = None
+    ) -> ResolvedIdentity:
+        # `raw` is part of the port for callers that want it (see
+        # ports/identity_port.py); production resolution never reads the
+        # token for authority, only for `email`/`sub`/`iat` above.
+        del raw
+        user_id, org_id, status, idp_subject, tokens_valid_from = await self._lookup(email)
+
+        if status == "inactive":
+            raise IdentityResolutionError("user is inactive")
+        if status == "active" and idp_subject is not None and idp_subject != sub:
+            raise IdentityResolutionError("subject does not match the activated user")
+        if iat is not None and tokens_valid_from is not None:
+            if iat < int(tokens_valid_from.timestamp()):
+                raise IdentityResolutionError("token issued before tokens_valid_from")
+
+        async with self._app_sessionmaker() as session, session.begin():
+            connection = await session.connection()
+            await connection.execute(_SET_ORG_GUC_SQL, {"org": org_id})
+
+            if status == "pending":
+                status = await self._activate_pending(connection, user_id, sub)
+
+            grants = await self._fetch_grants(connection, user_id)
+            all_collection_ids = await self._fetch_all_collections(connection, org_id)
+
+        effective = resolve_effective_grants(
+            grants=grants, areas={}, all_collection_ids=all_collection_ids
+        )
+        return ResolvedIdentity(
+            user_id=user_id,
+            org_id=org_id,
+            status=status,
+            project_ids=tuple(effective.keys()),
+            roles=effective,
+        )
+
+    async def _lookup(self, email: str) -> tuple[str, str, str, str | None, datetime | None]:
+        """Step (A): read the row as ``mobeats_identity``, no GUC set."""
+        async with self._identity_sessionmaker() as session:
+            row = (await session.execute(_LOOKUP_SQL, {"email": email})).first()
+        if row is None:
+            raise IdentityResolutionError("no user for this email")
+        return (
+            str(row.id),
+            str(row.org_id),
+            str(row.status),
+            row.idp_subject,
+            row.tokens_valid_from,
+        )
+
+    async def _activate_pending(self, connection: AsyncConnection, user_id: str, sub: str) -> str:
+        """Conditional activation (R2): idempotent under concurrency.
+
+        ``UPDATE ... WHERE status = 'pending' RETURNING id`` is the ONLY write.
+        If it affects zero rows, another concurrent request won the race — this
+        one MUST re-read rather than assume failure (identity-provisioning
+        §activacion-idempotente-de-usuario-pending-bajo-concurrencia).
+        """
+        activated = (
+            await connection.execute(_ACTIVATE_PENDING_SQL, {"id": user_id, "sub": sub})
+        ).first()
+        if activated is not None:
+            return "active"
+
+        reread = (await connection.execute(_REREAD_STATUS_SQL, {"id": user_id})).first()
+        if reread is None:
+            raise IdentityResolutionError("user disappeared during activation")
+        if reread.status == "active" and reread.idp_subject == sub:
+            return "active"
+        if reread.status == "active":
+            raise IdentityResolutionError("subject does not match the activated user")
+        raise IdentityResolutionError(f"user is {reread.status!r} after activation race")
+
+    async def _fetch_grants(self, connection: AsyncConnection, user_id: str) -> tuple[Grant, ...]:
+        rows = (await connection.execute(_GRANTS_SQL, {"id": user_id})).all()
+        return tuple(
+            Grant(
+                scope_type=str(scope_type),
+                scope_id=str(collection_id) if collection_id is not None else None,
+                role=str(role),
+            )
+            for scope_type, collection_id, role in rows
+        )
+
+    async def _fetch_all_collections(
+        self, connection: AsyncConnection, org_id: str
+    ) -> tuple[str, ...]:
+        rows = (await connection.execute(_ALL_COLLECTIONS_SQL, {"org": org_id})).all()
+        return tuple(str(project_id) for (project_id,) in rows)

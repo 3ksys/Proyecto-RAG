@@ -101,10 +101,17 @@ from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
 )
 from mobeats_kb.infrastructure.adapters.storage.s3_adapter import S3StorageAdapter
 from mobeats_kb.infrastructure.parsers.parser_factory import ParserFactory
+from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
+    PostgresIdentityAdapter,
+)
+from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
+    get_identity_sessionmaker,
+)
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.embedding_port import EmbeddingPort
+from mobeats_kb.ports.identity_port import IdentityResolverPort
 from mobeats_kb.ports.llm_port import LLMPort
 from mobeats_kb.ports.queue_port import QueuePort
 from mobeats_kb.ports.search_port import SearchPort
@@ -163,6 +170,29 @@ def get_auth_port() -> AuthPort:
         jwks_uri=settings.oidc_jwks_uri,
         blacklist=blacklist,
         jwks_cache_ttl=settings.oidc_jwks_cache_ttl,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Identity resolver (identity-authz-and-areas, design §3/§4)
+# ---------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def get_identity_resolver() -> IdentityResolverPort:
+    """Return the SINGLETON ``PostgresIdentityAdapter``.
+
+    Wires the two sessionmakers it needs: ``get_identity_sessionmaker()``
+    (``mobeats_identity``, no GUC — step A) and ``get_sessionmaker()``
+    (``mobeats_app``, GUC set inside the adapter — step B). Both are
+    themselves ``lru_cache``d singletons, so this just composes two already-
+    shared engines; it does not open a third pool.
+
+    Tests override this via ``app.dependency_overrides[get_identity_resolver]``.
+    """
+    return PostgresIdentityAdapter(
+        identity_sessionmaker=get_identity_sessionmaker(),
+        app_sessionmaker=get_sessionmaker(),
     )
 
 

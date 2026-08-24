@@ -621,19 +621,34 @@ async def test_custom_claims_mapped_correctly(
     assert claims.exp == exp
 
 
-async def test_missing_org_id_rejected(
+async def test_missing_org_id_no_longer_rejected(
     adapter: OIDCAuthAdapter,
     make_jwt_token: Callable[..., str],
     serve_jwks: Callable[..., None],
 ) -> None:
-    """No org_id claim → rejected (mandatory custom claim)."""
+    """No org_id claim → NO LONGER rejected here (identity-authz-and-areas, D3).
+
+    Spec: oidc-jwks-validation §claims-custom-decodificados
+      "token sin org_id ya NO es rechazado"
+
+    ``org_id``/``project_ids``/``roles`` stop being read from the token
+    entirely — ``get_current_claims`` (api/middleware/auth.py) resolves them
+    from the database on every request (identity-provisioning). Google never
+    emits ``org_id``; Cognito may still emit it and this adapter now ignores
+    it. This adapter-level test only proves ``verify_token`` itself no longer
+    raises for its absence — nothing here asserts what the DB resolution
+    would produce (that is identity-provisioning's own test suite).
+    """
     serve_jwks()
     claims = _valid_claims()
     del claims["org_id"]
     token = make_jwt_token(claims)
 
-    with pytest.raises(AuthenticationError):
-        await adapter.verify_token(token)
+    resolved = await adapter.verify_token(token)
+    assert resolved.org_id == "", (
+        "with no org_id claim, the adapter's placeholder value MUST be the "
+        "empty string — never a fabricated UUID, and never a raised exception"
+    )
 
 
 @pytest.mark.parametrize("missing_claim", ["exp", "iss", "aud", "sub", "jti"])

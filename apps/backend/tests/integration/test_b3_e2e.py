@@ -686,9 +686,10 @@ async def test_e2e_post_sources_pdf_produces_chunks_in_db(
     """
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    from mobeats_kb.api.dependencies import get_auth_port, get_queue_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, get_queue_port
     from mobeats_kb.api.main import app
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from tests.conftest import make_legacy_token_identity_override
 
     pdf_bytes = (_FIXTURES_DIR / "sample.pdf").read_bytes()
 
@@ -707,6 +708,7 @@ async def test_e2e_post_sources_pdf_produces_chunks_in_db(
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
+    app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     app.dependency_overrides[get_queue_port] = lambda: inline_queue
     app.dependency_overrides[get_sessionmaker] = lambda: tc_sm
 
@@ -793,9 +795,10 @@ async def test_e2e_ingested_chunks_isolated_by_rls(
     """
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    from mobeats_kb.api.dependencies import get_auth_port, get_queue_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, get_queue_port
     from mobeats_kb.api.main import app
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from tests.conftest import make_legacy_token_identity_override
 
     # ~132 chars × 54 = ~7128 chars → ~1782 tokens → guaranteed >= 3 chunks at 512 tok/chunk.
     raw_text = (
@@ -818,6 +821,7 @@ async def test_e2e_ingested_chunks_isolated_by_rls(
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
+    app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     app.dependency_overrides[get_queue_port] = lambda: inline_queue
     app.dependency_overrides[get_sessionmaker] = lambda: tc_sm
 
@@ -888,9 +892,10 @@ def test_e2e_viewer_cannot_post_sources(
     blocks the WRITE action because the viewer role has no WRITE permission.
     Auth and RBAC run BEFORE the queue is ever touched, so SimpleQueuePort suffices.
     """
-    from mobeats_kb.api.dependencies import get_auth_port, get_queue_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, get_queue_port
     from mobeats_kb.api.main import app
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from tests.conftest import make_legacy_token_identity_override
 
     simple_queue = SimpleQueuePort()
     auth_adapter = _build_real_auth_adapter()
@@ -898,6 +903,7 @@ def test_e2e_viewer_cannot_post_sources(
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
+    app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     app.dependency_overrides[get_queue_port] = lambda: simple_queue
     app.dependency_overrides[get_sessionmaker] = lambda: noop_sm
 
@@ -948,9 +954,10 @@ def test_e2e_invalid_config_returns_422(
     The discriminated union raises ValidationError before auth runs.
     Even a valid analyst token gets 422 when the body is invalid.
     """
-    from mobeats_kb.api.dependencies import get_auth_port, get_queue_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, get_queue_port
     from mobeats_kb.api.main import app
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from tests.conftest import make_legacy_token_identity_override
 
     simple_queue = SimpleQueuePort()
     auth_adapter = _build_real_auth_adapter()
@@ -958,6 +965,7 @@ def test_e2e_invalid_config_returns_422(
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
+    app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     app.dependency_overrides[get_queue_port] = lambda: simple_queue
     app.dependency_overrides[get_sessionmaker] = lambda: noop_sm
 
@@ -1007,12 +1015,14 @@ def test_e2e_query_returns_contract(
         get_auth_port,
         get_embedding_adapter,
         get_fast_llm_adapter,
+        get_identity_resolver,
         get_llm_adapter,
         get_queue_port,
         get_search_adapter,
     )
     from mobeats_kb.api.main import app
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from tests.conftest import make_legacy_token_identity_override
 
     simple_queue = SimpleQueuePort()
     auth_adapter = _build_real_auth_adapter()
@@ -1020,6 +1030,7 @@ def test_e2e_query_returns_contract(
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
+    app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     app.dependency_overrides[get_queue_port] = lambda: simple_queue
     app.dependency_overrides[get_sessionmaker] = lambda: noop_sm
     app.dependency_overrides[get_llm_adapter] = lambda: _FakeLLMAdapterB3()
@@ -1068,14 +1079,16 @@ def test_e2e_generate_returns_job_id(
     make_jwt_token: Callable[..., str],
 ) -> None:
     """E2E: analyst + POST /documents/generate -> 202 with job_id and status_url."""
-    from mobeats_kb.api.dependencies import get_auth_port, get_queue_port
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, get_queue_port
     from mobeats_kb.api.main import app
+    from tests.conftest import make_legacy_token_identity_override
 
     simple_queue = SimpleQueuePort()
     auth_adapter = _build_real_auth_adapter()
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
+    app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     app.dependency_overrides[get_queue_port] = lambda: simple_queue
 
     try:
@@ -1122,12 +1135,14 @@ def test_e2e_validate_returns_contract(
         get_auth_port,
         get_embedding_adapter,
         get_fast_llm_adapter,
+        get_identity_resolver,
         get_llm_adapter,
         get_queue_port,
         get_search_adapter,
     )
     from mobeats_kb.api.main import app
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from tests.conftest import make_legacy_token_identity_override
 
     simple_queue = SimpleQueuePort()
     auth_adapter = _build_real_auth_adapter()
@@ -1135,6 +1150,7 @@ def test_e2e_validate_returns_contract(
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
+    app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     app.dependency_overrides[get_queue_port] = lambda: simple_queue
     app.dependency_overrides[get_sessionmaker] = lambda: noop_sm
     app.dependency_overrides[get_llm_adapter] = lambda: _FakeLLMAdapterB3(

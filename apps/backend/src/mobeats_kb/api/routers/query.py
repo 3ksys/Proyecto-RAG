@@ -67,16 +67,16 @@ is LOST, and that is declared rather than hidden.
 
 SECURITY INVARIANTS
 -------------------
-  org_id ALWAYS from claims, owner_sub ALWAYS from claims.sub — NEVER from the
+  org_id ALWAYS from claims, owner_user_id ALWAYS from claims.sub — NEVER from the
   request body. project_id comes from the body and RBAC already authorized it.
   set_tenant_guc(conn, claims) MUST run before retrieval AND before any
   conversation SQL (the adapters do not set the GUC — this router does).
-  `owner_sub` reaches no span and no log: a span leaves the process, so the same
+  `owner_user_id` reaches no span and no log: a span leaves the process, so the same
   prohibition applies to it as to the read projections (Decision 8).
 
 `Action.READ` STAYS, even though the endpoint now writes (design D3). The row
 written is the asker's OWN turn: a side effect of an action they are already
-authorized to perform. The real write boundary is RLS on `owner_sub`, not the
+authorized to perform. The real write boundary is RLS on `owner_user_id`, not the
 RBAC action. Promoting this endpoint to a write action would deny a `viewer` the
 ability to query at all — a product regression pinned by the viewer scenario.
 
@@ -234,7 +234,7 @@ async def query_knowledge_base(
 
     Action: READ — a viewer can query, and therefore a viewer has conversations
     (design D3). The endpoint writes, and it still authorizes with READ; the
-    write boundary is row-level security on `owner_sub`.
+    write boundary is row-level security on `owner_user_id`.
     """
     with trace.get_tracer(_PIPELINE_TRACER_NAME).start_as_current_span("rag.pipeline") as span:
         span.set_attribute("project.id", body.project_id)
@@ -307,7 +307,7 @@ async def query_knowledge_base(
                         id=ConversationId.generate(),
                         org_id=OrgId(claims.org_id),
                         project_id=ProjectId(body.project_id),
-                        owner_sub=claims.sub,
+                        owner_user_id=claims.sub,
                         title=derive_title(body.question),
                         # Both are DB-generated and NOT persisted from here; the
                         # entity requires them, the INSERT does not name them.
@@ -377,7 +377,7 @@ async def query_knowledge_base(
                         ConversationMessage(
                             id=ConversationMessageId.generate(),
                             org_id=OrgId(claims.org_id),  # from the JWT, never the body
-                            owner_sub=claims.sub,  # from the JWT, never the body
+                            owner_user_id=claims.sub,  # from the JWT, never the body
                             conversation_id=ConversationId(conversation_id),
                             question=body.question,
                             created_at=datetime.now(UTC),  # DB-generated; not persisted from here
@@ -418,7 +418,7 @@ async def query_knowledge_base(
         span.set_attribute("rag.retrieval_latency_ms", (time.perf_counter() - t0) * 1000)
         span.set_attribute("rag.chunks_retrieved", len(result.get("sources", [])))
         # Set AFTER the commit, so the trace describes what was actually
-        # persisted rather than what was about to be attempted. `owner_sub` is
+        # persisted rather than what was about to be attempted. `owner_user_id` is
         # NOT here and must never be: a span leaves the process (Decision 8).
         span.set_attribute("conversation.id", conversation_id)
         span.set_attribute("conversation.created", conversation_created)

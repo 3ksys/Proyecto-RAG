@@ -43,7 +43,7 @@ from fastapi import Depends, FastAPI, Request, status
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
 
-from mobeats_kb.api.dependencies import get_auth_port, get_settings
+from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, get_settings
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.middleware.auth import get_current_claims
 from mobeats_kb.api.routers import auth as auth_router
@@ -57,7 +57,7 @@ from mobeats_kb.ports.auth_port import Claims
 
 # DEFAULT_JWKS_URI / DEFAULT_KID from conftest — fake_jwks serves the test public
 # key at this URI, and make_jwt_token stamps this kid by default.
-from tests.conftest import DEFAULT_JWKS_URI
+from tests.conftest import DEFAULT_JWKS_URI, make_legacy_token_identity_override
 
 # Canonical project values — MUST match the realm clientId / config audience.
 _AUDIENCE = "mobeats-backend"
@@ -261,6 +261,7 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
 
     # Override get_auth_port to return the REAL adapter (NOT a mock).
     test_app.dependency_overrides[get_auth_port] = lambda: adapter
+    test_app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     return test_app
 
 

@@ -483,11 +483,13 @@ def _make_test_client(
         get_auth_port,
         get_embedding_adapter,
         get_fast_llm_adapter,
+        get_identity_resolver,
         get_llm_adapter,
         get_search_adapter,
     )
     from mobeats_kb.api.main import app
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from tests.conftest import make_legacy_token_identity_override
 
     llm = fake_llm or _FakeLLM()
     emb = fake_embedding or _FakeEmbedding()
@@ -495,6 +497,7 @@ def _make_test_client(
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
+    app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     app.dependency_overrides[get_sessionmaker] = lambda: app_sm
     app.dependency_overrides[get_llm_adapter] = lambda: llm
     app.dependency_overrides[get_fast_llm_adapter] = lambda: llm

@@ -3,7 +3,7 @@
 Spec: `api-endpoints::post-query` (MODIFIED),
       `query-answering::router-composition-root-set-tenant-guc-antes-de-retrieval` (MODIFIED)
 Design: Decision 1 (statement order), Decision 2 (the failed turn), Decision 3
-        (write block), Decision 8 (`owner_sub` never leaves the process)
+        (write block), Decision 8 (`owner_user_id` never leaves the process)
 Tasks: 6.3, 6.4, 6.5
 
 WHY THIS FILE EXISTS AT ALL — IT IS NOT IN THE PLANNED LEDGER
@@ -656,9 +656,9 @@ async def test_a_soft_failure_answer_none_is_an_ordinary_200() -> None:
 
 @pytest.mark.asyncio
 async def test_the_written_rows_take_org_and_owner_from_the_claims() -> None:
-    """`org_id` from the JWT and `owner_sub` from ``claims.sub``, never from the body.
+    """`org_id` from the JWT and `owner_user_id` from ``claims.sub``, never from the body.
 
-    ``owner_sub`` is one half of the RLS predicate: a row whose ``owner_sub``
+    ``owner_user_id`` is one half of the RLS predicate: a row whose ``owner_user_id``
     came from client input would be a row the client chose the visibility of.
     ``WITH CHECK`` would refuse it in PostgreSQL, but the value must never be
     client-controlled in the first place.
@@ -671,12 +671,12 @@ async def test_the_written_rows_take_org_and_owner_from_the_claims() -> None:
 
     conversation = repo.inserted_conversations[0]
     assert str(conversation.org_id) == _ORG
-    assert conversation.owner_sub == _OWNER_SUB
+    assert conversation.owner_user_id == _OWNER_SUB
     assert str(conversation.project_id) == _PROJECT
 
     message = repo.inserted_messages[0]
     assert str(message.org_id) == _ORG
-    assert message.owner_sub == _OWNER_SUB
+    assert message.owner_user_id == _OWNER_SUB
     assert str(message.conversation_id) == _DB_CONVERSATION_ID, (
         "the turn must hang off the id the DATABASE returned, so parent and child "
         "cannot disagree about the spelling the three-column FK compares"
@@ -742,7 +742,7 @@ async def test_the_persisted_turn_carries_both_confidence_fields_and_the_sources
 # ---------------------------------------------------------------------------
 # `conversation.id` / `conversation.created` / `conversation.turn_index`, the
 # survival of the four pre-existing `rag.pipeline` attributes, and the
-# prohibition on `owner_sub` reaching a span are asserted in
+# prohibition on `owner_user_id` reaching a span are asserted in
 # `tests/unit/observability/test_pipeline_span.py`. The `span_exporter` fixture
 # they need resets OTel's global `_TRACER_PROVIDER` and its set-once flag; that
 # fixture belongs to `tests/unit/observability/conftest.py` and copying it into a
@@ -760,7 +760,7 @@ def test_the_router_still_authorizes_with_action_read() -> None:
     The row written is the asker's own turn — a side effect of an action they
     are already authorized to perform. Promoting this to ``Action.WRITE`` would
     deny a ``viewer`` the ability to query AT ALL, a real product regression
-    pinned by the viewer scenario. The write boundary is RLS on ``owner_sub``,
+    pinned by the viewer scenario. The write boundary is RLS on ``owner_user_id``,
     not the RBAC action.
     """
     import inspect

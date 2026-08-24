@@ -74,6 +74,19 @@ class Settings(BaseSettings):
     # barrido simplemente no corre. Produccion lo setea desde el secrets manager.
     reconciler_database_url: str = ""
 
+    # --- Identidad pre-GUC (identity-authz-and-areas, design §4) ------------- #
+    # Conecta como `mobeats_identity` — el rol que resuelve `email -> (user_id,
+    # org_id, status)` ANTES de que exista un GUC de org que setear (huevo y
+    # gallina: para leer la fila que da el org_id, hace falta el org_id).
+    # A DIFERENCIA de `reconciler_database_url`, un valor VACÍO es un error de
+    # arranque, no un default silencioso (R3): este rol está en el camino
+    # caliente de CADA request protegido desde el día en que esta migración se
+    # aplica, mientras que el reconciler puede quedar inerte indefinidamente.
+    identity_database_url: str = (
+        "postgresql+asyncpg://mobeats_identity:mobeats_identity_dev"
+        "@mobeats-kb-postgres-rw:5432/mobeats_kb"
+    )
+
     # Cuanto tiempo sin tocar convierte a una fuente no-terminal en huerfana.
     # 7200s = 2h, MAS estricto que el piso de 1h que la propia policy impone: el
     # piso es el limite de seguridad contra un llamador con bugs, esto es el

@@ -22,7 +22,7 @@ import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
-from mobeats_kb.api.dependencies import get_auth_port
+from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.middleware.auth import get_current_claims
 from mobeats_kb.domain.exceptions import ForbiddenError
@@ -31,6 +31,7 @@ from mobeats_kb.infrastructure.adapters.auth.exceptions import (
     BlacklistUnavailableError,
 )
 from mobeats_kb.ports.auth_port import AuthPort, Claims
+from tests.conftest import make_identity_override
 
 # ---------------------------------------------------------------------------
 # App fixture shared across all tests
@@ -141,6 +142,7 @@ def app(mock_auth: AsyncMock) -> FastAPI:
         )
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     return test_app
 
 

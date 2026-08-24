@@ -322,7 +322,7 @@ def _make_claims_with_distinctive_sub() -> Claims:
     by coincidence.
     """
     return Claims(
-        sub="auth0|owner-sub-that-must-never-be-exported",
+        sub="auth0|owner-user-id-that-must-never-be-exported",
         org_id="org-xyz",
         project_ids=("proj-abc",),
         roles={"proj-abc": "viewer"},
@@ -391,12 +391,12 @@ async def test_query_router_span_carries_the_three_conversation_attributes(
 
 
 @pytest.mark.asyncio
-async def test_query_router_span_never_exports_owner_sub(span_exporter: Any) -> None:
-    """``owner_sub`` no va a ningún span: un span SALE del proceso (Decisión 8).
+async def test_query_router_span_never_exports_owner_user_id(span_exporter: Any) -> None:
+    """``owner_user_id`` no va a ningún span: un span SALE del proceso (Decisión 8).
 
     Misma prohibición que rige las proyecciones de lectura y los modelos de
     respuesta. Se afirma sobre las claves Y sobre los valores, porque la fuga
-    que importa es un ``owner_sub`` metido bajo una clave de nombre inocente.
+    que importa es un ``owner_user_id`` metido bajo una clave de nombre inocente.
     """
     claims = _make_claims_with_distinctive_sub()
 
@@ -404,6 +404,6 @@ async def test_query_router_span_never_exports_owner_sub(span_exporter: Any) -> 
 
     for span in span_exporter.get_finished_spans():
         for key, value in (span.attributes or {}).items():
-            assert "owner_sub" not in key, f"el atributo {key!r} nombra owner_sub"
+            assert "owner_user_id" not in key, f"el atributo {key!r} nombra owner_user_id"
             assert "sub" != key, f"el atributo {key!r} es el sub del solicitante"
             assert value != claims.sub, f"el atributo {key!r} lleva el sub del dueño"

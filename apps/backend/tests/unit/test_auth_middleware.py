@@ -31,7 +31,7 @@ import pytest
 from fastapi import Depends, FastAPI, Request
 from fastapi.testclient import TestClient
 
-from mobeats_kb.api.dependencies import get_auth_port
+from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.middleware.auth import get_current_claims
 from mobeats_kb.domain.exceptions import ForbiddenError
@@ -40,6 +40,7 @@ from mobeats_kb.infrastructure.adapters.auth.exceptions import (
     BlacklistUnavailableError,
 )
 from mobeats_kb.ports.auth_port import AuthPort, Claims
+from tests.conftest import make_identity_override
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -111,6 +112,7 @@ def app(mock_auth: AsyncMock) -> Iterator[FastAPI]:
 
     # Inject the mock AuthPort in place of the real composition-root adapter.
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
     yield test_app
     test_app.dependency_overrides.clear()
 

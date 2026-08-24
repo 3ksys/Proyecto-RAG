@@ -18,7 +18,7 @@ THE LIFECYCLE CONTRACT, RESTATED BECAUSE THIS IS THE FILE THAT COULD BREAK IT
 ----------------------------------------------------------------------------
 Every method runs inside a transaction the CALLER opened, on a connection whose
 three tenant GUCs (``app.current_org_id``, ``app.current_project_ids``,
-``app.current_user_sub``) the CALLER already set. This class never commits,
+``app.current_user_id``) the CALLER already set. This class never commits,
 never rolls back, and never sets a GUC. Instances are built PER REQUEST from
 ``await session.connection()`` — never cached, because the object holds one live
 transaction's connection.
@@ -56,7 +56,7 @@ person, and that is a product requirement, not an optimization.
 
 ``conversation_messages`` has NO ``project_id`` column — it inherits the project
 through its parent, and the three-column foreign key
-``(conversation_id, org_id, owner_sub)`` is what closes both isolation axes at
+``(conversation_id, org_id, owner_user_id)`` is what closes both isolation axes at
 once (foreign-key validation is NOT subject to RLS). The turn page is therefore
 reached only AFTER the parent header read, which does filter ``project_id``,
 returned a row.
@@ -145,11 +145,11 @@ _FIND_OWN_CONVERSATION_SQL = sa.text(
 # listing relies on.
 #
 # The INSERT is subject to the policy's ``WITH CHECK`` on BOTH axes, so a row
-# whose ``org_id`` or ``owner_sub`` disagrees with the GUCs is refused by
+# whose ``org_id`` or ``owner_user_id`` disagrees with the GUCs is refused by
 # PostgreSQL rather than by a convention in this file.
 _INSERT_CONVERSATION_SQL = sa.text(
-    "INSERT INTO conversations (id, org_id, project_id, owner_sub, title) "
-    "VALUES (:id, :org_id, :project_id, :owner_sub, :title) "
+    "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
+    "VALUES (:id, :org_id, :project_id, :owner_user_id, :title) "
     "RETURNING id::text"
 )
 
@@ -174,11 +174,11 @@ _INSERT_CONVERSATION_SQL = sa.text(
 # scope; qualifying removes any doubt about which relation ``id`` resolves to.
 _INSERT_MESSAGE_SQL = sa.text(
     "INSERT INTO conversation_messages "
-    "(id, org_id, owner_sub, conversation_id, turn_index, question, answer, "
+    "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer, "
     "confidence, retrieval_agreement, sources, usage) "
     "SELECT CAST(:id AS uuid), "
     "CAST(:org_id AS uuid), "
-    "CAST(:owner_sub AS text), "
+    "CAST(:owner_user_id AS text), "
     "CAST(:conversation_id AS uuid), "
     "COALESCE(MAX(m.turn_index) + 1, 0), "
     "CAST(:question AS text), "
@@ -216,7 +216,7 @@ _TOUCH_CONVERSATION_SQL = sa.text(
 # ship unnoticed. Grouping has to aggregate EVERY conversation this owner has in
 # this project before ``ORDER BY updated_at DESC LIMIT`` can be applied,
 # throwing away the ordering
-# ``ix_conversations_owner_activity (org_id, owner_sub, project_id, updated_at
+# ``ix_conversations_owner_activity (org_id, owner_user_id, project_id, updated_at
 # DESC)`` already provides. With the subquery the planner keeps the option of
 # walking that index in order, cutting at LIMIT, and counting only the surviving
 # rows — at most ``limit`` of them, each through
@@ -295,7 +295,7 @@ _RENAME_CONVERSATION_SQL = sa.text(
 # THE DELETE GATE (design D1/D2, conversation-hard-delete) — MUST run and MUST
 # match BEFORE either delete statement below. Closes all THREE axes at once:
 # ``id`` and ``project_id`` are in this WHERE clause, identity (``org_id`` +
-# ``owner_sub``) is closed by the existing FOR ALL policy's USING clause,
+# ``owner_user_id``) is closed by the existing FOR ALL policy's USING clause,
 # which a plain SELECT is subject to exactly like every other read on this
 # connection. ``FOR UPDATE`` takes the row lock for the rest of THIS
 # transaction — microseconds here, unlike ``find_own``'s deliberate omission
@@ -315,7 +315,7 @@ _DELETE_GATE_SQL = sa.text(
 # Statement 2 of 3 — the CHILD delete. Filtered ONLY by ``conversation_id``:
 # ``conversation_messages`` has no ``project_id`` column (see the module
 # docstring), so the project axis is closed by the gate above, not by this
-# WHERE clause. RLS still applies (``org_id`` + ``owner_sub``), but by the
+# WHERE clause. RLS still applies (``org_id`` + ``owner_user_id``), but by the
 # time this statement runs the gate has already proven this exact
 # ``(id, project_id)`` pair is the caller's own, so it is scoped in practice
 # to exactly the turns of the one conversation the gate just locked.
@@ -402,7 +402,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 "id": str(conversation.id),
                 "org_id": str(conversation.org_id),
                 "project_id": str(conversation.project_id),
-                "owner_sub": conversation.owner_sub,
+                "owner_user_id": conversation.owner_user_id,
                 "title": conversation.title,
             },
         )
@@ -445,7 +445,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         params: dict[str, Any] = {
             "id": str(message.id),
             "org_id": str(message.org_id),
-            "owner_sub": message.owner_sub,
+            "owner_user_id": message.owner_user_id,
             "conversation_id": str(message.conversation_id),
             "question": message.question,
             "answer": message.answer,
@@ -485,7 +485,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """See ``ConversationRepositoryPort.touch``.
 
         ``False`` is unreachable by construction (the three-column foreign key
-        guarantees a parent with our own ``(id, org_id, owner_sub)``, and that
+        guarantees a parent with our own ``(id, org_id, owner_user_id)``, and that
         tuple is visible under our own policy), so the caller MUST treat it as
         an assertion rather than as a branch.
         """

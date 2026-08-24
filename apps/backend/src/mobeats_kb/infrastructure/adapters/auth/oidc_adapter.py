@@ -64,7 +64,10 @@ _PROHIBITED_ALGORITHMS = frozenset({"none", "HS256", "HS384", "HS512"})
 
 # Claims that MUST be present on every accepted token.
 _REQUIRED_STANDARD_CLAIMS = ("exp", "iss", "aud", "sub", "jti")
-_REQUIRED_CUSTOM_CLAIMS = ("org_id",)
+# `org_id` used to be required here too (Cognito custom claim). Retired by
+# identity-authz-and-areas (design §7, "Refinamiento 1"): Google never emits
+# it, and `get_current_claims` now resolves org_id/project_ids/roles from the
+# database on every request regardless of what the token carries.
 
 # Anti-stampede / DoS-amplification guard (audit: blacklist-jwks-hexagonal).
 # Minimum seconds between two unknown-kid-triggered JWKS refreshes. An
@@ -292,16 +295,23 @@ class OIDCAuthAdapter(AuthPort):
         return str(canonical)
 
     def _build_claims(self, payload: dict[str, Any]) -> Claims:
-        """Map a verified payload to ``Claims``; any malformation → 401, not 500."""
+        """Map a verified payload to ``Claims``; any malformation → 401, not 500.
+
+        identity-authz-and-areas (design §7, "Refinamiento 1"): custom claims
+        (``org_id``/``project_ids``/``roles_json``) are now OPTIONAL, not
+        required. Google never emits them; Cognito still does today and this
+        adapter now IGNORES them either way — ``get_current_claims``
+        (``api/middleware/auth.py``) overwrites ``org_id``/``project_ids``/
+        ``roles`` with the database-resolved values immediately after this
+        call returns. Whatever this method returns for those three fields is
+        a placeholder that never reaches a handler unmodified.
+        """
         # Required standard claims — SECOND layer. jose's require_* already rejects
         # a missing exp/aud/iss/sub at decode (see verify_token options); this loop
         # is the redundant adapter-side guard (and the sole guard for jti). Keep
         # BOTH: removing aud here without the require_aud option would reopen the
         # C1 cross-audience bypass.
         for name in _REQUIRED_STANDARD_CLAIMS:
-            if payload.get(name) in (None, ""):
-                raise AuthenticationError(f"missing required claim: {name}")
-        for name in _REQUIRED_CUSTOM_CLAIMS:
             if payload.get(name) in (None, ""):
                 raise AuthenticationError(f"missing required claim: {name}")
 
@@ -313,10 +323,12 @@ class OIDCAuthAdapter(AuthPort):
         except (TypeError, ValueError) as exc:
             raise AuthenticationError("claim 'exp' is not an integer") from exc
 
-        # B3.0 (G1): validate org_id and every project_id as UUID at the border.
-        # This prevents a non-UUID from reaching the ::uuid cast in RLS (→ 500).
+        # B3.0 (G1): validate org_id and every project_id as UUID at the border,
+        # ONLY when present — identity resolution replaces both right after,
+        # so an absent org_id (every Google token) is no longer an error here.
         # Claims.org_id stays str — the type of the value object is unchanged.
-        org_id = self._require_uuid(str(payload["org_id"]), "org_id")
+        raw_org_id = payload.get("org_id")
+        org_id = self._require_uuid(str(raw_org_id), "org_id") if raw_org_id else ""
         validated_project_ids = tuple(self._require_uuid(p, "project_ids[]") for p in project_ids)
 
         return Claims(

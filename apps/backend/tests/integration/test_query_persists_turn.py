@@ -429,22 +429,22 @@ def client_factory(app_engine_url: str) -> Iterator[Any]:
 # ---------------------------------------------------------------------------
 
 
-async def _seed_conversation(conn: AsyncConnection, *, owner_sub: str) -> str:
+async def _seed_conversation(conn: AsyncConnection, *, owner_user_id: str) -> str:
     conversation_id = str(uuid.uuid4())
     await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
     await conn.execute(
-        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
     )
     await conn.execute(
         sa.text(
-            "INSERT INTO conversations (id, org_id, project_id, owner_sub, title) "
+            "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
             "VALUES (:id, :org, :proj, :sub, :title)"
         ),
         {
             "id": conversation_id,
             "org": _ORG_ID,
             "proj": _PROJECT_ID,
-            "sub": owner_sub,
+            "sub": owner_user_id,
             "title": "Seeded by the fixture",
         },
     )
@@ -452,7 +452,7 @@ async def _seed_conversation(conn: AsyncConnection, *, owner_sub: str) -> str:
     return conversation_id
 
 
-async def _count_rows(conn: AsyncConnection, table: str, owner_sub: str) -> int:
+async def _count_rows(conn: AsyncConnection, table: str, owner_user_id: str) -> int:
     """Count a given owner's rows, read as the OWNER so RLS cannot hide the answer.
 
     Deliberate: a "nothing was written" assertion made under the SAME policy that
@@ -461,11 +461,11 @@ async def _count_rows(conn: AsyncConnection, table: str, owner_sub: str) -> int:
     """
     await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
     await conn.execute(
-        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
     )
     result = await conn.execute(
-        sa.text(f"SELECT count(*) FROM {table} WHERE owner_sub = :sub"),  # noqa: S608
-        {"sub": owner_sub},
+        sa.text(f"SELECT count(*) FROM {table} WHERE owner_user_id = :sub"),  # noqa: S608
+        {"sub": owner_user_id},
     )
     row = result.fetchone()
     return int(row[0]) if row is not None else 0
@@ -706,7 +706,7 @@ async def test_post_query_with_foreign_conversation_id_returns_404_and_writes_no
     SAME organization, so only the person axis of the policy can produce this
     answer — the org axis alone would let it through.
     """
-    b_conversation = await _seed_conversation(app_conn, owner_sub=_OWNER_B)
+    b_conversation = await _seed_conversation(app_conn, owner_user_id=_OWNER_B)
     b_turns_before = await _count_rows(app_conn, "conversation_messages", _OWNER_B)
     a_conversations_before = await _count_rows(app_conn, "conversations", _OWNER_A)
 
@@ -774,7 +774,7 @@ async def test_foreign_conversation_id_rejected_before_retrieval_and_writes_noth
     have waited for a full generation.
     """
     asker = f"auth0|cheap-404-{uuid.uuid4()}"
-    b_conversation = await _seed_conversation(app_conn, owner_sub=_OWNER_B)
+    b_conversation = await _seed_conversation(app_conn, owner_user_id=_OWNER_B)
     calls: list[str] = []
 
     async def _spy_semantic_search(
@@ -973,7 +973,7 @@ async def test_set_tenant_guc_called_before_any_conversation_sql(
     """On BOTH paths, the GUCs are armed before the first conversation statement.
 
     Asserted at the STATEMENT level rather than with a spy on the helper: what
-    matters is that PostgreSQL saw ``set_config`` for ``app.current_user_sub``
+    matters is that PostgreSQL saw ``set_config`` for ``app.current_user_id``
     before it saw any statement naming a conversation table. A read of
     ``conversations`` with the GUCs unset is a read with no person axis at all.
     """
@@ -1006,11 +1006,11 @@ async def test_set_tenant_guc_called_before_any_conversation_sql(
 
 def _assert_guc_precedes_conversation_sql(statements: list[str]) -> None:
     guc_index = next(
-        (i for i, s in enumerate(statements) if "app.current_user_sub" in s),
+        (i for i, s in enumerate(statements) if "app.current_user_id" in s),
         None,
     )
     assert guc_index is not None, (
-        f"app.current_user_sub was never set — the person axis was never armed: {statements}"
+        f"app.current_user_id was never set — the person axis was never armed: {statements}"
     )
     first_conversation_sql = next(
         (i for i, s in enumerate(statements) if "conversation" in s.lower()),
@@ -1266,7 +1266,9 @@ def _is_business_statement(statement: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-async def _run_delete_own(conn: AsyncConnection, *, owner_sub: str, conversation_id: str) -> Any:
+async def _run_delete_own(
+    conn: AsyncConnection, *, owner_user_id: str, conversation_id: str
+) -> Any:
     """Mirrors ``api/routers/conversations.py``'s DELETE handler's own call
     to ``delete_own`` — one transaction, the real production adapter."""
     async with conn.begin():
@@ -1274,7 +1276,7 @@ async def _run_delete_own(conn: AsyncConnection, *, owner_sub: str, conversation
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await conn.execute(
-            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
         )
         repo = PostgresConversationRepository(conn)
         return await repo.delete_own(conversation_id, _PROJECT_ID)
@@ -1283,7 +1285,7 @@ async def _run_delete_own(conn: AsyncConnection, *, owner_sub: str, conversation
 async def _run_query_turn(
     conn: AsyncConnection,
     *,
-    owner_sub: str,
+    owner_user_id: str,
     conversation_id: str,
     question: str,
     after_insert: Callable[[], Awaitable[None]] | None = None,
@@ -1302,7 +1304,7 @@ async def _run_query_turn(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await conn.execute(
-            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
         )
         repo = PostgresConversationRepository(conn)
         existing = await repo.find_own(conversation_id, _PROJECT_ID)
@@ -1311,7 +1313,7 @@ async def _run_query_turn(
             ConversationMessage(
                 id=ConversationMessageId.generate(),
                 org_id=OrgId(_ORG_ID),
-                owner_sub=owner_sub,
+                owner_user_id=owner_user_id,
                 conversation_id=ConversationId(conversation_id),
                 question=question,
                 created_at=datetime.now(UTC),
@@ -1350,7 +1352,7 @@ async def test_query_persistence_raises_conversation_vanished_when_deleted_durin
 
     conn_a, conn_b = two_conns
     owner = f"auth0|forward-race-{uuid.uuid4()}"
-    conversation_id = await _seed_conversation(app_conn, owner_sub=owner)
+    conversation_id = await _seed_conversation(app_conn, owner_user_id=owner)
 
     with pytest.raises(ConversationVanishedError):
         async with conn_a.begin():
@@ -1358,7 +1360,7 @@ async def test_query_persistence_raises_conversation_vanished_when_deleted_durin
                 sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
             )
             await conn_a.execute(
-                sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner}
+                sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
             )
             repo_a = PostgresConversationRepository(conn_a)
 
@@ -1370,7 +1372,7 @@ async def test_query_persistence_raises_conversation_vanished_when_deleted_durin
             # B's delete wins the race and FULLY commits, strictly between A's
             # probe and A's insert — on a genuinely separate connection.
             deleted = await _run_delete_own(
-                conn_b, owner_sub=owner, conversation_id=conversation_id
+                conn_b, owner_user_id=owner, conversation_id=conversation_id
             )
             assert deleted is not None, (
                 "setup: B's delete must actually match and remove the conversation"
@@ -1380,7 +1382,7 @@ async def test_query_persistence_raises_conversation_vanished_when_deleted_durin
                 ConversationMessage(
                     id=ConversationMessageId.generate(),
                     org_id=OrgId(_ORG_ID),
-                    owner_sub=owner,
+                    owner_user_id=owner,
                     conversation_id=ConversationId(conversation_id),
                     question="does the FK really fire?",
                     created_at=datetime.now(UTC),
@@ -1431,7 +1433,7 @@ async def test_delete_blocks_until_inflight_query_turn_commits_then_returns_204(
     """
     conn_a, conn_b = two_conns  # a = the in-flight query turn, b = the delete
     owner = f"auth0|reverse-race-{uuid.uuid4()}"
-    conversation_id = await _seed_conversation(app_conn, owner_sub=owner)
+    conversation_id = await _seed_conversation(app_conn, owner_user_id=owner)
 
     turn_committed_lock_held = asyncio.Event()
     proceed_commit = asyncio.Event()
@@ -1445,7 +1447,7 @@ async def test_delete_blocks_until_inflight_query_turn_commits_then_returns_204(
     query_task = asyncio.create_task(
         _run_query_turn(
             conn_a,
-            owner_sub=owner,
+            owner_user_id=owner,
             conversation_id=conversation_id,
             question="does the gate hold?",
             after_insert=_hold_lock_after_insert,
@@ -1456,7 +1458,7 @@ async def test_delete_blocks_until_inflight_query_turn_commits_then_returns_204(
         await asyncio.wait_for(turn_committed_lock_held.wait(), timeout=5)
 
         delete_task = asyncio.create_task(
-            _run_delete_own(conn_b, owner_sub=owner, conversation_id=conversation_id)
+            _run_delete_own(conn_b, owner_user_id=owner, conversation_id=conversation_id)
         )
         try:
             # The gate's SELECT ... FOR UPDATE must genuinely BLOCK on the

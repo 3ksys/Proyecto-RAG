@@ -157,7 +157,7 @@ def require(action: str) -> Callable[..., Awaitable[Claims]]:
 
         WHY THE EDGE AND NOT RLS: with an empty ``sub`` the conversation
         policies still fail closed — ``NULLIF(current_setting(
-        'app.current_user_sub', true), '')`` is NULL and matches nothing — but
+        'app.current_user_id', true), '')`` is NULL and matches nothing — but
         the caller would then get a 404 on a conversation that really is theirs,
         or a 500 from a ``WITH CHECK`` violation on a write. Neither answer is
         true. RLS contains; the edge is what fails LOUDLY.

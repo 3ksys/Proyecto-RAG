@@ -241,6 +241,181 @@ def make_auth_override(claims: Claims | None) -> AsyncMock:
     return mock
 
 
+class _PassthroughIdentityResolver:
+    """Default ``get_identity_resolver`` override for pre-existing tests.
+
+    identity-authz-and-areas inserted a SECOND dependency into
+    ``get_current_claims`` (``api/middleware/auth.py``): after
+    ``auth.verify_token``, it now calls ``identity_resolver.resolve(...)`` and
+    OVERWRITES ``org_id``/``project_ids``/``roles`` with whatever that returns.
+    Every test written before this change that overrides ONLY
+    ``get_auth_port`` (dozens, across capabilities this change never touches —
+    uploads, sources, validate, query) baked the final ``org_id``/
+    ``project_ids``/``roles`` directly into the ``Claims`` it hands
+    ``verify_token``, expecting them to reach the handler unchanged.
+
+    This passthrough keeps that expectation true WITHOUT editing every one of
+    those files: it reads whatever ``get_auth_port`` is CURRENTLY overridden
+    to on the given app and echoes ITS configured ``verify_token.return_value``
+    back as a ``ResolvedIdentity`` — WITHOUT calling ``verify_token`` again.
+    Calling it a second time would be observable (some tests assert
+    ``verify_token.assert_awaited_once_with(...)``) and wrong for a mock whose
+    behaviour is a queued ``side_effect`` rather than a fixed return value.
+
+    A test that cares about REAL identity-resolution behaviour (this change's
+    own tests) overrides ``get_identity_resolver`` itself — a later
+    ``dependency_overrides[...]  =`` assignment always wins, dict semantics —
+    so this default never shadows an intentional override.
+    """
+
+    def __init__(self, app: Any) -> None:
+        self._app = app
+
+    async def resolve(
+        self, *, email: str, sub: str, iat: int | None, raw: dict[str, Any] | None = None
+    ) -> Any:
+        del email, sub, iat, raw  # echoed from the mocked AuthPort instead, see below
+        from mobeats_kb.api.dependencies import get_auth_port
+        from mobeats_kb.ports.identity_port import IdentityResolutionError, ResolvedIdentity
+
+        auth_factory = self._app.dependency_overrides.get(get_auth_port)
+        if auth_factory is None:
+            raise IdentityResolutionError(
+                "no get_auth_port override configured — _PassthroughIdentityResolver "
+                "has nothing to echo. Override get_identity_resolver explicitly for "
+                "this test instead."
+            )
+        auth = auth_factory()
+        verify_token_mock = getattr(auth, "verify_token", None)
+        if verify_token_mock is not None and hasattr(verify_token_mock, "return_value"):
+            # A Mock/AsyncMock — read the configured value WITHOUT calling it
+            # again (see class docstring for why).
+            claims = verify_token_mock.return_value
+            if claims is None:
+                raise IdentityResolutionError(
+                    "get_auth_port's verify_token has no configured return_value to "
+                    "echo (e.g. it only has a side_effect) — override "
+                    "get_identity_resolver explicitly for this test instead."
+                )
+        else:
+            # A plain duck-typed AuthPort implementation (not a Mock — no
+            # `.return_value` attribute at all, e.g. test_logout_endpoint.py's
+            # `_RecordingAuth`). There is no call-count assertion possible
+            # against a plain object, so calling it again is safe.
+            claims = await auth.verify_token("unused-by-passthrough-duck-types")
+        return ResolvedIdentity(
+            user_id=claims.sub,
+            org_id=claims.org_id,
+            status="active",
+            project_ids=claims.project_ids,
+            roles=claims.roles,
+        )
+
+
+class _LegacyTokenIdentityResolver:
+    """Echoes ``org_id``/``project_ids``/``roles_json`` straight from ``raw``.
+
+    ONLY for the two tests that drive the REAL ``OIDCAuthAdapter`` end to end
+    (``test_auth_e2e.py``, ``test_auth_http_flow.py``) — those predate
+    identity-authz-and-areas and exist to prove AUTHENTICATION (signature,
+    JWKS rotation, revocation) and the ``RbacService`` wiring, not database
+    identity resolution (its own capability, with its own suite). Because
+    they use the real adapter (not a mock), ``_PassthroughIdentityResolver``
+    cannot help — there is no mocked ``verify_token`` to call a second time.
+    This reads the SAME org_id/project_ids/roles_json the token already
+    carried (via the ``raw`` parameter — see ``ports/identity_port.py``),
+    which is exactly what ``get_current_claims`` did before this change.
+    """
+
+    async def resolve(
+        self, *, email: str, sub: str, iat: int | None, raw: dict[str, Any] | None = None
+    ) -> Any:
+        import json
+
+        from mobeats_kb.ports.identity_port import ResolvedIdentity
+
+        del email, iat
+        payload = raw or {}
+        raw_project_ids = payload.get("project_ids") or []
+        if isinstance(raw_project_ids, str):
+            raw_project_ids = [raw_project_ids]
+        roles = json.loads(payload.get("roles_json") or "{}")
+        return ResolvedIdentity(
+            user_id=sub,
+            org_id=str(payload.get("org_id", "")),
+            status="active",
+            project_ids=tuple(str(p) for p in raw_project_ids),
+            roles={str(k): str(v) for k, v in roles.items()},
+        )
+
+
+def make_legacy_token_identity_override() -> Callable[[], _LegacyTokenIdentityResolver]:
+    """Factory for the real-adapter e2e tests — see ``_LegacyTokenIdentityResolver``."""
+    return lambda: _LegacyTokenIdentityResolver()
+
+
+def make_identity_override(app: Any) -> Callable[[], _PassthroughIdentityResolver]:
+    """Factory for ``app.dependency_overrides[get_identity_resolver]`` — see above.
+
+    Use in any test that builds its OWN ad hoc ``FastAPI()`` instance (the
+    shared ``mobeats_kb.api.main.app`` gets this wired automatically by the
+    autouse fixture below)::
+
+        test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
+    """
+    return lambda: _PassthroughIdentityResolver(app)
+
+
+class _DependencyOverridesKeepingDefault(dict):  # type: ignore[type-arg]
+    """A ``dict`` whose ``clear()`` re-inserts one default entry.
+
+    WHY THIS EXISTS: many existing test files define their own ``_cleanup()``
+    helper that calls ``app.dependency_overrides.clear()`` BETWEEN two
+    ``TestClient`` requests within the SAME test function (build client #1,
+    request, ``_cleanup()``, build client #2 with fresh overrides, request
+    again). A plain ``dependency_overrides[get_identity_resolver] = ...`` set
+    once before the test body runs would be WIPED by that first
+    ``_cleanup()`` call and never restored for the second request — exactly
+    the failure this class prevents, without editing every one of those
+    ``_cleanup()`` copies.
+    """
+
+    def __init__(self, default_key: Any, default_factory: Any) -> None:
+        super().__init__()
+        self._default_key = default_key
+        self._default_factory = default_factory
+        self[default_key] = default_factory
+
+    def clear(self) -> None:
+        super().clear()
+        self[self._default_key] = self._default_factory
+
+
+@pytest.fixture(autouse=True)
+def _default_identity_resolver_override_on_shared_app() -> Iterator[None]:
+    """Wire the passthrough identity resolver onto the SHARED app by default.
+
+    Only affects ``mobeats_kb.api.main.app`` (the singleton every
+    ``from mobeats_kb.api.main import app`` test imports) — tests that build
+    their own ``FastAPI()`` instance must call ``make_identity_override``
+    themselves (see its docstring). The app's ``dependency_overrides`` dict
+    is temporarily swapped for a ``_DependencyOverridesKeepingDefault``
+    (see above) so the default survives any ``.clear()`` call inside the
+    test body, then restored to the original plain dict afterward so
+    overrides never leak between tests.
+    """
+    from mobeats_kb.api.dependencies import get_identity_resolver
+    from mobeats_kb.api.main import app as shared_app
+
+    original_overrides = shared_app.dependency_overrides
+    shared_app.dependency_overrides = _DependencyOverridesKeepingDefault(
+        get_identity_resolver, make_identity_override(shared_app)
+    )
+    shared_app.dependency_overrides.update(original_overrides)
+    yield
+    shared_app.dependency_overrides = original_overrides
+
+
 # =============================================================================
 # B3.5 MinIO fixture (ANDAMIAJE, NOT RED→GREEN)
 # =============================================================================

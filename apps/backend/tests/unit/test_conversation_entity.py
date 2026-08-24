@@ -3,7 +3,7 @@
 Spec: conversation-persistence
   §conversation-id-value-object-mismo-molde-que-los-cinco-existentes
   §entidades-conversation-frozen-y-puras
-Design: Decision 7 (``owner_sub`` is a bare ``str``; ``UserId`` stays unused)
+Design: Decision 7 (``owner_user_id`` is a bare ``str``; ``UserId`` stays unused)
 
 Precedent for this file's shape: ``tests/unit/test_source_entity.py`` — pure
 dataclass construction, no Docker, no Postgres, no ``Settings()``.
@@ -12,13 +12,13 @@ STRICT TDD: written FIRST (RED), then ``ConversationId`` /
 ``ConversationMessageId`` land in ``domain/value_objects/ids.py`` and
 ``domain/entities/conversation.py`` is created (GREEN).
 
-WHY ``owner_sub`` IS NOT A VALUE OBJECT HERE (Decision 7)
+WHY ``owner_user_id`` IS NOT A VALUE OBJECT HERE (Decision 7)
 ---------------------------------------------------------
-``owner_sub`` is an OIDC subject: an opaque, issuer-scoped string we never mint.
+``owner_user_id`` is an OIDC subject: an opaque, issuer-scoped string we never mint.
 ``UserId.generate()`` mints a UUID v4 for a row of ``users``, so typing
-``owner_sub`` as ``UserId`` would assert a ``sub`` <-> ``users.id`` mapping that
+``owner_user_id`` as ``UserId`` would assert a ``sub`` <-> ``users.id`` mapping that
 exists nowhere in this system. The only invariant ``UserId`` would add
-(non-empty) is already enforced twice: ``CHECK (owner_sub <> '')`` in the
+(non-empty) is already enforced twice: ``CHECK (owner_user_id <> '')`` in the
 migration and the empty-``sub`` guard at the HTTP edge.
 """
 
@@ -46,7 +46,7 @@ def _conversation_kwargs() -> dict[str, object]:
         "id": ConversationId.generate(),
         "org_id": OrgId("22222222-2222-2222-2222-222222222222"),
         "project_id": ProjectId("33333333-3333-3333-3333-333333333333"),
-        "owner_sub": _OWNER_SUB,
+        "owner_user_id": _OWNER_SUB,
         "title": "How do I rotate the ingest credentials?",
         "created_at": datetime.now(UTC),
         "updated_at": datetime.now(UTC),
@@ -57,7 +57,7 @@ def _message_kwargs() -> dict[str, object]:
     return {
         "id": ConversationMessageId.generate(),
         "org_id": OrgId("22222222-2222-2222-2222-222222222222"),
-        "owner_sub": _OWNER_SUB,
+        "owner_user_id": _OWNER_SUB,
         "conversation_id": ConversationId.generate(),
         "question": "How do I rotate the ingest credentials?",
         "created_at": datetime.now(UTC),
@@ -122,16 +122,16 @@ def test_conversation_entities_are_frozen() -> None:
         message.question = "mutated"  # type: ignore[misc]
 
 
-def test_conversation_owner_sub_stays_a_bare_str() -> None:
-    """Decision 7: ``owner_sub`` is NOT wrapped in a value object.
+def test_conversation_owner_user_id_stays_a_bare_str() -> None:
+    """Decision 7: ``owner_user_id`` is NOT wrapped in a value object.
 
     Pinned by a test because "we deliberately did not type this field" is the
     kind of decision a later reader undoes as an oversight.
     """
     for entity in (Conversation, ConversationMessage):
-        annotation = {f.name: f.type for f in dataclasses.fields(entity)}["owner_sub"]
+        annotation = {f.name: f.type for f in dataclasses.fields(entity)}["owner_user_id"]
         assert annotation in ("str", str), (
-            f"{entity.__name__}.owner_sub must stay a bare str (Decision 7), got {annotation!r}"
+            f"{entity.__name__}.owner_user_id must stay a bare str (Decision 7), got {annotation!r}"
         )
 
 

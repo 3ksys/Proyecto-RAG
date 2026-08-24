@@ -17,7 +17,7 @@ WHY PROJECTION NARROWNESS IS TESTED BY FIELD NAME
 -------------------------------------------------
 It is a live security precedent, not style. ``ActiveSourceRef`` omits ``config``
 because ``config`` can hold an ``api_key`` for an ``openproject`` source. The
-conversation analogue is ``owner_sub``: an IdP subject identifies one real
+conversation analogue is ``owner_user_id``: an IdP subject identifies one real
 person across systems, and handing it back to a client both turns a listing into
 a directory of internal identifiers and gives anyone who finds ANY write path
 the exact literal string needed to satisfy the policy's WITH CHECK. Asserting on
@@ -246,11 +246,11 @@ def test_conversation_list_item_exposes_only_id_title_updated_at_message_count()
     )
 
 
-def test_conversation_projections_never_expose_owner_sub_or_org_id() -> None:
-    """Spec §Scenario: ninguna proyección expone owner_sub ni org_id."""
+def test_conversation_projections_never_expose_owner_user_id_or_org_id() -> None:
+    """Spec §Scenario: ninguna proyección expone owner_user_id ni org_id."""
     for projection in _ALL_PROJECTIONS:
         names = {f.name for f in dataclasses.fields(projection)}
-        leaked = names & {"owner_sub", "org_id"}
+        leaked = names & {"owner_user_id", "org_id"}
         assert not leaked, (
             f"{projection.__name__} exposes {sorted(leaked)} — an IdP subject identifies a "
             f"real person across systems and a tenant id is a fact the client must not "
@@ -417,7 +417,7 @@ def _a_conversation() -> object:
         id=ConversationId(_CONVERSATION),
         org_id=OrgId(_ORG),
         project_id=ProjectId(_PROJECT),
-        owner_sub=_OWNER,
+        owner_user_id=_OWNER,
         title="Onboarding",
         created_at=_A_DATETIME,
         updated_at=_A_DATETIME,
@@ -435,7 +435,7 @@ def _a_message() -> object:
     return ConversationMessage(
         id=ConversationMessageId(_MESSAGE),
         org_id=OrgId(_ORG),
-        owner_sub=_OWNER,
+        owner_user_id=_OWNER,
         conversation_id=ConversationId(_CONVERSATION),
         question="what is a chord?",
         created_at=_A_DATETIME,
@@ -605,7 +605,7 @@ def test_list_conversations_sql_counts_with_correlated_subquery_not_group_by() -
     What differs is the PLAN. Grouping has to aggregate EVERY conversation the
     owner has in the project before ``ORDER BY updated_at DESC LIMIT`` can be
     applied, discarding the ordering
-    ``ix_conversations_owner_activity (org_id, owner_sub, project_id,
+    ``ix_conversations_owner_activity (org_id, owner_user_id, project_id,
     updated_at DESC)`` already provides. With the subquery the planner can walk
     the index in order, cut at LIMIT, and count only the surviving rows.
 
@@ -883,7 +883,7 @@ async def test_insert_message_does_not_swallow_other_database_errors() -> None:
 
     A blanket ``except DBAPIError`` that returned a conflict would turn a
     connection failure, a WITH CHECK violation (RLS refusing a forged
-    ``owner_sub``) or a foreign-key error into a polite 409 — telling the caller
+    ``owner_user_id``) or a foreign-key error into a polite 409 — telling the caller
     "you clicked twice" when the truth is that the write was refused. 23514 is
     a check violation and MUST come out as itself.
     """

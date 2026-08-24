@@ -682,8 +682,15 @@ def test_require_uuid_canonicalizes_all_forms(raw_org_id: str, should_raise: boo
 
 
 async def test_missing_org_id_returns_401(app_url: str, sources_table: None) -> None:
-    """JWT payload without org_id → AuthenticationError (→ 401)."""
-    from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
+    """JWT payload without org_id → NO LONGER AuthenticationError (identity-authz-and-areas, D3).
+
+    Superseded expectation: `org_id` used to be a mandatory custom claim here.
+    identity-authz-and-areas retires that requirement (task 2.7) —
+    `org_id`/`project_ids`/`roles` are resolved from the database by
+    `get_current_claims` on every request and never trusted from the token.
+    See `tests/unit/test_oidc_adapter.py::test_missing_org_id_no_longer_rejected`
+    for the adapter-level test with full rationale.
+    """
     from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 
     class _FakeBlacklist:
@@ -711,8 +718,8 @@ async def test_missing_org_id_returns_401(app_url: str, sources_table: None) -> 
         "aud": "test",
     }
 
-    with pytest.raises(AuthenticationError):
-        adapter._build_claims(payload_no_org)
+    claims = adapter._build_claims(payload_no_org)
+    assert claims.org_id == ""
 
 
 async def test_valid_uuid_org_id_passes_gate(app_url: str, sources_table: None) -> None:
@@ -915,7 +922,7 @@ async def test_session_without_guc_sees_no_rows(
 # ---------------------------------------------------------------------------
 # conversation-domain-backend (lote #2b-1), task 3.6 — the THIRD GUC's R7 test
 #
-# ``app.current_user_sub`` is set with SET LOCAL semantics like the other two,
+# ``app.current_user_id`` is set with SET LOCAL semantics like the other two,
 # and this is the test that proves it. The precedent for the shape is
 # ``tests/integration/test_rls_multitenancy.py::
 # test_guc_does_not_leak_across_pooled_connections`` (the one
@@ -926,7 +933,7 @@ async def test_session_without_guc_sees_no_rows(
 #
 # WHY IT MATTERS MORE FOR THIS GUC THAN FOR THE OTHER TWO: a leaked
 # ``app.current_org_id`` shows another TENANT's rows, which every tenancy test
-# in the suite is already looking for. A leaked ``app.current_user_sub`` shows
+# in the suite is already looking for. A leaked ``app.current_user_id`` shows
 # another PERSON's conversations INSIDE the caller's own organization — the org
 # axis still agrees, so no existing test would notice.
 #
@@ -953,7 +960,7 @@ async def test_user_sub_guc_does_not_leak_across_pooled_connections(
     """
     org_id = guc_test_seed["org_id"]
     project_id = guc_test_seed["project_id"]
-    owner_sub = f"auth0|leak-probe-{uuid.uuid4()}"
+    owner_user_id = f"auth0|leak-probe-{uuid.uuid4()}"
     conversation_id = str(uuid.uuid4())
 
     owner_engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
@@ -962,25 +969,25 @@ async def test_user_sub_guc_does_not_leak_across_pooled_connections(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
         )
         await conn.execute(
-            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
         )
         await conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, project_id, owner_sub, title) "
+                "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
                 "VALUES (:id, :org, :proj, :sub, :title)"
             ),
             {
                 "id": conversation_id,
                 "org": org_id,
                 "proj": project_id,
-                "sub": owner_sub,
+                "sub": owner_user_id,
                 "title": "leak probe",
             },
         )
     await owner_engine.dispose()
 
     claims = Claims(
-        sub=owner_sub,
+        sub=owner_user_id,
         org_id=org_id,
         project_ids=(project_id,),
         roles={project_id: "analyst"},
@@ -1002,14 +1009,14 @@ async def test_user_sub_guc_does_not_leak_across_pooled_connections(
     # txn-2 on the SAME physical connection, no GUCs at all.
     async with app_conn.begin():
         leaked = (
-            await app_conn.execute(sa.text("SELECT current_setting('app.current_user_sub', true)"))
+            await app_conn.execute(sa.text("SELECT current_setting('app.current_user_id', true)"))
         ).scalar_one()
         count_after = (
             await app_conn.execute(sa.text("SELECT count(*) FROM conversations"))
         ).scalar_one()
 
     assert leaked in (None, ""), (
-        f"app.current_user_sub survived the transaction boundary: {leaked!r}. That is a global "
+        f"app.current_user_id survived the transaction boundary: {leaked!r}. That is a global "
         "SET, not SET LOCAL, and it hands the next request the previous caller's identity."
     )
     assert count_after == 0, (

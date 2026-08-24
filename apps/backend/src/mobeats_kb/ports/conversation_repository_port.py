@@ -48,7 +48,7 @@ live security precedent, not a style preference: ``ActiveSourceRef`` omits
 ===================  =========================================================
 Field                Rule and reason
 ===================  =========================================================
-``owner_sub``        NEVER, in any projection or response model. It is the OIDC
+``owner_user_id``        NEVER, in any projection or response model. It is the OIDC
                      subject of a real person: a stable, issuer-scoped
                      identifier. Emitting it turns a conversation list into a
                      directory of internal identifiers, lets a client correlate
@@ -71,7 +71,7 @@ The whole entity     Never returned from a read. It carries both fields above,
 ===================  =========================================================
 
 None of these reach an OpenTelemetry span either — a span leaves the process, so
-``owner_sub`` is barred there for the same reason.
+``owner_user_id`` is barred there for the same reason.
 """
 
 from __future__ import annotations
@@ -263,7 +263,7 @@ class ConversationRepositoryPort(abc.ABC):
     THE LIFECYCLE CONTRACT, ONCE HERE AND REPEATED IN EVERY METHOD DOCSTRING:
     every method runs INSIDE AN ALREADY-OPEN TRANSACTION whose tenant GUCs
     (``app.current_org_id``, ``app.current_project_ids``,
-    ``app.current_user_sub``) were already set by the caller. THE CALLER OWNS
+    ``app.current_user_id``) were already set by the caller. THE CALLER OWNS
     THE TRANSACTION LIFECYCLE. An implementation NEVER commits, NEVER rolls
     back, and NEVER sets a GUC itself — if an adapter assembled the GUC, tenant
     isolation would stop being a property of the composition root and start
@@ -311,7 +311,7 @@ class ConversationRepositoryPort(abc.ABC):
         being echoed from the caller's string (RISK-001).
 
         The INSERT is subject to the policy's WITH CHECK on BOTH axes, so a row
-        whose ``org_id`` or ``owner_sub`` disagrees with the GUCs is rejected by
+        whose ``org_id`` or ``owner_user_id`` disagrees with the GUCs is rejected by
         the database rather than by a convention.
         """
 
@@ -364,7 +364,7 @@ class ConversationRepositoryPort(abc.ABC):
         Returns:
             ``True`` when a row matched. ``False`` is UNREACHABLE by
             construction — the three-column foreign key guarantees a parent with
-            our own ``(id, org_id, owner_sub)``, and that tuple is visible under
+            our own ``(id, org_id, owner_user_id)``, and that tuple is visible under
             our own policy — so the caller MUST treat it as an assertion, not a
             control-flow branch. If it ever happens, an invariant is broken and
             it must fail loudly rather than degrade.
@@ -378,7 +378,7 @@ class ConversationRepositoryPort(abc.ABC):
         set; the caller owns the transaction lifecycle.
 
         Ordered by ``updated_at DESC`` — the tuple the
-        ``(org_id, owner_sub, project_id, updated_at DESC)`` index exists for.
+        ``(org_id, owner_user_id, project_id, updated_at DESC)`` index exists for.
         Never returns entities, and never a row of another person or another
         organization: that is enforced by the policy, not by the WHERE clause
         alone.

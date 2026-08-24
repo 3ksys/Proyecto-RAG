@@ -3,7 +3,7 @@
 Spec: conversation-persistence
   §aislamiento-por-organizacion-y-por-persona-verificado-por-comportamiento
   §fk-compuesta-de-tres-columnas-cierra-los-dos-ejes
-  §guc-app-current-user-sub-aterriza-con-politica-que-lo-consume
+  §guc-app-current-user-id-aterriza-con-politica-que-lo-consume
   §updated-at-por-trigger-mas-touch-explicito-del-padre
   §turno-persistido-conserva-los-dos-campos-de-confianza-y-admite-respuesta-nula
   §puerto-de-conversacion-corre-dentro-de-transaccion-ajena (the RETURNING half)
@@ -216,9 +216,9 @@ async def owner_conn(
 # ---------------------------------------------------------------------------
 
 
-def _claims(org_id: str, owner_sub: str, project_id: str) -> Claims:
+def _claims(org_id: str, owner_user_id: str, project_id: str) -> Claims:
     return Claims(
-        sub=owner_sub,
+        sub=owner_user_id,
         org_id=org_id,
         project_ids=(project_id,),
         roles={project_id: "analyst"},
@@ -227,21 +227,21 @@ def _claims(org_id: str, owner_sub: str, project_id: str) -> Claims:
     )
 
 
-async def _set_gucs(conn: AsyncConnection, org_id: str, owner_sub: str | None) -> None:
+async def _set_gucs(conn: AsyncConnection, org_id: str, owner_user_id: str | None) -> None:
     """Set the isolation GUCs directly, so a test can omit or blank the user axis."""
     await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id})
-    if owner_sub is not None:
+    if owner_user_id is not None:
         await conn.execute(
-            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
         )
 
 
-def _a_conversation(org_id: str, project_id: str, owner_sub: str, title: str) -> Conversation:
+def _a_conversation(org_id: str, project_id: str, owner_user_id: str, title: str) -> Conversation:
     return Conversation(
         id=ConversationId.generate(),
         org_id=OrgId(org_id),
         project_id=ProjectId(project_id),
-        owner_sub=owner_sub,
+        owner_user_id=owner_user_id,
         title=title,
         created_at=_A_STAMP,
         updated_at=_A_STAMP,
@@ -250,7 +250,7 @@ def _a_conversation(org_id: str, project_id: str, owner_sub: str, title: str) ->
 
 def _a_message(
     org_id: str,
-    owner_sub: str,
+    owner_user_id: str,
     conversation_id: str,
     question: str = "what is a chord?",
     answer: str | None = "a set of notes",
@@ -262,7 +262,7 @@ def _a_message(
     return ConversationMessage(
         id=ConversationMessageId.generate(),
         org_id=OrgId(org_id),
-        owner_sub=owner_sub,
+        owner_user_id=owner_user_id,
         conversation_id=ConversationId(conversation_id),
         question=question,
         created_at=_A_STAMP,
@@ -275,27 +275,27 @@ def _a_message(
 
 
 async def _seed_conversation(
-    conn: AsyncConnection, org_id: str, project_id: str, owner_sub: str, title: str
+    conn: AsyncConnection, org_id: str, project_id: str, owner_user_id: str, title: str
 ) -> str:
     """Insert one conversation through the SHIPPED adapter and return its canonical id."""
     repo = PostgresConversationRepository(conn)
-    return await repo.insert_conversation(_a_conversation(org_id, project_id, owner_sub, title))
+    return await repo.insert_conversation(_a_conversation(org_id, project_id, owner_user_id, title))
 
 
 async def _raw_insert_turn(
-    conn: AsyncConnection, org_id: str, owner_sub: str, conversation_id: str, turn_index: int
+    conn: AsyncConnection, org_id: str, owner_user_id: str, conversation_id: str, turn_index: int
 ) -> None:
     """Insert a turn at an EXPLICIT ``turn_index``, bypassing the adapter's aggregate."""
     await conn.execute(
         sa.text(
             "INSERT INTO conversation_messages "
-            "(id, org_id, owner_sub, conversation_id, turn_index, question) "
+            "(id, org_id, owner_user_id, conversation_id, turn_index, question) "
             "VALUES (:id, :org, :sub, :cid, :idx, 'raw seeded turn')"
         ),
         {
             "id": str(uuid.uuid4()),
             "org": org_id,
-            "sub": owner_sub,
+            "sub": owner_user_id,
             "cid": conversation_id,
             "idx": turn_index,
         },
@@ -344,12 +344,12 @@ async def test_owner_a_cannot_read_owner_b_conversation_or_messages_same_org(
     THE negative of this change. Owner A is handed owner B's EXACT conversation
     id and message id — the "guess the id" case, not a browsing case — inside the
     SAME organization and the SAME project, so ``org_id`` agrees and only
-    ``owner_sub`` can refuse. Drop the ``owner_sub`` term from either policy and
+    ``owner_user_id`` can refuse. Drop the ``owner_user_id`` term from either policy and
     this test returns a row.
 
     The CHILD is asserted separately from the parent on purpose: the parent can
     stay hidden while the child leaks the whole transcript, and that asymmetry is
-    the reason ``owner_sub`` is denormalized onto every turn.
+    the reason ``owner_user_id`` is denormalized onto every turn.
     """
     async with app_conn.begin():
         await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_B, PROJECT_A1))
@@ -380,11 +380,11 @@ async def test_owner_a_cannot_read_owner_b_conversation_or_messages_same_org(
 
     assert parent_rows == [], (
         f"owner A read owner B's conversation row inside the same organization: {parent_rows!r}. "
-        "The conversations policy lost its owner_sub term."
+        "The conversations policy lost its owner_user_id term."
     )
     assert child_rows == [], (
         f"owner A read owner B's TURN inside the same organization: {child_rows!r}. The "
-        "conversation_messages policy lost its owner_sub term."
+        "conversation_messages policy lost its owner_user_id term."
     )
     assert via_adapter is None, (
         "the adapter must report the foreign conversation as absent, so the router answers 404 "
@@ -404,8 +404,8 @@ async def test_owner_a_cannot_delete_owner_b_conversation_or_messages_same_org(
 
     Mirrors ``test_owner_a_cannot_read_owner_b_conversation_or_messages_same_org``'s
     fixture shape: owner B's EXACT conversation and message ids, inside the
-    SAME organization and the SAME project, so only ``owner_sub`` can refuse
-    the ``DELETE``. Drop the ``owner_sub`` term from either policy
+    SAME organization and the SAME project, so only ``owner_user_id`` can refuse
+    the ``DELETE``. Drop the ``owner_user_id`` term from either policy
     (MUTATION M4) and this test destroys B's row instead of leaving it
     untouched.
     """
@@ -430,12 +430,12 @@ async def test_owner_a_cannot_delete_owner_b_conversation_or_messages_same_org(
     assert parent_result.rowcount == 0, (
         f"owner A deleted owner B's conversation inside the same organization "
         f"({parent_result.rowcount} row(s) affected). The conversations policy lost its "
-        f"owner_sub term."
+        f"owner_user_id term."
     )
     assert child_result.rowcount == 0, (
         f"owner A deleted owner B's TURN inside the same organization "
         f"({child_result.rowcount} row(s) affected). The conversation_messages policy lost "
-        f"its owner_sub term."
+        f"its owner_user_id term."
     )
 
     async with app_conn.begin():
@@ -542,7 +542,7 @@ async def test_child_delete_by_conversation_id_is_not_project_scoped(
         # Same owner, but the claims/GUC context now names a DIFFERENT project
         # (proj-2) — deliberately not consulted by this raw statement, because
         # conversation_messages HAS no project_id column to filter on. RLS
-        # only closes org_id + owner_sub, so the "wrong project" intent
+        # only closes org_id + owner_user_id, so the "wrong project" intent
         # changes nothing about what the DELETE matches.
         await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A2))
         result = await app_conn.execute(
@@ -569,13 +569,13 @@ async def test_child_delete_by_conversation_id_is_not_project_scoped(
     assert surviving == 3, "the ROLLBACK must have prevented any of this from committing"
 
 
-async def test_insert_with_foreign_owner_sub_rejected_by_with_check(
+async def test_insert_with_foreign_owner_user_id_rejected_by_with_check(
     app_conn: AsyncConnection,
 ) -> None:
-    """spec §Scenario: INSERT con owner_sub ajeno rechazado por WITH CHECK.
+    """spec §Scenario: INSERT con owner_user_id ajeno rechazado por WITH CHECK.
 
     The GUCs say owner A; the row claims owner B. PostgreSQL refuses it. This is
-    what makes ``owner_sub`` unforgeable from the application side: even a router
+    what makes ``owner_user_id`` unforgeable from the application side: even a router
     bug that took the owner from a request body could not write a row for
     somebody else.
     """
@@ -627,10 +627,10 @@ async def test_conversations_with_empty_user_sub_guc_returns_zero_rows(
     """spec §Scenario: GUC de usuario VACÍO ⇒ 0 filas.
 
     Distinct from the missing case, and the reason ``NULLIF`` guards the
-    ``owner_sub`` axis too even though ``text`` has no cast to blow up:
-    ``owner_sub = ''`` would MATCH a row whose owner really was the empty string,
-    while ``owner_sub = NULL`` is false for every row. The column's
-    ``CHECK (owner_sub <> '')`` shuts the same door from the other side.
+    ``owner_user_id`` axis too even though ``text`` has no cast to blow up:
+    ``owner_user_id = ''`` would MATCH a row whose owner really was the empty string,
+    while ``owner_user_id = NULL`` is false for every row. The column's
+    ``CHECK (owner_user_id <> '')`` shuts the same door from the other side.
     """
     async with owner_conn.begin():
         await _set_gucs(owner_conn, ORG_A, OWNER_A)
@@ -648,7 +648,7 @@ async def test_conversations_with_empty_user_sub_guc_returns_zero_rows(
 # ---------------------------------------------------------------------------
 
 
-async def test_composite_fk_prevents_message_with_foreign_owner_sub(
+async def test_composite_fk_prevents_message_with_foreign_owner_user_id(
     owner_conn: AsyncConnection,
 ) -> None:
     """spec §fk-compuesta-de-tres-columnas-cierra-los-dos-ejes (person axis).
@@ -668,7 +668,7 @@ async def test_composite_fk_prevents_message_with_foreign_owner_sub(
             await _raw_insert_turn(owner_conn, ORG_A, OWNER_B, conversation_id, 0)
 
     assert "foreign key" in str(excinfo.value).lower(), (
-        f"the composite FK must refuse a turn whose owner_sub differs from its parent's — RLS is "
+        f"the composite FK must refuse a turn whose owner_user_id differs from its parent's — RLS is "
         f"bypassed for this role, so nothing else could have caught it. Got: {excinfo.value}"
     )
 
@@ -677,7 +677,7 @@ async def test_composite_fk_prevents_cross_tenant_message(owner_conn: AsyncConne
     """spec §fk-compuesta-de-tres-columnas-cierra-los-dos-ejes (org axis).
 
     Same shape, different column: the turn claims org B while its parent lives in
-    org A. ``(conversation_id, org_id, owner_sub)`` must match the parent tuple
+    org A. ``(conversation_id, org_id, owner_user_id)`` must match the parent tuple
     exactly, so a turn cannot be re-homed into another tenant.
     """
     async with owner_conn.begin():
@@ -725,14 +725,14 @@ async def test_duplicate_turn_index_rejected_by_unique_constraint(
     )
 
 
-async def test_current_user_sub_guc_is_consumed_by_at_least_one_policy(
+async def test_current_user_id_guc_is_consumed_by_at_least_one_policy(
     owner_conn: AsyncConnection,
 ) -> None:
     """spec §Scenario: el GUC nuevo no queda decorativo (design D7).
 
     Asked from the GUC's side, over the WHOLE policy catalogue rather than over
     the two conversation policies: does ANY policy anywhere read
-    ``app.current_user_sub``? The precedent this guards against is
+    ``app.current_user_id``? The precedent this guards against is
     ``app.current_project_ids``, which is set on every single request and which
     NO policy consumes — a GUC nobody reads looks like isolation and is
     decoration.
@@ -741,15 +741,15 @@ async def test_current_user_sub_guc_is_consumed_by_at_least_one_policy(
         await owner_conn.execute(
             sa.text(
                 "SELECT tablename, policyname FROM pg_policies "
-                "WHERE coalesce(qual, '') LIKE '%app.current_user_sub%' "
-                "   OR coalesce(with_check, '') LIKE '%app.current_user_sub%'"
+                "WHERE coalesce(qual, '') LIKE '%app.current_user_id%' "
+                "   OR coalesce(with_check, '') LIKE '%app.current_user_id%'"
             )
         )
     ).fetchall()
 
     tables = {row[0] for row in rows}
     assert rows, (
-        "NO policy consumes app.current_user_sub. The GUC is decorative, exactly like "
+        "NO policy consumes app.current_user_id. The GUC is decorative, exactly like "
         "app.current_project_ids, and per-person isolation is not actually enforced."
     )
     assert {"conversations", "conversation_messages"} <= tables, (
@@ -996,7 +996,7 @@ async def test_insert_conversation_returns_id_from_returning_clause(
         id=ConversationId(non_canonical),
         org_id=OrgId(ORG_A),
         project_id=ProjectId(PROJECT_A1),
-        owner_sub=OWNER_A,
+        owner_user_id=OWNER_A,
         title="returning clause",
         created_at=_A_STAMP,
         updated_at=_A_STAMP,
@@ -1141,7 +1141,7 @@ async def test_list_conversations_plan_scans_activity_index_without_aggregate_no
         )
         await owner_conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, project_id, owner_sub, title, updated_at) "
+                "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title, updated_at) "
                 "SELECT gen_random_uuid(), :org, :proj, :sub, 'plan row ' || g, "
                 "now() - (g || ' minutes')::interval "
                 "FROM generate_series(1, :n) AS g"
@@ -1197,3 +1197,58 @@ async def test_list_conversations_plan_scans_activity_index_without_aggregate_no
         f"{node_types!r} with index names "
         f"{[n.get('Index Name') for n in chain if 'Index Name' in n]!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# identity-authz-and-areas — S1a rename (D9): owner_user_id -> owner_user_id,
+# app.current_user_id -> app.current_user_id. RED before the rename migration
+# lands: `owner_user_id` still exists and `owner_user_id` does not, so the first
+# assertion fails against the CURRENT schema.
+# ---------------------------------------------------------------------------
+
+
+async def test_conversations_column_is_owner_user_id_not_owner_user_id(
+    owner_conn: AsyncConnection,
+) -> None:
+    """`conversations`/`conversation_messages` MUST expose `owner_user_id`, not `owner_user_id`.
+
+    The rename is a column RENAME, not a drop+add: same data, new name. Reading
+    `information_schema.columns` (not the policy text) is what makes this a
+    behavioural assertion about the shipped schema rather than a reading of the
+    migration source.
+    """
+    rows = (
+        await owner_conn.execute(
+            sa.text(
+                "SELECT table_name, column_name FROM information_schema.columns "
+                "WHERE table_name IN ('conversations', 'conversation_messages') "
+                "AND column_name IN ('owner_user_id', 'owner_user_id')"
+            )
+        )
+    ).all()
+    columns_by_table: dict[str, set[str]] = {}
+    for table_name, column_name in rows:
+        columns_by_table.setdefault(table_name, set()).add(column_name)
+
+    for table in ("conversations", "conversation_messages"):
+        assert columns_by_table.get(table) == {"owner_user_id"}, (
+            f"{table} MUST have exactly `owner_user_id`, not `owner_user_id` — got "
+            f"{columns_by_table.get(table)!r}"
+        )
+
+
+async def test_set_tenant_guc_sets_current_user_id_as_set_local(
+    app_conn: AsyncConnection,
+) -> None:
+    """`set_tenant_guc` MUST set `app.current_user_id`, not `app.current_user_id`.
+
+    D9 renames the third GUC in the same migration that renames the column
+    (§1.1 of design.md). This fails against the current adapter because it
+    still sets `app.current_user_id`.
+    """
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
+        value = (
+            await app_conn.execute(sa.text("SELECT current_setting('app.current_user_id', true)"))
+        ).scalar_one()
+    assert value == OWNER_A
