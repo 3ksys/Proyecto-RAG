@@ -230,7 +230,15 @@ describe("sortSources — sorts Tipo and Estado by the visible label, not the ra
     ]);
   });
 
-  it("test_sort_sources_orders_type_by_its_visible_label", () => {
+  it("test_sort_sources_orders_type_in_the_expected_order_for_the_real_taxonomy", () => {
+    // Characterization only. This test CANNOT prove the sort uses the label: for
+    // the closed 5-value SourceType set the enum order and the label order are
+    // identical (google_drive/Google Drive < manual/Manual < openproject/
+    // OpenProject < transcript/Transcript < video/Video — g < m < o < t < v in
+    // both), so no fixture drawn from real data discriminates
+    // `typeLabel(a.type)` from `a.type`. The next test does, via the injected
+    // resolver. Keeping both: this one pins what users actually see today, that
+    // one pins the contract.
     const sources = [
       buildSource({ id: "1", name: "Doc video", type: "video" }),
       buildSource({ id: "2", name: "Doc drive", type: "google_drive" }),
@@ -241,6 +249,30 @@ describe("sortSources — sorts Tipo and Estado by the visible label, not the ra
       "Doc drive", // Google Drive
       "Doc manual", // Manual
       "Doc video", // Video
+    ]);
+  });
+
+  it("test_sort_sources_orders_type_by_its_visible_label", () => {
+    // The resolvers are INJECTED, which is what makes the contract testable at
+    // all: this one maps the enum to labels whose alphabetical order is the
+    // INVERSE of the enum keys' (google_drive -> "Zeta", video -> "Alfa"), so
+    // sorting by label and sorting by raw enum give opposite results and only
+    // the label-based implementation passes. `status` diverges on real data, but
+    // `type` never can, so the seam is the only place this MUST is provable.
+    const invertedLabels = {
+      ...LABELS,
+      typeLabel: (type: SourceSummary["type"]) =>
+        type === "google_drive" ? "Zeta" : type === "video" ? "Alfa" : type,
+    };
+    const sources = [
+      buildSource({ id: "1", name: "Doc drive", type: "google_drive" }),
+      buildSource({ id: "2", name: "Doc video", type: "video" }),
+    ];
+
+    // By raw enum this would be ["Doc drive", "Doc video"] (google_drive < video).
+    expect(names(sortSources(sources, "type", "asc", invertedLabels))).toEqual([
+      "Doc video", // Alfa
+      "Doc drive", // Zeta
     ]);
   });
 });

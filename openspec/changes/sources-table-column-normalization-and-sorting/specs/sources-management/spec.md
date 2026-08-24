@@ -224,6 +224,17 @@ enum: el usuario ve "Transcripción pendiente", no `pending_transcription`, y lo
 coinciden (`completed, failed, pending_transcription, processing, queued` vs `Completado, En cola,
 Fallido, Procesando, Transcripción pendiente`).
 
+Ese ejemplo justifica la mitad de `Estado`, no la de `Tipo`, y la diferencia importa para poder
+verificar el MUST. Para el conjunto CERRADO de 5 valores de `SourceType`, el orden por enum y el
+orden por label son **idénticos** (`google_drive`/Google Drive < `manual`/Manual <
+`openproject`/OpenProject < `transcript`/Transcript < `video`/Video — `g < m < o < t < v` en los
+dos), así que NINGÚN fixture tomado de datos reales puede distinguir una implementación que ordena
+por label de una que ordena por el enum crudo. Por eso los resolvers de label MUST seguir siendo
+**inyectados** (`SourceLabelResolvers`): esa costura es el único lugar donde la mitad de `Tipo` de
+este requirement es demostrable, inyectando un mapeo cuyo orden de labels invierta el del enum.
+Un test que use los labels reales para `Tipo` es caracterización, no verificación, y su nombre no
+debe afirmar lo contrario.
+
 #### Scenario: un valor acentuado que una comparación naive ubicaría mal
 
 - **GIVEN** filas nombradas `"Zapato"` y `"Ábaco"`
@@ -232,6 +243,17 @@ Fallido, Procesando, Transcripción pendiente`).
 - **AND** `"Zapato" < "Ábaco"` es `true` por code point, así que el orden correcto sólo puede venir
   del collator
 - _Verificación vitest:_ `test_sort_sources_orders_accented_names_by_es_locale_not_code_point`
+
+#### Scenario: `Tipo` ordena por el label que devuelve el resolver, no por el enum
+
+- **GIVEN** un resolver de labels inyectado que mapea `google_drive` a `"Zeta"` y `video` a `"Alfa"`
+- **WHEN** se ordena `Tipo` ascendente
+- **THEN** la fila `video` va primero y la `google_drive` segunda
+- **AND** por enum crudo el orden sería el inverso (`google_drive < video`), así que sólo la
+  implementación basada en el label pasa
+- _Verificación vitest:_ `test_sort_sources_orders_type_by_its_visible_label` (el caso con datos
+  reales vive aparte, como `test_sort_sources_orders_type_in_the_expected_order_for_the_real_taxonomy`,
+  y es caracterización: no puede fallar si la implementación vuelve al enum crudo)
 
 #### Scenario: nulls-last en las dos direcciones
 
