@@ -2,6 +2,9 @@
 
 > Trazabilidad: `design.md` §7 refinamiento 2 (GET /me adelantado a S1), §7 S2 (copy de login).
 > D2/D3: el IdP ya no es fuente de permisos; `org_id`/`project_ids`/`roles` se leen de `GET /me`.
+> tasks.md 4.5 (S2, frontend): implementación real de logout puramente client-side, copy de
+> login/D6 y gate de `devAutoLogin` al perfil local — esta revisión del delta reemplaza las
+> notas "pendiente de implementación" de la versión anterior por el contrato ya implementado.
 
 ## MODIFIED Requirements
 
@@ -62,76 +65,102 @@ desarme una sesión sana.
 
 `lib/auth/oidc.ts` MUST exportar `logout()` que (1) llame `authStore.clear()` para limpiar token y
 claims del estado y de `sessionStorage`, y (2) redirija a la pantalla de logout del IdP SOLO cuando
-el IdP la publica/soporta. MUST NOT dejar restos del token en `sessionStorage` ni en
-`localStorage` tras el logout. MUST NOT llamar a ningún endpoint de revocación server-side propio
-del backend — no existe uno (ver más abajo).
+el issuer configurado tiene forma de Keycloak (`NEXT_PUBLIC_OIDC_ISSUER` contiene `/realms/`) — el
+único IdP de este código que publica `end_session_endpoint`. Contra cualquier otro issuer
+configurado (Google en producción; Cognito, mientras existió) `logout()` MUST limitarse a
+`clear()`, sin intentar `signoutRedirect()` ni llamar a ningún endpoint propio. MUST NOT dejar
+restos del token en `sessionStorage` ni en `localStorage` tras el logout. MUST NOT llamar a ningún
+endpoint de revocación server-side propio del backend — no existe uno (ver más abajo).
 
-**(Previamente: "invoque `UserManager.signoutRedirect()` para cerrar la sesión en Keycloak (SLO —
-Single Logout)". La implementación real de `logout()` (`lib/auth/oidc.ts:366-389`) ya era más
-matizada que ese enunciado — tiene una rama `NEXT_PUBLIC_COGNITO_DOMAIN` porque Cognito TAMPOCO
-publica `end_session_endpoint`, y llama a `manager.signoutRedirect()` únicamente en la rama
-"ninguno de los anteriores" (hoy, Keycloak local). Google, verificado contra
-`https://accounts.google.com/.well-known/openid-configuration` (identity-authz-and-areas §5),
-tampoco publica `end_session_endpoint` — el mismo problema que motivó la rama de Cognito. La forma
-EXACTA de la rama para Google (¿un tercer `if`? ¿colapsar las dos ramas de "IdP sin SLO propio" en
-una?) es una decisión de implementación que se toma en el batch de frontend (tasks.md 4.5,
-bloqueado sin el proyecto de Google Cloud del usuario) — este requirement fija el comportamiento
-OBSERVABLE (`clear()` siempre corre; nunca se cuelga ni revienta esperando una redirección que el
-IdP no puede servir), no la forma del código.)**
+**Por qué no hay llamada al backend:** `POST /auth/logout` y la blacklist de `jti` que revocaba
+fueron RETIRADOS por identity-authz-and-areas §5 [`jwt-revocation` §insercion-en-blacklist-con-ttl,
+`auth-integration-tests` §escenario-token-revocado-401]: los ID tokens de Google no traen `jti`
+estable, así que no hay clave de blacklist que insertar. Revocar una sesión server-side sigue
+siendo posible, pero ahora es exclusivamente una acción de ADMIN (`users.status='inactive'`,
+`users.tokens_valid_from`) — nunca algo que el botón de logout del propio usuario dispare. Llamar
+a la ruta vieja acá pegaría contra un 404.
 
-**(Previamente, además: "No se requiere llamar al endpoint `POST /logout` del backend en el MVP (la
-revocación del `jti` es best-effort...)" — la implementación real SÍ llama a ese endpoint hoy
-(`revokeAccessTokenServerSide()`, `lib/auth/oidc.ts:349-364`, best-effort, antes de `clear()`). Ese
-endpoint, `POST /auth/logout`, fue RETIRADO por identity-authz-and-areas §5 [`jwt-revocation`
-§insercion-en-blacklist-con-ttl, `auth-integration-tests` §escenario-token-revocado-401]: Google no
-emite `jti` estable, así que no hay clave de blacklist que insertar, y la revocación real ahora es
-una acción de ADMIN —`status`/`tokens_valid_from`— nunca algo que el botón de logout del propio
-usuario dispare. `revokeAccessTokenServerSide()` y su llamada deben ELIMINARSE en el batch de
-frontend — dejarla haría un `fetch` a una ruta 404, silenciada por el propio contrato best-effort de
-la función (no rompería nada visible), pero sería código muerto llamando a un endpoint que ya no
-existe.)**
+**Por qué no hay redirect de IdP contra Google:** Google no publica `end_session_endpoint`
+(verificado contra `https://accounts.google.com/.well-known/openid-configuration`), y
+`UserManager.signoutRedirect()` resuelve ese endpoint del discovery de OIDC — no puede funcionar
+sin uno. Intentarlo igual lanzaría una excepción tratando de construir una URL para un endpoint que
+no existe. Cognito tenía el mismo hueco (la rama específica de su hosted-UI que este delta
+reemplaza existía solo por eso) y ya está retirado.
+
+**Decisión de implementación resuelta (`oidc.ts::_isLocalKeycloakProfile`):** en vez de sondear el
+discovery document en tiempo de ejecución para decidir si el IdP soporta SLO, el gate es estático:
+`NEXT_PUBLIC_OIDC_ISSUER` con forma de URL de Keycloak (`/realms/` en la ruta) es la única señal
+usada, la misma que gatea `devAutoLogin` (ver el nuevo requirement más abajo). Es el mismo criterio
+por el que la revisión anterior de este delta dejaba la forma exacta de la rama sin resolver.
 
 #### Scenario: logout contra Keycloak local sigue usando signoutRedirect
 
-- **GIVEN** ningún dominio Cognito configurado (`NEXT_PUBLIC_COGNITO_DOMAIN` vacío) y el IdP
-  configurado es Keycloak local, que SÍ publica `end_session_endpoint`
+- **GIVEN** `NEXT_PUBLIC_OIDC_ISSUER` con forma de Keycloak (contiene `/realms/`), que SÍ publica
+  `end_session_endpoint`
 - **AND** `UserManager.signoutRedirect` mockeado, `authStore.clear` espiado
 - **WHEN** `await logout()`
 - **THEN** `authStore.clear` es llamado, y luego `UserManager.signoutRedirect` exactamente una vez
-- _Verificación vitest:_ `test_logout_calls_clear_then_signout_redirect` (test YA EXISTENTE, sin
-  cambios — sigue siendo el comportamiento correcto contra Keycloak local)
+- _Verificación vitest:_ `test_logout_calls_clear_then_signout_redirect`
+  (`describe("logout — local Keycloak (SLO still applies)")`)
 
 #### Scenario: logout ya no llama a POST /auth/logout (endpoint retirado)
 
-- **GIVEN** un usuario autenticado con un `accessToken` válido
+- **GIVEN** un usuario autenticado con un `accessToken` válido, en cualquier configuración de IdP
 - **WHEN** `await logout()`
-- **THEN** ningún `fetch` se dispara contra `/auth/logout` — la función
-  `revokeAccessTokenServerSide()` y su invocación fueron eliminadas
-- _Verificación vitest:_ pendiente de implementación en el batch de frontend (tasks.md 4.5,
-  bloqueado sin credencial de Google Cloud); el test existente
-  `describe("logout — revocación server-side del JTI")` (`oidc.test.ts:316`) queda OBSOLETO y debe
-  eliminarse en ese mismo batch, no antes — este delta lo señala para que no se pierda.
+- **THEN** ningún `fetch` se dispara contra `/auth/logout` — `revokeAccessTokenServerSide()` y su
+  invocación fueron eliminadas del código
+- _Verificación vitest:_ `never calls fetch, regardless of outcome`
+  (`describe("logout — no server-side revocation call exists anymore")`). El
+  `describe("logout — revocación server-side del JTI")` que asertaba la llamada vieja fue
+  eliminado en este mismo batch (una aserción de un `fetch` que ya no ocurre es peor que ningún
+  test — invita a que alguien la "arregle" reintroduciendo la llamada).
 
-#### Scenario: logout contra un IdP sin end_session_endpoint no revienta (Google)
+#### Scenario: logout contra un IdP sin end_session_endpoint no revienta (Google/producción)
 
-- **GIVEN** el IdP configurado no publica `end_session_endpoint` (el caso real de Google — mismo
-  síntoma que ya motivó la rama de Cognito hoy)
+- **GIVEN** `NEXT_PUBLIC_OIDC_ISSUER` SIN forma de Keycloak (p. ej. `https://accounts.google.com`,
+  o no configurado)
 - **AND** `authStore.clear` espiado
 - **WHEN** `await logout()`
-- **THEN** `authStore.clear` es llamado igual, y `logout()` no lanza ni cuelga esperando una
-  redirección que el IdP no puede servir
-- _Verificación vitest:_ pendiente de implementación en el batch de frontend (tasks.md 4.5,
-  bloqueado sin credencial de Google Cloud)
+- **THEN** `authStore.clear` es llamado igual, `manager.getUser()`/`signoutRedirect()` NUNCA se
+  invocan, y `logout()` no lanza ni cuelga esperando una redirección que el IdP no puede servir
+- _Verificación vitest:_ `clears the session and does not attempt signoutRedirect`,
+  `removes the token from sessionStorage`
+  (`describe("logout — Google/production (no end_session_endpoint)")`)
 
 ## ADDED Requirements
 
 ### Requirement: copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1
 
 `messages/{es,en}.json` MUST actualizar `loginWith` para referirse al IdP real (Google), en vez de
-Keycloak. `errorNoAccess` MUST describir el modelo post-S1: un admin crea la fila de usuario y le
-asigna un rol — no "una organización y un proyecto" (hay un solo org, D4). Los dos locales MUST
-actualizarse en el mismo cambio; una clave sin traducción degrada a next-intl mostrando la clave
-cruda en runtime.
+Keycloak.
+
+D6 tiene TRES formas de denegar acceso (no existe fila de `users` para el email, `inactive`, cero
+`project_ids`), pero el frontend solo puede distinguir DOS: `GET /me` que resuelve con éxito y dice
+`inactive` o `project_ids: []` (dos causas en `SetSessionResult.no_access.cause`, ver
+`authStore.ts`); la tercera causa (sin fila de `users`) se manifiesta como un 401 de `GET /me` en
+sí mismo — indistinguible desde el frontend de una falla transitoria de red/5xx/timeout, porque el
+401 no trae un discriminador en el cuerpo.
+
+En consecuencia, `messages/{es,en}.json` MUST tener TRES mensajes de "sin acceso", no uno
+colapsado y no tres específicos:
+- `errorInactiveAccount` — causa `inactive_status`. MUST nombrar la acción del operador
+  (reactivar la cuenta).
+- `errorNoProjectAccess` — causa `empty_project_ids`. MUST nombrar la acción del operador
+  (otorgar acceso a una colección).
+- `errorAccessCheckFailed` — cubre `me_request_failed` (red/5xx/timeout O la tercera causa de D6,
+  indistinguibles entre sí). MUST ser un genérico HONESTO: no debe prometer que reintentar
+  resolverá el problema (cierto solo para una de las dos causas que cubre) ni inventar una causa
+  específica que el frontend no puede confirmar.
+
+Escribir tres mensajes específicos (uno por causa real de D6) sería una MENTIRA DE COBERTURA: el
+tercero nunca podría mostrarse tal cual, porque el frontend no tiene forma de armarlo a partir de
+un 401 sin cuerpo.
+
+`errorNoAccess`, la clave única previa a este batch, MUST considerarse retirada — describía un
+modelo ("una organización y un proyecto") que dejó de ser cierto tras D4/S1, y colapsaba las dos
+causas distinguibles en un mensaje que no le decía al operador cuál de las dos acciones tomar. Los
+dos locales MUST actualizarse en el mismo cambio; una clave sin traducción degrada a next-intl
+mostrando la clave cruda en runtime.
 
 #### Scenario: loginWith ya no menciona Keycloak
 
@@ -140,9 +169,41 @@ cruda en runtime.
 - **THEN** ninguno de los dos menciona "Keycloak"
 - _Verificación vitest:_ `test_login_copy_no_longer_mentions_keycloak`
 
-#### Scenario: errorNoAccess describe el modelo de acceso post-S1
+#### Scenario: cada causa distinguible nombra la acción del operador
 
 - **GIVEN** los dos locales
-- **WHEN** se lee `errorNoAccess`
-- **THEN** el texto no afirma que se asigna "una organización" (falso tras D4/S1)
-- _Verificación vitest:_ `test_error_no_access_copy_reflects_post_s1_access_model`
+- **WHEN** se leen `errorInactiveAccount` y `errorNoProjectAccess`
+- **THEN** ninguno de los dos afirma que se asigna "una organización" (falso tras D4/S1), y cada
+  uno nombra una acción distinta (reactivar vs. otorgar acceso)
+- _Verificación vitest:_ `test_error_no_access_copy_reflects_post_s1_access_model`,
+  `names the operator action for each distinguishable cause`
+
+#### Scenario: el genérico honesto no promete un arreglo específico
+
+- **GIVEN** los dos locales
+- **WHEN** se lee `errorAccessCheckFailed`
+- **THEN** el texto no afirma que reintentar/volver a iniciar sesión resolverá el problema
+- _Verificación vitest:_ `the honest-generic message does not promise a specific fix`
+
+### Requirement: dev-auto-login-gateado-al-perfil-local
+
+`devAutoLogin()` (y su renovación, `devRenew()`) MUST negarse a ejecutar el password grant cuando
+el issuer configurado (`NEXT_PUBLIC_OIDC_ISSUER`) no tiene forma de Keycloak (`/realms/` en la
+URL), incluso si `NEXT_PUBLIC_DEV_AUTOLOGIN === "true"`. El gate MUST basarse en la forma del
+issuer, NO en `NODE_ENV` ni en un flag aislado: un build con el flag encendido por error mientras
+apunta a Google MUST seguir negándose, en cualquier entorno, no solo en los que `NODE_ENV` llama
+"production".
+
+#### Scenario: DEV_AUTOLOGIN=true no alcanza contra Google
+
+- **GIVEN** `NEXT_PUBLIC_DEV_AUTOLOGIN=true` y `NEXT_PUBLIC_OIDC_ISSUER` apuntando a Google
+- **WHEN** `devAutoLogin()`
+- **THEN** resuelve `false` SIN disparar ningún `fetch`
+- _Verificación vitest:_ `refuses to run — and never makes a network request — when pointed at Google`
+
+#### Scenario: DEV_AUTOLOGIN=true funciona contra Keycloak local
+
+- **GIVEN** `NEXT_PUBLIC_DEV_AUTOLOGIN=true` y `NEXT_PUBLIC_OIDC_ISSUER` con forma de Keycloak
+- **WHEN** `devAutoLogin()`
+- **THEN** intenta el password grant contra `${issuer}/protocol/openid-connect/token`
+- _Verificación vitest:_ `attempts the password grant when enabled against a Keycloak-shaped issuer`

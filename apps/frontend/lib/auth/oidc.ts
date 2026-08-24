@@ -22,34 +22,57 @@ import { authStore, type SetSessionResult } from "@/stores/authStore";
  * Codes carried to /login?error=<code>. The login page maps each one to a message,
  * so adding a code here without a message is a TYPE ERROR, not a blank screen.
  *
- * - no_access      : the token was fine and GET /me answered, but this identity has
- *                    no usable access (inactive, or active with zero project_ids —
- *                    see `SetSessionResult`'s `no_access` variant for the two
- *                    distinguishable causes). Post-S1 model (D4, single org): an
- *                    admin creates the user row and assigns a role. Nothing the
- *                    user themself can do.
- * - invalid_token  : the JWT itself is unreadable/expired (retrying/re-login may
- *                    work), OR GET /me itself failed (network/5xx/timeout) — grouped
- *                    with "retrying may work" rather than "no_access", since a
- *                    transient failure calling the backend says nothing about this
- *                    identity's actual access.
- * - callback_failed: the authorization-code exchange itself failed (invalid_grant,
- *                    redirect_uri mismatch, lost PKCE state).
+ * D6 has THREE ways to deny access (no `users` row for the email, `inactive`, zero
+ * `project_ids`), but the frontend can only tell TWO of them apart:
+ * - `inactive_account`   : GET /me succeeded and says `status !== 'active'`. Operator
+ *                          action: reactivate the user.
+ * - `no_project_access`  : GET /me succeeded, `status === 'active'`, `project_ids` is
+ *                          empty. Operator action: grant a `role_grants` row.
+ * - `access_check_failed`: GET /me itself FAILED (network, 5xx, timeout, OR a 401
+ *                          because no `users` row exists for this email at all — the
+ *                          third D6 cause). These are indistinguishable from here: a
+ *                          401 with no body discriminator looks identical to a
+ *                          transient outage. Rather than invent a specific message
+ *                          for a cause we cannot actually confirm, this is an HONEST
+ *                          GENERIC: "we could not confirm your access" — true in both
+ *                          cases, and it does not claim retrying will fix a "no
+ *                          account" situation it can't tell apart from a blip.
+ * - invalid_token        : the JWT itself is unreadable/expired — retrying/re-login
+ *                          may work (the token, not the identity, is the problem).
+ * - callback_failed      : the authorization-code exchange itself failed
+ *                          (invalid_grant, redirect_uri mismatch, lost PKCE state).
  */
-export type LoginErrorCode = "no_access" | "invalid_token" | "callback_failed";
+export type LoginErrorCode =
+  | "inactive_account"
+  | "no_project_access"
+  | "access_check_failed"
+  | "invalid_token"
+  | "callback_failed";
 
 type SetSessionFailure = Extract<SetSessionResult, { ok: false }>;
 
-const ERROR_CODE_BY_REASON: Record<SetSessionFailure["reason"], LoginErrorCode> = {
-  // The JWT is missing sub/jti/exp — an identity-shape problem, not an access
-  // decision (org_id/project_ids/roles no longer live on the token at all — see
-  // authStore.ts). Grouped with the other "the token itself is unusable" cases.
-  missing_claims: "invalid_token",
-  malformed_token: "invalid_token",
-  expired: "invalid_token",
-  no_access: "no_access",
-  me_request_failed: "invalid_token",
-};
+/**
+ * Derives the /login?error=<code> from WHY setSession refused the token/session.
+ *
+ * `no_access` needs its `cause` field to pick between the two distinguishable
+ * messages, which a flat `Record<reason, code>` map cannot express — hence a
+ * function instead of the lookup table this replaced.
+ */
+function errorCodeForFailure(failure: SetSessionFailure): LoginErrorCode {
+  switch (failure.reason) {
+    case "missing_claims":
+    case "malformed_token":
+    case "expired":
+      // The JWT itself is unusable — an identity-shape problem, not an access
+      // decision (org_id/project_ids/roles no longer live on the token at all,
+      // see authStore.ts).
+      return "invalid_token";
+    case "no_access":
+      return failure.cause === "inactive_status" ? "inactive_account" : "no_project_access";
+    case "me_request_failed":
+      return "access_check_failed";
+  }
+}
 
 /**
  * Logs WHY the token/session was refused and returns the code for the /login redirect.
@@ -70,14 +93,16 @@ function reportRejectedToken(failure: SetSessionFailure, origin: string): LoginE
       `GET /me resolved no usable access for this identity (cause: ${failure.cause}). ` +
       "An admin must create/activate the user row and grant a role.";
   } else if (failure.reason === "me_request_failed") {
-    detail = "GET /me failed (network/HTTP error) — session cleared, fail-closed.";
+    detail =
+      "GET /me failed (network/HTTP error, or no `users` row exists for this " +
+      "identity at all — indistinguishable from here) — session cleared, fail-closed.";
   } else {
     detail = `ID token rejected: ${failure.reason}.`;
   }
 
   console.error(`[auth] ${origin}: ${detail}`);
 
-  return ERROR_CODE_BY_REASON[failure.reason];
+  return errorCodeForFailure(failure);
 }
 
 // ---------------------------------------------------------------------------
@@ -148,8 +173,34 @@ export async function login(): Promise<void> {
 let _devRefreshToken: string | null = null;
 let _devRenewTimer: ReturnType<typeof setTimeout> | null = null;
 
+/**
+ * True when the configured OIDC issuer is shaped like a Keycloak realm URL — local
+ * dev's IdP, and the only one that still supports a password grant / RP-initiated
+ * logout in this codebase. False for Google (`accounts.google.com`) and for the
+ * retired Cognito user pool.
+ *
+ * Two things are gated on this rather than a bare `NODE_ENV`/env-flag check —
+ * "gate on what the issuer actually is", not "gate on which build this happens to
+ * be":
+ * - `devAutoLogin`'s password grant only exists on Keycloak's Direct Access Grants
+ *   route (`${issuer}/protocol/openid-connect/token`, see `_devTokenRequest` below).
+ *   `NEXT_PUBLIC_DEV_AUTOLOGIN` alone is not enough: a build wrongly flipped to
+ *   `true` while pointed at Google should still refuse to run the bypass, in ANY
+ *   environment, not only ones NODE_ENV happens to call "production".
+ * - `logout()`'s RP-initiated SLO (`signoutRedirect`) resolves `end_session_endpoint`
+ *   from OIDC discovery metadata. Google publishes none (verified against
+ *   `https://accounts.google.com/.well-known/openid-configuration` —
+ *   identity-authz-and-areas), so calling it there would throw trying to build a
+ *   URL for an endpoint that doesn't exist. Keycloak's realm-shaped issuer is the
+ *   one case known to publish one.
+ */
+function _isLocalKeycloakProfile(): boolean {
+  const issuer = process.env.NEXT_PUBLIC_OIDC_ISSUER ?? "";
+  return issuer.includes("/realms/");
+}
+
 function _isDevAutoLogin(): boolean {
-  return process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true";
+  return process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true" && _isLocalKeycloakProfile();
 }
 
 /**
@@ -315,72 +366,38 @@ export async function silentRenew(
 }
 
 // ---------------------------------------------------------------------------
-// logout — clears local state and redirects to the IdP logout
+// logout — purely client-side (identity-authz-and-areas §5)
 // ---------------------------------------------------------------------------
 
 /**
- * Logs out: clears authStore (memory + sessionStorage), then redirects to the IdP logout.
+ * Logs out: clears authStore (memory + sessionStorage). That is the WHOLE contract
+ * for every IdP except local Keycloak — no backend call, no IdP redirect.
  *
- * Cognito NO publica `end_session_endpoint` en su OIDC discovery → `signoutRedirect()` (que
- * lo resuelve del discovery) ROMPE contra Cognito. Cuando hay un hosted UI domain de Cognito
- * (NEXT_PUBLIC_COGNITO_DOMAIN, perfil AWS) usamos su endpoint propio:
- *   GET https://<domain>/logout?client_id=<id>&logout_uri=<origen>
- * El logout_uri (window.location.origin) DEBE estar en los logout_urls del app client
- * (ver cognito_logout_urls en dev.tfvars). Sin ese dominio (local / Keycloak) se usa el SLO
- * estándar via signoutRedirect.
+ * Why no backend call: `POST /auth/logout` and the `jti` blacklist it revoked were
+ * BOTH removed (identity-authz-and-areas §5) — Google ID tokens carry no stable
+ * `jti`, so there is no blacklist key to insert. Revoking a session server-side is
+ * still possible, but it is now exclusively an ADMIN action
+ * (`users.status='inactive'`, `users.tokens_valid_from`), never something the
+ * user's own logout button triggers. Calling the old route here would hit a 404.
+ *
+ * Why no IdP redirect for Google: Google publishes no `end_session_endpoint`
+ * (verified against `https://accounts.google.com/.well-known/openid-configuration`),
+ * and `UserManager.signoutRedirect()` resolves that endpoint from OIDC discovery —
+ * it cannot work without one. Cognito had the exact same gap (its hosted-UI-specific
+ * `/logout` branch this replaced existed only because of it) and is retired anyway.
+ *
+ * Local Keycloak is the ONE exception: it DOES publish `end_session_endpoint`, so
+ * `signoutRedirect()` (SLO — Single Logout) still runs there, gated by
+ * `_isLocalKeycloakProfile()` (see its docstring) rather than attempted
+ * unconditionally, which would throw against every other configured issuer.
  */
-/**
- * Avisa al backend para que revoque el `jti` del token actual (POST /auth/logout).
- *
- * Sin esto el logout es sólo client-side: se borra la sesión del navegador pero el access
- * token sigue siendo VÁLIDO hasta expirar, así que quien lo hubiera capturado puede
- * seguir usándolo. Esta llamada lo mete en la blacklist y la invalidación es inmediata.
- *
- * BEST-EFFORT a propósito: cualquier fallo se ignora. Si un backend caído abortara el
- * logout, un hipo del servidor dejaría al usuario atrapado con la sesión abierta — peor
- * que el comportamiento que esto reemplaza. Un 401 tampoco importa: significa que el
- * token ya estaba revocado o vencido, o sea que el objetivo ya está cumplido.
- *
- * Usa `fetch` directo y NO `apiClient` por dos razones: (1) apiClient reintenta los 401
- * con un silent renew, que en un logout es absurdo — refrescar el token que estás por
- * revocar; (2) `lib/api/client.ts` importa de este módulo, así que usarlo acá sería un
- * import circular.
- */
-async function revokeAccessTokenServerSide(): Promise<void> {
-  const token = authStore.getState().accessToken;
-  if (!token) {
-    return; // Sin token no hay jti que revocar, y el request saldría sin Authorization.
-  }
-
-  const baseUrl = process.env.NEXT_PUBLIC_API_URL ?? "";
-  try {
-    await fetch(`${baseUrl}/auth/logout`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-  } catch {
-    // Silenciado a propósito — ver el contrato best-effort arriba.
-  }
-}
-
 export async function logout(): Promise<void> {
-  // ANTES de clear(): la llamada necesita el token que clear() borra.
-  await revokeAccessTokenServerSide();
-
   authStore.getState().clear();
 
-  const cognitoDomain = process.env.NEXT_PUBLIC_COGNITO_DOMAIN ?? "";
-  if (cognitoDomain) {
-    const clientId = process.env.NEXT_PUBLIC_OIDC_CLIENT_ID ?? "";
-    const logoutUri = window.location.origin;
-    window.location.assign(
-      `https://${cognitoDomain}/logout?client_id=${encodeURIComponent(clientId)}` +
-        `&logout_uri=${encodeURIComponent(logoutUri)}`
-    );
+  if (!_isLocalKeycloakProfile()) {
     return;
   }
 
-  // Local / Keycloak: SLO estándar (resuelve end_session_endpoint del discovery).
   const manager = getUserManager();
   const user = await manager.getUser().catch(() => null);
   await manager.signoutRedirect(

@@ -195,15 +195,120 @@ Chain strategy: feature-branch-chain
   de S1 (fix de RISK-003, `require_iat` fail-closed en el resolver) y ya cubren exactamente este
   escenario contra `PostgresIdentityAdapter.resolve` directamente. Verificado corriendo ambos de
   nuevo contra el código de este batch: pasan sin cambios.
-- [ ] 4.5 Copy de login: `messages/es.json`/`en.json` claves `loginWith`, `errorNoAccess` — cubrir
-  los 3 denegados de D6. `devAutoLogin` gateado a Keycloak local; `.gitlab/ci/build.yml:79-81` +
-  values de Helm apuntan a Google. **Bloqueado sin credencial**: build args reales, consentimiento
-  y client OAuth requieren el proyecto de Google Cloud del usuario — se documenta como pendiente,
-  no se marca hecho. Spec delta escrito en este batch (`frontend-auth`, requirement
-  `logout-limpia-token-y-revoca-sesion`) para que el batch de frontend tenga el contrato ya resuelto
-  cuando se desbloquee: `revokeAccessTokenServerSide()` (llama a `POST /auth/logout`, ya retirado)
-  debe eliminarse, y `logout()` necesita una rama para IdPs sin `end_session_endpoint` (Google, igual
-  que la rama Cognito que ya existe).
+- [ ] 4.5 Copy de login: `messages/es.json`/`en.json`. **NO marcada [x] a propósito** — el código,
+  los tests y el copy están HECHOS y verificados (ver abajo); el CI/Helm de esta misma tarea tiene
+  una mitad BLOQUEADA sin credencial (ver más abajo), así que la tarea completa no puede cerrarse.
+  `loginWith` → "Google" en los dos locales. `errorNoAccess` (clave única) RETIRADA: D6
+  tiene TRES denegados pero el frontend solo distingue DOS desde `GET /me` exitoso
+  (`inactive_status`, `empty_project_ids` — `authStore.ts`'s `SetSessionResult`); el tercero (sin
+  fila de `users`) llega como 401 de `/me`, indistinguible de una falla transitoria de red/5xx. Se
+  escribieron TRES claves, no una ni tres específicas: `errorInactiveAccount`,
+  `errorNoProjectAccess` (las dos causas distinguibles, cada una nombra la acción del operador) y
+  `errorAccessCheckFailed` (genérico HONESTO para la causa indistinguible — no promete que
+  reintentar arregla algo que en la mitad de los casos no se arregla reintentando).
+
+  **Brecha declarada, a propósito no cerrada en este batch:** la tercera causa de D6 (sin fila de
+  `users`) NO es distinguible desde el frontend hoy porque `GET /me` devuelve un 401 genérico sin
+  discriminador en el cuerpo (`api/dependencies/__init__.py` / el resolver de identidad no
+  diferencia "no existe" de cualquier otro 401). Hacerla distinguible exigiría que el backend
+  agregue un discriminador al problem-detail del 401 (p. ej. un `code` o `type` RFC7807) — un
+  cambio de contrato HTTP que toca `identity-provisioning`/`jwt-middleware`, no algo de frontend.
+  Es una decisión separada, deliberada, que NO se cuela en este batch — S2-backend (Fase 4) ya
+  está commiteado y no se reabre por esto.
+
+  Detalle completo y trazabilidad de tests en `specs/frontend-auth/spec.md` (requirement
+  `copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1`, reescrito en este batch).
+
+  `logout()` reescrito a **puramente client-side** (decisión del usuario, 2026-08-24, forzada
+  además por la ausencia de `end_session_endpoint` de Google):
+  `revokeAccessTokenServerSide()` y la rama de hosted-UI de Cognito ELIMINADAS;
+  `signoutRedirect()` (SLO) solo se intenta cuando `NEXT_PUBLIC_OIDC_ISSUER` tiene forma de
+  Keycloak (`_isLocalKeycloakProfile()`, gate estático por forma del issuer, no por
+  `NODE_ENV`/discovery en runtime) — contra Google lanzaría intentando resolver un endpoint que no
+  existe. `app/(auth)/logout/page.tsx` ajustado para navegar a `/login` explícitamente tras
+  `logout()`, porque esa ruta no está bajo `AuthGuard` y, sin la redirección de IdP que existía
+  antes, nada más movía al usuario de esa pantalla. Los ~10 tests afectados de
+  `oidc.test.ts` (describe "logout — revocación server-side del JTI" completo + describe "logout")
+  reescritos; el describe viejo se BORRÓ entero en vez de dejarlo en rojo (una aserción de un
+  `fetch` que ya no ocurre es peor que ningún test). `devAutoLogin`/`devRenew` gateados al mismo
+  criterio de perfil local (`_isLocalKeycloakProfile()`), no solo al flag
+  `NEXT_PUBLIC_DEV_AUTOLOGIN` — un build con el flag prendido por error contra Google se sigue
+  negando a ejecutar, en cualquier entorno.
+
+  **`.gitlab/ci/build.yml:79-81` — BLOQUEADO SIN CREDENCIAL, y la mitad bloqueada QUEDA
+  bloqueada**: build-args REALES de `build:frontend` actualizados a Google
+  (`NEXT_PUBLIC_OIDC_ISSUER=https://accounts.google.com`); `NEXT_PUBLIC_OIDC_CLIENT_ID` queda en
+  `"PENDING-GOOGLE-OAUTH-CLIENT-ID"` — un centinela deliberadamente NO creíble (no tiene forma de
+  Client ID real). El Client ID real se pide en Settings > CI/CD > Variables (precedencia sobre el
+  default del archivo), NUNCA editando este valor por un ID inventado. `NEXT_PUBLIC_COGNITO_DOMAIN`
+  RETIRADO de `build.yml` y `Dockerfile` (Cognito se da de baja; el logout puramente client-side no
+  necesita reemplazo). `frontend-deployment.yaml` — los 4 env de pod `NEXT_PUBLIC_*` (inertes en
+  runtime para un build standalone de Next.js) se ELIMINARON del template en vez de solo
+  comentarse; `.Values.frontend.env` queda como documentación pura, ya sin consumidor.
+
+  **`values-dev.yaml` (Helm) — NO se tocó de la misma forma que `build.yml`, y por una buena
+  razón: ver el hallazgo justo abajo.** El backend (`auth.*`) y la documentación
+  (`frontend.env`) se dejaron/revirtieron a Cognito ACTIVO; el trío de Google queda comentado,
+  pendiente, no aplicado.
+
+  **Hallazgo nuevo, no anticipado en el brief — encontrado y CORREGIDO en este mismo batch:**
+  wireando `auth.googleWorkspaceHd` (Helm → `GOOGLE_WORKSPACE_HD` en `configmaps.yaml`, para el
+  validador de arranque que Fase 4.2 ya agregó a `Settings`), la primera versión de este archivo
+  flippeaba `auth.issuer` del backend a Google en el mismo commit, con `googleWorkspaceHd` todavía
+  vacío. Esa combinación exacta hace que `Settings._require_google_workspace_hd_when_google_is_the_issuer`
+  (Fase 4.2) rechace construir `Settings` — el pod del api entero habría caído en
+  CrashLoopBackOff al aplicar ese `values-dev.yaml`, no solo "el login de Google no funciona". El
+  orquestador lo revisó y confirmó el riesgo: era además un estado PEOR que el que la propia
+  corrección de Fase 4.2 (el chequeo condicional de `hd`) existía para evitar — esa corrección se
+  hizo específicamente para que la rama siguiera mergeable a `dev` SIN esperar el Client ID.
+
+  **Corregido:** `values-dev.yaml` (backend `auth.*` Y la documentación `frontend.env`) revertido
+  a Cognito ACTIVO — la combinación que hoy arranca y loguea sin cambios. El trío de Google
+  (`issuer`/`jwksUri`/`audience`/`googleWorkspaceHd` del backend, `NEXT_PUBLIC_OIDC_ISSUER`/
+  `NEXT_PUBLIC_OIDC_CLIENT_ID` del frontend) queda COMENTADO junto a los valores activos, con una
+  nota de una línea: los cuatro valores del backend (y los dos del frontend) se descomentan EN EL
+  MISMO COMMIT — flipear el issuer solo, sin el dominio de Workspace, es precisamente la
+  combinación que tira el pod. Verificado con `helm template` contra ambos values files después
+  del revert: `values-dev.yaml` renderiza `OIDC_ISSUER`/`OIDC_AUDIENCE` de Cognito y
+  `GOOGLE_WORKSPACE_HD=""` (combinación seguro-arranca); `values.yaml` (perfil local) sigue en
+  Keycloak, sin tocar.
+
+  **Segunda corrección del orquestador, sobre `.gitlab/ci/build.yml`.** El batch dejó ese archivo
+  apuntando a Google con el Client ID centinela, argumentando que es un estado "degradado pero no
+  un outage" porque el backend sigue en Cognito intacto. La descripción es correcta; la conclusión
+  no. `NEXT_PUBLIC_OIDC_ISSUER` se hornea ahí y `OIDC_ISSUER` del api sale de `auth.issuer` de
+  `values-dev.yaml`: apuntar uno a Google mientras el otro valida Cognito manda a la persona a
+  Google, vuelve con un token de Google, y el api lo rechaza por issuer. **El login de `dev` queda
+  roto igual**, con las dos mitades "correctas" por separado — que es el mismo desenlace que las
+  dos correcciones anteriores existían para evitar, alcanzado por una tercera puerta.
+
+  El invariante es uno solo y ahora está escrito en los dos archivos: **frontend y backend tienen
+  que coincidir en el IdP, y se voltean JUNTOS en una sola edición.** `build.yml` vuelve a Cognito
+  (issuer + el Client ID real, que coincide con `auth.audience` de `values-dev.yaml`, que es contra
+  lo que el api valida el `aud`), con las dos líneas de Google comentadas al lado. Verificado con
+  `task ci:validate`: los 6 archivos OK — un yml roto corre 0 jobs y el pipeline se reporta verde.
+
+  Lo que queda BLOQUEADO es entonces **cinco valores en dos archivos, que se descomentan en el
+  mismo commit**: `auth.issuer`, `auth.jwksUri`, `auth.audience` y `auth.googleWorkspaceHd` en
+  `charts/mobeats-kb/values-dev.yaml`, más `NEXT_PUBLIC_OIDC_ISSUER` y `NEXT_PUBLIC_OIDC_CLIENT_ID`
+  en `.gitlab/ci/build.yml`. Faltan dos datos del mundo real: el Client ID de Google Cloud (pedido
+  a infraestructura de Tekiio, sin ETA) y el dominio de Workspace (candidato sin confirmar:
+  `mobeats.io` — NO se escribe en ningún archivo hasta que alguien lo confirme).
+
+  **Consecuencia de UX en `dev` (Cognito), verificada — no estaba declarada en ningún lado:** con
+  la rama de hosted-UI de Cognito ELIMINADA del `logout()` (task 4.5, más arriba), cerrar sesión en
+  la app deja intacta la sesión propia de Cognito (la cookie SSO del dominio hosted-UI,
+  `mobeats-kb-dev.auth.us-east-1.amazoncognito.com`) — `logout()` ya no llama a
+  `https://<domain>/logout`, solo limpia `authStore`/`sessionStorage` locales. Efecto observable en
+  `dev`: si la persona hace clic en "Cerrar sesión" y después en "Iniciar sesión" de nuevo,
+  `signinRedirect()` la manda al endpoint de autorización de Cognito, que ve la cookie de sesión
+  SSO todavía viva y **re-autentica en silencio a la misma persona, sin pedir credenciales**. No es
+  un bug de esta implementación — es la consecuencia esperada de que el logout sea puramente
+  client-side por decisión (no se revierte esa decisión acá); se documenta para que quien pruebe
+  logout en `dev` no lo reporte como "el logout no funciona". Desaparece solo cuando `dev` migre a
+  Google (Google tampoco publica `end_session_endpoint`, así que el mismo síntoma seguiría
+  aplicando ahí también — no es específico de Cognito).
+
 - [x] 4.6 Decisión resuelta: mail de invitación de D6 tras retirar Cognito → **ninguno** (el admin
   avisa por fuera; `pending` no lo necesita). Si el usuario pide SES después, es alcance nuevo.
   Nada que implementar — decisión ya tomada y registrada en `design.md` §11.

@@ -200,9 +200,13 @@ frontend:
     # ⚠️ NEXT_PUBLIC_* are INLINED into the client bundle at `next build` — they are NOT
     # read from runtime container env. Setting them here on a pre-built standalone image
     # has NO effect on client code. The CORRECT path (CI/B8): pass them as `--build-arg`
-    # to `docker build` so each environment gets its own image. These values document the
-    # in-cluster targets and are consumed by the Dockerfile ARG defaults; they are kept
-    # here as the source of truth for the build args, NOT as effective runtime env.
+    # to `docker build` so each environment gets its own image.
+    # identity-authz-and-areas S2 (tasks.md 4.5): `frontend-deployment.yaml` no longer
+    # reads this block at all (the pod-level NEXT_PUBLIC_* env entries it used to render
+    # were removed — they were dead weight, never re-read after image build). This
+    # object is kept PURELY AS DOCUMENTATION of what this environment's image was built
+    # with — the real build-args live in `.gitlab/ci/build.yml` (build:frontend), which
+    # these values MUST mirror by hand; nothing enforces the two staying in sync.
     NEXT_PUBLIC_API_URL: "http://mobeats-kb-api:8000"
     NEXT_PUBLIC_OIDC_ISSUER: "http://mobeats-kb-keycloak:8080/realms/mobeats"
     NEXT_PUBLIC_OIDC_CLIENT_ID: "mobeats-frontend"

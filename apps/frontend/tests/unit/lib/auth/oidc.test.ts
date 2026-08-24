@@ -106,6 +106,71 @@ describe("login", () => {
 });
 
 // ---------------------------------------------------------------------------
+// devAutoLogin — gated to the local Keycloak profile (identity-authz-and-areas
+// tasks.md 4.5), NOT a bare NODE_ENV/env-flag check: NEXT_PUBLIC_DEV_AUTOLOGIN=true
+// alone must not be enough to run the password grant when the app is pointed at
+// Google — the grant only exists on Keycloak's Direct Access Grants route anyway.
+// ---------------------------------------------------------------------------
+
+describe("devAutoLogin — gated to the local Keycloak profile", () => {
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_DEV_AUTOLOGIN;
+    delete process.env.NEXT_PUBLIC_OIDC_ISSUER;
+  });
+
+  it("does nothing when NEXT_PUBLIC_DEV_AUTOLOGIN is unset, even against Keycloak", async () => {
+    process.env.NEXT_PUBLIC_OIDC_ISSUER = "http://localhost:8080/realms/mobeats";
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { devAutoLogin } = await import("@/lib/auth/oidc");
+    const result = await devAutoLogin();
+
+    expect(result).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("refuses to run — and never makes a network request — when pointed at Google", async () => {
+    process.env.NEXT_PUBLIC_DEV_AUTOLOGIN = "true";
+    process.env.NEXT_PUBLIC_OIDC_ISSUER = "https://accounts.google.com";
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { devAutoLogin } = await import("@/lib/auth/oidc");
+    const result = await devAutoLogin();
+
+    expect(result).toBe(false);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("attempts the password grant when enabled against a Keycloak-shaped issuer", async () => {
+    process.env.NEXT_PUBLIC_DEV_AUTOLOGIN = "true";
+    process.env.NEXT_PUBLIC_OIDC_ISSUER = "http://localhost:8080/realms/mobeats";
+    // Two DIFFERENT endpoints go through this same stubbed fetch: the token request
+    // itself, and the GET /me that authStore.setSession fires right after — each
+    // needs its own shaped response, or setSession reads an empty MeResponse and
+    // refuses the session (see ME_ACTIVE / stubMe at the top of this file).
+    const fetchSpy = vi.fn((url: string) => {
+      if (String(url).includes("/protocol/openid-connect/token")) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ access_token: VALID_JWT, refresh_token: "r-1", expires_in: 300 }),
+        });
+      }
+      return Promise.resolve({ ok: true, status: 200, json: async () => ME_ACTIVE });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { devAutoLogin } = await import("@/lib/auth/oidc");
+    const result = await devAutoLogin();
+
+    expect(result).toBe(true);
+    const [url] = fetchSpy.mock.calls[0];
+    expect(String(url)).toBe("http://localhost:8080/realms/mobeats/protocol/openid-connect/token");
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Requirement: auth-callback-intercambia-code-por-token
 // Scenario: handleCallback extrae el token y llama setSession
 // ---------------------------------------------------------------------------
@@ -176,7 +241,7 @@ describe("handleCallback — tells the failure reasons apart", () => {
   const IDENTITY_ONLY_JWT = makeJwt({ sub: "u-1", jti: "j-1", exp: 9999999999 });
   const EXPIRED_JWT = makeJwt({ sub: "u-1", jti: "j-2", exp: 1 });
 
-  it("redirects with error=no_access when GET /me resolves an inactive user", async () => {
+  it("redirects with error=inactive_account when GET /me resolves an inactive user", async () => {
     stubMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
     mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: IDENTITY_ONLY_JWT });
     const pushMock = vi.fn();
@@ -184,10 +249,10 @@ describe("handleCallback — tells the failure reasons apart", () => {
     const { handleCallback } = await import("@/lib/auth/oidc");
     await handleCallback(pushMock);
 
-    expect(pushMock).toHaveBeenCalledWith("/login?error=no_access");
+    expect(pushMock).toHaveBeenCalledWith("/login?error=inactive_account");
   });
 
-  it("redirects with error=no_access when GET /me resolves zero project_ids", async () => {
+  it("redirects with error=no_project_access when GET /me resolves zero project_ids", async () => {
     stubMe({ org_id: "org-1", status: "active", project_ids: [], roles: {} });
     mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: IDENTITY_ONLY_JWT });
     const pushMock = vi.fn();
@@ -195,7 +260,7 @@ describe("handleCallback — tells the failure reasons apart", () => {
     const { handleCallback } = await import("@/lib/auth/oidc");
     await handleCallback(pushMock);
 
-    expect(pushMock).toHaveBeenCalledWith("/login?error=no_access");
+    expect(pushMock).toHaveBeenCalledWith("/login?error=no_project_access");
   });
 
   it("does NOT land on /chat when the store refused the token", async () => {
@@ -310,64 +375,21 @@ describe("silentRenew", () => {
 
 // ---------------------------------------------------------------------------
 // Requirement: logout-limpia-token-y-revoca-sesion
-// Scenario: logout llama clear y signoutRedirect
+// Scenario: logout is purely client-side (identity-authz-and-areas §5) — no backend
+// call and no IdP redirect for any IdP EXCEPT local Keycloak, which still publishes
+// `end_session_endpoint` and keeps its SLO. A test asserting a `fetch` that no longer
+// happens is worse than no test: it would get "fixed" by re-adding a call to a route
+// (`POST /auth/logout`) that was deleted along with the whole blacklist it fed.
 // ---------------------------------------------------------------------------
 
-describe("logout — revocación server-side del JTI", () => {
-  // El logout era 100% client-side: se borraba la sesión del navegador pero el access
-  // token seguía VÁLIDO hasta expirar. Ahora se avisa al backend (POST /auth/logout)
-  // para que revoque el jti y la invalidación sea inmediata.
-
-  it("llama a POST /auth/logout con el token, ANTES de limpiarlo", async () => {
-    // El orden importa: la llamada necesita el token, así que revocar tiene que pasar
-    // antes de clear(). Si se invierte, se manda un request sin Authorization.
+describe("logout — no server-side revocation call exists anymore", () => {
+  it("never calls fetch, regardless of outcome", async () => {
+    delete process.env.NEXT_PUBLIC_OIDC_ISSUER;
     await authStore.getState().setSession(VALID_JWT);
-    mockGetUser.mockResolvedValueOnce(null);
-    const fetchSpy = vi.fn().mockResolvedValue({ ok: true, status: 204 });
-    vi.stubGlobal("fetch", fetchSpy);
-
-    const { logout } = await import("@/lib/auth/oidc");
-    await logout();
-
-    expect(fetchSpy).toHaveBeenCalledOnce();
-    const [url, init] = fetchSpy.mock.calls[0];
-    expect(String(url)).toContain("/auth/logout");
-    expect(init.method).toBe("POST");
-    expect(init.headers.Authorization).toBe(`Bearer ${VALID_JWT}`);
-  });
-
-  it("cierra la sesión local IGUAL si el backend falla", async () => {
-    // LA invariante: la revocación es best-effort. Si un fallo del backend abortara el
-    // logout, un hipo del servidor dejaría al usuario atrapado con la sesión abierta —
-    // peor que el comportamiento anterior.
-    await authStore.getState().setSession(VALID_JWT);
-    mockGetUser.mockResolvedValueOnce(null);
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("backend caído")));
-
-    const { logout } = await import("@/lib/auth/oidc");
-    await logout();
-
-    expect(authStore.getState().accessToken).toBeNull();
-    expect(mockSignoutRedirect).toHaveBeenCalledOnce();
-  });
-
-  it("cierra la sesión local IGUAL si el backend responde error", async () => {
-    // Un 500 (o un 401 porque el token ya estaba revocado) tampoco debe frenar nada.
-    await authStore.getState().setSession(VALID_JWT);
-    mockGetUser.mockResolvedValueOnce(null);
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 500 }));
-
-    const { logout } = await import("@/lib/auth/oidc");
-    await logout();
-
-    expect(authStore.getState().accessToken).toBeNull();
-    expect(mockSignoutRedirect).toHaveBeenCalledOnce();
-  });
-
-  it("no llama al backend si no hay token", async () => {
-    // Sin token no hay jti que revocar, y el request saldría sin Authorization → 401.
-    authStore.getState().clear();
-    mockGetUser.mockResolvedValueOnce(null);
+    // No mockGetUser queueing here on purpose: with the issuer unset (not
+    // Keycloak-shaped), logout() returns before ever calling manager.getUser() — a
+    // queued mockResolvedValueOnce would go unconsumed and leak into whichever LATER
+    // test is the next one to actually call getUser().
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
 
@@ -375,13 +397,50 @@ describe("logout — revocación server-side del JTI", () => {
     await logout();
 
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(mockSignoutRedirect).toHaveBeenCalledOnce();
   });
 });
 
-describe("logout", () => {
+describe("logout — Google/production (no end_session_endpoint)", () => {
+  // Google (and the retired Cognito) publish no `end_session_endpoint` in OIDC
+  // discovery — `signoutRedirect()` resolves that endpoint and cannot work without
+  // one. An unset/non-Keycloak-shaped NEXT_PUBLIC_OIDC_ISSUER reproduces that case —
+  // the same shape check `_isLocalKeycloakProfile` uses.
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_OIDC_ISSUER;
+  });
+
+  it("clears the session and does not attempt signoutRedirect", async () => {
+    delete process.env.NEXT_PUBLIC_OIDC_ISSUER;
+    await authStore.getState().setSession(VALID_JWT);
+    const clearSpy = vi.spyOn(authStore.getState(), "clear");
+
+    const { logout } = await import("@/lib/auth/oidc");
+    await logout();
+
+    expect(clearSpy).toHaveBeenCalled();
+    expect(mockSignoutRedirect).not.toHaveBeenCalled();
+    expect(mockGetUser).not.toHaveBeenCalled();
+  });
+
+  it("removes the token from sessionStorage", async () => {
+    delete process.env.NEXT_PUBLIC_OIDC_ISSUER;
+    await authStore.getState().setSession(VALID_JWT);
+    expect(sessionStorage.getItem("mobeats_kb.access_token")).toBe(VALID_JWT);
+
+    const { logout } = await import("@/lib/auth/oidc");
+    await logout();
+
+    expect(sessionStorage.getItem("mobeats_kb.access_token")).toBeNull();
+  });
+});
+
+describe("logout — local Keycloak (SLO still applies)", () => {
+  afterEach(() => {
+    delete process.env.NEXT_PUBLIC_OIDC_ISSUER;
+  });
+
   it("test_logout_calls_clear_then_signout_redirect", async () => {
-    // Set up active session first
+    process.env.NEXT_PUBLIC_OIDC_ISSUER = "http://localhost:8080/realms/mobeats";
     await authStore.getState().setSession(VALID_JWT);
     mockGetUser.mockResolvedValueOnce(null);
 
@@ -399,20 +458,8 @@ describe("logout", () => {
     expect(clearOrder).toBeLessThan(signoutOrder);
   });
 
-  // Scenario: logout no deja token en sessionStorage
-  it("test_logout_removes_token_from_session_storage", async () => {
-    await authStore.getState().setSession(VALID_JWT);
-    expect(sessionStorage.getItem("mobeats_kb.access_token")).toBe(VALID_JWT);
-
-    mockGetUser.mockResolvedValueOnce(null);
-
-    const { logout } = await import("@/lib/auth/oidc");
-    await logout();
-
-    expect(sessionStorage.getItem("mobeats_kb.access_token")).toBeNull();
-  });
-
   it("passes id_token_hint when user has id_token", async () => {
+    process.env.NEXT_PUBLIC_OIDC_ISSUER = "http://localhost:8080/realms/mobeats";
     await authStore.getState().setSession(VALID_JWT);
     mockGetUser.mockResolvedValueOnce({ id_token: "id-tok-xyz" });
 
@@ -420,38 +467,6 @@ describe("logout", () => {
     await logout();
 
     expect(mockSignoutRedirect).toHaveBeenCalledWith({ id_token_hint: "id-tok-xyz" });
-  });
-
-  // Scenario: con NEXT_PUBLIC_COGNITO_DOMAIN (perfil AWS) el logout NO usa signoutRedirect
-  // (Cognito no expone end_session_endpoint) sino su /logout propio del hosted UI.
-  it("test_logout_uses_cognito_logout_endpoint_when_domain_set", async () => {
-    await authStore.getState().setSession(VALID_JWT);
-    const assignSpy = vi.fn();
-    const originalLocation = window.location;
-    Object.defineProperty(window, "location", {
-      configurable: true,
-      value: { ...originalLocation, origin: "https://rag-kb-dev.tekiio.mobeats.io", assign: assignSpy },
-    });
-    const prevDomain = process.env.NEXT_PUBLIC_COGNITO_DOMAIN;
-    process.env.NEXT_PUBLIC_COGNITO_DOMAIN = "mobeats-kb-dev.auth.us-east-1.amazoncognito.com";
-    const clearSpy = vi.spyOn(authStore.getState(), "clear");
-
-    try {
-      const { logout } = await import("@/lib/auth/oidc");
-      await logout();
-
-      expect(clearSpy).toHaveBeenCalled();
-      expect(mockSignoutRedirect).not.toHaveBeenCalled();
-      expect(assignSpy).toHaveBeenCalledOnce();
-      const url = assignSpy.mock.calls[0][0] as string;
-      expect(url).toContain("https://mobeats-kb-dev.auth.us-east-1.amazoncognito.com/logout");
-      expect(url).toContain("client_id=");
-      expect(url).toContain("logout_uri=https%3A%2F%2Frag-kb-dev.tekiio.mobeats.io");
-    } finally {
-      Object.defineProperty(window, "location", { configurable: true, value: originalLocation });
-      if (prevDomain === undefined) delete process.env.NEXT_PUBLIC_COGNITO_DOMAIN;
-      else process.env.NEXT_PUBLIC_COGNITO_DOMAIN = prevDomain;
-    }
   });
 });
 
@@ -492,7 +507,7 @@ describe("silentRenew — token refused by the store", () => {
     const { silentRenew } = await import("@/lib/auth/oidc");
     await silentRenew(redirectMock);
 
-    expect(redirectMock).toHaveBeenCalledWith("/login?error=no_access");
+    expect(redirectMock).toHaveBeenCalledWith("/login?error=inactive_account");
     expect(authStore.getState().status).toBe("anon");
   });
 

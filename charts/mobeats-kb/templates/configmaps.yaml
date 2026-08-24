@@ -188,3 +188,11 @@ data:
   OIDC_ISSUER: {{ (.Values.auth).issuer | default "http://mobeats-kb-keycloak:8080/realms/mobeats" | quote }}
   OIDC_JWKS_URI: {{ (.Values.auth).jwksUri | default "http://mobeats-kb-keycloak:8080/realms/mobeats/protocol/openid-connect/certs" | quote }}
   OIDC_AUDIENCE: {{ (.Values.auth).audience | default "mobeats-backend" | quote }}
+  # identity-authz-and-areas §5 / tasks.md 4.5 (settings.py: GOOGLE_WORKSPACE_HD).
+  # Default "" is safe ONLY while OIDC_ISSUER above is NOT Google — Settings' own
+  # `_require_google_workspace_hd_when_google_is_the_issuer` validator refuses to boot
+  # the process otherwise (fail-closed on purpose: an empty domain with a real Google
+  # issuer would accept ANY Google account). Whoever points `auth.issuer` at Google in
+  # THIS values file MUST set `auth.googleWorkspaceHd` to a real Workspace domain in the
+  # SAME change — the two are not independent knobs.
+  GOOGLE_WORKSPACE_HD: {{ (.Values.auth).googleWorkspaceHd | default "" | quote }}
