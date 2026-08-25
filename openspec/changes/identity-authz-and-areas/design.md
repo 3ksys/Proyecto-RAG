@@ -276,12 +276,24 @@ fila que te da el `org_id` ya necesitás el `org_id`. Mover la búsqueda al back
 matchea cuando el GUC de org está SIN setear.** Es el molde exacto de `mobeats_reconciler`
 (`…/versions/20260816_0001_e6f7a8b9c0d1_add_sources_updated_at.py:119-196`).
 
+> **La password NO es un literal (corrección RISK-001, 2026-08-25).** El SQL de abajo se escribió
+> con `PASSWORD 'mobeats_identity_dev'` embebido. Eso convirtió un string commiteado en la
+> credencial de **producción**, porque `.gitlab/ci/deploy.yml` corre `alembic upgrade head` contra
+> el RDS. La migración vigente (`20260824_0002`) lee la password de `IDENTITY_DATABASE_URL` —el
+> MISMO DSN con el que se autentica la API, así que no pueden discrepar— y la pasa como bind
+> parameter a un GUC transaction-local que el bloque `DO` relee con `format(%L)`; nunca entra al
+> texto SQL. Sin fallback: un DSN ausente o sin password aborta la migración.
+
 ```sql
 DO $$
+DECLARE
+    -- Seteada justo antes con `set_config(..., :pw, true)`; ver el módulo de la migración.
+    pw text := current_setting('mobeats.identity_role_password');
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mobeats_identity') THEN
-        CREATE ROLE mobeats_identity LOGIN NOINHERIT NOCREATEROLE NOCREATEDB
-            PASSWORD 'mobeats_identity_dev';
+        EXECUTE format(
+            'CREATE ROLE mobeats_identity LOGIN NOINHERIT '
+            || 'NOCREATEROLE NOCREATEDB PASSWORD %L', pw);
     END IF;
     ALTER ROLE mobeats_identity LOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper) THEN
@@ -560,6 +572,12 @@ contra `app.current_user_sub` (`…f7a8b9c0d1e2:107`) y `conversation_messages` 
 por una FK de tres columnas (`:165-166`). Un destinatario que no es el dueño obtiene **0 filas**,
 fail-closed por diseño. De ahí la decisión:
 
+> **Nomenclatura en esta sección** (aclaración 2026-08-25, READ-011): el párrafo de arriba y la
+> tabla de abajo citan `owner_sub`/`app.current_user_sub` porque son los nombres de la revisión
+> `f7a8b9c0d1e2` que se estaba analizando al decidir. **Este mismo cambio los renombró** a
+> `owner_user_id`/`app.current_user_id` (`b9c0d1e2f3a4`, §1.1). Nada del razonamiento depende del
+> nombre; el resto de la sección usa el vigente.
+
 | Semántica | Costo | Veredicto |
 |---|---|---|
 | Acceso compartido: tabla `conversation_shares` + política `owner_sub = GUC OR EXISTS (SELECT 1 FROM conversation_shares …)` en **las dos** tablas | migración con cambio de política sobre el aislamiento por persona; un `EXISTS` en subconsulta en **cada** query de conversación, incluido el listado del sidebar | **Rechazada** |
@@ -597,21 +615,24 @@ fail-closed por diseño. De ahí la decisión:
 
 **El aislamiento se mantiene por construcción.** La copia es del destinatario, así que su propia
 política se la muestra sin excepciones. No hay rama nueva en ninguna política, y por lo tanto no hay
-forma de que un bug en el flujo de compartir exponga una conversación ajena: si el `owner_sub` de la
-copia no es el del destinatario, el destinatario **no la ve** — la falla es no-ver, no ver-de-más.
+forma de que un bug en el flujo de compartir exponga una conversación ajena: si el `owner_user_id`
+de la copia no es el del destinatario, el destinatario **no la ve** — la falla es no-ver, no
+ver-de-más.
 
-**Qué se copia, exactamente.** `conversations` tiene `(id, org_id, project_id, owner_sub, title,
-created_at, updated_at)` y `conversation_messages` tiene `(id, org_id, owner_sub, conversation_id,
-turn_index, question, answer, confidence, retrieval_agreement, sources, usage, created_at)`
-(`…f7a8b9c0d1e2:123-133`, `:151-168`).
+**Qué se copia, exactamente.** `conversations` tiene `(id, org_id, project_id, owner_user_id,
+title, created_at, updated_at)` y `conversation_messages` tiene `(id, org_id, owner_user_id,
+conversation_id, turn_index, question, answer, confidence, retrieval_agreement, sources, usage,
+created_at)` (`…f7a8b9c0d1e2:123-133`, `:151-168` — esa revisión las creó como `owner_sub`; este
+mismo cambio las renombró a `owner_user_id` en `b9c0d1e2f3a4`, y de acá en adelante este documento
+usa el nombre vigente).
 
 | Campo | En la copia |
 |---|---|
 | `id` (conversación y cada turno) | uuid **nuevo** |
 | `org_id`, `project_id` | iguales |
-| `owner_sub` | **el destinatario** (padre e hijos; la FK de tres columnas lo exige coherente) |
+| `owner_user_id` | **el destinatario** (padre e hijos; la FK de tres columnas lo exige coherente) |
 | `title` | **verbatim** (ver abajo) |
-| `turn_index` | **preservado tal cual**, con `INSERT … SELECT` |
+| `turn_index` | **preservado tal cual**, en los `VALUES` del `INSERT` (NO `INSERT … SELECT` — imposible bajo la RLS vigente, ver §3 más abajo) |
 | `question`, `answer`, `confidence`, `retrieval_agreement`, `sources`, `usage` | verbatim, incluido `answer IS NULL` de un turno que falló |
 | `created_at`, `updated_at` | **no se nombran**: los pone la BD (DEFAULT + trigger) |
 
@@ -651,11 +672,19 @@ Tres detalles que parecen menores y no lo son:
 **Procedencia: `shared_by_user_id` sí, `copied_from` no.** Es una división deliberada:
 
 - **`shared_by_user_id uuid NULL`, con `FOREIGN KEY (shared_by_user_id, org_id) REFERENCES
-  users(id, org_id)`** — se agrega. `NULL` significa "mía, no compartida". **Tiene lector desde el
-  día uno:** el listado y el detalle lo devuelven y la UI muestra "Compartido por {nombre}" (join a
-  `users` bajo la RLS de org normal). Sin eso, una copia aparece en la lista del destinatario
-  indistinguible de una propia: una conversación que nunca tuvo, con un título que no escribió, cuyo
-  primer turno es una pregunta que no hizo. Eso no es una comodidad ausente, es confuso.
+  users(id, org_id)`** — se agrega. `NULL` significa "mía, no compartida". **NO tiene lector: se
+  escribe y nadie la lee** (corregido 2026-08-25, READ-004). No figura en ningún response model
+  —`api/schemas/conversations.py` la excluye por nombre, junto a `owner_user_id`/`org_id`— y el
+  frontend no la referencia en ningún lado. Lo que aporta hoy es **procedencia para auditoría**,
+  legible sólo por SQL directo.
+
+  Este párrafo decía, en presente, que "el listado y el detalle lo devuelven y la UI muestra
+  'Compartido por {nombre}'". Nunca fue cierto. La necesidad que describe sí es real —sin eso una
+  copia aparece en la lista del destinatario indistinguible de una propia: una conversación que
+  nunca tuvo, con un título que no escribió, cuyo primer turno es una pregunta que no hizo— pero es
+  **deuda declarada**, no comportamiento embarcado. Está anotada en `tasks.md` (§"Deuda abierta de
+  S3b"), con lo que costaría cablearla: dos response models, el join a `users` y la UI. Cablearla
+  acá habría sido una rodaja nueva, no una corrección.
 - **`copied_from` (el id de la conversación original) — se rechaza.** Apuntaría a la fila privada del
   dueño, que la RLS le prohíbe leer **al único que tiene la columna**. Un id permanentemente
   ilegible para su portador es precisamente la columna decorativa que este repo persigue

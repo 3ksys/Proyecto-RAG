@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
 
 from mobeats_kb.application.services.permission_resolution import (
     Grant,
@@ -90,13 +91,27 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         if status == "active" and idp_subject != sub:
             raise IdentityResolutionError("subject does not match the activated user")
         if tokens_valid_from is not None:
-            # FAIL-CLOSED on a missing `iat` (RISK-003). `oidc_adapter.py` sets
-            # `require_iat: False`, so a validly-signed token can arrive with no
-            # `iat` at all — and `tokens_valid_from` is `NOT NULL DEFAULT now()`,
-            # so a revocation floor ALWAYS exists to check against. Skipping the
-            # comparison would let a revoked person back in through the absence
-            # of an optional claim. Cognito always emits `iat`, so this rejects
-            # nothing that the production IdP issues.
+            # FAIL-CLOSED on a missing `iat`. SECOND layer, not the only one:
+            # `oidc_adapter.py` sets `require_iat: True` (:190), so a token with
+            # no `iat` is already rejected at the crypto layer and this branch is
+            # unreachable through the production verifier today.
+            #
+            # IT STAYS ANYWAY, and the reason is not symmetry. `tokens_valid_from`
+            # is `NOT NULL DEFAULT now()`, so a revocation floor ALWAYS exists for
+            # every person; `iat` is the only thing to compare it against. If this
+            # branch were dropped, relaxing that one decode option — a plausible
+            # change, since `require_iat` is not universal across IdPs — would
+            # silently turn per-person revocation into a no-op for any token that
+            # simply omits the claim. Revocation would stop working with no error
+            # anywhere. This layer is what makes that a rejection instead.
+            #
+            # (Corrected 2026-08-25, READ-001: this comment used to justify itself
+            # by saying `oidc_adapter.py` sets `require_iat: False` and that
+            # "Cognito always emits iat" — the first is the opposite of what that
+            # file does, the second names an IdP this change is migrating AWAY
+            # from. It was the sole written rationale for the raise below, so a
+            # reader who checked the named file would find the premise gone and
+            # conclude the guard was vestigial.)
             if iat is None:
                 raise IdentityResolutionError("token has no iat to check against tokens_valid_from")
             if iat < int(tokens_valid_from.timestamp()):
@@ -150,10 +165,32 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         If it affects zero rows, another concurrent request won the race — this
         one MUST re-read rather than assume failure (identity-provisioning
         §activacion-idempotente-de-usuario-pending-bajo-concurrencia).
+
+        A UNIQUE VIOLATION HERE IS A REJECTION, NOT A CRASH (RISK-002)
+        ----------------------------------------------------------------
+        ``users.idp_subject`` is globally ``UNIQUE`` (``20260824_0002``). This
+        UPDATE writes it, so a subject already bound to ANOTHER row raises
+        ``IntegrityError`` (SQLSTATE 23505). Unmapped, that escapes as a 500 —
+        and ``api/error_handlers.py`` documents exactly what a 500 costs on this
+        path: the ``Exception`` catch-all runs in Starlette's OUTERMOST
+        ``ServerErrorMiddleware``, ABOVE the CORS middleware, so the response
+        carries no ``Access-Control-Allow-Origin`` and the browser reports an
+        opaque "CORS error" instead of the real failure. The user sees the auth
+        break with no usable signal, and it is a 500 on an AUTHENTICATION path,
+        where every other outcome is a deliberate 401.
+
+        Semantically it IS a rejection: "this OIDC subject already belongs to a
+        different KB user". Mapped to ``IdentityResolutionError`` it joins every
+        other refusal in this class — same generic 401 body, no auth oracle.
         """
-        activated = (
-            await connection.execute(_ACTIVATE_PENDING_SQL, {"id": user_id, "sub": sub})
-        ).first()
+        try:
+            activated = (
+                await connection.execute(_ACTIVATE_PENDING_SQL, {"id": user_id, "sub": sub})
+            ).first()
+        except IntegrityError as exc:
+            raise IdentityResolutionError(
+                "idp_subject is already bound to a different user"
+            ) from exc
         if activated is not None:
             return "active"
 

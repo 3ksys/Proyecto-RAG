@@ -558,7 +558,13 @@ Chain strategy: feature-branch-chain
     "renombrado desde" cita como texto explicativo (`test_redis_span_appears_as_child_for_blacklist_check`)
     — **0 gaps reales pendientes**.
 
-## Deuda abierta de S1 — medición de latencia de R6 (RESI-002)
+## Deuda abierta de S1 — costo por request y medición de latencia de R6
+
+> **Ojo con el identificador:** este bloque se tituló "(RESI-002)" durante el apply, con la
+> numeración de ese momento. En el ledger del review 4R del 2026-08-25, `RESI-002` es OTRO hallazgo
+> (el preflight del deploy, ya corregido) y esta deuda corresponde a **RESI-004** más el p95 nunca
+> medido. Se aclara acá en vez de renumerar hacia atrás.
+
 
 - [ ] R6.1 **La mitigación de R6 quedó sin evidencia.** `design.md:674` se comprometió a medir el
   p95 de `/query` y `/projects` **antes y después de S1, con el mismo instrumento**, y ninguna
@@ -582,6 +588,53 @@ Chain strategy: feature-branch-chain
 
   Riesgo si se queda así: R6 nombra el modo de falla como "invisible sin medición", y sin medición
   el riesgo no está mitigado — está sin observar.
+
+- [ ] R6.2 **RESI-004 — el costo agregado por request es CONTABLE y crece con el catálogo, y no
+  se puede recuperar de las trazas.** Esto no es una sospecha de performance: es una lectura del
+  código. `_ORG_COLLECTIONS_SQL` (`identity_adapter.py`) es
+  `SELECT id, area_id FROM projects WHERE org_id = :org`, **sin `LIMIT` y sin filtrar por los
+  grants del que llama**, y corre dentro de `resolve()`, o sea en **CADA request protegido**. Devuelve
+  TODA la fila de projects del org, no las que el usuario puede ver: un org con 20 collections paga
+  20 filas por request y uno con 2000 paga 2000, aunque el usuario tenga acceso a una sola. Es
+  deliberado (design §6, Paso 1: una query contesta las dos expansiones, `org` y `area`), y a la
+  escala de hoy no es un problema — lo que falta es el número, no el diagnóstico.
+
+  Lo que lo vuelve deuda y no una nota al pie: **RESI-001 es la razón por la que no se puede
+  recuperar de las trazas ya emitidas.** Hasta esta corrección el engine de identidad no estaba
+  instrumentado, así que ni el paso (A) ni esta query aparecían en ningún span. Ahora sí
+  (`telemetry.py` instrumenta los dos engines), lo que significa que **la medición de R6.1 recién
+  ahora es posible con el instrumento que R6.1 exige**, y que el "antes" sigue sin ser recuperable.
+
+  **Fuera de alcance de esta transacción de corrección, a propósito:** optimizar (filtrar por
+  grants, cachear, paginar) es una rodaja nueva con su propio riesgo de autorización —el conjunto
+  efectivo de collections es una decisión de permisos, no una optimización de query—, y medir
+  necesita el baseline de R6.1. Se declara, no se cierra.
+
+## Deuda abierta de S3b — `shared_by_user_id` se escribe y nadie la lee (READ-004)
+
+- [ ] S3b.1 **La columna `conversations.shared_by_user_id` no tiene lector.** Se escribe en el
+  camino de compartir (`conversation_repository.py`) y no aparece en ningún response model
+  —`api/schemas/conversations.py` la excluye por nombre— ni en el frontend. Hoy lleva
+  **procedencia para auditoría**, legible sólo por SQL directo.
+
+  Esto se declara porque durante el apply **dos documentos afirmaban lo contrario en presente**: el
+  docstring de la migración `e2f3a4b5c6d7` decía "This column has a reader from day one" y
+  `design.md` §S3b decía que "el listado y el detalle lo devuelven y la UI muestra 'Compartido por
+  {nombre}'". Las dos frases se corrigieron el 2026-08-25; ésta es la contrapartida honesta.
+
+  **Qué costaría cablear "Compartido por {nombre}"**, para que la próxima persona no tenga que
+  re-derivarlo:
+
+  | Pieza | Detalle |
+  |---|---|
+  | Lectura | Join a `users` bajo la RLS de org normal (rol `mobeats_app`, GUC de org ya seteado) para traer el `display_name` del `shared_by_user_id`. La fila del que compartió es del mismo org por la FK compuesta `(shared_by_user_id, org_id)`, así que la RLS la deja ver. |
+  | Contrato | Un campo nuevo en `ConversationSummaryOut` **y** en `ConversationDetailResponse` — el nombre a mostrar, NO el id: `shared_by_user_id` es un identificador interno y la regla de este módulo es nombrar los campos uno por uno para que nada se filtre por accidente. `NULL` (no compartida) tiene que ser representable. |
+  | Spec | Delta en `conversation-endpoints` para los dos endpoints: hoy sus escenarios no mencionan el campo, así que agregarlo sin spec sería contrato no especificado. |
+  | UI | El sidebar y el detalle. Sin esto, una copia aparece indistinguible de una conversación propia: un título que el destinatario no escribió y un primer turno que no preguntó. |
+  | Tests | Un test de que una conversación NO compartida no expone el campo (o lo expone `null`), y uno de que una copia sí nombra a quien compartió. |
+
+  **Por qué no se hizo en la transacción de corrección:** cablear un lector cambia dos response
+  models, una spec y la UI. Eso es una rodaja, no una corrección de review.
 
 ## Phase 7 — Gates finales
 

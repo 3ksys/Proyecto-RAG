@@ -37,4 +37,23 @@ describe("toastStore", () => {
     store.getState().dismiss();
     expect(store.getState().message).toBeNull();
   });
+
+  it("test_toast_store_show_bumps_shown_at_even_for_an_identical_message", () => {
+    // RELI-001. `message` alone cannot identify a SHOWING: two `show()` calls
+    // with the same string leave the store byte-identical, so a consumer keying
+    // an effect on it never re-runs and never restarts its auto-dismiss timer.
+    // `ShareConversationFlow` builds its message from the recipient's name
+    // alone, so that case is the normal one, not an exotic one.
+    store.getState().show("Conversación compartida con Valentina Castro.");
+    const first = store.getState().shownAt;
+
+    store.getState().show("Conversación compartida con Valentina Castro.");
+
+    expect(store.getState().shownAt).toBeGreaterThan(first);
+    expect(store.getState().message).toBe("Conversación compartida con Valentina Castro.");
+  });
+
+  it("test_toast_store_starts_with_shown_at_zero", () => {
+    expect(store.getState().shownAt).toBe(0);
+  });
 });

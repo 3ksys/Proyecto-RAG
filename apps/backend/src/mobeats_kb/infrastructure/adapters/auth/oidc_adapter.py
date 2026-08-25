@@ -19,9 +19,14 @@ Security invariants — NON-NEGOTIABLE (design §2.2, R1 + R-new3):
    ``_validate_aud`` returns early when ``aud`` is absent (its raise is commented
    out upstream), so ``verify_aud`` alone catches a MISMATCH, never the ABSENCE.
    ``require_aud`` closes that gap at the crypto layer. ``iss`` may be a TUPLE
-   (identity-authz-and-areas §5, R5): Google historically emits both
-   ``accounts.google.com`` and ``https://accounts.google.com``, and jose's
-   ``issuer`` option accepts either a ``str`` or an iterable.
+   (identity-authz-and-areas §5, R5): Google's own "Verify the ID token"
+   guidance says the value is ``accounts.google.com`` OR
+   ``https://accounts.google.com``, and jose's ``issuer`` option accepts either
+   a ``str`` or an iterable. The tuple is BUILT in ``Settings.oidc_issuers`` and
+   passed by ``api/dependencies/__init__.py``; until the RISK-003 correction of
+   2026-08-25 that composition root passed the raw ``str``, so this paragraph
+   described a capability nothing in the process ever used and exactly one of
+   the two spellings got a 401.
 3. Invalid signature (signed with another key) → rejected.
 4. JWKS cached in memory with a TTL; an unknown ``kid`` triggers ONE refresh
    (key rotation); if still absent → rejected.
@@ -196,11 +201,19 @@ class OIDCAuthAdapter(AuthPort):
                     # at_hash liga el ID token al access token (OIDC) y SOLO tiene sentido para
                     # un cliente que recibe AMBOS tokens. Acá el ID token llega como Bearer SIN
                     # el access token, así que python-jose (verify_at_hash=True por defecto), al
-                    # ver el at_hash que Cognito incluye en el ID token, lanza "No access_token
+                    # ver el at_hash que el IdP incluye en el ID token, lanza "No access_token
                     # provided to compare against at_hash claim" → 401. Lo desactivamos: la firma
-                    # RS256 ya garantiza integridad y aud/iss/exp/jti se siguen validando; at_hash
-                    # no aporta nada a un resource server que valida el ID token. (No saltaba con
-                    # Keycloak porque el front mandaba el access token, que no trae at_hash.)
+                    # RS256 ya garantiza integridad y aud/iss/exp/nbf/iat se siguen validando;
+                    # at_hash no aporta nada a un resource server que valida el ID token. (No
+                    # saltaba con Keycloak porque el front mandaba el access token, que no trae
+                    # at_hash.)
+                    #
+                    # `jti` YA NO figura en esa lista (corrección READ-008): esta razón lo citaba
+                    # como claim todavía validado, y desde identity-authz-and-areas §5 no lo es —
+                    # la blacklist keyed por `jti` fue retirada porque los ID tokens de Google no
+                    # traen `jti`, y no hay ningún `verify_jti`/`require_jti` acá. Enumerar un
+                    # control inexistente entre las razones para apagar otro control es
+                    # exactamente el argumento que no se puede auditar.
                     "verify_at_hash": False,
                 },
             )

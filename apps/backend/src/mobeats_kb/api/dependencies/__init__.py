@@ -162,7 +162,11 @@ def get_auth_port() -> AuthPort:
     """
     settings = get_settings()
     return OIDCAuthAdapter(
-        issuer=settings.oidc_issuer,
+        # `oidc_issuers` (plural), NOT `oidc_issuer`: for a Google issuer this
+        # is the TUPLE of both spellings Google emits. Passing the raw string
+        # here accepted exactly one of them while the adapter's docstring
+        # promised both — RISK-003. See `Settings.oidc_issuers`.
+        issuer=settings.oidc_issuers,
         audience=settings.oidc_audience,
         jwks_uri=settings.oidc_jwks_uri,
         google_workspace_hd=settings.google_workspace_hd,

@@ -13,12 +13,23 @@ key to ``users (id, org_id)``. ``NULL`` means "mine, never shared" — the
 default and by far the common case. A non-NULL value is the id of the person
 who shared THIS row's content with its current owner (design.md §7 S3b, D10).
 
-This column has a reader from day one: the listing/detail responses will
-show "Shared by {name}" once the frontend consumes it (task 5.9). Without it,
-a copy in the recipient's list is indistinguishable from a conversation they
-started themselves — a title they never wrote, a first turn that asks a
-question they never asked, with no explanation. That is confusing, not a
-missing nicety.
+NO READER SHIPPED. THE COLUMN IS WRITE-ONLY TODAY (corrected 2026-08-25,
+READ-004). It is written by the sharing endpoint
+(``conversation_repository.py``'s share path) and read by nothing: it appears
+in no response model — ``api/schemas/conversations.py`` excludes it EXPLICITLY,
+by name, alongside ``owner_user_id``/``org_id`` — and the frontend has zero
+references to it. What it carries today is provenance for audit, readable only
+with a direct SQL query.
+
+This docstring used to say "This column has a reader from day one: the
+listing/detail responses will show 'Shared by {name}'". That was the sentence an
+auditor asking "did anything inert ship?" would have read and moved on from. The
+UI need it describes is real — without it, a copy in the recipient's list is
+indistinguishable from a conversation they started themselves: a title they never
+wrote, a first turn asking a question they never asked, with no explanation — but
+it is DEBT, not shipped behaviour. Recorded as such in
+``openspec/changes/identity-authz-and-areas/tasks.md`` (§"Deuda abierta de S3b"),
+which names what wiring it would take.
 
 COMPOSITE FK, NOT A SIMPLE ONE — THIS IS THE POINT, NOT AN INCIDENTAL CHOICE
 -----------------------------------------------------------------------------

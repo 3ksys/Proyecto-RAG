@@ -1202,3 +1202,59 @@ def test_delete_conversation_translates_lock_timeout_to_409_not_a_hang() -> None
         "a lock timeout MUST roll back (propagate out of session.begin()), never "
         f"commit; __aexit__ was called with {begin_ctx.__aexit__.await_args.args!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# RELI-002 — ShareConversationRequest._must_be_a_uuid had NO test at all
+#
+# Deleting that validator left the whole suite green while turning a 422 into a
+# 500: a non-UUID `recipient_user_id` reached SQL, where the `uuid` comparison
+# raises. This repo already paid for this exact shape once — see
+# `test_query_schema.py::test_query_request_rejects_a_malformed_conversation_id`,
+# which is the same guard on the same kind of field, and which DOES have a test.
+# ---------------------------------------------------------------------------
+
+
+def test_share_request_accepts_a_well_formed_uuid() -> None:
+    """The happy path, normalised: the value is returned as canonical UUID text."""
+    from mobeats_kb.api.schemas.conversations import ShareConversationRequest
+
+    recipient = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+    req = ShareConversationRequest(recipient_user_id=recipient)
+
+    assert req.recipient_user_id == recipient
+    assert isinstance(req.recipient_user_id, str), (
+        "the field MUST stay a `str`: the repository passes it to SQL as text and "
+        "OpenAPI keeps declaring `string` for existing clients"
+    )
+
+
+def test_share_request_rejects_a_malformed_recipient_user_id() -> None:
+    """A non-UUID `recipient_user_id` MUST 422 at the edge, never reach SQL.
+
+    Without the validator this value flows into a query comparing against a
+    `uuid` column, which raises inside the request handler — a 500 on a route
+    whose every other rejection is a deliberate 4xx.
+    """
+    import pytest as _pytest
+    from pydantic import ValidationError
+
+    from mobeats_kb.api.schemas.conversations import ShareConversationRequest
+
+    with _pytest.raises(ValidationError) as exc_info:
+        ShareConversationRequest(recipient_user_id="valentina@mobeats.io")
+
+    assert "recipient_user_id" in str(exc_info.value)
+
+
+def test_share_request_rejects_an_empty_recipient_user_id() -> None:
+    """Empty string is not "absent" — sharing with nobody is not a valid request."""
+    import pytest as _pytest
+    from pydantic import ValidationError
+
+    from mobeats_kb.api.schemas.conversations import ShareConversationRequest
+
+    with _pytest.raises(ValidationError) as exc_info:
+        ShareConversationRequest(recipient_user_id="")
+
+    assert "recipient_user_id" in str(exc_info.value)

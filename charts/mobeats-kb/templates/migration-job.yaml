@@ -93,21 +93,45 @@ spec:
           # `set -e` para que un fallo de alembic falle el Job. Sin `set -x`: el
           # DSN lleva la password y un `-x` la escribiría en los logs del pod —
           # exactamente la fuga que este repo ya arregló una vez con `redact_dsn`.
+          #
+          # ESTE JOB SÍ CONECTA COMO `mobeats_identity` (corrección RESI-002,
+          # 2026-08-25). Antes exportaba un `IDENTITY_DATABASE_URL` SIN password,
+          # sólo para que el `Settings` que arma `alembic/env.py` no rechazara el
+          # vacío. Eso dejaba dos agujeros: la migración tenía que sacar la
+          # password de un literal commiteado (RISK-001), y nadie probaba la
+          # conexión de identidad hasta que el pod de la api arrancaba — o sea,
+          # DESPUÉS de migrar y con `helm upgrade --atomic` ya rollbackeando la
+          # imagen vieja contra el esquema nuevo. Ahora la variable trae el DSN
+          # REAL del Secret `mobeats-kb-app-secret`, y el script:
+          #
+          #   1. `identity_preflight preflight` — ANTES de migrar: forma del DSN,
+          #      mismo host/base que la migración, base alcanzable, y —si el rol
+          #      ya existe— login real. Falla acá = esquema intacto.
+          #   2. `alembic upgrade head`.
+          #   3. `identity_preflight verify` — el rol recién creado tiene que
+          #      poder loguearse. Falla acá = el Job falla, y `deploy.yml` aborta
+          #      ANTES del `helm upgrade`, que es lo que evita la trampa de
+          #      `--atomic`.
+          #
+          # Por qué el paso 1 no puede simplemente loguearse: en una base que
+          # todavía no aplicó `20260824_0002` el rol NO EXISTE — lo crea esa
+          # revisión. Un gate que tiene que fallar la primera vez no es un gate.
+          # El detalle completo está en el docstring de `identity_preflight.py`.
           args:
             - |
               set -eu
               : "${PG_USER:?falta username en el Secret {{ .Values.externalPostgres.secretRef }}}"
               : "${PG_PASSWORD:?falta password en el Secret {{ .Values.externalPostgres.secretRef }}}"
+              : "${IDENTITY_DATABASE_URL:?falta IDENTITY_DATABASE_URL en el Secret mobeats-kb-app-secret}"
               export DATABASE_URL="postgresql+asyncpg://${PG_USER}:${PG_PASSWORD}@${PG_HOST}:${PG_PORT}/${PG_DB}"
-              # Este Job NUNCA conecta como mobeats_identity — migra con el rol owner. La
-              # variable existe porque `alembic/env.py` construye el objeto Settings COMPLETO
-              # al importarse, y `identity_database_url` ya no admite vacío (design §8 R3).
-              # Sin esto el Job muere con un ValidationError de pydantic antes de mirar una
-              # sola revisión. Sin password: no se usa para conectar, solo para validar.
-              export IDENTITY_DATABASE_URL="postgresql+asyncpg://mobeats_identity@${PG_HOST}:${PG_PORT}/${PG_DB}"
+              PREFLIGHT="mobeats_kb.infrastructure.persistence.postgres.identity_preflight"
+              echo "preflight de identidad ANTES de migrar (RESI-002)"
+              python -m "$PREFLIGHT" preflight
               echo "migrando ${PG_DB} en ${PG_HOST}:${PG_PORT} como ${PG_USER}"
               alembic upgrade head
               echo "alembic upgrade head OK"
+              echo "verificacion de identidad DESPUES de migrar, ANTES del helm upgrade"
+              python -m "$PREFLIGHT" verify
           env:
             - name: PG_HOST
               value: {{ .Values.externalPostgres.host | quote }}
@@ -129,6 +153,23 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.externalPostgres.secretRef | quote }}
                   key: {{ .Values.migrationJob.passwordKey | default "password" | quote }}
+            # El MISMO Secret y la MISMA clave que consumen api/worker/rag por
+            # `envFrom` (api-deployment.yaml:65). Deliberadamente no se re-arma
+            # el DSN acá: si este Job lo construyera por su cuenta, la password
+            # que la migración le pone al rol y la que la app presenta podrían
+            # diferir, que es justo la clase de desalineación que RISK-001
+            # cerró haciendo que la migración lea ESTA variable.
+            #
+            # No lleva `optional: true`: sin esta clave no hay password para el
+            # `CREATE ROLE`, así que fallar el arranque del pod es la respuesta
+            # correcta. `deploy.yml` chequea la clave antes de aplicar el Job
+            # para que el mensaje llegue como error del job y no como un pod
+            # colgado en CreateContainerConfigError.
+            - name: IDENTITY_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: "mobeats-kb-app-secret"
+                  key: "IDENTITY_DATABASE_URL"
           resources:
             {{- toYaml .Values.migrationJob.resources | nindent 12 }}
 {{- end }}

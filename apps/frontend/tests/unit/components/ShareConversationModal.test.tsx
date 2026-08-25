@@ -117,6 +117,23 @@ describe("ShareConversationModal — confirm step (F.27)", () => {
     expect(text).not.toMatch(/en tiempo real|sincroniz|acceso compartido|en vivo/);
   });
 
+  it("test_share_modal_confirm_step_states_the_recipient_gets_their_own_copy", async () => {
+    // RELI-003. The blacklist assertion above is necessary and NOT sufficient:
+    // it passes on an empty string, so DELETING the disclosure paragraph
+    // entirely leaves it green. D10's whole user-facing contract -- "this is a
+    // snapshot, not shared access" -- would ship silently missing.
+    //
+    // These two assertions are the positive half. They pin what the copy must
+    // SAY, not merely what it must avoid: the recipient receives their own
+    // copy, and messages added later are not shared into it.
+    await advanceToConfirm();
+
+    const text = screen.getByRole("dialog").textContent?.toLowerCase() ?? "";
+
+    expect(text).toMatch(/su propia copia/);
+    expect(text).toMatch(/no se agregan a esa copia/);
+  });
+
   it("test_share_modal_atras_returns_to_the_select_step_keeping_the_selection", async () => {
     const { user } = await advanceToConfirm();
 

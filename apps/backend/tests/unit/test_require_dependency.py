@@ -252,7 +252,6 @@ def test_require_resolves_project_id_from_body() -> None:
     require() reads the raw request body (before Pydantic processes it) to
     extract the project_id for RBAC. The Pydantic model handles the rest.
     """
-    from pydantic import BaseModel
 
     from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
@@ -277,13 +276,14 @@ def test_require_resolves_project_id_from_body() -> None:
 
     mock_rbac.authorize.side_effect = capture_authorize
 
-    class BodyWithProject(BaseModel):
-        project_id: str
-        question: str = "test"
-
-    # NOTE: require(Action.READ) is declared AFTER the body so that FastAPI
-    # resolves the body parameter first (Pydantic validates project_id is present),
-    # and then the dependency can read it from the raw request JSON.
+    # NOTE (corrected 2026-08-25, READ-007): this endpoint declares NO body
+    # model at all — `require()` reads `project_id` straight off the raw request
+    # JSON, which is the whole point of the assertion below. There used to be an
+    # unused `BodyWithProject` here plus a note explaining that the dependency
+    # was declared AFTER the body "so that FastAPI resolves the body parameter
+    # first". Neither was true of this endpoint: there was no body parameter to
+    # order against, and the ordering it described is the one the module
+    # docstring of `api/dependencies/rbac.py` was corrected to refute.
     @test_app.post("/query-body-test")
     async def ep(
         claims: Claims = Depends(require(Action.READ)),
@@ -322,8 +322,14 @@ def test_require_no_auth_header_returns_401() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Scenario: project_id missing from body → 422 (Pydantic validation, before RBAC)
-# design §3: "if project_id is missing → 422 (validation) before the RBAC check"
+# Scenario: project_id missing from body → 403 (require() rejects, Pydantic
+# never runs)
+#
+# (Corrected 2026-08-25, READ-006: this banner said "→ 422 (Pydantic
+# validation, before RBAC)" and cited design §3's "422 antes que RBAC" as if it
+# still held, directly above a test whose own name, docstring and assertion all
+# say 403. The banner is the first thing read when scanning this file, so the
+# stale line was the one likeliest to be believed.)
 # ---------------------------------------------------------------------------
 
 

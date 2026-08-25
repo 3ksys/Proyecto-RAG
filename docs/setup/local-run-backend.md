@@ -60,9 +60,13 @@ LLM_MODEL=claude-sonnet-4-6
 DATABASE_URL=postgresql+asyncpg://mobeats_kb:postgres-dev-password@localhost:5432/mobeats_kb
 APP_DATABASE_URL=postgresql+asyncpg://mobeats_app:mobeats_app_local@localhost:5432/mobeats_kb
 # REQUERIDO — sin default y el vacío se rechaza (design identity-authz-and-areas §8 R3).
-# El rol y la password los crea la migración 20260824_0002. La API abre una conexión con
-# este rol en el arranque y NO arranca si falla: un `mobeats_identity` mal cableado antes
-# pasaba el deploy y aparecía como 401 en cada request de usuario.
+# ESTA VARIABLE ES LA AUTORIDAD DE LA PASSWORD, no al revés: la migración 20260824_0002 crea
+# el rol `mobeats_identity` con la password que encuentre ACÁ (antes traía un literal en el
+# fuente, que terminaba siendo la credencial de producción). Si la cambiás, cambiala ANTES de
+# migrar por primera vez; con el rol ya creado hay que rotarla a mano
+# (`ALTER ROLE mobeats_identity PASSWORD ...`). Sin password en el DSN, la migración aborta.
+# La API abre una conexión con este rol en el arranque y NO arranca si falla: un
+# `mobeats_identity` mal cableado antes pasaba el deploy y aparecía como 401 en cada request.
 IDENTITY_DATABASE_URL=postgresql+asyncpg://mobeats_identity:mobeats_identity_dev@localhost:5432/mobeats_kb
 
 # OpenSearch (security off en local)

@@ -108,13 +108,25 @@ def _install_auto_instrumentation() -> None:
     ``otel_enabled=False`` (short-circuit en la primera línea de ``configure_otel``).
 
     Instrumentors instalados (AD-B7-5 — NO asyncpg):
-      - SQLAlchemy via get_engine().sync_engine (todas las queries del sessionmaker).
+      - SQLAlchemy sobre LOS DOS engines de Postgres (ver abajo).
       - Redis global (pool arq — la blacklist de JWT que este instrumentor también
         cubria fue retirada por identity-authz-and-areas §5: la revocacion ya no
         pasa por Valkey).
       - httpx global (embeddings Ollama en ollama_adapter).
       - aiohttp-client global: captura OpenSearch — AsyncOpenSearch usa AIOHttpConnection
         (aiohttp) por defecto cuando no se especifica ``connection_class`` (ADR-036).
+
+    DOS ENGINES, NO UNO (corrección RESI-001, 2026-08-25)
+    ------------------------------------------------------
+    ``SQLAlchemyInstrumentor`` se instrumenta POR ENGINE, y desde
+    identity-authz-and-areas hay DOS: ``session.get_engine()`` (rol
+    ``mobeats_app``) y ``identity_session.get_identity_engine()`` (rol
+    ``mobeats_identity``, un ``AsyncEngine`` físicamente separado a propósito —
+    ver el docstring de ese módulo). Instrumentar sólo el primero dejaba SIN
+    NINGÚN span el paso (A) de la resolución de identidad: una query sobre
+    ``users`` que corre en TODOS los requests protegidos. El agujero no era
+    visible en las trazas justamente porque no emitía trazas, y encima la spec
+    seguía afirmando "cubre TODAS las queries".
 
     asyncpg NUNCA instrumentado (AD-B7-5): evita doble conteo con SQLAlchemy.
     """
@@ -123,10 +135,15 @@ def _install_auto_instrumentation() -> None:
     from opentelemetry.instrumentation.redis import RedisInstrumentor
     from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
 
+    from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
+        get_identity_engine,
+    )
     from mobeats_kb.infrastructure.persistence.postgres.session import get_engine
 
-    # SQLAlchemy — instrumentar el sync_engine del async engine (AD-B7-5)
+    # SQLAlchemy — instrumentar el sync_engine de CADA async engine (AD-B7-5).
+    # Dos llamadas y no una: el instrumentor se ata a un engine concreto.
     SQLAlchemyInstrumentor().instrument(engine=get_engine().sync_engine)
+    SQLAlchemyInstrumentor().instrument(engine=get_identity_engine().sync_engine)
 
     # Redis — global; cubre el pool arq (la blacklist de JWT que tambien cubria
     # fue retirada, identity-authz-and-areas §5)

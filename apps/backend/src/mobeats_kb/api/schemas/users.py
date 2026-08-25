@@ -18,8 +18,13 @@ fields makes it impossible for a future projection change to leak one of
 them through this model).
 
 ``idp_subject`` is barred from EVERY projection in this module, including
-the admin management one, on the same privacy grounds ``owner_sub`` is
-barred everywhere else (it is the raw OIDC subject, an external identifier).
+the admin management one: it is the raw OIDC subject, an external identifier,
+and nothing in any API response has a use for it. (This paragraph used to
+justify the rule by analogy with ``owner_sub`` "barred everywhere else" —
+corrected 2026-08-25, READ-010: this very change RENAMED that column to
+``owner_user_id`` (migration ``b9c0d1e2f3a4``), so the analogy pointed at a
+name that no longer exists. The rule never needed the analogy: the reason is
+that ``idp_subject`` is an IdP-side identifier, full stop.)
 
 WHY ``UserManagementItem`` HAS BOTH ``role`` AND ``grants``
 --------------------------------------------------------------

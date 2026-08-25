@@ -22,6 +22,11 @@ from typing import Any
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# The TWO spellings Google's own "Verify the ID token" guidance says an `iss`
+# may carry. Order is irrelevant (jose does a membership test), but keep both:
+# dropping either one re-opens RISK-003. See `Settings.oidc_issuers`.
+_GOOGLE_ISSUERS: tuple[str, ...] = ("accounts.google.com", "https://accounts.google.com")
+
 
 class Settings(BaseSettings):
     """Runtime configuration, populated from environment variables.
@@ -34,6 +39,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="", case_sensitive=False, extra="ignore")
 
     # --- OIDC / JWT validation (consumed by OIDCAuthAdapter) ----------------- #
+    # ONE string, on purpose — a ConfigMap value is a string. The set of
+    # ACCEPTED issuers is derived from it by ``oidc_issuers`` below, which is
+    # what actually reaches the adapter.
     oidc_issuer: str = "http://mobeats-kb-keycloak:8080/realms/mobeats"
     oidc_jwks_uri: str = (
         "http://mobeats-kb-keycloak:8080/realms/mobeats/protocol/openid-connect/certs"
@@ -61,6 +69,36 @@ class Settings(BaseSettings):
     # boot in the first place. Filled in when the Google Cloud project lands
     # (tasks.md 4.5).
     google_workspace_hd: str = ""
+
+    @property
+    def oidc_issuers(self) -> tuple[str, ...]:
+        """The issuer value(s) a token's ``iss`` may match (RISK-003).
+
+        ``oidc_adapter.py``'s module docstring has claimed since S2 that BOTH
+        Google spellings are accepted, and its ``__init__`` types ``issuer`` as
+        ``str | tuple[str, ...]`` to allow it — but the composition root passed
+        ``settings.oidc_issuer`` (a plain ``str``) straight through, so exactly
+        ONE spelling was ever accepted. In a change whose entire point is moving
+        to Google, that is a live 401 risk, not a documentation slip.
+
+        WHY THE TUPLE AND NOT A DOCSTRING FIX. Google's own "Verify the ID
+        token" guidance states the ``iss`` value must be ``accounts.google.com``
+        OR ``https://accounts.google.com`` — its discovery document advertises
+        the ``https://`` form, and the bare form is still emitted. Accepting one
+        of the two means a token that Google considers valid, and that this
+        service's own documentation says it accepts, gets a 401 for a reason no
+        log line explains. So the tuple gets wired; the docstring was right.
+
+        DELIBERATELY NOT A GENERAL RULE. This expands EXACTLY the two known
+        Google spellings and nothing else. There is no "strip the scheme" or
+        "also accept http://" generalisation: for Keycloak or Cognito the
+        configured value is returned alone, because for those issuers a second
+        accepted ``iss`` would be a widened trust boundary bought for nothing.
+        """
+        issuer = self.oidc_issuer.strip()
+        if issuer in _GOOGLE_ISSUERS:
+            return _GOOGLE_ISSUERS
+        return (issuer,)
 
     # --- Valkey / Redis (consumed by the arq worker pool) -------------------- #
     # B1 pattern: REDIS_URL from the ConfigMap ``mobeats-kb-valkey-config`` +

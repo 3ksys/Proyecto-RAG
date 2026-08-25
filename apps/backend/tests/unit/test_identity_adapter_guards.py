@@ -16,11 +16,21 @@ why they need a unit test with a hand-fed row:
    ``NOT NULL DEFAULT now()``, so the per-person revocation floor ALWAYS exists;
    a token that carries no ``iat`` cannot be compared against it. Skipping the
    comparison is fail-OPEN: it lets a revoked person back in through the absence
-   of an optional claim (``oidc_adapter.py`` sets ``require_iat: False``).
+   of an optional claim. ``oidc_adapter.py`` now sets ``require_iat: True``, so
+   the crypto layer rejects such a token first; this guard is the SECOND layer,
+   and it is the one that survives someone relaxing that decode option.
 
-The ``app_sessionmaker`` here raises on first use ON PURPOSE: both guards run
-BEFORE the ``mobeats_app`` transaction opens, so reaching it at all is the
-failure these tests are looking for.
+The ``app_sessionmaker`` used by those two raises on first use ON PURPOSE: both
+guards run BEFORE the ``mobeats_app`` transaction opens, so reaching it at all
+is the failure they are looking for.
+
+A third property lives here for the same reason — the database cannot produce
+it on demand:
+
+3. **RISK-002** — a ``pending`` row whose activation collides with the global
+   ``UNIQUE`` on ``users.idp_subject``. Unmapped, SQLSTATE 23505 leaves this
+   adapter as a 500 on the AUTHENTICATION path, which ``api/error_handlers.py``
+   documents reaching the browser as an opaque CORS error.
 """
 
 from __future__ import annotations
@@ -30,6 +40,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
     PostgresIdentityAdapter,
@@ -134,9 +145,11 @@ async def test_active_row_with_mismatched_idp_subject_is_still_rejected() -> Non
 async def test_missing_iat_is_rejected_when_tokens_valid_from_is_set() -> None:
     """No ``iat`` + a revocation floor MUST fail closed, not skip the check.
 
-    ``require_iat`` stays ``False`` in the OIDC adapter (that is S2 scope); the
-    resolver is where the absence becomes a rejection, because the resolver is
-    the only layer that knows a revocation floor exists for this person.
+    The OIDC adapter also requires ``iat`` at the crypto layer
+    (``require_iat: True``), but this guard is not redundant with it: the
+    resolver is the only layer that knows a revocation floor exists for this
+    person, so it is the layer that still fails closed if that decode option is
+    ever relaxed.
     """
     adapter = PostgresIdentityAdapter(
         identity_sessionmaker=_identity_sessionmaker(
@@ -149,3 +162,84 @@ async def test_missing_iat_is_rejected_when_tokens_valid_from_is_set() -> None:
 
     with pytest.raises(IdentityResolutionError, match="iat"):
         await adapter.resolve(email="revoked@example.com", sub="sub-r", iat=None)
+
+
+# ---------------------------------------------------------------------------
+# RISK-002 — a 23505 on the activation UPDATE is a 401, never a 500
+# ---------------------------------------------------------------------------
+
+
+class _FakeAppConnection:
+    """Connection whose activation UPDATE raises the unique violation."""
+
+    def __init__(self, raise_on: str) -> None:
+        self._raise_on = raise_on
+        self.executed: list[str] = []
+
+    async def execute(self, statement: Any, _params: Any = None) -> _FakeResult:
+        text = str(statement)
+        self.executed.append(text)
+        if self._raise_on in text:
+            raise IntegrityError(
+                statement=text,
+                params=None,
+                orig=Exception(
+                    'duplicate key value violates unique constraint "users_idp_subject_key"'
+                ),
+            )
+        return _FakeResult(None)
+
+
+class _FakeTransaction:
+    async def __aenter__(self) -> _FakeTransaction:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _FakeAppSession:
+    def __init__(self, connection: _FakeAppConnection) -> None:
+        self._connection = connection
+
+    async def __aenter__(self) -> _FakeAppSession:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+    def begin(self) -> _FakeTransaction:
+        return _FakeTransaction()
+
+    async def connection(self) -> _FakeAppConnection:
+        return self._connection
+
+
+async def test_idp_subject_unique_violation_on_activation_is_a_401_not_a_500() -> None:
+    """A 23505 while activating a ``pending`` row MUST become ``IdentityResolutionError``.
+
+    ``users.idp_subject`` is globally UNIQUE, so a subject already bound to a
+    DIFFERENT user makes this UPDATE raise ``IntegrityError``. Letting that
+    escape produces a 500 on an authentication path — and Starlette routes the
+    ``Exception`` catch-all through ``ServerErrorMiddleware``, ABOVE CORS, so the
+    browser shows an opaque "CORS error" with no usable signal. Every other
+    rejection on this path is a generic 401; this one has to join them.
+
+    Delete the ``except IntegrityError`` in ``_activate_pending`` and this test
+    fails with ``IntegrityError`` instead of ``IdentityResolutionError``.
+    """
+    connection = _FakeAppConnection(raise_on="UPDATE users SET status = 'active'")
+    adapter = PostgresIdentityAdapter(
+        identity_sessionmaker=_identity_sessionmaker(
+            status="pending", idp_subject=None, tokens_valid_from=None
+        ),
+        app_sessionmaker=lambda: _FakeAppSession(connection),
+    )
+
+    with pytest.raises(IdentityResolutionError, match="already bound to a different user"):
+        await adapter.resolve(email="collides@example.com", sub="sub-taken", iat=1_700_000_000)
+
+    assert any("UPDATE users SET status = 'active'" in stmt for stmt in connection.executed), (
+        "the activation UPDATE must actually have been attempted — otherwise this test "
+        "would pass against an adapter that never writes at all"
+    )

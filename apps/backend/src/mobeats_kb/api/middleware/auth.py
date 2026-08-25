@@ -8,10 +8,13 @@ like ``/health`` simply don't depend on it) and composes with the downstream
 1. Extract ``Authorization: Bearer <token>``. A missing / non-Bearer / empty
    header → 401 IMMEDIATELY, WITHOUT ever calling ``AuthPort`` (the 401 is decided
    here — there is nothing to verify).
-2. ``await auth.verify_token(token)`` — signature + claims + blacklist (fail-closed)
+2. ``await auth.verify_token(token)`` — signature + claim contract (fail-closed)
    live in the adapter. Any failure raises ``AuthError`` (→ 401 via the exception
    handler). We deliberately do NOT wrap this in a broad ``try/except`` that could
-   turn a failure into a 200 (that would be fail-OPEN — R1/R2).
+   turn a failure into a 200 (that would be fail-OPEN — R1/R2). There is no
+   blacklist step here any more: identity-authz-and-areas §5 retired the
+   ``jti``-keyed Valkey blacklist (Google ID tokens carry no ``jti``) and moved
+   revocation to ``users.status``/``users.tokens_valid_from``, checked in step 3.
 3. Inject the verified ``Claims`` into ``request.state`` so downstream handlers and
    ``RbacService`` can read ``org_id``/``project_ids``/``roles`` without re-parsing
    the token.
@@ -78,8 +81,14 @@ async def get_current_claims(
 
     identity-authz-and-areas (design §3): the token now proves ONLY "who is
     calling" — ``auth.verify_token`` still runs first and a failure there
-    (bad signature, expired, revoked, Valkey down) raises ``AuthError`` → 401,
-    exactly as before. What changed is what happens AFTER: instead of trusting
+    (bad signature, expired, wrong issuer/audience, missing required claim,
+    JWKS unreachable) raises ``AuthError`` → 401, exactly as before. "Valkey
+    down" is NO LONGER one of those failure modes (corrected 2026-08-25,
+    READ-009): §5 of this same change retired the Valkey blacklist, so this
+    path never touches Valkey. Naming a dependency the code no longer has
+    sends whoever is debugging a 401 storm to the wrong service.
+
+    What changed is what happens AFTER: instead of trusting
     the token's custom claims for ``org_id``/``project_ids``/``roles``, this
     now calls ``identity_resolver.resolve(...)`` — the exact insertion point
     design.md §3 calls out, between ``verify_token`` and

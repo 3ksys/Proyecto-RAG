@@ -110,10 +110,21 @@ async def _resolve_project_id(request: Request) -> str | None:
     #    b) Key PRESENT + falsy value (e.g. "" or 0) → key exists but value is
     #       semantically invalid. We raise ForbiddenError HERE instead of returning
     #       a falsy string that would crash ProjectId("") with ValueError → 500.
-    #       This is different from a MISSING key: if the key is absent, Pydantic
-    #       raises RequestValidationError (422) before _dep runs (body is invalid).
-    #       An empty-string value passes Pydantic validation (it IS a str) but is
-    #       not a valid project identifier, so we treat it as a forbidden access.
+    #
+    #    WHY THE FALSY CASE IS ITS OWN BRANCH AND NOT JUST `return None`:
+    #    both end in a 403, but they end there by DIFFERENT routes, and the
+    #    difference is what keeps `ProjectId("")` from ever being constructed.
+    #    A missing key falls through to `return None` and `_dep` rejects it; a
+    #    falsy value must not reach the `if pid_value:` check's else-path and be
+    #    returned as `""`.
+    #
+    #    (Corregido 2026-08-25, READ-003: acá decía "if the key is absent,
+    #    Pydantic raises RequestValidationError (422) before _dep runs". Es
+    #    falso, y lo contradecía el docstring de esta misma función, justo
+    #    arriba: FastAPI resuelve las sub-dependencies ANTES de validar el
+    #    body, así que una key ausente termina en 403 desde `_dep`, no en 422
+    #    desde Pydantic. La mitad "falsy vs missing" del argumento sigue siendo
+    #    real y es la que quedó; la mitad sobre quién contesta era la falsa.)
     try:
         body = await request.json()
         if isinstance(body, dict) and "project_id" in body:
@@ -174,13 +185,21 @@ def require(action: str) -> Callable[..., Awaitable[Claims]]:
         El ``project_id`` SIEMPRE debe estar presente para un endpoint
         protegido por ``require()`` — del path param
         (``/projects/{project_id}/...``) o como campo REQUERIDO del body model.
-        Cuando falta en el body, FastAPI/Pydantic devuelve 422 (validación del
-        campo requerido) ANTES de ejecutar esta dependency — el orden correcto
-        del design §3 (validar la forma del request antes de autorizar).
+        Cuando falta en el body, quien contesta es ESTA función, con 403:
+        FastAPI resuelve las sub-dependencies ANTES de validar el body contra el
+        modelo Pydantic, así que Pydantic no llega a correr. Ver la nota de orden
+        corregido en el docstring del módulo, que es la fuente de verdad.
+
+        (Corregido 2026-08-25, READ-002: este párrafo seguía afirmando lo
+        contrario —"FastAPI/Pydantic devuelve 422 … ANTES de ejecutar esta
+        dependency — el orden correcto del design §3"— que es exactamente la
+        creencia que el docstring del módulo fue corregido para refutar. Un
+        docstring interno contradiciendo al de su propio módulo, sobre el orden
+        de ejecución del que depende el código de estado que ve el usuario, es
+        peor que no tener ninguno: los dos parecen autoridad.)
 
         ``_resolve_project_id`` devuelve ``None`` cuando el body no trae la key
-        (caso que Pydantic normalmente ya convirtió en 422 para un endpoint bien
-        formado) O cuando el endpoint simplemente no tiene ningún project_id que
+        O cuando el endpoint simplemente no tiene ningún project_id que
         resolver. **Previamente** esta rama hacía ``return claims`` sin llamar
         ``rbac.authorize`` — fail-OPEN, cerrado solo por el guardrail de abajo,
         nunca por esta función. S3 agrega endpoints de alcance ORG (``GET

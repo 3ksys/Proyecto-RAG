@@ -106,4 +106,42 @@ describe("ToastHost", () => {
     });
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
   });
+
+  it("test_toast_host_an_identical_replacement_message_also_resets_the_timer", () => {
+    // RELI-001. The test above uses two DIFFERENT strings, which is the case a
+    // `[message]`-keyed effect and a `[shownAt]`-keyed one AGREE on: the message
+    // changed, so both restart. It could not fail against the bug.
+    //
+    // This is the case that discriminates. `ShareConversationFlow` builds its
+    // toast from the recipient's name alone, so sharing twice with the same
+    // person inside the 4s window produces byte-identical strings. Keyed on
+    // `message`, React sees no dependency change, does not re-run the effect,
+    // and the SECOND confirmation inherits the remainder of the FIRST one's
+    // window -- here, 1000ms instead of 4000ms.
+    render(<ToastHost />);
+
+    const SAME = "Conversación compartida con Valentina Castro.";
+
+    act(() => {
+      toastStore.getState().show(SAME);
+    });
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+    act(() => {
+      toastStore.getState().show(SAME);
+    });
+    act(() => {
+      vi.advanceTimersByTime(3000);
+    });
+
+    // 3000ms since the SECOND show(). Under `[message]` the original timer would
+    // have fired at 4000ms total and this would already be gone.
+    expect(screen.getByRole("status")).toHaveTextContent(SAME);
+
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
 });

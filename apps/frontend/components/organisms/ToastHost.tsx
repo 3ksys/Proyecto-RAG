@@ -14,23 +14,32 @@
  *
  * Auto-dismiss after 4000ms — not derived from any spec (none exists for
  * this timing), a reasonable default for a success confirmation. A
- * replacement message (`toastStore.show()` called again while one is
- * showing) RESTARTS the timer from the new message, matching "a new toast
- * replaces the previous one, they never stack" (design.md §7 S3b) — the
- * effect below re-runs whenever `message` changes, clearing the previous
- * timer first.
+ * replacement (`toastStore.show()` called again while one is showing)
+ * RESTARTS the timer, matching "a new toast replaces the previous one, they
+ * never stack" (design.md §7 S3b).
+ *
+ * THE EFFECT KEYS ON `shownAt`, NOT ON `message` (RELI-001). Keying on the
+ * message made the docstring above false for the one case that actually
+ * happens: two `show()` calls with an IDENTICAL string are two showings with
+ * identical state, so the effect did not re-run and the second toast inherited
+ * whatever was left of the first one's 4s window — it could vanish almost
+ * immediately. `ShareConversationFlow` builds its message from the recipient's
+ * name alone, so sharing twice with the same person inside 4s produces exactly
+ * that. `shownAt` is bumped by every `show()`, so the identity of a SHOWING is
+ * no longer conflated with the identity of its text.
  */
 
 "use client";
 
 import { useEffect } from "react";
 import { Toast } from "@/components/atoms/Toast";
-import { toastStore, useToastMessage } from "@/stores/toastStore";
+import { toastStore, useToastMessage, useToastShownAt } from "@/stores/toastStore";
 
 const AUTO_DISMISS_MS = 4000;
 
 export function ToastHost() {
   const message = useToastMessage();
+  const shownAt = useToastShownAt();
 
   useEffect(() => {
     if (!message) return;
@@ -38,7 +47,10 @@ export function ToastHost() {
       toastStore.getState().dismiss();
     }, AUTO_DISMISS_MS);
     return () => clearTimeout(timer);
-  }, [message]);
+    // `shownAt` is the dependency that makes a repeat of the SAME message
+    // restart the timer; `message` stays so the effect also reacts to the
+    // null -> text transition that the guard above depends on.
+  }, [shownAt, message]);
 
   if (!message) return null;
 

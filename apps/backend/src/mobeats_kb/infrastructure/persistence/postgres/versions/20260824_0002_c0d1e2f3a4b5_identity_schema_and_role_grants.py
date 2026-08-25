@@ -69,6 +69,15 @@ connect. Same defaults otherwise: ``NOINHERIT``, ``NOCREATEROLE``,
 only when ``current_user`` really is a superuser (RDS's ``rds_superuser``
 master is not, and `CREATE ROLE` defaults are already safe there).
 
+WHERE ITS PASSWORD COMES FROM
+--------------------------------
+NOT from this file. It is read at run time from the ``IDENTITY_DATABASE_URL``
+environment variable — the SAME DSN the API authenticates with — so the role
+this migration creates and the credential the API presents cannot drift apart.
+There is no fallback: a missing or password-less DSN aborts the migration.
+See ``_identity_password`` for the full account of why the previous
+module-level literal was a production credential despite claiming otherwise.
+
 ROLLBACK CONTRACT
 -------------------
 ``downgrade()`` reverses: drop the ``identity_lookup_users`` policy, then
@@ -90,9 +99,12 @@ privilege-less role standing is the same trade this repo already made once.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Sequence
 
+import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.engine import make_url
 
 # Revision identifiers, used by Alembic.
 revision: str = "c0d1e2f3a4b5"
@@ -100,7 +112,76 @@ down_revision: str = "b9c0d1e2f3a4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_IDENTITY_PASSWORD = "mobeats_identity_dev"  # noqa: S105 - dev/test credential, not a prod secret
+# The env var this migration takes the role's password FROM. It is the SAME
+# variable the API reads (``Settings.identity_database_url``), on purpose — see
+# ``_identity_password`` below.
+_IDENTITY_DSN_ENV = "IDENTITY_DATABASE_URL"
+
+# Transaction-local GUC used to hand the password to the DO block WITHOUT
+# interpolating it into SQL text. See ``_identity_password``.
+# noqa S105: this is the NAME of a Postgres run-time parameter, not a
+# password. The password itself never becomes a Python constant here.
+_IDENTITY_PASSWORD_GUC = "mobeats.identity_role_password"  # noqa: S105
+
+
+def _identity_password() -> str:
+    """Return ``mobeats_identity``'s password, read from ``IDENTITY_DATABASE_URL``.
+
+    WHY NOT A LITERAL IN THIS FILE (correction RISK-001, 2026-08-25)
+    ---------------------------------------------------------
+    This constant used to be a module-level ``_IDENTITY_PASSWORD`` holding the
+    dev password verbatim, carrying a
+    ``# noqa: S105 - dev/test credential, not a prod secret``. That claim was
+    FALSE. (The value is deliberately not repeated here: a grep for the
+    credential must not hit this file, and
+    ``test_the_migration_module_contains_no_password_literal`` enforces that.)
+    ``.gitlab/ci/deploy.yml`` runs ``alembic upgrade head``
+    against the real database as part of every deploy, so the ``CREATE ROLE ...
+    PASSWORD`` below executed in production with the committed value — and
+    ``deploy.yml`` told the operator to copy that same value into the External
+    Secrets entry. A repository-readable string was the production credential of
+    the ONE role whose ``SELECT`` predicate on ``users`` is org-agnostic (with no
+    org GUC set, ``identity_lookup_users`` ORs with ``tenant_isolation_users``
+    and EVERY org's rows are visible, ``idp_subject`` included).
+
+    WHY ``IDENTITY_DATABASE_URL`` AND NOT A NEW ENV VAR
+    ------------------------------------------------------
+    Because it removes a whole failure mode instead of moving it. The API
+    connects with EXACTLY this DSN (``Settings.identity_database_url``, whose
+    validator already refuses an empty value), so deriving the password from it
+    makes "the migration set one password and the Secret carries another"
+    unrepresentable rather than merely unlikely. It also adds no new setup
+    anywhere: this variable is ALREADY a hard precondition for running any
+    migration at all — ``env.py`` builds the whole ``Settings`` object at import
+    time, so alembic cannot even start without it. ``apps/backend/.env``,
+    ``tests/conftest.py``'s ``pytest_configure`` and the chart's dev
+    ``secrets.yaml`` all already carry a throwaway dev password in that DSN, so
+    local, container-test and in-cluster-dev runs keep working untouched.
+
+    There is deliberately NO fallback and NO "is this production" heuristic. A
+    heuristic would have to read something like ``APP_ENV``, which the migration
+    Job does not set — so the dev default would have been chosen in production,
+    which is precisely the defect being fixed. A DSN with no password fails
+    loudly, everywhere, including locally.
+    """
+    dsn = os.environ.get(_IDENTITY_DSN_ENV, "").strip()
+    if not dsn:
+        raise RuntimeError(
+            f"{_IDENTITY_DSN_ENV} must be set: this migration takes the "
+            "`mobeats_identity` password from it so the role it creates and the DSN "
+            "the API connects with can never disagree. See charts/mobeats-kb/"
+            "templates/migration-job.yaml and .gitlab/ci/deploy.yml."
+        )
+    password = make_url(dsn).password
+    if not password:
+        raise RuntimeError(
+            f"{_IDENTITY_DSN_ENV} carries no password. `CREATE ROLE mobeats_identity` "
+            "needs one, and the API authenticates with it on every protected request. "
+            "Point this variable at the real credential (in AWS: the "
+            "IDENTITY_DATABASE_URL key of the mobeats-kb-app-secret Secret) rather "
+            "than at a password-less placeholder."
+        )
+    return password
 
 
 def upgrade() -> None:
@@ -179,16 +260,38 @@ def upgrade() -> None:
     op.execute("GRANT SELECT, INSERT, UPDATE, DELETE ON role_grants TO mobeats_app")
 
     # ---- mobeats_identity: the pre-GUC read role (design §4) --------------- #
-    # noqa S608: `_IDENTITY_PASSWORD` is a module-level constant (dev/test
-    # credential), never request-controlled input — same accepted pattern as
-    # `_APP_PASSWORD` in `20260603_0001_a1b2c3d4e5f6`.
+    # The password NEVER reaches the SQL TEXT. It travels as a bind parameter
+    # into a transaction-local GUC, and the DO block reads it back through
+    # `current_setting` + `format(%L)`, which quotes it correctly whatever it
+    # contains. This is not decoration: with the password now coming from the
+    # environment it is no longer a known-safe literal, and an f-string into a
+    # `$$`-quoted body would break (or be injectable) on a password holding a
+    # quote or a `$$`. `is_local => true` scopes the GUC to alembic's own
+    # transaction (`env.py`'s `context.begin_transaction()`), so it is gone at
+    # COMMIT and never lands in another session's `pg_settings`.
+    op.execute(
+        sa.text(f"SELECT set_config('{_IDENTITY_PASSWORD_GUC}', :pw, true)").bindparams(
+            pw=_identity_password()
+        )
+    )
+    # noqa S608: the ONLY value interpolated into this f-string is
+    # `_IDENTITY_PASSWORD_GUC`, a module-level constant holding a parameter
+    # NAME. The password reaches the database exclusively as the bind
+    # parameter of the `set_config` above and is re-read here through
+    # `current_setting` + `format(%L)` — it never appears in SQL text, which
+    # is the whole point of the two-step shape.
     op.execute(
         f"""
         DO $$
+        DECLARE
+            pw text := current_setting('{_IDENTITY_PASSWORD_GUC}');
         BEGIN
             IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mobeats_identity') THEN
-                CREATE ROLE mobeats_identity LOGIN NOINHERIT NOCREATEROLE NOCREATEDB
-                    PASSWORD '{_IDENTITY_PASSWORD}';
+                EXECUTE format(
+                    'CREATE ROLE mobeats_identity LOGIN NOINHERIT '
+                    || 'NOCREATEROLE NOCREATEDB PASSWORD %L',
+                    pw
+                );
             END IF;
             ALTER ROLE mobeats_identity LOGIN NOINHERIT NOCREATEROLE NOCREATEDB;
             IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = current_user AND rolsuper) THEN
@@ -196,8 +299,12 @@ def upgrade() -> None:
             END IF;
         END
         $$
-        """  # noqa: S608
+        """  # noqa: S608 - see below
     )
+    # Clear it as soon as it is no longer needed. `is_local => true` already
+    # bounds it to this transaction; this makes the window narrower still, so a
+    # later statement in THIS migration cannot read it back by accident.
+    op.execute(sa.text(f"SELECT set_config('{_IDENTITY_PASSWORD_GUC}', '', true)"))
     op.execute("GRANT USAGE ON SCHEMA public TO mobeats_identity")
     op.execute("REVOKE CREATE ON SCHEMA public FROM mobeats_identity")
 

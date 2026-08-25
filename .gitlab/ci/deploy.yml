@@ -151,9 +151,9 @@ deploy:dev:
       helm repo update >/dev/null
       helm dependency update charts/mobeats-kb
 
-      echo "== 8/10 == preflight: la clave IDENTITY_DATABASE_URL existe en el Secret"
-      # POR QUÉ ESTE CHEQUEO EXISTE, Y POR QUÉ VA *ANTES* DE LA MIGRACIÓN
-      # -----------------------------------------------------------------
+      echo "== 8/10 == preflight barato: forma de IDENTITY_DATABASE_URL en el Secret"
+      # POR QUÉ ESTE CHEQUEO EXISTE, Y QUÉ PRUEBA EXACTAMENTE
+      # -----------------------------------------------------
       # `identity-authz-and-areas` (S1) hizo que `identity_database_url` sea un valor
       # OBLIGATORIO: su default es vacío y un validator lo rechaza, y además el
       # `lifespan` abre una conexión de identidad al arrancar y falla ruidosamente si
@@ -163,34 +163,68 @@ deploy:dev:
       # En AWS el Secret NO lo crea este chart (`createDevSecrets: false`): lo provee
       # External Secrets, fuera del repo. Si la clave falta, el API no arranca.
       #
-      # Y acá está el problema que este preflight evita: el paso siguiente corre la
-      # MIGRACIÓN, y el `helm upgrade` de la app es `--atomic`. Un fallo de arranque
-      # rollbackea la APP pero NO la migración — las migraciones no son transaccionales
-      # respecto de un rollback de Helm. Resultado sin este chequeo: la base queda con
-      # el esquema nuevo (columnas renombradas) y el pod corriendo el código VIEJO, que
-      # busca los nombres anteriores. Eso es peor que no haber deployado.
+      # QUÉ CAMBIÓ (corrección RESI-002, 2026-08-25) — Y QUÉ NO PUEDE HACER ESTE PASO
+      # ------------------------------------------------------------------------------
+      # Este paso ANTES hacía `grep -q .` sobre la clave y declaraba el problema
+      # resuelto. Presencia no es conectividad: password equivocada, host equivocado,
+      # rol NOLOGIN o grants faltantes pasaban todos ese chequeo, y el pipeline seguía
+      # hasta la migración (paso 9) y el `helm upgrade --atomic` (paso 10) — que
+      # restaura la IMAGEN anterior contra el ESQUEMA ya migrado. El código viejo lee
+      # `conversations.owner_sub`, que `b9c0d1e2f3a4` renombró: exactamente el estado
+      # que este preflight decía prevenir.
       #
-      # Abortar acá deja la base INTACTA y el deploy anterior sirviendo.
-      if ! kubectl -n "$NAMESPACE" get secret mobeats-kb-app-secret              -o jsonpath='{.data.IDENTITY_DATABASE_URL}' 2>/dev/null | grep -q .; then
-        echo ""
-        echo "ERROR: falta la clave IDENTITY_DATABASE_URL en el Secret mobeats-kb-app-secret"
-        echo "       (namespace $NAMESPACE)."
-        echo ""
-        echo "  Qué hacer: agregarla al store de External Secrets con el mismo molde que"
-        echo "  APP_DATABASE_URL, apuntando al rol mobeats_identity:"
-        echo ""
-        echo "    postgresql+asyncpg://mobeats_identity:<password>@<RDS_HOST>:5432/mobeats_kb"
-        echo ""
-        echo "  La password es la que crea la migración (_IDENTITY_PASSWORD), igual que"
-        echo "  APP_DATABASE_URL sigue a _APP_PASSWORD."
-        echo ""
-        echo "  Se aborta ANTES de migrar a propósito: la migración no se rollbackea con"
-        echo "  la app, así que dejarla correr dejaría la base adelantada al código."
-        exit 1
-      fi
-      echo "   OK — la clave está presente; se puede migrar sin dejar la base adelantada"
+      # La conexión real NO puede hacerse desde acá: este runner NO tiene ruta al RDS
+      # (llega al API server sólo por el túnel SSM). El probe vive donde SÍ hay ruta —
+      # dentro del Job de migración, que corre la imagen de la api en la VPC. El paso
+      # 9 lo aplica y espera su resultado ANTES del `helm upgrade`, así que un fallo
+      # de identidad aborta el deploy sin llegar al `--atomic`.
+      #
+      # Lo que este paso aporta igual, y por eso sigue existiendo: falla en SEGUNDOS y
+      # con un mensaje legible cuando la clave falta o está mal formada, en vez de
+      # dejar el pod del Job colgado en CreateContainerConfigError.
+      IDENTITY_DSN="$(kubectl -n "$NAMESPACE" get secret mobeats-kb-app-secret -o jsonpath='{.data.IDENTITY_DATABASE_URL}' 2>/dev/null | base64 -d 2>/dev/null || true)"
+      case "$IDENTITY_DSN" in
+        postgresql+asyncpg://mobeats_identity:?*@*/*) : ;;
+        *)
+          echo ""
+          echo "ERROR: IDENTITY_DATABASE_URL falta o está mal formada en el Secret"
+          echo "       mobeats-kb-app-secret (namespace $NAMESPACE)."
+          echo ""
+          echo "  Qué hacer: cargarla en el store de External Secrets con el mismo molde"
+          echo "  que APP_DATABASE_URL, apuntando al rol mobeats_identity y CON password:"
+          echo ""
+          echo "    postgresql+asyncpg://mobeats_identity:<password>@<RDS_HOST>:5432/mobeats_kb"
+          echo ""
+          echo "  De dónde sale <password>: la elegís vos y va SÓLO acá. Desde la"
+          echo "  corrección de RISK-001, la migración 20260824_0002 NO trae ninguna"
+          echo "  password en el fuente: lee ESTA MISMA variable y crea el rol con lo que"
+          echo "  encuentre. Por construcción no pueden discrepar. Si el rol ya existe con"
+          echo "  otra password, hay que rotarla a mano (ALTER ROLE mobeats_identity"
+          echo "  PASSWORD ...) para que coincida con este valor."
+          echo ""
+          echo "  Se aborta ANTES de migrar a propósito: la migración no se rollbackea con"
+          echo "  la app, así que dejarla correr dejaría la base adelantada al código."
+          exit 1
+          ;;
+      esac
+      echo "   OK — la clave está y tiene forma de DSN de mobeats_identity con password."
+      echo "   La conectividad REAL la prueba el Job del paso 9 (antes y después de migrar)."
 
-      echo "== 9/10 == migración (alembic upgrade head) ANTES de rotar la app"
+      echo "== 9/10 == migración + preflight de identidad (Job en la VPC) ANTES de rotar la app"
+      # QUÉ CORRE ESTE JOB, EN ORDEN (charts/mobeats-kb/templates/migration-job.yaml)
+      # -----------------------------------------------------------------------------
+      #   1. `identity_preflight preflight` — forma del DSN de identidad, mismo
+      #      host/base que la migración, base alcanzable como owner y, si el rol ya
+      #      existe, LOGIN real como `mobeats_identity`. Falla acá = esquema INTACTO.
+      #   2. `alembic upgrade head`.
+      #   3. `identity_preflight verify` — `SELECT 1` como `mobeats_identity`, el mismo
+      #      que `api/main.py` corre en el lifespan. Falla acá = el Job falla y el
+      #      `helm upgrade --atomic` de abajo NO llega a correr, que es lo que evita
+      #      que un rollback de imagen quede sirviendo código viejo contra esquema nuevo.
+      #
+      # El paso 1 no puede simplemente loguearse en una base que todavía no aplicó
+      # `20260824_0002`: ese rol lo CREA esa revisión. Ver identity_preflight.py.
+      #
       # POR QUÉ ESTE PASO EXISTE
       # ------------------------
       # Hasta 2026-08-23 este job NUNCA corrió una migración: `migrationJob.enabled`
