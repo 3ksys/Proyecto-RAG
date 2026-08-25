@@ -10,15 +10,19 @@ de la base (`alembic upgrade head` → schema + `CREATE EXTENSION vector`) contr
 | Ejecución | **manual desde CloudShell** vía túnel SSM (el runner de CI no llega al endpoint privado) |
 | Orden | RDS ✅ → **ExternalSecrets → migración** → (Fase E: app) |
 
-Manifests de esta carpeta (orden de aplicación):
+Manifests de esta carpeta. **El orden de aplicación YA NO es el orden de los números** — el 40 va
+antes del 30 desde la corrección del 4R (2026-08-25), porque el Job de migración necesita
+`IDENTITY_DATABASE_URL`, que produce el 40. Los números quedan como estaban para no romper scripts
+existentes; la columna de la izquierda es el orden real.
 
-| Archivo | Qué crea |
-|---------|----------|
-| `00-namespace.yaml` | namespace `mobeats-kb-dev` |
-| `10-cluster-secret-store.yaml` | `ClusterSecretStore` `aws-secrets-manager` (IRSA del controller) |
-| `20-external-secret-postgres.yaml` | `mobeats-kb-postgres-secret` (username, password) ← RDS master |
-| `21-external-secret-valkey.yaml` | `mobeats-kb-valkey-secret` (redis-password) ← `mobeats-kb/dev/valkey` |
-| `30-migration-job.yaml` | Job `mobeats-kb-migrate` (`alembic upgrade head`) |
+| Orden | Archivo | Qué crea |
+|---|---------|----------|
+| 1 | `00-namespace.yaml` | namespace `mobeats-kb-dev` |
+| 2 | `10-cluster-secret-store.yaml` | `ClusterSecretStore` `aws-secrets-manager` (IRSA del controller) |
+| 3 | `20-external-secret-postgres.yaml` | `mobeats-kb-postgres-secret` (username, password) ← RDS master |
+| 4 | `21-external-secret-valkey.yaml` | `mobeats-kb-valkey-secret` (redis-password) ← `mobeats-kb/dev/valkey` |
+| 5 | `40-external-secret-app.yaml` | `mobeats-kb-app-secret` (APP_DATABASE_URL, REDIS_URL, **IDENTITY_DATABASE_URL**). Requiere el secret `mobeats-kb/dev/identity` en Secrets Manager — ver §1 |
+| 6 | `30-migration-job.yaml` | Job `mobeats-kb-migrate`: preflight de identidad → `alembic upgrade head` → `verify` |
 
 ---
 
@@ -123,6 +127,18 @@ kubectl -n mobeats-kb-dev wait --for=condition=Ready externalsecret/mobeats-kb-p
 
 ## 4. Migración (Job)
 
+> **EL ORDEN CAMBIO (correccion del 4R, 2026-08-25): aplica el paso 40 ANTES que este.** Este Job
+> ahora necesita `IDENTITY_DATABASE_URL`, que vive en `mobeats-kb-app-secret` — el Secret que
+> produce el paso **40**. La numeracion de los archivos queda como registro del orden original;
+> renumerarlos rompería cualquier script que alguien ya tenga.
+>
+> Por que lo necesita: `alembic/env.py` construye el `Settings` COMPLETO al importar, y la
+> migracion `c0d1e2f3a4b5` le pone al rol `mobeats_identity` la password que sale de ese DSN. Sin
+> la variable el Job muere antes de leer una sola revision. Con ella corre ademas el preflight de
+> identidad ANTES de migrar y un `verify` despues, asi que un DSN equivocado aborta con el esquema
+> INTACTO en vez de dejar la base adelantada al codigo — que es el estado del que no hay vuelta
+> atras automatica.
+
 Inyectar el tag de la imagen (la construida CON el fix del Dockerfile) y el host de RDS:
 ```bash
 IMAGE_TAG=$(aws ecr describe-images --region us-east-1 --repository-name mobeats-kb-dev/api \
@@ -199,6 +215,32 @@ El password de Valkey ahora se genera sin especiales (`special = false`) para qu
    ```
 
 ## 1. ExternalSecret del app-secret (túnel SSM arriba)
+
+> **Paso previo nuevo (corrección del 4R, 2026-08-25): la password de `mobeats_identity` en
+> Secrets Manager.** NO va en git. La migración `c0d1e2f3a4b5` le pone al rol la password que sale
+> de `IDENTITY_DATABASE_URL`, así que un literal en el manifiesto sería la misma credencial
+> commiteada que esa corrección eliminó de la migración — movida de un archivo del repo a otro.
+>
+> ```bash
+> # URL-safe OBLIGATORIO: un @ / : ? # rompe el DSN Y la creación del rol.
+> # --exclude-punctuation es lo que lo garantiza, mismo cuidado que el auth token de valkey.
+> IDENTITY_PASSWORD=$(aws secretsmanager get-random-password --region us-east-1 \
+>   --password-length 32 --exclude-punctuation --require-each-included-type \
+>   --query RandomPassword --output text)
+>
+> aws secretsmanager create-secret --region us-east-1 \
+>   --name mobeats-kb/dev/identity \
+>   --description "Password del rol Postgres mobeats_identity" \
+>   --secret-string "{\"password\":\"${IDENTITY_PASSWORD}\"}"
+>
+> unset IDENTITY_PASSWORD   # que no quede en el historial del shell
+> ```
+>
+> Si ya existe, `create-secret` falla con `ResourceExistsException` y eso es correcto. **No lo
+> fuerces con `put-secret-value` salvo que estés rotando a propósito**: cambiar la password acá NO
+> cambia la del rol en Postgres hasta que una migración vuelva a correr, así que el API quedaría
+> afuera con un 401 en cada request hasta entonces.
+
 ```bash
 RDS_HOST=$(aws rds describe-db-instances --region us-east-1 \
   --db-instance-identifier mobeats-kb-dev-postgres \
@@ -212,7 +254,7 @@ sed -e "s#REPLACE_RDS_HOST#${RDS_HOST}#" -e "s#REPLACE_ELASTICACHE_HOST#${ELASTI
   infra/secrets/40-external-secret-app.yaml | kubectl apply -f -
 
 kubectl -n mobeats-kb-dev wait --for=condition=Ready externalsecret/mobeats-kb-app --timeout=120s
-kubectl -n mobeats-kb-dev describe secret mobeats-kb-app-secret   # keys: APP_DATABASE_URL, REDIS_URL
+kubectl -n mobeats-kb-dev describe secret mobeats-kb-app-secret   # keys: APP_DATABASE_URL, REDIS_URL, IDENTITY_DATABASE_URL
 ```
 
 ## 2. helm upgrade (deploy de la app)
