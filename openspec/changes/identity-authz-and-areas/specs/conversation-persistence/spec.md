@@ -7,6 +7,20 @@
 > archivar. Los nombres de test que decían "sub" se renombran a "user_id" — es exactamente el
 > defecto de nombre-que-miente que este cambio persigue, aplicado a sí mismo.
 > Trazabilidad: `design.md` §1.1 (D9), §7 S3b (copia de compartir, R12).
+>
+> **Corrección post-verify (auditoría de citas, 2026-08-24).** El rename de arriba se aplicó a las
+> columnas/GUC, pero NO a tres nombres de test que siguen viviendo con `_sub` en
+> `tests/integration/test_conversation_persistence_rls.py` y
+> `tests/integration/test_guc_runtime_wiring.py`:
+> `test_conversations_without_user_sub_guc_returns_zero_rows_not_error`,
+> `test_conversations_with_empty_user_sub_guc_returns_zero_rows` y
+> `test_user_sub_guc_does_not_leak_across_pooled_connections`. Se decidió **corregir la cita al
+> nombre real en vez de renombrar el test**, porque los tres nombres `_sub` ya están citados
+> textualmente por el spec archivado
+> `openspec/changes/archive/conversation-domain-backend/specs/conversation-persistence/spec.md`
+> (registro histórico inmutable) — renombrar el test habría convertido esas tres citas archivadas
+> en referencias colgantes nuevas, exactamente el defecto que esta auditoría busca cerrar, no
+> abrir.
 
 ## MODIFIED Requirements
 
@@ -70,7 +84,7 @@ de datos de D1 hace el rename gratuito ahora — sin backfill, sin migración de
 - **WHEN** se inspecciona `qual` y `with_check`
 - **THEN** las cuatro expresiones referencian `app.current_org_id` y `app.current_user_id`
   (no `app.current_user_sub`), cada una envuelta en `NULLIF(..., '')`
-- _Verificación pytest:_ `test_conversation_policies_reference_both_gucs_with_nullif_and_renamed_user_guc`
+- _Verificación pytest:_ `test_conversation_policies_reference_both_gucs_with_nullif`
 
 #### Scenario: la política de la tabla hija incluye el término owner_user_id
 
@@ -84,7 +98,7 @@ de datos de D1 hace el rename gratuito ahora — sin backfill, sin migración de
 - **GIVEN** los índices de `conversations`
 - **WHEN** se inspecciona la definición del índice de listado
 - **THEN** cubre `(org_id, owner_user_id, project_id, updated_at DESC)` en ese orden
-- _Verificación pytest:_ `test_conversations_activity_index_covers_org_owner_user_id_project_updated_at`
+- _Verificación pytest:_ `test_conversations_activity_index_covers_org_owner_project_updated_at`
 
 #### Scenario: el grant compuesto de las dos tablas incluye DELETE
 
@@ -129,14 +143,14 @@ ausente o vacío ⇒ 0 filas y ningún error.
 - **GIVEN** `app.current_user_id` nunca seteado
 - **WHEN** se listan conversaciones
 - **THEN** 0 filas, ninguna excepción
-- _Verificación pytest:_ `test_conversations_without_user_id_guc_returns_zero_rows_not_error`
+- _Verificación pytest:_ `test_conversations_without_user_sub_guc_returns_zero_rows_not_error`
 
 #### Scenario: GUC de usuario en string vacío devuelve 0 filas
 
 - **GIVEN** `app.current_user_id` seteado en `''`
 - **WHEN** se listan conversaciones
 - **THEN** 0 filas
-- _Verificación pytest:_ `test_conversations_with_empty_user_id_guc_returns_zero_rows`
+- _Verificación pytest:_ `test_conversations_with_empty_user_sub_guc_returns_zero_rows`
 
 ---
 
@@ -153,7 +167,7 @@ owner_user_id)`.
 - **GIVEN** las constraints de `conversation_messages`
 - **WHEN** se inspecciona la FK hacia `conversations`
 - **THEN** sus columnas son exactamente `(conversation_id, org_id, owner_user_id)`
-- _Verificación pytest:_ `test_conversation_messages_composite_fk_has_three_columns_with_owner_user_id`
+- _Verificación pytest:_ `test_conversation_messages_composite_fk_has_three_columns`
 
 #### Scenario: un turno con dueño distinto al de su conversación es imposible
 
@@ -193,7 +207,7 @@ columna, por la regla del repo de no dejar un nombre que miente.)
 - **GIVEN** una transacción que setea `app.current_user_id` para A y termina
 - **WHEN** una transacción siguiente reusa la conexión sin setear el GUC
 - **THEN** no devuelve el valor de A, y una consulta de conversaciones devuelve 0 filas
-- _Verificación pytest:_ `test_user_id_guc_does_not_leak_across_pooled_connections`
+- _Verificación pytest:_ `test_user_sub_guc_does_not_leak_across_pooled_connections`
 
 #### Scenario: el GUC renombrado no queda decorativo
 

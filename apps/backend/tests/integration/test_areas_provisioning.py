@@ -246,6 +246,113 @@ async def _insert_role_grant(
 
 
 # ---------------------------------------------------------------------------
+# rls-multitenancy §role-grants-alcance-polimorfico-org-area-collection-con-rls
+#
+# Task 2.2 (S1b — org/collection scope) shipped `role_grants`, its composite
+# FKs, and its two partial unique indexes without any test of its own; only
+# the LATER `area` extension (below) ever got equivalents. Modeled 1:1 on
+# `test_project_area_id_cannot_cross_org` / `test_areas_isolated_by_org_guc` /
+# `test_second_area_scope_grant_for_the_same_area_is_rejected`, reusing the
+# same fixtures and `_insert_*` helpers.
+# ---------------------------------------------------------------------------
+
+
+async def test_role_grant_collection_cannot_cross_org(
+    owner_conn: AsyncConnection, orgs: tuple[str, str]
+) -> None:
+    """Un grant de collection no puede cruzar de org (FK compuesta (collection_id, org_id))."""
+    org_a, org_b = orgs
+    project_of_b = await _insert_project(
+        owner_conn, org_id=org_b, name="Project B for collection FK test"
+    )
+    user_of_a = await _insert_user(
+        owner_conn,
+        org_id=org_a,
+        email="collection-fk-guard@example.com",
+        idp_subject="sub-collection-fk",
+    )
+
+    with pytest.raises(IntegrityError):
+        await _insert_role_grant(
+            owner_conn,
+            org_id=org_a,
+            user_id=user_of_a,
+            scope_type="collection",
+            role="analyst",
+            collection_id=project_of_b,
+        )
+
+
+async def test_role_grants_isolated_by_org_guc(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, orgs: tuple[str, str]
+) -> None:
+    """RLS aísla `role_grants` por organización."""
+    org_a, org_b = orgs
+    user_a1 = await _insert_user(
+        owner_conn, org_id=org_a, email="grant-isolation-a1@example.com", idp_subject="sub-grant-a1"
+    )
+    user_a2 = await _insert_user(
+        owner_conn, org_id=org_a, email="grant-isolation-a2@example.com", idp_subject="sub-grant-a2"
+    )
+    user_b1 = await _insert_user(
+        owner_conn, org_id=org_b, email="grant-isolation-b1@example.com", idp_subject="sub-grant-b1"
+    )
+    project_a = await _insert_project(
+        owner_conn, org_id=org_a, name="Project A for grant isolation"
+    )
+
+    await _insert_role_grant(
+        owner_conn, org_id=org_a, user_id=user_a1, scope_type="org", role="org_admin"
+    )
+    await _insert_role_grant(
+        owner_conn,
+        org_id=org_a,
+        user_id=user_a2,
+        scope_type="collection",
+        role="analyst",
+        collection_id=project_a,
+    )
+    await _insert_role_grant(
+        owner_conn, org_id=org_b, user_id=user_b1, scope_type="org", role="org_admin"
+    )
+
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_a}
+        )
+        rows = (await app_conn.execute(sa.text("SELECT org_id FROM role_grants"))).fetchall()
+
+    assert rows, "expected at least the org A role_grants seeded by this test"
+    assert all(str(r[0]) == org_a for r in rows), (
+        "an org B role_grant leaked into an org A GUC-scoped SELECT on `role_grants`"
+    )
+
+
+async def test_second_org_scope_grant_for_same_user_rejected(
+    owner_conn: AsyncConnection, orgs: tuple[str, str]
+) -> None:
+    """A lo sumo un grant de alcance org por usuario — índice único parcial `role_grants_org_uq`.
+
+    This is what lets `require_org` (identity_adapter) take `next(...)` over the
+    raw org-scope grants and treat the result as THE org grant: without this
+    index, a second org-scope row for the same user would make that pick
+    arbitrary instead of deterministic.
+    """
+    org_a, _org_b = orgs
+    user_id = await _insert_user(
+        owner_conn, org_id=org_a, email="org-scope-unique@example.com", idp_subject="sub-org-unique"
+    )
+
+    await _insert_role_grant(
+        owner_conn, org_id=org_a, user_id=user_id, scope_type="org", role="org_admin"
+    )
+    with pytest.raises(IntegrityError):
+        await _insert_role_grant(
+            owner_conn, org_id=org_a, user_id=user_id, scope_type="org", role="viewer"
+        )
+
+
+# ---------------------------------------------------------------------------
 # rls-multitenancy §areas-y-projects-area-id-con-rls
 # ---------------------------------------------------------------------------
 

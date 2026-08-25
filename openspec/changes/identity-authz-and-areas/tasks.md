@@ -519,6 +519,44 @@ Chain strategy: feature-branch-chain
   limpiado en el camino feliz, y el vencimiento tratado como el fallo de `/me` ya manejado
   (fail-closed). Tests con fake timers, sin temporizadores reales.
 - [x] C.8 **RESI-002 — registrado, no arreglado.** Ver la sección siguiente.
+- [x] C.9 **Auditoría de citas de test en los deltas de este cambio — 13/138 (9.4%) no resolvían.**
+  Dos grupos:
+  - **Deriva de nombre (10)**: la cita en el spec no coincidía con el test real, que sí existe.
+    Corregidas 6 en `conversation-persistence` (`test_conversation_messages_composite_fk_has_three_columns`,
+    `test_conversation_policies_reference_both_gucs_with_nullif`,
+    `test_conversations_activity_index_covers_org_owner_project_updated_at`, y 3 nombres que el
+    rename D9 nunca aplicó al código porque el test siguió llamándose `_sub`:
+    `test_conversations_without_user_sub_guc_returns_zero_rows_not_error`,
+    `test_conversations_with_empty_user_sub_guc_returns_zero_rows`,
+    `test_user_sub_guc_does_not_leak_across_pooled_connections` — **decisión: corregir la cita, NO
+    renombrar el test**, porque los tres nombres `_sub` ya están citados textualmente por el spec
+    archivado de `conversation-domain-backend`; renombrar habría convertido 3 citas archivadas
+    válidas en colgantes nuevas). 3 en `api-endpoints` (paráfrasis: `test_require_write_with_sufficient_role_returns_claims`,
+    `test_require_write_viewer_role_raises_403`, `test_require_no_auth_header_returns_401`). 1 en
+    `conversation-endpoints` (`test_owner_scoped_conversation_handlers_all_authorize_with_action_read`
+    — **corrección al brief de verify**: el test SÍ existe, introspecciona las rutas reales en vez
+    de hardcodear una lista; el audit original no lo encontró por la diferencia de nombre).
+  - **Sin test (3, gap real)**: `rls-multitenancy` citaba tres escenarios de la tarea 2.2 (S1b,
+    alcance `org`/`collection` de `role_grants`) que nunca tuvieron test — solo la extensión de
+    Fase 6 (`area`) los tenía. Escritos en `tests/integration/test_areas_provisioning.py`, modelados
+    1:1 sobre sus equivalentes de área, reusando los mismos fixtures/helpers:
+    `test_role_grant_collection_cannot_cross_org` (FK compuesta `(collection_id, org_id)`),
+    `test_role_grants_isolated_by_org_guc` (RLS por `org_id`),
+    `test_second_org_scope_grant_for_same_user_rejected` (índice único parcial `role_grants_org_uq`
+    — el invariante del que depende `require_org` para poder tomar `next(...)` sobre los grants de
+    alcance org sin que el resultado sea arbitrario). **Cada uno con mutación corrida**: FK borrada
+    de la migración ⇒ `DID NOT RAISE IntegrityError` (rojo); política reescrita a `USING (true)` ⇒
+    `AssertionError: an org B role_grant leaked...` (rojo); índice único reescrito a no-único ⇒
+    `DID NOT RAISE IntegrityError` (rojo). Los tres restaurados con `cp` desde backup,
+    `diff -q` confirmó byte-idéntico antes de continuar.
+  - **Confirmado sin tocar**: `test_arq_job_has_redis_child_spans` y
+    `test_valkey_unavailable_fail_closed_returns_401` — el spec ya los documenta explícitamente
+    como renombrados/retirados en el propio texto (`auto-instrumentation`/`jwt-middleware`), no son
+    gaps.
+  - **Auditoría final**: 138 nombres únicos citados, 135 resuelven directo; los 3 restantes son
+    exactamente las dos menciones ya documentadas arriba más el nombre viejo que esa misma nota de
+    "renombrado desde" cita como texto explicativo (`test_redis_span_appears_as_child_for_blacklist_check`)
+    — **0 gaps reales pendientes**.
 
 ## Deuda abierta de S1 — medición de latencia de R6 (RESI-002)
 

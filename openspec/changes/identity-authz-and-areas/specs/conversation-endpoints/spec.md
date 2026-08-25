@@ -242,7 +242,7 @@ notas de desvío por ruta** (Q1/D5) que antes acompañaban cada handler individu
   `Action.WRITE`)
 - **WHEN** se invoca las cuatro rutas de conversación (GET/GET/PATCH/DELETE)
 - **THEN** todas responden 2xx, nunca 403
-- _Verificación pytest:_ `test_conversation_handlers_all_authorize_with_action_read`
+- _Verificación pytest:_ `test_owner_scoped_conversation_handlers_all_authorize_with_action_read`
 
 ---
 

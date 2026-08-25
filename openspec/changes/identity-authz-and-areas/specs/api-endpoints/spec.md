@@ -28,21 +28,21 @@ por defecto).
 - **GIVEN** `Claims` con `roles = {"proj-1": "analyst"}` y `project_id = "proj-1"`
 - **WHEN** se invoca `require(Action.WRITE)` con esos claims
 - **THEN** la dependency retorna los `Claims` sin lanzar excepción
-- _Verificación pytest:_ `test_require_write_authorized_returns_claims`
+- _Verificación pytest:_ `test_require_write_with_sufficient_role_returns_claims`
 
 #### Scenario: dependency require(WRITE) con rol insuficiente lanza ForbiddenError
 
 - **GIVEN** `Claims` con `roles = {"proj-1": "viewer"}`
 - **WHEN** se invoca `require(Action.WRITE)` para `proj-1`
 - **THEN** se lanza `ForbiddenError`
-- _Verificación pytest:_ `test_require_write_viewer_raises_forbidden`
+- _Verificación pytest:_ `test_require_write_viewer_role_raises_403`
 
 #### Scenario: dependency require sin Claims lanza AuthError
 
 - **GIVEN** una request sin header `Authorization`
 - **WHEN** `get_current_claims` no puede extraer un token
 - **THEN** se lanza `AuthError`
-- _Verificación pytest:_ `test_require_no_auth_header_raises_auth_error`
+- _Verificación pytest:_ `test_require_no_auth_header_returns_401`
 
 #### Scenario: require con project_id ausente rechaza incondicionalmente
 
