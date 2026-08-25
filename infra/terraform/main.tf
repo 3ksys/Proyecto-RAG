@@ -91,6 +91,36 @@ module "cognito" {
 # Va ÚLTIMO: consume el OIDC de eks y los ARNs de data. El ALB Controller IRSA
 # se crea en la fase de add-ons. Los SA los crea el chart (anotados con el ARN).
 ################################################################################
+
+# Password del rol Postgres `mobeats_identity`, que el ExternalSecret
+# `mobeats-kb-app` interpola en `IDENTITY_DATABASE_URL`.
+#
+# Se crea FUERA de terraform (`aws secretsmanager create-secret`, ver
+# infra/secrets/README.md §1) y acá sólo se LEE, a diferencia del auth token de
+# valkey que sí genera terraform con `random_password`. La asimetría es
+# deliberada: un `random_password` queda en texto plano en el state, y esta
+# password es la del ÚNICO rol cuyo predicado sobre `users` es agnóstico de org
+# — con el GUC sin setear ve todas las filas de todas las organizaciones,
+# incluido `idp_subject`. Sacarla de un literal commiteado para meterla en el
+# state no sería una mejora.
+#
+# Se referencia por NOMBRE, no por ARN: Secrets Manager le agrega un sufijo
+# aleatorio al ARN (`...identity-YIwjbL`), así que hardcodearlo ataría el plan a
+# un secreto irrepetible — si alguien lo borra y lo recrea, el sufijo cambia.
+#
+# El nombre se ARMA con las variables, mismo patrón `{project}/{env}/...` que
+# `modules/data/elasticache.tf` usa para el auth token de valkey. Escribirlo
+# literal como `mobeats-kb/dev/identity` haría que `apply:prod` buscara el
+# secreto de DEV: el plan de prod pasaría y el permiso quedaría apuntando al
+# entorno equivocado.
+#
+# PRECONDICIÓN: el secreto tiene que existir ANTES del apply. Un `data` sobre un
+# secreto ausente falla el plan con "couldn't find resource", que es el fallo
+# correcto — ruidoso y antes de tocar nada.
+data "aws_secretsmanager_secret" "identity" {
+  name = "${var.project}/${var.environment}/identity"
+}
+
 module "iam" {
   source = "./modules/iam"
 
@@ -105,8 +135,13 @@ module "iam" {
 
   s3_bucket_arn         = module.data.s3_bucket_arn
   opensearch_domain_arn = module.data.opensearch_domain_arn
+  # Lista de ARNs EXACTOS, no un wildcard: cada secreto nuevo que External
+  # Secrets tenga que leer se agrega acá o su ExternalSecret queda en
+  # SecretSyncedError por acceso denegado — y el síntoma apunta al
+  # ExternalSecret, no al IAM.
   secret_arns = [
     module.data.rds_master_user_secret_arn,
     module.data.valkey_auth_secret_arn,
+    data.aws_secretsmanager_secret.identity.arn,
   ]
 }
