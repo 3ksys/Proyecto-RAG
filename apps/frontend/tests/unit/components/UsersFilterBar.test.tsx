@@ -1,18 +1,18 @@
 /**
  * UsersFilterBar.test.tsx — Strict TDD (RED first).
  *
- * Figma migration ledger D.1 ("usuarios - page", frame 943:23503). Verified
- * directly against the design context dump: exactly 2 dropdown "Text field"
- * controls — "Rol" (node I943:23517;...) and "Responsable" (node
- * I943:23518;...), each independently showing "Todos" as ITS OWN current
- * value — NOT three separate filter chips. Mirrors the exact simplification
- * `SourcesFilterBar.tsx` already applied to the analogous Figma dropdown
- * markup (plain `<label>` + `<select>`, not the Material text-field box).
+ * Figma migration ledger D.1 ("usuarios - page", frame 943:23503).
  *
- * "Nuevo usuario": no create-user modal exists yet (ledger D.3/D.4, out of
- * scope for this sub-batch) — rendered disabled, same rationale as
- * `SourceTableRow.tsx`'s `SyncToggle`: a control with nothing real to do must
- * also LOOK and BEHAVE disabled, not fire a silent no-op.
+ * CORRECTION (identity-authz-and-areas, task 5.9): the "Responsable" dropdown
+ * is REMOVED. It filtered a mock-only field with no backend concept anywhere
+ * — verified against the real `GET /users` response (`UserManagementRow`,
+ * `types/api.ts`): no such concept exists. Only "Rol" remains, which the
+ * real listing genuinely supports filtering on client-side.
+ *
+ * "Nuevo usuario": disabled ONLY when no `onNewUser` handler is supplied —
+ * `NewUserModal` (ledger D.3, real-wired in task 5.9) is now mounted by the
+ * page, so `renderBar`'s default (no handler) exercises the "nothing to do"
+ * disabled state; a caller supplying `onNewUser` gets an enabled button.
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -24,9 +24,6 @@ function renderBar(overrides: Partial<Parameters<typeof UsersFilterBar>[0]> = {}
   const props = {
     roleFilter: "all" as const,
     onRoleFilterChange: vi.fn(),
-    responsibleFilter: "all" as const,
-    onResponsibleFilterChange: vi.fn(),
-    responsibleOptions: ["Equipo Fundador", "Martín Gómez", "Sofía Ramírez"],
     ...overrides,
   };
   return { ...render(<UsersFilterBar {...props} />), props };
@@ -71,49 +68,20 @@ describe("UsersFilterBar — Rol dropdown", () => {
     renderBar({ roleFilter: "analyst" });
     expect(screen.getByLabelText("Rol")).toHaveValue("analyst");
   });
-});
 
-describe("UsersFilterBar — Responsable dropdown", () => {
-  it("test_filter_bar_renders_todos_plus_the_supplied_responsible_options", () => {
+  it("test_filter_bar_no_longer_renders_a_responsable_dropdown", () => {
     renderBar();
-    const select = screen.getByLabelText("Responsable");
-    const options = Array.from(select.querySelectorAll("option")).map((o) => o.textContent);
-    expect(options).toEqual(["Todos", "Equipo Fundador", "Martín Gómez", "Sofía Ramírez"]);
-  });
-
-  it("test_filter_bar_selecting_a_responsible_calls_onResponsibleFilterChange", async () => {
-    const user = userEvent.setup();
-    const onResponsibleFilterChange = vi.fn();
-    renderBar({ onResponsibleFilterChange });
-
-    await user.selectOptions(screen.getByLabelText("Responsable"), "Martín Gómez");
-
-    expect(onResponsibleFilterChange).toHaveBeenCalledWith("Martín Gómez");
-  });
-
-  it("test_filter_bar_selecting_todos_calls_onResponsibleFilterChange_with_all", async () => {
-    const user = userEvent.setup();
-    const onResponsibleFilterChange = vi.fn();
-    renderBar({ responsibleFilter: "Martín Gómez", onResponsibleFilterChange });
-
-    await user.selectOptions(screen.getByLabelText("Responsable"), "Todos");
-
-    expect(onResponsibleFilterChange).toHaveBeenCalledWith("all");
-  });
-
-  it("test_filter_bar_reflects_the_controlled_responsible_value", () => {
-    renderBar({ responsibleFilter: "Sofía Ramírez" });
-    expect(screen.getByLabelText("Responsable")).toHaveValue("Sofía Ramírez");
+    expect(screen.queryByLabelText("Responsable")).not.toBeInTheDocument();
   });
 });
 
-describe("UsersFilterBar — Nuevo usuario button (no create-user modal exists yet)", () => {
-  it("test_filter_bar_renders_the_nuevo_usuario_button_disabled", () => {
+describe("UsersFilterBar — Nuevo usuario button", () => {
+  it("test_filter_bar_renders_the_nuevo_usuario_button_disabled_without_a_handler", () => {
     renderBar();
     expect(screen.getByRole("button", { name: "Nuevo usuario" })).toBeDisabled();
   });
 
-  it("test_filter_bar_nuevo_usuario_click_has_no_effect", async () => {
+  it("test_filter_bar_nuevo_usuario_click_has_no_effect_without_a_handler", async () => {
     const user = userEvent.setup();
     renderBar();
 
@@ -121,5 +89,17 @@ describe("UsersFilterBar — Nuevo usuario button (no create-user modal exists y
     await user.click(button);
 
     expect(button).toBeDisabled();
+  });
+
+  it("test_filter_bar_renders_the_nuevo_usuario_button_enabled_when_a_handler_is_supplied", async () => {
+    const user = userEvent.setup();
+    const onNewUser = vi.fn();
+    renderBar({ onNewUser });
+
+    const button = screen.getByRole("button", { name: "Nuevo usuario" });
+    expect(button).toBeEnabled();
+
+    await user.click(button);
+    expect(onNewUser).toHaveBeenCalledTimes(1);
   });
 });

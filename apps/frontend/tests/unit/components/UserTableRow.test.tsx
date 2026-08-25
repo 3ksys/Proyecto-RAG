@@ -7,6 +7,10 @@
  * always-disabled arrow_forward action (no user-detail route exists in this
  * section's frames — see module docstring for why disabled was chosen over a
  * no-op).
+ *
+ * CORRECTION (identity-authz-and-areas, task 5.9): `name` -> `display_name`
+ * (matches the real `GET /users` field exactly, `UserManagementRow`), and
+ * `responsible` is dropped (no such field exists on the backend).
  */
 
 import { describe, it, expect } from "vitest";
@@ -18,11 +22,10 @@ import type { UserRecord } from "@/types/users";
 function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
   return {
     id: "user-1",
-    name: "Sofía Ramírez",
+    display_name: "Sofía Ramírez",
     email: "sofia.ramirez@tekiio.com",
     role: "org_admin",
     status: "active",
-    responsible: "Equipo Fundador",
     ...overrides,
   };
 }
@@ -40,7 +43,9 @@ function renderRow(user: UserRecord) {
 
 describe("UserTableRow", () => {
   it("test_user_table_row_renders_name_and_email", () => {
-    renderRow(buildUser({ name: "Lucía Fernández", email: "lucia.fernandez@tekiio.com" }));
+    renderRow(
+      buildUser({ display_name: "Lucía Fernández", email: "lucia.fernandez@tekiio.com" })
+    );
 
     expect(screen.getByText("Lucía Fernández")).toBeInTheDocument();
     expect(screen.getByText("lucia.fernandez@tekiio.com")).toBeInTheDocument();
@@ -54,7 +59,8 @@ describe("UserTableRow", () => {
     expect(roleCell.querySelector('[data-testid^="status-badge"]')).toBeNull();
   });
 
-  // Scenario: cada uno de los 5 roles implementados se etiqueta correctamente
+  // Scenario: cada uno de los 5 roles implementados se etiqueta correctamente, mas el
+  // caso real "sin rol org" que GET /users puede devolver (task 5.9).
   // _Verificación vitest:_ test_user_table_row_renders_every_implemented_role_label
   it.each<[UserRecord["role"], string]>([
     ["org_admin", "Administrador"],
@@ -62,6 +68,7 @@ describe("UserTableRow", () => {
     ["analyst", "Analista"],
     ["qa", "QA"],
     ["viewer", "Lector"],
+    ["none", "Sin rol"],
   ])("test_user_table_row_renders_every_implemented_role_label: %s -> %s", (role, label) => {
     renderRow(buildUser({ role }));
     expect(screen.getByTestId("user-table-row-role")).toHaveTextContent(label);
@@ -91,7 +98,7 @@ describe("UserTableRow", () => {
   // ---------------------------------------------------------------------------
 
   it("test_user_table_row_detail_action_is_always_disabled: no user-detail route exists in this section's frames", () => {
-    renderRow(buildUser({ name: "Sin destino" }));
+    renderRow(buildUser({ display_name: "Sin destino" }));
 
     const button = screen.getByRole("button", { name: /ver detalle de sin destino/i });
     expect(button).toBeDisabled();
@@ -99,7 +106,7 @@ describe("UserTableRow", () => {
 
   it("test_user_table_row_detail_action_click_has_no_effect", async () => {
     const user = userEvent.setup();
-    renderRow(buildUser({ name: "Otro Usuario" }));
+    renderRow(buildUser({ display_name: "Otro Usuario" }));
 
     const button = screen.getByRole("button", { name: /ver detalle de otro usuario/i });
     await user.click(button);

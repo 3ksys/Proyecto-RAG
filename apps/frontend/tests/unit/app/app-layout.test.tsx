@@ -13,6 +13,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
+import { toastStore } from "@/stores/toastStore";
 import { makeJwt } from "@/tests/unit/helpers/jwt";
 
 // ---------------------------------------------------------------------------
@@ -63,6 +64,7 @@ const VALID_JWT = makeJwt({ sub: "u-1", name: "Ana García", jti: "jti-xyz", exp
 beforeEach(() => {
   sessionStorage.clear();
   authStore.setState({ accessToken: null, claims: null, status: "anon" });
+  toastStore.getState().dismiss();
 });
 
 describe("app/(app)/layout — shell", () => {
@@ -118,5 +120,38 @@ describe("app/(app)/layout — shell", () => {
     // pathname actually produces is the honest chrome check.
     expect(screen.getByText("AGENTE DE SOPORTE")).toBeInTheDocument();
     expect(screen.getByTestId("protected-content")).toBeInTheDocument();
+  });
+
+  // identity-authz-and-areas, task 5.9 (F.28): the toast is mounted at the SHELL
+  // level, not inside any per-route component — this is what keeps it from ever
+  // coexisting with ChatPanel's own `role="status"` elements (ChatPanel.test.tsx/
+  // AnswerFeedbackControls.test.tsx mount ChatPanel directly, never this shell).
+  it("test_shell_renders_the_toast_host_when_the_store_has_a_message", () => {
+    authStore.setState({
+      accessToken: VALID_JWT,
+      status: "authed",
+      claims: {
+        sub: "u-1",
+        org_id: "org-1",
+        project_ids: ["p-1"],
+        roles: { "p-1": "analyst" },
+        jti: "jti-xyz",
+        exp: 9999999999,
+        name: "Ana García",
+      },
+    });
+    toastStore.getState().show("Conversación compartida con Valentina Castro");
+
+    render(
+      <AppLayout>
+        <div data-testid="protected-content">secret</div>
+      </AppLayout>
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Conversación compartida con Valentina Castro"
+    );
+
+    toastStore.getState().dismiss();
   });
 });

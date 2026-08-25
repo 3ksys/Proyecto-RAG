@@ -1,9 +1,9 @@
 /**
  * UsersTableSection.tsx — Pure presentation molecule.
  *
- * Figma migration ledger D.1 ("usuarios - page"). The glue between "every mock
- * user" (what the mock container supplies) and "the current page of filtered
- * rows" a real `<table>` renders: applies `filterUsersByRoleAndResponsible`
+ * Figma migration ledger D.1 ("usuarios - page"). The glue between "every
+ * fetched user" (what `useUsers()` supplies) and "the current page of
+ * filtered rows" a real `<table>` renders: applies `filterUsersByRole`
  * (`lib/users/usersFilter.ts`) then `paginate`/`getPageCount`/`clampPage`
  * (`lib/pagination.ts`, reused UNCHANGED from ledger batch C) to the RAW
  * `users` prop, and renders `UsersTable` + `TablePagination` for the result.
@@ -13,20 +13,23 @@
  * current `page` — this component clamps so the table never renders a page
  * number that no longer exists.
  *
+ * CORRECTION (identity-authz-and-areas, task 5.9): the `responsibleFilter`
+ * prop and its filtering are REMOVED (see `usersFilter.ts` for why), and the
+ * `users` prop is now the real `useUsers()` (`GET /users`) result.
+ *
  * PURE: no hooks, no store reads, no HTTP calls.
  */
 
-import { filterUsersByRoleAndResponsible } from "@/lib/users/usersFilter";
+import { filterUsersByRole } from "@/lib/users/usersFilter";
 import { getPageCount, clampPage, paginate } from "@/lib/pagination";
 import { UsersTable } from "@/components/molecules/UsersTable";
 import { TablePagination } from "@/components/molecules/TablePagination";
 import type { UserRecord, UserRole } from "@/types/users";
 
 export interface UsersTableSectionProps {
-  /** RAW, unfiltered/unpaginated — the full mock list the container supplies. */
+  /** RAW, unfiltered/unpaginated — the full list the real `useUsers()` hook supplies. */
   users: UserRecord[];
   roleFilter: UserRole | "all";
-  responsibleFilter: string | "all";
   page: number;
   pageSize: number;
   onPageChange: (page: number) => void;
@@ -36,13 +39,12 @@ export interface UsersTableSectionProps {
 export function UsersTableSection({
   users,
   roleFilter,
-  responsibleFilter,
   page,
   pageSize,
   onPageChange,
   onPageSizeChange,
 }: UsersTableSectionProps) {
-  const filtered = filterUsersByRoleAndResponsible(users, roleFilter, responsibleFilter);
+  const filtered = filterUsersByRole(users, roleFilter);
   const pageCount = getPageCount(filtered.length, pageSize);
   const currentPage = clampPage(page, pageCount);
   const pageItems = paginate(filtered, currentPage, pageSize);

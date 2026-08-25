@@ -5,6 +5,9 @@
  * Figma table header (Nombre/Email/Rol/Estado — verified column mapping, see
  * UserTableRow.tsx) around one `UserTableRow` per user, using the
  * `components/ui/table` primitive (reused unchanged from ledger batch C).
+ *
+ * CORRECTION (identity-authz-and-areas, task 5.9): `name` -> `display_name`,
+ * `responsible` dropped (see UserTableRow.test.tsx for why).
  */
 
 import { describe, it, expect } from "vitest";
@@ -15,11 +18,10 @@ import type { UserRecord } from "@/types/users";
 function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
   return {
     id: "user-1",
-    name: "Sofía Ramírez",
+    display_name: "Sofía Ramírez",
     email: "sofia.ramirez@tekiio.com",
     role: "org_admin",
     status: "active",
-    responsible: "Equipo Fundador",
     ...overrides,
   };
 }
@@ -40,9 +42,9 @@ describe("UsersTable — header (verified Figma column mapping)", () => {
 describe("UsersTable — rows", () => {
   it("test_users_table_renders_one_row_per_user", () => {
     const users = [
-      buildUser({ id: "1", name: "Usuario A" }),
-      buildUser({ id: "2", name: "Usuario B" }),
-      buildUser({ id: "3", name: "Usuario C" }),
+      buildUser({ id: "1", display_name: "Usuario A" }),
+      buildUser({ id: "2", display_name: "Usuario B" }),
+      buildUser({ id: "3", display_name: "Usuario C" }),
     ];
     render(<UsersTable users={users} />);
 

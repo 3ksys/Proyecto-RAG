@@ -1,14 +1,30 @@
 /**
- * types/users.ts — Mock-only types for the "Modulo de usuarios" Figma migration
- * (ledger batch D, openspec/metrics/figma-migration-ledger.json — roadmap_batch 5).
+ * types/users.ts — UI-layer types for the "Usuarios" screen (Figma migration
+ * ledger batch D, openspec/metrics/figma-migration-ledger.json — roadmap_batch 5;
+ * real backend wiring landed in identity-authz-and-areas, task 5.9).
  *
- * UNLIKE types/api.ts, this file is deliberately NOT a frozen backend contract:
- * there is no `users.py` router anywhere in `apps/backend/src/mobeats_kb/api/routers/`
- * (verified by listing that directory — no such file exists). Every container in
- * this module is a MOCK by explicit product decision (styles and navigation now,
- * integration later). These types describe the shape the mock data — and a future
- * real hook — are expected to expose; they are not derived from a Pydantic schema.
- * Do not fold these into `types/api.ts` until a real backend contract exists to mirror.
+ * CORRECTION (task 5.9): this file's original docstring said "there is no
+ * `users.py` router anywhere" — that premise is now FALSE. `apps/backend/src/
+ * mobeats_kb/api/routers/users.py` exists (`GET /users`, `POST /users`,
+ * `GET /users/directory`), so the WIRE-LEVEL contract for those three routes
+ * now lives in `types/api.ts` (`UserManagementRow`, `CreateUserRequest`,
+ * `UserDirectoryEntry`, ...), per that file's own "do not fold these in until a
+ * real backend contract exists" instruction.
+ *
+ * What REMAINS mock-only here, and why: `EditableUserFields`/`EditUserChanges`
+ * (the "Editar usuario" modal) and `DeactivateUserTarget` (the "Desactivar
+ * usuario" modal) — verified by re-reading `api/routers/users.py`: it declares
+ * exactly THREE routes (GET /users, POST /users, GET /users/directory), no
+ * PATCH/PUT for editing a user's role/status and no deactivate endpoint at all.
+ * `EditUserModal`/`DeactivateUserModal` therefore stay UNWIRED (same mock
+ * `onSaveUser`/`onDeactivateUser` no-op defaults they always had) — wiring them
+ * would mean fabricating a backend endpoint that does not exist, which is out
+ * of scope for a frontend task and exactly the "mock next to real, indistinguishable"
+ * failure mode this file's own history already warns about.
+ *
+ * `UserRole`/`ALL_USER_ROLES`/`UserStatus` stay here (not `types/api.ts`): they
+ * are UI vocabulary — the 5 grantable roles `RoleSelectField` renders as options,
+ * and the display-only status literal — not a response body shape.
  */
 
 /**
@@ -56,36 +72,56 @@ export const ALL_USER_ROLES: UserRole[] = [
 export type UserStatus = "active" | "inactive" | "pending";
 
 /**
- * One row of the "Usuarios" table (ledger D.1, frame 943:23503).
+ * One row of the "Usuarios" table (ledger D.1, frame 943:23503) — the domain shape
+ * the real `GET /users` listing is mapped into (task 5.9's `useUsers` hook), NOT a
+ * verbatim copy of the wire response (`UserManagementRow`, `types/api.ts`): `grants`
+ * is dropped because nothing in this UI renders it yet (no dead data carried for its
+ * own sake).
  *
- * `responsible` has NO backend concept anywhere (there is no users.py at all) — it
- * is a mock-only field standing in for "who is accountable for this backoffice
- * account", invented solely so the "Responsable" filter (verified 2-dropdown shape,
- * see UsersFilterBar.tsx) has more than one real option to switch between. Revisit
- * once a real users backend defines (or rejects) this concept.
+ * CORRECTION (task 5.9): `responsible` is REMOVED. It was a mock-only field with no
+ * backend concept anywhere — verified again against the shipped `GET /users` response
+ * (`UserManagementRow`: id/email/display_name/status/role/grants, nothing else) — and
+ * mixing it into a table that is now REAL data would render an invented column next
+ * to real ones, indistinguishable from each other. The "Responsable" filter/column
+ * are removed with it (`UsersFilterBar.tsx`, `usersFilter.ts`).
+ *
+ * `name` -> `display_name`, matching the backend's own field name exactly, since this
+ * type now maps a real response instead of standing in for one.
+ *
+ * `role` widens to `UserRole | "none"`: `_role_for_grants` (`api/routers/users.py`)
+ * returns `"none"` for a user with no org-scoped grant at all — a real, reachable
+ * value the mock model never had to represent.
  */
 export interface UserRecord {
   id: string;
-  name: string;
+  display_name: string;
   email: string;
-  role: UserRole;
+  role: UserRole | "none";
   status: UserStatus;
-  responsible: string;
 }
 
 /**
- * Payload for the "Nuevo usuario" modal's mock submit (ledger D.3, frame 943:23543).
- * `role` is `UserRole | ""` — `""` mirrors the Figma frame's own "Seleccionar rol"
- * placeholder (no role chosen yet). The brief specifies no required-field validation
- * for this frame (no disabled-until-valid contract, unlike the edit modal's explicit
- * D.4/D.5 pair), so the mock submit accepts `""` rather than this module inventing an
- * unrequested validation rule.
+ * Payload for the "Nuevo usuario" modal's REAL submit (`POST /users`, mirrors
+ * `CreateUserRequest` in `types/api.ts`).
+ *
+ * CORRECTION (task 5.9): the mock version of this type had `name`/`active` fields,
+ * matching a "Nombre" text input and an "Activo" switch the ORIGINAL mock modal
+ * rendered. Neither survives real wiring:
+ *   - `name`: `POST /users`'s `CreateUserRequest` validates ONLY `{email, role}` —
+ *     `display_name` is deliberately NOT part of the contract (the handler derives it
+ *     from the email's local part, `api/schemas/users.py`'s own docstring). A "Nombre"
+ *     input would be typed into, submitted, and silently discarded — exactly the kind
+ *     of invented-looking-real control this task's brief calls out.
+ *   - `active`: a created user's `status` is UNCONDITIONALLY `"pending"` — activation
+ *     happens on that person's first login, never at creation (identity-provisioning's
+ *     `users_active_requires_idp_subject` CHECK makes an active row without a subject
+ *     impossible at the database layer). A switch that implies "you can make this
+ *     account active right now" would misrepresent that. `NewUserModal.tsx` replaces
+ *     the switch with a static, non-interactive note instead.
  */
-export interface NewUserInput {
-  name: string;
+export interface CreateUserFormInput {
   email: string;
   role: UserRole | "";
-  active: boolean;
 }
 
 /**

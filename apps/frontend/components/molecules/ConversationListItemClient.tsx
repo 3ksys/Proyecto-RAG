@@ -1,6 +1,7 @@
 /**
  * ConversationListItemClient.tsx — Client molecule: the sidebar conversation
- * row's chevron/kebab menu wrapper (F.25).
+ * row's chevron/kebab menu wrapper (F.25/F.30, "Compartir" wired in
+ * identity-authz-and-areas, task 5.9).
  *
  * `AppSidebar.tsx` now renders THIS component instead of `ConversationListItem`
  * directly, with the identical `id`/`title`/`isSelected` props — `AppSidebar`
@@ -44,6 +45,7 @@ import { ConversationListItem } from "@/components/molecules/ConversationListIte
 import { ConversationRowMenu } from "@/components/molecules/ConversationRowMenu";
 import { ConversationInlineRenameField } from "@/components/molecules/ConversationInlineRenameField";
 import { ConversationDeleteFlow } from "@/components/molecules/ConversationDeleteFlow";
+import { ShareConversationFlow } from "@/components/molecules/ShareConversationFlow";
 
 export interface ConversationListItemClientProps {
   /** Conversation id — used both as the route target and the selection key. */
@@ -63,6 +65,7 @@ export function ConversationListItemClient({
   const [menuOpen, setMenuOpen] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
+  const [isShareDialogOpen, setIsShareDialogOpen] = useState(false);
   const [optimisticTitle, setOptimisticTitle] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -136,6 +139,10 @@ export function ConversationListItemClient({
                 setMenuOpen(false);
                 setIsEditing(true);
               }}
+              onShare={() => {
+                setMenuOpen(false);
+                setIsShareDialogOpen(true);
+              }}
               onDelete={() => {
                 setMenuOpen(false);
                 setIsDeleteDialogOpen(true);
@@ -151,6 +158,14 @@ export function ConversationListItemClient({
           conversationTitle={displayTitle}
           isActiveConversation={isSelected}
           onClose={() => setIsDeleteDialogOpen(false)}
+        />
+      )}
+      {isShareDialogOpen && (
+        <ShareConversationFlow
+          projectId={activeProjectId ?? ""}
+          conversationId={id}
+          conversationTitle={displayTitle}
+          onClose={() => setIsShareDialogOpen(false)}
         />
       )}
     </div>

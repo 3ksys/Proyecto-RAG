@@ -60,6 +60,21 @@ vi.mock("@/components/molecules/ConversationDeleteFlow", () => ({
   ),
 }));
 
+vi.mock("@/components/molecules/ShareConversationFlow", () => ({
+  ShareConversationFlow: (props: {
+    conversationId: string;
+    conversationTitle: string;
+    onClose: () => void;
+  }) => (
+    <div data-testid="share-flow">
+      <span data-testid="share-flow-conversation-id">{props.conversationId}</span>
+      <button type="button" onClick={props.onClose}>
+        close-share-stub
+      </button>
+    </div>
+  ),
+}));
+
 beforeEach(() => {
   projectStore.setState({ activeProjectId: "p-1" });
 });
@@ -72,6 +87,7 @@ describe("ConversationListItemClient", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(screen.queryByTestId("inline-rename-field")).not.toBeInTheDocument();
     expect(screen.queryByTestId("delete-flow")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("share-flow")).not.toBeInTheDocument();
   });
 
   it("test_clicking_the_trigger_opens_the_menu", async () => {
@@ -82,6 +98,7 @@ describe("ConversationListItemClient", () => {
 
     expect(screen.getByRole("menu")).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /renombrar/i })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /compartir/i })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /eliminar/i })).toBeInTheDocument();
   });
 
@@ -174,5 +191,29 @@ describe("ConversationListItemClient", () => {
 
     await user.click(screen.getByRole("button", { name: "close-stub" }));
     expect(screen.queryByTestId("delete-flow")).not.toBeInTheDocument();
+  });
+
+  it("test_clicking_compartir_closes_the_menu_and_mounts_the_share_flow", async () => {
+    const user = userEvent.setup();
+    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+
+    await user.click(screen.getByRole("button", { name: /más opciones/i }));
+    await user.click(screen.getByRole("menuitem", { name: /compartir/i }));
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByTestId("share-flow")).toBeInTheDocument();
+    expect(screen.getByTestId("share-flow-conversation-id").textContent).toBe("c-1");
+  });
+
+  it("test_closing_the_share_flow_unmounts_it", async () => {
+    const user = userEvent.setup();
+    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+
+    await user.click(screen.getByRole("button", { name: /más opciones/i }));
+    await user.click(screen.getByRole("menuitem", { name: /compartir/i }));
+    expect(screen.getByTestId("share-flow")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "close-share-stub" }));
+    expect(screen.queryByTestId("share-flow")).not.toBeInTheDocument();
   });
 });

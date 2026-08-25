@@ -356,9 +356,58 @@ Chain strategy: feature-branch-chain
   explícito en cada fila del INSERT (nunca `INSERT … SELECT` con agregado), que es lo único que
   R12 pedía en realidad — la mención a `INSERT … SELECT` en el design era el medio propuesto, no el
   requisito.
-- [ ] 5.9 Frontend: pantalla Usuarios cableada (modales ya existen), selector de destinatarios
+- [x] 5.9 Frontend: pantalla Usuarios cableada (modales ya existen), selector de destinatarios
   desde `/users/directory`, ítem "Compartir" en el menú de F.25/F.30, modal F.26/F.27, toast F.28
   (átomo nuevo, `role="status"`, respeta "a lo sumo un status a la vez" de `ChatPanel`).
+
+  **Columna mock-only, resuelta por eliminación.** `types/users.ts`/`mockUsers.ts` traían
+  `responsible` ("Responsable"), sin ningún correlato en `GET /users` (verificado releyendo
+  `api/routers/users.py`: `id, email, display_name, status, role, grants`, nada más). Se eliminó
+  la columna y el filtro ("Responsable") en vez de dejarla mockeada al lado de datos reales —
+  mezclar ambos habría sido peor que mostrar menos. `lib/users/mockUsers.ts` y `useMockUsers.ts`
+  se borraron enteros (sin cita normativa en `openspec/specs/`, verificado por grep).
+
+  **Segundo hallazgo no anticipado en el brief: `NewUserModal` tenía DOS campos más sin
+  correlato real.** `POST /users` (`CreateUserRequest`) valida únicamente `{email, role}` —
+  `display_name` se deriva del email en el propio handler, y el estado creado es SIEMPRE
+  `"pending"` (nunca hay campo `active`). El campo "Nombre" y el switch "Activo" del modal mock
+  se habrían tipeado y descartado en silencio. Se sacó "Nombre" y se reemplazó "Activo" por una
+  nota estática ("se crea como Pendiente, accede en su primer login") — la misma exigencia que ya
+  pedía el brief para `POST /users` en general, aplicada también al form.
+
+  **`EditUserModal`/`DeactivateUserModal` quedan SIN cablear.** Releído `api/routers/users.py`:
+  declara exactamente tres rutas (`GET /users`, `POST /users`, `GET /users/directory`), ningún
+  PATCH/PUT de edición ni endpoint de baja. Cablearlos habría significado inventar un endpoint
+  que no existe — fuera de alcance de una tarea de frontend. Siguen con su `onSaveUser`/
+  `onDeactivateUser` mock de siempre, sin punto de montaje (igual que antes de este task).
+
+  **El toast (F.28) se monta en `app/(app)/layout.tsx`, no dentro de `ChatPanel`.** Verificado
+  con test, no asumido: `ChatPanel.test.tsx`/`AnswerFeedbackControls.test.tsx` montan
+  `<ChatPanel/>` directo, sin el shell — así que el toast del shell nunca coexiste con el
+  `role="status"` de `ChatPanel` en el mismo árbol. Los dos test files corrieron sin cambios y
+  siguen en verde. Store nuevo `stores/toastStore.ts` (singleton, un solo slot — "un toast nuevo
+  reemplaza al anterior, nunca apilan" queda garantizado por construcción, no por disciplina).
+  Auto-dismiss a 4000ms: no hay spec que lo pida, es un default razonable, declarado como tal.
+
+  **Compartir es copia, no acceso compartido (D10) — la copy del modal lo dice explícitamente.**
+  El paso de confirmación (F.27) incluye una línea aparte: la persona recibe su propia copia tal
+  como está en ese momento, los mensajes posteriores de cada lado no se ven entre sí. Verificado
+  con un test dedicado que el texto del diálogo NUNCA contiene "en tiempo real"/"sincroniz"/
+  "acceso compartido"/"en vivo".
+
+  **403 mapeado a copy propia en dos puntos, sin importar `ApiError` desde ningún componente**
+  (frontera arquitectónica ya vigente: `components/`/`app/` no pueden importar `lib/api/client.ts`,
+  ni type-only). `GET /users` 403 → "no tenés permisos para ver esta sección" en la propia página
+  (no hay señal client-side de admin de org: `GET /me` solo expone rol por PROYECTO, nunca rol de
+  org). `share` 403 (R11) → "el destinatario no tiene acceso a esta colección", mapeado en
+  `ShareConversationFlow.tsx` leyendo `.status` con cast estructural, igual que
+  `ConversationDeleteFlow.tsx` ya hacía.
+
+  **Gates:** `npm run typecheck` (0), `npm run lint` (0 en archivos tocados; 2 warnings
+  preexistentes en `chat/page.tsx`/`chat/[conversationId]/page.tsx`, ninguno de este cambio),
+  set dirigido (32 archivos, 276 tests, 2 skips preexistentes) incluidos los 5 guardas
+  transversales + `ChatPanel.test.tsx` + `AnswerFeedbackControls.test.tsx` + `AppSidebarClient.test.tsx`.
+
 - [ ] 5.10 Mutación final: 5.1 (guard), 5.6 (R11), 5.7 (R12), autorización de `/users/directory`.
 
 ## Phase 6 — S4: Áreas

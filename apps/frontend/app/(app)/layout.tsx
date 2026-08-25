@@ -25,6 +25,7 @@
 import AuthGuard from "@/components/organisms/AuthGuard";
 import { AppSidebarClient } from "@/components/organisms/AppSidebarClient";
 import { AppTopBarClient } from "@/components/organisms/AppTopBarClient";
+import { ToastHost } from "@/components/organisms/ToastHost";
 
 export default function AppLayout({
   children,
@@ -52,6 +53,12 @@ export default function AppLayout({
           <main className="flex-1 overflow-y-auto">{children}</main>
         </div>
       </div>
+      {/* Mounted exactly ONCE, at the shell level — identity-authz-and-areas, task
+          5.9 (F.28). This is what keeps the toast from ever coexisting with
+          ChatPanel's own `role="status"` elements: ChatPanel.test.tsx/
+          AnswerFeedbackControls.test.tsx mount ChatPanel directly, never this
+          shell (see ToastHost.tsx's own docstring). */}
+      <ToastHost />
     </AuthGuard>
   );
 }
