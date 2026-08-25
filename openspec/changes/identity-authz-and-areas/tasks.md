@@ -408,7 +408,18 @@ Chain strategy: feature-branch-chain
   set dirigido (32 archivos, 276 tests, 2 skips preexistentes) incluidos los 5 guardas
   transversales + `ChatPanel.test.tsx` + `AnswerFeedbackControls.test.tsx` + `AppSidebarClient.test.tsx`.
 
-- [ ] 5.10 Mutación final: 5.1 (guard), 5.6 (R11), 5.7 (R12), autorización de `/users/directory`.
+- [x] 5.10 Mutación final: 5.1 (guard), 5.6 (R11), 5.7 (R12), autorización de `/users/directory`.
+  Corrida DESPUÉS de los gates y contra el código que se embarca, en ese orden: la evidencia de
+  mutación caduca si un gate obliga a tocar el código después. **Las cuatro mataron su test,
+  ninguna sobrevivió.** (1) Restaurar la rama fail-open de `require()` → `assert 200 == 403`.
+  (2) Comentar el chequeo de acceso del destinatario → 201 con un id de copia real en vez de 403,
+  la fuga reproducida en vivo. (3) Renumerar `turn_index` con `enumerate` →
+  `expected the exact source sequence [0, 3, 7], got [0, 1, 2]`. (4) Agregar `status` al item de
+  `/users/directory` → muere por PRESENCIA de la clave, no por su valor: un `None` también falla,
+  que es lo correcto porque la aserción es sobre claves ausentes.
+  Cada mutación se aplicó con edición indexada por línea que asierta el contenido esperado ANTES de
+  escribir (para fallar ruidoso en vez de mutar la línea equivocada) y se revirtió con `cp` desde
+  backup, con `diff -q` byte-idéntico confirmado antes de arrancar la siguiente.
 
 ## Phase 6 — S4: Áreas
 
@@ -536,11 +547,29 @@ Chain strategy: feature-branch-chain
 
 ## Phase 7 — Gates finales
 
-- [ ] 7.1 Docker arriba (`docker version`, nunca puertos) antes de cualquier suite de integración.
-- [ ] 7.2 Suite completa backend por slice: `ruff check`, `ruff format --check`, `mypy`,
-  import-linter, `pytest` con `KB_REQUIRE_INTEGRATION=1` — comandos verbatim de
-  `.gitlab/ci/lint.yml`/`test.yml`.
-- [ ] 7.3 Suite completa frontend por slice: `npm run typecheck`, `npm run lint`,
-  `npm run test:coverage`.
-- [ ] 7.4 Set dirigido de cada batch de apply incluye siempre `token-ledger`, `text-field`,
-  contraste, `no-light-mode`, `test_require_dependency.py`.
+> **La suite completa encontró la rama ROJA después de seis lotes que reportaron verde.** Cuatro
+> tests rotos que ningún set dirigido vio, porque cada lote corrió el suyo. Es el caso exacto que la
+> regla del repo describe, y es la justificación entera de que esta fase exista. Reparados en el
+> commit `cf5b655`; el detalle de los cuatro está ahí.
+
+- [x] 7.1 Docker arriba (`docker version`, nunca puertos) antes de cualquier suite de integración.
+  Verificado por respuesta del daemon: Docker Desktop 4.41.2, engine 28.1.1.
+- [x] 7.2 Suite completa backend por slice: comandos verbatim de `.gitlab/ci/lint.yml`/`test.yml`.
+  Estáticos: ruff 0, `ruff format --check` 0 en 329 archivos, mypy 0 en 154 fuentes,
+  import-linter 3/3 contratos. `pytest -m "not memory"` con `KB_REQUIRE_INTEGRATION=1`:
+  **1774 passed, 1 skipped, 16 deselected**, exit 0. Partición de memoria en su job aparte con
+  `-o addopts=""`: **16 passed**. Aritmética verificada: 1774 + 1 + 16 = 1791 = total colectado —
+  el CI exige que `not memory` + `memory` dé el total, y da.
+  El único skip es el exento declarado con `@pytest.mark.skip` (instrumentor OTel de OpenSearch);
+  con `KB_REQUIRE_INTEGRATION=1` cualquier otro salteo habría sido un fallo.
+- [x] 7.3 Suite completa frontend por slice: typecheck limpio, lint con 2 warnings preexistentes
+  ajenos (`react-hooks/exhaustive-deps` en las dos páginas de chat) y 0 errores,
+  `test:coverage` **129 archivos, 1201 passed, 2 skipped**, 96,41% statements / 90,9% branches /
+  97% functions / 97,75% lines, todos sobre el gate de 80.
+- [x] 7.4 Guards transversales confirmados dentro de la corrida, no asumidos: `token-ledger`,
+  `token-contrast`, `no-light-mode-tokens`, `no-viewport-height-in-app-shell-pages` y
+  `tests/unit/components/text-field.tsx` en los 129 archivos del frontend;
+  `test_require_dependency.py` dentro de los 1774 del backend.
+  Además: `task ci:validate` OK en los 8 yml (un yml roto corre 0 jobs y el pipeline igual se
+  reporta verde), y `alembic heads` da UNA sola cabeza, `e2f3a4b5c6d7`, con la cadena
+  `b9c0d1e2f3a4 → c0d1e2f3a4b5 → d1e2f3a4b5c6 → e2f3a4b5c6d7`.
