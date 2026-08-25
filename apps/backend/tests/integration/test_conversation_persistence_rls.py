@@ -1207,15 +1207,23 @@ async def test_list_conversations_plan_scans_activity_index_without_aggregate_no
 # ---------------------------------------------------------------------------
 
 
-async def test_conversations_column_is_owner_user_id_not_owner_user_id(
+async def test_conversation_tables_expose_owner_user_id_column(
     owner_conn: AsyncConnection,
 ) -> None:
-    """`conversations`/`conversation_messages` MUST expose `owner_user_id`, not `owner_user_id`.
+    """`conversations`/`conversation_messages` MUST expose `owner_user_id`.
 
-    The rename is a column RENAME, not a drop+add: same data, new name. Reading
-    `information_schema.columns` (not the policy text) is what makes this a
-    behavioural assertion about the shipped schema rather than a reading of the
-    migration source.
+    Renamed from `..._is_owner_user_id_not_owner_user_id`, which was a blind
+    `owner_sub`->`owner_user_id` sweep overwriting the OLD name inside its own
+    negative clause: the name and docstring both ended up reading "X, not X".
+    The assertions were always correct — they would still fail against the
+    pre-rename schema — but the name lied about what it checked, and in this
+    repo the test name is the thing people read when deciding what is covered.
+    Not cited by any spec, so renaming it leaves no dangling MUST behind.
+
+    The migration is a column RENAME, not a drop+add: same data, new name.
+    Reading `information_schema.columns` rather than the policy text is what
+    makes this a behavioural assertion about the shipped schema instead of a
+    reading of the migration source.
     """
     rows = (
         await owner_conn.execute(
@@ -1240,11 +1248,19 @@ async def test_conversations_column_is_owner_user_id_not_owner_user_id(
 async def test_set_tenant_guc_sets_current_user_id_as_set_local(
     app_conn: AsyncConnection,
 ) -> None:
-    """`set_tenant_guc` MUST set `app.current_user_id`, not `app.current_user_id`.
+    """`set_tenant_guc` MUST set `app.current_user_id`, and as SET LOCAL.
 
-    D9 renames the third GUC in the same migration that renames the column
-    (§1.1 of design.md). This fails against the current adapter because it
-    still sets `app.current_user_id`.
+    Two claims in one, and the SET LOCAL half is the one worth stating: a
+    session-scoped `set_config` would survive the transaction and leak the
+    previous caller's identity into the next request on a pooled connection.
+
+    The name stays as-is deliberately — `conversation-persistence` cites it
+    normatively in both the live spec and this change's delta, so renaming it
+    would strand two MUSTs. Only the docstring changed: the D9 sweep
+    (`app.current_user_sub` -> `app.current_user_id`) had overwritten the OLD
+    name inside this text too, leaving it reading "X, not X" and still claiming
+    the test fails against the current adapter, which stopped being true the
+    moment the rename shipped.
     """
     async with app_conn.begin():
         await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))

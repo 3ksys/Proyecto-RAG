@@ -519,18 +519,18 @@ async def test_invalid_org_id_returns_401_not_500(
     os.environ["APP_DATABASE_URL"] = app_url
 
     # --- Build a real OIDCAuthAdapter that reads the JWKS from fake_jwks ------
-    class _NullBlacklist:
-        async def is_revoked(self, jti: str) -> bool:
-            return False
-
-        async def add(self, jti: str, exp: int) -> None:
-            pass
-
+    # No blacklist argument: identity-authz-and-areas S2 retired `BlacklistPort`
+    # entirely. Google ID tokens carry no `jti`, so a `jti`-keyed blacklist had
+    # no key to key on; revocation moved to `users.status`/`tokens_valid_from`.
     real_adapter = OIDCAuthAdapter(
         issuer="http://real-idp.test",
         audience="mobeats-backend",
         jwks_uri=_DEFAULT_JWKS_URI,
-        blacklist=_NullBlacklist(),  # type: ignore[arg-type]
+        # Empty is the honest value here: this is a fake non-Google issuer, so
+        # there is no Workspace domain to enforce and `_require_workspace_domain`
+        # is a no-op. The argument is REQUIRED rather than defaulted precisely so
+        # every construction site has to state which case it is in.
+        google_workspace_hd="",
     )
 
     # JWT with valid signature but non-UUID org_id
@@ -693,18 +693,12 @@ async def test_missing_org_id_returns_401(app_url: str, sources_table: None) -> 
     """
     from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 
-    class _FakeBlacklist:
-        async def is_revoked(self, jti: str) -> bool:
-            return False
-
-        async def add(self, jti: str, exp: int) -> None:
-            pass
-
+    # No blacklist argument — see the note at the first construction site above.
     adapter = OIDCAuthAdapter(
         issuer="http://test",
         audience="test",
         jwks_uri="http://test/jwks",
-        blacklist=_FakeBlacklist(),  # type: ignore[arg-type]
+        google_workspace_hd="",
     )
 
     payload_no_org = {
@@ -716,6 +710,11 @@ async def test_missing_org_id_returns_401(app_url: str, sources_table: None) -> 
         "exp": 9999999999,
         "iss": "http://test",
         "aud": "test",
+        # `email_verified` is REQUIRED unconditionally since S2 (Google as IdP):
+        # identity resolution looks the person up BY EMAIL, so an address the IdP
+        # has not vouched for must not resolve. These two tests are about org_id
+        # validation, so they carry a token that satisfies the rest of the contract.
+        "email_verified": True,
     }
 
     claims = adapter._build_claims(payload_no_org)
@@ -726,18 +725,12 @@ async def test_valid_uuid_org_id_passes_gate(app_url: str, sources_table: None) 
     """Valid UUID org_id → _build_claims succeeds, Claims.org_id remains str."""
     from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 
-    class _FakeBlacklist:
-        async def is_revoked(self, jti: str) -> bool:
-            return False
-
-        async def add(self, jti: str, exp: int) -> None:
-            pass
-
+    # No blacklist argument — see the note at the first construction site above.
     adapter = OIDCAuthAdapter(
         issuer="http://test",
         audience="test",
         jwks_uri="http://test/jwks",
-        blacklist=_FakeBlacklist(),  # type: ignore[arg-type]
+        google_workspace_hd="",
     )
 
     valid_uuid = str(uuid.uuid4())
@@ -752,6 +745,8 @@ async def test_valid_uuid_org_id_passes_gate(app_url: str, sources_table: None) 
         "exp": 9999999999,
         "iss": "http://test",
         "aud": "test",
+        # See the note on `payload_no_org` above.
+        "email_verified": True,
     }
 
     claims = adapter._build_claims(payload)

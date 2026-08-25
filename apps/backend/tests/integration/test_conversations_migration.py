@@ -104,12 +104,32 @@ _TRIGGER = "conversations_set_updated_at"
 _TRIGGER_FUNCTION = "conversations_touch_updated_at"
 _ACTIVITY_INDEX = "ix_conversations_owner_activity"
 
-#: The exact column sets ``f7a8b9c0d1e2`` created. ``a8b9c0d1e2f3`` MUST NOT
-#: add to either — used by ``test_conversation_tables_have_no_soft_delete_column``
-#: to catch ANY new column, not merely one literally named ``deleted_at``.
+#: The exact column sets these tables carry TODAY — used by
+#: ``test_conversation_tables_have_no_soft_delete_column`` to catch ANY new
+#: column, not merely one literally named ``deleted_at``.
+#:
+#: The set is deliberately exact, so EVERY migration that adds a column to
+#: either table has to come here and say so. That is the point of the test, not
+#: friction to route around: an addition nobody declared is exactly what a
+#: soft-delete flag would look like on its way in.
+#:
+#: Provenance: ``f7a8b9c0d1e2`` created both tables; ``b9c0d1e2f3a4`` renamed
+#: ``owner_sub`` to ``owner_user_id``; ``e2f3a4b5c6d7`` added
+#: ``conversations.shared_by_user_id`` (identity-authz-and-areas task 5.5 —
+#: provenance of a shared COPY, nullable, NOT a visibility marker: the delete
+#: stays hard). ``a8b9c0d1e2f3`` added nothing to either.
 _EXPECTED_COLUMNS = {
     "conversations": frozenset(
-        {"id", "org_id", "project_id", "owner_user_id", "title", "created_at", "updated_at"}
+        {
+            "id",
+            "org_id",
+            "project_id",
+            "owner_user_id",
+            "title",
+            "created_at",
+            "updated_at",
+            "shared_by_user_id",
+        }
     ),
     "conversation_messages": frozenset(
         {
@@ -1151,10 +1171,17 @@ async def test_conversation_tables_have_no_soft_delete_column(
     """Spec §Scenario: el borrado es duro — no hay marca de visibilidad en ninguna de las dos tablas.
 
     Non-vacuous only via MUTATION M6. Compares against the EXACT column set
-    ``f7a8b9c0d1e2`` created (``_EXPECTED_COLUMNS``), not merely the absence of
-    a column literally named ``deleted_at`` — the delete is HARD by design
-    (rejected soft-delete alternative), and this is a stricter reading of
-    "MUST NOT add any column" than a name-based guess would be.
+    these tables carry today (``_EXPECTED_COLUMNS``, whose provenance note
+    lists every migration that shaped it), not merely the absence of a column
+    literally named ``deleted_at`` — the delete is HARD by design (rejected
+    soft-delete alternative), and this is a stricter reading of "MUST NOT add
+    any column" than a name-based guess would be.
+
+    Consequence, and it is intended: adding a column to either table fails this
+    test until someone updates ``_EXPECTED_COLUMNS`` and states what the column
+    is for. A soft-delete flag arriving quietly looks exactly like any other
+    undeclared addition, which is why the assertion is an exact set rather than
+    a name check.
     """
     for table, expected in _EXPECTED_COLUMNS.items():
         columns = (
