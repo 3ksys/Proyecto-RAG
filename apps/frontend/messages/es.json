@@ -12,7 +12,7 @@
   "auth": {
     "login": "Iniciar sesión",
     "logout": "Cerrar sesión",
-    "loginWith": "Iniciar sesión con Google",
+    "loginWith": "Iniciar sesión",
     "unauthorized": "No autorizado",
     "forbidden": "Sin permisos para esta acción",
     "sessionExpired": "Tu sesión expiró. Iniciá sesión nuevamente.",
