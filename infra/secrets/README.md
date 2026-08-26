@@ -23,6 +23,7 @@ existentes; la columna de la izquierda es el orden real.
 | 4 | `21-external-secret-valkey.yaml` | `mobeats-kb-valkey-secret` (redis-password) ← `mobeats-kb/dev/valkey` |
 | 5 | `40-external-secret-app.yaml` | `mobeats-kb-app-secret` (APP_DATABASE_URL, REDIS_URL, **IDENTITY_DATABASE_URL**). Requiere el secret `mobeats-kb/dev/identity` en Secrets Manager — ver §1 |
 | 6 | `30-migration-job.yaml` | Job `mobeats-kb-migrate`: preflight de identidad → `alembic upgrade head` → `verify` |
+| 7 | `60-bootstrap-admin.yaml` | Job `mobeats-kb-bootstrap-admin`: el PRIMER `org_admin`. Sin esto nadie puede entrar — ver §6 |
 
 ---
 
@@ -312,3 +313,96 @@ kubectl -n mobeats-kb-dev exec deploy/mobeats-kb-api -- wget -qO- localhost:8000
 - **Reloader** (stakater) para la rotación de la password de RDS (7 días).
 - **Model access de Claude en Bedrock** (consola) — sin él, `InvokeModel` da `AccessDenied`.
 - **Securizar** el password de `mobeats_app` (hoy `mobeats_app_local`) + rotar el master de RDS.
+
+---
+
+## 6. Bootstrap del primer org_admin — DESPUÉS del deploy
+
+**Sin este paso nadie puede entrar.** `identity-authz-and-areas` movió la autorización a la
+base: un admin crea la fila y el grant de cada otro usuario, y al primero no lo crea nadie. Hasta
+que exista, `GET /me` devuelve **401 "no user for this email"** para todo el mundo.
+
+El login del IdP sigue funcionando — lo que rechaza es la **resolución de identidad**. En la UI se
+ve como "No pudimos confirmar tu acceso a la plataforma", que es un mensaje genérico a propósito
+(el frontend no puede distinguir este caso de una falla de red). La causa exacta sí está en el log:
+
+```bash
+kubectl -n mobeats-kb-dev logs -l app.kubernetes.io/component=api --tail=100   | grep "no user for this email"
+```
+
+### 6.1 Leer el `org_id` REAL de dev — no usar el default del script
+
+El default de `bootstrap_admin.py` es el UUID fijo de `seed_tenant.py`, para el realm **local** de
+Keycloak. El de dev se generó una vez al aplicar `50-seed-org-project.yaml`.
+
+**Es un fallo silencioso si se equivoca**: la FK `users.org_id -> orgs(id)` se satisface con
+CUALQUIER org, así que un UUID válido pero ajeno inserta sin chistar y la persona queda admin de
+una organización que no es la suya. El síntoma sería "entro pero no veo ninguna collection", a
+tres pasos de la causa.
+
+El Job imprime el **nombre** de la org antes de insertar y aborta si el id no existe, así que
+alcanza con leer su salida — pero conviene saber el valor de antemano. Con el túnel arriba:
+
+```bash
+kubectl -n mobeats-kb-dev exec deploy/mobeats-kb-api -- python - <<'PY'
+import asyncio, os, asyncpg
+async def main():
+    dsn = os.environ["APP_DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
+    conn = await asyncpg.connect(dsn)
+    # `orgs` tiene FORCE RLS y `mobeats_app` no puede listarlas sin el GUC, que es
+    # justamente el valor que buscamos. Se lee de `projects`, que el pod SÍ ve.
+    print(await conn.fetch("SELECT DISTINCT org_id FROM projects"))
+    await conn.close()
+asyncio.run(main())
+PY
+```
+
+> Si eso devuelve más de una fila, **pará**: hay más de una org y elegir la equivocada es el fallo
+> silencioso de arriba. D4 declara una sola org en este ciclo, así que dos filas significan que
+> algo no previsto pasó.
+
+### 6.2 Correr el Job
+
+El email **debe ser el que el IdP pone en el token**. Si difiere —incluso en mayúsculas— el login
+da 401. Y conviene que sea del dominio de Workspace desde el principio (`tekiio.com.ar`), para que
+el email no tenga que cambiar cuando el IdP pase a Google.
+
+```bash
+ORG_ID=<el uuid del paso 6.1>
+EMAIL=base.conocimiento@tekiio.com.ar
+DISPLAY_NAME="Base de Conocimiento"
+TAG=$(aws ecr describe-images --repository-name mobeats-kb-dev/api --region us-east-1       --query 'sort_by(imageDetails,&imagePushedAt)[-1].imageTags[0]' --output text)
+RDS_HOST=$(aws rds describe-db-instances --region us-east-1       --db-instance-identifier mobeats-kb-dev-postgres       --query 'DBInstances[0].Endpoint.Address' --output text)
+echo "tag=$TAG org=$ORG_ID rds=$RDS_HOST"   # NO sigas si alguno está vacío
+
+sed -e "s#REPLACE_IMAGE_TAG#${TAG}#" -e "s#REPLACE_RDS_HOST#${RDS_HOST}#"     -e "s#REPLACE_ORG_ID#${ORG_ID}#" -e "s#REPLACE_EMAIL#${EMAIL}#"     -e "s#REPLACE_DISPLAY_NAME#${DISPLAY_NAME}#"     infra/secrets/60-bootstrap-admin.yaml | kubectl apply -f -
+
+kubectl -n mobeats-kb-dev wait --for=condition=complete job/mobeats-kb-bootstrap-admin --timeout=180s
+kubectl -n mobeats-kb-dev logs job/mobeats-kb-bootstrap-admin
+```
+
+Esperado en el log: el `id`/`name` de la org, `✓ usuario creado ... status=pending` y
+`✓ grant creado: scope=org role=org_admin granted_by=NULL (bootstrap)`.
+
+Es **idempotente**: re-correrlo con el mismo email informa que la fila ya existía y sale 0. Para
+re-aplicar hay que borrar el Job primero (`kubectl -n mobeats-kb-dev delete job
+mobeats-kb-bootstrap-admin`) — los Job tienen spec inmutable.
+
+La fila queda en `status='pending'`. **El primer login la activa** y le graba el `idp_subject`.
+
+### 6.3 Cuando el IdP pase a Google — el paso de datos que nadie espera
+
+La activación graba `idp_subject` con el `sub` del IdP, y la guarda de cada request exige que
+coincida (es el CRITICAL de fail-open que el 4R encontró, funcionando). **El `sub` de Cognito y el
+de Google son distintos**, así que todo usuario activado bajo Cognito queda afuera al voltear el
+issuer — con un error sobre el sujeto, en el momento exacto en que hay diez cosas candidatas a
+culpar.
+
+Antes del switch de los cinco valores (`auth.issuer`/`jwksUri`/`audience`/`googleWorkspaceHd` en
+`values-dev.yaml` más los dos `NEXT_PUBLIC_OIDC_*` de `.gitlab/ci/build.yml`):
+
+```sql
+UPDATE users SET idp_subject = NULL, status = 'pending', activated_at = NULL;
+```
+
+El primer login por Google reactiva a cada persona con su `sub` de Google — el mismo camino de D6.
