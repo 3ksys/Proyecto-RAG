@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
+import { ArrowRight, Lock } from "lucide-react";
+import { TekiioWordmark } from "@/components/atoms/TekiioWordmark";
 import { login, devAutoLogin, type LoginErrorCode } from "@/lib/auth/oidc";
 
 /**
@@ -90,23 +92,59 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="flex min-h-screen items-center justify-center">
-      <div className="text-center">
-        <h1 className="text-2xl font-bold mb-4">Tekiio Knowledge Base</h1>
-        {errorKey && (
-          <p
-            role="alert"
-            className="mx-auto mb-4 max-w-sm rounded border border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive"
-          >
-            {t(errorKey)}
-          </p>
-        )}
-        <button
-          onClick={() => login()}
-          className="px-4 py-2 bg-cta text-cta-foreground rounded hover:bg-cta-hover"
-        >
-          {t("loginWith")}
-        </button>
+    <main className="flex min-h-screen items-center justify-center bg-background px-4 py-8">
+      <div className="relative w-full max-w-lg">
+        {/* Decorative halo (Figma "Ellipse 1", 476px, fill Schemes/Secondary).
+            aria-hidden + pointer-events-none: it is ornament, so it must not enter
+            the accessibility tree nor intercept a click aimed at the card. It sits
+            BEFORE the card in DOM order rather than using a negative z-index —
+            `-z-10` would push it behind `main`'s own bg-background and render it
+            invisible. */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-1/2 top-1/2 h-[476px] w-[476px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-cta/10 blur-3xl"
+        />
+
+        <section className="relative flex flex-col gap-6 rounded-[20px] bg-card p-10">
+          <TekiioWordmark height={30} />
+
+          <div className="flex flex-col gap-2">
+            <h1 className="font-display text-headline-lg text-card-foreground">
+              {t("productName")}
+            </h1>
+            <p className="text-title-lg text-muted-foreground">{t("loginSubtitle")}</p>
+          </div>
+
+          <hr className="border-border" />
+
+          {/* The design's credential block occupied this slot. With a federated IdP
+              there is nothing to put here but the action itself — so the failure
+              message takes the space, ABOVE the button: the user reads why the last
+              attempt failed and then retries, in that order. */}
+          <div className="flex flex-col gap-4">
+            {errorKey && (
+              <p
+                role="alert"
+                className="rounded border border-destructive/30 bg-destructive/10 px-4 py-2 text-body-md text-destructive"
+              >
+                {t(errorKey)}
+              </p>
+            )}
+
+            <button
+              onClick={() => login()}
+              className="flex w-full items-center justify-center gap-2 rounded-md bg-cta px-6 py-4 text-title-md text-cta-foreground hover:bg-cta-hover focus:outline-none focus:ring-2 focus:ring-ring"
+            >
+              <ArrowRight aria-hidden="true" className="h-6 w-6" />
+              {t("loginWith")}
+            </button>
+
+            <p className="flex items-center justify-center gap-2 text-label-lg text-muted-foreground">
+              <Lock aria-hidden="true" className="h-4 w-4" />
+              {t("accessRestricted")}
+            </p>
+          </div>
+        </section>
       </div>
     </main>
   );

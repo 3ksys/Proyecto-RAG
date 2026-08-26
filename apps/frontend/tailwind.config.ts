@@ -86,6 +86,14 @@ const config: Config = {
         display: ["var(--font-display)", "sans-serif"],
       },
       fontSize: {
+        /* M3 Static/Headline Large (32px / 40px, Medium = 500) — the emphasized
+         * variant the login card's product name uses (Figma 906:21532). Added for
+         * the same reason as the batch #2a rows below: the scale grows when a real
+         * consumer for an M3 role appears, and the nearest existing entry
+         * (headline-md, 28px) would have been a silent 4px deviation from the
+         * design rather than a decision. fontWeight is carried here because the
+         * design uses Headline Large EMPHASIZED, not the regular weight. */
+        "headline-lg": ["2rem", { lineHeight: "2.5rem", fontWeight: "500" }],
         "headline-md": ["1.75rem", { lineHeight: "2.25rem" }],
         "headline-sm": ["1.5rem", { lineHeight: "2rem" }],
         "title-sm": ["0.875rem", { lineHeight: "1.25rem", fontWeight: "600" }],

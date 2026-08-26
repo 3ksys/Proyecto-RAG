@@ -144,3 +144,50 @@ describe("LoginPage — dev auto-login destination (G2)", () => {
     expect(replaceMock).not.toHaveBeenCalledWith("/chat");
   });
 });
+
+/**
+ * The Figma frame backing this screen (file 7325bmdNoMfqj4s4vtkvyV, node 906:21520)
+ * draws a CREDENTIALS form: email, password, "Mantener sesión", "¿Olvidaste tu
+ * contraseña?". None of that can exist here — authentication is federated to an
+ * external IdP, so the backend never sees a password and owns no recovery flow
+ * (see lib/auth/oidc.ts and the archived frontend-auth spec).
+ *
+ * This block pins the ADAPTATION: what was taken from the design (brand lockup,
+ * product name, account-type line, restricted-access notice) and what was
+ * deliberately dropped. The "renders no credential controls" case is a REGRESSION
+ * PIN rather than a check of new behaviour — those controls never shipped here. Its
+ * value is that implementing the frame literally fails in this file instead of in
+ * review, which is exactly how the previous audit of this design was lost.
+ */
+describe("LoginPage — Figma card adapted to a federated IdP", () => {
+  it("renders the brand lockup, not a bare text heading", async () => {
+    await renderLogin();
+    expect(screen.getByRole("img", { name: "Tekiio" })).toBeInTheDocument();
+  });
+
+  it("names the product and states which kind of account is expected", async () => {
+    await renderLogin();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("productName");
+    expect(screen.getByText("loginSubtitle")).toBeInTheDocument();
+  });
+
+  it("keeps the restricted-access notice the design puts under the action", async () => {
+    await renderLogin();
+    expect(screen.getByText("accessRestricted")).toBeInTheDocument();
+  });
+
+  it("renders no credential controls — the IdP owns them", async () => {
+    await renderLogin();
+    expect(screen.queryAllByRole("textbox")).toHaveLength(0);
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(screen.queryByText(/contraseña|password/i)).not.toBeInTheDocument();
+  });
+
+  it("places the failure message ABOVE the retry button, so it is read before retrying", async () => {
+    await renderLogin("error=callback_failed");
+    const alert = screen.getByRole("alert");
+    const button = screen.getByRole("button", { name: /loginWith/ });
+    // Node.DOCUMENT_POSITION_FOLLOWING (4) set => button comes after the alert.
+    expect(alert.compareDocumentPosition(button) & 4).toBeTruthy();
+  });
+});
