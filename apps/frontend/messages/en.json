@@ -12,7 +12,7 @@
   "auth": {
     "login": "Sign in",
     "logout": "Sign out",
-    "loginWith": "Sign in with Google",
+    "loginWith": "Sign in",
     "unauthorized": "Unauthorized",
     "forbidden": "No permission for this action",
     "sessionExpired": "Your session expired. Please sign in again.",

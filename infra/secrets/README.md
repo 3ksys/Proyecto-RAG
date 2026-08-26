@@ -330,7 +330,7 @@ ve como "No pudimos confirmar tu acceso a la plataforma", que es un mensaje gen�
 kubectl -n mobeats-kb-dev logs -l app.kubernetes.io/component=api --tail=100   | grep "no user for this email"
 ```
 
-### 6.1 Leer el `org_id` REAL de dev — no usar el default del script
+### 6.1 Leer el `org_id` REAL de dev — sale de Cognito, NO de la base
 
 El default de `bootstrap_admin.py` es el UUID fijo de `seed_tenant.py`, para el realm **local** de
 Keycloak. El de dev se generó una vez al aplicar `50-seed-org-project.yaml`.
@@ -338,28 +338,34 @@ Keycloak. El de dev se generó una vez al aplicar `50-seed-org-project.yaml`.
 **Es un fallo silencioso si se equivoca**: la FK `users.org_id -> orgs(id)` se satisface con
 CUALQUIER org, así que un UUID válido pero ajeno inserta sin chistar y la persona queda admin de
 una organización que no es la suya. El síntoma sería "entro pero no veo ninguna collection", a
-tres pasos de la causa.
+tres pasos de la causa. El Job imprime el **nombre** de la org antes de insertar y aborta si el id
+no existe — leer esa línea es la defensa real.
 
-El Job imprime el **nombre** de la org antes de insertar y aborta si el id no existe, así que
-alcanza con leer su salida — pero conviene saber el valor de antemano. Con el túnel arriba:
+> **Por qué NO se lee por SQL.** La primera versión de este paso pedía
+> `SELECT DISTINCT org_id FROM projects` desde el pod. **No puede funcionar**: `orgs`, `users`,
+> `projects` y `project_roles` tienen políticas `id = NULLIF(current_setting('app.current_org_id',
+> true), '')::uuid`, así que sin el GUC seteado el predicado es `= NULL` y devuelve **cero filas**.
+> Y `FORCE ROW LEVEL SECURITY` aplica **también al owner**, así que ni el master de RDS las ve. Es
+> un huevo-gallina: la RLS oculta las orgs justamente a quien no sabe cuál org busca.
+>
+> (Ese primer intento además se corrió sin `-i` en `kubectl exec`, así que el heredoc nunca llegó
+> al contenedor y el comando salió 0 **sin imprimir nada** — indistinguible de "no hay filas". Si
+> alguna vez metés Python por stdin a un pod: `kubectl exec -i`.)
+
+El valor sí está fuera de la base: cuando se sembró dev, el mismo UUID se puso en los custom
+attributes de los usuarios de Cognito (ver el encabezado de `50-seed-org-project.yaml`).
 
 ```bash
-kubectl -n mobeats-kb-dev exec deploy/mobeats-kb-api -- python - <<'PY'
-import asyncio, os, asyncpg
-async def main():
-    dsn = os.environ["APP_DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://", 1)
-    conn = await asyncpg.connect(dsn)
-    # `orgs` tiene FORCE RLS y `mobeats_app` no puede listarlas sin el GUC, que es
-    # justamente el valor que buscamos. Se lee de `projects`, que el pod SÍ ve.
-    print(await conn.fetch("SELECT DISTINCT org_id FROM projects"))
-    await conn.close()
-asyncio.run(main())
-PY
+aws cognito-idp list-users --user-pool-id us-east-1_D5LYBnwE9 --region us-east-1   --query 'Users[].{u:Username,org:Attributes[?Name==`custom:org_id`].Value|[0]}'   --output table
 ```
 
-> Si eso devuelve más de una fila, **pará**: hay más de una org y elegir la equivocada es el fallo
-> silencioso de arriba. D4 declara una sola org en este ciclo, así que dos filas significan que
-> algo no previsto pasó.
+Todos los usuarios preexistentes deben mostrar el MISMO valor — D4 declara una sola org en este
+ciclo. **Ignorá los usuarios creados con `provision_cognito_users.sh` sin `--org-id`**: ese script
+usa como default el UUID del realm local, así que su atributo no sirve como fuente.
+
+Nota de fondo: esos custom attributes ya **no** se usan para autorizar (la resolución los reemplaza
+con lo que dice la base). Sobreviven solo como registro de qué org se sembró, y este paso es su
+último consumidor.
 
 ### 6.2 Correr el Job
 
