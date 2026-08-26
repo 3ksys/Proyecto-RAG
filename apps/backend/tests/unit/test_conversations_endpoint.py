@@ -5,7 +5,7 @@ Spec: conversation-endpoints
   §listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad (bounds)
   §detalle-de-conversacion-con-turnos-acotados-por-limit (bounds)
   §renombrado-autoriza-con-action-read-desvio-declarado (validation)
-  §esquemas-de-conversacion-no-exponen-owner-sub-ni-org-id
+  §esquemas-de-conversacion-no-exponen-owner-user-id-ni-org-id
   §handlers-de-conversacion-setean-el-guc-antes-de-cualquier-sql-de-negocio
 Design: Decision 8 (nothing leaks identity or tenancy), Decision 11 (one owner
   for the title length)
@@ -18,7 +18,7 @@ WHAT IS PROVEN HERE VERSUS IN ``tests/integration/test_conversation_endpoints.py
 --------------------------------------------------------------------------------
 Here: the routes exist and are nested, the OpenAPI documents the error
 responses, ``limit``/``title`` bounds produce 422, no response model can carry
-``owner_sub`` or ``org_id``, and ``set_tenant_guc`` runs before the first
+``owner_user_id`` or ``org_id``, and ``set_tenant_guc`` runs before the first
 business statement. All of that is decidable from the app object and a fake
 connection, so none of it can skip itself away when Docker is down.
 
@@ -554,13 +554,13 @@ def _walk_keys(value: Any) -> set[str]:
     return keys
 
 
-def test_conversation_responses_omit_owner_sub_and_org_id() -> None:
+def test_conversation_responses_omit_owner_user_id_and_org_id() -> None:
     """spec §Scenario: ninguna respuesta de conversación filtra identidad ni tenant.
 
     Walked at EVERY depth, including the nested turn objects, because the field
     that leaks is rarely the one at the top level.
 
-    ``owner_sub`` is the OIDC subject of a real person: a stable, issuer-scoped
+    ``owner_user_id`` is the OIDC subject of a real person: a stable, issuer-scoped
     identifier. Emitting it turns a conversation list into a directory of
     internal identifiers, lets a client correlate the same person across systems,
     and hands anyone who finds ANY write path the exact literal string needed to
@@ -568,7 +568,7 @@ def test_conversation_responses_omit_owner_sub_and_org_id() -> None:
     must not learn or echo. Neither is needed: RLS already scopes every list to
     the caller.
     """
-    forbidden = {"owner_sub", "org_id"}
+    forbidden = {"owner_user_id", "org_id"}
 
     client, _ = _make_client(_claims(), results=[[_SUMMARY_ROW]])
     try:
@@ -647,7 +647,7 @@ def test_conversation_routes_with_viewer_role_are_allowed() -> None:
     that is a DECLARED deviation (Q1/D5). ``Action.WRITE`` in this codebase gates
     changes to the project's SHARED knowledge — sources, documents. The title of
     your own conversation is not shared knowledge, and the real boundary is
-    ``owner_sub``, enforced by the database. Choosing WRITE would leave a
+    ``owner_user_id``, enforced by the database. Choosing WRITE would leave a
     ``viewer`` with conversations it cannot title.
     """
     viewer = _claims(roles={_PROJECT_ID: "viewer"})
@@ -696,7 +696,7 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
 
     All THREE GUC statements are required before the first business statement,
     not just the org one: the conversation policies compare against
-    ``app.current_user_sub``, so a business statement issued after the org GUC
+    ``app.current_user_id``, so a business statement issued after the org GUC
     but before the user GUC would read ZERO rows and look like an empty list.
     """
     cases = (
@@ -729,7 +729,7 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
             f"{name}: set_tenant_guc MUST complete before the first business statement. Order: "
             f"{spy.statements!r}"
         )
-        assert "app.current_user_sub" in " ".join(spy.guc_statements), (
+        assert "app.current_user_id" in " ".join(spy.guc_statements), (
             f"{name}: the user GUC is the one the conversation policies read; it was not set. "
             f"GUCs: {spy.guc_statements!r}"
         )
@@ -784,14 +784,14 @@ def test_conversation_handlers_ignore_client_supplied_org_id() -> None:
     client, spy_forged = _make_client(_claims(), results=[[_SUMMARY_ROW]])
     try:
         forged = client.get(
-            f"{_LIST_PATH}?org_id={uuid.uuid4()}&owner_sub=auth0%7Csomebody-else",
+            f"{_LIST_PATH}?org_id={uuid.uuid4()}&owner_user_id=auth0%7Csomebody-else",
             headers=_BEARER,
         ).json()
     finally:
         _cleanup()
 
     assert plain == forged, (
-        f"a client-supplied org_id/owner_sub changed the response: {plain!r} vs {forged!r}"
+        f"a client-supplied org_id/owner_user_id changed the response: {plain!r} vs {forged!r}"
     )
     forged_gucs = " ".join(spy_forged.guc_statements)
     assert "set_config" in forged_gucs
@@ -799,7 +799,7 @@ def test_conversation_handlers_ignore_client_supplied_org_id() -> None:
         "the GUC statements must be identical regardless of what the client sent"
     )
 
-    # In the delete too: a forged org_id/owner_sub in the query string MUST NOT
+    # In the delete too: a forged org_id/owner_user_id in the query string MUST NOT
     # change what is bound into the tenant GUCs. `project_id` is unaffected —
     # it comes from the path, which the query string cannot forge.
     delete_results = [[(_CONVERSATION_ID,)], [(), (), ()], [(_CONVERSATION_ID,)]]
@@ -812,7 +812,7 @@ def test_conversation_handlers_ignore_client_supplied_org_id() -> None:
     client, spy_forged_delete = _make_client(_claims(), results=list(delete_results))
     try:
         forged_delete = client.delete(
-            f"{_DETAIL_PATH}?org_id={uuid.uuid4()}&owner_sub=auth0%7Csomebody-else",
+            f"{_DETAIL_PATH}?org_id={uuid.uuid4()}&owner_user_id=auth0%7Csomebody-else",
             headers=_BEARER,
         )
     finally:
@@ -862,7 +862,7 @@ def test_conversation_schemas_declare_no_identity_or_tenancy_fields() -> None:
     """
     from mobeats_kb.api.schemas import conversations as schemas
 
-    forbidden = {"owner_sub", "org_id"}
+    forbidden = {"owner_user_id", "org_id"}
     for name in (
         "ConversationSummaryOut",
         "ListConversationsResponse",
@@ -1202,3 +1202,59 @@ def test_delete_conversation_translates_lock_timeout_to_409_not_a_hang() -> None
         "a lock timeout MUST roll back (propagate out of session.begin()), never "
         f"commit; __aexit__ was called with {begin_ctx.__aexit__.await_args.args!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# RELI-002 — ShareConversationRequest._must_be_a_uuid had NO test at all
+#
+# Deleting that validator left the whole suite green while turning a 422 into a
+# 500: a non-UUID `recipient_user_id` reached SQL, where the `uuid` comparison
+# raises. This repo already paid for this exact shape once — see
+# `test_query_schema.py::test_query_request_rejects_a_malformed_conversation_id`,
+# which is the same guard on the same kind of field, and which DOES have a test.
+# ---------------------------------------------------------------------------
+
+
+def test_share_request_accepts_a_well_formed_uuid() -> None:
+    """The happy path, normalised: the value is returned as canonical UUID text."""
+    from mobeats_kb.api.schemas.conversations import ShareConversationRequest
+
+    recipient = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+    req = ShareConversationRequest(recipient_user_id=recipient)
+
+    assert req.recipient_user_id == recipient
+    assert isinstance(req.recipient_user_id, str), (
+        "the field MUST stay a `str`: the repository passes it to SQL as text and "
+        "OpenAPI keeps declaring `string` for existing clients"
+    )
+
+
+def test_share_request_rejects_a_malformed_recipient_user_id() -> None:
+    """A non-UUID `recipient_user_id` MUST 422 at the edge, never reach SQL.
+
+    Without the validator this value flows into a query comparing against a
+    `uuid` column, which raises inside the request handler — a 500 on a route
+    whose every other rejection is a deliberate 4xx.
+    """
+    import pytest as _pytest
+    from pydantic import ValidationError
+
+    from mobeats_kb.api.schemas.conversations import ShareConversationRequest
+
+    with _pytest.raises(ValidationError) as exc_info:
+        ShareConversationRequest(recipient_user_id="valentina@mobeats.io")
+
+    assert "recipient_user_id" in str(exc_info.value)
+
+
+def test_share_request_rejects_an_empty_recipient_user_id() -> None:
+    """Empty string is not "absent" — sharing with nobody is not a valid request."""
+    import pytest as _pytest
+    from pydantic import ValidationError
+
+    from mobeats_kb.api.schemas.conversations import ShareConversationRequest
+
+    with _pytest.raises(ValidationError) as exc_info:
+        ShareConversationRequest(recipient_user_id="")
+
+    assert "recipient_user_id" in str(exc_info.value)

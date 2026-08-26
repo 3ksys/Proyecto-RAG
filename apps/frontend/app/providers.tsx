@@ -57,15 +57,24 @@ export default function Providers({ children, locale, messages, timeZone }: Prov
     const stored = sessionStorage.getItem(SESSION_STORAGE_KEY);
     if (!stored) return;
 
-    authStore.setState({ status: "authenticating" });
-    // setSession decodes + validates required claims AND exp; clears if expired/invalid.
-    authStore.getState().setSession(stored);
-    if (authStore.getState().status !== "authed") {
-      // The stored token was expired/invalid — attempt a silent renew (self-redirects on fail).
-      silentRenew().catch(() => {
-        /* silentRenew handles its own redirect to /login */
-      });
-    }
+    // The module-level eager rehydration (authStore.ts) already fired synchronously
+    // on import and may already be into 'resolving' or settled by the time this
+    // effect runs — this second call is idempotent (setSession always re-decodes +
+    // re-validates from scratch) and exists so this effect still works in isolation
+    // (e.g. under test, or if the eager call were ever removed).
+    void (async () => {
+      const result = await authStore.getState().setSession(stored);
+      if (!result.ok) {
+        // The stored token was expired/invalid/refused — attempt a silent renew
+        // (self-redirects on fail). This also fires for a settled 'no_access', which
+        // is a wasted round trip (re-authing won't grant access) but not incorrect:
+        // silentRenew will get a fresh token, setSession will resolve no_access again,
+        // and clear() + the /login redirect still happen — just one hop later.
+        silentRenew().catch(() => {
+          /* silentRenew handles its own redirect to /login */
+        });
+      }
+    })();
   }, []);
 
   // Proactive silent-renew timer: fire ~60s before exp. Re-schedules when claims change.

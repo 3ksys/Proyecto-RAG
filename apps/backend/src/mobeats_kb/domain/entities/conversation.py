@@ -29,19 +29,19 @@ class Conversation:
     """A conversation: one person's Q/A thread within one project.
 
     Isolation runs on TWO axes, organization AND person, so both ``org_id`` and
-    ``owner_sub`` are first-class fields — they are what the row-level-security
-    policy compares against ``app.current_org_id`` and ``app.current_user_sub``.
+    ``owner_user_id`` are first-class fields — they are what the row-level-security
+    policy compares against ``app.current_org_id`` and ``app.current_user_id``.
     ``project_id`` is the third scope: two projects mean two lists for the same
     person, which is what fixes the listing index on
-    ``(org_id, owner_sub, project_id, updated_at DESC)``.
+    ``(org_id, owner_user_id, project_id, updated_at DESC)``.
 
-    ``owner_sub`` IS A BARE ``str``, AND THAT IS DELIBERATE (design Decision 7).
+    ``owner_user_id`` IS A BARE ``str``, AND THAT IS DELIBERATE (design Decision 7).
     It is an OIDC subject: an opaque, issuer-scoped string this system never
     mints. ``UserId`` is the id of a row of ``users`` and its ``generate()``
-    mints a UUID v4, so typing ``owner_sub`` as ``UserId`` would assert a
+    mints a UUID v4, so typing ``owner_user_id`` as ``UserId`` would assert a
     ``sub`` <-> ``users.id`` mapping that exists nowhere here. The single
     invariant ``UserId`` would contribute (non-empty) is already enforced twice
-    outside the entity: ``CHECK (owner_sub <> '')`` on the column and the
+    outside the entity: ``CHECK (owner_user_id <> '')`` on the column and the
     empty-``sub`` guard at the HTTP edge. If ``users`` provisioning ever lands,
     THAT change introduces ``UserId`` here and backfills; the bare ``str`` is
     what keeps that migration honest instead of a silent re-interpretation.
@@ -62,7 +62,7 @@ class Conversation:
     id: ConversationId
     org_id: OrgId
     project_id: ProjectId
-    owner_sub: str
+    owner_user_id: str
     title: str
     created_at: datetime
     updated_at: datetime
@@ -72,11 +72,11 @@ class Conversation:
 class ConversationMessage:
     """One turn: a question, and whatever the answering pipeline produced for it.
 
-    ``org_id`` and ``owner_sub`` are DENORMALIZED onto the turn on purpose.
-    Without ``owner_sub`` on this row the child table's RLS policy could only
+    ``org_id`` and ``owner_user_id`` are DENORMALIZED onto the turn on purpose.
+    Without ``owner_user_id`` on this row the child table's RLS policy could only
     check ``org_id``, and a colleague in the same organization could read
     somebody else's turns by guessing a conversation id. The composite foreign
-    key ``(conversation_id, org_id, owner_sub)`` is what makes the
+    key ``(conversation_id, org_id, owner_user_id)`` is what makes the
     denormalization impossible to get out of sync with the parent — foreign-key
     validation is NOT subject to RLS, so one constraint closes both axes.
 
@@ -112,7 +112,7 @@ class ConversationMessage:
 
     id: ConversationMessageId
     org_id: OrgId
-    owner_sub: str
+    owner_user_id: str
     conversation_id: ConversationId
     question: str
     created_at: datetime

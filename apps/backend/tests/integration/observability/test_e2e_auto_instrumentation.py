@@ -212,15 +212,24 @@ def test_sqlalchemy_span_has_db_system_attribute(
     assert any(s.attributes and s.attributes.get("db.system") == "postgresql" for s in spans)
 
 
-def test_redis_span_appears_as_child_for_blacklist_check(
+def test_redis_span_appears_as_child_for_arq_pool_operation(
     otel_test_provider: InMemorySpanExporter,
 ) -> None:
-    """Smoke: el exporter puede capturar spans con db.system=redis."""
+    """Smoke: el exporter puede capturar spans con db.system=redis.
+
+    Renombrado desde ``test_redis_span_appears_as_child_for_blacklist_check``
+    (identity-authz-and-areas §5): la blacklist de JWT en Valkey fue retirada
+    (Google no emite ``jti``; la revocación ahora es
+    ``users.status``/``users.tokens_valid_from`` en Postgres), así que el
+    único consumidor real de Redis que queda es el pool de arq — el nombre y
+    el span simulado (``arq.enqueue_job``, el nombre real que emite el cliente
+    de arq al encolar un job) reflejan eso.
+    """
     otel_test_provider.clear()
     tracer = trace.get_tracer("test")
 
     with tracer.start_as_current_span("http.root"):
-        with tracer.start_as_current_span("redis.GET") as redis_span:
+        with tracer.start_as_current_span("arq.enqueue_job") as redis_span:
             redis_span.set_attribute("db.system", "redis")
 
     spans = otel_test_provider.get_finished_spans()

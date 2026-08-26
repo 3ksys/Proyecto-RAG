@@ -1,25 +1,25 @@
 /**
- * usersFilter.ts — pure client-side filtering for the "Usuarios" table (Figma
- * migration ledger D.1).
+ * usersFilter.ts — pure client-side "Rol" filtering for the "Usuarios" table
+ * (Figma migration ledger D.1; real backend wiring in identity-authz-and-areas,
+ * task 5.9).
  *
- * There is no backend at all for this module (no `users.py` router anywhere in
- * `apps/backend/src/mobeats_kb/api/routers/`), so both the "Rol" and
- * "Responsable" dropdowns filter the mock, already-in-memory list in the same
- * spirit `lib/sourcesFilter.ts` filters the real fetched list: pure and total
- * — no input (including an empty array) throws or returns `undefined`.
+ * `GET /users` has no `?role=` query param, so filtering stays client-side over
+ * the already-fetched list (`useUsers`), same shape `lib/sourcesFilter.ts`
+ * already established for its own client-side filters: pure and total — no
+ * input (including an empty array) throws or returns `undefined`.
+ *
+ * CORRECTION (task 5.9): the "Responsable" filter is REMOVED along with the
+ * `responsible` field — verified against the real `GET /users` response
+ * (`UserManagementRow`, `types/api.ts`): no such concept exists on the backend.
+ * `filterUsersByRoleAndResponsible` is renamed to `filterUsersByRole`.
  */
 
 import type { UserRecord, UserRole } from "@/types/users";
 
-export function filterUsersByRoleAndResponsible(
+export function filterUsersByRole(
   users: UserRecord[],
-  roleFilter: UserRole | "all",
-  responsibleFilter: string | "all"
+  roleFilter: UserRole | "all"
 ): UserRecord[] {
-  return users.filter((user) => {
-    const matchesRole = roleFilter === "all" || user.role === roleFilter;
-    const matchesResponsible =
-      responsibleFilter === "all" || user.responsible === responsibleFilter;
-    return matchesRole && matchesResponsible;
-  });
+  if (roleFilter === "all") return users;
+  return users.filter((user) => user.role === roleFilter);
 }

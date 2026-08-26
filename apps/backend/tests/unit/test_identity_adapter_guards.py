@@ -1,0 +1,245 @@
+"""Fail-closed guards of ``PostgresIdentityAdapter`` — no database, no container.
+
+These two properties CANNOT be reached through the real schema, which is exactly
+why they need a unit test with a hand-fed row:
+
+1. **RISK-001** — an ``active`` row whose ``idp_subject`` is NULL. The migration
+   now forbids that state with ``users_active_requires_idp_subject``, so the
+   database can no longer produce it; the only way to exercise the CODE half of
+   the two-layer defence is to hand the adapter the row the database refuses to
+   store. The guard MUST require a POSITIVE match (``idp_subject == sub``),
+   symmetric with the sibling guard in ``_activate_pending`` — a
+   ``idp_subject is not None and idp_subject != sub`` shape short-circuits on
+   the NULL and grants a resolved identity to ANY subject.
+
+2. **RISK-003** — a token with no ``iat``. ``users.tokens_valid_from`` is
+   ``NOT NULL DEFAULT now()``, so the per-person revocation floor ALWAYS exists;
+   a token that carries no ``iat`` cannot be compared against it. Skipping the
+   comparison is fail-OPEN: it lets a revoked person back in through the absence
+   of an optional claim. ``oidc_adapter.py`` now sets ``require_iat: True``, so
+   the crypto layer rejects such a token first; this guard is the SECOND layer,
+   and it is the one that survives someone relaxing that decode option.
+
+The ``app_sessionmaker`` used by those two raises on first use ON PURPOSE: both
+guards run BEFORE the ``mobeats_app`` transaction opens, so reaching it at all
+is the failure they are looking for.
+
+A third property lives here for the same reason — the database cannot produce
+it on demand:
+
+3. **RISK-002** — a ``pending`` row whose activation collides with the global
+   ``UNIQUE`` on ``users.idp_subject``. Unmapped, SQLSTATE 23505 leaves this
+   adapter as a 500 on the AUTHENTICATION path, which ``api/error_handlers.py``
+   documents reaching the browser as an opaque CORS error.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from sqlalchemy.exc import IntegrityError
+
+from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
+    PostgresIdentityAdapter,
+)
+from mobeats_kb.ports.identity_port import IdentityResolutionError
+
+_USER_ID = "11111111-1111-1111-1111-111111111111"
+_ORG_ID = "22222222-2222-2222-2222-222222222222"
+
+
+class _FakeResult:
+    def __init__(self, row: Any) -> None:
+        self._row = row
+
+    def first(self) -> Any:
+        return self._row
+
+
+class _FakeIdentitySession:
+    """Async-context-manager stand-in for the ``mobeats_identity`` session."""
+
+    def __init__(self, row: Any) -> None:
+        self._row = row
+
+    async def __aenter__(self) -> _FakeIdentitySession:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+    async def execute(self, *_args: object, **_kwargs: object) -> _FakeResult:
+        return _FakeResult(self._row)
+
+
+def _identity_sessionmaker(
+    *,
+    status: str,
+    idp_subject: str | None,
+    tokens_valid_from: datetime | None,
+) -> Any:
+    row = SimpleNamespace(
+        id=_USER_ID,
+        org_id=_ORG_ID,
+        status=status,
+        idp_subject=idp_subject,
+        tokens_valid_from=tokens_valid_from,
+    )
+    return lambda: _FakeIdentitySession(row)
+
+
+def _exploding_app_sessionmaker() -> Any:
+    def _factory() -> Any:
+        raise AssertionError(
+            "the guard must reject BEFORE the mobeats_app transaction opens: "
+            "reaching this means resolution was granted"
+        )
+
+    return _factory
+
+
+# ---------------------------------------------------------------------------
+# RISK-001 — the subject guard must require a POSITIVE match
+# ---------------------------------------------------------------------------
+
+
+async def test_active_row_with_null_idp_subject_rejects_any_subject() -> None:
+    """An ``active`` row with ``idp_subject IS NULL`` MUST NOT resolve.
+
+    Mutating the guard back to ``idp_subject is not None and idp_subject != sub``
+    short-circuits on the NULL and hands out ``project_ids``/``roles`` for an
+    arbitrary token subject.
+    """
+    adapter = PostgresIdentityAdapter(
+        identity_sessionmaker=_identity_sessionmaker(
+            status="active", idp_subject=None, tokens_valid_from=None
+        ),
+        app_sessionmaker=_exploding_app_sessionmaker(),
+    )
+
+    with pytest.raises(IdentityResolutionError, match="subject does not match"):
+        await adapter.resolve(email="ghost@example.com", sub="any-attacker-sub", iat=None)
+
+
+async def test_active_row_with_mismatched_idp_subject_is_still_rejected() -> None:
+    """The non-NULL mismatch case keeps working — the positive-match form covers both."""
+    adapter = PostgresIdentityAdapter(
+        identity_sessionmaker=_identity_sessionmaker(
+            status="active", idp_subject="sub-A", tokens_valid_from=None
+        ),
+        app_sessionmaker=_exploding_app_sessionmaker(),
+    )
+
+    with pytest.raises(IdentityResolutionError, match="subject does not match"):
+        await adapter.resolve(email="someone@example.com", sub="sub-B", iat=None)
+
+
+# ---------------------------------------------------------------------------
+# RISK-003 — a missing ``iat`` must not bypass ``tokens_valid_from``
+# ---------------------------------------------------------------------------
+
+
+async def test_missing_iat_is_rejected_when_tokens_valid_from_is_set() -> None:
+    """No ``iat`` + a revocation floor MUST fail closed, not skip the check.
+
+    The OIDC adapter also requires ``iat`` at the crypto layer
+    (``require_iat: True``), but this guard is not redundant with it: the
+    resolver is the only layer that knows a revocation floor exists for this
+    person, so it is the layer that still fails closed if that decode option is
+    ever relaxed.
+    """
+    adapter = PostgresIdentityAdapter(
+        identity_sessionmaker=_identity_sessionmaker(
+            status="active",
+            idp_subject="sub-r",
+            tokens_valid_from=datetime(2026, 8, 24, tzinfo=UTC),
+        ),
+        app_sessionmaker=_exploding_app_sessionmaker(),
+    )
+
+    with pytest.raises(IdentityResolutionError, match="iat"):
+        await adapter.resolve(email="revoked@example.com", sub="sub-r", iat=None)
+
+
+# ---------------------------------------------------------------------------
+# RISK-002 — a 23505 on the activation UPDATE is a 401, never a 500
+# ---------------------------------------------------------------------------
+
+
+class _FakeAppConnection:
+    """Connection whose activation UPDATE raises the unique violation."""
+
+    def __init__(self, raise_on: str) -> None:
+        self._raise_on = raise_on
+        self.executed: list[str] = []
+
+    async def execute(self, statement: Any, _params: Any = None) -> _FakeResult:
+        text = str(statement)
+        self.executed.append(text)
+        if self._raise_on in text:
+            raise IntegrityError(
+                statement=text,
+                params=None,
+                orig=Exception(
+                    'duplicate key value violates unique constraint "users_idp_subject_key"'
+                ),
+            )
+        return _FakeResult(None)
+
+
+class _FakeTransaction:
+    async def __aenter__(self) -> _FakeTransaction:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _FakeAppSession:
+    def __init__(self, connection: _FakeAppConnection) -> None:
+        self._connection = connection
+
+    async def __aenter__(self) -> _FakeAppSession:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+    def begin(self) -> _FakeTransaction:
+        return _FakeTransaction()
+
+    async def connection(self) -> _FakeAppConnection:
+        return self._connection
+
+
+async def test_idp_subject_unique_violation_on_activation_is_a_401_not_a_500() -> None:
+    """A 23505 while activating a ``pending`` row MUST become ``IdentityResolutionError``.
+
+    ``users.idp_subject`` is globally UNIQUE, so a subject already bound to a
+    DIFFERENT user makes this UPDATE raise ``IntegrityError``. Letting that
+    escape produces a 500 on an authentication path — and Starlette routes the
+    ``Exception`` catch-all through ``ServerErrorMiddleware``, ABOVE CORS, so the
+    browser shows an opaque "CORS error" with no usable signal. Every other
+    rejection on this path is a generic 401; this one has to join them.
+
+    Delete the ``except IntegrityError`` in ``_activate_pending`` and this test
+    fails with ``IntegrityError`` instead of ``IdentityResolutionError``.
+    """
+    connection = _FakeAppConnection(raise_on="UPDATE users SET status = 'active'")
+    adapter = PostgresIdentityAdapter(
+        identity_sessionmaker=_identity_sessionmaker(
+            status="pending", idp_subject=None, tokens_valid_from=None
+        ),
+        app_sessionmaker=lambda: _FakeAppSession(connection),
+    )
+
+    with pytest.raises(IdentityResolutionError, match="already bound to a different user"):
+        await adapter.resolve(email="collides@example.com", sub="sub-taken", iat=1_700_000_000)
+
+    assert any("UPDATE users SET status = 'active'" in stmt for stmt in connection.executed), (
+        "the activation UPDATE must actually have been attempted — otherwise this test "
+        "would pass against an adapter that never writes at all"
+    )

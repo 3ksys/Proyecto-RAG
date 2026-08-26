@@ -29,7 +29,7 @@ Postgres.
 
 In ``tests/unit/test_conversations_endpoint.py``: route nesting, the OpenAPI
 error contract, the ``limit``/``title`` bounds, the response models' inability to
-carry ``owner_sub``/``org_id``, the GUC-before-SQL ordering, and the 404-not-403
+carry ``owner_user_id``/``org_id``, the GUC-before-SQL ordering, and the 404-not-403
 MAPPING. Those are decidable without a container and therefore cannot skip
 themselves away.
 
@@ -207,7 +207,7 @@ def client_factory(app_engine_url: str) -> Iterator[Any]:
 async def _seed_conversation(
     conn: AsyncConnection,
     *,
-    owner_sub: str,
+    owner_user_id: str,
     project_id: str = _PROJECT_ID,
     title: str = "Seeded conversation",
     updated_at: datetime | None = None,
@@ -215,19 +215,19 @@ async def _seed_conversation(
     conversation_id = str(uuid.uuid4())
     await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
     await conn.execute(
-        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
     )
     if updated_at is None:
         await conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, project_id, owner_sub, title) "
+                "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
                 "VALUES (:id, :org, :proj, :sub, :title)"
             ),
             {
                 "id": conversation_id,
                 "org": _ORG_ID,
                 "proj": project_id,
-                "sub": owner_sub,
+                "sub": owner_user_id,
                 "title": title,
             },
         )
@@ -235,14 +235,14 @@ async def _seed_conversation(
         await conn.execute(
             sa.text(
                 "INSERT INTO conversations "
-                "(id, org_id, project_id, owner_sub, title, created_at, updated_at) "
+                "(id, org_id, project_id, owner_user_id, title, created_at, updated_at) "
                 "VALUES (:id, :org, :proj, :sub, :title, :ts, :ts)"
             ),
             {
                 "id": conversation_id,
                 "org": _ORG_ID,
                 "proj": project_id,
-                "sub": owner_sub,
+                "sub": owner_user_id,
                 "title": title,
                 "ts": updated_at,
             },
@@ -253,7 +253,7 @@ async def _seed_conversation(
 async def _seed_turn(
     conn: AsyncConnection,
     *,
-    owner_sub: str,
+    owner_user_id: str,
     conversation_id: str,
     turn_index: int,
     question: str,
@@ -272,19 +272,19 @@ async def _seed_turn(
     message_id = str(uuid.uuid4())
     await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
     await conn.execute(
-        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
     )
     await conn.execute(
         sa.text(
             "INSERT INTO conversation_messages "
-            "(id, org_id, owner_sub, conversation_id, turn_index, question, answer, "
+            "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer, "
             "confidence, retrieval_agreement) "
             "VALUES (:id, :org, :sub, :cid, :idx, :q, :a, :c, :ra)"
         ),
         {
             "id": message_id,
             "org": _ORG_ID,
-            "sub": owner_sub,
+            "sub": owner_user_id,
             "cid": conversation_id,
             "idx": turn_index,
             "q": question,
@@ -342,28 +342,28 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
         )
         oldest = await _seed_conversation(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             project_id=project,
             title="oldest",
             updated_at=datetime(2026, 8, 1, 9, 0, tzinfo=UTC),
         )
         middle = await _seed_conversation(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             project_id=project,
             title="middle",
             updated_at=datetime(2026, 8, 10, 9, 0, tzinfo=UTC),
         )
         newest = await _seed_conversation(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             project_id=project,
             title="newest",
             updated_at=datetime(2026, 8, 20, 9, 0, tzinfo=UTC),
         )
         await _seed_turn(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             conversation_id=middle,
             turn_index=0,
             question="one turn on the middle conversation",
@@ -403,10 +403,10 @@ async def test_list_conversations_is_scoped_per_project(
     """
     async with app_conn.begin():
         in_first = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, project_id=_PROJECT_ID, title="in project one"
+            app_conn, owner_user_id=_OWNER_A, project_id=_PROJECT_ID, title="in project one"
         )
         in_second = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, project_id=_OTHER_PROJECT_ID, title="in project two"
+            app_conn, owner_user_id=_OWNER_A, project_id=_OTHER_PROJECT_ID, title="in project two"
         )
 
     client = client_factory(_claims())
@@ -429,7 +429,7 @@ async def test_list_conversations_excludes_other_owners_same_org(
 ) -> None:
     """spec §Scenario: el listado no incluye conversaciones de otro dueño de la misma organización.
 
-    The org axis agrees for both callers, so only ``owner_sub`` can separate
+    The org axis agrees for both callers, so only ``owner_user_id`` can separate
     them. Each caller's own row is asserted present FIRST, so "does not see the
     other" cannot be satisfied by an empty list.
     """
@@ -443,10 +443,10 @@ async def test_list_conversations_excludes_other_owners_same_org(
             {"id": project, "org": _ORG_ID},
         )
         a_conversation = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, project_id=project, title="A's"
+            app_conn, owner_user_id=_OWNER_A, project_id=project, title="A's"
         )
         b_conversation = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_B, project_id=project, title="B's"
+            app_conn, owner_user_id=_OWNER_B, project_id=project, title="B's"
         )
 
     pids = (project, _PROJECT_ID)
@@ -496,12 +496,12 @@ async def test_get_conversation_detail_returns_turns_ordered_by_turn_index_asc(
     """
     async with app_conn.begin():
         conversation_id = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, title="ordered turns"
+            app_conn, owner_user_id=_OWNER_A, title="ordered turns"
         )
         for turn_index, question in ((2, "third"), (0, "first"), (1, "second")):
             await _seed_turn(
                 app_conn,
-                owner_sub=_OWNER_A,
+                owner_user_id=_OWNER_A,
                 conversation_id=conversation_id,
                 turn_index=turn_index,
                 question=question,
@@ -540,12 +540,12 @@ async def test_detail_window_is_the_most_recent_turns_not_the_oldest(
     seeded_indexes = (1, 2, 3)
     async with app_conn.begin():
         conversation_id = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, title="window scenario"
+            app_conn, owner_user_id=_OWNER_A, title="window scenario"
         )
         for turn_index in seeded_indexes:
             await _seed_turn(
                 app_conn,
-                owner_sub=_OWNER_A,
+                owner_user_id=_OWNER_A,
                 conversation_id=conversation_id,
                 turn_index=turn_index,
                 question=f"turn {turn_index}",
@@ -590,12 +590,12 @@ async def test_detail_before_cursor_pages_backwards_through_the_turns(
     seeded = (0, 1, 2, 3)
     async with app_conn.begin():
         conversation_id = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, title="before cursor"
+            app_conn, owner_user_id=_OWNER_A, title="before cursor"
         )
         for turn_index in seeded:
             await _seed_turn(
                 app_conn,
-                owner_sub=_OWNER_A,
+                owner_user_id=_OWNER_A,
                 conversation_id=conversation_id,
                 turn_index=turn_index,
                 question=f"turn {turn_index}",
@@ -653,10 +653,12 @@ async def test_detail_turn_emits_both_confidence_and_retrieval_agreement(
     are different failures) and carry the same number.
     """
     async with app_conn.begin():
-        conversation_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="confidence")
+        conversation_id = await _seed_conversation(
+            app_conn, owner_user_id=_OWNER_A, title="confidence"
+        )
         await _seed_turn(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             conversation_id=conversation_id,
             turn_index=0,
             question="a question",
@@ -683,17 +685,17 @@ async def test_detail_includes_failed_turn_with_null_answer(
     which is what happens today.
     """
     async with app_conn.begin():
-        conversation_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="failed")
+        conversation_id = await _seed_conversation(app_conn, owner_user_id=_OWNER_A, title="failed")
         await _seed_turn(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             conversation_id=conversation_id,
             turn_index=0,
             question="answered",
         )
         await _seed_turn(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             conversation_id=conversation_id,
             turn_index=1,
             question="generation failed",
@@ -731,7 +733,7 @@ async def test_patch_conversation_title_returns_200_with_new_title(
     async with app_conn.begin():
         conversation_id = await _seed_conversation(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             title="before",
             updated_at=datetime(2026, 8, 1, 9, 0, tzinfo=UTC),
         )
@@ -754,7 +756,7 @@ async def test_patch_conversation_title_returns_200_with_new_title(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await app_conn.execute(
-            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": _OWNER_A}
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _OWNER_A}
         )
         stored = (
             await app_conn.execute(
@@ -773,12 +775,12 @@ async def test_patch_conversation_title_with_viewer_role_returns_200(
     Exactly the capability ``Action.READ`` preserves and ``Action.WRITE`` would
     have denied (Q1/D5). A viewer can query, so a viewer accumulates
     conversations; gating the title behind WRITE would leave it holding threads it
-    cannot name, for no security benefit — the real boundary is ``owner_sub`` and
+    cannot name, for no security benefit — the real boundary is ``owner_user_id`` and
     the database enforces it.
     """
     async with app_conn.begin():
         conversation_id = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, title="viewer's own"
+            app_conn, owner_user_id=_OWNER_A, title="viewer's own"
         )
 
     client = client_factory(_claims(role="viewer"))
@@ -819,14 +821,14 @@ async def test_rename_lifts_conversation_to_top_of_activity_order(
         )
         conv_a = await _seed_conversation(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             project_id=project,
             title="A (older)",
             updated_at=datetime(2026, 8, 1, 9, 0, tzinfo=UTC),
         )
         conv_b = await _seed_conversation(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             project_id=project,
             title="B (newer)",
             updated_at=datetime(2026, 8, 10, 9, 0, tzinfo=UTC),
@@ -872,7 +874,7 @@ async def test_other_owner_conversation_returns_404_on_get_and_patch(
     """
     async with app_conn.begin():
         b_conversation = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_B, title="B's private title"
+            app_conn, owner_user_id=_OWNER_B, title="B's private title"
         )
 
     client = client_factory(_claims(sub=_OWNER_A))
@@ -887,7 +889,7 @@ async def test_other_owner_conversation_returns_404_on_get_and_patch(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await app_conn.execute(
-            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": _OWNER_B}
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _OWNER_B}
         )
         stored = (
             await app_conn.execute(
@@ -908,7 +910,7 @@ async def test_nonexistent_and_foreign_conversation_are_indistinguishable(
     the leak this scenario exists to prevent.
     """
     async with app_conn.begin():
-        foreign = await _seed_conversation(app_conn, owner_sub=_OWNER_B, title="B's")
+        foreign = await _seed_conversation(app_conn, owner_user_id=_OWNER_B, title="B's")
     unknown = str(uuid.uuid4())
 
     client = client_factory(_claims(sub=_OWNER_A))
@@ -980,23 +982,23 @@ async def test_conversation_handlers_ignore_client_supplied_org_id(
 ) -> None:
     """spec §Scenario: el org_id de la respuesta nunca proviene del cliente.
 
-    A request that tries to force ``org_id`` and ``owner_sub`` through the query
+    A request that tries to force ``org_id`` and ``owner_user_id`` through the query
     string gets a response identical to the same request without them. The values
     that reach the GUCs come from the verified claims, full stop.
     """
     async with app_conn.begin():
-        await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="tenancy from claims")
+        await _seed_conversation(app_conn, owner_user_id=_OWNER_A, title="tenancy from claims")
 
     client = client_factory(_claims())
     plain = client.get(_list_path(), headers=_BEARER)
     forged = client.get(
-        f"{_list_path()}?org_id={uuid.uuid4()}&owner_sub={_OWNER_B}", headers=_BEARER
+        f"{_list_path()}?org_id={uuid.uuid4()}&owner_user_id={_OWNER_B}", headers=_BEARER
     )
 
     assert plain.status_code == 200, plain.text
     assert forged.status_code == 200, forged.text
     assert plain.json() == forged.json(), (
-        f"a client-supplied org_id/owner_sub changed the response: {plain.json()!r} vs "
+        f"a client-supplied org_id/owner_user_id changed the response: {plain.json()!r} vs "
         f"{forged.json()!r}"
     )
     assert plain.json()["conversations"], (
@@ -1013,7 +1015,7 @@ async def test_non_empty_sub_claim_passes_the_edge_guard(
     this, a guard that rejected everything would satisfy the 403 test below.
     """
     async with app_conn.begin():
-        await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="normal caller")
+        await _seed_conversation(app_conn, owner_user_id=_OWNER_A, title="normal caller")
 
     client = client_factory(_claims())
     resp = client.get(_list_path(), headers=_BEARER)
@@ -1057,11 +1059,11 @@ async def test_empty_sub_claim_returns_403_before_opening_transaction(
 
     async with app_conn.begin():
         delete_target = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, title="untouched by the empty-sub guard"
+            app_conn, owner_user_id=_OWNER_A, title="untouched by the empty-sub guard"
         )
         await _seed_turn(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             conversation_id=delete_target,
             turn_index=0,
             question="does the empty-sub guard destroy this?",
@@ -1140,7 +1142,7 @@ async def test_empty_sub_claim_returns_403_before_opening_transaction(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await app_conn.execute(
-            sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": _OWNER_A}
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _OWNER_A}
         )
         surviving_conversation = (
             await app_conn.execute(
@@ -1167,7 +1169,9 @@ async def test_empty_sub_claim_returns_403_before_opening_transaction(
 # ---------------------------------------------------------------------------
 
 
-async def _turn_count(app_conn: AsyncConnection, *, owner_sub: str, conversation_id: str) -> int:
+async def _turn_count(
+    app_conn: AsyncConnection, *, owner_user_id: str, conversation_id: str
+) -> int:
     """Read the surviving turn count under the OWNER's own GUCs — never the
     caller who is being tested, so a hidden-by-RLS row cannot be mistaken for
     an actually-deleted one."""
@@ -1175,7 +1179,7 @@ async def _turn_count(app_conn: AsyncConnection, *, owner_sub: str, conversation
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
     )
     await app_conn.execute(
-        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
     )
     return int(
         (
@@ -1188,13 +1192,13 @@ async def _turn_count(app_conn: AsyncConnection, *, owner_sub: str, conversation
 
 
 async def _conversation_row_exists(
-    app_conn: AsyncConnection, *, owner_sub: str, conversation_id: str
+    app_conn: AsyncConnection, *, owner_user_id: str, conversation_id: str
 ) -> bool:
     await app_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
     )
     await app_conn.execute(
-        sa.text("SELECT set_config('app.current_user_sub', :s, true)"), {"s": owner_sub}
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
     )
     row = (
         await app_conn.execute(
@@ -1216,12 +1220,12 @@ async def test_delete_own_conversation_returns_204_and_removes_it_from_list_and_
     """
     async with app_conn.begin():
         conversation_id = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, title="to be deleted"
+            app_conn, owner_user_id=_OWNER_A, title="to be deleted"
         )
         for index in range(3):
             await _seed_turn(
                 app_conn,
-                owner_sub=_OWNER_A,
+                owner_user_id=_OWNER_A,
                 conversation_id=conversation_id,
                 turn_index=index,
                 question=f"question {index}",
@@ -1239,7 +1243,9 @@ async def test_delete_own_conversation_returns_204_and_removes_it_from_list_and_
     _assert_problem_json(client.get(_detail_path(conversation_id), headers=_BEARER), 404)
 
     async with app_conn.begin():
-        remaining = await _turn_count(app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id)
+        remaining = await _turn_count(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
+        )
     assert remaining == 0, f"expected 0 remaining turns after delete, found {remaining}"
 
 
@@ -1252,13 +1258,13 @@ async def test_delete_conversation_removes_only_its_own_turns(
     survive, so "zero rows" elsewhere cannot pass for an empty reason.
     """
     async with app_conn.begin():
-        deleted_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="to delete")
-        sibling_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="sibling")
+        deleted_id = await _seed_conversation(app_conn, owner_user_id=_OWNER_A, title="to delete")
+        sibling_id = await _seed_conversation(app_conn, owner_user_id=_OWNER_A, title="sibling")
         for conversation_id in (deleted_id, sibling_id):
             for index in range(2):
                 await _seed_turn(
                     app_conn,
-                    owner_sub=_OWNER_A,
+                    owner_user_id=_OWNER_A,
                     conversation_id=conversation_id,
                     turn_index=index,
                     question=f"q{index}",
@@ -1276,7 +1282,7 @@ async def test_delete_conversation_removes_only_its_own_turns(
     )
 
     async with app_conn.begin():
-        remaining = await _turn_count(app_conn, owner_sub=_OWNER_A, conversation_id=deleted_id)
+        remaining = await _turn_count(app_conn, owner_user_id=_OWNER_A, conversation_id=deleted_id)
     assert remaining == 0, (
         f"expected 0 remaining turns for the deleted conversation, found {remaining}"
     )
@@ -1290,7 +1296,7 @@ async def test_second_delete_of_same_conversation_returns_404(
     Not idempotent by design: a repeated DELETE is 404, never a second 204.
     """
     async with app_conn.begin():
-        conversation_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="once")
+        conversation_id = await _seed_conversation(app_conn, owner_user_id=_OWNER_A, title="once")
 
     client = client_factory(_claims(sub=_OWNER_A))
     first = client.delete(_detail_path(conversation_id), headers=_BEARER)
@@ -1305,9 +1311,9 @@ async def test_delete_nonexistent_foreign_and_already_deleted_are_indistinguisha
 ) -> None:
     """spec §Scenario: inexistente, ajena y ya borrada son indistinguibles en el borrado."""
     async with app_conn.begin():
-        foreign_id = await _seed_conversation(app_conn, owner_sub=_OWNER_B, title="B's")
+        foreign_id = await _seed_conversation(app_conn, owner_user_id=_OWNER_B, title="B's")
         already_deleted_id = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, title="gone soon"
+            app_conn, owner_user_id=_OWNER_A, title="gone soon"
         )
     unknown_id = str(uuid.uuid4())
 
@@ -1341,12 +1347,12 @@ async def test_other_owner_conversation_delete_returns_404_and_leaves_it_intact(
     """
     async with app_conn.begin():
         b_conversation = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_B, title="B's conversation"
+            app_conn, owner_user_id=_OWNER_B, title="B's conversation"
         )
         for index in range(3):
             await _seed_turn(
                 app_conn,
-                owner_sub=_OWNER_B,
+                owner_user_id=_OWNER_B,
                 conversation_id=b_conversation,
                 turn_index=index,
                 question=f"q{index}",
@@ -1357,10 +1363,10 @@ async def test_other_owner_conversation_delete_returns_404_and_leaves_it_intact(
 
     async with app_conn.begin():
         still_there = await _conversation_row_exists(
-            app_conn, owner_sub=_OWNER_B, conversation_id=b_conversation
+            app_conn, owner_user_id=_OWNER_B, conversation_id=b_conversation
         )
         remaining_turns = await _turn_count(
-            app_conn, owner_sub=_OWNER_B, conversation_id=b_conversation
+            app_conn, owner_user_id=_OWNER_B, conversation_id=b_conversation
         )
     assert still_there, "A's DELETE on B's conversation MUST NOT remove it"
     assert remaining_turns == 3, f"A's DELETE MUST NOT remove B's turns; found {remaining_turns}"
@@ -1372,7 +1378,7 @@ async def test_other_owner_conversation_delete_returns_404_and_leaves_it_intact(
 
     async with app_conn.begin():
         remaining_after_b = await _turn_count(
-            app_conn, owner_sub=_OWNER_B, conversation_id=b_conversation
+            app_conn, owner_user_id=_OWNER_B, conversation_id=b_conversation
         )
     assert remaining_after_b == 0, (
         f"B's own DELETE MUST leave zero turns; found {remaining_after_b}"
@@ -1399,12 +1405,12 @@ async def test_delete_with_wrong_project_id_destroys_nothing_and_returns_404(
     """
     async with app_conn.begin():
         conversation_id = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, project_id=_PROJECT_ID, title="in proj-1"
+            app_conn, owner_user_id=_OWNER_A, project_id=_PROJECT_ID, title="in proj-1"
         )
         for index in range(3):
             await _seed_turn(
                 app_conn,
-                owner_sub=_OWNER_A,
+                owner_user_id=_OWNER_A,
                 conversation_id=conversation_id,
                 turn_index=index,
                 question=f"q{index}",
@@ -1421,10 +1427,10 @@ async def test_delete_with_wrong_project_id_destroys_nothing_and_returns_404(
 
     async with app_conn.begin():
         parent_still_there = await _conversation_row_exists(
-            app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id
+            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
         )
         remaining_turns = await _turn_count(
-            app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id
+            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
         )
     assert parent_still_there, "a wrong project_id MUST NOT remove the conversation row"
     assert remaining_turns == 3, (
@@ -1439,7 +1445,7 @@ async def test_delete_with_wrong_project_id_destroys_nothing_and_returns_404(
 
     async with app_conn.begin():
         remaining_after_right = await _turn_count(
-            app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id
+            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
         )
     assert remaining_after_right == 0, (
         f"the positive control MUST leave zero turns; found {remaining_after_right}"
@@ -1466,7 +1472,7 @@ async def test_delete_own_conversation_with_viewer_role_returns_204(
     """
     async with app_conn.begin():
         conversation_id = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, title="viewer's own"
+            app_conn, owner_user_id=_OWNER_A, title="viewer's own"
         )
 
     client = client_factory(_claims(sub=_OWNER_A, role="viewer"))
@@ -1475,7 +1481,7 @@ async def test_delete_own_conversation_with_viewer_role_returns_204(
 
     async with app_conn.begin():
         still_there = await _conversation_row_exists(
-            app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id
+            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
         )
     assert not still_there, "a viewer's own DELETE MUST actually remove the row"
 
@@ -1490,12 +1496,12 @@ async def test_analyst_created_conversation_is_deletable_by_its_owner(
     conversation through ``POST /query`` (``Action.READ`` suffices) and, under
     ``Action.DELETE``, would be left holding a row NOBODY could delete: not
     the analyst (lacks the action), and not an admin either, because RLS
-    scopes the row to ``owner_sub`` and makes it invisible to anyone else.
+    scopes the row to ``owner_user_id`` and makes it invisible to anyone else.
     ``Action.READ`` closes exactly that gap.
     """
     async with app_conn.begin():
         conversation_id = await _seed_conversation(
-            app_conn, owner_sub=_OWNER_A, title="analyst's own"
+            app_conn, owner_user_id=_OWNER_A, title="analyst's own"
         )
 
     client = client_factory(_claims(sub=_OWNER_A, role="analyst"))
@@ -1504,7 +1510,7 @@ async def test_analyst_created_conversation_is_deletable_by_its_owner(
 
     async with app_conn.begin():
         still_there = await _conversation_row_exists(
-            app_conn, owner_sub=_OWNER_A, conversation_id=conversation_id
+            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
         )
     assert not still_there, "an analyst's own DELETE MUST actually remove the row"
 
@@ -1515,7 +1521,7 @@ async def test_analyst_created_conversation_is_deletable_by_its_owner(
 #
 # STATED ASSUMPTION, NOT A USER RULING (design D6): adopted because adding a
 # line later is trivial. Two caveats stay recorded, not settled: the line
-# cannot answer WHO (owner_sub is barred from it on privacy grounds, the same
+# cannot answer WHO (owner_user_id is barred from it on privacy grounds, the same
 # bar that keeps it out of every projection/response/span — see the module
 # docblock of ports/conversation_repository_port.py), and a product that
 # persists user questions may carry a retention obligation a log line does
@@ -1533,11 +1539,13 @@ async def test_delete_conversation_logs_one_audit_line_with_org_project_id_and_t
     distinguish "the real rowcount" from "a hardcoded constant").
     """
     async with app_conn.begin():
-        conversation_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="audited")
+        conversation_id = await _seed_conversation(
+            app_conn, owner_user_id=_OWNER_A, title="audited"
+        )
         for index in range(2):
             await _seed_turn(
                 app_conn,
-                owner_sub=_OWNER_A,
+                owner_user_id=_OWNER_A,
                 conversation_id=conversation_id,
                 turn_index=index,
                 question=f"q{index}",
@@ -1565,20 +1573,22 @@ async def test_delete_conversation_logs_one_audit_line_with_org_project_id_and_t
     )
 
 
-async def test_delete_conversation_audit_line_omits_owner_sub_and_transcript(
+async def test_delete_conversation_audit_line_omits_owner_user_id_and_transcript(
     app_conn: AsyncConnection, client_factory: Any, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """spec §Scenario: la línea de auditoría no lleva owner_sub ni transcripción.
+    """spec §Scenario: la línea de auditoría no lleva owner_user_id ni transcripción.
 
-    Design D6's declared weakness: the line cannot answer WHO — ``owner_sub``
+    Design D6's declared weakness: the line cannot answer WHO — ``owner_user_id``
     is barred from it on privacy grounds, same as every response, projection
     and span.
     """
     async with app_conn.begin():
-        conversation_id = await _seed_conversation(app_conn, owner_sub=_OWNER_A, title="audited")
+        conversation_id = await _seed_conversation(
+            app_conn, owner_user_id=_OWNER_A, title="audited"
+        )
         await _seed_turn(
             app_conn,
-            owner_sub=_OWNER_A,
+            owner_user_id=_OWNER_A,
             conversation_id=conversation_id,
             turn_index=0,
             question="a very specific and identifying question about a salary",
@@ -1593,7 +1603,7 @@ async def test_delete_conversation_audit_line_omits_owner_sub_and_transcript(
     audit_records = [r for r in caplog.records if "delete_conversation" in r.getMessage()]
     assert len(audit_records) == 1, f"expected exactly one audit line; found {audit_records!r}"
     message = audit_records[0].getMessage()
-    assert _OWNER_A not in message, f"owner_sub MUST NOT appear in the audit line: {message!r}"
+    assert _OWNER_A not in message, f"owner_user_id MUST NOT appear in the audit line: {message!r}"
     assert "salary" not in message.lower(), (
         f"no fragment of the question or answer may appear in the audit line: {message!r}"
     )

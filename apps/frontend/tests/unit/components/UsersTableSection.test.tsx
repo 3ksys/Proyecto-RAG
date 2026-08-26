@@ -1,11 +1,15 @@
 /**
  * UsersTableSection.test.tsx — Strict TDD (RED first).
  *
- * Figma migration ledger D.1. Pure molecule: applies the Rol/Responsable
- * filters (`lib/users/usersFilter.ts`) and client-side pagination
- * (`lib/pagination.ts`, reused unchanged from ledger batch C) to the RAW
- * `users` list the mock container supplies, then renders `UsersTable` +
- * `TablePagination` for the result.
+ * Figma migration ledger D.1. Pure molecule: applies the "Rol" filter
+ * (`lib/users/usersFilter.ts`) and client-side pagination (`lib/pagination.ts`,
+ * reused unchanged from ledger batch C) to the RAW `users` list the real
+ * `useUsers()` hook supplies, then renders `UsersTable` + `TablePagination`
+ * for the result.
+ *
+ * CORRECTION (identity-authz-and-areas, task 5.9): `responsibleFilter` prop
+ * and every "Responsable" scenario are REMOVED (see `usersFilter.test.ts` for
+ * why), and `name` -> `display_name`.
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -20,11 +24,10 @@ function buildUsers(
 ): UserRecord[] {
   return Array.from({ length: count }, (_, i) => ({
     id: `user-${i + 1}`,
-    name: `Usuario ${i + 1}`,
+    display_name: `Usuario ${i + 1}`,
     email: `usuario${i + 1}@tekiio.com`,
     role: "viewer",
     status: "active",
-    responsible: "Equipo Fundador",
     ...overrides(i),
   }));
 }
@@ -33,7 +36,6 @@ function renderSection(overrides: Partial<Parameters<typeof UsersTableSection>[0
   const props = {
     users: buildUsers(10),
     roleFilter: "all" as const,
-    responsibleFilter: "all" as const,
     page: 1,
     pageSize: 4,
     onPageChange: vi.fn(),
@@ -90,7 +92,7 @@ describe("UsersTableSection — pagination over the raw list", () => {
   });
 });
 
-describe("UsersTableSection — filtering (Rol + Responsable) applied before pagination", () => {
+describe("UsersTableSection — filtering (Rol) applied before pagination", () => {
   it("test_users_table_section_filters_by_role_then_paginates_the_filtered_set", () => {
     const users = buildUsers(10, (i) => (i === 6 ? { role: "qa" } : { role: "viewer" }));
     renderSection({ users, roleFilter: "qa", page: 1, pageSize: 4 });
@@ -98,16 +100,6 @@ describe("UsersTableSection — filtering (Rol + Responsable) applied before pag
     expect(screen.getAllByTestId("user-table-row")).toHaveLength(1);
     expect(screen.getByText("Usuario 7")).toBeInTheDocument();
     expect(screen.getByText("1 - 1 de 1")).toBeInTheDocument();
-  });
-
-  it("test_users_table_section_filters_by_responsible", () => {
-    const users = buildUsers(10, (i) =>
-      i % 2 === 0 ? { responsible: "Martín Gómez" } : { responsible: "Equipo Fundador" }
-    );
-    renderSection({ users, responsibleFilter: "Martín Gómez", page: 1, pageSize: 4 });
-
-    expect(screen.getAllByTestId("user-table-row")).toHaveLength(4);
-    expect(screen.getByText("1 - 4 de 5")).toBeInTheDocument();
   });
 
   it("test_users_table_section_empty_variant_when_the_filter_matches_nothing", () => {

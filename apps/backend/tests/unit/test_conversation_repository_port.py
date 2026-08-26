@@ -17,7 +17,7 @@ WHY PROJECTION NARROWNESS IS TESTED BY FIELD NAME
 -------------------------------------------------
 It is a live security precedent, not style. ``ActiveSourceRef`` omits ``config``
 because ``config`` can hold an ``api_key`` for an ``openproject`` source. The
-conversation analogue is ``owner_sub``: an IdP subject identifies one real
+conversation analogue is ``owner_user_id``: an IdP subject identifies one real
 person across systems, and handing it back to a client both turns a listing into
 a directory of internal identifiers and gives anyone who finds ANY write path
 the exact literal string needed to satisfy the policy's WITH CHECK. Asserting on
@@ -72,7 +72,8 @@ _ALL_PROJECTIONS = (
     ConversationDetail,
 )
 
-#: The eight methods: Decision 8's seven plus `delete_own` (conversation-hard-delete).
+#: The nine methods: Decision 8's seven, plus `delete_own` (conversation-hard-delete),
+#: plus `share_as_copy` (identity-authz-and-areas, design §7 S3b / D10).
 _EXPECTED_METHODS = frozenset(
     {
         "find_own",
@@ -86,6 +87,10 @@ _EXPECTED_METHODS = frozenset(
         # part of its contract: a name asserting "seven" while the body asserts
         # eight is a test that passes for a different reason than it claims.
         "delete_own",
+        # Added by `identity-authz-and-areas` S3b (task 5.5-5.8, D10). Same
+        # contract-in-the-name discipline: a name asserting "eight" while the
+        # body asserts nine is exactly the defect this test exists to prevent.
+        "share_as_copy",
     }
 )
 
@@ -110,19 +115,20 @@ def _import_lines(path: pathlib.Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_repository_port_is_abstract_with_eight_methods() -> None:
-    """Decision 8 plus `conversation-hard-delete`: exactly eight abstract async
-    methods, no more, no fewer.
+def test_conversation_repository_port_is_abstract_with_nine_methods() -> None:
+    """Decision 8 plus `conversation-hard-delete` plus S3b's `share_as_copy`:
+    exactly nine abstract async methods, no more, no fewer.
 
-    Renamed from ``..._with_seven_methods``: no live requirement pinned that name
-    (the only reference is an ARCHIVED apply-progress record of a past run), and
-    leaving a factual count in the name that the body contradicts is the defect
-    this test exists to prevent.
+    Renamed from ``..._with_eight_methods`` (which was itself renamed from
+    ``..._with_seven_methods``): no live requirement pins either older name
+    (the only references are ARCHIVED apply-progress records of past runs),
+    and leaving a factual count in the name that the body contradicts is the
+    defect this test exists to prevent.
     """
     assert inspect.isabstract(ConversationRepositoryPort)
     assert set(ConversationRepositoryPort.__abstractmethods__) == _EXPECTED_METHODS, (
-        "the port must declare exactly the eight methods of Decision 8 plus the "
-        "hard-delete addition; got "
+        "the port must declare exactly the eight methods of Decision 8, the "
+        "hard-delete addition, and S3b's share_as_copy; got "
         f"{sorted(ConversationRepositoryPort.__abstractmethods__)}"
     )
     for name in sorted(_EXPECTED_METHODS):
@@ -246,11 +252,11 @@ def test_conversation_list_item_exposes_only_id_title_updated_at_message_count()
     )
 
 
-def test_conversation_projections_never_expose_owner_sub_or_org_id() -> None:
-    """Spec §Scenario: ninguna proyección expone owner_sub ni org_id."""
+def test_conversation_projections_never_expose_owner_user_id_or_org_id() -> None:
+    """Spec §Scenario: ninguna proyección expone owner_user_id ni org_id."""
     for projection in _ALL_PROJECTIONS:
         names = {f.name for f in dataclasses.fields(projection)}
-        leaked = names & {"owner_sub", "org_id"}
+        leaked = names & {"owner_user_id", "org_id"}
         assert not leaked, (
             f"{projection.__name__} exposes {sorted(leaked)} — an IdP subject identifies a "
             f"real person across systems and a tenant id is a fact the client must not "
@@ -417,7 +423,7 @@ def _a_conversation() -> object:
         id=ConversationId(_CONVERSATION),
         org_id=OrgId(_ORG),
         project_id=ProjectId(_PROJECT),
-        owner_sub=_OWNER,
+        owner_user_id=_OWNER,
         title="Onboarding",
         created_at=_A_DATETIME,
         updated_at=_A_DATETIME,
@@ -435,7 +441,7 @@ def _a_message() -> object:
     return ConversationMessage(
         id=ConversationMessageId(_MESSAGE),
         org_id=OrgId(_ORG),
-        owner_sub=_OWNER,
+        owner_user_id=_OWNER,
         conversation_id=ConversationId(_CONVERSATION),
         question="what is a chord?",
         created_at=_A_DATETIME,
@@ -605,7 +611,7 @@ def test_list_conversations_sql_counts_with_correlated_subquery_not_group_by() -
     What differs is the PLAN. Grouping has to aggregate EVERY conversation the
     owner has in the project before ``ORDER BY updated_at DESC LIMIT`` can be
     applied, discarding the ordering
-    ``ix_conversations_owner_activity (org_id, owner_sub, project_id,
+    ``ix_conversations_owner_activity (org_id, owner_user_id, project_id,
     updated_at DESC)`` already provides. With the subquery the planner can walk
     the index in order, cut at LIMIT, and count only the surviving rows.
 
@@ -883,7 +889,7 @@ async def test_insert_message_does_not_swallow_other_database_errors() -> None:
 
     A blanket ``except DBAPIError`` that returned a conflict would turn a
     connection failure, a WITH CHECK violation (RLS refusing a forged
-    ``owner_sub``) or a foreign-key error into a polite 409 — telling the caller
+    ``owner_user_id``) or a foreign-key error into a polite 409 — telling the caller
     "you clicked twice" when the truth is that the write was refused. 23514 is
     a check violation and MUST come out as itself.
     """

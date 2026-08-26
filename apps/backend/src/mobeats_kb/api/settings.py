@@ -19,8 +19,13 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Any
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# The TWO spellings Google's own "Verify the ID token" guidance says an `iss`
+# may carry. Order is irrelevant (jose does a membership test), but keep both:
+# dropping either one re-opens RISK-003. See `Settings.oidc_issuers`.
+_GOOGLE_ISSUERS: tuple[str, ...] = ("accounts.google.com", "https://accounts.google.com")
 
 
 class Settings(BaseSettings):
@@ -34,6 +39,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="", case_sensitive=False, extra="ignore")
 
     # --- OIDC / JWT validation (consumed by OIDCAuthAdapter) ----------------- #
+    # ONE string, on purpose — a ConfigMap value is a string. The set of
+    # ACCEPTED issuers is derived from it by ``oidc_issuers`` below, which is
+    # what actually reaches the adapter.
     oidc_issuer: str = "http://mobeats-kb-keycloak:8080/realms/mobeats"
     oidc_jwks_uri: str = (
         "http://mobeats-kb-keycloak:8080/realms/mobeats/protocol/openid-connect/certs"
@@ -44,9 +52,62 @@ class Settings(BaseSettings):
     # JWKS in-memory cache TTL (seconds). Default 1h (design §2.2 point 5).
     oidc_jwks_cache_ttl: int = 3600
 
-    # --- Valkey / Redis blacklist (consumed by ValkeyBlacklistAdapter) ------- #
+    # --- Google Workspace domain check (identity-authz-and-areas §5) -------- #
+    # Consumed by OIDCAuthAdapter._require_workspace_domain: an ID token's `hd`
+    # claim MUST equal this value — but ONLY when this setting is non-empty.
+    # UNRESOLVED at design time ("Dominio de Workspace para el check de `hd`:
+    # valor exacto a configurar", design.md §11); empty by default on purpose
+    # (orchestrator correction, 2026-08-24): Keycloak (local) and Cognito
+    # (still live during the S1->S2 transition) never emit `hd` at all, so an
+    # empty value here means "no Workspace domain to check" — the truthful
+    # state for both — and OIDCAuthAdapter skips the `hd` check entirely
+    # rather than rejecting every login from them. This is NOT a silent gap:
+    # `_require_google_workspace_hd_when_google_is_the_issuer` below refuses
+    # to start the process at all if `oidc_issuer` names Google and this is
+    # still empty, so the one deployment where an empty value would actually
+    # be dangerous (a real Google issuer with no domain configured) cannot
+    # boot in the first place. Filled in when the Google Cloud project lands
+    # (tasks.md 4.5).
+    google_workspace_hd: str = ""
+
+    @property
+    def oidc_issuers(self) -> tuple[str, ...]:
+        """The issuer value(s) a token's ``iss`` may match (RISK-003).
+
+        ``oidc_adapter.py``'s module docstring has claimed since S2 that BOTH
+        Google spellings are accepted, and its ``__init__`` types ``issuer`` as
+        ``str | tuple[str, ...]`` to allow it — but the composition root passed
+        ``settings.oidc_issuer`` (a plain ``str``) straight through, so exactly
+        ONE spelling was ever accepted. In a change whose entire point is moving
+        to Google, that is a live 401 risk, not a documentation slip.
+
+        WHY THE TUPLE AND NOT A DOCSTRING FIX. Google's own "Verify the ID
+        token" guidance states the ``iss`` value must be ``accounts.google.com``
+        OR ``https://accounts.google.com`` — its discovery document advertises
+        the ``https://`` form, and the bare form is still emitted. Accepting one
+        of the two means a token that Google considers valid, and that this
+        service's own documentation says it accepts, gets a 401 for a reason no
+        log line explains. So the tuple gets wired; the docstring was right.
+
+        DELIBERATELY NOT A GENERAL RULE. This expands EXACTLY the two known
+        Google spellings and nothing else. There is no "strip the scheme" or
+        "also accept http://" generalisation: for Keycloak or Cognito the
+        configured value is returned alone, because for those issuers a second
+        accepted ``iss`` would be a widened trust boundary bought for nothing.
+        """
+        issuer = self.oidc_issuer.strip()
+        if issuer in _GOOGLE_ISSUERS:
+            return _GOOGLE_ISSUERS
+        return (issuer,)
+
+    # --- Valkey / Redis (consumed by the arq worker pool) -------------------- #
     # B1 pattern: REDIS_URL from the ConfigMap ``mobeats-kb-valkey-config`` +
-    # the password from the Secret ``mobeats-kb-valkey-secret``.
+    # the password from the Secret ``mobeats-kb-valkey-secret``. The JWT
+    # revocation blacklist that used to ALSO live here (ValkeyBlacklistAdapter,
+    # ADR-002) was retired by identity-authz-and-areas §5: Google ID tokens
+    # never carry a `jti`, so a `jti`-keyed blacklist has no key to key on.
+    # Revocation is now `users.status`/`users.tokens_valid_from` (Postgres).
+    # This setting STAYS — the arq worker pool is still Redis-backed.
     redis_url: str = "redis://mobeats-kb-valkey:6379/0"
 
     # --- Postgres / RLS (Alembic env.py + persistence layer) ----------------- #
@@ -73,6 +134,25 @@ class Settings(BaseSettings):
     # crea NOLOGIN, asi que un entorno sin cablear es el estado esperado y el
     # barrido simplemente no corre. Produccion lo setea desde el secrets manager.
     reconciler_database_url: str = ""
+
+    # --- Identidad pre-GUC (identity-authz-and-areas, design §4) ------------- #
+    # Conecta como `mobeats_identity` — el rol que resuelve `email -> (user_id,
+    # org_id, status)` ANTES de que exista un GUC de org que setear (huevo y
+    # gallina: para leer la fila que da el org_id, hace falta el org_id).
+    # A DIFERENCIA de `reconciler_database_url`, un valor VACÍO es un error de
+    # arranque, no un default silencioso (R3): este rol está en el camino
+    # caliente de CADA request protegido desde el día en que esta migración se
+    # aplica, mientras que el reconciler puede quedar inerte indefinidamente.
+    #
+    # El default es VACÍO y `_require_identity_database_url` lo rechaza. Antes
+    # había acá un DSN hardcodeado con la password de dev, lo cual hacía que el
+    # caso vacío fuera inalcanzable: el comentario prometía un error de arranque
+    # que las líneas siguientes volvían imposible. Quien lo setea:
+    # `IDENTITY_DATABASE_URL` en el Secret `mobeats-kb-app-secret`
+    # (charts/mobeats-kb/templates/secrets.yaml) y, para migraciones, el env del
+    # Job de Alembic (charts/mobeats-kb/templates/migration-job.yaml) — `env.py`
+    # construye TODO el objeto Settings, incluso cuando no toca este rol.
+    identity_database_url: str = ""
 
     # Cuanto tiempo sin tocar convierte a una fuente no-terminal en huerfana.
     # 7200s = 2h, MAS estricto que el piso de 1h que la propia policy impone: el
@@ -626,6 +706,31 @@ class Settings(BaseSettings):
     # (`confidence` never stops being emitted regardless of this flag).
     aggregate_guard_enabled: bool = True
 
+    @field_validator("identity_database_url")
+    @classmethod
+    def _require_identity_database_url(cls, v: str) -> str:
+        """Reject an empty/blank ``IDENTITY_DATABASE_URL`` (design §8 R3).
+
+        The OPPOSITE of ``_coerce_empty_endpoint_to_none`` right below, and the
+        opposite of ``reconciler_database_url``'s empty default, on purpose:
+        ``mobeats_identity`` resolves ``email -> (user_id, org_id, status)``
+        before any org GUC exists, on EVERY protected request. An unset value
+        used to fall back to a DSN with the dev password compiled into this file,
+        so a mis-wired environment looked configured and failed later, per
+        request, as an indistinguishable 401.
+
+        Whitespace counts as empty: a stray space in a K8s Secret would otherwise
+        pass this gate and fail at connection time instead.
+        """
+        if not v.strip():
+            raise ValueError(
+                "IDENTITY_DATABASE_URL must be set to a non-empty DSN for the "
+                "`mobeats_identity` role. Unlike RECONCILER_DATABASE_URL there is no "
+                "inert mode: every protected request resolves identity through it. "
+                "See design.md §8 R3 and charts/mobeats-kb/templates/secrets.yaml."
+            )
+        return v
+
     @field_validator("storage_endpoint_url", mode="before")
     @classmethod
     def _coerce_empty_endpoint_to_none(cls, v: Any) -> Any:
@@ -637,6 +742,48 @@ class Settings(BaseSettings):
         if v == "":
             return None
         return v
+
+    @model_validator(mode="after")
+    def _require_google_workspace_hd_when_google_is_the_issuer(self) -> Settings:
+        """Refuse to boot with a Google issuer and no Workspace domain configured.
+
+        (identity-authz-and-areas §5, orchestrator correction 2026-08-24 —
+        same fail-closed-at-boot shape as ``_require_identity_database_url``
+        above, applied to a DIFFERENT gap: this one is a cross-field check —
+        "is the issuer Google" AND "is the domain unset" — which a single-field
+        ``field_validator`` cannot express, hence ``model_validator(mode="after")``
+        instead.)
+
+        ``OIDCAuthAdapter._require_workspace_domain`` SKIPS its own ``hd``
+        check entirely when ``google_workspace_hd`` is empty (correct for
+        Keycloak/Cognito, which never emit ``hd`` at all — see that method's
+        own docstring). That skip is safe ONLY because THIS validator makes
+        the dangerous combination — a real Google deployment with no domain
+        configured — impossible to start in the first place. Without this
+        gate, an operator who points ``OIDC_ISSUER`` at Google but forgets
+        ``GOOGLE_WORKSPACE_HD`` would get a running process that accepts ANY
+        Google account, Workspace or not — a fail-open that would not surface
+        as an error anywhere until an unauthorized personal account actually
+        logged in.
+
+        Deliberately narrow match on ``"accounts.google.com"`` (present in
+        BOTH accepted issuer forms, ``accounts.google.com`` and
+        ``https://accounts.google.com`` — R5) rather than an allowlist of
+        "non-Google" issuers: this repo's Keycloak/local default
+        (``http://mobeats-kb-keycloak:...``) and any future non-Google IdP
+        simply never match, so they are unaffected without needing to be
+        named here.
+        """
+        if "accounts.google.com" in self.oidc_issuer and not self.google_workspace_hd.strip():
+            raise ValueError(
+                "GOOGLE_WORKSPACE_HD must be set to a non-empty Workspace domain when "
+                "OIDC_ISSUER is Google (contains 'accounts.google.com'). Without it, "
+                "OIDCAuthAdapter would accept ANY Google account, Workspace or personal — "
+                "the hd check it enforces is skipped precisely when this value is empty. "
+                "See design.md §5 and infrastructure/adapters/auth/oidc_adapter.py "
+                "(_require_workspace_domain)."
+            )
+        return self
 
 
 @lru_cache(maxsize=1)

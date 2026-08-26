@@ -40,25 +40,25 @@ _SET_PROJECT_IDS = text("SELECT set_config('app.current_project_ids', :pids, tru
 # THE THIRD AXIS: WHO, not just WHICH TENANT (conversation-domain-backend, D5).
 #
 # `conversations` and `conversation_messages` are isolated per ORGANIZATION AND
-# PER PERSON, so their policies compare `owner_sub` against this GUC. Without it
+# PER PERSON, so their policies compare `owner_user_id` against this GUC. Without it
 # every colleague inside one organization could read every other colleague's
 # conversations, which is the whole point of the capability.
 #
 # IT SHIPS WITH A POLICY THAT CONSUMES IT, AND THAT IS DELIBERATE. There is a
 # cautionary precedent right above: `app.current_project_ids` is set on EVERY
 # request and NO policy anywhere reads it — it is decorative. The migration that
-# adds `owner_sub` carries the policy that compares against this GUC in the same
+# adds `owner_user_id` carries the policy that compares against this GUC in the same
 # revision, and a negative RLS test fails if that policy is dropped, so this one
 # cannot quietly become decorative too.
 #
 # DECLARED CONSEQUENCE: this helper has ONE caller shape, so the ingest worker's
-# transactions now set `app.current_user_sub = 'worker'`
+# transactions now set `app.current_user_id = 'worker'`
 # (`infrastructure/workers/ingest.py` builds `Claims(sub="worker", ...)`). That
 # is inert — no `sources`/`chunks` policy reads this GUC and the worker never
 # touches a conversation table — and it is exactly why the empty-`sub` REJECTION
 # does NOT live here: raising in this helper would couple the worker to an HTTP
 # concern. The 403 belongs to the edge (`api/dependencies/rbac.py`).
-_SET_USER_SUB = text("SELECT set_config('app.current_user_sub', :sub, true)")
+_SET_USER_ID = text("SELECT set_config('app.current_user_id', :sub, true)")
 
 
 async def set_tenant_guc(connection: AsyncConnection, claims: Claims) -> None:
@@ -91,4 +91,4 @@ async def set_tenant_guc(connection: AsyncConnection, claims: Claims) -> None:
         _SET_PROJECT_IDS,
         {"pids": ",".join(claims.project_ids)},
     )
-    await connection.execute(_SET_USER_SUB, {"sub": claims.sub})
+    await connection.execute(_SET_USER_ID, {"sub": claims.sub})

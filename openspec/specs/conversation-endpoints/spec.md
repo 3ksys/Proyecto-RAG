@@ -12,7 +12,7 @@
 > **Resolución del question round (§Proposal question round), aplicada acá:**
 > - **Q1 — acción RBAC del renombrado: `Action.READ`.** Consistente con D3. Razón registrada: el
 >   título de la conversación propia no es conocimiento compartido del proyecto, y la frontera real
->   es `owner_sub` por RLS. Se declara como desvío para la lente de review (ver
+>   es `owner_user_id` por RLS. Se declara como desvío para la lente de review (ver
 >   `renombrado-autoriza-con-action-read-desvio-declarado`).
 > - **Q2 — aislamiento por persona Y por proyecto.** Dos proyectos ⇒ dos listas separadas para la
 >   misma persona. La ruta anidada de D4 lo implica y este archivo lo fija por escenario.
@@ -116,9 +116,11 @@ El parámetro `limit` MUST tener default y **máximo duro**, siguiendo el preced
 turnos ni paginación por cursor en este lote (Q5, diferido con razón registrada).
 
 El aislamiento es **por persona y por proyecto** (Q2): la lista MUST contener sólo las
-conversaciones cuyo `owner_sub` es el `sub` del solicitante **y** cuyo `project_id` es el del path.
-Dos proyectos ⇒ dos listas disjuntas para la misma persona. La respuesta MUST NOT incluir
+conversaciones cuyo `owner_user_id` es el `sub` del solicitante **y** cuyo `project_id` es el del
+path. Dos proyectos ⇒ dos listas disjuntas para la misma persona. La respuesta MUST NOT incluir
 conversaciones de otro dueño, ni siquiera dentro de la misma organización.
+
+(Previamente: `owner_sub`.)
 
 #### Scenario: listado devuelve la proyección angosta ordenada por actividad
 
@@ -244,14 +246,16 @@ devolver HTTP 200 con la conversación actualizada.
 **Autoriza con `Action.READ`, y esto es un desvío declarado (Q1/D5), no una omisión.** Razón:
 `Action.WRITE` en este código gatea cambios al **conocimiento compartido del proyecto** (fuentes,
 documentos); el título de la conversación propia no es conocimiento compartido. La frontera real es
-`owner_sub` y la impone la base con RLS, no el código de aplicación. Elegir `Action.WRITE` dejaría a
-un `viewer` con conversaciones que no puede titular. Este requirement MUST leerse junto a D3
-(`POST /query` conserva `Action.READ` aunque escriba) y MUST evaluarse como decisión por la lente de
-review.
+`owner_user_id` y la impone la base con RLS, no el código de aplicación. Elegir `Action.WRITE`
+dejaría a un `viewer` con conversaciones que no puede titular. Este requirement MUST leerse junto a
+D3 (`POST /query` conserva `Action.READ` aunque escriba) y MUST evaluarse como decisión por la
+lente de review.
 
 `title` MUST validarse: no vacío después de recortar espacios y con el mismo máximo de largo que el
 título derivado; violarlo MUST responder 422 en `application/problem+json`. El renombrado MUST
 actualizar `updated_at` por el trigger, sin que el escritor lo mencione.
+
+(Previamente: `owner_sub`.)
 
 #### Scenario: renombrar la conversación propia devuelve 200 con el título nuevo
 
@@ -366,21 +370,24 @@ Un `conversation_id` que no existe y un `conversation_id` que existe pero es de 
 
 ---
 
-### Requirement: esquemas-de-conversacion-no-exponen-owner-sub-ni-org-id
+### Requirement: esquemas-de-conversacion-no-exponen-owner-user-id-ni-org-id
 
-Los esquemas de respuesta de `api/schemas/conversations.py` MUST NOT incluir `owner_sub` ni `org_id`
-en ninguna de las tres rutas, por el mismo criterio que ya fija
+Los esquemas de respuesta de `api/schemas/conversations.py` MUST NOT incluir `owner_user_id` ni
+`org_id` en ninguna de las tres rutas, por el mismo criterio que ya fija
 `contrato-completo-post-query-json-schema` ("MUST NOT incluir campos privados como `org_id`") y por
 la razón registrada en `proyecciones-frozen-angostas-sin-exponer-identidad-ni-transcripcion`:
-`owner_sub` es el identificador de sujeto del IdP y no tiene ninguna necesidad de producto del lado
-del cliente — la UI no filtra por dueño porque no puede ver lo ajeno.
+`owner_user_id` es el identificador de usuario de la KB y no tiene ninguna necesidad de producto del
+lado del cliente — la UI no filtra por dueño porque no puede ver lo ajeno.
+
+(Previamente este requirement se llamaba `esquemas-de-conversacion-no-exponen-owner-sub-ni-org-id`
+y hablaba de `owner_user_id` como "identificador de sujeto del IdP".)
 
 #### Scenario: ninguna respuesta de conversación filtra identidad ni tenant
 
 - **GIVEN** respuestas 200 de las tres rutas de conversación
 - **WHEN** se inspeccionan los cuerpos JSON, incluidos los objetos anidados de turno
-- **THEN** ninguna clave `owner_sub` ni `org_id` aparece en ningún nivel
-- _Verificación pytest:_ `test_conversation_responses_omit_owner_sub_and_org_id`
+- **THEN** ninguna clave `owner_user_id` ni `org_id` aparece en ningún nivel
+- _Verificación pytest:_ `test_conversation_responses_omit_owner_user_id_and_org_id`
 
 ---
 
@@ -459,9 +466,9 @@ fila, no el parámetro del cliente.
 ### Requirement: compuerta-de-tres-ejes-con-for-update-antes-de-cualquier-statement-destructivo
 
 La compuerta MUST ejecutarse **dentro de `session.begin()`** con un `SELECT … FOR UPDATE` sobre las
-tres columnas de aislamiento: `id`, `project_id` (directo) y los dos GUC de RLS (`owner_sub` vía la
-política). El `SELECT` aterriza en ninguna fila si falla cualquiera de los tres ejes — la compuerta
-devuelve `None` inmediatamente sin ejecutar ningún `DELETE`.
+tres columnas de aislamiento: `id`, `project_id` (directo) y los dos GUC de RLS (`owner_user_id` vía
+la política). El `SELECT` aterriza en ninguna fila si falla cualquiera de los tres ejes — la
+compuerta devuelve `None` inmediatamente sin ejecutar ningún `DELETE`.
 
 **¿Por qué `FOR UPDATE` aquí?** El puerto no ejecuta el generador de LLM, así que no hay wait
 extenso. La compuerta aterrizaría el delete side por cinco segundos mientras el `/query` en otra
@@ -472,19 +479,21 @@ a sólo `SELECT` sin el `FOR UPDATE`, aunque lo hiciera pasar una simple suite: 
 dedicada del interlock (la reverse-interleave, task 4.1's `test_delete_blocks_until_inflight_query_turn_commits_then_returns_204`), y ese test **MUST NOT** morir cuando se mutea el `FOR UPDATE`.
 
 **¿Por qué `project_id` en la compuerta, no en la tabla hija?** `conversation_messages` no tiene
-`project_id` — ni siquiera como columna, porque el aislamiento es por persona (individual owner_sub),
-no por proyecto. La compuerta cierra el eje de proyecto **en la compuerta**, en el id único de la
-tabla padre, de forma que el `DELETE` de hijos es acotado únicamente por `conversation_id` (la FK
-lo cierra en owner_sub y org_id). Una compuerta que deletee por conversación_id solo, en el eje
-`project_id` errado, es la data-loss bug: los turnos quedarían destruidos, pero la
-validación de FK miraría un `(conversation_id, org_id, owner_sub)` inexistente en la tabla padre
-(porque no matcheó el `project_id` correcto) → 23503 esperado como no-destructivo, pero el turno ya
-se fue. D2 resuelve esto.
+`project_id` — ni siquiera como columna, porque el aislamiento es por persona (individual
+owner_user_id), no por proyecto. La compuerta cierra el eje de proyecto **en la compuerta**, en el id
+único de la tabla padre, de forma que el `DELETE` de hijos es acotado únicamente por
+`conversation_id` (la FK lo cierra en owner_user_id y org_id). Una compuerta que deletee por
+conversación_id solo, en el eje `project_id` errado, es la data-loss bug: los turnos quedarían
+destruidos, pero la validación de FK miraría un `(conversation_id, org_id, owner_user_id)`
+inexistente en la tabla padre (porque no matcheó el `project_id` correcto) → 23503 esperado como
+no-destructivo, pero el turno ya se fue. D2 resuelve esto.
 
 404 es **levantada dentro de `session.begin()`** — la transacción se abre y se cierra sólo si la
 compuerta matcheó. Así "compuerta matcheó, luego statement falló, luego  commit ocurrió" es
 imposible: todos los statements están en la transacción y si alguno falla el `begin()` automático
 revuelca.
+
+(Previamente: `owner_sub`.)
 
 #### Scenario: la compuerta retorna None cuando el id no existe
 
@@ -519,12 +528,14 @@ revuelca.
 Los cuatro handlers de conversación (las cuatro rutas) MUST autorizarse con **`Action.READ`** — la
 regla es única, no una desviación por ruta. Razón: el título de la conversación propia no es
 conocimiento compartido del proyecto (`Action.WRITE` catea cambios a recursos compartidos); la
-frontera real es `owner_sub` y la impone la base con RLS. Un viewer podría crear conversaciones en
-`POST /query` pero no podría ni deletearlas ni renombrarlas si los handlers pidieran `Action.DELETE`
-o `Action.WRITE`.
+frontera real es `owner_user_id` y la impone la base con RLS. Un viewer podría crear conversaciones
+en `POST /query` pero no podría ni deletearlas ni renombrarlas si los handlers pidieran
+`Action.DELETE` o `Action.WRITE`.
 
 Esta regla se declara como ADDED para hacer visible su universalidad: reemplaza el **cuádruple de
 notas de desvío por ruta** (Q1/D5) que antes acompañaban cada handler individually.
+
+(Previamente: `owner_sub`.)
 
 #### Scenario: las cuatro rutas de conversación autorizan con Action.READ
 
@@ -600,17 +611,19 @@ por nombre **sin leer el docstring** no puede equivocar el contrato.
 
 Después de que la transacción de `DELETE /projects/{id}/conversations/{id}` cierra
 **exitosamente**, MUST emitirse **exactamente una** línea de log en nivel **INFO**, espejando la
-línea de auditoría de `delete_source`. El log MUST portar `org_id`, `project_id`, `conversation_id` y
-`turns_deleted` (el conteo exacto de turnos que desaparecieron), y MUST NOT portar `owner_sub` (se
-barró de projections y spans por privacidad).
+línea de auditoría de `delete_source`. El log MUST portar `org_id`, `project_id`, `conversation_id`
+y `turns_deleted` (el conteo exacto de turnos que desaparecieron), y MUST NOT portar
+`owner_user_id` (se barró de projections y spans por privacidad).
 
 Esta línea se adopta como una **STATED ASSUMPTION** — el usuario **NO HA DECIDIDO** sobre este
-punto (D6). El log no puede responder la pregunta *"quién la borró?"* porque `owner_sub` está
+punto (D6). El log no puede responder la pregunta *"quién la borró?"* porque `owner_user_id` está
 explícitamente barrado de projections/spans. Y una operación que persiste las preguntas del usuario,
 aunque sea de corta duración, puede llevar una **obligación de retención** que una línea de log no
 satisface. Si el usuario descubre una necesidad de auditoría que nombre al actor o que persista el
 contexto, la línea se modifica en un solo sitio (`api/routers/conversations.py`), reversible en una
 línea.
+
+(Previamente: `owner_sub`.)
 
 #### Scenario: delete exitoso emite exactamente una línea de auditoría
 
@@ -626,3 +639,6 @@ línea.
 - **WHEN** `DELETE` sobre un `conversation_id` inexistente (gate miss)
 - **THEN** no se captura ninguna línea de auditoría
 - _Verificación pytest:_ `test_delete_conversation_gate_miss_emits_no_audit_line`
+
+---
+

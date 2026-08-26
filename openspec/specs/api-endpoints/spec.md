@@ -110,22 +110,27 @@ Runner: `uv run pytest apps/backend/tests/ -k "endpoint" -v --tb=short`
 ### Requirement: dependency-require-action
 
 MUST existir una dependency de autorización parametrizada `require(action: Action)` que:
-1. Extrae los `Claims` via `Depends(get_current_claims)` (B2 middleware).
+1. Extrae los `Claims` via `Depends(get_current_claims)`.
 2. Extrae `project_id` del path o body de la request.
-3. Llama `RbacService.authorize(claims, action, project_id)` (puro, B2).
+3. Llama `RbacService.authorize(claims, action, project_id)` (puro).
 4. Si autorizado: retorna los `Claims` al handler.
 5. Si no autenticado: propaga `AuthError` → 401.
 6. Si no autorizado: propaga `ForbiddenError` → 403.
 
-La dependency MUST ser fail-closed: cualquier excepción interna también resulta en 401 (nunca 200 por defecto).
+**`project_id is None` MUST lanzar `ForbiddenError` incondicionalmente (Previamente: un
+`project_id` ausente hacía que `require()` devolviera los claims sin autorizar — fail-open
+alcanzable en teoría, cerrado hoy solo por el guardián de endpoints). Esta rama era inalcanzable
+antes de este cambio, así que cerrarla no altera el comportamiento de ningún endpoint existente.**
+
+La dependency MUST ser fail-closed: cualquier excepción interna también resulta en 401 (nunca 200
+por defecto).
 
 #### Scenario: dependency require(WRITE) con rol suficiente retorna claims
 
 - **GIVEN** `Claims` con `roles = {"proj-1": "analyst"}` y `project_id = "proj-1"`
-- **AND** `RbacService` que autoriza `Action.WRITE` para `analyst` (según la matriz de B2)
 - **WHEN** se invoca `require(Action.WRITE)` con esos claims
 - **THEN** la dependency retorna los `Claims` sin lanzar excepción
-- _Verificación pytest:_ `test_require_write_authorized_returns_claims` — unit test con mock de RbacService; assert retorno == claims
+- _Verificación pytest:_ `test_require_write_authorized_returns_claims`
 
 #### Scenario: dependency require(WRITE) con rol insuficiente lanza ForbiddenError
 
@@ -134,12 +139,19 @@ La dependency MUST ser fail-closed: cualquier excepción interna también result
 - **THEN** se lanza `ForbiddenError`
 - _Verificación pytest:_ `test_require_write_viewer_raises_forbidden`
 
-#### Scenario: dependency require sin Claims (no auth header) lanza AuthError
+#### Scenario: dependency require sin Claims lanza AuthError
 
 - **GIVEN** una request sin header `Authorization`
 - **WHEN** `get_current_claims` no puede extraer un token
-- **THEN** se lanza `AuthError`; la dependency NO retorna 200 por defecto
+- **THEN** se lanza `AuthError`
 - _Verificación pytest:_ `test_require_no_auth_header_raises_auth_error`
+
+#### Scenario: require con project_id ausente rechaza incondicionalmente
+
+- **GIVEN** un `project_id` que resuelve a `None` (path ausente y sin campo requerido en el body)
+- **WHEN** se invoca `require(Action.READ)`
+- **THEN** se lanza `ForbiddenError`, nunca los claims sin autorizar
+- _Verificación pytest:_ `test_require_with_project_id_none_raises_forbidden_unconditionally`
 
 ---
 
@@ -216,7 +228,7 @@ una omisión.** La fila que se escribe es el turno propio de quien pregunta: un 
 una acción que ya está autorizado a ejecutar. Promoverlo a `Action.WRITE` le negaría al `viewer` la
 posibilidad de consultar, una regresión real de producto fijada por escenario en
 `query-answering` (`POST /query con rol viewer retorna 200`). La frontera real de la escritura la
-impone RLS por `owner_sub`, no el código de aplicación. MUST evaluarse como decisión por la lente de
+impone RLS por `owner_user_id`, no el código de aplicación. MUST evaluarse como decisión por la lente de
 review.
 
 (Previamente: un `project_id` presente en `claims.project_ids` pero ausente de `projects` no tenía
@@ -236,6 +248,11 @@ pagar la generación completa del LLM.)
 > respuesta del endpoint. Este delta no podía agregar campos a una forma que el requirement
 > describía mal sin arrastrar la contradicción, así que la corrige explícitamente en vez de
 > heredarla en silencio.
+
+
+(Previamente: la columna se llamaba `owner_sub` y el GUC `app.current_user_sub`. El reset total de
+datos de D1 hace el rename gratuito ahora: sin backfill y sin migracion de datos previos. La
+conducta que este requirement fija no cambia; cambia el nombre de la columna y del GUC que nombra.)
 
 #### Scenario: POST /query con rol READ retorna 200 con el contrato ampliado
 
@@ -312,8 +329,6 @@ pagar la generación completa del LLM.)
 - **THEN** HTTP 403 en `application/problem+json`
 - **AND** no se creó ninguna fila en `conversations` ni en `conversation_messages`
 - _Verificación pytest:_ `test_post_query_with_phantom_project_id_returns_403_and_writes_nothing`
-
----
 
 ### Requirement: post-documents-generate
 

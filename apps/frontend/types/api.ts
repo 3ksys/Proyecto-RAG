@@ -235,12 +235,18 @@ export interface CreateSourceResponse {
 }
 
 // ---------------------------------------------------------------------------
-// Auth — JWT Claims (mirrors Claims dataclass in ports/auth_port.py)
+// Auth — Claims (mirrors Claims dataclass in ports/auth_port.py)
 // ---------------------------------------------------------------------------
 
 /**
- * Decoded JWT claims stored in the authStore.
- * Mirrors the Claims dataclass from ports/auth_port.py.
+ * Resolved auth state stored in the authStore, populated from TWO sources
+ * (identity-authz-and-areas, frontend-auth delta, requirement
+ * jwt-decodificado-a-claims):
+ * - `sub`, `jti`, `exp` (+ optional `email`/`name`) decode straight from the JWT —
+ *   identity only, never a permission source.
+ * - `org_id`, `project_ids`, `roles` are resolved from `GET /me` (see `MeResponse`
+ *   below) — the JWT's custom claims for these are ignored even though the backend
+ *   may still emit them during the S1→S2 transition.
  *
  * Note: project_ids is string[] here (not tuple) — JSON does not have tuples.
  * roles: Record<string, string> — project_id → role name.
@@ -255,10 +261,31 @@ export interface Claims {
   exp: number;
   /**
    * OIDC ID token claims — present when the IdP includes 'email profile' scope.
-   * Optional: must NOT fail validation when absent (required fields: sub, org_id, etc.).
+   * Optional: must NOT fail validation when absent (required fields: sub, jti, exp).
    */
   email?: string;
   name?: string;
+}
+
+// ---------------------------------------------------------------------------
+// GET /me — identity-authz-and-areas (design §7 S1: GET /me adelantado a S1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Response body for GET /me. Mirrors `MeResponse` in
+ * `api/routers/identity.py`. `org_id`/`project_ids`/`roles` are resolved from
+ * the database (`role_grants`), NOT from the JWT's custom claims — those are
+ * now ignored as a source of permissions (frontend-auth delta, requirement
+ * jwt-decodificado-a-claims). `status` reflects the `users` row's lifecycle
+ * (design D6: pending/active/inactive) — `pending` never reaches this
+ * response (the backend auto-activates on first successful token use), so in
+ * practice this is `"active"` or `"inactive"`.
+ */
+export interface MeResponse {
+  org_id: string;
+  status: string;
+  project_ids: string[];
+  roles: Record<string, string>;
 }
 
 // ---------------------------------------------------------------------------
@@ -419,4 +446,95 @@ export interface DuplicateSourceNameProblem extends ProblemDetail {
   existing_source_type: SourceType;
   overwrite_available: boolean;
   suggested_name: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Users — GET /users, POST /users, GET /users/directory
+// (identity-authz-and-areas, design.md §7 S3/S3b, task 5.9)
+//
+// Mirrors `api/schemas/users.py` field-by-field. TWO DISTINCT SURFACES, TWO
+// DISTINCT PAYLOADS — same split the backend module enforces: the admin
+// management listing (`ListUsersResponse`) and the recipient directory
+// (`ListUsersDirectoryResponse`) share the same underlying table but expose
+// different shapes on purpose. `UserDirectoryEntry` declares ONLY
+// id/display_name/email, matching `UserDirectoryItem`'s own "by construction"
+// omission of role/status/idp_subject.
+// ---------------------------------------------------------------------------
+
+/** One row of `role_grants`, projected. Mirrors `RoleGrantOut`. */
+export interface RoleGrant {
+  scope_type: string;
+  scope_id: string | null;
+  role: string;
+}
+
+/**
+ * One row of the `GET /users` admin listing. Mirrors `UserManagementItem`.
+ * `role` is the caller-facing ORG-scoped role summary, or `"none"` when the
+ * user holds no org-scoped grant at all — never `idp_subject` (privacy-barred
+ * on every projection in `api/schemas/users.py`).
+ */
+export interface UserManagementRow {
+  id: string;
+  email: string;
+  display_name: string;
+  status: string;
+  role: string;
+  grants: RoleGrant[];
+}
+
+export interface ListUsersResponse {
+  users: UserManagementRow[];
+}
+
+/**
+ * Body for `POST /users`. MUST be exactly `{email, role}` — mirrors
+ * `CreateUserRequest`'s own docstring: `display_name` is deliberately NOT part
+ * of this contract (the handler derives it from the email's local part) and
+ * there is no field for `status`/`active` at all (a created user is always
+ * `pending`; activation happens on first login, never at creation).
+ */
+export interface CreateUserRequest {
+  email: string;
+  role: string;
+}
+
+/** Response for `POST /users` — the freshly created `pending` row. */
+export interface CreateUserResponse {
+  id: string;
+  email: string;
+  display_name: string;
+  status: string;
+  role: string;
+}
+
+/**
+ * One row of `GET /users/directory` — the recipient picker (R10). ONLY these
+ * three fields, by construction — mirrors `UserDirectoryItem`.
+ */
+export interface UserDirectoryEntry {
+  id: string;
+  display_name: string;
+  email: string;
+}
+
+export interface ListUsersDirectoryResponse {
+  users: UserDirectoryEntry[];
+}
+
+// ---------------------------------------------------------------------------
+// Conversation sharing — POST /projects/{project_id}/conversations/{id}/share
+// (identity-authz-and-areas, design.md D10 — copy/snapshot, not shared access)
+// ---------------------------------------------------------------------------
+
+/** Body for the share endpoint. `recipient_user_id` is a `users.id`, the
+ *  SAME id `GET /users/directory` returns — never an email or an OIDC subject. */
+export interface ShareConversationRequest {
+  recipient_user_id: string;
+}
+
+/** Response for the share endpoint — `id` is the newly created COPY's
+ *  conversation id, owned by the recipient. */
+export interface ShareConversationResponse {
+  id: string;
 }

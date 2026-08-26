@@ -1,6 +1,6 @@
 /**
  * ConversationRowMenu.tsx — Pure presentational dropdown panel for the sidebar
- * conversation row's chevron/kebab menu (F.25).
+ * conversation row's chevron/kebab menu (F.25/F.30).
  *
  * The chevron/kebab affordance is UNDESIGNED in Figma
  * (openspec/changes/archive/figma-conversation-chrome/proposal.md's D1 — "the
@@ -31,10 +31,21 @@
  * UserMenuClient.tsx's dropdown pattern... do not invent a second interaction
  * model for the same affordance"). No `open` prop, no hooks — PURE.
  *
- * Spec: F.25 conversation chevron/kebab menu.
+ * CORRECTION (identity-authz-and-areas, task 5.9, F.30): the ledger's own
+ * major correction (`figma-migration-ledger.json:151`) found the real Figma
+ * design for THIS menu shows "Renombrar" + "Compartir" — it was mislabeled
+ * as "Opciones proyecto" (the same component name carries at least three
+ * unrelated menus in that file). "Eliminar" stays: the user explicitly asked
+ * for hard delete, and the endpoint already shipped with its own
+ * authorization and tests. "Compartir" is added as the SECOND item, ahead of
+ * the destructive "Eliminar" — `text-popover-foreground` at rest (NOT
+ * `text-destructive`: sharing successfully is not an error, same reasoning
+ * `Toast.tsx` uses `role="status"` rather than `role="alert"`).
+ *
+ * Spec: F.25/F.30 conversation chevron/kebab menu.
  */
 
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, Share2, Trash2 } from "lucide-react";
 
 export interface ConversationRowMenuProps {
   /** The conversation's title — used ONLY to label the menu for assistive tech,
@@ -43,6 +54,8 @@ export interface ConversationRowMenuProps {
   /** Called when "Renombrar" is activated. Does not close the menu itself —
    *  the caller (which owns open/closed state) decides that. */
   onRename: () => void;
+  /** Called when "Compartir" is activated. Same closing contract as onRename. */
+  onShare: () => void;
   /** Called when "Eliminar" is activated. Same closing contract as onRename. */
   onDelete: () => void;
 }
@@ -52,7 +65,12 @@ const MENU_ITEM_BASE_CLASSES =
   "hover:bg-accent hover:text-accent-foreground " +
   "focus-visible:outline-none focus-visible:bg-accent focus-visible:text-accent-foreground";
 
-export function ConversationRowMenu({ title, onRename, onDelete }: ConversationRowMenuProps) {
+export function ConversationRowMenu({
+  title,
+  onRename,
+  onShare,
+  onDelete,
+}: ConversationRowMenuProps) {
   return (
     <div
       role="menu"
@@ -67,6 +85,15 @@ export function ConversationRowMenu({ title, onRename, onDelete }: ConversationR
       >
         <Pencil className="h-4 w-4" aria-hidden="true" />
         Renombrar
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={onShare}
+        className={`${MENU_ITEM_BASE_CLASSES} text-popover-foreground`}
+      >
+        <Share2 className="h-4 w-4" aria-hidden="true" />
+        Compartir
       </button>
       <button
         type="button"

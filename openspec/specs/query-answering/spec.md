@@ -233,7 +233,7 @@ case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
 2. Abrir sesión y transacción (`async with sm() as session: async with session.begin():`).
 3. Obtener la conexión (`conn = await session.connection()`).
 4. Llamar `await set_tenant_guc(conn, claims)` — que ahora setea **tres** GUCs:
-   `app.current_org_id`, `app.current_project_ids` y `app.current_user_sub`.
+   `app.current_org_id`, `app.current_project_ids` y `app.current_user_id`.
 5. Instanciar los adaptadores por-request sobre esa conexión: `PgVectorRetrievalAdapter(conn)`, el
    lector de formato de fuente (`PostgresSourceFormatReader(conn)`, ya vigente por
    `tabular-aggregation-guard` D2) y el repositorio de conversación.
@@ -276,13 +276,13 @@ MUST cumplirse:
 - Si el turno **no se puede persistir**, la respuesta MUST NOT emitirse como si se hubiera guardado:
   MUST NOT devolver 200 con `conversation_id`/`message_id`.
 - El endpoint MUST conservar `Action.READ` aunque escriba (D3). La frontera de la escritura la impone
-  RLS por `owner_sub`, no el código de aplicación; promoverlo a `Action.WRITE` dejaría al `viewer`
+  RLS por `owner_user_id`, no el código de aplicación; promoverlo a `Action.WRITE` dejaría al `viewer`
   sin poder consultar, regresión fijada por el escenario de `viewer` de este mismo requirement.
 
 El router MUST obtener `LLMPort`, `EmbeddingPort` y `SearchPort` via `Depends` (singletons
 `lru_cache` análogos a `get_auth_port`). `PgVectorRetrievalAdapter`, el lector de formato de fuente y
 el repositorio de conversación MUST instanciarse por-request (no singleton) porque llevan la conexión
-de la txn activa. El campo `org_id` MUST tomarse de los `claims` JWT (nunca del body) y `owner_sub`
+de la txn activa. El campo `org_id` MUST tomarse de los `claims` JWT (nunca del body) y `owner_user_id`
 MUST tomarse de `claims.sub` (nunca del body). El campo `project_id` MUST tomarse del body
 (`QueryRequest`), y el paso 6 MUST usar ese mismo `org_id` de `claims` (nunca del body) en su
 verificación de existencia.
@@ -295,6 +295,11 @@ handler definitivo.
 `conversations` [antiguo paso 9, hoy paso 10], donde la foreign key compuesta `(project_id, org_id)`
 lo rechazaba con un 500 emitido DESPUÉS de pagar la generación completa del LLM. La numeración de los
 pasos posteriores al 5 avanzó en uno para dar lugar a esta verificación.)
+
+
+(Previamente: la columna se llamaba `owner_sub` y el GUC `app.current_user_sub`. El reset total de
+datos de D1 hace el rename gratuito ahora: sin backfill y sin migracion de datos previos. La
+conducta que este requirement fija no cambia; cambia el nombre de la columna y del GUC que nombra.)
 
 #### Scenario: POST /query con JWT analyst retorna 200 con answer, sources, confidence y status ok
 
@@ -395,9 +400,6 @@ pasos posteriores al 5 avanzó en uno para dar lugar a esta verificación.)
 - **THEN** HTTP 403 en `application/problem+json`, y ni el LLM ni `semantic_search` fueron invocados
   en ningún caso (el test no falla por `AssertionError` y el spy queda en `[]`)
 - _Verificación pytest:_ `test_phantom_project_id_rejected_before_retrieval_and_llm`
-
----
-
 ### Requirement: aislamiento-rls-org-a-no-ve-chunks-de-org-b
 
 El retrieval cosine de `PgVectorRetrievalAdapter` bajo RLS MUST garantizar que una query

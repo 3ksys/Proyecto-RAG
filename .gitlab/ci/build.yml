@@ -72,16 +72,44 @@ build:frontend:
   # dominio real de dev (HTTPS): el api por su subdominio y el callback OIDC por el del sitio.
   # DEBEN coincidir con frontend.env en charts/mobeats-kb/values-dev.yaml. Para overridear sin
   # tocar este archivo: Settings > CI/CD > Variables (las project vars tienen PRECEDENCIA).
+  #
+  # identity-authz-and-areas S2 (tasks.md 4.5): el IdP migra de Cognito a Google.
+  # NEXT_PUBLIC_COGNITO_DOMAIN RETIRADO — el logout ahora es puramente client-side salvo
+  # contra Keycloak local (ver lib/auth/oidc.ts::logout); no queda ningún endpoint de
+  # hosted-UI al que redirigir, ni con Cognito ni con Google (Google no publica
+  # `end_session_endpoint`).
+  #
+  # EL ISSUER SIGUE EN COGNITO, A PROPÓSITO. El frontend y el backend TIENEN que coincidir
+  # en el IdP: `NEXT_PUBLIC_OIDC_ISSUER` se hornea acá, y `OIDC_ISSUER` del api sale de
+  # `auth.issuer` en charts/mobeats-kb/values-dev.yaml. Apuntar este a Google mientras el
+  # backend valida Cognito manda a la persona a Google, vuelve con un token de Google, y el
+  # api lo rechaza por issuer: login roto en dev, con las dos mitades "correctas" por
+  # separado. Se voltean JUNTAS, en una sola edición, cuando lleguen el Client ID y el
+  # dominio de Workspace — ver la misma nota en values-dev.yaml.
   variables:
     BUILD_CONTEXT: "$CI_PROJECT_DIR/apps/frontend"
     IMAGE_NAME: "mobeats-kb-dev/frontend"
     NEXT_PUBLIC_API_URL: "https://api-rag-kb-dev.tekiio.mobeats.io"
     NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
+    # Client ID REAL de Cognito, autogenerado — coincide con `auth.audience` de
+    # values-dev.yaml, que es contra lo que el api valida el `aud`.
     NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
     NEXT_PUBLIC_OIDC_REDIRECT_URI: "https://rag-kb-dev.tekiio.mobeats.io/auth/callback"
-    # Hosted UI de Cognito (para el logout). VERIFICAR con `terraform output
-    # cognito_hosted_ui_domain` — debe coincidir con el dominio del user pool.
-    NEXT_PUBLIC_COGNITO_DOMAIN: "mobeats-kb-dev.auth.us-east-1.amazoncognito.com"
+    #
+    # --- PENDIENTE: migración a Google. Voltear estas DOS líneas junto con las tres de
+    # --- `auth:` en values-dev.yaml, en la MISMA edición. Nunca una sola.
+    #
+    #   NEXT_PUBLIC_OIDC_ISSUER: "https://accounts.google.com"
+    #   NEXT_PUBLIC_OIDC_CLIENT_ID: "<Client ID de Google Cloud>"
+    #
+    # El Client ID está pedido a infraestructura de Tekiio, sin ETA a la fecha.
+    # NO inventar un valor ni poner un placeholder con FORMA de Client ID real (p. ej.
+    # terminado en ".apps.googleusercontent.com"): un valor así de creíble buildea y
+    # deploya SIN error visible, y el login falla recién en runtime.
+    # Recordar: NEXT_PUBLIC_* se inlinea en BUILD TIME — corregirlo exige un REBUILD de la
+    # imagen, no un edit de config ni un restart del pod.
+    # Para llenarlo SIN tocar este archivo (las project vars tienen PRECEDENCIA):
+    # Settings > CI/CD > Variables > NEXT_PUBLIC_OIDC_CLIENT_ID.
   script:
     - |
       buildctl-daemonless.sh build \
@@ -92,7 +120,6 @@ build:frontend:
         --opt build-arg:NEXT_PUBLIC_OIDC_ISSUER="$NEXT_PUBLIC_OIDC_ISSUER" \
         --opt build-arg:NEXT_PUBLIC_OIDC_CLIENT_ID="$NEXT_PUBLIC_OIDC_CLIENT_ID" \
         --opt build-arg:NEXT_PUBLIC_OIDC_REDIRECT_URI="$NEXT_PUBLIC_OIDC_REDIRECT_URI" \
-        --opt build-arg:NEXT_PUBLIC_COGNITO_DOMAIN="$NEXT_PUBLIC_COGNITO_DOMAIN" \
         --output type=image,name="${ECR_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}",push=true
   # Sin override de rules → hereda las de .buildkit_ecr: AUTOMÁTICO en push a dev. El frontend
   # ahora se deploya en el cluster, así que su imagen debe existir en cada pipeline de dev

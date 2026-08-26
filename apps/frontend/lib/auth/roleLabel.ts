@@ -24,6 +24,13 @@
  * PROP named `roleLabel` — that molecule never imports or calls this function itself
  * (it stays free of hooks/store reads, the purity boundary `AppSidebar`/
  * `AppSidebarClient` also follow).
+ *
+ * `"none"` (identity-authz-and-areas, task 5.9): the "Usuarios" admin listing's
+ * `GET /users` returns this value for a user with no org-scoped grant at all
+ * (`_role_for_grants`, `api/routers/users.py`) — a real, reachable value this map
+ * needs a label for now that `UserTableRow.tsx` renders REAL rows instead of mock
+ * ones (every mock fixture always had a real 5-role value, so this case never came
+ * up before).
  */
 
 import type { Claims } from "@/types/api";
@@ -42,6 +49,7 @@ export const ROLE_LABELS: Record<string, string> = {
   analyst: "Analista",
   qa: "QA",
   viewer: "Lector",
+  none: "Sin rol",
 };
 
 /**

@@ -1,0 +1,249 @@
+"""PostgresIdentityAdapter — the two-step egg-and-chicken resolver (design §3, §4).
+
+Step (A) reads ``users`` as ``mobeats_identity`` — NO org GUC set, the
+``identity_lookup_users`` policy is what allows this ONE narrow read (six
+columns, one table). Step (B), once ``org_id`` is known, switches to
+``mobeats_app`` WITH the org GUC set, under the ordinary RLS every other
+query in this codebase already runs under — grants and collections are read
+there, and the pending activation UPDATE happens there too.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+import sqlalchemy as sa
+from sqlalchemy.exc import IntegrityError
+
+from mobeats_kb.application.services.permission_resolution import (
+    Grant,
+    resolve_effective_grants,
+)
+from mobeats_kb.ports.identity_port import (
+    IdentityResolutionError,
+    IdentityResolverPort,
+    ResolvedIdentity,
+)
+
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
+
+_LOOKUP_SQL = sa.text(
+    "SELECT id, org_id, status, idp_subject, tokens_valid_from FROM users WHERE email = :email"
+)
+
+_SET_ORG_GUC_SQL = sa.text("SELECT set_config('app.current_org_id', :org, true)")
+
+_ACTIVATE_PENDING_SQL = sa.text(
+    "UPDATE users SET status = 'active', idp_subject = :sub, activated_at = now() "
+    "WHERE id = :id AND status = 'pending' "
+    "RETURNING id"
+)
+
+_REREAD_STATUS_SQL = sa.text("SELECT status, idp_subject FROM users WHERE id = :id")
+
+_GRANTS_SQL = sa.text(
+    "SELECT scope_type, collection_id, area_id, role FROM role_grants WHERE user_id = :id"
+)
+
+# design.md §6, Paso 1: ONE query answers both expansions. An `org` grant
+# expands to every collection in the org; an `area` grant to that area's
+# subset. Both live in the same `projects` rows, so reading `area_id`
+# alongside `id` costs nothing over reading `id` alone — and this runs on
+# identity resolution, which is the path EVERY protected request takes, so a
+# second round trip here is a second round trip on every request.
+#
+# Read under the org GUC already set (ordinary RLS, role `mobeats_app`).
+_ORG_COLLECTIONS_SQL = sa.text("SELECT id, area_id FROM projects WHERE org_id = :org")
+
+
+class PostgresIdentityAdapter(IdentityResolverPort):
+    """Resolve ``email`` -> KB identity + effective permissions from Postgres."""
+
+    def __init__(
+        self,
+        identity_sessionmaker: async_sessionmaker[AsyncSession],
+        app_sessionmaker: async_sessionmaker[AsyncSession],
+    ) -> None:
+        self._identity_sessionmaker = identity_sessionmaker
+        self._app_sessionmaker = app_sessionmaker
+
+    async def resolve(
+        self, *, email: str, sub: str, iat: int | None, raw: dict[str, object] | None = None
+    ) -> ResolvedIdentity:
+        # `raw` is part of the port for callers that want it (see
+        # ports/identity_port.py); production resolution never reads the
+        # token for authority, only for `email`/`sub`/`iat` above.
+        del raw
+        user_id, org_id, status, idp_subject, tokens_valid_from = await self._lookup(email)
+
+        if status == "inactive":
+            raise IdentityResolutionError("user is inactive")
+        # POSITIVE match required, symmetric with the sibling guard in
+        # `_activate_pending` below (RISK-001). The earlier
+        # `idp_subject is not None and idp_subject != sub` form short-circuited on
+        # a NULL `idp_subject`, so an `active` row with no subject recorded
+        # resolved for ANY token subject — fail-OPEN. `users` now also carries
+        # `users_active_requires_idp_subject`, which makes that row unstorable;
+        # this branch is the code half of the two-layer defence, kept because the
+        # code layer is the one a future writer forgets.
+        if status == "active" and idp_subject != sub:
+            raise IdentityResolutionError("subject does not match the activated user")
+        if tokens_valid_from is not None:
+            # FAIL-CLOSED on a missing `iat`. SECOND layer, not the only one:
+            # `oidc_adapter.py` sets `require_iat: True` (:190), so a token with
+            # no `iat` is already rejected at the crypto layer and this branch is
+            # unreachable through the production verifier today.
+            #
+            # IT STAYS ANYWAY, and the reason is not symmetry. `tokens_valid_from`
+            # is `NOT NULL DEFAULT now()`, so a revocation floor ALWAYS exists for
+            # every person; `iat` is the only thing to compare it against. If this
+            # branch were dropped, relaxing that one decode option — a plausible
+            # change, since `require_iat` is not universal across IdPs — would
+            # silently turn per-person revocation into a no-op for any token that
+            # simply omits the claim. Revocation would stop working with no error
+            # anywhere. This layer is what makes that a rejection instead.
+            #
+            # (Corrected 2026-08-25, READ-001: this comment used to justify itself
+            # by saying `oidc_adapter.py` sets `require_iat: False` and that
+            # "Cognito always emits iat" — the first is the opposite of what that
+            # file does, the second names an IdP this change is migrating AWAY
+            # from. It was the sole written rationale for the raise below, so a
+            # reader who checked the named file would find the premise gone and
+            # conclude the guard was vestigial.)
+            if iat is None:
+                raise IdentityResolutionError("token has no iat to check against tokens_valid_from")
+            if iat < int(tokens_valid_from.timestamp()):
+                raise IdentityResolutionError("token issued before tokens_valid_from")
+
+        async with self._app_sessionmaker() as session, session.begin():
+            connection = await session.connection()
+            await connection.execute(_SET_ORG_GUC_SQL, {"org": org_id})
+
+            if status == "pending":
+                status = await self._activate_pending(connection, user_id, sub)
+
+            grants = await self._fetch_grants(connection, user_id)
+            all_collection_ids, areas = await self._fetch_org_collections(connection, org_id)
+
+        effective = resolve_effective_grants(
+            grants=grants, areas=areas, all_collection_ids=all_collection_ids
+        )
+        # org_role comes from the RAW grant row, never from `effective` (design
+        # §7 S3 — see ResolvedIdentity.org_role docstring for why the expanded
+        # map cannot answer "does this user hold an ORG grant"). At most one
+        # `scope_type == 'org'` row exists per user (role_grants_org_uq).
+        org_role = next((g.role for g in grants if g.scope_type == "org"), None)
+        return ResolvedIdentity(
+            user_id=user_id,
+            org_id=org_id,
+            status=status,
+            project_ids=tuple(effective.keys()),
+            roles=effective,
+            org_role=org_role,
+        )
+
+    async def _lookup(self, email: str) -> tuple[str, str, str, str | None, datetime | None]:
+        """Step (A): read the row as ``mobeats_identity``, no GUC set."""
+        async with self._identity_sessionmaker() as session:
+            row = (await session.execute(_LOOKUP_SQL, {"email": email})).first()
+        if row is None:
+            raise IdentityResolutionError("no user for this email")
+        return (
+            str(row.id),
+            str(row.org_id),
+            str(row.status),
+            row.idp_subject,
+            row.tokens_valid_from,
+        )
+
+    async def _activate_pending(self, connection: AsyncConnection, user_id: str, sub: str) -> str:
+        """Conditional activation (R2): idempotent under concurrency.
+
+        ``UPDATE ... WHERE status = 'pending' RETURNING id`` is the ONLY write.
+        If it affects zero rows, another concurrent request won the race — this
+        one MUST re-read rather than assume failure (identity-provisioning
+        §activacion-idempotente-de-usuario-pending-bajo-concurrencia).
+
+        A UNIQUE VIOLATION HERE IS A REJECTION, NOT A CRASH (RISK-002)
+        ----------------------------------------------------------------
+        ``users.idp_subject`` is globally ``UNIQUE`` (``20260824_0002``). This
+        UPDATE writes it, so a subject already bound to ANOTHER row raises
+        ``IntegrityError`` (SQLSTATE 23505). Unmapped, that escapes as a 500 —
+        and ``api/error_handlers.py`` documents exactly what a 500 costs on this
+        path: the ``Exception`` catch-all runs in Starlette's OUTERMOST
+        ``ServerErrorMiddleware``, ABOVE the CORS middleware, so the response
+        carries no ``Access-Control-Allow-Origin`` and the browser reports an
+        opaque "CORS error" instead of the real failure. The user sees the auth
+        break with no usable signal, and it is a 500 on an AUTHENTICATION path,
+        where every other outcome is a deliberate 401.
+
+        Semantically it IS a rejection: "this OIDC subject already belongs to a
+        different KB user". Mapped to ``IdentityResolutionError`` it joins every
+        other refusal in this class — same generic 401 body, no auth oracle.
+        """
+        try:
+            activated = (
+                await connection.execute(_ACTIVATE_PENDING_SQL, {"id": user_id, "sub": sub})
+            ).first()
+        except IntegrityError as exc:
+            raise IdentityResolutionError(
+                "idp_subject is already bound to a different user"
+            ) from exc
+        if activated is not None:
+            return "active"
+
+        reread = (await connection.execute(_REREAD_STATUS_SQL, {"id": user_id})).first()
+        if reread is None:
+            raise IdentityResolutionError("user disappeared during activation")
+        if reread.status == "active" and reread.idp_subject == sub:
+            return "active"
+        if reread.status == "active":
+            raise IdentityResolutionError("subject does not match the activated user")
+        raise IdentityResolutionError(f"user is {reread.status!r} after activation race")
+
+    async def _fetch_grants(self, connection: AsyncConnection, user_id: str) -> tuple[Grant, ...]:
+        rows = (await connection.execute(_GRANTS_SQL, {"id": user_id})).all()
+        grants = []
+        for scope_type, collection_id, area_id, role in rows:
+            # Exactly one of collection_id/area_id is non-NULL per row — the
+            # role_grants_scope_shape CHECK (design §1.2) is what guarantees
+            # that, so picking "whichever one is set" never has to guess.
+            scope_id = collection_id if collection_id is not None else area_id
+            grants.append(
+                Grant(
+                    scope_type=str(scope_type),
+                    scope_id=str(scope_id) if scope_id is not None else None,
+                    role=str(role),
+                )
+            )
+        return tuple(grants)
+
+    async def _fetch_org_collections(
+        self, connection: AsyncConnection, org_id: str
+    ) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
+        """Read the org's collections once, as both shapes the resolution needs.
+
+        Returns ``(all_collection_ids, area_id -> (collection_id, ...))`` —
+        what an ``org`` grant expands to, and what an ``area`` grant expands
+        to. One query, because both answers come from the same rows.
+
+        An area with zero collections never appears as a key in the mapping.
+        That is deliberate: ``resolve_effective_grants`` treats a missing key
+        as the empty set (task 6.1), so an area nobody has filled yet grants
+        access to nothing rather than raising.
+        """
+        rows = (await connection.execute(_ORG_COLLECTIONS_SQL, {"org": org_id})).all()
+
+        all_collection_ids: list[str] = []
+        areas: dict[str, list[str]] = {}
+        for project_id, area_id in rows:
+            all_collection_ids.append(str(project_id))
+            if area_id is not None:
+                areas.setdefault(str(area_id), []).append(str(project_id))
+
+        return (
+            tuple(all_collection_ids),
+            {area_id: tuple(project_ids) for area_id, project_ids in areas.items()},
+        )

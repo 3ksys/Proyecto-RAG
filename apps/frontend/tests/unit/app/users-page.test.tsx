@@ -2,28 +2,94 @@
  * users-page.test.tsx — Strict TDD (RED first).
  *
  * Figma migration ledger D.1 ("usuarios - page", frame 943:23503,
- * openspec/metrics/figma-migration-ledger.json batch D). NEW route — there is
- * no pre-Figma page to replace and no backend at all (no `users.py` router).
- * Containers are MOCKS by explicit product decision: styles and navigation
- * now, integration later.
+ * openspec/metrics/figma-migration-ledger.json batch D). REAL wiring landed
+ * in identity-authz-and-areas, task 5.9: `useUsers()` (GET /users) replaces
+ * `useMockUsers()`, and `useCreateUser()` (POST /users) replaces the mock
+ * `onCreateUser` default.
  *
- * Unlike `sources-page.test.tsx`, no hook needs mocking here — `MOCK_USERS`
- * is fixed, in-memory data, so this is a plain composition test over the real
- * mock module. Each piece's full variant matrix is already covered by its own
- * unit test (UsersTable/UsersFilterBar/UsersTableSection/UserStatusPill).
+ * Mirrors `sources-page.test.tsx`'s hook-mocking shape: this is a composition
+ * test over real data-fetching hooks, not over fixed in-memory mock data —
+ * each piece's own variant matrix stays covered by its own unit test
+ * (UsersTable/UsersFilterBar/UsersTableSection/UserStatusPill/NewUserModal).
  *
- * Nav wiring: deliberately OUT of scope for this sub-batch (D-i). The pinned
- * `UserMenuClient.test.tsx` ("Usuarios/Roles y permisos are deferred to batch
- * #5") ties that deferral to the route not existing yet — that pinned test is
- * NOT touched here; wiring `/users` into the menu/sidebar is a follow-up
- * decision left to the maintainer, not silently done in this batch.
+ * Non-happy paths this page owns (task 5.9's brief): a non-admin caller gets
+ * 403 from `GET /users` (no client-side pre-check exists — `GET /me` does not
+ * expose an org-scoped role) and must see a message, not a broken table or a
+ * silent empty list.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+
+vi.mock("@/lib/api/useUsers", () => ({ useUsers: vi.fn() }));
+vi.mock("@/lib/api/useCreateUser", () => ({ useCreateUser: vi.fn() }));
+
 import UsersPage from "@/app/(app)/users/page";
-import { MOCK_USERS } from "@/lib/users/mockUsers";
+import { useUsers } from "@/lib/api/useUsers";
+import { useCreateUser } from "@/lib/api/useCreateUser";
+import type { UserRecord } from "@/types/users";
+
+const mockUseUsers = vi.mocked(useUsers);
+const mockUseCreateUser = vi.mocked(useCreateUser);
+
+function buildUsers(): UserRecord[] {
+  return [
+    {
+      id: "user-1",
+      display_name: "Sofía Ramírez",
+      email: "sofia.ramirez@tekiio.com",
+      role: "org_admin",
+      status: "active",
+    },
+    {
+      id: "user-2",
+      display_name: "Martín Gómez",
+      email: "martin.gomez@tekiio.com",
+      role: "project_manager",
+      status: "active",
+    },
+    {
+      id: "user-3",
+      display_name: "Lucía Fernández",
+      email: "lucia.fernandez@tekiio.com",
+      role: "analyst",
+      status: "inactive",
+    },
+    {
+      id: "user-4",
+      display_name: "Camila Sosa",
+      email: "camila.sosa@tekiio.com",
+      role: "qa",
+      status: "pending",
+    },
+  ];
+}
+
+function setupMocks(overrides?: {
+  users?: UserRecord[];
+  isLoading?: boolean;
+  isError?: boolean;
+  errorStatus?: number;
+  createUserMutate?: ReturnType<typeof vi.fn>;
+}) {
+  mockUseUsers.mockReturnValue({
+    data: overrides?.isError ? undefined : overrides?.users ?? buildUsers(),
+    isLoading: overrides?.isLoading ?? false,
+    isError: overrides?.isError ?? false,
+    error: overrides?.isError ? { status: overrides.errorStatus ?? 500 } : null,
+  } as unknown as ReturnType<typeof useUsers>);
+
+  mockUseCreateUser.mockReturnValue({
+    mutateAsync: overrides?.createUserMutate ?? vi.fn().mockResolvedValue(undefined),
+    isPending: false,
+  } as unknown as ReturnType<typeof useCreateUser>);
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  setupMocks();
+});
 
 describe("UsersPage — composition", () => {
   it("test_users_page_renders_the_title_and_subtitle", () => {
@@ -32,59 +98,120 @@ describe("UsersPage — composition", () => {
   });
 
   it("test_users_page_renders_the_filter_bar_and_an_enabled_nuevo_usuario_button", async () => {
-    // REPLACES ..._and_the_disabled_nuevo_usuario_button. That test pinned the button
-    // as disabled, and its reason -- no create-user modal existed -- expired when
-    // NewUserModal landed. Keeping it would have kept a built modal unreachable from
-    // the UI and asserted that as correct.
-    //
-    // UsersFilterBar's OWN tests still pin the disabled state, and they are still
-    // right: the component disables the button when no `onNewUser` handler is given.
-    // What changed is that the PAGE now supplies one. The contract stayed honest --
-    // a control with nothing to do still looks disabled -- so only the composition
-    // test needed rewriting, not the component's.
     render(<UsersPage />);
 
     expect(screen.getByLabelText("Rol")).toBeInTheDocument();
-    expect(screen.getByLabelText("Responsable")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Responsable")).not.toBeInTheDocument();
 
     const button = screen.getByRole("button", { name: "Nuevo usuario" });
     expect(button).toBeEnabled();
 
     await userEvent.click(button);
 
-    expect(
-      screen.getByRole("heading", { name: "Nuevo usuario" })
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Nuevo usuario" })).toBeInTheDocument();
   });
 
-  it("test_users_page_renders_every_mock_user_on_the_default_single_page: 7 mock rows, pageSize 10 -> everything fits on page 1", () => {
+  it("test_users_page_renders_every_fetched_user_on_the_default_single_page", () => {
+    const users = buildUsers();
+    setupMocks({ users });
     render(<UsersPage />);
-    expect(screen.getAllByTestId("user-table-row")).toHaveLength(MOCK_USERS.length);
-    for (const user of MOCK_USERS) {
-      expect(screen.getByText(user.name)).toBeInTheDocument();
+
+    expect(screen.getAllByTestId("user-table-row")).toHaveLength(users.length);
+    for (const user of users) {
+      expect(screen.getByText(user.display_name)).toBeInTheDocument();
     }
   });
 
-  it("test_users_page_renders_the_real_computed_pagination_readout_not_the_designs_literal_string: design says '1 - 1 de 7', the real count is '1 - 7 de 7'", () => {
-    render(<UsersPage />);
-    expect(screen.getByText("1 - 7 de 7")).toBeInTheDocument();
-  });
-
-  it("test_users_page_filtering_by_role_narrows_the_table_and_updates_the_pagination_readout", async () => {
-    const { default: userEvent } = await import("@testing-library/user-event");
+  it("test_users_page_filtering_by_role_narrows_the_table", async () => {
     const user = userEvent.setup();
+    const users = buildUsers();
+    setupMocks({ users });
     render(<UsersPage />);
 
     await user.selectOptions(screen.getByLabelText("Rol"), "org_admin");
 
-    const expectedCount = MOCK_USERS.filter((u) => u.role === "org_admin").length;
+    const expectedCount = users.filter((u) => u.role === "org_admin").length;
     expect(screen.getAllByTestId("user-table-row")).toHaveLength(expectedCount);
   });
 
-  it("test_users_page_renders_every_status_variant_present_in_the_mock_data", () => {
+  it("test_users_page_renders_every_status_variant_present_in_the_fetched_data", () => {
     render(<UsersPage />);
     expect(screen.getAllByTestId("user-status-pill-active").length).toBeGreaterThan(0);
     expect(screen.getAllByTestId("user-status-pill-inactive").length).toBeGreaterThan(0);
     expect(screen.getAllByTestId("user-status-pill-pending").length).toBeGreaterThan(0);
+  });
+});
+
+describe("UsersPage — loading state", () => {
+  it("test_users_page_renders_a_loading_indicator_and_not_the_table_while_fetching", () => {
+    setupMocks({ isLoading: true });
+    render(<UsersPage />);
+
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.queryByTestId("user-table-row")).not.toBeInTheDocument();
+  });
+});
+
+describe("UsersPage — 403 (non-admin) renders a permission message, not a broken table", () => {
+  it("test_users_page_403_renders_a_forbidden_message_and_no_table", () => {
+    setupMocks({ isError: true, errorStatus: 403 });
+    render(<UsersPage />);
+
+    expect(screen.getByText(/no tenés permisos/i)).toBeInTheDocument();
+    expect(screen.queryByTestId("user-table-row")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("users-table-empty-row")).not.toBeInTheDocument();
+  });
+});
+
+describe("UsersPage — other fetch errors render a generic retry message", () => {
+  it("test_users_page_non_403_error_renders_a_generic_message", () => {
+    setupMocks({ isError: true, errorStatus: 500 });
+    render(<UsersPage />);
+
+    expect(screen.getByText(/no pudimos cargar los usuarios/i)).toBeInTheDocument();
+  });
+});
+
+describe("UsersPage — Nuevo usuario wired to POST /users", () => {
+  it("test_users_page_new_user_modal_submit_calls_use_create_user_mutate_async", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+    await user.type(screen.getByLabelText("Email"), "nuevo@tekiio.com");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "viewer");
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(mutateAsync).toHaveBeenCalledWith({ email: "nuevo@tekiio.com", role: "viewer" });
+  });
+
+  it("test_users_page_new_user_modal_maps_a_409_to_a_duplicate_email_message", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockRejectedValue({ status: 409 });
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+    await user.type(screen.getByLabelText("Email"), "duplicado@tekiio.com");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "viewer");
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/ya existe un usuario/i);
+  });
+
+  it("test_users_page_new_user_modal_maps_a_403_to_a_permission_message", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockRejectedValue({ status: 403 });
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+    await user.type(screen.getByLabelText("Email"), "otro@tekiio.com");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "viewer");
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no tenés permisos/i);
   });
 });

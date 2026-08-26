@@ -1,66 +1,84 @@
 "use client";
 
 import { useState } from "react";
-import { useMockUsers } from "@/lib/users/useMockUsers";
-import { MOCK_RESPONSIBLE_OPTIONS } from "@/lib/users/mockUsers";
+import { useUsers } from "@/lib/api/useUsers";
+import { useCreateUser } from "@/lib/api/useCreateUser";
+import { Spinner } from "@/components/atoms/Spinner";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
 import { NewUserModal } from "@/components/organisms/NewUserModal";
 import { UsersTableSection } from "@/components/molecules/UsersTableSection";
-import type { UserRole } from "@/types/users";
+import type { CreateUserFormInput, UserRole } from "@/types/users";
 
 /**
  * Users management page — Figma migration ledger D.1 ("usuarios - page",
  * frame 943:23503, openspec/metrics/figma-migration-ledger.json batch D).
- * NEW route — there is no pre-Figma page to replace and no backend at all
- * (verified: no `users.py` router anywhere in
- * `apps/backend/src/mobeats_kb/api/routers/`). Containers are MOCKS by
- * explicit product decision: styles and navigation now, integration later
- * (`useMockUsers`, `lib/users/useMockUsers.ts`).
+ *
+ * REAL WIRING (identity-authz-and-areas, task 5.9): `useUsers()` (`GET
+ * /users`, `require_org(Action.ADMIN)`) replaces the mock container, and
+ * `useCreateUser()` (`POST /users`) replaces `NewUserModal`'s mock
+ * `onCreateUser` default. Verified against the shipped router
+ * (`apps/backend/src/mobeats_kb/api/routers/users.py`): those are the ONLY
+ * two of the three `/users` routes this screen can wire to — the third,
+ * `GET /users/directory`, is the share flow's recipient picker
+ * (`ShareConversationModal.tsx`), not this page.
+ *
+ * `EditUserModal`/`DeactivateUserModal` stay UNWIRED and unmounted: the
+ * router declares no PATCH/PUT for editing a user's role/status and no
+ * deactivate endpoint at all (verified by re-reading the router file — three
+ * routes, no fourth). Wiring either would mean fabricating a backend
+ * endpoint that does not exist; that is out of scope for a frontend task
+ * and exactly the "invented control next to a real one" failure mode this
+ * task's brief warns against. `UserTableRow`'s `arrow_forward` action stays
+ * disabled for the same reason it always was (no detail route).
+ *
+ * `responsible`/"Responsable" (the mock-only field the ORIGINAL D-i page
+ * rendered) is REMOVED, not kept fed by mock data next to the now-real
+ * columns — see `types/users.ts`'s `UserRecord` docstring for the full
+ * reasoning. There is no replacement filter for it: the real `GET /users`
+ * response has no equivalent concept.
+ *
+ * Non-happy paths (task 5.9's brief — each is a distinct real state, not a
+ * generic catch-all):
+ *   - loading: `useUsers().isLoading` -> a `Spinner` (role="status"), no
+ *     table, no empty-state row (avoids a false "no hay usuarios" flash
+ *     before the real answer arrives).
+ *   - 403 (a non-admin caller): `GET /me` (`types/api.ts`'s `MeResponse`)
+ *     exposes only PROJECT-scoped roles today, never an org-scoped one, so
+ *     this page has NO client-side signal to hide itself in advance — the
+ *     403 is relayed by `useUsers` and rendered here as an explicit
+ *     "no tenés permisos" message instead of a broken/empty table.
+ *   - any other fetch error (network, 500, timeout): a generic retry
+ *     message — distinct copy from the 403 case, because "you don't have
+ *     access" and "something went wrong, try again" are different states a
+ *     user would act on differently.
+ *   - `POST /users` 409 (duplicate email) / 403 (a non-admin submitting
+ *     anyway) are mapped to tailored copy in `handleCreateUser` below,
+ *     read off the mutation's rejected error via a STRUCTURAL cast — never
+ *     an `ApiError` import — mirroring `ConversationDeleteFlow.tsx`'s own
+ *     `.status` read without importing `lib/api/client.ts` (architectural
+ *     boundary: components/app MUST NOT import that module, including
+ *     type-only imports).
  *
  * Elements this page owns beyond the table: the title + subtitle, verbatim
  * from the design ("Usuarios" / "Visualiza y administra a los usuarios del
  * backoffice") — rendered here, NOT pushed into `AppTopBarClient`'s
- * `leftSlot`, exactly like `app/(app)/sources/page.tsx` already does for its
- * own static heading (that mechanism exists for genuinely DYNAMIC per-route
- * titles). The Figma frame's own "navbar" node (title + subtitle + a "User
- * Info Container" showing a mock "[user]"/"Rol: Soporte técnico") is Figma's
- * flat per-mockup chrome duplicate of `AppTopBarClient` — as with every other
- * migrated page, only the page-specific title/subtitle is taken from it.
+ * `leftSlot` (that mechanism exists for genuinely DYNAMIC per-route titles).
  *
- * Pagination: client-side over the mock list (`lib/pagination.ts`, reused
- * UNCHANGED from ledger batch C) — the design's own literal "1 - 1 de 7"
- * readout is internally inconsistent with its own "Rows por página: 10"
- * default (10 covers all 7 rows on one page), so the real computed label
- * ("1 - 7 de 7") is used instead, exactly as batch C's own note prescribes:
- * "paginate CLIENT-SIDE so the readout shows real numbers rather than the
- * design's literal string." Default page size is 10 (the design's own
- * "Rows por página" value for THIS frame) — a page-local choice, not
- * `lib/pagination.ts`'s shared `DEFAULT_PAGE_SIZE` (4, batch C's own
- * page-specific default for a DIFFERENT frame).
+ * Pagination stays CLIENT-SIDE (`lib/pagination.ts`, ledger batch C): `GET
+ * /users` has no `limit`/`offset` params.
  *
- * Filters ("Rol"/"Responsable"): verified 2-dropdown shape (see
- * `UsersFilterBar.tsx`), both real client-side filters over the mock list —
- * "Rol" uses the 5 IMPLEMENTED roles (see `types/users.ts`), "Responsable" a
- * mock-only field (see `lib/users/mockUsers.ts`).
+ * Nav wiring OUT of scope for this task, same as the original D-i decision:
+ * the pinned `UserMenuClient.test.tsx` defers the "Usuarios" menu entry to
+ * "batch #5 (routes do not exist yet)" — wiring `/users` into the
+ * menu/sidebar remains a follow-up decision left to the maintainer.
  *
- * "Nuevo usuario" / arrow_forward: both rendered disabled — no create-user
- * modal (ledger D.3/D.4) and no user-detail route exist yet in this section's
- * frames. See `UsersFilterBar.tsx` / `UserTableRow.tsx` for the rationale.
- *
- * Nav wiring OUT of scope for this sub-batch (D-i): the pinned
- * `UserMenuClient.test.tsx` defers the "Usuarios" menu entry to "batch #5
- * (routes do not exist yet)" — that pinned surface is not touched here;
- * wiring `/users` into the menu/sidebar now that the route exists is a
- * follow-up decision left to the maintainer.
- *
- * Spec requirement: none yet — ad hoc apply order (ledger batch D, roadmap
- * batch 5), no spec/design/tasks artifact exists for this change name.
+ * Spec requirement: design.md §7 S3/S3b (identity-authz-and-areas).
  */
 export default function UsersPage() {
-  const { users } = useMockUsers();
+  const { data: users, isLoading, isError, error } = useUsers();
+  const createUserMutation = useCreateUser();
 
   const [roleFilter, setRoleFilter] = useState<UserRole | "all">("all");
-  const [responsibleFilter, setResponsibleFilter] = useState<string | "all">("all");
   const [page, setPage] = useState(1);
   const [newUserOpen, setNewUserOpen] = useState(false);
   const [pageSize, setPageSize] = useState(10);
@@ -70,20 +88,38 @@ export default function UsersPage() {
     setPage(1);
   }
 
-  function handleResponsibleFilterChange(value: string | "all") {
-    setResponsibleFilter(value);
-    setPage(1);
-  }
-
   function handlePageSizeChange(size: number) {
     setPageSize(size);
     setPage(1);
   }
 
+  /**
+   * Wraps `useCreateUser`'s mutation so `NewUserModal` never has to know
+   * about HTTP status codes. Reads `.status` via a structural cast on the
+   * rejected error (never imports `ApiError`), same idiom
+   * `ConversationDeleteFlow.tsx` already uses.
+   */
+  async function handleCreateUser(input: CreateUserFormInput) {
+    if (input.role === "") return; // guarded by the modal's own disabled submit
+    try {
+      await createUserMutation.mutateAsync({ email: input.email, role: input.role });
+    } catch (err) {
+      const status = (err as { status?: number } | null)?.status;
+      if (status === 409) {
+        throw new Error("Ya existe un usuario con ese email.");
+      }
+      if (status === 403) {
+        throw new Error("No tenés permisos para crear usuarios.");
+      }
+      throw new Error("No se pudo crear el usuario. Intentá de nuevo.");
+    }
+  }
+
+  const forbidden = isError && (error as { status?: number } | null)?.status === 403;
+
   // `min-h-full`, not `min-h-screen` — same fix and same reason as `sources/page.tsx`:
   // no inner scroll container here, so the page grows and the shell's `<main>` stays
-  // the single scroller. `min-h-screen` exceeded `main`'s `100vh - 70px` height
-  // unconditionally and forced a second scrollbar. Guarded by
+  // the single scroller. Guarded by
   // `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
   return (
     <main className="flex min-h-full flex-col gap-6 p-8">
@@ -97,28 +133,40 @@ export default function UsersPage() {
       <UsersFilterBar
         roleFilter={roleFilter}
         onRoleFilterChange={handleRoleFilterChange}
-        responsibleFilter={responsibleFilter}
-        onResponsibleFilterChange={handleResponsibleFilterChange}
-        responsibleOptions={MOCK_RESPONSIBLE_OPTIONS}
         onNewUser={() => setNewUserOpen(true)}
       />
 
-      <UsersTableSection
-        users={users}
-        roleFilter={roleFilter}
-        responsibleFilter={responsibleFilter}
-        page={page}
-        pageSize={pageSize}
-        onPageChange={setPage}
-        onPageSizeChange={handlePageSizeChange}
-      />
+      {isLoading && (
+        <div className="flex items-center gap-2 rounded-lg bg-card p-4 shadow-sm border border-border">
+          <Spinner label="Cargando usuarios..." />
+          <span className="text-xs text-muted-foreground">Cargando…</span>
+        </div>
+      )}
 
-      {/* NewUserModal (ledger D.3) mounted here so the "Nuevo usuario" button has a
-          real destination. Its onCreateUser is left to the component's own mock
-          default: no users backend exists (no `users.py` router), and supplying a
-          fake handler from the page would only move the mock one layer up without
-          making anything more real. */}
-      <NewUserModal open={newUserOpen} onOpenChange={setNewUserOpen} />
+      {!isLoading && isError && (
+        <p role="alert" className="rounded-md bg-destructive/10 border border-destructive/30 p-3 text-sm text-destructive">
+          {forbidden
+            ? "No tenés permisos para ver esta sección. Pedile a un administrador que te otorgue acceso."
+            : "No pudimos cargar los usuarios. Intentá de nuevo más tarde."}
+        </p>
+      )}
+
+      {!isLoading && !isError && (
+        <UsersTableSection
+          users={users ?? []}
+          roleFilter={roleFilter}
+          page={page}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={handlePageSizeChange}
+        />
+      )}
+
+      <NewUserModal
+        open={newUserOpen}
+        onOpenChange={setNewUserOpen}
+        onCreateUser={handleCreateUser}
+      />
     </main>
   );
 }

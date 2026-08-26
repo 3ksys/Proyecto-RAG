@@ -46,7 +46,7 @@ rule. See that requirement, and design D4, for the reasoning — including why
 ``Action.DELETE`` is not merely inconsistent but actively wrong here: it is
 held only by ``ORG_ADMIN``/``PROJECT_MANAGER``
 (``application/services/rbac.py:25-31``) while RLS scopes every row to
-``owner_sub``, so an analyst/qa/viewer who created a conversation through
+``owner_user_id``, so an analyst/qa/viewer who created a conversation through
 ``POST /query`` would be left holding a permanently undeletable row —
 the exact inverse of what W2 wants.
 
@@ -79,8 +79,10 @@ from __future__ import annotations
 
 import logging
 import uuid
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from mobeats_kb.api.dependencies.rbac import require
@@ -94,8 +96,14 @@ from mobeats_kb.api.schemas.conversations import (
     ConversationTurnOut,
     ListConversationsResponse,
     RenameConversationRequest,
+    ShareConversationRequest,
+    ShareConversationResponse,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
+from mobeats_kb.application.services.permission_resolution import (
+    Grant,
+    resolve_effective_grants,
+)
 from mobeats_kb.application.services.rbac import Action
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
     PostgresConversationRepository,
@@ -110,6 +118,9 @@ from mobeats_kb.ports.conversation_repository_port import (
     ConversationVanishedError,
 )
 
+if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncConnection
+
 router = APIRouter()
 
 logger = logging.getLogger("mobeats_kb.conversations")
@@ -118,6 +129,21 @@ _NOT_FOUND = "Conversation not found."
 _TURN_COMMITTED_MID_DELETE = (
     "A turn committed to this conversation while the delete was in progress."
 )
+_RECIPIENT_LACKS_ACCESS = "The recipient does not have access to this collection."
+
+# R11 (design §7 S3b) — the SAME two queries `PostgresIdentityAdapter` runs on
+# every request (``_fetch_grants``/``_fetch_org_collections``), duplicated
+# here rather than reached into on that adapter's instance: this router talks
+# directly to the database for its own small queries already (module
+# docstring, same posture as ``api/routers/users.py``), and the private
+# leading-underscore methods on a DIFFERENT adapter are not this router's to
+# call. ``role_grants`` and ``projects`` are isolated by ORG ONLY (not by
+# person), so both read fine under the SHARER's already-set GUC — no GUC
+# switch needed for this check.
+_RECIPIENT_GRANTS_SQL = text(
+    "SELECT scope_type, collection_id, area_id, role FROM role_grants WHERE user_id = :user_id"
+)
+_ORG_COLLECTIONS_FOR_SHARE_SQL = text("SELECT id, area_id FROM projects WHERE org_id = :org_id")
 
 _AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     401: {"model": ProblemDetail, "description": "Not authenticated"},
@@ -229,7 +255,7 @@ async def list_conversations(
 
     Isolation is per person AND per project: two projects mean two disjoint lists
     for the same person. The person axis is enforced by the database (the policy
-    compares ``owner_sub`` against ``app.current_user_sub``), and the project axis
+    compares ``owner_user_id`` against ``app.current_user_id``), and the project axis
     by the WHERE clause plus the listing index.
 
     The ordering is maintained by the database, not by the client — a new turn
@@ -318,7 +344,7 @@ async def rename_conversation(
     ``Action.WRITE`` in this codebase gates changes to the project's SHARED
     knowledge: sources, generated documents. The title of your own conversation is
     not shared knowledge — nobody else can even see the conversation, because the
-    real boundary is ``owner_sub`` and the DATABASE enforces it through RLS, not
+    real boundary is ``owner_user_id`` and the DATABASE enforces it through RLS, not
     application code. Choosing ``Action.WRITE`` would leave a ``viewer`` holding
     conversations it is allowed to create (a viewer can query) and not allowed to
     title, which is an inconsistency with no security benefit: WRITE would not
@@ -380,7 +406,7 @@ async def delete_conversation(
     RBAC: ``Action.READ`` — see the module docstring's "ALL FOUR AUTHORIZE
     WITH ``Action.READ``" section. ``Action.DELETE`` is not viable here: it is
     held only by ``ORG_ADMIN``/``PROJECT_MANAGER``, while RLS scopes this row
-    to ``owner_sub``, so an analyst/qa/viewer would be left holding a
+    to ``owner_user_id``, so an analyst/qa/viewer would be left holding a
     permanently undeletable conversation.
 
     HARD DELETE, NOT SOFT (decided 2026-08-21): physically removes the row
@@ -436,7 +462,7 @@ async def delete_conversation(
     THE AUDIT LINE (design D6) — ONE ``logger.info``, AFTER THE COMMIT, ONLY
     ON SUCCESS. **This is a STATED ASSUMPTION, NOT A USER RULING**: adopted
     because adding a line later is trivial. Two caveats stay recorded, not
-    settled: the line cannot answer WHO — ``owner_sub`` is what would, and it
+    settled: the line cannot answer WHO — ``owner_user_id`` is what would, and it
     is barred from here for the SAME privacy reason it is barred from every
     projection, response and span (module docblock of
     ``ports/conversation_repository_port.py``); and a product persisting
@@ -488,3 +514,140 @@ async def delete_conversation(
         ref.turns_deleted,
     )
     return Response(status_code=204)
+
+
+async def _recipient_has_project_access(
+    conn: AsyncConnection, *, org_id: str, project_id: str, recipient_user_id: str
+) -> bool:
+    """R11 (design §7 S3b): does ``recipient_user_id``'s EFFECTIVE grant set include ``project_id``?
+
+    This is an AUTHORIZATION decision, not a form check — the FK
+    ``(project_id, org_id)`` on ``conversations`` is satisfied by ANY project
+    of the org, so without this the copy would be created without complaint
+    and the recipient would read a collection their grant never included
+    (privilege escalation, silent: a correct-looking 201 that leaks
+    knowledge). It is also the ONE check RLS cannot make on our behalf: the
+    RECIPIENT's own policy validates who OWNS a row after it exists, never
+    whether they DESERVED it.
+
+    Reuses ``resolve_effective_grants`` — the exact same pure resolution rule
+    identity resolution runs on every request — rather than re-deriving "does
+    this grant cover this collection" by hand. Read under the SHARER's
+    already-set GUC: ``role_grants`` and ``projects`` are isolated by ORG
+    ONLY, not by person, so this is an ordinary read of the sharer's own
+    organization's rows and needs no GUC switch.
+    """
+    grant_rows = (await conn.execute(_RECIPIENT_GRANTS_SQL, {"user_id": recipient_user_id})).all()
+    grants = tuple(
+        Grant(
+            scope_type=str(scope_type),
+            # Exactly one of collection_id/area_id is non-NULL per non-org row
+            # (role_grants_scope_shape) — same "pick whichever is set" pattern
+            # identity_adapter.py's _fetch_grants already uses.
+            scope_id=str(collection_id if collection_id is not None else area_id)
+            if collection_id is not None or area_id is not None
+            else None,
+            role=str(role),
+        )
+        for scope_type, collection_id, area_id, role in grant_rows
+    )
+
+    collection_rows = (await conn.execute(_ORG_COLLECTIONS_FOR_SHARE_SQL, {"org_id": org_id})).all()
+    all_collection_ids: list[str] = []
+    areas: dict[str, list[str]] = {}
+    for collection_id, area_id in collection_rows:
+        all_collection_ids.append(str(collection_id))
+        if area_id is not None:
+            areas.setdefault(str(area_id), []).append(str(collection_id))
+
+    effective = resolve_effective_grants(
+        grants=grants,
+        areas={area_id: tuple(ids) for area_id, ids in areas.items()},
+        all_collection_ids=tuple(all_collection_ids),
+    )
+    return project_id in effective
+
+
+@router.post(
+    "/projects/{project_id}/conversations/{conversation_id}/share",
+    status_code=201,
+    response_model=ShareConversationResponse,
+    summary="Copy one of the caller's own conversations to a recipient with collection access",
+    tags=["conversations"],
+    responses={
+        **_AUTH_AND_NOT_FOUND_RESPONSES,
+        403: {
+            "model": ProblemDetail,
+            "description": (
+                "Forbidden — the recipient's effective grant set does not include "
+                "this collection (R11)"
+            ),
+        },
+    },
+)
+async def share_conversation(
+    project_id: str,
+    conversation_id: str,
+    body: ShareConversationRequest,
+    claims: Claims = Depends(require(Action.READ)),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> ShareConversationResponse:
+    """Copy the caller's own conversation into a NEW one owned by the recipient (D10, §7 S3b).
+
+    ``Action.READ`` — same rule as the other four conversation routes (module
+    docstring's "ALL FOUR AUTHORIZE WITH Action.READ", now five): the
+    boundary that matters is ``owner_user_id`` under RLS, not a WRITE grant on
+    shared project knowledge.
+
+    THREE-STEP COMPOSITION, ALL INSIDE ONE TRANSACTION UNDER THE SHARER'S GUC:
+
+    1. ``find_own`` — is this conversation actually the CALLER's own, visible
+       under their policy? ``None`` means unknown or somebody else's, and
+       BOTH answer 404, never 403, for the standard existence-oracle reason
+       (see ``_canonical_conversation_id``'s neighbours above). Checked
+       FIRST, so a request for a foreign/unknown conversation always 404s
+       regardless of the recipient's access — the two checks below never run
+       for a conversation the caller could not see anyway.
+    2. ``_recipient_has_project_access`` (R11) — MUST run, and MUST reject
+       with 403 and write NOTHING, before any copy is attempted. This is the
+       check task 5.6's mutation targets.
+    3. ``repo.share_as_copy`` — the two-GUC-phase copy (R12: turn_index
+       preserved verbatim). See the port method's docstring for the full
+       mechanism.
+
+    ``copy_ref is None`` after step 3 is expected UNREACHABLE: step 1 just
+    confirmed visibility inside this SAME open transaction, and no COMMIT has
+    happened since — nothing could have removed the row. Mapped to 404
+    anyway rather than a 500, for the same reason ``delete_own`` translates
+    an unreachable FK violation instead of letting it surface as a paged
+    error.
+    """
+    canonical_id = _canonical_conversation_id(conversation_id)
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # the SHARER's GUC — phase 1 of the copy
+        repo = PostgresConversationRepository(conn)
+
+        owns = await repo.find_own(canonical_id, project_id)
+        if owns is None:
+            raise HTTPException(404, detail=_NOT_FOUND)
+
+        if not await _recipient_has_project_access(
+            conn,
+            org_id=claims.org_id,
+            project_id=project_id,
+            recipient_user_id=body.recipient_user_id,
+        ):
+            raise HTTPException(403, detail=_RECIPIENT_LACKS_ACCESS)
+
+        copy_ref = await repo.share_as_copy(
+            conversation_id=canonical_id,
+            project_id=project_id,
+            org_id=claims.org_id,
+            sharer_user_id=claims.sub,
+            recipient_user_id=body.recipient_user_id,
+        )
+
+    if copy_ref is None:
+        raise HTTPException(404, detail=_NOT_FOUND)
+    return ShareConversationResponse(id=copy_ref.id)

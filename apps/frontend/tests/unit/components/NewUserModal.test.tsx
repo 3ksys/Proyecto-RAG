@@ -3,7 +3,14 @@
  *
  * Figma migration ledger D.3 ("Nuevo usuario - modal", frame 943:23543). See
  * components/organisms/NewUserModal.tsx for the documented state contract
- * (pristine/dirty/submitting/error) and the mock-only rationale.
+ * (pristine/dirty/submitting/error) and the real `POST /users` wiring.
+ *
+ * CORRECTION (identity-authz-and-areas, task 5.9): the "Nombre" field and the
+ * "Activo" switch are REMOVED — `POST /users`'s `CreateUserRequest` accepts
+ * ONLY `{email, role}` (`types/api.ts`'s own docstring: `display_name` is
+ * derived server-side, a created user is always `status: "pending"`). Submit
+ * is now gated on both fields being filled — an empty/no-role submission to
+ * the real endpoint would just be a wasted round trip to a guaranteed 422.
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -37,39 +44,42 @@ describe("NewUserModal — visibility", () => {
 });
 
 describe("NewUserModal — pristine state", () => {
-  it("test_new_user_modal_pristine_fields_are_empty_and_role_unselected", () => {
+  it("test_new_user_modal_pristine_email_is_empty_and_role_unselected", () => {
     render(<NewUserModal open onOpenChange={vi.fn()} />);
 
-    expect(screen.getByLabelText("Nombre")).toHaveValue("");
     expect(screen.getByLabelText("Email")).toHaveValue("");
     expect(screen.getByRole("combobox", { name: "Rol" })).toHaveValue("");
   });
 
-  it("test_new_user_modal_pristine_switch_defaults_on", () => {
+  it("test_new_user_modal_renders_the_pending_until_first_login_note: the UI must not imply the account is ready to use", () => {
     render(<NewUserModal open onOpenChange={vi.fn()} />);
 
-    expect(screen.getByRole("switch", { name: "Activo" })).toHaveAttribute(
-      "aria-checked",
-      "true"
-    );
+    expect(
+      screen.getByText(/se crea como pendiente/i)
+    ).toBeInTheDocument();
   });
 
-  it("test_new_user_modal_submit_is_enabled_with_no_fields_filled", () => {
+  it("test_new_user_modal_no_longer_renders_a_nombre_field_or_an_activo_switch", () => {
     render(<NewUserModal open onOpenChange={vi.fn()} />);
 
-    expect(screen.getByTestId("new-user-modal-submit-btn")).not.toBeDisabled();
+    expect(screen.queryByLabelText("Nombre")).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Activo" })).not.toBeInTheDocument();
+  });
+
+  it("test_new_user_modal_submit_is_disabled_with_no_fields_filled", () => {
+    render(<NewUserModal open onOpenChange={vi.fn()} />);
+
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toBeDisabled();
   });
 });
 
 describe("NewUserModal — dirty state (fields edited)", () => {
-  it("test_new_user_modal_typing_updates_nombre_and_email", async () => {
+  it("test_new_user_modal_typing_updates_email", async () => {
     const user = userEvent.setup();
     render(<NewUserModal open onOpenChange={vi.fn()} />);
 
-    await user.type(screen.getByLabelText("Nombre"), "Ana Pérez");
     await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
 
-    expect(screen.getByLabelText("Nombre")).toHaveValue("Ana Pérez");
     expect(screen.getByLabelText("Email")).toHaveValue("ana.perez@tekiio.com");
   });
 
@@ -82,16 +92,23 @@ describe("NewUserModal — dirty state (fields edited)", () => {
     expect(screen.getByRole("combobox", { name: "Rol" })).toHaveValue("qa");
   });
 
-  it("test_new_user_modal_toggling_the_switch_updates_its_state", async () => {
+  it("test_new_user_modal_submit_stays_disabled_with_only_email_filled", async () => {
     const user = userEvent.setup();
     render(<NewUserModal open onOpenChange={vi.fn()} />);
 
-    await user.click(screen.getByRole("switch", { name: "Activo" }));
+    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
 
-    expect(screen.getByRole("switch", { name: "Activo" })).toHaveAttribute(
-      "aria-checked",
-      "false"
-    );
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toBeDisabled();
+  });
+
+  it("test_new_user_modal_submit_enables_once_email_and_role_are_both_filled", async () => {
+    const user = userEvent.setup();
+    render(<NewUserModal open onOpenChange={vi.fn()} />);
+
+    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
+
+    expect(screen.getByTestId("new-user-modal-submit-btn")).not.toBeDisabled();
   });
 });
 
@@ -102,6 +119,8 @@ describe("NewUserModal — submitting state", () => {
     const onCreateUser = vi.fn().mockReturnValue(promise);
     render(<NewUserModal open onOpenChange={vi.fn()} onCreateUser={onCreateUser} />);
 
+    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     const submitBtn = screen.getByTestId("new-user-modal-submit-btn");
@@ -114,22 +133,19 @@ describe("NewUserModal — submitting state", () => {
     await waitFor(() => expect(submitBtn).not.toBeDisabled());
   });
 
-  it("test_new_user_modal_submit_calls_on_create_user_with_the_form_values", async () => {
+  it("test_new_user_modal_submit_calls_on_create_user_with_exactly_email_and_role", async () => {
     const user = userEvent.setup();
     const onCreateUser = vi.fn().mockResolvedValue(undefined);
     render(<NewUserModal open onOpenChange={vi.fn()} onCreateUser={onCreateUser} />);
 
-    await user.type(screen.getByLabelText("Nombre"), "Ana Pérez");
     await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
     await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     await waitFor(() =>
       expect(onCreateUser).toHaveBeenCalledWith({
-        name: "Ana Pérez",
         email: "ana.perez@tekiio.com",
         role: "qa",
-        active: true,
       })
     );
   });
@@ -142,6 +158,8 @@ describe("NewUserModal — success closes the modal", () => {
     const onCreateUser = vi.fn().mockResolvedValue(undefined);
     render(<NewUserModal open onOpenChange={onOpenChange} onCreateUser={onCreateUser} />);
 
+    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
@@ -156,11 +174,13 @@ describe("NewUserModal — error state", () => {
     const onCreateUser = vi.fn().mockReturnValue(promise);
     render(<NewUserModal open onOpenChange={onOpenChange} onCreateUser={onCreateUser} />);
 
+    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
-    reject(new Error("No se pudo crear el usuario custom"));
+    reject(new Error("Ya existe un usuario con ese email."));
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("No se pudo crear el usuario custom");
+    expect(alert).toHaveTextContent("Ya existe un usuario con ese email.");
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
     expect(screen.getByTestId("new-user-modal-submit-btn")).not.toBeDisabled();
     expect(screen.getByRole("button", { name: /cancelar/i })).not.toBeDisabled();
@@ -171,6 +191,8 @@ describe("NewUserModal — error state", () => {
     const onCreateUser = vi.fn().mockRejectedValue("network down");
     render(<NewUserModal open onOpenChange={vi.fn()} onCreateUser={onCreateUser} />);
 
+    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     const alert = await screen.findByRole("alert");
@@ -200,14 +222,15 @@ describe("NewUserModal — reopening resets to pristine", () => {
       <NewUserModal open onOpenChange={vi.fn()} onCreateUser={onCreateUser} />
     );
 
-    await user.type(screen.getByLabelText("Nombre"), "Ana Pérez");
+    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
     await screen.findByRole("alert");
 
     rerender(<NewUserModal open={false} onOpenChange={vi.fn()} onCreateUser={onCreateUser} />);
     rerender(<NewUserModal open onOpenChange={vi.fn()} onCreateUser={onCreateUser} />);
 
-    expect(screen.getByLabelText("Nombre")).toHaveValue("");
+    expect(screen.getByLabelText("Email")).toHaveValue("");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
@@ -218,6 +241,8 @@ describe("NewUserModal — default onCreateUser (runtime harness, no injected mo
     const onOpenChange = vi.fn();
     render(<NewUserModal open onOpenChange={onOpenChange} />);
 
+    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
+    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));

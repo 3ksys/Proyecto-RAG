@@ -36,16 +36,25 @@ def _enable_otel(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_install_auto_instrumentation_calls_all_four_instrumentors(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """configure_otel llama a los 4 instrumentors exactamente una vez.
+    """configure_otel instala los 4 instrumentors, SQLAlchemy sobre LOS DOS engines.
 
     Los 4 son: SQLAlchemy, Redis, httpx y aiohttp-client (captura OpenSearch,
     ya que AsyncOpenSearch usa aiohttp como transporte por defecto — AD-B7-5).
+
+    RESI-001: el de SQLAlchemy se llama DOS veces, una por engine, y este test
+    asserta CUÁL engine recibió cada llamada — no un conteo. Un `call_count == 2`
+    pasaría con el mismo engine instrumentado dos veces, que es exactamente el
+    bug (el engine de identidad sin instrumentar) disfrazado de arreglo. Los dos
+    mocks de engine son objetos DISTINTOS a propósito para que la aserción
+    discrimine.
     """
     _enable_otel(monkeypatch)
     from mobeats_kb.api.telemetry import configure_otel
 
     mock_engine = MagicMock()
-    mock_engine.sync_engine = MagicMock()
+    mock_engine.sync_engine = MagicMock(name="app_sync_engine")
+    mock_identity_engine = MagicMock()
+    mock_identity_engine.sync_engine = MagicMock(name="identity_sync_engine")
 
     with (
         patch("mobeats_kb.api.telemetry.trace"),
@@ -54,6 +63,10 @@ def test_install_auto_instrumentation_calls_all_four_instrumentors(
         patch(
             "mobeats_kb.infrastructure.persistence.postgres.session.get_engine",
             return_value=mock_engine,
+        ),
+        patch(
+            "mobeats_kb.infrastructure.persistence.postgres.identity_session.get_identity_engine",
+            return_value=mock_identity_engine,
         ),
         patch("opentelemetry.instrumentation.sqlalchemy.SQLAlchemyInstrumentor") as mock_sql,
         patch("opentelemetry.instrumentation.redis.RedisInstrumentor") as mock_redis,
@@ -64,10 +77,15 @@ def test_install_auto_instrumentation_calls_all_four_instrumentors(
     ):
         configure_otel(app=None)
 
-    mock_sql.return_value.instrument.assert_called_once()
-    # Verifica que se pasó el sync_engine
-    call_kwargs = mock_sql.return_value.instrument.call_args
-    assert "engine" in call_kwargs.kwargs or (call_kwargs.args and call_kwargs.args[0] is not None)
+    instrumented = [
+        call.kwargs.get("engine") for call in mock_sql.return_value.instrument.call_args_list
+    ]
+    assert instrumented == [mock_engine.sync_engine, mock_identity_engine.sync_engine], (
+        "SQLAlchemyInstrumentor MUST be given BOTH sync engines: the `mobeats_app` one "
+        "and the `mobeats_identity` one. The identity engine serves step (A) of identity "
+        "resolution, which runs on EVERY protected request — leaving it out means that "
+        f"query emits no span at all. Got: {instrumented!r}"
+    )
 
     mock_redis.return_value.instrument.assert_called_once()
     mock_httpx.return_value.instrument.assert_called_once()
@@ -91,6 +109,10 @@ def test_asyncpg_instrumentor_is_never_installed(
         patch("mobeats_kb.api.telemetry.FastAPIInstrumentor"),
         patch(
             "mobeats_kb.infrastructure.persistence.postgres.session.get_engine",
+            return_value=mock_engine,
+        ),
+        patch(
+            "mobeats_kb.infrastructure.persistence.postgres.identity_session.get_identity_engine",
             return_value=mock_engine,
         ),
         patch("opentelemetry.instrumentation.sqlalchemy.SQLAlchemyInstrumentor"),

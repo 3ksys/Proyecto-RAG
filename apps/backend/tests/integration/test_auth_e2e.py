@@ -7,8 +7,6 @@ business logic — behind protected endpoints and drives it with ``TestClient``:
       -> get_current_claims (api/middleware/auth.py)   # Bearer extraction
       -> OIDCAuthAdapter.verify_token (REAL)            # RS256 + iss/aud/exp/nbf
            -> fake JWKS via pytest-httpx                # the test public key
-           -> ValkeyBlacklistAdapter.is_revoked (REAL)  # fakeredis (or a raising
-                                                        # client for fail-closed)
       -> request.state.claims injected
       -> RbacService.authorize (REAL — application/services/rbac.py)
            -> membership (project_ids) + role×action matrix
@@ -19,16 +17,22 @@ REAL adapter join on the wire, but its endpoint has NO RBAC. Here the endpoint
 combines ``get_current_claims`` WITH the REAL ``RbacService``, so the 403 cases
 come from the genuine permission matrix / membership check — never a mock.
 
+identity-authz-and-areas §5: the blacklist substitution this file used to
+describe (fakeredis + a raising client for the fail-closed scenario) is GONE —
+``ValkeyBlacklistAdapter``/``AuthPort.revoke``/``POST /auth/logout`` were
+retired (Google ID tokens carry no ``jti``, and Google publishes no
+``end_session_endpoint``). Revocation is now Postgres-side
+(``users.status``/``users.tokens_valid_from``), covered end-to-end by
+``test_identity_provisioning.py`` — this file's job stays scoped to
+signature/claim verification + the REAL RBAC matrix.
+
 Substitutions (design §8.3 — minimal real subset, no Keycloak, no Docker):
 - JWKS download intercepted by ``pytest-httpx`` serving the test public key.
 - Tokens signed by ``make_jwt_token`` (real RSA key) — valid AND malicious.
-- Valkey is ``fakeredis`` (async); the fail-closed case swaps in a client that
-  raises ``ConnectionError`` on reads, so the adapter's fail-closed contract is
-  exercised over HTTP, ending in a 401 (NOT 200, NOT 503).
 
-Traces to spec ``auth-integration-tests`` (all 7 deliverable scenarios) +
-``oidc-jwks-validation`` §audience + ``jwt-revocation`` §fail-closed; design §0
-(7-step end-to-end contract) + the canonical audience note (``mobeats-backend``).
+Traces to spec ``auth-integration-tests`` (deliverable scenarios) +
+``oidc-jwks-validation`` §audience; design §0 (7-step end-to-end contract) +
+the canonical audience note (``mobeats-backend``).
 """
 
 from __future__ import annotations
@@ -38,30 +42,27 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 import pytest
-from fakeredis import aioredis as fake_aioredis
 from fastapi import Depends, FastAPI, Request, status
 from fastapi.testclient import TestClient
-from redis.exceptions import ConnectionError as RedisConnectionError
 
-from mobeats_kb.api.dependencies import get_auth_port, get_settings
+from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, get_settings
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.middleware.auth import get_current_claims
-from mobeats_kb.api.routers import auth as auth_router
 from mobeats_kb.application.services.rbac import Action, RbacService
 from mobeats_kb.domain.value_objects.ids import ProjectId
 from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
-from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
-    ValkeyBlacklistAdapter,
-)
 from mobeats_kb.ports.auth_port import Claims
 
 # DEFAULT_JWKS_URI / DEFAULT_KID from conftest — fake_jwks serves the test public
 # key at this URI, and make_jwt_token stamps this kid by default.
-from tests.conftest import DEFAULT_JWKS_URI
+from tests.conftest import DEFAULT_JWKS_URI, make_legacy_token_identity_override
 
 # Canonical project values — MUST match the realm clientId / config audience.
 _AUDIENCE = "mobeats-backend"
 _ISSUER = "https://idp.test/realms/mobeats"
+# identity-authz-and-areas §5: the Workspace domain every token in this file
+# carries via `hd`, matching the `google_workspace_hd` _build_adapter wires.
+_GOOGLE_WORKSPACE_HD = "mobeats.io"
 
 # pytest-httpx: some cases reject BEFORE fetching the JWKS (e.g. no header), so
 # the registered JWKS response is intentionally allowed to go unconsumed.
@@ -111,45 +112,9 @@ def _claims_payload(
         "exp": now + exp_offset,
         "iat": now,
         "nbf": now - 10,
+        "email_verified": True,
+        "hd": _GOOGLE_WORKSPACE_HD,
     }
-
-
-# --------------------------------------------------------------------------- #
-# Blacklist fixtures — one healthy (fakeredis), one that fails closed         #
-# --------------------------------------------------------------------------- #
-
-
-class _RaisingRedis:
-    """Fake Valkey whose every operation raises — drives the fail-closed path.
-
-    Mirrors the unit-test fake (``test_valkey_blacklist.py``): the adapter MUST
-    translate the failure to ``BlacklistUnavailableError`` (a subclass of
-    ``AuthError``), which the exception handler maps to 401 — never a fail-open
-    200, never a 503.
-    """
-
-    async def exists(self, *args: object, **kwargs: object) -> int:
-        raise RedisConnectionError("connection refused")
-
-    async def set(self, *args: object, **kwargs: object) -> None:
-        raise RedisConnectionError("connection refused")
-
-
-@pytest.fixture
-def fake_blacklist() -> tuple[ValkeyBlacklistAdapter, fake_aioredis.FakeRedis]:
-    """A REAL ValkeyBlacklistAdapter backed by fakeredis (EXISTS/is_revoked work).
-
-    Returns the adapter AND the raw client so a test can revoke a jti through the
-    adapter (``revoke`` flow) or pre-seed a key directly.
-    """
-    client: fake_aioredis.FakeRedis = fake_aioredis.FakeRedis(decode_responses=True)
-    return ValkeyBlacklistAdapter(redis=client), client
-
-
-@pytest.fixture
-def down_blacklist() -> ValkeyBlacklistAdapter:
-    """A REAL adapter wired to a Valkey client that raises on every op (down)."""
-    return ValkeyBlacklistAdapter(redis=_RaisingRedis())
 
 
 # --------------------------------------------------------------------------- #
@@ -175,14 +140,18 @@ def oidc_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
-def _build_adapter(blacklist: ValkeyBlacklistAdapter) -> OIDCAuthAdapter:
-    """Build the REAL OIDCAuthAdapter from the (repointed) Settings."""
+def _build_adapter() -> OIDCAuthAdapter:
+    """Build the REAL OIDCAuthAdapter from the (repointed) Settings.
+
+    identity-authz-and-areas §5: no blacklist wiring anymore — revocation is
+    Postgres-side now (see module docstring).
+    """
     settings = get_settings()
     return OIDCAuthAdapter(
         issuer=settings.oidc_issuer,
         audience=settings.oidc_audience,
         jwks_uri=settings.oidc_jwks_uri,
-        blacklist=blacklist,
+        google_workspace_hd=_GOOGLE_WORKSPACE_HD,
     )
 
 
@@ -252,15 +221,14 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
         state_claims: Claims = request.state.claims
         return {"sub": state_claims.sub, "action": Action.ADMIN}
 
-    # El /logout ya NO se define acá: se monta el router de PRODUCCIÓN, así estos
-    # tests ejercitan el endpoint real (POST /auth/logout) en vez de una copia de
-    # scaffolding que podía driftear del comportamiento verdadero. El router usa
-    # Depends(get_auth_port), que resuelve al override de abajo — el mismo adapter,
-    # así fakeredis sigue en el único event loop del TestClient.
-    test_app.include_router(auth_router.router)
+    # identity-authz-and-areas §5: POST /auth/logout retired (no more router to
+    # include here) — Google publishes no end_session_endpoint and its ID
+    # tokens carry no jti, so server-side logout via a jti-keyed blacklist
+    # cannot exist. Logout is client-side only now.
 
     # Override get_auth_port to return the REAL adapter (NOT a mock).
     test_app.dependency_overrides[get_auth_port] = lambda: adapter
+    test_app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     return test_app
 
 
@@ -268,24 +236,9 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
 def client(
     oidc_settings_env: None,
     fake_jwks: dict[str, Any],
-    fake_blacklist: tuple[ValkeyBlacklistAdapter, fake_aioredis.FakeRedis],
 ) -> Iterator[TestClient]:
-    """TestClient over the app with a HEALTHY (fakeredis) blacklist."""
-    blacklist, _ = fake_blacklist
-    app = _build_app(_build_adapter(blacklist))
-    with TestClient(app, raise_server_exceptions=False) as test_client:
-        yield test_client
-    app.dependency_overrides.clear()
-
-
-@pytest.fixture
-def client_valkey_down(
-    oidc_settings_env: None,
-    fake_jwks: dict[str, Any],
-    down_blacklist: ValkeyBlacklistAdapter,
-) -> Iterator[TestClient]:
-    """TestClient over the app with a DOWN blacklist (reads raise)."""
-    app = _build_app(_build_adapter(down_blacklist))
+    """TestClient over the app with the REAL adapter (no blacklist to wire)."""
+    app = _build_app(_build_adapter())
     with TestClient(app, raise_server_exceptions=False) as test_client:
         yield test_client
     app.dependency_overrides.clear()
@@ -336,15 +289,13 @@ async def test_fixture_token_verifiable(
     make_jwt_token: Callable[..., str],
     fake_jwks: dict[str, Any],
     oidc_settings_env: None,
-    fake_blacklist: tuple[ValkeyBlacklistAdapter, fake_aioredis.FakeRedis],
 ) -> None:
     """The test fixture's token verifies against the REAL adapter → Claims.
 
     Moved here from Fase 0 (the adapter did not exist then). Exercises
     ``OIDCAuthAdapter.verify_token`` directly with the fixture-signed token.
     """
-    blacklist, _ = fake_blacklist
-    adapter = _build_adapter(blacklist)
+    adapter = _build_adapter()
     token = make_jwt_token(_claims_payload())
 
     claims = await adapter.verify_token(token)
@@ -390,55 +341,15 @@ def test_expired_token_returns_401(client: TestClient, make_jwt_token: Callable[
     assert "Traceback" not in str(body)
 
 
-# --------------------------------------------------------------------------- #
-# Scenario: revoked token (jti in blacklist via revoke) → 401                 #
-# --------------------------------------------------------------------------- #
-
-
-def test_revoked_token_returns_401(client: TestClient, make_jwt_token: Callable[..., str]) -> None:
-    """The logout flow invalidates a token: the SAME token is 200 before logout
-    and 401 after it.
-
-    Asserting the 200→401 DELTA on a single token isolates the cause to the
-    revocation alone — a bare 401 could be a 401 for the WRONG reason (e.g. a
-    silently-broken signature). Logout goes over the wire through the REAL
-    AuthPort.revoke → blacklist.add (the real POST /auth/logout endpoint), so revoke and the
-    later is_revoked share fakeredis on the TestClient's single event loop; the
-    next request hits is_revoked → 401."""
-    token = make_jwt_token(_claims_payload(jti="jti-revoked"))
-
-    # 1. Same token, NOT yet revoked → 200 (proves the token is otherwise valid).
-    before = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
-    assert before.status_code == 200
-
-    # 2. Logout over HTTP: the REAL adapter.revoke → blacklist.add runs server-side.
-    logout = client.post("/auth/logout", headers=_auth(token))
-    assert logout.status_code == 204  # el endpoint real devuelve 204 No Content
-
-    # 3. Same token, now revoked → 401. The ONLY variable changed was the revoke.
-    after = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
-
-    assert after.status_code == 401
-    assert after.headers.get("WWW-Authenticate") == "Bearer"
-
-
-def test_logout_fail_closed_when_valkey_down_returns_401(
-    client_valkey_down: TestClient, make_jwt_token: Callable[..., str]
-) -> None:
-    """Logout with a DOWN blacklist must fail-closed: the blacklist ``add`` raises
-    BlacklistUnavailableError → 401, NEVER a silent 200 that drops the revocation.
-
-    Note: the 401 surfaces because verify_token already fails-closed on is_revoked
-    (the read path raises before revoke is reached) — so the caller never gets a
-    misleading 'logout succeeded'. Either way the logout flow does NOT fail-OPEN.
-    Exercises the ``_RaisingRedis.set`` write path that the read-only fail-closed
-    test never reaches."""
-    token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client_valkey_down.post("/auth/logout", headers=_auth(token))
-
-    assert response.status_code == 401
-    assert response.status_code not in (200, 503)
-    assert response.headers.get("WWW-Authenticate") == "Bearer"
+# identity-authz-and-areas §5: the "revoked token / logout invalidates it"
+# scenario that used to live here was removed along with POST /auth/logout —
+# Google publishes no end_session_endpoint and its ID tokens carry no jti, so
+# a jti-keyed blacklist has nothing to key on. The equivalent revocation
+# property (deactivating a person / bumping tokens_valid_from blocks their
+# NEXT request) is covered end-to-end in test_identity_provisioning.py
+# (test_deactivating_user_blocks_next_request_without_logout,
+# test_tokens_valid_from_invalidates_older_iat_tokens) — this file stays
+# scoped to signature/claim verification + the REAL RBAC matrix.
 
 
 # --------------------------------------------------------------------------- #
@@ -522,47 +433,14 @@ def test_non_member_project_returns_403(
     assert _TEST_PROJ_B not in detail, "Project UUID B leaked in 403 detail"
 
 
-# --------------------------------------------------------------------------- #
-# Scenario: Valkey down → 401 fail-closed (NOT 200, NOT 503)                   #
-# --------------------------------------------------------------------------- #
-
-
-def test_valkey_down_fail_closed_returns_401(
-    client_valkey_down: TestClient, make_jwt_token: Callable[..., str]
-) -> None:
-    """A token that would be a 200 normally → 401 when the blacklist is down.
-
-    The blacklist read raises ConnectionError → BlacklistUnavailableError
-    (AuthError) → 401. NEVER fail-open (200) and NEVER 503.
-    """
-    token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client_valkey_down.get(
-        f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token)
-    )
-
-    assert response.status_code == 401
-    assert response.status_code not in (200, 503)
-    assert response.headers.get("WWW-Authenticate") == "Bearer"
-
-
-def test_valkey_down_fail_closed_on_write_returns_401(
-    client_valkey_down: TestClient, make_jwt_token: Callable[..., str]
-) -> None:
-    """Fail-closed is enforced on EVERY verb, not just READ: a WRITE the matrix
-    would normally allow (analyst) → 401 when the blacklist is down.
-
-    Differentiated from the READ case (which was a pure clone before): the
-    blacklist is consulted in verify_token on every request regardless of the
-    HTTP method, so the fail-closed contract must hold for state-changing verbs
-    too — a down blacklist must NOT fail-OPEN into an accepted write."""
-    token = make_jwt_token(_claims_payload(role="analyst"))
-    response = client_valkey_down.post(
-        f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token)
-    )
-
-    assert response.status_code == 401
-    assert response.status_code not in (200, 503)
-    assert response.headers.get("WWW-Authenticate") == "Bearer"
+# identity-authz-and-areas §5: the "Valkey down -> fail-closed" scenarios
+# that used to live here were removed along with the blacklist itself — there
+# is no more Valkey dependency in the auth path to fail closed on. The
+# equivalent fail-closed property now lives at the Postgres identity
+# resolution boundary (design §5: "si Postgres no responde ... propaga y da
+# 401"), which has no analogous fakeable-down-client test in this suite yet
+# (tracked as an open gap, not silently dropped — see this batch's apply
+# report).
 
 
 # --------------------------------------------------------------------------- #
@@ -734,6 +612,8 @@ def test_role_scoped_to_requested_project_e2e(
         "exp": now + 3600,
         "iat": now,
         "nbf": now - 10,
+        "email_verified": True,
+        "hd": _GOOGLE_WORKSPACE_HD,
     }
     token = make_jwt_token(payload)
 
@@ -763,27 +643,10 @@ def test_role_scoped_to_requested_project_e2e(
     assert allowed.json()["action"] == Action.WRITE
 
 
-# --------------------------------------------------------------------------- #
-# Scenario: token missing the jti claim → 401 (jti is the revocation anchor)   #
-# --------------------------------------------------------------------------- #
-
-
-def test_token_missing_jti_returns_401(
-    client: TestClient, make_jwt_token: Callable[..., str]
-) -> None:
-    """A signature-valid token with NO ``jti`` → 401, before any RBAC.
-
-    ``jti`` is required (oidc_adapter ``_REQUIRED_STANDARD_CLAIMS`` + ``_build_claims``)
-    and is the anchor of revocation — without it there is no logout/blacklist key.
-    A token that omits it must be rejected at the verifier, not silently accepted
-    with an empty jti."""
-    payload = _claims_payload(role="analyst")
-    del payload["jti"]
-    token = make_jwt_token(payload)
-    response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
-
-    assert response.status_code == 401
-    assert response.headers.get("WWW-Authenticate") == "Bearer"
+# identity-authz-and-areas §5: "token missing jti -> 401" INVERTED — jti is
+# no longer a required claim at all (Google ID tokens never carry one). See
+# tests/unit/test_oidc_adapter.py::test_missing_jti_no_longer_rejected_and_defaults_to_empty_string
+# for the adapter-level positive coverage of the new contract.
 
 
 # --------------------------------------------------------------------------- #

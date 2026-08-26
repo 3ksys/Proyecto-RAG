@@ -59,15 +59,9 @@ vi.mock("@/lib/api/useRenameConversation", () => ({
 import AppLayout from "@/app/(app)/layout";
 import HomePage from "@/app/(app)/page";
 
-const VALID_JWT = makeJwt({
-  sub: "u-1",
-  org_id: "org-1",
-  project_ids: ["p-1"],
-  roles_json: JSON.stringify({ "p-1": "analyst" }),
-  name: "Mara",
-  jti: "jti-xyz",
-  exp: 9999999999,
-});
+// Identity-only — org_id/project_ids/roles now come from GET /me (resolved inside
+// setSession), not the JWT. Only used below to seed `accessToken` directly.
+const VALID_JWT = makeJwt({ sub: "u-1", name: "Mara", jti: "jti-xyz", exp: 9999999999 });
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -83,7 +77,21 @@ describe("app/(app)/page — inicio at /", () => {
   // Scenario: la visita autenticada a / renderiza la pantalla de inicio
   // _Verificacion vitest:_ test_root_route_renders_inicio_not_redirect
   it("test_root_route_renders_inicio_not_redirect", () => {
-    authStore.getState().setSession(VALID_JWT);
+    // Seeded directly (not via setSession, now async/GET-/me-backed) — this test
+    // exercises rendering once 'authed', not the auth resolution flow.
+    authStore.setState({
+      accessToken: VALID_JWT,
+      status: "authed",
+      claims: {
+        sub: "u-1",
+        org_id: "org-1",
+        project_ids: ["p-1"],
+        roles: { "p-1": "analyst" },
+        jti: "jti-xyz",
+        exp: 9999999999,
+        name: "Mara",
+      },
+    });
 
     render(
       <AppLayout>

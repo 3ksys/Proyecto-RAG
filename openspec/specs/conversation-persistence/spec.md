@@ -9,7 +9,7 @@
 >
 > **Resolución del question round de la propuesta (§Proposal question round), aplicada acá:**
 > - **Q2 — alcance del aislamiento: por persona Y por proyecto.** Dos proyectos ⇒ dos listas para la
->   misma persona. Fija el índice `(org_id, owner_sub, project_id, updated_at DESC)`.
+>   misma persona. Fija el índice `(org_id, owner_user_id, project_id, updated_at DESC)`.
 > - **Q3 — pérdida de datos en el rollback: aceptada y declarada.** `downgrade()` NO vuelca a CSV.
 >   Razón: la capacidad es nueva y no hay dato previo que preservar; un volcado agregaría superficie
 >   real de DDL/DML a la migración y a su test de reversibilidad por valor cero.
@@ -184,22 +184,15 @@ declarativos de SQLAlchemy — no existe ninguno en el repo y `env.py:46` mantie
 ### Requirement: proyecciones-frozen-angostas-sin-exponer-identidad-ni-transcripcion
 
 Las lecturas del puerto MUST devolver **dataclasses frozen angostas de proyección**, nunca la
-entidad. La angostura no es estilo: es precedente de seguridad vivo — `ActiveSourceRef` omite
-`config` a propósito porque puede llevar un `api_key`
-(`test_failed_source_row_carries_error_at_index5_and_hides_config_api_key`).
+entidad. Aplicado a una conversación, la proyección de listado MUST exponer exactamente `id`,
+`title`, `updated_at` y `message_count`, y MUST NOT exponer `owner_user_id` (el identificador de
+usuario de la KB; publicarlo en un listado no tiene necesidad de producto), `org_id`, ni
+`question`/`answer`. La proyección de detalle MUST exponer el turno y MUST NOT exponer
+`owner_user_id` ni `org_id` tampoco.
 
-Aplicado a una conversación, la proyección de listado MUST exponer exactamente `id`, `title`,
-`updated_at` y `message_count`, y MUST NOT exponer:
-
-| Campo excluido | Por qué |
-|---|---|
-| `owner_sub` | Es el identificador de sujeto del IdP: identifica a una persona a través de sistemas. Publicarlo en un payload de listado convierte una identidad interna en dato visible por el cliente sin ninguna necesidad de producto — la UI no filtra por dueño, no puede ver lo ajeno |
-| `org_id` | Identificador de tenant. El mismo criterio que ya fija `contrato-completo-post-query-json-schema`: viene del claim, no vuelve en la respuesta |
-| `question` / `answer` | El listado necesita el título, no la transcripción. Devolver los cuerpos pondría el contenido completo de todas las conversaciones en la respuesta de una lista |
-
-La proyección de detalle MUST exponer el turno (`id`, `turn_index`, `question`, `answer`,
-`confidence`, `retrieval_agreement`, `sources`, `usage`, `created_at`) y MUST NOT exponer `owner_sub`
-ni `org_id` tampoco.
+(Previamente: la columna excluida se llamaba `owner_sub` y se describía como "identificador de
+sujeto del IdP". Tras D9, la columna guarda el id de usuario de la KB — el nombre y la razón de
+exclusión cambian, la exclusión en sí no.)
 
 #### Scenario: la proyección de listado expone exactamente cuatro campos
 
@@ -208,12 +201,12 @@ ni `org_id` tampoco.
 - **THEN** el conjunto es exactamente `{id, title, updated_at, message_count}`
 - _Verificación pytest:_ `test_conversation_list_item_exposes_only_id_title_updated_at_message_count`
 
-#### Scenario: ninguna proyección expone owner_sub ni org_id
+#### Scenario: ninguna proyección expone owner_user_id ni org_id
 
 - **GIVEN** todas las dataclasses de proyección del puerto de conversación
 - **WHEN** se enumeran sus campos
-- **THEN** ninguna declara `owner_sub` ni `org_id`
-- _Verificación pytest:_ `test_conversation_projections_never_expose_owner_sub_or_org_id`
+- **THEN** ninguna declara `owner_user_id` ni `org_id`
+- _Verificación pytest:_ `test_conversation_projections_never_expose_owner_user_id_or_org_id`
 
 #### Scenario: las proyecciones son inmutables
 
@@ -226,87 +219,51 @@ ni `org_id` tampoco.
 
 ### Requirement: dos-tablas-con-rls-de-dos-ejes-en-la-misma-migracion
 
-La migración `f7a8b9c0d1e2` (`down_revision = "e6f7a8b9c0d1"`) MUST crear `conversations` y
-`conversation_messages` siguiendo la receta de RLS de `20260605_0001_b3c4d5e6f7a8`, en ese orden:
-`CREATE TABLE` con `org_id uuid NOT NULL REFERENCES orgs(id)`; las constraints de cierre; `GRANT
-SELECT, INSERT, UPDATE ON <tabla> TO mobeats_app` — sin `DELETE` en esta migración (ver nota
-histórica abajo); luego `ENABLE` **y** `FORCE ROW LEVEL SECURITY` en las **dos** tablas; y
-**una política por tabla** con `USING` y `WITH CHECK` idénticos.
+La migración de S1 MUST renombrar `conversations.owner_user_id` a `owner_user_id` y las dos políticas
+MUST comparar contra `app.current_user_id` en vez de `app.current_user_id`, con el mismo `NULLIF`.
+`conversation_messages` MUST llevar `owner_user_id text NOT NULL` desnormalizado.
+`conversations` MUST llevar `CHECK (owner_user_id <> '')` y el índice
+`(org_id, owner_user_id, project_id, updated_at DESC)`.
 
-**Nota histórica — por qué el grant empezó angosto.** `f7a8b9c0d1e2` omitió `DELETE` a propósito: el
-borrado de conversaciones estaba fuera de alcance con una decisión de producto abierta (soft contra
-hard), y que PostgreSQL rechazara el statement era una garantía más fuerte que una convención. Su
-propia cláusula de escape decía que "cuando el borrado entre en alcance, el `GRANT` se amplía en la
-migración de ese lote, no antes", que es exactamente lo que hizo `a8b9c0d1e2f3` una vez tomada la
-decisión de producto (**borrado DURO**, 2026-08-21). Esto es **historia, no normativa vigente**: ningún
-requirement de este corpus exige ya la ausencia de `DELETE`.
-
-**Estado compuesto vigente del grant.** Sobre esa base, la migración `a8b9c0d1e2f3` amplía el grant en
-**exactamente un privilegio**: `GRANT DELETE ON <tabla> TO mobeats_app` en las dos tablas. El
-privilegio vigente de `mobeats_app` sobre `conversations` y `conversation_messages` es por lo tanto
-`SELECT, INSERT, UPDATE, DELETE`, y **ese estado compuesto es el contrato normativo** de esta
-capacidad (detalle en `migracion-a8b9c0d1e2f3-amplia-el-grant-en-un-privilegio-sin-politica-nueva`).
-
-Las dos políticas MUST combinar los **dos ejes** — organización y persona — y cada término MUST ir
-envuelto en `NULLIF(current_setting(..., true), '')`:
-
-```sql
-USING      (org_id = NULLIF(current_setting('app.current_org_id',  true), '')::uuid
-        AND owner_sub = NULLIF(current_setting('app.current_user_sub', true), ''))
-WITH CHECK (org_id = NULLIF(current_setting('app.current_org_id',  true), '')::uuid
-        AND owner_sub = NULLIF(current_setting('app.current_user_sub', true), ''))
-```
-
-El `NULLIF` de `owner_sub` **no** es defensa contra un cast que revienta —`text` no necesita cast—:
-es que tras el reset de `SET LOCAL` en una conexión de pool el GUC devuelve **string vacío, no
-NULL** (`20260603_0001:170-177`), y `owner_sub = ''` haría *match* con una fila cuyo dueño sea
-literalmente la cadena vacía, mientras `owner_sub = NULL` es falso para todas. El `WITH CHECK` es lo
-que impide **insertar** una conversación con dueño ajeno.
-
-`conversation_messages` MUST llevar `owner_sub text NOT NULL` desnormalizado. Sin esa columna la
-política de la hija sólo podría comprobar `org_id`, y un miembro de la misma organización podría
-leer los turnos ajenos adivinando un id.
-
-`conversations` MUST llevar `CHECK (owner_sub <> '')` y el índice
-`(org_id, owner_sub, project_id, updated_at DESC)` — la tupla exacta de la consulta de listado, con
-el proyecto dentro de la llave porque el aislamiento es por persona **y** por proyecto (Q2).
+(Previamente: la columna y el GUC se llamaban `owner_sub` / `app.current_user_sub`. El reset total
+de datos de D1 hace el rename gratuito ahora — sin backfill, sin migración de datos previos.)
 
 #### Scenario: RLS habilitada y forzada en las dos tablas
 
-- **GIVEN** un PostgreSQL con la migración `f7a8b9c0d1e2` aplicada
+- **GIVEN** un PostgreSQL con la migración de S1 aplicada
 - **WHEN** se consulta `pg_class` por `conversations` y `conversation_messages`
 - **THEN** las dos tienen `relrowsecurity` y `relforcerowsecurity` en `true`
 - _Verificación pytest:_ `test_rls_enabled_and_forced_on_conversation_tables`
 
-#### Scenario: las dos políticas nombran los dos GUC con NULLIF
+#### Scenario: las dos políticas nombran los dos GUC con NULLIF, con el nombre renombrado
 
 - **GIVEN** las definiciones de política en `pg_policies` para las dos tablas
-- **WHEN** se inspecciona `qual` y `with_check` de cada una
-- **THEN** las cuatro expresiones referencian `app.current_org_id` y `app.current_user_sub`
-- **AND** cada `current_setting(...)` aparece envuelto en `NULLIF(..., '')`
-- _Verificación pytest:_ `test_conversation_policies_reference_both_gucs_with_nullif`
+- **WHEN** se inspecciona `qual` y `with_check`
+- **THEN** las cuatro expresiones referencian `app.current_org_id` y `app.current_user_id`
+  (no `app.current_user_id`), cada una envuelta en `NULLIF(..., '')`
+- _Verificación pytest:_ `test_conversation_policies_reference_both_gucs_with_nullif_and_renamed_user_guc`
 
-#### Scenario: la política de la tabla hija incluye el término owner_sub
+#### Scenario: la política de la tabla hija incluye el término owner_user_id
 
 - **GIVEN** la política de `conversation_messages` en `pg_policies`
 - **WHEN** se inspeccionan `qual` y `with_check`
-- **THEN** las dos contienen el término sobre `owner_sub`, no sólo el de `org_id`
-- _Verificación pytest:_ `test_conversation_messages_policy_includes_owner_sub_term`
+- **THEN** las dos contienen el término sobre `owner_user_id`
+- _Verificación pytest:_ `test_conversation_messages_policy_includes_owner_user_id_term`
 
-#### Scenario: el índice de actividad existe con las columnas esperadas
+#### Scenario: el índice de actividad existe con las columnas renombradas
 
 - **GIVEN** los índices de `conversations`
 - **WHEN** se inspecciona la definición del índice de listado
-- **THEN** cubre `(org_id, owner_sub, project_id, updated_at DESC)` en ese orden
-- _Verificación pytest:_ `test_conversations_activity_index_covers_org_owner_project_updated_at`
+- **THEN** cubre `(org_id, owner_user_id, project_id, updated_at DESC)` en ese orden
+- _Verificación pytest:_ `test_conversations_activity_index_covers_org_owner_user_id_project_updated_at`
 
 #### Scenario: el grant compuesto de las dos tablas incluye DELETE
 
-- **GIVEN** un PostgreSQL con las migraciones aplicadas hasta `a8b9c0d1e2f3`
+- **GIVEN** las migraciones aplicadas
 - **WHEN** se consulta `has_table_privilege('mobeats_app', <tabla>, <privilegio>)` para `SELECT`,
-  `INSERT`, `UPDATE` y `DELETE` en las dos tablas
+  `INSERT`, `UPDATE`, `DELETE`
 - **THEN** los cuatro son `true` en las dos tablas
-- _Verificación pytest (existente, sin renombrar):_ `test_conversation_select_insert_update_are_granted`
+- _Verificación pytest:_ `test_conversation_select_insert_update_are_granted`
 
 ---
 
@@ -403,7 +360,7 @@ Borrar el guard sin delta dejaría al corpus afirmando lo contrario del código.
 
 - **GIVEN** una conversación del dueño B con un turno, en la misma organización que A
 - **AND** los GUC seteados con `app.current_org_id` de la organización compartida y
-  `app.current_user_sub` del dueño A
+  `app.current_user_id` del dueño A
 - **WHEN** A hace `DELETE` sobre la conversación de B por su id exacto (caso "adivinar el id")
 - **THEN** ambas consultas devuelven cero filas afectadas
 - **AND** la conversación y el turno de B siguen existiendo
@@ -425,7 +382,7 @@ Borrar el guard sin delta dejaría al corpus afirmando lo contrario del código.
 `conversation_messages` no tiene columna `project_id`. El aislamiento de proyecto (Q2) no es un
 problema que RLS debe resolver: el eje de proyecto no es un atributo de la fila (cada turno
 pertenece a UNA conversación, y esa conversación pertenece a UN proyecto), así que no hay proyección
-de (`org_id`, `owner_sub`, `project_id`) en la tabla hija. **El eje de proyecto es cerrado en la
+de (`org_id`, `owner_user_id`, `project_id`) en la tabla hija. **El eje de proyecto es cerrado en la
 compuerta del borrado, no en la política.** Esto hace que un `DELETE` de turnos por solo
 `conversation_id` nunca puede aplicar el filtro de `project_id`. Así, el orden de operaciones tiene
 consecuencias: si el `project_id` errado llega a un `DELETE` sin compuerta previa, los turnos
@@ -435,7 +392,7 @@ desaparecen aunque la FK no matchee un proyecto.
 
 - **GIVEN** la definición de FK en `conversation_messages`
 - **WHEN** se inspecciona sus columnas
-- **THEN** son exactamente `(conversation_id, org_id, owner_sub)` — **no incluye `project_id`**
+- **THEN** son exactamente `(conversation_id, org_id, owner_user_id)` — **no incluye `project_id`**
 - _Verificación pytest:_ `test_conversation_messages_still_has_no_project_id_column`
 
 #### Scenario: borrado de turnos por conversation_id errada (pero válida en otro proyecto) no es acotado por RLS
@@ -457,155 +414,109 @@ desaparecen aunque la FK no matchee un proyecto.
 
 ### Requirement: aislamiento-por-organizacion-y-por-persona-verificado-por-comportamiento
 
-El aislamiento MUST verificarse por **comportamiento** contra un PostgreSQL real (precedentes
-`tests/integration/test_chunks_persistence_rls.py` y `tests/integration/test_list_sources_rls.py`),
-no sólo inspeccionando el texto de la política. Los cuatro negativos MUST existir:
-
-1. Organización A no ve las conversaciones de organización B.
-2. **Dentro de la misma organización**, el dueño A no ve la conversación del dueño B.
-3. Un INSERT con `owner_sub` ajeno es rechazado por `WITH CHECK`.
-4. GUC de usuario ausente o vacío ⇒ **0 filas y ningún error**: RLS es contención y fail-closed en
-   RLS significa cero filas, nunca un 500. El fallo ruidoso vive en el borde, no en la política
-   (ver `guarda-de-sub-vacio-en-el-borde` en `conversation-endpoints`).
-
-El escenario 2 es el que **falla si la política de la hija pierde el término `owner_sub`**: usa un
-`conversation_id` y un `message_id` conocidos —el caso "adivinar el id"— y afirma 0 filas.
+El aislamiento MUST verificarse por comportamiento. Los cuatro negativos MUST existir sobre las
+columnas/GUC renombrados: organización A no ve conversaciones de B; el dueño A no ve la conversación
+del dueño B; un INSERT con `owner_user_id` ajeno es rechazado por `WITH CHECK`; GUC de usuario
+ausente o vacío ⇒ 0 filas y ningún error.
 
 #### Scenario: organización A no ve las conversaciones de organización B
 
 - **GIVEN** conversaciones y turnos de `org-B` persistidos
-- **AND** una conexión de rol `mobeats_app` con los GUC de `org-A` y un dueño de `org-A`
-- **WHEN** se listan conversaciones y turnos
+- **WHEN** A lista con sus GUC
 - **THEN** no aparece ninguna fila de `org-B`
 - _Verificación pytest:_ `test_conversations_rls_isolates_orgs`
 
 #### Scenario: dentro de la misma organización el dueño A no ve lo del dueño B
 
-- **GIVEN** una conversación del dueño B con un turno, en la misma organización que A
-- **AND** los GUC seteados con `app.current_org_id` de la organización compartida y
-  `app.current_user_sub` del dueño A
-- **WHEN** A hace `SELECT` sobre `conversations` y sobre `conversation_messages` usando el
-  `conversation_id` y el `message_id` exactos del dueño B (caso "adivinar el id")
+- **GIVEN** una conversación del dueño B con un turno, misma organización que A
+- **WHEN** A hace `SELECT` con el `conversation_id`/`message_id` exactos de B
 - **THEN** las dos consultas devuelven 0 filas
 - _Verificación pytest:_ `test_owner_a_cannot_read_owner_b_conversation_or_messages_same_org`
 
 #### Scenario: insertar con dueño ajeno es rechazado por WITH CHECK
 
-- **GIVEN** los GUC seteados con el dueño A
-- **WHEN** se intenta insertar una conversación con `owner_sub` del dueño B
-- **THEN** PostgreSQL rechaza la escritura por violación de política
-- **AND** el mismo rechazo ocurre al intentar insertar un turno con `owner_sub` ajeno
-- _Verificación pytest:_ `test_insert_with_foreign_owner_sub_rejected_by_with_check`
+- **GIVEN** los GUC seteados con el dueño A (`app.current_user_id`)
+- **WHEN** se intenta insertar una conversación con `owner_user_id` del dueño B
+- **THEN** PostgreSQL rechaza la escritura
+- _Verificación pytest:_ `test_insert_with_foreign_owner_user_id_rejected_by_with_check`
 
 #### Scenario: GUC de usuario ausente devuelve 0 filas y ningún error
 
-- **GIVEN** conversaciones persistidas por el dueño A
-- **AND** una conexión de rol `mobeats_app` con `app.current_org_id` seteado y
-  `app.current_user_sub` **nunca** seteado
-- **WHEN** se listan conversaciones y turnos
-- **THEN** las dos consultas devuelven 0 filas
-- **AND** ninguna levanta excepción
-- _Verificación pytest:_ `test_conversations_without_user_sub_guc_returns_zero_rows_not_error`
+- **GIVEN** `app.current_user_id` nunca seteado
+- **WHEN** se listan conversaciones
+- **THEN** 0 filas, ninguna excepción
+- _Verificación pytest:_ `test_conversations_without_user_id_guc_returns_zero_rows_not_error`
 
 #### Scenario: GUC de usuario en string vacío devuelve 0 filas
 
-- **GIVEN** una conversación cuyo `owner_sub` es un `sub` real
-- **AND** `app.current_user_sub` seteado explícitamente en `''` (el valor que devuelve el GUC tras el
-  reset de `SET LOCAL` en una conexión de pool)
+- **GIVEN** `app.current_user_id` seteado en `''`
 - **WHEN** se listan conversaciones
-- **THEN** devuelve 0 filas y ninguna excepción
-- _Verificación pytest:_ `test_conversations_with_empty_user_sub_guc_returns_zero_rows`
+- **THEN** 0 filas
+- _Verificación pytest:_ `test_conversations_with_empty_user_id_guc_returns_zero_rows`
 
 ---
 
 ### Requirement: fk-compuesta-de-tres-columnas-cierra-los-dos-ejes
 
-`conversations` MUST declarar `UNIQUE (id, org_id, owner_sub)` —la tupla exacta que la hija
-referencia— y `FOREIGN KEY (project_id, org_id) REFERENCES projects(id, org_id)`.
+`conversations` MUST declarar `UNIQUE (id, org_id, owner_user_id)` y
+`FOREIGN KEY (project_id, org_id) REFERENCES projects(id, org_id)`.
 `conversation_messages` MUST declarar
-`FOREIGN KEY (conversation_id, org_id, owner_sub) REFERENCES conversations(id, org_id, owner_sub)`.
+`FOREIGN KEY (conversation_id, org_id, owner_user_id) REFERENCES conversations(id, org_id,
+owner_user_id)`.
 
-**Una sola constraint cierra los dos ejes**, y la validación de FK **no** está sujeta a RLS — es
-exactamente el mecanismo que cierra R3/R7 en `20260605_0001:19-20,76-80` y que ya está fijado por
-`test_foreign_key_composite_prevents_cross_tenant_chunk`. Es también lo que hace imposible que la
-desnormalización de `owner_sub` en la hija derive en inconsistencia padre/hija.
-
-#### Scenario: la FK de la tabla hija tiene exactamente tres columnas
+#### Scenario: la FK de la tabla hija tiene exactamente tres columnas renombradas
 
 - **GIVEN** las constraints de `conversation_messages`
-- **WHEN** se inspecciona la foreign key hacia `conversations`
-- **THEN** sus columnas son exactamente `(conversation_id, org_id, owner_sub)` y referencia
-  `conversations(id, org_id, owner_sub)`
-- _Verificación pytest:_ `test_conversation_messages_composite_fk_has_three_columns`
+- **WHEN** se inspecciona la FK hacia `conversations`
+- **THEN** sus columnas son exactamente `(conversation_id, org_id, owner_user_id)`
+- _Verificación pytest:_ `test_conversation_messages_composite_fk_has_three_columns_with_owner_user_id`
 
 #### Scenario: un turno con dueño distinto al de su conversación es imposible
 
 - **GIVEN** una conversación del dueño A
-- **WHEN** se intenta insertar un turno con ese `conversation_id` y `org_id` pero con `owner_sub`
-  del dueño B
-- **THEN** PostgreSQL rechaza la escritura por violación de foreign key
-- _Verificación pytest:_ `test_composite_fk_prevents_message_with_foreign_owner_sub`
-
-#### Scenario: un turno cross-tenant es imposible aun con el id correcto
-
-- **GIVEN** una conversación de `org-A`
-- **WHEN** se intenta insertar un turno con ese `conversation_id` y `org_id` de `org-B`
-- **THEN** PostgreSQL rechaza la escritura por violación de foreign key
-- _Verificación pytest:_ `test_composite_fk_prevents_cross_tenant_message`
+- **WHEN** se intenta insertar un turno con `owner_user_id` del dueño B
+- **THEN** PostgreSQL rechaza por violación de FK
+- _Verificación pytest:_ `test_composite_fk_prevents_message_with_foreign_owner_user_id`
 
 #### Scenario: turn_index es único por conversación
 
 - **GIVEN** una conversación con un turno en `turn_index = 0`
-- **WHEN** se intenta insertar otro turno con `turn_index = 0` en la misma conversación
-- **THEN** PostgreSQL rechaza la escritura por violación de la constraint única
-  `(conversation_id, turn_index)`
+- **WHEN** se inserta otro turno con `turn_index = 0`
+- **THEN** rechazado por `(conversation_id, turn_index)`
 - _Verificación pytest:_ `test_duplicate_turn_index_rejected_by_unique_constraint`
 
 ---
 
-### Requirement: guc-app-current-user-sub-aterriza-con-politica-que-lo-consume
+### Requirement: guc-app-current-user-id-aterriza-con-politica-que-lo-consume
 
-`set_tenant_guc` MUST setear un **tercer** GUC, `app.current_user_sub`, tomado de `claims.sub`, con
-`set_config(..., true)` (semántica `SET LOCAL`). MUST NOT usarse un `SET` global: con pool de
-conexiones la request siguiente heredaría la identidad de la anterior — la misma clase de fuga
-(R7) que `test_guc_does_not_leak_across_pooled_connections` custodia para `app.current_org_id`.
-El valor MUST pasarse como parámetro bindeado, nunca interpolado.
+`set_tenant_guc` MUST setear el tercer GUC como `app.current_user_id` (antes `app.current_user_id`),
+tomado de `claims.sub` — que tras D9 contiene el id de usuario de la KB, no el subject del IdP —
+con `set_config(..., true)`. El GUC MUST viajar en la misma migración que la política que lo
+consume.
 
-**Un GUC nuevo aterriza SÓLO con una política que lo consume (D7).** El repo tiene un precedente
-cautelar: `app.current_project_ids` se setea en cada request (`tenant_guc.py:38,59-62`) y
-**ninguna política lo consume** — es decorativo. Para que `app.current_user_sub` no corra la misma
-suerte, la política que lo consume MUST viajar en la **misma migración** que la columna, y MUST
-existir un test negativo que falla si esa política se cae o pierde su término.
+(Previamente: `app.current_user_sub`. Renombrado en la misma migración de S1 que renombra la
+columna, por la regla del repo de no dejar un nombre que miente.)
 
-Agregar un tercer GUC es aditivo: `rls-multitenancy:124` dice "el `org_id` y **opcionalmente** los
-`project_ids`", y ningún requirement de `guc-runtime-wiring` enumera el conjunto cerrado de GUCs.
+#### Scenario: set_tenant_guc setea el GUC renombrado con semántica SET LOCAL
 
-#### Scenario: set_tenant_guc setea el tercer GUC con semántica SET LOCAL
-
-- **GIVEN** unos `Claims` verificados con `sub`, `org_id` y `project_ids`
+- **GIVEN** `Claims` verificados
 - **WHEN** se invoca `set_tenant_guc(conn, claims)`
-- **THEN** `current_setting('app.current_user_sub', true)` devuelve el `sub` de los claims
-- **AND** el statement usa `set_config(..., true)` con el valor bindeado, no un `SET` global ni
-  interpolación de string
-- _Verificación pytest:_ `test_set_tenant_guc_sets_current_user_sub_as_set_local`
+- **THEN** `current_setting('app.current_user_id', true)` devuelve el valor de `claims.sub`
+- _Verificación pytest:_ `test_set_tenant_guc_sets_current_user_id_as_set_local`
 
 #### Scenario: el GUC de usuario no se filtra entre conexiones de pool
 
-- **GIVEN** una transacción que setea `app.current_user_sub` para el dueño A y termina
-- **WHEN** una transacción siguiente reusa la conexión física del pool sin setear el GUC
-- **THEN** `current_setting('app.current_user_sub', true)` no devuelve el `sub` del dueño A
-- **AND** una consulta de conversaciones devuelve 0 filas
-- _Verificación pytest:_ `test_user_sub_guc_does_not_leak_across_pooled_connections`
+- **GIVEN** una transacción que setea `app.current_user_id` para A y termina
+- **WHEN** una transacción siguiente reusa la conexión sin setear el GUC
+- **THEN** no devuelve el valor de A, y una consulta de conversaciones devuelve 0 filas
+- _Verificación pytest:_ `test_user_id_guc_does_not_leak_across_pooled_connections`
 
-#### Scenario: el GUC nuevo no queda decorativo
+#### Scenario: el GUC renombrado no queda decorativo
 
-- **GIVEN** el catálogo de políticas después de la migración
-- **WHEN** se buscan políticas cuyo `qual` o `with_check` referencie `app.current_user_sub`
+- **GIVEN** el catálogo de políticas tras la migración
+- **WHEN** se buscan políticas que referencien `app.current_user_id`
 - **THEN** hay al menos una, y cubre las dos tablas de conversación
-- **AND** el test falla si la política se elimina, quedando el GUC sin consumidor
-- _Verificación pytest:_ `test_current_user_sub_guc_is_consumed_by_at_least_one_policy`
-
----
+- _Verificación pytest:_ `test_current_user_id_guc_is_consumed_by_at_least_one_policy`
 
 ### Requirement: updated-at-por-trigger-mas-touch-explicito-del-padre
 

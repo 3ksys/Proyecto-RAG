@@ -13,6 +13,7 @@
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
+import { toastStore } from "@/stores/toastStore";
 import { makeJwt } from "@/tests/unit/helpers/jwt";
 
 // ---------------------------------------------------------------------------
@@ -55,19 +56,15 @@ vi.mock("@/lib/api/useRenameConversation", () => ({
 // Import AFTER the mock is set up
 import AppLayout from "@/app/(app)/layout";
 
-const VALID_JWT = makeJwt({
-  sub: "u-1",
-  org_id: "org-1",
-  project_ids: ["p-1"],
-  roles_json: JSON.stringify({ "p-1": "analyst" }),
-  name: "Ana García",
-  jti: "jti-xyz",
-  exp: 9999999999,
-});
+// Identity-only — org_id/project_ids/roles now come from GET /me (resolved inside
+// setSession), not the JWT. This token's raw string is only used below to seed
+// `accessToken` directly via `authStore.setState` (see the file header).
+const VALID_JWT = makeJwt({ sub: "u-1", name: "Ana García", jti: "jti-xyz", exp: 9999999999 });
 
 beforeEach(() => {
   sessionStorage.clear();
   authStore.setState({ accessToken: null, claims: null, status: "anon" });
+  toastStore.getState().dismiss();
 });
 
 describe("app/(app)/layout — shell", () => {
@@ -91,7 +88,22 @@ describe("app/(app)/layout — shell", () => {
   });
 
   it("renders the shell chrome and children once authenticated", () => {
-    authStore.getState().setSession(VALID_JWT);
+    // Seeds the store directly (not via setSession, which is now async and calls
+    // GET /me) — this file tests the shell's composition once 'authed', not the
+    // auth resolution flow itself (see authStore.test.ts / AuthGuard.test.tsx).
+    authStore.setState({
+      accessToken: VALID_JWT,
+      status: "authed",
+      claims: {
+        sub: "u-1",
+        org_id: "org-1",
+        project_ids: ["p-1"],
+        roles: { "p-1": "analyst" },
+        jti: "jti-xyz",
+        exp: 9999999999,
+        name: "Ana García",
+      },
+    });
 
     render(
       <AppLayout>
@@ -108,5 +120,38 @@ describe("app/(app)/layout — shell", () => {
     // pathname actually produces is the honest chrome check.
     expect(screen.getByText("AGENTE DE SOPORTE")).toBeInTheDocument();
     expect(screen.getByTestId("protected-content")).toBeInTheDocument();
+  });
+
+  // identity-authz-and-areas, task 5.9 (F.28): the toast is mounted at the SHELL
+  // level, not inside any per-route component — this is what keeps it from ever
+  // coexisting with ChatPanel's own `role="status"` elements (ChatPanel.test.tsx/
+  // AnswerFeedbackControls.test.tsx mount ChatPanel directly, never this shell).
+  it("test_shell_renders_the_toast_host_when_the_store_has_a_message", () => {
+    authStore.setState({
+      accessToken: VALID_JWT,
+      status: "authed",
+      claims: {
+        sub: "u-1",
+        org_id: "org-1",
+        project_ids: ["p-1"],
+        roles: { "p-1": "analyst" },
+        jti: "jti-xyz",
+        exp: 9999999999,
+        name: "Ana García",
+      },
+    });
+    toastStore.getState().show("Conversación compartida con Valentina Castro");
+
+    render(
+      <AppLayout>
+        <div data-testid="protected-content">secret</div>
+      </AppLayout>
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Conversación compartida con Valentina Castro"
+    );
+
+    toastStore.getState().dismiss();
   });
 });

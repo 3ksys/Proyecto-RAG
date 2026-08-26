@@ -32,13 +32,3 @@ class AuthError(Exception):
 
 class AuthenticationError(AuthError):
     """Raised when a token cannot be authenticated (maps to HTTP 401)."""
-
-
-class BlacklistUnavailableError(AuthenticationError):
-    """Raised when the Valkey/Redis blacklist is unreachable (fail-closed).
-
-    ADR-002 / R2: if the blacklist cannot be queried we cannot confirm a token
-    is NOT revoked, so we DENY (401) rather than allow. This is a subclass of
-    ``AuthenticationError`` so the middleware maps it to 401 like any other auth
-    failure, without a special case.
-    """

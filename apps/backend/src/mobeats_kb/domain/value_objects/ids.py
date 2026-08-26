@@ -130,14 +130,14 @@ class ConversationMessageId:
     A SEPARATE id type from ``ConversationId`` even though both are UUID v4
     strings: ``ConversationMessage.id`` and ``ConversationMessage.conversation_id``
     sit next to each other in the same INSERT, and the composite foreign key
-    ``(conversation_id, org_id, owner_sub)`` only rejects a swap when the parent
+    ``(conversation_id, org_id, owner_user_id)`` only rejects a swap when the parent
     id is wrong — swapping the two in a WHERE clause would silently match
     nothing. Distinct types make the swap a type error instead.
 
     Deliberately NOT covered by the change's task list, which mentions only
     ``ConversationId``; see the recorded deviation. It exists because every other
     entity in ``domain/entities/`` types its own id with its own value object
-    (``Chunk.id: ChunkId``), and ``owner_sub`` is the ONE id-shaped field left
+    (``Chunk.id: ChunkId``), and ``owner_user_id`` is the ONE id-shaped field left
     untyped, for the separate reason recorded in ``Conversation``'s docstring.
     """
 

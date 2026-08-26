@@ -12,11 +12,13 @@
   "auth": {
     "login": "Iniciar sesión",
     "logout": "Cerrar sesión",
-    "loginWith": "Iniciar sesión con Keycloak",
+    "loginWith": "Iniciar sesión con Google",
     "unauthorized": "No autorizado",
     "forbidden": "Sin permisos para esta acción",
     "sessionExpired": "Tu sesión expiró. Iniciá sesión nuevamente.",
-    "errorNoAccess": "Tu usuario todavía no tiene acceso configurado en la plataforma. Contactá al administrador para que te asigne una organización y un proyecto.",
+    "errorInactiveAccount": "Tu cuenta está desactivada. Pedile a un administrador que la reactive.",
+    "errorNoProjectAccess": "Tu cuenta está activa, pero todavía no tiene ninguna colección asignada. Pedile a un administrador que te otorgue acceso a al menos una.",
+    "errorAccessCheckFailed": "No pudimos confirmar tu acceso a la plataforma. Puede ser un problema de conexión momentáneo o que tu cuenta todavía no esté dada de alta. Si el problema persiste, contactá a un administrador.",
     "errorInvalidToken": "El token recibido no es válido o ya venció. Volvé a iniciar sesión.",
     "errorCallbackFailed": "No pudimos completar el inicio de sesión. Intentá de nuevo."
   },

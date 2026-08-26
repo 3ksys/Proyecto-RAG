@@ -11,14 +11,13 @@
  * Nothing exercised the two wired together through a REAL `authStore` session — this
  * file closes that integration gap.
  *
- * Sessions are built through `authStore.setSession(jwt)`, exactly the way the app
- * really builds them (see `tests/unit/app/home-page.test.tsx`) — never a hand-built
- * `Claims` object. `setSession` reads ONLY `decoded.roles_json` (a JSON STRING);
- * a bare `roles` object is silently ignored and leaves `claims.roles = {}`, which
- * would make a role-scoped test like this pass for the wrong reason. This exact
- * defect has already been found and repaired three times in this codebase
- * (`useCan.test.ts` Task A, `tests/e2e/helpers/auth.ts` Task C — see
- * apply-progress.md), so this file uses `roles_json` deliberately, never `roles`.
+ * identity-authz-and-areas (frontend-auth delta): sessions are now seeded directly via
+ * `authStore.setState({ ..., claims })` — `setSession` is async now (it resolves
+ * `org_id`/`project_ids`/`roles` from `GET /me`, not the JWT payload), and this file
+ * tests `HomeClient`'s wiring given a resolved session, not the resolution flow
+ * itself (see `authStore.test.ts` / `oidc.test.ts` for that). `claims.roles` is a
+ * plain object here — it always was the store's internal shape; only the removed
+ * JWT claim `roles_json` was ever a JSON string.
  *
  * Spec requirement: module-visibility-role-scoped (frontend-home)
  */
@@ -27,12 +26,17 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import { HomeClient } from "@/components/organisms/HomeClient";
-import { makeJwt } from "@/tests/unit/helpers/jwt";
+import type { Claims } from "@/types/api";
 
 beforeEach(() => {
   sessionStorage.clear();
   authStore.setState({ accessToken: null, claims: null, status: "anon" });
 });
+
+/** Seeds an 'authed' session directly — see file header for why not `setSession`. */
+function authenticate(claims: Claims): void {
+  authStore.setState({ accessToken: `test-token-${claims.sub}`, status: "authed", claims });
+}
 
 describe("HomeClient — claims -> visibleModules -> ModuleCardList integration", () => {
   // Scenario: viewer y org_admin ven las mismas dos cards de módulo
@@ -41,16 +45,15 @@ describe("HomeClient — claims -> visibleModules -> ModuleCardList integration"
   // object. `viewer` is the least-privileged PRD role and every PRD role grants READ
   // (rbac.py), so any single recognized role is the binding case for "both cards show".
   it("renders both module cards for an authenticated session with a recognized role", () => {
-    const jwt = makeJwt({
+    authenticate({
       sub: "u-1",
       org_id: "org-1",
       project_ids: ["p-1"],
-      roles_json: JSON.stringify({ "p-1": "analyst" }),
+      roles: { "p-1": "analyst" },
       name: "Ana",
       jti: "jti-1",
       exp: 9999999999,
     });
-    authStore.getState().setSession(jwt);
 
     render(<HomeClient />);
 
@@ -69,16 +72,15 @@ describe("HomeClient — claims -> visibleModules -> ModuleCardList integration"
   // them, via a REAL authStore session. Fail-closed: zero cards, never visible by
   // default.
   it("renders zero module cards when the session has memberships but no recognized role", () => {
-    const jwt = makeJwt({
+    authenticate({
       sub: "u-2",
       org_id: "org-1",
       project_ids: ["p-1", "p-2"],
-      roles_json: JSON.stringify({}),
+      roles: {},
       name: "Beto",
       jti: "jti-2",
       exp: 9999999999,
     });
-    authStore.getState().setSession(jwt);
 
     render(<HomeClient />);
 
@@ -90,16 +92,15 @@ describe("HomeClient — claims -> visibleModules -> ModuleCardList integration"
   // explanation — a silent dead end with logout as the only visible action. This wires
   // the empty-state message through the real claims -> visibleModules integration.
   it("test_roleless_session_shows_empty_state_not_silent_dead_end (C3): shows an explicit empty-state message and drops the misleading call-to-action", () => {
-    const jwt = makeJwt({
+    authenticate({
       sub: "u-3",
       org_id: "org-1",
       project_ids: ["p-1", "p-2"],
-      roles_json: JSON.stringify({}),
+      roles: {},
       name: "Cami",
       jti: "jti-3",
       exp: 9999999999,
     });
-    authStore.getState().setSession(jwt);
 
     render(<HomeClient />);
 

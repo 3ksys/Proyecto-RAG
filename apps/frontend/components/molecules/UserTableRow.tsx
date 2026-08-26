@@ -58,7 +58,7 @@ export function UserTableRow({ user }: UserTableRowProps) {
     <tr data-testid="user-table-row" data-user-id={user.id}>
       {/* Nombre */}
       <td className="border-b border-muted p-4 align-top text-sm text-foreground [word-break:break-word]">
-        {user.name}
+        {user.display_name}
       </td>
 
       {/* Email */}
@@ -84,7 +84,7 @@ export function UserTableRow({ user }: UserTableRowProps) {
         <div className="flex items-center justify-center">
           <button
             type="button"
-            aria-label={`Ver detalle de ${user.name} (no disponible)`}
+            aria-label={`Ver detalle de ${user.display_name} (no disponible)`}
             title="No disponible: esta sección todavía no tiene una pantalla de detalle."
             disabled
             className="flex size-8 items-center justify-center rounded-full text-foreground disabled:cursor-not-allowed disabled:opacity-40"

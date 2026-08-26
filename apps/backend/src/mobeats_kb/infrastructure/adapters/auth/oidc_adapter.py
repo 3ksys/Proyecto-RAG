@@ -18,16 +18,36 @@ Security invariants — NON-NEGOTIABLE (design §2.2, R1 + R-new3):
    decode options — NOT implied by ``verify_aud=True``: python-jose 3.5.0's
    ``_validate_aud`` returns early when ``aud`` is absent (its raise is commented
    out upstream), so ``verify_aud`` alone catches a MISMATCH, never the ABSENCE.
-   ``require_aud`` closes that gap at the crypto layer; ``jti`` presence is
-   enforced by ``_build_claims``. So required claims
-   (``exp``/``iss``/``aud``/``sub``/``jti``) are enforced in two layers.
+   ``require_aud`` closes that gap at the crypto layer. ``iss`` may be a TUPLE
+   (identity-authz-and-areas §5, R5): Google's own "Verify the ID token"
+   guidance says the value is ``accounts.google.com`` OR
+   ``https://accounts.google.com``, and jose's ``issuer`` option accepts either
+   a ``str`` or an iterable. The tuple is BUILT in ``Settings.oidc_issuers`` and
+   passed by ``api/dependencies/__init__.py``; until the RISK-003 correction of
+   2026-08-25 that composition root passed the raw ``str``, so this paragraph
+   described a capability nothing in the process ever used and exactly one of
+   the two spellings got a 401.
 3. Invalid signature (signed with another key) → rejected.
 4. JWKS cached in memory with a TTL; an unknown ``kid`` triggers ONE refresh
    (key rotation); if still absent → rejected.
-5. Blacklist (``BlacklistPort.is_revoked``) is consulted AFTER signature+claims.
-   FAIL-CLOSED: if the blacklist raises, the error PROPAGATES (→ 401), never a
-   silent pass.
-6. Custom claims (``org_id``/``project_ids``/``roles_json``) parsed DEFENSIVELY
+5. ``iat`` is now REQUIRED (``require_iat: True`` — identity-authz-and-areas
+   §5): revocation moved from a Valkey blacklist keyed by ``jti`` (retired —
+   Google ID tokens never carry ``jti``) to ``users.tokens_valid_from``
+   compared against ``iat`` in ``PostgresIdentityAdapter.resolve``
+   (``infrastructure/persistence/postgres/identity_adapter.py``). That
+   comparison already fails closed on a missing ``iat``; requiring ``iat``
+   HERE, at the crypto layer, closes the gap one layer earlier — the identity
+   adapter's own guard stays as defence-in-depth, not removed.
+6. ``email_verified`` MUST be truthy (unconditional — both Keycloak and
+   Cognito already emit it). ``hd`` MUST equal the configured Workspace
+   domain (``google_workspace_hd``) ONLY WHEN that setting is non-empty —
+   Google-specific defense in depth so a personal (non-Workspace) Google
+   account cannot even attempt the ``identity-provisioning`` email lookup.
+   An empty ``google_workspace_hd`` skips the ``hd`` check entirely (neither
+   Keycloak nor Cognito ever emits ``hd``); ``Settings`` refuses to boot with
+   a Google issuer and an empty domain, so the skip is never reachable in the
+   one deployment where it would matter.
+7. Custom claims (``org_id``/``project_ids``/``roles_json``) parsed DEFENSIVELY
    into ``Claims``: any malformation (bad JSON, wrong shape, non-string values)
    → ``AuthenticationError`` (401), NEVER an unhandled exception (500).
 
@@ -40,7 +60,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import httpx
 from jose import jwt
@@ -48,9 +68,6 @@ from jose.exceptions import JWTError
 
 from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
 from mobeats_kb.ports.auth_port import AuthPort, Claims
-
-if TYPE_CHECKING:
-    from mobeats_kb.ports.blacklist_port import BlacklistPort
 
 # Asymmetric allowlist — the ONLY algorithm we ever pass to jose.jwt.decode.
 # Hardcoded on purpose (R1/R-new3): never derived from the token header.
@@ -63,8 +80,20 @@ _ALLOWED_ALGORITHMS = ["RS256"]
 _PROHIBITED_ALGORITHMS = frozenset({"none", "HS256", "HS384", "HS512"})
 
 # Claims that MUST be present on every accepted token.
-_REQUIRED_STANDARD_CLAIMS = ("exp", "iss", "aud", "sub", "jti")
-_REQUIRED_CUSTOM_CLAIMS = ("org_id",)
+# `jti` retired (identity-authz-and-areas §5): Google ID tokens never carry
+# one, and revocation no longer depends on it (see module docstring point 5).
+# `Claims.jti` still exists as a log-only field, filled defensively from
+# whatever the token carries (empty string if absent).
+_REQUIRED_STANDARD_CLAIMS = ("exp", "iss", "aud", "sub")
+# `org_id` used to be required here too (Cognito custom claim). Retired by
+# identity-authz-and-areas (design §7, "Refinamiento 1"): Google never emits
+# it, and `get_current_claims` now resolves org_id/project_ids/roles from the
+# database on every request regardless of what the token carries.
+
+# Truthy spellings of `email_verified` accepted defensively — Google emits a
+# real JSON boolean, but some IdPs have historically emitted the string
+# "true". Anything else (False, "false", absent, 1, ...) is rejected.
+_TRUTHY_EMAIL_VERIFIED = (True, "true", "True")
 
 # Anti-stampede / DoS-amplification guard (audit: blacklist-jwks-hexagonal).
 # Minimum seconds between two unknown-kid-triggered JWKS refreshes. An
@@ -78,26 +107,37 @@ _JWKS_UNKNOWN_KID_REFRESH_MIN_INTERVAL = 10.0
 
 
 class OIDCAuthAdapter(AuthPort):
-    """Verify OIDC JWTs against a cached JWKS, then check the revocation blacklist.
+    """Verify OIDC JWTs against a cached JWKS, then enforce the claim contract.
 
-    OIDC-agnostic: knows only ``issuer``/``audience``/``jwks_uri`` + the OIDC
-    standard. Swapping Keycloak (local) → Cognito (AWS) changes only those values
-    — zero code (design §0, R6).
+    OIDC-agnostic on ``issuer``/``audience``/``jwks_uri``: swapping Keycloak
+    (local) → Google (AWS/production, identity-authz-and-areas S2) changes
+    only those values plus ``google_workspace_hd`` — zero code (design §0,
+    §5, §7 S2, R6).
+
+    ``email_verified`` enforcement is unconditional — both Keycloak and
+    Cognito already emit it, so it costs nothing and rejects a real gap
+    everywhere. ``hd`` enforcement is CONDITIONAL on ``google_workspace_hd``
+    being configured (see ``_require_workspace_domain``'s own docstring for
+    the full reasoning): empty means "no Workspace domain to check" (the
+    truthful Keycloak/Cognito state, neither ever emits ``hd``), and
+    ``Settings`` refuses to boot with a Google issuer and an empty domain —
+    so the check is never silently absent in the one deployment where it
+    matters.
     """
 
     def __init__(
         self,
-        issuer: str,
+        issuer: str | tuple[str, ...],
         audience: str,
         jwks_uri: str,
-        blacklist: BlacklistPort,
+        google_workspace_hd: str,
         jwks_cache_ttl: int = 3600,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._issuer = issuer
         self._audience = audience
         self._jwks_uri = jwks_uri
-        self._blacklist = blacklist
+        self._google_workspace_hd = google_workspace_hd
         self._jwks_cache_ttl = jwks_cache_ttl
         self._http_client = http_client
         # kid → JWK dict. Empty until the first fetch.
@@ -146,7 +186,13 @@ class OIDCAuthAdapter(AuthPort):
                     "require_aud": True,
                     "require_iss": True,
                     "require_sub": True,
-                    "require_iat": False,
+                    # identity-authz-and-areas §5: iat is now MANDATORY. Revocation
+                    # by tokens_valid_from (PostgresIdentityAdapter.resolve) needs
+                    # iat to compare against; a token with none used to sail through
+                    # this layer and rely solely on the identity adapter's own
+                    # fail-closed guard. Requiring it here closes the gap one layer
+                    # earlier — that guard stays as defence-in-depth, not removed.
+                    "require_iat": True,
                     "verify_aud": True,
                     "verify_iss": True,
                     "verify_exp": True,
@@ -155,11 +201,19 @@ class OIDCAuthAdapter(AuthPort):
                     # at_hash liga el ID token al access token (OIDC) y SOLO tiene sentido para
                     # un cliente que recibe AMBOS tokens. Acá el ID token llega como Bearer SIN
                     # el access token, así que python-jose (verify_at_hash=True por defecto), al
-                    # ver el at_hash que Cognito incluye en el ID token, lanza "No access_token
+                    # ver el at_hash que el IdP incluye en el ID token, lanza "No access_token
                     # provided to compare against at_hash claim" → 401. Lo desactivamos: la firma
-                    # RS256 ya garantiza integridad y aud/iss/exp/jti se siguen validando; at_hash
-                    # no aporta nada a un resource server que valida el ID token. (No saltaba con
-                    # Keycloak porque el front mandaba el access token, que no trae at_hash.)
+                    # RS256 ya garantiza integridad y aud/iss/exp/nbf/iat se siguen validando;
+                    # at_hash no aporta nada a un resource server que valida el ID token. (No
+                    # saltaba con Keycloak porque el front mandaba el access token, que no trae
+                    # at_hash.)
+                    #
+                    # `jti` YA NO figura en esa lista (corrección READ-008): esta razón lo citaba
+                    # como claim todavía validado, y desde identity-authz-and-areas §5 no lo es —
+                    # la blacklist keyed por `jti` fue retirada porque los ID tokens de Google no
+                    # traen `jti`, y no hay ningún `verify_jti`/`require_jti` acá. Enumerar un
+                    # control inexistente entre las razones para apagar otro control es
+                    # exactamente el argumento que no se puede auditar.
                     "verify_at_hash": False,
                 },
             )
@@ -168,18 +222,7 @@ class OIDCAuthAdapter(AuthPort):
             raise AuthenticationError(f"token validation failed: {exc}") from exc
 
         # 5. Enforce required claims + map custom claims DEFENSIVELY.
-        claims = self._build_claims(payload)
-
-        # 6. Blacklist check AFTER signature+claims. FAIL-CLOSED: if the blacklist
-        #    raises (Valkey down), it propagates as an AuthenticationError → 401.
-        if await self._blacklist.is_revoked(claims.jti):
-            raise AuthenticationError("Token has been revoked")
-
-        return claims
-
-    async def revoke(self, jti: str, exp: int) -> None:
-        """Logout flow — delegate to the blacklist (B2.6)."""
-        await self._blacklist.add(jti, exp)
+        return self._build_claims(payload)
 
     # --------------------------------------------------------------------- #
     # JWKS handling (cache + rotation)                                      #
@@ -292,18 +335,27 @@ class OIDCAuthAdapter(AuthPort):
         return str(canonical)
 
     def _build_claims(self, payload: dict[str, Any]) -> Claims:
-        """Map a verified payload to ``Claims``; any malformation → 401, not 500."""
+        """Map a verified payload to ``Claims``; any malformation → 401, not 500.
+
+        identity-authz-and-areas (design §7, "Refinamiento 1"): custom claims
+        (``org_id``/``project_ids``/``roles_json``) are now OPTIONAL, not
+        required. Google never emits them; Cognito still does today and this
+        adapter now IGNORES them either way — ``get_current_claims``
+        (``api/middleware/auth.py``) overwrites ``org_id``/``project_ids``/
+        ``roles`` with the database-resolved values immediately after this
+        call returns. Whatever this method returns for those three fields is
+        a placeholder that never reaches a handler unmodified.
+        """
         # Required standard claims — SECOND layer. jose's require_* already rejects
         # a missing exp/aud/iss/sub at decode (see verify_token options); this loop
-        # is the redundant adapter-side guard (and the sole guard for jti). Keep
-        # BOTH: removing aud here without the require_aud option would reopen the
-        # C1 cross-audience bypass.
+        # is the redundant adapter-side guard. Keep BOTH: removing aud here without
+        # the require_aud option would reopen the C1 cross-audience bypass.
         for name in _REQUIRED_STANDARD_CLAIMS:
             if payload.get(name) in (None, ""):
                 raise AuthenticationError(f"missing required claim: {name}")
-        for name in _REQUIRED_CUSTOM_CLAIMS:
-            if payload.get(name) in (None, ""):
-                raise AuthenticationError(f"missing required claim: {name}")
+
+        self._require_email_verified(payload)
+        self._require_workspace_domain(payload)
 
         roles = self._parse_roles(payload.get("roles_json"))
         project_ids = self._parse_project_ids(payload.get("project_ids"))
@@ -313,10 +365,12 @@ class OIDCAuthAdapter(AuthPort):
         except (TypeError, ValueError) as exc:
             raise AuthenticationError("claim 'exp' is not an integer") from exc
 
-        # B3.0 (G1): validate org_id and every project_id as UUID at the border.
-        # This prevents a non-UUID from reaching the ::uuid cast in RLS (→ 500).
+        # B3.0 (G1): validate org_id and every project_id as UUID at the border,
+        # ONLY when present — identity resolution replaces both right after,
+        # so an absent org_id (every Google token) is no longer an error here.
         # Claims.org_id stays str — the type of the value object is unchanged.
-        org_id = self._require_uuid(str(payload["org_id"]), "org_id")
+        raw_org_id = payload.get("org_id")
+        org_id = self._require_uuid(str(raw_org_id), "org_id") if raw_org_id else ""
         validated_project_ids = tuple(self._require_uuid(p, "project_ids[]") for p in project_ids)
 
         return Claims(
@@ -324,10 +378,77 @@ class OIDCAuthAdapter(AuthPort):
             org_id=org_id,
             project_ids=validated_project_ids,
             roles=roles,
-            jti=str(payload["jti"]),
+            # jti retired as a required claim (identity-authz-and-areas §5) — Google
+            # ID tokens never carry one. Kept defensively as a log-only field.
+            jti=str(payload.get("jti", "")),
             exp=exp,
             raw=payload,
         )
+
+    def _require_email_verified(self, payload: dict[str, Any]) -> None:
+        """``email_verified`` MUST be truthy (identity-authz-and-areas §5).
+
+        This is a distinct, named check (not folded into the generic
+        ``_REQUIRED_STANDARD_CLAIMS`` loop) because it needs its own message:
+        an unverified email is an AUTHORIZATION-flavoured rejection (D6's
+        email lookup would otherwise resolve identity for an address the IdP
+        itself does not vouch for), not a "malformed token" one.
+        """
+        if payload.get("email_verified") not in _TRUTHY_EMAIL_VERIFIED:
+            raise AuthenticationError(
+                "claim 'email_verified' is not true — identity resolution looks "
+                "the person up by email, and the IdP has not vouched for this one"
+            )
+
+    def _require_workspace_domain(self, payload: dict[str, Any]) -> None:
+        """``hd`` MUST equal ``google_workspace_hd`` — ONLY when configured.
+
+        (Orchestrator correction, 2026-08-24, resolving the contradiction the
+        prior revision of this file flagged rather than worked around.)
+
+        When ``google_workspace_hd`` is EMPTY this check is a no-op — an
+        empty setting means "no Workspace domain configured", the truthful
+        state for Keycloak (local) and Cognito (still live in some
+        environments during the S1->S2 transition): NEITHER emits ``hd`` at
+        all, so comparing against ``""`` would reject every token from those
+        IdPs, and the resulting message ("account is not part of the ''
+        Workspace domain") would be nonsense to whoever reads it — those IdPs
+        were never Workspace-scoped restrictions in the first place; their
+        own client configuration is what restricts who can log in.
+
+        This is NOT a silent hole: ``Settings`` (``api/settings.py``) refuses
+        to start when ``oidc_issuer`` names Google and ``google_workspace_hd``
+        is empty (``_require_google_workspace_hd_when_google_is_the_issuer``).
+        So the ONE environment where skipping this check would matter — a
+        real Google-issuer deployment with no domain configured — is
+        unstartable before it can ever call ``verify_token``. Skipping here is
+        correct specifically BECAUSE the dangerous case is closed one layer
+        up, at boot, not despite it.
+
+        When ``google_workspace_hd`` IS configured (the real Google
+        deployment), the checks below are unconditional: Google emits ``hd``
+        ONLY for accounts that belong to a Workspace domain — a personal
+        ``@gmail.com`` account carries NO ``hd`` claim at all. That absence
+        means "this is not a Workspace account", a legitimate AUTHORIZATION
+        rejection, not a malformed or missing standard claim — so the message
+        names the real cause instead of "missing required claim" (which would
+        send whoever reads the log looking for a broken token, not a personal
+        account).
+        """
+        if not self._google_workspace_hd:
+            return
+        hd = payload.get("hd")
+        if not hd:
+            raise AuthenticationError(
+                f"account is not part of the {self._google_workspace_hd!r} Workspace "
+                "domain — the token carries no 'hd' claim at all, which is how "
+                "Google marks a personal (non-Workspace) account, not a malformed token"
+            )
+        if hd != self._google_workspace_hd:
+            raise AuthenticationError(
+                f"account is not part of the {self._google_workspace_hd!r} Workspace "
+                f"domain (token hd={hd!r})"
+            )
 
     @staticmethod
     def _parse_roles(raw: Any) -> dict[str, str]:

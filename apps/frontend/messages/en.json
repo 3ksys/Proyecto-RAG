@@ -12,11 +12,13 @@
   "auth": {
     "login": "Sign in",
     "logout": "Sign out",
-    "loginWith": "Sign in with Keycloak",
+    "loginWith": "Sign in with Google",
     "unauthorized": "Unauthorized",
     "forbidden": "No permission for this action",
     "sessionExpired": "Your session expired. Please sign in again.",
-    "errorNoAccess": "Your account does not have access configured yet. Ask an administrator to assign you an organization and a project.",
+    "errorInactiveAccount": "Your account is deactivated. Ask an administrator to reactivate it.",
+    "errorNoProjectAccess": "Your account is active, but it does not have any collection assigned yet. Ask an administrator to grant you access to at least one.",
+    "errorAccessCheckFailed": "We could not confirm your access to the platform. This may be a temporary connection issue, or your account may not be set up yet. If the problem persists, contact an administrator.",
     "errorInvalidToken": "The token received is invalid or has expired. Please sign in again.",
     "errorCallbackFailed": "We could not complete the sign-in. Please try again."
   },

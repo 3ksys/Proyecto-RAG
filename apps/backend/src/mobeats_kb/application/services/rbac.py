@@ -78,3 +78,26 @@ class RbacService:
         if action not in _PERMISSIONS[role]:
             raise ForbiddenError("Forbidden")
         # authorized → no exception (returns None)
+
+    def authorize_org(self, org_role: str | None, action: str) -> None:
+        """Check if an ORG-scoped role may perform ``action`` — no project involved.
+
+        Used by ``require_org()`` (design §7 S3) for endpoints scoped to the
+        organization itself (e.g. ``GET /users``), where there is no
+        ``project_id`` to check membership against — holding an org-scoped
+        grant at all IS the membership fact.
+
+        Args:
+            org_role: the caller's org-scoped role (``ResolvedIdentity.org_role``),
+                or ``None`` if they hold no org-scoped grant.
+            action: One of ``Action.READ`` / ``WRITE`` / ``DELETE`` / ``ADMIN``.
+
+        Raises:
+            ForbiddenError: if ``org_role`` is ``None`` or unknown, or the role's
+                permission set does not include ``action``. Same generic message
+                as ``authorize`` — never leaks the role/action to the caller.
+        """
+        role = Role(org_role) if org_role in _ROLE_VALUES else Role.NONE
+        if action not in _PERMISSIONS[role]:
+            raise ForbiddenError("Forbidden")
+        # authorized → no exception (returns None)

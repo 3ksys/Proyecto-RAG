@@ -60,6 +60,7 @@ from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthError
 from mobeats_kb.infrastructure.adapters.embedding.exceptions import EmbeddingAdapterError
 from mobeats_kb.ports.conversation_repository_port import ConversationVanishedError
+from mobeats_kb.ports.identity_port import IdentityResolutionError
 from mobeats_kb.ports.llm_port import LLMError
 
 logger = logging.getLogger("mobeats_kb.auth")
@@ -136,6 +137,29 @@ async def _auth_error_handler(request: Request, exc: AuthError) -> JSONResponse:
     (no auth oracle). The body is ALWAYS the same generic detail.
     """
     logger.warning("auth failure on %s: %s", request.url.path, exc)
+    problem = ProblemDetail(
+        type="about:blank",
+        title="Unauthorized",
+        status=status.HTTP_401_UNAUTHORIZED,
+        detail=_GENERIC_401_DETAIL,
+        instance=request.url.path,
+    )
+    return _problem_response(problem, headers=_WWW_AUTHENTICATE)
+
+
+async def _identity_resolution_error_handler(
+    request: Request, exc: IdentityResolutionError
+) -> JSONResponse:
+    """401 for every D6 identity-resolution rejection (identity-authz-and-areas).
+
+    Same generic body/shape as ``_auth_error_handler`` — no such user, inactive,
+    subject mismatch, or a token issued before ``tokens_valid_from`` all look
+    identical to the caller (no auth oracle). ``IdentityResolutionError`` is a
+    PORTS-layer exception (not a subclass of the infrastructure ``AuthError``)
+    because ``ports/identity_port.py`` MUST NOT import from ``infrastructure`` —
+    hence its own registration here instead of falling under ``AuthError``.
+    """
+    logger.warning("identity resolution failure on %s: %s", request.url.path, exc)
     problem = ProblemDetail(
         type="about:blank",
         title="Unauthorized",
@@ -362,7 +386,7 @@ async def _conversation_vanished_error_handler(
     catches it first (see the exception's own docstring).
 
     SECURITY: only a caller whose OWN ``find_own`` already matched the row
-    (RLS-scoped to ``owner_sub``) can ever reach this branch, so a generic,
+    (RLS-scoped to ``owner_user_id``) can ever reach this branch, so a generic,
     non-oracle message here leaks nothing the caller did not already know.
     """
     logger.info("query: conversation vanished mid-generation on %s: %s", request.url.path, exc)
@@ -461,6 +485,7 @@ def register_exception_handlers(app: FastAPI) -> None:
     8. ``Exception`` catch-all → 500 (generic, no stack trace to client)
     """
     app.add_exception_handler(AuthError, _auth_error_handler)  # type: ignore[arg-type]
+    app.add_exception_handler(IdentityResolutionError, _identity_resolution_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(ForbiddenError, _forbidden_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(RequestValidationError, _validation_error_handler)  # type: ignore[arg-type]
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)  # type: ignore[arg-type]

@@ -67,6 +67,7 @@ _APP_PASSWORD = "mobeats_app_local"  # noqa: S105
 
 _ISSUER = "https://idp.test/realms/mobeats"
 _AUDIENCE = "mobeats-backend"
+_GOOGLE_WORKSPACE_HD = "mobeats.io"  # identity-authz-and-areas §5
 _JWKS_URI = "https://idp.test/realms/mobeats/protocol/openid-connect/certs"
 
 _ORG_A = str(uuid.uuid4())
@@ -236,20 +237,18 @@ class _FakeSearchValidate:
 
 
 def _build_real_auth_adapter() -> Any:
-    from fakeredis import aioredis as fake_aioredis
+    """Build a real OIDCAuthAdapter with test OIDC settings.
 
+    identity-authz-and-areas §5: no more blacklist wiring (fakeredis import
+    dropped along with it) — revocation is Postgres-side now.
+    """
     from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
-    from mobeats_kb.infrastructure.adapters.auth.valkey_blacklist_adapter import (
-        ValkeyBlacklistAdapter,
-    )
 
-    fake_redis = fake_aioredis.FakeRedis(decode_responses=True)
-    blacklist = ValkeyBlacklistAdapter(redis=fake_redis)
     return OIDCAuthAdapter(
         issuer=_ISSUER,
         audience=_AUDIENCE,
         jwks_uri=_JWKS_URI,
-        blacklist=blacklist,
+        google_workspace_hd=_GOOGLE_WORKSPACE_HD,
     )
 
 
@@ -270,6 +269,9 @@ def _mint_token(
         "roles_json": f'{{"{project_id}": "{role}"}}',
         "jti": f"jti-validate-{uuid.uuid4()}",
         "exp": int(_time.time()) + 3600,
+        "iat": int(_time.time()),
+        "email_verified": True,
+        "hd": _GOOGLE_WORKSPACE_HD,
     }
     return make_jwt(claims)
 
@@ -369,11 +371,13 @@ def _make_test_client(
         get_auth_port,
         get_embedding_adapter,
         get_fast_llm_adapter,
+        get_identity_resolver,
         get_llm_adapter,
         get_search_adapter,
     )
     from mobeats_kb.api.main import app
     from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
+    from tests.conftest import make_legacy_token_identity_override
 
     llm = fake_llm or _FakeLLMValidate()
     emb = fake_embedding or _FakeEmbeddingValidate()
@@ -381,6 +385,7 @@ def _make_test_client(
 
     get_auth_port.cache_clear()
     app.dependency_overrides[get_auth_port] = lambda: auth_adapter
+    app.dependency_overrides[get_identity_resolver] = make_legacy_token_identity_override()
     app.dependency_overrides[get_sessionmaker] = lambda: app_sm
     app.dependency_overrides[get_llm_adapter] = lambda: llm
     app.dependency_overrides[get_fast_llm_adapter] = lambda: llm

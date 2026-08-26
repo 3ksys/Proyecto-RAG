@@ -24,16 +24,19 @@
  * `MODULE_REGISTRY.map(...)` in `AppSidebarClient.tsx` left the full suite green.
  * `test_sidebar_module_links_fail_closed_for_unrecognized_role` below closes that gap.
  *
- * Sessions are built through `authStore.setSession(jwt)` with `roles_json` (a JSON
- * STRING), never a bare `roles` field — see `HomeClient.test.tsx`'s header for why
- * that distinction matters in this codebase.
+ * identity-authz-and-areas (frontend-auth delta): sessions are now seeded directly via
+ * `authStore.setState({ ..., claims: { roles, project_ids, ... } })` rather than
+ * `setSession(jwt)` — `setSession` is async now (it resolves permissions from
+ * `GET /me`) and this file tests the sidebar's rendering given a resolved session,
+ * not the resolution flow itself. `claims.roles` stays a plain object here (it always
+ * was the store's internal shape — only the removed JWT's `roles_json` claim was ever
+ * a JSON string).
  *
  * Lote 12 (review-reliability finding F4): `test_sidebar_no_longer_renders_sources_link`
- * was a pure absence check — a silently no-op fixture (session never applied, or the
- * `roles_json` field regressing to `roles`) looked identical to a correct one. It now
- * ALSO asserts both module links ARE present, proven load-bearing with two real
- * mutations (`roles_json:` -> `roles:`, and dropping the `setSession(jwt)` call): both
- * turned the new assertions RED before being reverted.
+ * was a pure absence check — a silently no-op fixture (session never applied) looked
+ * identical to a correct one. It now ALSO asserts both module links ARE present,
+ * proven load-bearing by a real mutation (dropping the `authenticate(...)` call),
+ * which turned the new assertions RED before being reverted.
  *
  * figma-conversation-chrome, slice a, unit 7 (sidebar-agente-de-soporte-variant-
  * renders-conversation-list, chat-module-rail-double-highlight-declared-deviation,
@@ -56,9 +59,8 @@ import { render, screen, within } from "@testing-library/react";
 import { authStore } from "@/stores/authStore";
 import { projectStore } from "@/stores/projectStore";
 import { AppSidebarClient } from "@/components/organisms/AppSidebarClient";
-import { makeJwt } from "@/tests/unit/helpers/jwt";
 import { useConversations } from "@/lib/api/useConversations";
-import type { Conversation } from "@/types/api";
+import type { Claims, Conversation } from "@/types/api";
 
 const { mockUsePathname } = vi.hoisted(() => ({
   mockUsePathname: vi.fn<() => string>(() => "/"),
@@ -78,17 +80,21 @@ function mockConversations(overrides: Partial<ReturnType<typeof useConversations
   } as unknown as ReturnType<typeof useConversations>);
 }
 
+/** Seeds an 'authed' session directly — see file header for why not `setSession`. */
+function authenticate(claims: Claims): void {
+  authStore.setState({ accessToken: `test-token-${claims.sub}`, status: "authed", claims });
+}
+
 /** A session with a recognized role in "p-1", so both modules are visible. */
 function authenticateWithRecognizedRole(sub: string) {
-  const jwt = makeJwt({
+  authenticate({
     sub,
     org_id: "org-1",
     project_ids: ["p-1"],
-    roles_json: JSON.stringify({ "p-1": "analyst" }),
+    roles: { "p-1": "analyst" },
     jti: `jti-${sub}`,
     exp: 9999999999,
   });
-  authStore.getState().setSession(jwt);
 }
 
 beforeEach(() => {
@@ -101,15 +107,14 @@ beforeEach(() => {
 
 describe("AppSidebarClient", () => {
   it("test_sidebar_no_longer_renders_sources_link (D1): Gestion de fuentes moved out of the sidebar into the user menu — see UserMenuClient.test.tsx for the relocated C2 guard", () => {
-    const jwt = makeJwt({
+    authenticate({
       sub: "u-1",
       org_id: "org-1",
       project_ids: ["p-1"],
-      roles_json: JSON.stringify({ "p-1": "analyst" }),
+      roles: { "p-1": "analyst" },
       jti: "jti-1",
       exp: 9999999999,
     });
-    authStore.getState().setSession(jwt);
 
     render(<AppSidebarClient />);
 
@@ -121,9 +126,8 @@ describe("AppSidebarClient", () => {
     // silently no-op fixture (a malformed session that never actually authenticates,
     // or a role field the store doesn't read) would look identical to a correct one —
     // both render nothing named "Fuentes". Asserting BOTH module links ARE present
-    // makes the fixture load-bearing: it fails loudly if `setSession` above stops
-    // applying, or if the `roles_json` field name (the exact defect behind six earlier
-    // false-greens in this suite) regresses back to a bare `roles` field.
+    // makes the fixture load-bearing: it fails loudly if `authenticate(...)` above
+    // stops applying.
     expect(
       screen.getByRole("link", { name: /Agente de Soporte/i })
     ).toBeInTheDocument();
@@ -133,15 +137,14 @@ describe("AppSidebarClient", () => {
   });
 
   it("test_sidebar_module_links_fail_closed_for_unrecognized_role (T2): hides both module links when the session has memberships but no recognized role", () => {
-    const jwt = makeJwt({
+    authenticate({
       sub: "u-3",
       org_id: "org-1",
       project_ids: ["p-1", "p-2"],
-      roles_json: JSON.stringify({}),
+      roles: {},
       jti: "jti-3",
       exp: 9999999999,
     });
-    authStore.getState().setSession(jwt);
 
     render(<AppSidebarClient />);
 
@@ -154,15 +157,14 @@ describe("AppSidebarClient", () => {
   });
 
   it("test_sidebar_module_links_render_for_recognized_role: both module links render, and ONLY the two modules (D1: no /sources entry)", () => {
-    const jwt = makeJwt({
+    authenticate({
       sub: "u-4",
       org_id: "org-1",
       project_ids: ["p-1"],
-      roles_json: JSON.stringify({ "p-1": "viewer" }),
+      roles: { "p-1": "viewer" },
       jti: "jti-4",
       exp: 9999999999,
     });
-    authStore.getState().setSession(jwt);
 
     render(<AppSidebarClient />);
 

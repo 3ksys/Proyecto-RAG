@@ -2,36 +2,54 @@
  * NewUserModal.tsx — Organism: the "Nuevo usuario" modal (ledger D.3, frame 943:23543,
  * openspec/metrics/figma-migration-ledger.json batch D — sub-batch D-ii).
  *
- * Shell: `FormModalShell` (extracted from `CreateSourceModal.tsx`, ledger C.3) — D.3's
- * own ledger note confirms "Same shell as C.3's 'Cargar nueva fuente' modal: surface,
- * radius, elevation, header and actions patterns are identical."
+ * Shell: `FormModalShell` (extracted from `CreateSourceModal.tsx`, ledger C.3).
  *
- * Fields: Nombre / Email (both `components/ui/text-field.tsx`, already adopted by
- * `CreateSourceModal.tsx`), Rol (`RoleSelectField`, shared with `EditUserModal.tsx`),
- * and an "Activo" switch (`components/ui/switch.tsx`, hand-rolled — see that file's own
- * docstring for why no Radix dependency was added). The switch defaults ON, matching
- * the Figma frame's own default state.
+ * CORRECTION (identity-authz-and-areas, task 5.9 — real `POST /users` wiring):
+ * the ORIGINAL mock version of this modal rendered a "Nombre" text field and
+ * an "Activo" switch, matching the Figma frame literally. Neither survives
+ * real wiring — verified by reading `api/schemas/users.py`'s
+ * `CreateUserRequest` directly:
+ *   - "Nombre": the request body accepts ONLY `{email, role}`. `display_name`
+ *     is NOT part of the contract — the handler derives it from the email's
+ *     local part. A "Nombre" input would be typed into, submitted, and
+ *     silently DISCARDED by the server — an invented-looking-real control
+ *     with no effect, exactly the failure mode this task's brief warns
+ *     against. Removed rather than kept as dead input.
+ *   - "Activo" switch: a created user's `status` is UNCONDITIONALLY
+ *     `"pending"` (`users_active_requires_idp_subject` CHECK makes an active
+ *     row without an OIDC subject impossible at the database layer;
+ *     activation happens on that person's FIRST login, never at creation). A
+ *     switch that implied "you can make this account active right now" would
+ *     misrepresent that. Replaced with a static, non-interactive note.
  *
- * MOCK-ONLY (no `users.py` backend router exists anywhere — see `types/users.ts`):
- * `onCreateUser` defaults to a no-op that resolves immediately. Every state the brief
- * requires is modeled explicitly:
- *   - pristine: freshly opened, empty Nombre/Email, no Rol selected, switch ON.
- *   - dirty: any field edited, via the controlled inputs below. Unlike the edit modal,
- *     nothing in this Figma frame gates the submit button on this (no required-field
- *     validation is specified), so this state has no separate enabled/disabled
- *     contract to encode beyond the render itself.
- *   - submitting: `onCreateUser`'s promise is in flight — submit AND Cancelar are both
- *     disabled (Cancelar too, so a close mid-flight can never let the mock promise
- *     resolve/reject against an unmounted component).
- *   - error: the promise rejected — an inline `role="alert"` message renders (the same
- *     `text-xs text-destructive` recipe `CreateSourceForm.tsx` already ships), the
- *     modal stays open, and both controls re-enable.
+ * Fields: Email (`components/ui/text-field.tsx`) and Rol (`RoleSelectField`,
+ * shared with `EditUserModal.tsx`). Submit is disabled until BOTH are filled
+ * — not because the design specifies it, but because submitting either blank
+ * to the real endpoint is a guaranteed 422 round trip; gating client-side
+ * avoids it without inventing a stricter rule than the backend already has
+ * (`CreateUserRequest`'s own validators: non-blank email, grantable role).
  *
- * Every field resets to its pristine default each time the modal transitions from
- * closed to open (not just on first mount) — otherwise a stale error message or a
- * half-filled form from a previous open would leak into the next one, since this
- * component stays mounted across `open`/`onOpenChange` toggles (only `FormModalShell`'s
- * Radix `Dialog` portal unmounts/remounts its content).
+ * Real wiring, explicit states:
+ *   - pristine: freshly opened, empty Email, no Rol selected.
+ *   - dirty: either field edited via the controlled inputs below.
+ *   - submitting: `onCreateUser`'s promise is in flight — submit AND
+ *     Cancelar are both disabled (Cancelar too, so a close mid-flight can
+ *     never let the request resolve/reject against an unmounted component).
+ *   - error: the promise rejected — an inline `role="alert"` message renders
+ *     (the same `text-xs text-destructive` recipe `CreateSourceForm.tsx`
+ *     already ships), the modal stays open, and both controls re-enable. The
+ *     CALLER (`UsersPage`) is responsible for turning a 409 (duplicate email)
+ *     or other HTTP status into a tailored message before it reaches here —
+ *     this component stays unaware of `ApiError`/HTTP status (architectural
+ *     boundary: components/ MUST NOT import `lib/api/client.ts`, including
+ *     type-only imports).
+ *
+ * Every field resets to its pristine default each time the modal transitions
+ * from closed to open (not just on first mount) — otherwise a stale error
+ * message or a half-filled form from a previous open would leak into the
+ * next one, since this component stays mounted across `open`/`onOpenChange`
+ * toggles (only `FormModalShell`'s Radix `Dialog` portal unmounts/remounts
+ * its content).
  */
 
 "use client";
@@ -42,25 +60,24 @@ import { Check } from "lucide-react";
 import { FormModalShell } from "@/components/organisms/FormModalShell";
 import { TextField } from "@/components/ui/text-field";
 import { RoleSelectField } from "@/components/molecules/RoleSelectField";
-import { Switch } from "@/components/ui/switch";
-import type { NewUserInput, UserRole } from "@/types/users";
+import type { CreateUserFormInput, UserRole } from "@/types/users";
 
 // No parameter: a true no-op never reads its input, and a 0-arg function is
-// assignable wherever a 1-arg `(input: NewUserInput) => Promise<void>` is expected
-// (callers may always pass more arguments than a function declares).
+// assignable wherever a 1-arg `(input: CreateUserFormInput) => Promise<void>` is
+// expected (callers may always pass more arguments than a function declares).
 async function defaultCreateUser(): Promise<void> {
-  // Mock-only: no users backend exists yet (figma-migration-ledger.json batch D,
-  // "backend" note). Resolves immediately; a caller that needs to exercise the
-  // submitting/error states injects its own `onCreateUser` promise instead.
+  // Runtime default when no caller supplies a real handler. `UsersPage` always
+  // supplies one backed by `useCreateUser` (POST /users); this only fires for a
+  // caller/test that mounts the modal standalone.
 }
 
-const PRISTINE_FORM: NewUserInput = { name: "", email: "", role: "", active: true };
+const PRISTINE_FORM: CreateUserFormInput = { email: "", role: "" };
 
 export interface NewUserModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** Injectable for tests/callers; defaults to a mock that resolves immediately. */
-  onCreateUser?: (input: NewUserInput) => Promise<void>;
+  onCreateUser?: (input: CreateUserFormInput) => Promise<void>;
 }
 
 export function NewUserModal({
@@ -68,7 +85,7 @@ export function NewUserModal({
   onOpenChange,
   onCreateUser = defaultCreateUser,
 }: NewUserModalProps) {
-  const [form, setForm] = useState<NewUserInput>(PRISTINE_FORM);
+  const [form, setForm] = useState<CreateUserFormInput>(PRISTINE_FORM);
   const [status, setStatus] = useState<"idle" | "pending" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
 
@@ -82,9 +99,13 @@ export function NewUserModal({
   }, [open]);
 
   const isPending = status === "pending";
+  const canSubmit = form.email.trim().length > 0 && form.role !== "";
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    // Defense in depth: the button is already `disabled` while incomplete, but a
+    // native form can still be submitted (e.g. Enter in the email field).
+    if (!canSubmit) return;
     setStatus("pending");
     setError(null);
     try {
@@ -104,14 +125,6 @@ export function NewUserModal({
       <form onSubmit={handleSubmit}>
         <div className="flex flex-col gap-5">
           <TextField
-            label="Nombre"
-            placeholder="Nombre Apellido"
-            value={form.name}
-            onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
-            disabled={isPending}
-          />
-
-          <TextField
             label="Email"
             type="email"
             placeholder="correo@tekiio.com"
@@ -126,16 +139,14 @@ export function NewUserModal({
             disabled={isPending}
           />
 
-          <div className="flex items-center gap-3">
-            <Switch
-              checked={form.active}
-              onCheckedChange={(active) => setForm((f) => ({ ...f, active }))}
-              disabled={isPending}
-              aria-label="Activo"
-              data-testid="new-user-modal-active-switch"
-            />
-            <span className="text-base font-medium leading-6 text-foreground">Activo</span>
-          </div>
+          {/* Static, non-interactive note — replaces the "Activo" switch. See
+              module docstring: a created user is ALWAYS `pending`, never active
+              at creation, so a control implying otherwise would misrepresent
+              what happens on submit. */}
+          <p className="text-xs text-muted-foreground">
+            El usuario se crea como Pendiente. Podrá acceder cuando inicie sesión por
+            primera vez.
+          </p>
         </div>
 
         {status === "error" && (
@@ -155,7 +166,7 @@ export function NewUserModal({
           </button>
           <button
             type="submit"
-            disabled={isPending}
+            disabled={isPending || !canSubmit}
             aria-busy={isPending}
             data-testid="new-user-modal-submit-btn"
             className="flex items-center gap-2 rounded-xl bg-success px-4 py-2 text-sm font-medium text-success-foreground hover:bg-success/90 focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-60"

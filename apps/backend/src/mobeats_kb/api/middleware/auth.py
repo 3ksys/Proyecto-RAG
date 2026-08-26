@@ -8,10 +8,13 @@ like ``/health`` simply don't depend on it) and composes with the downstream
 1. Extract ``Authorization: Bearer <token>``. A missing / non-Bearer / empty
    header → 401 IMMEDIATELY, WITHOUT ever calling ``AuthPort`` (the 401 is decided
    here — there is nothing to verify).
-2. ``await auth.verify_token(token)`` — signature + claims + blacklist (fail-closed)
+2. ``await auth.verify_token(token)`` — signature + claim contract (fail-closed)
    live in the adapter. Any failure raises ``AuthError`` (→ 401 via the exception
    handler). We deliberately do NOT wrap this in a broad ``try/except`` that could
-   turn a failure into a 200 (that would be fail-OPEN — R1/R2).
+   turn a failure into a 200 (that would be fail-OPEN — R1/R2). There is no
+   blacklist step here any more: identity-authz-and-areas §5 retired the
+   ``jti``-keyed Valkey blacklist (Google ID tokens carry no ``jti``) and moved
+   revocation to ``users.status``/``users.tokens_valid_from``, checked in step 3.
 3. Inject the verified ``Claims`` into ``request.state`` so downstream handlers and
    ``RbacService`` can read ``org_id``/``project_ids``/``roles`` without re-parsing
    the token.
@@ -25,8 +28,9 @@ from __future__ import annotations
 
 from fastapi import Depends, HTTPException, Request, status
 
-from mobeats_kb.api.dependencies import get_auth_port
+from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
 from mobeats_kb.ports.auth_port import AuthPort, Claims
+from mobeats_kb.ports.identity_port import IdentityResolverPort
 
 # Every 401 from the auth layer advertises the Bearer scheme (RFC 6750).
 _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
@@ -66,19 +70,117 @@ def _extract_bearer(request: Request) -> str:
 async def get_current_claims(
     request: Request,
     auth: AuthPort = Depends(get_auth_port),
+    identity_resolver: IdentityResolverPort = Depends(get_identity_resolver),
 ) -> Claims:
-    """Authenticate the request and return its verified ``Claims``.
+    """Authenticate the request, resolve WHO+WHAT from Postgres, return ``Claims``.
 
     Use as a dependency on every protected endpoint::
 
         @router.get("/projects/{pid}")
         async def list(claims: Claims = Depends(get_current_claims)): ...
 
-    A failure in ``verify_token`` (bad signature, expired, revoked, Valkey down)
-    raises ``AuthError`` → 401 via the exception handler. The exception is NOT
-    swallowed here: letting it propagate is what keeps the path fail-CLOSED.
+    identity-authz-and-areas (design §3): the token now proves ONLY "who is
+    calling" — ``auth.verify_token`` still runs first and a failure there
+    (bad signature, expired, wrong issuer/audience, missing required claim,
+    JWKS unreachable) raises ``AuthError`` → 401, exactly as before. "Valkey
+    down" is NO LONGER one of those failure modes (corrected 2026-08-25,
+    READ-009): §5 of this same change retired the Valkey blacklist, so this
+    path never touches Valkey. Naming a dependency the code no longer has
+    sends whoever is debugging a 401 storm to the wrong service.
+
+    What changed is what happens AFTER: instead of trusting
+    the token's custom claims for ``org_id``/``project_ids``/``roles``, this
+    now calls ``identity_resolver.resolve(...)`` — the exact insertion point
+    design.md §3 calls out, between ``verify_token`` and
+    ``request.state.claims = claims`` — to resolve those three fields from the
+    database on every request. A rejection there (no such user, inactive,
+    subject mismatch, stale ``iat``) raises ``IdentityResolutionError`` → 401,
+    same generic body, registered in ``api/error_handlers.py``.
+
+    ``Claims.sub`` becomes the KB's OWN user id (not the OIDC subject) —
+    design §5's declared name debt; every downstream consumer
+    (``set_tenant_guc``, ``RbacService``, the empty-``sub`` guard in
+    ``api/dependencies/rbac.py``) keeps working unmodified because it only
+    ever needed A stable per-person string, never specifically the IdP's.
     """
     token = _extract_bearer(request)
-    claims = await auth.verify_token(token)
+    token_claims = await auth.verify_token(token)
+    email = str(token_claims.raw.get("email", ""))
+    iat_raw = token_claims.raw.get("iat")
+    iat = int(iat_raw) if iat_raw is not None else None
+    identity = await identity_resolver.resolve(
+        email=email, sub=token_claims.sub, iat=iat, raw=token_claims.raw
+    )
+    claims = Claims(
+        sub=identity.user_id,
+        org_id=identity.org_id,
+        project_ids=identity.project_ids,
+        roles=identity.roles,
+        jti=token_claims.jti,
+        exp=token_claims.exp,
+        raw=token_claims.raw,
+    )
     request.state.claims = claims
+    request.state.identity_status = identity.status
+    # identity-authz-and-areas (design §7 S3): the ORG-scoped role, read by
+    # require_org() on every org-scoped admin endpoint — see
+    # ResolvedIdentity.org_role for why this cannot be derived from
+    # claims.roles/project_ids. Same request.state precedent as
+    # identity_status just above (a real reader, not a decorative field).
+    request.state.identity_org_role = identity.org_role
     return claims
+
+
+def get_current_identity_status(
+    request: Request,
+    claims: Claims = Depends(get_current_claims),
+) -> str:
+    """Read the ``status`` resolved by ``get_current_claims`` for ``GET /me``.
+
+    An EXPLICIT dependency (same pattern as ``_get_claims_from_state`` in
+    ``api/dependencies/__init__.py``), not a hidden ``getattr``. Declaring
+    ``claims: Claims = Depends(get_current_claims)`` here — even though the
+    value itself is unused — is NOT decorative: it is what makes FastAPI
+    resolve ``get_current_claims`` (and therefore populate
+    ``request.state.identity_status``) BEFORE this function runs. Two
+    independent ``Depends()`` parameters on the SAME endpoint have no
+    guaranteed ordering against each other; only an explicit dependency edge
+    does. Without this, ``GET /me`` intermittently 401s here even though
+    ``get_current_claims`` succeeded moments earlier in the same request.
+    """
+    del claims
+    status_value = getattr(request.state, "identity_status", None)
+    if status_value is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers=_WWW_AUTHENTICATE,
+        )
+    return str(status_value)
+
+
+def get_current_org_role(
+    request: Request,
+    claims: Claims = Depends(get_current_claims),
+) -> str | None:
+    """Read the caller's ORG-scoped role, resolved by ``get_current_claims``.
+
+    Used by ``require_org()`` (``api/dependencies/rbac.py``, design §7 S3).
+    Same explicit-dependency-edge pattern as ``get_current_identity_status``
+    right above: declaring ``claims: Claims = Depends(get_current_claims)``
+    here — even though the value is unused — is what makes FastAPI resolve
+    ``get_current_claims`` (and therefore populate
+    ``request.state.identity_org_role``) BEFORE this function runs. Two
+    independent ``Depends()`` parameters on the same endpoint have no
+    guaranteed ordering against each other; only an explicit dependency edge
+    does.
+
+    Returns ``None`` when the caller holds no org-scoped grant at all — a
+    legitimate state (e.g. a person with only collection-scoped grants), not
+    an error. ``require_org()`` maps that to ``Role.NONE`` (empty
+    permissions), not to a 401 — the caller IS authenticated, they simply
+    hold no org-scoped authority.
+    """
+    del claims
+    org_role = getattr(request.state, "identity_org_role", None)
+    return str(org_role) if org_role is not None else None

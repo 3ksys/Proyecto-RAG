@@ -36,17 +36,18 @@ spec:
             - name: http
               containerPort: 3000
               protocol: TCP
+          # identity-authz-and-areas S2 (tasks.md 4.5): the NEXT_PUBLIC_* container env
+          # entries that used to live here were REMOVED, not just re-pointed at Google.
+          # Next.js standalone inlines NEXT_PUBLIC_* at `next build` time (Dockerfile ARG
+          # → ENV, baked into the client bundle) — a pod-level env var for the same name
+          # is never read again after that; it was dead weight duplicating
+          # `.gitlab/ci/build.yml`'s build-args, which is the actual source of truth.
+          # `.Values.frontend.env` (values.yaml / values-dev.yaml) is kept as
+          # documentation of what each environment's image was built with — it is no
+          # longer consumed by any template.
           env:
             - name: NODE_ENV
               value: "production"
-            - name: NEXT_PUBLIC_API_URL
-              value: {{ .Values.frontend.env.NEXT_PUBLIC_API_URL | default "http://mobeats-kb-api:8000" | quote }}
-            - name: NEXT_PUBLIC_OIDC_ISSUER
-              value: {{ .Values.frontend.env.NEXT_PUBLIC_OIDC_ISSUER | default "http://mobeats-kb-keycloak:8080/realms/mobeats" | quote }}
-            - name: NEXT_PUBLIC_OIDC_CLIENT_ID
-              value: {{ .Values.frontend.env.NEXT_PUBLIC_OIDC_CLIENT_ID | default "mobeats-frontend" | quote }}
-            - name: NEXT_PUBLIC_OIDC_REDIRECT_URI
-              value: {{ .Values.frontend.env.NEXT_PUBLIC_OIDC_REDIRECT_URI | default "http://app.kb.local/auth/callback" | quote }}
           livenessProbe:
             httpGet:
               path: /api/health

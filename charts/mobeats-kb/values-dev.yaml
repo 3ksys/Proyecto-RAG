@@ -59,18 +59,45 @@ appConfig:
 # template lo consume directo).
 albCertArn: &albCertArn "arn:aws:acm:us-east-1:828876761290:certificate/00e0ad13-407b-4512-a9e4-f72c01e64c46"
 # Sin filtro de IP: acceso de Tekiio desde ubicaciones variables (equipo distribuido) → el
-# gate real es Cognito (OIDC). Un allowlist de IPs estáticas para un equipo distribuido es
-# inmantenible (las IPs rotan). Para PROD: sumar WAF (rate limiting + reglas managed) como
-# control de red flexible. Para restringir a una oficina/VPN, poné su CIDR acá.
+# gate real es el IdP (OIDC — Cognito hoy, Google pendiente de credencial). Un allowlist de
+# IPs estáticas para un equipo distribuido es inmantenible (las IPs rotan). Para PROD:
+# sumar WAF (rate limiting + reglas managed) como control de red flexible. Para
+# restringir a una oficina/VPN, poné su CIDR acá.
 albInboundCidrs: &albInboundCidrs "0.0.0.0/0"
 
-# Auth / Cognito (terraform output cognito_*).
+# Auth / Cognito (terraform output cognito_*) — SIGUE ACTIVO A PROPÓSITO.
+#
+# Corrección del orquestador (2026-08-24), tras revisar el batch de tasks.md 4.5: la
+# primera versión de este archivo flippeaba auth.issuer a Google mientras
+# googleWorkspaceHd quedaba vacío — exactamente la combinación que
+# Settings._require_google_workspace_hd_when_google_is_the_issuer (Fase 4.2) rechaza al
+# arrancar. Aplicar ESE values-dev.yaml habría tirado el pod del api entero a
+# CrashLoopBackOff, no solo roto el login de Google — un estado PEOR que el problema que
+# la corrección de Fase 4.2 (el chequeo condicional de `hd`) existía para evitar en
+# primer lugar (mantener la rama mergeable a `dev` sin esperar el Client ID de Tekiio).
+# Cognito se queda ACTIVO aquí hasta que el Client ID de Google Y el dominio real de
+# Workspace existan LOS DOS — ver el trío comentado más abajo.
 auth:
   issuer: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
   jwksUri: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9/.well-known/jwks.json"
   # audience = client id REAL de Cognito (autogenerado), NO el literal "mobeats-backend".
   # Debe matchear el aud del JWT y NEXT_PUBLIC_OIDC_CLIENT_ID del frontend.
   audience: "5t21ale1i95ou83da46d00luq8"
+  # Vacío es el estado SEGURO mientras issuer (arriba) sea Cognito, no Google — la
+  # validación condicional de `hd` en OIDCAuthAdapter se salta a propósito para
+  # Keycloak/Cognito, que nunca emiten ese claim.
+  googleWorkspaceHd: ""
+  # --- Google (identity-authz-and-areas S2, tasks.md 4.5) — PENDIENTE, comentado, NO
+  # activo. Cuando el Client ID de Google Cloud y el dominio real de Workspace existan
+  # LOS DOS, descomentar este trío Y COMENTAR/BORRAR el de Cognito arriba EN EL MISMO
+  # COMMIT — flipear el issuer sin el dominio de Workspace es precisamente la combinación
+  # que tira el pod del api. `NEXT_PUBLIC_OIDC_ISSUER` de `frontend.env` (más abajo) y los
+  # build-args reales de `.gitlab/ci/build.yml` deben moverse a Google en el MISMO cambio
+  # — front y back tienen que validar contra el mismo IdP.
+  # issuer: "https://accounts.google.com"
+  # jwksUri: "https://www.googleapis.com/oauth2/v3/certs"
+  # audience: "PENDING-GOOGLE-OAUTH-CLIENT-ID"  # mismo valor que .gitlab/ci/build.yml
+  # googleWorkspaceHd: "PENDING-GOOGLE-WORKSPACE-DOMAIN"  # candidato sin confirmar: mobeats.io
 
 # --- Servicios externos AWS (managed). in-cluster OFF. ---
 externalPostgres:
@@ -177,14 +204,27 @@ frontend:
       alb.ingress.kubernetes.io/ssl-redirect: '443'
       # El Next.js sirve /api/health (no /health) → healthcheck del target group del frontend.
       alb.ingress.kubernetes.io/healthcheck-path: /api/health
-  # NEXT_PUBLIC_* — se INLINEAN en BUILD time (build-args de build:frontend); acá quedan como
-  # fuente de verdad de lo que se buildeó (el env del container NO cambia el bundle del cliente).
-  # DEBEN coincidir con los build-args de .gitlab/ci/build.yml (build:frontend).
+  # NEXT_PUBLIC_* — se INLINEAN en BUILD time (build-args de build:frontend). Este bloque
+  # NO alimenta ningún template (frontend-deployment.yaml ya no lo lee — identity-authz-
+  # and-areas S2, tasks.md 4.5): es documentación de lo que el build de ESTE entorno usó,
+  # que DEBE mantenerse a mano en sincronía con los build-args reales de
+  # .gitlab/ci/build.yml (build:frontend) — nada lo hace automáticamente.
+  #
+  # Corrección del orquestador (2026-08-24): esta documentación se deja en Cognito, EN
+  # SINCRONÍA con auth.issuer de arriba (backend y frontend deben validar/emitir contra
+  # el MISMO IdP — dejar esto en Google mientras el backend valida Cognito describiría
+  # una combinación que hoy sería inconsistente, aunque no crashee nada por sí sola).
+  # `.gitlab/ci/build.yml` (build:frontend) YA construye con Google + el Client ID
+  # placeholder — es la ÚNICA fuente real que corre en CI; esta es solo documentación.
   env:
     NEXT_PUBLIC_API_URL: "https://api-rag-kb-dev.tekiio.mobeats.io"
     NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
     NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
     NEXT_PUBLIC_OIDC_REDIRECT_URI: "https://rag-kb-dev.tekiio.mobeats.io/auth/callback"
-    # Hosted UI de Cognito para el logout (Cognito no expone end_session_endpoint). DEBE
-    # coincidir con el build-arg de build.yml y con `terraform output cognito_hosted_ui_domain`.
-    NEXT_PUBLIC_COGNITO_DOMAIN: "mobeats-kb-dev.auth.us-east-1.amazoncognito.com"
+    # NEXT_PUBLIC_COGNITO_DOMAIN RETIRADO (no depende de este revert): el logout es
+    # puramente client-side por decisión, para CUALQUIER IdP salvo Keycloak local — ver
+    # lib/auth/oidc.ts::logout. No hay reemplazo equivalente porque no hace falta uno.
+    # --- Google (identity-authz-and-areas S2, tasks.md 4.5) — PENDIENTE, comentado.
+    # Descomentar EN EL MISMO COMMIT que auth.issuer/audience/googleWorkspaceHd de arriba.
+    # NEXT_PUBLIC_OIDC_ISSUER: "https://accounts.google.com"
+    # NEXT_PUBLIC_OIDC_CLIENT_ID: "PENDING-GOOGLE-OAUTH-CLIENT-ID"

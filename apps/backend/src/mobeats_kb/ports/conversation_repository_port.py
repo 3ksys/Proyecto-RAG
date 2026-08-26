@@ -1,12 +1,14 @@
 """ConversationRepositoryPort — persistence interface for conversations and turns.
 
-Eight methods, six projections, TWO translated conflicts (design Decision 8).
+Nine methods, six projections, TWO translated conflicts (design Decision 8).
 The eighth method, ``delete_own`` (conversation-hard-delete), adds the sixth
 projection (``DeletedConversationRef``) and shares the second translated
 conflict, ``ConversationVanishedError`` (SQLSTATE 23503 on the composite FK),
 with ``insert_message`` — see that exception's own docstring for why the
 SAME class maps to two DIFFERENT statuses (410 on ``/query``, 409 on DELETE)
-depending on which router catches it.
+depending on which router catches it. The ninth, ``share_as_copy``
+(identity-authz-and-areas, design §7 S3b / D10), reuses the FIRST projection,
+``ConversationRef`` — the new copy's id is the only thing its caller needs.
 
 THERE IS NO ``AsyncConnection`` ANYWHERE IN THIS FILE, AND ``TYPE_CHECKING``
 WOULD NOT HAVE HELPED
@@ -48,7 +50,7 @@ live security precedent, not a style preference: ``ActiveSourceRef`` omits
 ===================  =========================================================
 Field                Rule and reason
 ===================  =========================================================
-``owner_sub``        NEVER, in any projection or response model. It is the OIDC
+``owner_user_id``        NEVER, in any projection or response model. It is the OIDC
                      subject of a real person: a stable, issuer-scoped
                      identifier. Emitting it turns a conversation list into a
                      directory of internal identifiers, lets a client correlate
@@ -71,7 +73,7 @@ The whole entity     Never returned from a read. It carries both fields above,
 ===================  =========================================================
 
 None of these reach an OpenTelemetry span either — a span leaves the process, so
-``owner_sub`` is barred there for the same reason.
+``owner_user_id`` is barred there for the same reason.
 """
 
 from __future__ import annotations
@@ -263,7 +265,7 @@ class ConversationRepositoryPort(abc.ABC):
     THE LIFECYCLE CONTRACT, ONCE HERE AND REPEATED IN EVERY METHOD DOCSTRING:
     every method runs INSIDE AN ALREADY-OPEN TRANSACTION whose tenant GUCs
     (``app.current_org_id``, ``app.current_project_ids``,
-    ``app.current_user_sub``) were already set by the caller. THE CALLER OWNS
+    ``app.current_user_id``) were already set by the caller. THE CALLER OWNS
     THE TRANSACTION LIFECYCLE. An implementation NEVER commits, NEVER rolls
     back, and NEVER sets a GUC itself — if an adapter assembled the GUC, tenant
     isolation would stop being a property of the composition root and start
@@ -311,7 +313,7 @@ class ConversationRepositoryPort(abc.ABC):
         being echoed from the caller's string (RISK-001).
 
         The INSERT is subject to the policy's WITH CHECK on BOTH axes, so a row
-        whose ``org_id`` or ``owner_sub`` disagrees with the GUCs is rejected by
+        whose ``org_id`` or ``owner_user_id`` disagrees with the GUCs is rejected by
         the database rather than by a convention.
         """
 
@@ -364,7 +366,7 @@ class ConversationRepositoryPort(abc.ABC):
         Returns:
             ``True`` when a row matched. ``False`` is UNREACHABLE by
             construction — the three-column foreign key guarantees a parent with
-            our own ``(id, org_id, owner_sub)``, and that tuple is visible under
+            our own ``(id, org_id, owner_user_id)``, and that tuple is visible under
             our own policy — so the caller MUST treat it as an assertion, not a
             control-flow branch. If it ever happens, an invariant is broken and
             it must fail loudly rather than degrade.
@@ -378,7 +380,7 @@ class ConversationRepositoryPort(abc.ABC):
         set; the caller owns the transaction lifecycle.
 
         Ordered by ``updated_at DESC`` — the tuple the
-        ``(org_id, owner_sub, project_id, updated_at DESC)`` index exists for.
+        ``(org_id, owner_user_id, project_id, updated_at DESC)`` index exists for.
         Never returns entities, and never a row of another person or another
         organization: that is enforced by the policy, not by the WHERE clause
         alone.
@@ -418,6 +420,96 @@ class ConversationRepositoryPort(abc.ABC):
 
         Returns ``None`` when no visible row matched, which the caller maps to
         404.
+        """
+
+    @abc.abstractmethod
+    async def share_as_copy(
+        self,
+        conversation_id: str,
+        project_id: str,
+        org_id: str,
+        sharer_user_id: str,
+        recipient_user_id: str,
+    ) -> ConversationRef | None:
+        """Copy the caller's own conversation into a new one owned by ``recipient_user_id``.
+
+        Runs inside an already-open transaction whose tenant GUCs the CALLER
+        already set for the SHARER (``set_tenant_guc``, before this method is
+        ever invoked) — the caller owns the transaction lifecycle, same
+        contract as every other method on this port.
+
+        THE CALLER MUST HAVE ALREADY VERIFIED THE RECIPIENT'S ACCESS (design
+        §7 S3b, R11) BEFORE CALLING THIS METHOD. This method does not, and
+        cannot from inside a pure persistence adapter, decide whether
+        ``recipient_user_id``'s effective grant set includes ``project_id`` —
+        that is an authorization decision belonging to the composition root
+        (``api/routers/conversations.py``), using
+        ``application.services.permission_resolution.resolve_effective_grants``,
+        the exact same rule identity resolution runs on every request. This
+        method's contract is "copy, having already been told it is allowed",
+        never "decide whether to copy".
+
+        TWO-GUC-PHASE TRANSACTION, AND WHY AN ``INSERT ... SELECT`` CANNOT DO
+        THIS IN ONE STATEMENT: ``conversations``/``conversation_messages`` are
+        isolated per person via ``WITH CHECK`` comparing ``owner_user_id``
+        against ``app.current_user_id`` (``20260820_0001_f7a8b9c0d1e2``).
+        Writing a row owned by ``recipient_user_id`` while the GUC still holds
+        the sharer's id fails that check with SQLSTATE 42501. A single
+        ``INSERT ... SELECT`` would need to READ the source rows (owned by the
+        sharer, requires the sharer's GUC) and WRITE rows owned by the
+        recipient (requires the recipient's GUC) in ONE statement — no single
+        GUC value satisfies both halves. This method therefore:
+
+        1. READS the header and every existing turn under the GUC the CALLER
+           already set (the sharer's) — an ordinary read of the caller's own
+           data, already permitted by the existing policy.
+        2. Re-issues ``set_config('app.current_user_id', recipient_user_id,
+           true)`` — transaction-LOCAL (``is_local=true``, the same discipline
+           ``set_tenant_guc`` uses), so it resets automatically at
+           COMMIT/ROLLBACK and nothing leaks onto the next request on a
+           pooled connection.
+        3. INSERTs the new conversation and its turns with explicit VALUES,
+           now satisfied by the just-switched GUC.
+
+        Any statement issued through THIS connection AFTER this method
+        returns runs under the RECIPIENT's GUC for the rest of the
+        transaction — callers MUST NOT rely on the sharer's identity being
+        active again until the transaction commits or rolls back.
+
+        ``turn_index`` IS PRESERVED VERBATIM, NEVER RECOMPUTED (R12): the
+        source turns are read into Python during step 1 and each is
+        INSERTed with its OWN ``turn_index`` value carried explicitly. This
+        deliberately does NOT reuse the normal writer's
+        ``COALESCE(MAX(turn_index) + 1, 0)`` — reusing it would renumber the
+        copy from whatever order the turns happen to be inserted in,
+        decoupling each turn_index from the CONTENT it originally paired
+        with, and would break the cursor pagination (``turn_index <
+        :before``) that assumes the sequence means something.
+
+        ``title`` is copied VERBATIM, with NO prefix — see
+        ``RenameConversationRequest.title``'s own docstring for why a
+        prefix would make sharing a near-limit-length title fail with a
+        422 the server itself would have caused.
+
+        Args:
+            conversation_id: the SHARER's conversation id (already
+                canonicalized by the caller).
+            project_id: defense in depth alongside RLS, same as every other
+                method here — the new copy is created in this SAME project.
+            org_id: the organization both sharer and recipient belong to.
+                Passed explicitly (never read back from the GUC), same
+                convention as ``insert_conversation``.
+            sharer_user_id: becomes the copy's ``shared_by_user_id``.
+            recipient_user_id: becomes the copy's ``owner_user_id`` — and,
+                after step 2 above, the GUC's value for the remainder of this
+                transaction.
+
+        Returns:
+            ``None`` when the SHARER's conversation is not visible under
+            their own policy — unknown or belonging to somebody else. The
+            caller maps this to 404, never 403, for the same existence-oracle
+            reason every other read on this port does. Otherwise, a
+            ``ConversationRef`` carrying only the NEW copy's id.
         """
 
     @abc.abstractmethod

@@ -46,10 +46,22 @@ beforeEach(() => {
 });
 
 describe("LoginPage — failure reason from the callback", () => {
-  it("shows the no-access message when the token carried no custom claims", async () => {
-    await renderLogin("error=no_access");
+  it("shows the inactive-account message when GET /me says the user is inactive", async () => {
+    await renderLogin("error=inactive_account");
 
-    expect(screen.getByRole("alert")).toHaveTextContent("errorNoAccess");
+    expect(screen.getByRole("alert")).toHaveTextContent("errorInactiveAccount");
+  });
+
+  it("shows the no-project-access message when GET /me says zero project_ids", async () => {
+    await renderLogin("error=no_project_access");
+
+    expect(screen.getByRole("alert")).toHaveTextContent("errorNoProjectAccess");
+  });
+
+  it("shows the honest-generic message when GET /me itself could not be confirmed", async () => {
+    await renderLogin("error=access_check_failed");
+
+    expect(screen.getByRole("alert")).toHaveTextContent("errorAccessCheckFailed");
   });
 
   it("shows the invalid-token message for a malformed or expired token", async () => {
@@ -90,7 +102,7 @@ describe("LoginPage — failure reason from the callback", () => {
   });
 
   it("keeps the sign-in button available so the user can retry", async () => {
-    await renderLogin("error=no_access");
+    await renderLogin("error=inactive_account");
 
     expect(screen.getByRole("button")).toBeInTheDocument();
   });

@@ -26,7 +26,9 @@ const DEV_AUTOLOGIN = process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true";
  * runtime (next-intl renders the raw key). Check both locale files by hand.
  */
 const ERROR_MESSAGE_KEY: Record<LoginErrorCode, string> = {
-  no_access: "errorNoAccess",
+  inactive_account: "errorInactiveAccount",
+  no_project_access: "errorNoProjectAccess",
+  access_check_failed: "errorAccessCheckFailed",
   invalid_token: "errorInvalidToken",
   callback_failed: "errorCallbackFailed",
 };

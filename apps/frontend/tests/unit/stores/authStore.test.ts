@@ -1,40 +1,57 @@
 /**
  * authStore.test.ts — RED first, then GREEN.
  *
- * Tests: token in memory + sessionStorage; localStorage.setItem NEVER called;
- * setSession(token) decodes JWT via jwt-decode -> Claims; clear() wipes both.
+ * identity-authz-and-areas (frontend-auth delta, requirement jwt-decodificado-a-claims):
+ * `setSession` no longer reads `org_id`/`project_ids`/`roles` from the JWT payload — it
+ * decodes ONLY identity fields (`sub`, `jti`, `exp`) synchronously, then calls
+ * `GET /me` to resolve permissions from the database. This makes `setSession` async
+ * and introduces the 'resolving' status: token valid, permissions in flight.
  *
  * Spec requirement: token-en-memoria-nunca-localStorage, jwt-decodificado-a-claims
  */
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
-import { createAuthStore, type AuthStore } from "@/stores/authStore";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import {
+  createAuthStore,
+  rehydrateFromSessionStorage,
+  ME_REQUEST_TIMEOUT_MS,
+  SESSION_STORAGE_KEY,
+  type AuthStore,
+} from "@/stores/authStore";
 import { makeJwt } from "@/tests/unit/helpers/jwt";
 import type { StoreApi } from "zustand";
+import type { MeResponse } from "@/types/api";
 
 // ---------------------------------------------------------------------------
-// Helpers — build valid JWTs with arbitrary payloads (no real signature needed;
-// jwt-decode does NOT verify signatures, it only base64-decodes the payload).
+// Helpers — build valid JWTs (identity only) and mock GET /me via global fetch.
 // ---------------------------------------------------------------------------
 
-const VALID_PAYLOAD = {
-  sub: "u-1",
+const VALID_JWT = makeJwt({ sub: "u-1", jti: "jti-xyz", exp: 9999999999 });
+
+const ME_ACTIVE: MeResponse = {
   org_id: "org-1",
+  status: "active",
   project_ids: ["p-1", "p-2"],
-  // Token real: roles_json es un STRING JSON (lo parsea authStore.setSession), NO objeto roles.
-  roles_json: JSON.stringify({ "p-1": "analyst", "p-2": "viewer" }),
-  jti: "jti-xyz",
-  exp: 9999999999,
+  roles: { "p-1": "analyst", "p-2": "viewer" },
 };
 
-const VALID_JWT = makeJwt(VALID_PAYLOAD);
-const MISSING_ORG_JWT = makeJwt({
-  sub: "u-1",
-  project_ids: ["p-1"],
-  roles_json: "{}",
-  jti: "jti-abc",
-  exp: 9999999999,
-});
+/** Stubs global fetch to answer GET /me with the given response body/status. */
+function mockMe(body: MeResponse, ok = true, status = 200): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok,
+    status,
+    json: async () => body,
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+/** Stubs global fetch to reject GET /me (network failure). */
+function mockMeNetworkFailure(): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn().mockRejectedValue(new Error("network down"));
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
 
 // ---------------------------------------------------------------------------
 // Shared store factory — each test gets a fresh isolated store
@@ -43,53 +60,40 @@ const MISSING_ORG_JWT = makeJwt({
 let store: StoreApi<AuthStore>;
 
 beforeEach(() => {
-  // Reset storage for isolation
   sessionStorage.clear();
   localStorage.clear();
   vi.restoreAllMocks();
   store = createAuthStore();
 });
 
-// ---------------------------------------------------------------------------
-// Requirement: token-en-memoria-nunca-localStorage
-// Scenario: setSession guarda en sessionStorage pero no en localStorage
-//
-// NOTE: vi.spyOn on Storage prototype methods can be unreliable in jsdom because
-// vitest's module scope and the global Storage object may differ. We verify
-// behavior directly via getItem (sessionStorage) and absence from localStorage.
-// The spec intent is: token MUST be in sessionStorage, NEVER in localStorage.
-// ---------------------------------------------------------------------------
-
-describe("setSession — storage", () => {
-  it("test_set_session_stores_in_session_storage_not_local_storage", () => {
-    store.getState().setSession(VALID_JWT);
-
-    // Token MUST be in sessionStorage
-    expect(sessionStorage.getItem("mobeats_kb.access_token")).toBe(VALID_JWT);
-    // Token MUST NOT be in localStorage (the XSS-safe guarantee)
-    expect(localStorage.getItem("mobeats_kb.access_token")).toBeNull();
-    // No token-like value under any key in localStorage
-    expect(localStorage.length).toBe(0);
-  });
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 // ---------------------------------------------------------------------------
 // Requirement: token-en-memoria-nunca-localStorage
-// Scenario: clear elimina el token de sessionStorage
 // ---------------------------------------------------------------------------
 
-describe("clear — storage cleanup", () => {
-  it("test_clear_removes_token_from_session_storage", () => {
-    // First set a session (this writes to sessionStorage)
-    store.getState().setSession(VALID_JWT);
+describe("setSession — storage", () => {
+  it("test_set_session_stores_in_session_storage_not_local_storage", async () => {
+    mockMe(ME_ACTIVE);
 
-    // Verify token is in sessionStorage before clear
+    await store.getState().setSession(VALID_JWT);
+
+    expect(sessionStorage.getItem("mobeats_kb.access_token")).toBe(VALID_JWT);
+    expect(localStorage.getItem("mobeats_kb.access_token")).toBeNull();
+    expect(localStorage.length).toBe(0);
+  });
+});
+
+describe("clear — storage cleanup", () => {
+  it("test_clear_removes_token_from_session_storage", async () => {
+    mockMe(ME_ACTIVE);
+    await store.getState().setSession(VALID_JWT);
     expect(sessionStorage.getItem("mobeats_kb.access_token")).toBe(VALID_JWT);
 
-    // Then clear
     store.getState().clear();
 
-    // Token must be gone from sessionStorage
     expect(sessionStorage.getItem("mobeats_kb.access_token")).toBeNull();
     expect(store.getState().accessToken).toBeNull();
     expect(store.getState().status).toBe("anon");
@@ -97,18 +101,30 @@ describe("clear — storage cleanup", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Requirement: jwt-decodificado-a-claims
-// Scenario: setSession decodifica el token y popula claims
+// Requirement: jwt-decodificado-a-claims (MODIFIED) — permissions come from GET /me,
+// not the JWT payload.
 // ---------------------------------------------------------------------------
 
-describe("setSession — JWT decode -> claims", () => {
-  it("test_set_session_decodes_jwt_to_claims", () => {
-    store.getState().setSession(VALID_JWT);
+describe("setSession — permissions resolved from GET /me, not the JWT payload", () => {
+  it("test_set_session_populates_permissions_from_get_me_not_jwt_payload", async () => {
+    // The JWT itself carries DIFFERENT org_id/project_ids/roles-shaped junk (which
+    // setSession must never read) — proves the source really is GET /me.
+    const jwtWithDecoyClaims = makeJwt({
+      sub: "u-1",
+      jti: "jti-xyz",
+      exp: 9999999999,
+      org_id: "decoy-org",
+      project_ids: ["decoy-p"],
+      roles_json: JSON.stringify({ "decoy-p": "org_admin" }),
+    });
+    mockMe(ME_ACTIVE);
 
-    const state = store.getState();
-    expect(state.accessToken).toBe(VALID_JWT);
-    expect(state.status).toBe("authed");
-    expect(state.claims).toMatchObject({
+    const result = await store.getState().setSession(jwtWithDecoyClaims);
+
+    expect(result).toEqual({ ok: true });
+    const { claims, status } = store.getState();
+    expect(status).toBe("authed");
+    expect(claims).toMatchObject({
       sub: "u-1",
       org_id: "org-1",
       project_ids: ["p-1", "p-2"],
@@ -118,80 +134,168 @@ describe("setSession — JWT decode -> claims", () => {
     });
   });
 
-  // Scenario: setSession llama clear si el JWT carece de org_id
-  it("test_set_session_clears_on_missing_org_id", () => {
-    const clearSpy = vi.spyOn(store.getState(), "clear");
+  it("accepts a token WITHOUT org_id or project_ids at all", async () => {
+    const bareJwt = makeJwt({ sub: "u-1", jti: "jti-xyz", exp: 9999999999 });
+    mockMe(ME_ACTIVE);
 
-    store.getState().setSession(MISSING_ORG_JWT);
+    const result = await store.getState().setSession(bareJwt);
 
-    expect(clearSpy).toHaveBeenCalled();
-    expect(store.getState().status).not.toBe("authed");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// In-memory token check
-// ---------------------------------------------------------------------------
-
-describe("setSession — in-memory state", () => {
-  it("stores access token in Zustand state", () => {
-    store.getState().setSession(VALID_JWT);
-    expect(store.getState().accessToken).toBe(VALID_JWT);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Requirement: token-en-memoria-nunca-localStorage
-// Scenario: rehidratacion en mount no usa localStorage
-//
-// This test simulates what Providers does on mount: read sessionStorage, call setSession.
-// The store MUST end up authed with the token, and localStorage MUST NOT be touched.
-// ---------------------------------------------------------------------------
-
-describe("rehydration — sessionStorage not localStorage", () => {
-  it("test_auth_provider_rehydrates_from_session_storage_not_local_storage", () => {
-    // Pre-populate sessionStorage as if a previous session stored the token
-    sessionStorage.setItem("mobeats_kb.access_token", VALID_JWT);
-
-    // Clear localStorage to make sure it stays empty
-    localStorage.clear();
-
-    // Simulate what Providers.useEffect does: read sessionStorage, call setSession
-    const stored = sessionStorage.getItem("mobeats_kb.access_token");
-    expect(stored).toBe(VALID_JWT);
-
-    store.getState().setSession(stored!);
-
-    // Store must be authed with the rehydrated token
-    expect(store.getState().accessToken).toBe(VALID_JWT);
+    expect(result).toEqual({ ok: true });
     expect(store.getState().status).toBe("authed");
-
-    // localStorage must remain untouched
-    expect(localStorage.length).toBe(0);
-    expect(localStorage.getItem("mobeats_kb.access_token")).toBeNull();
   });
 });
 
 // ---------------------------------------------------------------------------
-// Requirement: token-en-memoria-nunca-localStorage — MUST validate exp before 'authed'.
-// Scenario: setSession rechaza un token ya expirado (no marca authed, no persiste).
-// (handleCallback + silentRenew llaman setSession, así que el guard va aquí, no solo en
-//  la rehidratación de Providers.)
+// The 'resolving' state — token valid, GET /me in flight.
 // ---------------------------------------------------------------------------
 
-describe("setSession — expired token", () => {
-  it("test_set_session_rejects_expired_token", () => {
-    const expiredJwt = makeJwt({
-      sub: "u-1",
-      org_id: "org-1",
-      project_ids: ["p-1"],
-      roles_json: JSON.stringify({ "p-1": "analyst" }),
-      jti: "jti-exp",
-      exp: 1, // epoch 1 (1970) — long expired
+describe("setSession — 'resolving' state while GET /me is in flight", () => {
+  it("stays 'resolving' (not 'no_access', not 'authed') while /me is pending, even for a token with no org_id/project_ids", async () => {
+    // A pending fetch promise that never resolves during this test's lifetime —
+    // lets us observe the state machine mid-flight.
+    type MeFetchResponse = { ok: boolean; status: number; json: () => Promise<unknown> };
+    let resolvePending!: (value: MeFetchResponse) => void;
+    const pending = new Promise<MeFetchResponse>((resolve) => {
+      resolvePending = resolve;
     });
+    vi.stubGlobal("fetch", vi.fn().mockReturnValue(pending));
 
-    store.getState().setSession(expiredJwt);
+    const bareJwt = makeJwt({ sub: "u-1", jti: "jti-xyz", exp: 9999999999 });
+    const promise = store.getState().setSession(bareJwt);
 
+    // Synchronously right after calling setSession (before awaiting it) — the
+    // identity-decode half already ran (it's before the first `await`).
+    expect(store.getState().status).toBe("resolving");
+    expect(store.getState().claims).toBeNull();
+    expect(store.getState().accessToken).toBe(bareJwt);
+
+    resolvePending({ ok: true, status: 200, json: async () => ME_ACTIVE });
+    await promise;
+    expect(store.getState().status).toBe("authed");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// no_access — two distinguishable causes.
+// ---------------------------------------------------------------------------
+
+describe("setSession — GET /me resolves no_access", () => {
+  it("test_set_session_no_access_when_status_is_inactive", async () => {
+    mockMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: false, reason: "no_access", cause: "inactive_status" });
+    expect(store.getState().status).toBe("anon");
+    expect(store.getState().claims).toBeNull();
+    expect(store.getState().accessToken).toBeNull();
+  });
+
+  it("test_set_session_no_access_when_project_ids_is_empty", async () => {
+    mockMe({ org_id: "org-1", status: "active", project_ids: [], roles: {} });
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: false, reason: "no_access", cause: "empty_project_ids" });
+    expect(store.getState().status).toBe("anon");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// GET /me failing — MUST fail closed, never leave the user 'authed'.
+// ---------------------------------------------------------------------------
+
+describe("setSession — GET /me failing", () => {
+  it("test_set_session_clears_store_when_get_me_fails: network error", async () => {
+    mockMeNetworkFailure();
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: false, reason: "me_request_failed" });
+    expect(store.getState().status).not.toBe("authed");
+    expect(store.getState().status).toBe("anon");
+    expect(store.getState().claims).toBeNull();
+    expect(store.getState().accessToken).toBeNull();
+  });
+
+  it("test_set_session_clears_store_when_get_me_fails: HTTP 401", async () => {
+    mockMe(ME_ACTIVE, false, 401);
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: false, reason: "me_request_failed" });
+    expect(store.getState().status).toBe("anon");
+  });
+
+  it("test_set_session_clears_store_when_get_me_fails: HTTP 403", async () => {
+    mockMe(ME_ACTIVE, false, 403);
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: false, reason: "me_request_failed" });
+    expect(store.getState().status).toBe("anon");
+  });
+
+  it("never leaves claims populated with an empty/stale shape (no fail-open)", async () => {
+    mockMeNetworkFailure();
+
+    await store.getState().setSession(VALID_JWT);
+
+    // Fail-closed means null claims, NOT `{ org_id: '', project_ids: [], roles: {} }` —
+    // a caller must be unable to distinguish "resolved to nothing" from "unauthenticated".
+    expect(store.getState().claims).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Requirement: setSession MUST report WHY it rejected a token BEFORE ever calling
+// GET /me — an unusable token never reaches the network.
+// ---------------------------------------------------------------------------
+
+describe("setSession — token-shape rejections never call GET /me", () => {
+  it("reports an undecodable token as malformed without calling fetch", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const result = await store.getState().setSession("not-a-jwt");
+
+    expect(result).toEqual({ ok: false, reason: "malformed_token" });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(store.getState().status).toBe("anon");
+  });
+
+  it("reports missing sub/jti/exp as missing_claims without calling fetch", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const noIdentityJwt = makeJwt({});
+
+    const result = await store.getState().setSession(noIdentityJwt);
+
+    expect(result).toEqual({
+      ok: false,
+      reason: "missing_claims",
+      missing: ["sub", "jti", "exp"],
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("reports a single missing identity claim", async () => {
+    const jwt = makeJwt({ sub: "u-1", exp: 9999999999 }); // jti absent
+
+    const result = await store.getState().setSession(jwt);
+
+    expect(result).toEqual({ ok: false, reason: "missing_claims", missing: ["jti"] });
+  });
+
+  it("rejects an already-expired token without calling fetch", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const expiredJwt = makeJwt({ sub: "u-1", jti: "jti-exp", exp: 1 });
+
+    const result = await store.getState().setSession(expiredJwt);
+
+    expect(result).toEqual({ ok: false, reason: "expired" });
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(store.getState().status).toBe("anon");
     expect(store.getState().claims).toBeNull();
     expect(store.getState().accessToken).toBeNull();
@@ -200,385 +304,234 @@ describe("setSession — expired token", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Requirement: setSession MUST report WHY it rejected a token.
+// GET /me hanging — 'resolving' must be BOUNDED (RESI-003).
 //
-// It used to fail mute (clear() with no signal), so a user provisioned without the
-// custom claims got an endless /login -> /auth/callback -> /login loop with no error
-// anywhere: not on screen, not in the console. Callers cannot react to — or even
-// observe — a failure they are never told about, so the reason is now returned.
+// `fetchMe` used a bare `fetch` with no AbortController and no timeout. A backend
+// that accepts the connection and never answers left the promise pending forever:
+// the store stayed in 'resolving' and `AuthGuard`, which treats 'resolving' like
+// 'authenticating', showed a spinner with no bound and no retry. Nothing in the
+// stack imposed a ceiling — jsdom, the browser and `fetch` all wait indefinitely.
+//
+// Fake timers, not real ones: a test that waits out a real timeout either takes
+// the timeout's length or asserts against a shortened value that is not the one
+// shipping.
 // ---------------------------------------------------------------------------
 
-describe("setSession — explicit result (observability)", () => {
-  it("returns ok on a valid token", () => {
-    expect(store.getState().setSession(VALID_JWT)).toEqual({ ok: true });
+/** Stubs fetch with a request that NEVER answers but does honour `signal`. */
+function mockMeHangs(): ReturnType<typeof vi.fn> {
+  const fetchMock = vi.fn(
+    (_url: string, init?: RequestInit) =>
+      new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("The operation was aborted.", "AbortError"));
+        });
+      })
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock as unknown as ReturnType<typeof vi.fn>;
+}
+
+describe("setSession — GET /me hanging is bounded by a timeout", () => {
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it("names the missing claims when the token lacks them", () => {
-    // THE lzarate case: Cognito user with no custom attributes -> the pre-token Lambda
-    // injects nothing -> org_id and project_ids never reach the ID token.
-    const noCustomClaims = makeJwt({ sub: "u-1", jti: "j-1", exp: 9999999999 });
+  it("aborts a hung GET /me and fails closed instead of pending forever", async () => {
+    vi.useFakeTimers();
+    mockMeHangs();
 
-    const result = store.getState().setSession(noCustomClaims);
+    const promise = store.getState().setSession(VALID_JWT);
+    expect(store.getState().status).toBe("resolving");
 
-    expect(result).toEqual({
-      ok: false,
-      reason: "missing_claims",
-      missing: ["org_id", "project_ids"],
-    });
+    // Nothing has timed out yet — the ceiling must not fire early either.
+    await vi.advanceTimersByTimeAsync(ME_REQUEST_TIMEOUT_MS - 1);
+    expect(store.getState().status).toBe("resolving");
+
+    await vi.advanceTimersByTimeAsync(2);
+    const result = await promise;
+
+    // A timeout is handled as the /me failure it is — the SAME fail-closed path as
+    // a 401 or a network error, never an optimistic 'authed'.
+    expect(result).toEqual({ ok: false, reason: "me_request_failed" });
+    expect(store.getState().status).toBe("anon");
+    expect(store.getState().claims).toBeNull();
+    expect(store.getState().accessToken).toBeNull();
+    expect(sessionStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
   });
 
-  it("reports a single missing claim", () => {
-    const result = store.getState().setSession(MISSING_ORG_JWT);
+  it("passes an AbortSignal to fetch", async () => {
+    vi.useFakeTimers();
+    const fetchMock = mockMeHangs();
 
-    expect(result).toEqual({ ok: false, reason: "missing_claims", missing: ["org_id"] });
+    const promise = store.getState().setSession(VALID_JWT);
+    await vi.advanceTimersByTimeAsync(ME_REQUEST_TIMEOUT_MS + 1);
+    await promise;
+
+    const init = fetchMock.mock.calls[0]?.[1] as RequestInit | undefined;
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
   });
 
-  it("distinguishes an expired token from a token missing claims", () => {
-    const expired = makeJwt({ ...VALID_PAYLOAD, exp: 1 });
+  it("does not abort a request that already succeeded", async () => {
+    // The timer must be CLEARED on the happy path. Without that, a session that
+    // resolved fine would be torn down when the stale timeout fired later — a
+    // logout with no cause, minutes after login.
+    vi.useFakeTimers();
+    mockMe(ME_ACTIVE);
 
-    expect(store.getState().setSession(expired)).toEqual({ ok: false, reason: "expired" });
-  });
+    await store.getState().setSession(VALID_JWT);
+    expect(store.getState().status).toBe("authed");
 
-  it("reports an undecodable token as malformed", () => {
-    expect(store.getState().setSession("not-a-jwt")).toEqual({
-      ok: false,
-      reason: "malformed_token",
-    });
+    await vi.advanceTimersByTimeAsync(ME_REQUEST_TIMEOUT_MS * 3);
+
+    expect(store.getState().status).toBe("authed");
+    expect(store.getState().claims).not.toBeNull();
   });
 });
 
 // ---------------------------------------------------------------------------
-// Requirement: a claim that is PRESENT but empty carries no authorization, so it must
-// be refused like an absent one (fail-closed).
-//
-// Checking only undefined/null let an empty org_id or an empty project_ids array
-// through to status 'authed' with an empty tenant scope: the user gets in and sees
-// nothing, because RLS keeps them out of every row. That is a WORSE symptom than the
-// login loop — the app looks empty instead of broken.
+// Requirement: OIDC ID token carries email + name (scope includes 'email profile').
 // ---------------------------------------------------------------------------
 
-describe("setSession — empty claims are refused like missing ones", () => {
-  it("refuses an empty-string org_id", () => {
-    const jwt = makeJwt({ ...VALID_PAYLOAD, org_id: "" });
-
-    expect(store.getState().setSession(jwt)).toEqual({
-      ok: false,
-      reason: "missing_claims",
-      missing: ["org_id"],
+describe("setSession — email and name extraction from the OIDC ID token", () => {
+  it("test_set_session_populates_email_and_name_when_present", async () => {
+    mockMe(ME_ACTIVE);
+    const jwt = makeJwt({
+      sub: "u-1",
+      jti: "jti-xyz",
+      exp: 9999999999,
+      email: "ana@tekiio.com",
+      name: "Ana García",
     });
-    expect(store.getState().status).toBe("anon");
+
+    await store.getState().setSession(jwt);
+
+    const { claims } = store.getState();
+    expect(claims!.email).toBe("ana@tekiio.com");
+    expect(claims!.name).toBe("Ana García");
+    expect(claims!.sub).toBe("u-1");
+    expect(store.getState().status).toBe("authed");
   });
 
-  it("refuses a whitespace-only org_id", () => {
-    const jwt = makeJwt({ ...VALID_PAYLOAD, org_id: "   " });
+  it("test_set_session_leaves_email_and_name_undefined_when_absent", async () => {
+    mockMe(ME_ACTIVE);
 
-    expect(store.getState().setSession(jwt)).toEqual({
-      ok: false,
-      reason: "missing_claims",
-      missing: ["org_id"],
-    });
-  });
+    await store.getState().setSession(VALID_JWT);
 
-  it("refuses an empty project_ids array", () => {
-    // What an empty custom:project_ids CSV produces upstream.
-    const jwt = makeJwt({ ...VALID_PAYLOAD, project_ids: [] });
-
-    expect(store.getState().setSession(jwt)).toEqual({
-      ok: false,
-      reason: "missing_claims",
-      missing: ["project_ids"],
-    });
-    expect(store.getState().status).toBe("anon");
-  });
-
-  it("names every empty claim, not just the first", () => {
-    const jwt = makeJwt({ ...VALID_PAYLOAD, org_id: "", project_ids: [] });
-
-    expect(store.getState().setSession(jwt)).toEqual({
-      ok: false,
-      reason: "missing_claims",
-      missing: ["org_id", "project_ids"],
-    });
-  });
-
-  it("still accepts a token whose claims are all non-empty", () => {
-    // Guard against over-tightening: exp is a NUMBER and must not be caught by an
-    // emptiness check meant for strings and arrays.
-    expect(store.getState().setSession(VALID_JWT)).toEqual({ ok: true });
+    const { claims } = store.getState();
+    expect(claims!.email).toBeUndefined();
+    expect(claims!.name).toBeUndefined();
     expect(store.getState().status).toBe("authed");
   });
 });
 
 // ---------------------------------------------------------------------------
 // Requirement: the eager rehydration at module load must not fail mute either.
-//
-// It runs on every hard reload. When the stored token is stale or tampered it wipes
-// the session and AuthGuard bounces to a bare /login — same blank screen, different
-// entry point. It cannot redirect (no router at module scope), but it MUST say why.
 // ---------------------------------------------------------------------------
 
 describe("rehydrateFromSessionStorage", () => {
   it("authenticates from a valid stored token", async () => {
+    mockMe(ME_ACTIVE);
     const { rehydrateFromSessionStorage, SESSION_STORAGE_KEY } = await import(
       "@/stores/authStore"
     );
     sessionStorage.setItem(SESSION_STORAGE_KEY, VALID_JWT);
 
-    expect(rehydrateFromSessionStorage(store)).toEqual({ ok: true });
+    const result = await rehydrateFromSessionStorage(store);
+
+    expect(result).toEqual({ ok: true });
     expect(store.getState().status).toBe("authed");
   });
 
-  it("logs the reason when the stored token is refused", async () => {
+  it("logs the reason when the stored token is refused (expired)", async () => {
     const { rehydrateFromSessionStorage, SESSION_STORAGE_KEY } = await import(
       "@/stores/authStore"
     );
-    sessionStorage.setItem(SESSION_STORAGE_KEY, makeJwt({ ...VALID_PAYLOAD, exp: 1 }));
+    sessionStorage.setItem(
+      SESSION_STORAGE_KEY,
+      makeJwt({ sub: "u-1", jti: "jti-exp", exp: 1 })
+    );
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    const result = rehydrateFromSessionStorage(store);
+    const result = await rehydrateFromSessionStorage(store);
 
     expect(result).toEqual({ ok: false, reason: "expired" });
     expect(errorSpy).toHaveBeenCalled();
     expect(errorSpy.mock.calls.flat().join(" ")).toContain("expired");
   });
 
+  it("logs the cause when the stored token resolves no_access", async () => {
+    mockMe({ org_id: "org-1", status: "inactive", project_ids: [], roles: {} });
+    const { rehydrateFromSessionStorage, SESSION_STORAGE_KEY } = await import(
+      "@/stores/authStore"
+    );
+    sessionStorage.setItem(SESSION_STORAGE_KEY, VALID_JWT);
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const result = await rehydrateFromSessionStorage(store);
+
+    expect(result).toEqual({ ok: false, reason: "no_access", cause: "inactive_status" });
+    expect(errorSpy.mock.calls.flat().join(" ")).toContain("inactive_status");
+  });
+
   it("does nothing and stays silent when there is no stored token", async () => {
     const { rehydrateFromSessionStorage } = await import("@/stores/authStore");
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
-    expect(rehydrateFromSessionStorage(store)).toBeNull();
+    const result = await rehydrateFromSessionStorage(store);
+
+    expect(result).toBeNull();
     expect(errorSpy).not.toHaveBeenCalled();
     expect(store.getState().status).toBe("anon");
   });
 });
 
 // ---------------------------------------------------------------------------
-// Requirement: OIDC ID token carries email + name (scope includes 'email profile').
-// Scenario: setSession populates claims.email and claims.name when present.
+// token-en-memoria-nunca-localStorage — the REHYDRATION path
+//
+// These cover what `test_set_session_stores_in_session_storage_not_local_storage`
+// above does NOT: the exported `rehydrateFromSessionStorage` entry point, and the
+// no-op-when-empty property. The retired
+// `test_auth_provider_rehydrates_from_session_storage_not_local_storage` simulated
+// the storage read inline; this calls the real function, so a change to how
+// rehydration reads storage is covered instead of duplicated in the test.
+//
+// Why the invariant is worth two entry points: `lib/auth/oidc.ts` overrides BOTH
+// oidc-client-ts stores to sessionStorage, `stateStore` included — it defaults to
+// localStorage in v3 and holds the PKCE verifier (AD-B6-2, XSS vector). A leak can
+// therefore come from setSession OR from the module-load rehydration.
+//
+// `tests/e2e/token-storage.spec.ts` asserts the same thing more strongly, reading
+// real localStorage keys in a real browser — but the Playwright suite is NOT wired
+// into CI (`.gitlab/ci/test.yml` has no playwright job), so it does not run on a
+// pipeline. Unit coverage here is what actually gates every commit.
 // ---------------------------------------------------------------------------
 
-describe("setSession — email and name extraction from OIDC ID token", () => {
-  it("test_set_session_populates_email_and_name_when_present", () => {
-    const jwt = makeJwt({
-      ...VALID_PAYLOAD,
-      email: "ana@tekiio.com",
-      name: "Ana García",
-    });
-    store.getState().setSession(jwt);
+describe("authStore — rehydration never touches localStorage", () => {
+  it("test_rehydrates_from_session_storage_and_never_writes_local_storage", async () => {
+    mockMe(ME_ACTIVE);
+    sessionStorage.setItem(SESSION_STORAGE_KEY, VALID_JWT);
 
-    const { claims } = store.getState();
-    expect(claims).not.toBeNull();
-    expect(claims!.email).toBe("ana@tekiio.com");
-    expect(claims!.name).toBe("Ana García");
-    // Required fields still intact
-    expect(claims!.sub).toBe("u-1");
+    const result = await rehydrateFromSessionStorage(store);
+
+    expect(result?.ok).toBe(true);
+    expect(store.getState().accessToken).toBe(VALID_JWT);
     expect(store.getState().status).toBe("authed");
+
+    // The guard: nothing reached localStorage, under any key.
+    expect(localStorage.length).toBe(0);
+    expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
   });
 
-  it("test_set_session_leaves_email_and_name_undefined_when_absent", () => {
-    // VALID_PAYLOAD has no email or name — setSession must still succeed (authed)
-    store.getState().setSession(VALID_JWT);
+  it("test_rehydration_is_a_noop_when_session_storage_is_empty", async () => {
+    const fetchMock = mockMe(ME_ACTIVE);
 
-    const { claims } = store.getState();
-    expect(claims).not.toBeNull();
-    expect(store.getState().status).toBe("authed");
-    expect(claims!.email).toBeUndefined();
-    expect(claims!.name).toBeUndefined();
-  });
+    const result = await rehydrateFromSessionStorage(store);
 
-  it("test_set_session_populates_only_email_when_name_absent", () => {
-    const jwt = makeJwt({
-      ...VALID_PAYLOAD,
-      email: "solo@tekiio.com",
-      // name intentionally omitted
-    });
-    store.getState().setSession(jwt);
-
-    const { claims } = store.getState();
-    expect(claims!.email).toBe("solo@tekiio.com");
-    expect(claims!.name).toBeUndefined();
-    expect(store.getState().status).toBe("authed");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// 4R correction transaction, finding C3: `roles_json` is NOT in `requiredFields`, and
-// the try/catch around its parse used to fail COMPLETELY silently (a bare comment, no
-// console.*). That silence is part of what turned a roleless/misprovisioned session
-// into an operator-invisible dead end. `setSession` must still succeed and fail closed
-// (roles={}) — denying is correct — but the operator must now be able to see it
-// happened, consistent with the existing logged path this same file already covers
-// (`rehydrateFromSessionStorage` -> `console.error`, "setSession — explicit result").
-// ---------------------------------------------------------------------------
-
-describe("setSession — malformed roles_json is not silently swallowed (4R correction, finding C3)", () => {
-  it("test_malformed_roles_json_warns_and_fails_closed: invalid JSON in roles_json logs a console.warn and still authenticates with roles={}", () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const jwt = makeJwt({
-      sub: "u-1",
-      org_id: "org-1",
-      project_ids: ["p-1"],
-      roles_json: "{not valid json",
-      jti: "jti-bad",
-      exp: 9999999999,
-    });
-
-    const result = store.getState().setSession(jwt);
-
-    expect(result).toEqual({ ok: true });
-    expect(store.getState().claims?.roles).toEqual({});
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("roles_json"));
-  });
-
-  it("test_non_object_roles_json_warns_and_fails_closed: roles_json parsing to a non-object logs a console.warn and still authenticates with roles={}", () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const jwt = makeJwt({
-      sub: "u-1",
-      org_id: "org-1",
-      project_ids: ["p-1"],
-      roles_json: JSON.stringify(42),
-      jti: "jti-bad-2",
-      exp: 9999999999,
-    });
-
-    const result = store.getState().setSession(jwt);
-
-    expect(result).toEqual({ ok: true });
-    expect(store.getState().claims?.roles).toEqual({});
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("roles_json"));
-  });
-
-  it("test_valid_roles_json_does_not_warn: a well-formed roles_json object never triggers the warning", () => {
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
-
-    store.getState().setSession(VALID_JWT);
-
-    expect(warnSpy).not.toHaveBeenCalled();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Requirement: jwt-decodificado-a-claims (MODIFIED) — project_ids MUST be validated by
-// SHAPE at this boundary, not only by presence. A cast (`decoded.project_ids as
-// string[]`) is compile-time only and lets any runtime shape through unchecked.
-// ---------------------------------------------------------------------------
-
-describe("setSession — project_ids shape guard", () => {
-  it("test_project_ids_single_string_normalized_to_array", () => {
-    const jwt = makeJwt({
-      ...VALID_PAYLOAD,
-      project_ids: "proj-1" as unknown as string[],
-    });
-
-    const result = store.getState().setSession(jwt);
-
-    expect(result).toEqual({ ok: true });
-    expect(store.getState().claims?.project_ids).toEqual(["proj-1"]);
-    expect(store.getState().status).toBe("authed");
-  });
-
-  it("test_project_ids_invalid_shape_rejects_token", () => {
-    const clearSpy = vi.spyOn(store.getState(), "clear");
-    const jwt = makeJwt({
-      ...VALID_PAYLOAD,
-      project_ids: 42 as unknown as string[],
-    });
-
-    const result = store.getState().setSession(jwt);
-
-    // RELI-002: assert the RETURNED reason, not just that clear() ran.
-    // `oidc.ts` routes malformed_token -> invalid_token ("retrying may work")
-    // but missing_claims -> no_access ("an operator must fix your attributes").
-    // A regression that reclassified a shape violation would keep clear() being
-    // called and still show every affected user the wrong, actionable-sounding
-    // message -- so the spy alone cannot detect it.
-    expect(result).toEqual({ ok: false, reason: "malformed_token" });
-    expect(clearSpy).toHaveBeenCalled();
-    expect(store.getState().status).not.toBe("authed");
-  });
-
-  it("test_project_ids_array_with_non_string_elements_rejects_token", () => {
-    const clearSpy = vi.spyOn(store.getState(), "clear");
-    const jwt = makeJwt({
-      ...VALID_PAYLOAD,
-      project_ids: [1, 2] as unknown as string[],
-    });
-
-    const result = store.getState().setSession(jwt);
-
-    // RELI-002: assert the RETURNED reason, not just that clear() ran.
-    // `oidc.ts` routes malformed_token -> invalid_token ("retrying may work")
-    // but missing_claims -> no_access ("an operator must fix your attributes").
-    // A regression that reclassified a shape violation would keep clear() being
-    // called and still show every affected user the wrong, actionable-sounding
-    // message -- so the spy alone cannot detect it.
-    expect(result).toEqual({ ok: false, reason: "malformed_token" });
-    expect(clearSpy).toHaveBeenCalled();
-    expect(store.getState().status).not.toBe("authed");
-  });
-
-  it("test_project_ids_array_with_blank_string_element_rejects_token", () => {
-    // RISK-101: the two branches of normalizeProjectIds disagreed on strictness --
-    // the scalar branch required a non-blank string, the array branch only checked
-    // the type -- so `[""]` and `["", "real-id"]` slipped through. `isClaimAbsent`
-    // does not catch it either: for arrays it only tests `length === 0`.
-    //
-    // A blank element is not cosmetic. `chat/page.tsx` auto-selects `projectIds[0]`,
-    // so a LEADING blank becomes the active project id, is persisted, and every
-    // later query is refused 403 by the backend -- a self-locking session built
-    // from a token the backend itself would have rejected outright. The blank is
-    // second here on purpose: it proves the guard rejects the whole claim rather
-    // than tolerating a bad element that happens to sit behind a good one.
-    const clearSpy = vi.spyOn(store.getState(), "clear");
-    const jwt = makeJwt({
-      ...VALID_PAYLOAD,
-      project_ids: ["proj-1", "   "] as unknown as string[],
-    });
-
-    const result = store.getState().setSession(jwt);
-
-    expect(result).toEqual({ ok: false, reason: "malformed_token" });
-    expect(clearSpy).toHaveBeenCalled();
-    expect(store.getState().claims).toBeNull();
-    expect(store.getState().status).not.toBe("authed");
-  });
-
-  it("test_project_ids_blank_scalar_is_owned_by_the_presence_guard", () => {
-    // Pins the BOUNDARY between the two guards, which is not where it looks.
-    //
-    // A blank single-value claim never reaches the shape guard: `isClaimAbsent`
-    // runs first and, for a string, tests `trim() === ""` -- so `"   "` is an
-    // ABSENT claim and comes back as `missing_claims`, not `malformed_token`.
-    // That is the better of the two answers: `oidc.ts` routes missing_claims to
-    // `no_access` ("an operator must fix your attributes"), which is exactly what
-    // a whitespace-valued IdP attribute needs to say.
-    //
-    // Discovered by mutation: dropping `trim()` from the shared `isUsable`
-    // predicate broke this input too, yet ONLY the array test went red -- the
-    // scalar branch's blank check is unreachable, while the same check is
-    // load-bearing for array ELEMENTS (isClaimAbsent only tests `length === 0`
-    // for arrays). The predicate stays shared and written once regardless;
-    // splitting it to be strict for elements and loose for scalars would
-    // recreate the RISK-101 asymmetry this change exists to remove.
-    //
-    // This test earns its keep by failing if the blank check ever leaves
-    // `isClaimAbsent`: the reason would silently become `malformed_token` and
-    // every affected user would be told to retry instead of to contact an
-    // operator.
-    const clearSpy = vi.spyOn(store.getState(), "clear");
-    const jwt = makeJwt({
-      ...VALID_PAYLOAD,
-      project_ids: "   " as unknown as string[],
-    });
-
-    const result = store.getState().setSession(jwt);
-
-    expect(result).toEqual({
-      ok: false,
-      reason: "missing_claims",
-      missing: ["project_ids"],
-    });
-    expect(clearSpy).toHaveBeenCalled();
-    expect(store.getState().status).not.toBe("authed");
+    // No stored token -> null, and NO request: rehydration must not probe the
+    // backend for a session that was never there.
+    expect(result).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(store.getState().status).toBe("anon");
+    expect(localStorage.length).toBe(0);
   });
 });
