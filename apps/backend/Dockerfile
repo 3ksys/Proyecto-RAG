@@ -69,6 +69,28 @@ COPY --from=builder /opt/tokenizers /opt/tokenizers
 # under src/. WORKDIR is /app, so alembic.ini resolves at /app/alembic.ini.
 COPY alembic.ini ./alembic.ini
 
+# `bootstrap_admin.py`, for the SAME reason alembic.ini is here: a Job in the VPC
+# runs it against RDS, and the image is the only way code gets in there.
+#
+# WHY IT HAS TO SHIP: identity-authz-and-areas moved authorization into the
+# database, so after its migration `users` is EMPTY and NOBODY can log in until the
+# first org_admin row exists — `GET /me` answers 401 "no user for this email" to
+# everyone. This script is the one thing standing between a successful deploy and a
+# locked-out environment (`infra/secrets/60-bootstrap-admin.yaml` runs it).
+#
+# WHY THE SCRIPT AND NOT SQL INLINED IN THE JOB: the sibling seed Job
+# (`infra/secrets/50-seed-org-project.yaml`) inlines its Python in a heredoc. That
+# works, but it means what runs in AWS is a COPY of logic that has a test
+# (`tests/integration/test_bootstrap_admin_cli.py` pins the idempotency and the
+# ON CONFLICT behaviour) rather than the tested artifact. For an insert that creates
+# the first administrator, the artifact under test is the one that should run.
+#
+# ONE FILE, NOT `scripts/`: the rest of that directory is developer-machine tooling
+# (`kubectl-dev.sh`, `scale-worker.sh`, the seed scripts) with no business in a
+# runtime image, and there is no `.dockerignore` here — a directory COPY would drag
+# `__pycache__` in too.
+COPY scripts/bootstrap_admin.py ./scripts/bootstrap_admin.py
+
 # Activate the virtualenv by prepending it to PATH
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONPATH="/app/src"
