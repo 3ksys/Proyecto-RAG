@@ -62,13 +62,24 @@ distingue esto de otras cinco causas.
 El TAMAÑO lo delata sin imprimir nada: un client secret de Google es `GOCSPX-` + 28 =
 **35 bytes**, y el Client ID de este proyecto son **72**.
 
+Se mide con `${#CS}` sobre una sustitución de comando, NO con `wc -c` sobre un archivo escrito
+por `jq -r`: `jq -r` agrega un salto de línea, así que `wc -c` devuelve **36** para un secret
+correcto de 35 y el control marcaría MAL un valor bueno. La sustitución de comando come el salto.
+
+**Dos valores equivocados, los DOS vistos en dev:** el Client ID pelado (**72 bytes**) y el JSON
+que GCP deja descargar (`client_secret_….json`, **~520 bytes**), que trae el secret ADENTRO junto
+al `client_id` y las URIs. Por eso el chequeo busca `GOCSPX-` también como SUBCADENA: si aparece
+adentro pero el valor no *empieza* con eso, lo guardado es un envoltorio — y entonces NO hay que
+volver a pedir el secret, se extrae con `jq -r '.web.client_secret'` del propio valor guardado.
+
 ```bash
-aws secretsmanager get-secret-value --region "$REGION" \
+CS=$(aws secretsmanager get-secret-value --region "$REGION" \
   --secret-id "$PROJECT/$ENV/google-oauth" --query SecretString --output text \
-  | jq -r '."client-secret"' > /tmp/cs
-printf 'largo=%s (esperado 35)\n' "$(wc -c < /tmp/cs)"
-grep -q '^GOCSPX-' /tmp/cs && echo "prefijo OK" || echo "prefijo MAL: revisar la captura de GCP"
-shred -u /tmp/cs 2>/dev/null || rm -f /tmp/cs
+  | jq -r '."client-secret"')
+printf 'largo=%s (esperado 35)\n' "${#CS}"
+case "$CS" in GOCSPX-*) echo "prefijo OK";; *) echo "prefijo MAL: revisar la captura";; esac
+case "$CS" in *GOCSPX-*) echo "OJO: hay un GOCSPX- ADENTRO -> se guardo un envoltorio";; esac
+unset CS
 ```
 
 Si está mal, ahí SÍ corresponde `put-secret-value` —ya se sabe qué había— con el mismo
