@@ -1,0 +1,158 @@
+# Runbook — voltear el IdP a Google en dev
+
+Lo que este documento sirve: el orden. Casi todo lo demás ya está en el código.
+
+**El orden NO es negociable y el motivo es concreto:** un frontend nuevo contra un backend
+viejo manda un token que el middleware no sabe validar, y un backend con el firmante
+configurado contra un frontend viejo recibe un id_token de Google que ya rechaza. En los
+dos casos el síntoma es «el login está roto» con las dos mitades pareciendo correctas.
+
+---
+
+## 0. Antes de empezar — tres cosas que no dependen de este repo
+
+**(a) Los dos secrets de AWS Secrets Manager NO EXISTEN todavía.** No los crea terraform ni
+el chart. Hay que crearlos a mano:
+
+```
+mobeats-kb/dev/google-oauth    { "client-secret": "<el de la consola de GCP>" }
+mobeats-kb/dev/session-token   { "private-key-pem": "...", "public-key-pem": "..." }
+```
+
+El par RS256 se genera local y **la privada no se commitea a ningún lado**:
+
+```bash
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out private.pem
+openssl rsa -pubout -in private.pem -out public.pem
+```
+
+Sin `client-secret` **ningún login funciona**, y eso está medido, no supuesto: Google
+responde `400 invalid_request / client_secret is missing` al intercambio de código.
+
+**(b) El paso 4 del pedido a infraestructura: que el admin de Workspace haya marcado el
+Client ID como confiable.** Confirmarlo ANTES de desplegar. Si sigue bloqueado, el login
+falla y desde nuestro lado se ve como un error sin causa aparente — el propio pedido lo
+advierte. `POST /auth/session` devuelve un 401 genérico en ese caso, así que el log del
+api es el único lugar donde se ve el motivo.
+
+**(c) Corregir el pedido antes de pedir el client de PRODUCCIÓN.** El documento que circuló
+afirma:
+
+> **Ningún client secret.** La aplicación usa PKCE con cliente público, así que no hay
+> secreto que generar, guardar ni rotar.
+
+**Es falso**, y la contradicción está en el mismo documento: el paso 3 pide tipo
+**"Web application"**, que es el tipo CONFIDENCIAL de Google, y Google le genera un secret
+incondicionalmente. Google no tiene un tipo de cliente público para web. El PDF no tiene
+fuente en este repo, así que esta corrección es manual.
+
+---
+
+## 1. Backend primero
+
+```bash
+# El chart ya trae los valores; solo hay que aplicar.
+kubectl apply -f infra/secrets/40-external-secret-app.yaml
+kubectl -n mobeats-kb-dev get externalsecret mobeats-kb-app   # SecretSynced
+# Verificar que las CUATRO claves nuevas llegaron al Secret, SIN imprimir sus valores:
+kubectl -n mobeats-kb-dev get secret mobeats-kb-app-secret -o jsonpath='{range $k,$v := .data}{$k}{"\n"}{end}' \
+  | grep -E "OIDC_CLIENT_SECRET|SESSION_TOKEN_(PRIVATE|PUBLIC)_KEY_PEM"
+```
+
+Después desplegar el api con la imagen que ya incluye B1+B2.
+
+**Cómo saber que arrancó bien, y qué significa si no.** `Settings` es fail-closed en dos
+cross-checks, así que un pod que no arranca está diciendo algo preciso:
+
+| El pod no arranca diciendo | Significa |
+|---|---|
+| `GOOGLE_WORKSPACE_HD must be set...` | issuer de Google con `hd` vacío. Es la combinación que aceptaría CUALQUIER cuenta de Google |
+| `Session token configuration is incomplete: ...` | el firmante quedó a medias — clave sin par, o sin issuer/audience |
+| `OIDC_CLIENT_SECRET must be set once...` | el firmante está configurado pero el secret no llegó: ningún login podría arrancar |
+| `SESSION_TOKEN_TTL_SECONDS ... exceeds` | confusión segundos/milisegundos |
+
+Que el pod se niegue a arrancar es el comportamiento CORRECTO en los cuatro casos. La
+alternativa era un proceso corriendo que falla en el primer login, donde el operador ve un
+login roto y ningún error de configuración.
+
+## 2. Frontend después
+
+`.gitlab/ci/build.yml` ya tiene el issuer y el Client ID de Google. Re-correr `build:api` y
+`build:frontend` y desplegar.
+
+Los `NEXT_PUBLIC_*` se **inlinean en build time**, así que cambiar el valor exige rebuild —
+no alcanza con reiniciar el pod.
+
+## 3. Verificar el login real
+
+Con una cuenta `@tekiio.com.ar`. Qué mirar, en orden:
+
+1. El botón dice «Iniciar sesión con Google» y redirige a `accounts.google.com`.
+2. Vuelve a `/auth/callback` y de ahí a `/`.
+3. En DevTools → Network hay un `POST /auth/session` con **200**, y su respuesta trae
+   `session_token`, **no** un id_token de Google.
+4. Los requests siguientes llevan `Authorization: Bearer <ese token>`.
+
+**Si el login falla, el código del error dice dónde mirar** (design D11):
+
+| `/login?error=` | Dónde está el problema |
+|---|---|
+| `callback_failed` | El intercambio o el id_token. **El motivo está solo en el log del api**, a propósito: es información de nuestra configuración |
+| `inactive_account` | La persona existe y está `inactive` en `users` |
+| `access_check_failed` | No hay fila en `users` para ese email — probablemente falta darla de alta |
+| `invalid_token` | `idp_subject` que no coincide, o `iat` anterior a `tokens_valid_from` |
+| `no_project_access` | Entró bien; no tiene ninguna colección asignada |
+
+## 4. Rollback
+
+**Por configuración, sin tocar código**, porque Cognito sigue existiendo: descomentar el
+bloque de Cognito en `values-dev.yaml`, revertir los dos valores de `build.yml`, y **vaciar
+los cuatro `SESSION_TOKEN_*`**. Con el firmante sin configurar el backend vuelve a validar
+el id_token del IdP, que es el comportamiento anterior.
+
+Ese vaciado es la parte que se olvida: dejar el firmante configurado con issuer de Cognito
+haría que el middleware siga esperando nuestro token mientras el frontend manda uno de
+Cognito.
+
+Los dos valores de Cognito quedaron comentados en `values-dev.yaml` **precisamente para
+esto**. No borrarlos.
+
+El rollback del CÓDIGO, si hiciera falta, es del commit de frontend+backend en conjunto,
+nunca de una mitad.
+
+---
+
+## Lo que este cambio ROMPE, declarado
+
+**`NEXT_PUBLIC_DEV_AUTOLOGIN` es incompatible con el modo sesión.** Obtiene un token de
+Keycloak por password grant, salteando el endpoint de intercambio, así que el middleware lo
+rechazaría. Dejarlo apagado cuando el backend está en modo sesión.
+
+**Corrección del 4R (RESIL-004): la versión anterior de este párrafo afirmaba que la falla
+es "ruidosa —401 inmediato— no silenciosa". Era FALSO.** El gate `_isDevAutoLogin()` exige
+un issuer con forma de realm de Keycloak, así que contra Google retorna `false` **antes de
+cualquier request**: no había 401, ni línea de log del api, ni error en el cliente. Una
+variable mal dejada en `true` no producía ninguna señal observable. Ahora el skip emite un
+`console.warn` explicando por qué se salteó — una línea, y la diferencia entre una
+misconfiguración que se ve y una que no.
+
+**Un 401 ya no intenta recuperarse.** Antes disparaba una renovación silenciosa. Ese
+mecanismo no puede existir contra Google: usaba un iframe oculto y Google responde su
+authorize endpoint con `X-Frame-Options: DENY`. Ahora un 401 termina la sesión y manda al
+login.
+
+**La sesión dura 8 h y después termina.** No hay renovación. Un request en vuelo en ese
+momento recibe un 401 y la persona se vuelve a loguear.
+
+## Deuda que este cambio NO resuelve
+
+- **Rotación de la clave de firma.** RS256 admite solapamiento (publicar dos públicas,
+  firmar con la nueva), pero no está implementado. Rotar hoy invalida todas las sesiones
+  vivas.
+- **El botón dice «con Google» con un icono de flecha genérico.** Los lineamientos de
+  branding de Google prescriben estilos para el botón de sign-in. Revisar antes de prod.
+- **Sesión persistente entre días** (BFF con cookies), si el re-login a las 8 h molesta en
+  la práctica.
+- `openspec/config.yaml` sigue describiendo «Cognito on AWS, JWT + Redis blacklist
+  revocation», y PRD :75/:117 divergen. Editar DESPUÉS de `review-start`: la mitad
+  trackeada del target de review se llena con cualquier archivo modificado.

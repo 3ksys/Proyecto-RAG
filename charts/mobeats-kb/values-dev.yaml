@@ -78,26 +78,43 @@ albInboundCidrs: &albInboundCidrs "0.0.0.0/0"
 # Cognito se queda ACTIVO aquí hasta que el Client ID de Google Y el dominio real de
 # Workspace existan LOS DOS — ver el trío comentado más abajo.
 auth:
-  issuer: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
-  jwksUri: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9/.well-known/jwks.json"
-  # audience = client id REAL de Cognito (autogenerado), NO el literal "mobeats-backend".
-  # Debe matchear el aud del JWT y NEXT_PUBLIC_OIDC_CLIENT_ID del frontend.
-  audience: "5t21ale1i95ou83da46d00luq8"
-  # Vacío es el estado SEGURO mientras issuer (arriba) sea Cognito, no Google — la
-  # validación condicional de `hd` en OIDCAuthAdapter se salta a propósito para
-  # Keycloak/Cognito, que nunca emiten ese claim.
-  googleWorkspaceHd: ""
-  # --- Google (identity-authz-and-areas S2, tasks.md 4.5) — PENDIENTE, comentado, NO
-  # activo. Cuando el Client ID de Google Cloud y el dominio real de Workspace existan
-  # LOS DOS, descomentar este trío Y COMENTAR/BORRAR el de Cognito arriba EN EL MISMO
-  # COMMIT — flipear el issuer sin el dominio de Workspace es precisamente la combinación
-  # que tira el pod del api. `NEXT_PUBLIC_OIDC_ISSUER` de `frontend.env` (más abajo) y los
-  # build-args reales de `.gitlab/ci/build.yml` deben moverse a Google en el MISMO cambio
-  # — front y back tienen que validar contra el mismo IdP.
-  # issuer: "https://accounts.google.com"
-  # jwksUri: "https://www.googleapis.com/oauth2/v3/certs"
-  # audience: "PENDING-GOOGLE-OAUTH-CLIENT-ID"  # mismo valor que .gitlab/ci/build.yml
-  # googleWorkspaceHd: "PENDING-GOOGLE-WORKSPACE-DOMAIN"  # candidato sin confirmar: mobeats.io
+  # --- GOOGLE ACTIVO (google-idp-and-backend-session, B4). ------------------------------
+  # Los cuatro se voltean JUNTOS, y el de Cognito de abajo queda comentado en el MISMO
+  # commit: flipear el issuer sin el dominio de Workspace es la combinación que tira el pod
+  # del api, porque Settings rechaza el arranque con un issuer de Google y `hd` vacío.
+  issuer: "https://accounts.google.com"
+  jwksUri: "https://www.googleapis.com/oauth2/v3/certs"
+  # audience = el Client ID de Google. Es el MISMO valor que NEXT_PUBLIC_OIDC_CLIENT_ID en
+  # .gitlab/ci/build.yml, y también el client_id que el backend presenta al intercambiar el
+  # código — un solo valor, tres consumidores, a propósito.
+  audience: "965524254735-1tc0qpmen7imc3d97ed5epe5vl6480o2.apps.googleusercontent.com"
+  # CONFIRMADO por el cliente (2026-08-26). El candidato "mobeats.io" que figuraba acá era
+  # INCORRECTO: la plantilla que entra es la de Tekiio, así que el dominio es el de Tekiio.
+  # Este valor es la frontera que impide que cualquier cuenta de Google entre al KB, y
+  # Google lo devuelve en el claim `hd` — verificado en un login real contra el client.
+  googleWorkspaceHd: "tekiio.com.ar"
+  # Endpoint de intercambio de código. Configuración y NO un valor hardcodeado (design D10):
+  # hardcodear Google dejaría el dev local con Keycloak sin camino por este flujo y forzaría
+  # un SEGUNDO validador de tokens vivo en local, que es lo que D6 prohíbe.
+  tokenEndpoint: "https://oauth2.googleapis.com/token"
+  # Identidad del token que el backend firma para sí mismo. Distintos de los de Google A
+  # PROPÓSITO: es lo que hace que un id_token de Google NO pueda autenticar contra la API
+  # (design D6). Si estos coincidieran con los de Google, cualquier cuenta tekiio.com.ar con
+  # un id_token para nuestro client_id —incluida una desactivada— entraría directo.
+  sessionTokenIssuer: "https://rag-kb-dev.tekiio.mobeats.io/api"
+  sessionTokenAudience: "mobeats-kb-api"
+  # 8 h. Admisible SOLO porque el middleware resuelve estado y permisos contra la base en
+  # CADA request (PRD :122 exige revocación en tiempo real sin logout). Settings acota este
+  # valor por arriba a 24 h contra la confusión segundos/milisegundos.
+  sessionTokenTtlSeconds: 28800
+  #
+  # --- COGNITO, RETIRADO. Se conserva comentado porque ES EL ROLLBACK: revertir estos
+  # cuatro valores (y los de build.yml, en el mismo commit) devuelve el login anterior sin
+  # tocar código. Borrarlo dejaría el plan de rollback sin los valores que necesita.
+  # issuer: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
+  # jwksUri: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9/.well-known/jwks.json"
+  # audience: "5t21ale1i95ou83da46d00luq8"
+  # googleWorkspaceHd: ""   # vacío es el estado correcto para Cognito: nunca emite `hd`
 
 # --- Servicios externos AWS (managed). in-cluster OFF. ---
 externalPostgres:

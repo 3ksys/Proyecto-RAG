@@ -196,3 +196,19 @@ data:
   # THIS values file MUST set `auth.googleWorkspaceHd` to a real Workspace domain in the
   # SAME change — the two are not independent knobs.
   GOOGLE_WORKSPACE_HD: {{ (.Values.auth).googleWorkspaceHd | default "" | quote }}
+  # google-idp-and-backend-session. El token endpoint del intercambio de codigo es
+  # CONFIGURACION y no un valor hardcodeado (design D10): hardcodear Google dejaria el dev
+  # local con Keycloak sin camino por este flujo y forzaria un SEGUNDO validador de tokens
+  # vivo en local, que es lo que design D6 prohibe.
+  OIDC_TOKEN_ENDPOINT: {{ (.Values.auth).tokenEndpoint | default "http://mobeats-kb-keycloak:8080/realms/mobeats/protocol/openid-connect/token" | quote }}
+  # Identidad del token que el backend firma para si mismo. DISTINTOS de los de Google a
+  # proposito: es lo que hace que un id_token del IdP no pueda autenticar contra la API
+  # (design D6). Los defaults vacios son el estado PRE-FLIP y son correctos: con los cuatro
+  # valores de sesion vacios el backend sigue validando el token del IdP, que es el
+  # comportamiento anterior. Settings rechaza el arranque si quedan A MEDIAS.
+  SESSION_TOKEN_ISSUER: {{ (.Values.auth).sessionTokenIssuer | default "" | quote }}
+  SESSION_TOKEN_AUDIENCE: {{ (.Values.auth).sessionTokenAudience | default "" | quote }}
+  # 8 h por default. Admisible SOLO porque el middleware resuelve estado y permisos contra
+  # la base en CADA request (PRD :122). Settings lo acota por arriba a 24 h contra la
+  # confusion segundos/milisegundos.
+  SESSION_TOKEN_TTL_SECONDS: {{ (.Values.auth).sessionTokenTtlSeconds | default 28800 | quote }}

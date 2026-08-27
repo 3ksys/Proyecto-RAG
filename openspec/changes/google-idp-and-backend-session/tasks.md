@@ -45,10 +45,11 @@ Dos decisiones nuevas salieron de escribir este batch y quedaron en `design.md`:
   implementarla, porque `IdentityResolutionError` solo es alcanzable DESPUÉS de un token
   válido, así que el handler único es correcto y no hace falta un caso especial por ruta.
 
-Y una PENDIENTE detectada, sin resolver: `NEXT_PUBLIC_DEV_AUTOLOGIN` (password grant
-contra Keycloak) es INCOMPATIBLE con el modo sesión del backend — produce un token de
-Keycloak que el middleware rechaza. La falla es ruidosa (401 inmediato), no silenciosa,
-pero hay que declararlo en el runbook de B4.
+Y una PENDIENTE detectada: `NEXT_PUBLIC_DEV_AUTOLOGIN` (password grant contra Keycloak)
+es INCOMPATIBLE con el modo sesión del backend. **Corregido por el 4R (RESIL-004): acá
+decía que la falla es "ruidosa (401 inmediato)". Era falso** — el gate retorna `false`
+antes de cualquier request, así que no había 401 ni log ni error: cero señal. Ahora emite
+un `console.warn`. Declarado en el runbook de B4.
 
 Este batch es el que vuelve real el token propio: hasta que se cablee, `RS256SessionTokenAdapter`
 es código muerto a propósito. El cableado MUST ser atómico con 2.8 y 2.9 — un composition root
@@ -106,14 +107,31 @@ asertando contra un fantasma— y tres comentarios describiéndola como código 
 - [x] **3.6** Tests: callback exitoso, `state` que no coincide, `/auth/session` devolviendo cada uno de los cuatro códigos, 401 llevando al login sin intentar renovar.
 - [x] **3.7** Grepear `silentRenew` y `signinRedirectCallback` en todo `tests/` antes de dar por hecho el batch: un set dirigido es ciego justo donde está el cambio, y saltear eso ya costó 18 tests rotos en un commit reportado como verde.
 
-## B4 — Config, secrets y despliegue
+## B4 — Config, secrets y despliegue — **COMPLETO EN LO QUE DEPENDE DEL REPO**
 
-- [ ] **4.1** `mobeats-kb/dev/google-oauth` en Secrets Manager (client secret) y la clave de firma; extender `infra/secrets/40-external-secret-app.yaml`.
-- [ ] **4.2** `charts/mobeats-kb/values-dev.yaml`: los cuatro valores al trío de Google + `googleWorkspaceHd: "tekiio.com.ar"`. **Borrar** el candidato `mobeats.io` anotado, que es incorrecto.
-- [ ] **4.3** `.gitlab/ci/build.yml`: `NEXT_PUBLIC_OIDC_ISSUER` a `https://accounts.google.com`, `NEXT_PUBLIC_OIDC_CLIENT_ID` desde variable de CI, redirect ya correcto. **Todo en el mismo commit que 4.2.**
-- [ ] **4.4** Runbook de despliegue con el ORDEN (backend antes que frontend) y el rollback por config a Cognito.
-- [ ] **4.5** Corregir el pedido a infraestructura: la línea «Ningún client secret» es falsa y ese documento ya circuló. Necesario antes de pedir el client de producción.
-- [ ] **4.6** Verificar el login real end-to-end en dev con una cuenta `@tekiio.com.ar`. Confirmar además el **paso 4** del pedido (Workspace marcó el Client ID como confiable) — si está bloqueado el síntoma es un error de login sin causa aparente.
+Tres unidades NO se pueden cerrar desde acá y quedan explícitas en vez de marcadas:
+
+- **4.1 a medias**: el `ExternalSecret` está escrito y apunta a dos secrets de Secrets
+  Manager que **NO EXISTEN todavía** (`mobeats-kb/dev/google-oauth`,
+  `mobeats-kb/dev/session-token`). Crearlos requiere acceso a AWS. El runbook trae el
+  `openssl` exacto para el par RS256.
+- **4.5 es del usuario**: el pedido a infra existe solo como PDF, sin fuente en este repo,
+  así que la línea falsa («Ningún client secret») no se puede corregir desde acá. El
+  runbook la cita textual con la contradicción explicada.
+- **4.6 bloqueada**: la verificación end-to-end necesita confirmado el paso 4 del pedido
+  (que el admin de Workspace marcó el Client ID como confiable). Si sigue bloqueado, el
+  login falla y el motivo aparece solo en el log del api.
+
+Lo que SÍ se cerró: los cinco valores del chart, su cableado a variables de entorno —sin
+eso los valores son inertes—, los dos build args del CI en el MISMO commit, y el runbook
+con orden de despliegue, tabla de diagnóstico y rollback.
+
+- [~] **4.1** `mobeats-kb/dev/google-oauth` en Secrets Manager (client secret) y la clave de firma; extender `infra/secrets/40-external-secret-app.yaml`.
+- [x] **4.2** `charts/mobeats-kb/values-dev.yaml`: los cuatro valores al trío de Google + `googleWorkspaceHd: "tekiio.com.ar"`. **Borrar** el candidato `mobeats.io` anotado, que es incorrecto.
+- [x] **4.3** `.gitlab/ci/build.yml`: `NEXT_PUBLIC_OIDC_ISSUER` a `https://accounts.google.com`, `NEXT_PUBLIC_OIDC_CLIENT_ID` desde variable de CI, redirect ya correcto. **Todo en el mismo commit que 4.2.**
+- [x] **4.4** Runbook de despliegue con el ORDEN (backend antes que frontend) y el rollback por config a Cognito.
+- [~] **4.5** Corregir el pedido a infraestructura: la línea «Ningún client secret» es falsa y ese documento ya circuló. Necesario antes de pedir el client de producción.
+- [~] **4.6** Verificar el login real end-to-end en dev con una cuenta `@tekiio.com.ar`. Confirmar además el **paso 4** del pedido (Workspace marcó el Client ID como confiable) — si está bloqueado el síntoma es un error de login sin causa aparente.
 
 ## Gates del ciclo
 
@@ -136,3 +154,13 @@ asertando contra un fantasma— y tres comentarios describiéndola como código 
 - Retiro de oidc-client-ts, que para Google solo aporta el logout de Keycloak local (design D9).
 - `openspec/config.yaml` dice «Cognito + Redis blacklist»; PRD :75 y :117 divergen. Editar DESPUÉS de `review-start`.
 - Sesión persistente entre días (BFF con cookies) si el re-login a las 8 h molesta en la práctica.
+
+
+---
+
+## Leyenda de estados
+
+- `[x]` cerrado y verificado.
+- `[~]` **no cerrable desde el repo**: necesita acceso a AWS, a la consola de GCP, o una
+  confirmación de infraestructura. Marcado así en vez de `[x]` a propósito — un checklist
+  que dice hecho lo que no lo está es peor que uno incompleto.

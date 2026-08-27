@@ -162,8 +162,17 @@ bug.
 
 ### Requirement: un-401-termina-la-sesion-en-vez-de-intentar-recuperarla
 
-Un HTTP 401 MUST limpiar `authStore` y MUST NOT intentar renovación alguna. La sesión
-termina y `AuthGuard`, que observa el estado `anon`, MUST llevar a `/login`.
+Un HTTP 401 MUST limpiar `authStore` y MUST NOT intentar renovación alguna **en el
+camino de producción**. La sesión termina y `AuthGuard`, que observa el estado `anon`, MUST
+llevar a `/login`.
+
+**Excepción acotada, declarada porque la primera versión de este requirement decía "MUST
+NOT intentar renovación alguna" sin calificar, y el código la contradecía** (lo señaló la
+lente de reliability del 4R): con `NEXT_PUBLIC_DEV_AUTOLOGIN === "true"` un 401 todavía
+dispara UN reintento de `devRenew()`. Es un bypass de dev preexistente, gateado además a un
+issuer con forma de realm de Keycloak, distinto del `silentRenew` retirado. Un MUST
+incondicional que el código no cumple es peor que uno acotado: convierte el spec en algo
+que nadie puede usar para verificar.
 
 **Es un cambio de comportamiento, no una limpieza**: antes un 401 intentaba recuperarse.
 Con una sesión de 8 h y sin mecanismo de renovación, un 401 significa vencida o revocada,

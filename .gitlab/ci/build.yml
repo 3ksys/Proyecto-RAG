@@ -79,37 +79,50 @@ build:frontend:
   # hosted-UI al que redirigir, ni con Cognito ni con Google (Google no publica
   # `end_session_endpoint`).
   #
-  # EL ISSUER SIGUE EN COGNITO, A PROPÓSITO. El frontend y el backend TIENEN que coincidir
-  # en el IdP: `NEXT_PUBLIC_OIDC_ISSUER` se hornea acá, y `OIDC_ISSUER` del api sale de
-  # `auth.issuer` en charts/mobeats-kb/values-dev.yaml. Apuntar este a Google mientras el
-  # backend valida Cognito manda a la persona a Google, vuelve con un token de Google, y el
-  # api lo rechaza por issuer: login roto en dev, con las dos mitades "correctas" por
-  # separado. Se voltean JUNTAS, en una sola edición, cuando lleguen el Client ID y el
-  # dominio de Workspace — ver la misma nota en values-dev.yaml.
+  # EL ISSUER ES GOOGLE (google-idp-and-backend-session B4). El frontend y el backend
+  # TIENEN que coincidir en el IdP: `NEXT_PUBLIC_OIDC_ISSUER` se hornea acá, y `OIDC_ISSUER`
+  # del api sale de `auth.issuer` en charts/mobeats-kb/values-dev.yaml. Apuntar uno solo a
+  # Google manda a la persona a Google, vuelve con un token de Google, y el api lo rechaza
+  # por issuer: login roto con las dos mitades "correctas" por separado. Por eso se voltean
+  # JUNTOS, en una sola edición — que es lo que se hizo.
+  #
+  # (Este bloque decía "EL ISSUER SIGUE EN COGNITO, A PROPÓSITO" mientras los valores de
+  # abajo ya eran Google. Dos lentes del 4R lo marcaron por separado: un operador leyendo
+  # el comentario junto al valor obtiene el estado equivocado del lugar que parece más
+  # autoritativo, y el momento en que lo lee es un incidente o un rollback.)
   variables:
     BUILD_CONTEXT: "$CI_PROJECT_DIR/apps/frontend"
     IMAGE_NAME: "mobeats-kb-dev/frontend"
     NEXT_PUBLIC_API_URL: "https://api-rag-kb-dev.tekiio.mobeats.io"
-    NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
+    # GOOGLE ACTIVO (google-idp-and-backend-session B4). Se voltea en el MISMO commit que
+    # charts/mobeats-kb/values-dev.yaml: front y back tienen que validar contra el mismo IdP,
+    # y separarlos produce un login roto con las dos mitades pareciendo correctas.
+    # Rollback: revertir este valor y el CLIENT_ID de abajo junto con los del chart.
+    NEXT_PUBLIC_OIDC_ISSUER: "https://accounts.google.com"
     # Client ID REAL de Cognito, autogenerado — coincide con `auth.audience` de
     # values-dev.yaml, que es contra lo que el api valida el `aud`.
-    NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
+    # El Client ID de Google. NO es secreto — se hornea en el bundle y viaja en la URL de
+    # cada request de autorizacion — y es el MISMO valor que auth.audience en el chart y que
+    # el client_id que el backend presenta al intercambiar el codigo.
+    NEXT_PUBLIC_OIDC_CLIENT_ID: "965524254735-1tc0qpmen7imc3d97ed5epe5vl6480o2.apps.googleusercontent.com"
     NEXT_PUBLIC_OIDC_REDIRECT_URI: "https://rag-kb-dev.tekiio.mobeats.io/auth/callback"
     #
-    # --- PENDIENTE: migración a Google. Voltear estas DOS líneas junto con las tres de
-    # --- `auth:` en values-dev.yaml, en la MISMA edición. Nunca una sola.
+    # --- ROLLBACK a Cognito, si hiciera falta. Voltear estas DOS líneas junto con las
+    # --- cuatro de `auth:` en values-dev.yaml, en la MISMA edición, y VACIAR los cuatro
+    # --- SESSION_TOKEN_* del chart. Nunca una sola.
     #
-    #   NEXT_PUBLIC_OIDC_ISSUER: "https://accounts.google.com"
-    #   NEXT_PUBLIC_OIDC_CLIENT_ID: "<Client ID de Google Cloud>"
+    #   NEXT_PUBLIC_OIDC_ISSUER: "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_D5LYBnwE9"
+    #   NEXT_PUBLIC_OIDC_CLIENT_ID: "5t21ale1i95ou83da46d00luq8"
     #
-    # El Client ID está pedido a infraestructura de Tekiio, sin ETA a la fecha.
-    # NO inventar un valor ni poner un placeholder con FORMA de Client ID real (p. ej.
-    # terminado en ".apps.googleusercontent.com"): un valor así de creíble buildea y
-    # deploya SIN error visible, y el login falla recién en runtime.
-    # Recordar: NEXT_PUBLIC_* se inlinea en BUILD TIME — corregirlo exige un REBUILD de la
+    # Recordar: NEXT_PUBLIC_* se inlinea en BUILD TIME — cambiarlo exige un REBUILD de la
     # imagen, no un edit de config ni un restart del pod.
-    # Para llenarlo SIN tocar este archivo (las project vars tienen PRECEDENCIA):
-    # Settings > CI/CD > Variables > NEXT_PUBLIC_OIDC_CLIENT_ID.
+    # Para sobreescribir el Client ID SIN tocar este archivo (las project vars tienen
+    # PRECEDENCIA): Settings > CI/CD > Variables > NEXT_PUBLIC_OIDC_CLIENT_ID.
+    #
+    # (Este bloque decía "PENDIENTE: migración a Google" y listaba como pendientes los
+    # valores que ya estaban activos cuatro líneas más arriba. El 4R lo marcó porque un
+    # operador siguiendo el runbook de rollback abre este archivo y encuentra tres
+    # narrativas distintas sobre cuál valor es el "antes" y cuál el "después".)
   script:
     - |
       buildctl-daemonless.sh build \
