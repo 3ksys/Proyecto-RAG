@@ -23,6 +23,8 @@ Fixtures provided:
 from __future__ import annotations
 
 import base64
+import hashlib
+import hmac
 import json
 import os
 from collections.abc import Callable, Iterator
@@ -164,6 +166,47 @@ def make_jwt_token(rsa_keypair: RSAKeyPair) -> Callable[..., str]:
         return jwt.encode(claims, signing_key, algorithm=alg, headers=headers)
 
     return _make
+
+
+@pytest.fixture
+def forge_hs256_confusion() -> Callable[..., str]:
+    """Return a factory for the classic algorithm-confusion token.
+
+    HS256 over the signing input, keyed by the VERIFIER'S PUBLIC KEY bytes. The
+    public key is not secret, so an adapter that accepted HS256 could have a valid
+    token minted for any subject by anyone who can read its JWKS.
+
+    ``jose.jwt.encode`` REFUSES to sign HS256 with an asymmetric PEM (it guards
+    against exactly this), so ``make_jwt_token`` cannot produce it and the JWS has
+    to be hand-crafted — which is what a real attacker does anyway.
+
+    Lives here, not in a test module, because TWO adapters need it
+    (``OIDCAuthAdapter`` for Google ID tokens and ``RS256SessionTokenAdapter`` for
+    the app's own session token) and a security helper that exists in two verbatim
+    copies is the duplication the 4R readability lens already flagged once in this
+    suite (finding #13, ``tests/unit/helpers/tsxScan.ts``).
+
+    Args (of the returned factory):
+        claims: the JWT payload.
+        hmac_secret: the string used as the HMAC key — pass the PUBLIC key PEM to
+            build the attack.
+        kid: ``kid`` header, or ``None`` to omit it (adapters that resolve keys by
+            ``kid`` need one; adapters with a single configured key do not).
+    """
+
+    def _forge(claims: dict[str, Any], hmac_secret: str, kid: str | None = DEFAULT_KID) -> str:
+        header: dict[str, Any] = {"alg": "HS256", "typ": "JWT"}
+        if kid is not None:
+            header["kid"] = kid
+
+        def b64url_json(obj: dict[str, Any]) -> bytes:
+            return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=")
+
+        signing_input = b64url_json(header) + b"." + b64url_json(claims)
+        sig = hmac.new(hmac_secret.encode(), signing_input, hashlib.sha256).digest()
+        return (signing_input + b"." + base64.urlsafe_b64encode(sig).rstrip(b"=")).decode("ascii")
+
+    return _forge
 
 
 @pytest.fixture

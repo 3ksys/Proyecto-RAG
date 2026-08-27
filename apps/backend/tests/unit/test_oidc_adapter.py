@@ -31,8 +31,6 @@ identity-authz-and-areas delta's ``claims-custom-decodificados`` and
 from __future__ import annotations
 
 import base64
-import hashlib
-import hmac
 import json
 import time
 from typing import TYPE_CHECKING, Any
@@ -130,24 +128,6 @@ def _valid_claims(**overrides: Any) -> dict[str, Any]:
     }
     claims.update(overrides)
     return claims
-
-
-def _b64url_json(obj: dict[str, Any]) -> bytes:
-    return base64.urlsafe_b64encode(json.dumps(obj).encode()).rstrip(b"=")
-
-
-def _forge_hs256_confusion(claims: dict[str, Any], hmac_secret: str, kid: str = DEFAULT_KID) -> str:
-    """Hand-craft an HS256 JWS using ``hmac_secret`` as the HMAC key.
-
-    ``jose.jwt.encode`` REFUSES to sign HS256 with an RSA public PEM (it guards
-    against exactly this), but a real attacker crafts the JWS manually. This is
-    the classic algorithm-confusion token: HS256 over the signing input, keyed by
-    the verifier's PUBLIC key bytes. The adapter MUST reject it on the allowlist.
-    """
-    header = {"alg": "HS256", "typ": "JWT", "kid": kid}
-    signing_input = _b64url_json(header) + b"." + _b64url_json(claims)
-    sig = hmac.new(hmac_secret.encode(), signing_input, hashlib.sha256).digest()
-    return (signing_input + b"." + base64.urlsafe_b64encode(sig).rstrip(b"=")).decode("ascii")
 
 
 # --------------------------------------------------------------------------- #
@@ -384,12 +364,13 @@ async def test_symmetric_alg_rejected(
     rsa_keypair: RSAKeyPair,
     make_jwt_token: Callable[..., str],
     serve_jwks: Callable[..., None],
+    forge_hs256_confusion: Callable[..., str],
 ) -> None:
     """HS256 signed with the PUBLIC key as HMAC secret (alg-confusion) → rejected."""
     serve_jwks()
     # Classic algorithm-confusion: attacker uses the (public) verification key
     # as a symmetric HMAC secret. Must be rejected by the asymmetric allowlist.
-    token = _forge_hs256_confusion(_valid_claims(), rsa_keypair.public_pem)
+    token = forge_hs256_confusion(_valid_claims(), rsa_keypair.public_pem)
 
     with pytest.raises(AuthenticationError):
         await adapter.verify_token(token)
@@ -400,6 +381,7 @@ async def test_symmetric_alg_with_valid_kid_rejected(
     rsa_keypair: RSAKeyPair,
     make_jwt_token: Callable[..., str],
     serve_jwks: Callable[..., None],
+    forge_hs256_confusion: Callable[..., str],
 ) -> None:
     """HS256 + the TRUSTED kid → still rejected by the allowlist, BEFORE the key.
 
@@ -408,7 +390,7 @@ async def test_symmetric_alg_with_valid_kid_rejected(
     allowlist check, which must run BEFORE the key is resolved/used (R-new3).
     """
     serve_jwks()  # the kid IS in the JWKS
-    token = _forge_hs256_confusion(_valid_claims(), rsa_keypair.public_pem, kid=DEFAULT_KID)
+    token = forge_hs256_confusion(_valid_claims(), rsa_keypair.public_pem, kid=DEFAULT_KID)
 
     with pytest.raises(AuthenticationError):
         await adapter.verify_token(token)
@@ -419,6 +401,7 @@ async def test_prohibited_alg_never_invokes_decode_with_key(
     rsa_keypair: RSAKeyPair,
     make_jwt_token: Callable[..., str],
     serve_jwks: Callable[..., None],
+    forge_hs256_confusion: Callable[..., str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """On a prohibited alg, ``jose.jwt.decode`` is NEVER reached (order guarantee).
@@ -441,7 +424,7 @@ async def test_prohibited_alg_never_invokes_decode_with_key(
 
     monkeypatch.setattr(mod.jwt, "decode", _spy_decode)
 
-    token = _forge_hs256_confusion(_valid_claims(), rsa_keypair.public_pem)
+    token = forge_hs256_confusion(_valid_claims(), rsa_keypair.public_pem)
     with pytest.raises(AuthenticationError):
         await adapter.verify_token(token)
 

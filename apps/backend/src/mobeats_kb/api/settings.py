@@ -28,6 +28,19 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 _GOOGLE_ISSUERS: tuple[str, ...] = ("accounts.google.com", "https://accounts.google.com")
 
 
+# Upper bound for SESSION_TOKEN_TTL_SECONDS. Bounded rather than merely positive:
+# the realistic failure is not somebody deliberately choosing a 300-day session, it
+# is seconds/milliseconds confusion — `28800000` sitting next to `28800` in a values
+# file would issue tokens valid for 333 days and nothing downstream would object.
+#
+# MODULE level, not a class attribute: pydantic turns a leading-underscore class
+# attribute into a `ModelPrivateAttr`, so `_SESSION_TOKEN_TTL_MAX_SECONDS` was
+# not an int and the comparison raised `TypeError: '>' not supported between
+# instances of 'int' and 'ModelPrivateAttr'` for every Settings() construction in
+# the suite.
+_SESSION_TOKEN_TTL_MAX_SECONDS = 24 * 60 * 60
+
+
 class Settings(BaseSettings):
     """Runtime configuration, populated from environment variables.
 
@@ -69,6 +82,30 @@ class Settings(BaseSettings):
     # boot in the first place. Filled in when the Google Cloud project lands
     # (tasks.md 4.5).
     google_workspace_hd: str = ""
+
+    # --- Session token the APP signs itself (google-idp-and-backend-session) - #
+    # Consumed by RS256SessionTokenAdapter. Measured cause: Google refuses the
+    # authorization-code exchange without `client_secret`, so the exchange moved
+    # server-side; once the backend is in that path it signs its own session token
+    # instead of handing Google's ID token back to the browser (design D1).
+    #
+    # ALL FIVE ARE EMPTY/DEFAULT ON PURPOSE. B1 ships the adapter UNWIRED — design
+    # D6 requires exactly one token validator, and `api/middleware/auth.py` still
+    # feeds `IdentityResolverPort.resolve(email=...)` from the Google ID token's
+    # `email` claim, which this token does not carry (design D4). Wiring is atomic
+    # with the code-exchange endpoint (B2). So "nothing configured" is the correct
+    # current state, and `_require_coherent_session_token_config` below rejects
+    # only the PARTIAL states, which boot fine and then fail on the first login.
+    session_token_private_key_pem: str = ""
+    session_token_public_key_pem: str = ""
+    session_token_issuer: str = ""
+    session_token_audience: str = ""
+    session_token_ttl_seconds: int = 8 * 60 * 60
+    # Clock-skew tolerance passed EXPLICITLY to python-jose rather than left to its
+    # default. The adapter's test asserts this value changes an outcome, because a
+    # configured-but-ignored option is a silent no-op and this repo already shipped
+    # one (an oidc-client-ts `pkce_method` that did nothing).
+    session_token_leeway_seconds: int = 30
 
     @property
     def oidc_issuers(self) -> tuple[str, ...]:
@@ -783,6 +820,73 @@ class Settings(BaseSettings):
                 "See design.md §5 and infrastructure/adapters/auth/oidc_adapter.py "
                 "(_require_workspace_domain)."
             )
+        return self
+
+    @field_validator("session_token_ttl_seconds")
+    @classmethod
+    def _bound_session_token_ttl(cls, v: int) -> int:
+        """Reject a non-positive or implausibly large session TTL at boot."""
+        if v <= 0:
+            raise ValueError(
+                f"SESSION_TOKEN_TTL_SECONDS must be positive, got {v}. A zero or "
+                "negative TTL issues tokens that are already expired when minted."
+            )
+        if v > _SESSION_TOKEN_TTL_MAX_SECONDS:
+            raise ValueError(
+                f"SESSION_TOKEN_TTL_SECONDS={v} exceeds the "
+                f"{_SESSION_TOKEN_TTL_MAX_SECONDS}s (24 h) bound. If this was "
+                "meant to be milliseconds, use seconds. If a longer session is "
+                "genuinely wanted, raise the bound deliberately — do not widen it "
+                "to make a typo boot."
+            )
+        return v
+
+    @model_validator(mode="after")
+    def _require_coherent_session_token_config(self) -> Settings:
+        """Refuse to boot on a HALF-configured session signer.
+
+        Same fail-closed-at-boot shape as
+        ``_require_google_workspace_hd_when_google_is_the_issuer`` above, applied to
+        a different gap. Nothing configured is legal (B1 ships the adapter unwired
+        — see the field comments). What is not legal is a subset: a private key
+        with no public key, keys with no issuer or audience, or a value that is not
+        PEM-shaped at all. Every one of those constructs happily and then fails on
+        the FIRST login attempt, where the operator sees a broken login and no
+        configuration error anywhere.
+
+        The PEM check is deliberately a SHAPE check, not a parse: parsing key
+        material would put a ``cryptography`` dependency in ``api/``, and the
+        hexagonal boundary keeps crypto in ``infrastructure/`` (import-linter
+        enforces it for ``jose``). Shape is enough for the realistic error — a
+        blank, truncated, or wrong env var.
+        """
+        parts = {
+            "SESSION_TOKEN_PRIVATE_KEY_PEM": self.session_token_private_key_pem.strip(),
+            "SESSION_TOKEN_PUBLIC_KEY_PEM": self.session_token_public_key_pem.strip(),
+            "SESSION_TOKEN_ISSUER": self.session_token_issuer.strip(),
+            "SESSION_TOKEN_AUDIENCE": self.session_token_audience.strip(),
+        }
+        provided = {name for name, value in parts.items() if value}
+        if not provided:
+            return self
+
+        missing = sorted(name for name, value in parts.items() if not value)
+        if missing:
+            raise ValueError(
+                "Session token configuration is incomplete: "
+                f"{', '.join(missing)} is empty while {', '.join(sorted(provided))} "
+                "is set. A partial configuration boots and then fails on the first "
+                "login. Set all four or none."
+            )
+
+        for name in ("SESSION_TOKEN_PRIVATE_KEY_PEM", "SESSION_TOKEN_PUBLIC_KEY_PEM"):
+            if "-----BEGIN" not in parts[name]:
+                raise ValueError(
+                    f"{name} does not look like a PEM block (no '-----BEGIN'). "
+                    "A truncated or wrong env var would otherwise surface only when "
+                    "the first token is signed."
+                )
+
         return self
 
 
