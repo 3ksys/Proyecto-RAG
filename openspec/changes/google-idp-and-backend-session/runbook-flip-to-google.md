@@ -99,8 +99,22 @@ Si está mal, ahí SÍ corresponde `put-secret-value` —ya se sabe qué había�
 
 ```bash
 kubectl -n mobeats-kb-dev annotate externalsecret mobeats-kb-app \
-  force-sync="$(date +%s)" --overwrite
+  force-sync="$(date +%s)" --overwrite \
+  && echo "resync forzado" \
+  || echo "FALLO el resync -> revisar el tunel SSM (infra/secrets/README.md §1)"
 ```
+
+**`kubectl` exige el túnel SSM ARRIBA, y su caída NO se distingue de un éxito si no se
+mira el código de salida.** El endpoint del EKS es privado (`endpoint_public_access = false`),
+así que el kubeconfig apunta a `https://localhost:6443` y sólo funciona mientras el
+port-forward de `infra/secrets/README.md` §1 corra en otra terminal. Cuando ese túnel se cae,
+`kubectl` falla con `connection to the server localhost:6443 was refused` — y **un `echo` de
+éxito puesto después, sin encadenar por `&&`, se imprime igual**. Pasó: el `put-secret-value`
+funcionó, el `annotate` falló, y el mensaje dijo «resync forzado». De ahí el `&&`/`||` del
+bloque de arriba, que es lo único que hace observable la diferencia.
+
+Sin el resync forzado el valor nuevo llega igual, pero recién al vencer el `refreshInterval`
+de 1 h. No es una falla silenciosa permanente; es una espera silenciosa de hasta una hora.
 
 **a.2 — Habilitarlos en IAM.** Ya está en el repo: `infra/terraform/main.tf` tiene los dos
 `data "aws_secretsmanager_secret"` y sus dos entradas en `secret_arns`. Correr `apply:dev`.
