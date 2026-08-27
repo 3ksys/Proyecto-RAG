@@ -222,6 +222,25 @@ login roto y ningún error de configuración.
 Los `NEXT_PUBLIC_*` se **inlinean en build time**, así que cambiar el valor exige rebuild —
 no alcanza con reiniciar el pod.
 
+
+**Cómo se despliega en la práctica, y por qué el orden de arriba NO se puede ejecutar por
+partes con el pipeline actual.** `deploy:dev` (`.gitlab/ci/deploy.yml`) hace **un solo**
+`helm upgrade` que mueve api y frontend juntos con el mismo `image.tag`: no existe un job que
+despliegue solo el backend. Buscar cómo hacerlo por mitades es tiempo perdido.
+
+Eso no rompe el invariante, lo satisface por otra vía: las dos mitades salen del MISMO commit,
+así que nunca hay un frontend nuevo contra un backend viejo de forma estable. Sí hay una
+ventana de segundos durante el rollout —dos Deployments distintos— en la que un pod nuevo
+puede hablarle a uno viejo; en dev eso son logins fallidos transitorios, no un estado a
+corregir.
+
+El orden de esta sección sigue siendo la referencia para un despliegue MANUAL (helm desde
+CloudShell) y para razonar el rollback, que sí es por mitades.
+
+Precondición del job, no de este runbook: `deploy:dev` es `when: manual` y sólo aparece en
+pipelines de push a `dev`, con `needs: [build:api, build:frontend]`. Si esos dos no corrieron
+en el pipeline, no hay nada que desplegar.
+
 ## 3. Verificar el login real
 
 Con una cuenta `@tekiio.com.ar`. Qué mirar, en orden:
