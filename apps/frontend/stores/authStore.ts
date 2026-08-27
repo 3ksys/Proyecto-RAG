@@ -206,7 +206,8 @@ export function createAuthStore() {
 
       // Reject an already-expired token — do NOT proceed to GET /me. The spec
       // (token-en-memoria-nunca-localStorage) mandates validating exp HERE, not only on
-      // rehydration: handleCallback() and silentRenew() both call setSession, so a
+      // rehydration: handleCallback() and the eager rehydration both call setSession,
+      // so a
       // clock-skewed / replayed / just-expired token must not leave the UI authed.
       if ((decoded.exp as number) * 1000 <= Date.now()) {
         get().clear();

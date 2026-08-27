@@ -4,10 +4,14 @@
  * Spec requirements:
  * - oidc-login-redirecta-a-keycloak
  * - auth-callback-intercambia-code-por-token
- * - silent-renew-antes-del-vencimiento
+ * - (silent-renew-antes-del-vencimiento RETIRED: design D8 — Google answers its
+ *   authorize endpoint with X-Frame-Options: DENY, so the hidden-iframe transport
+ *   signinSilent needs does not exist)
  * - logout-limpia-token-y-revoca-sesion
  *
- * All tests mock oidc-client-ts UserManager. No real Keycloak calls.
+ * login/handleCallback no longer go through oidc-client-ts at all — we own the PKCE
+ * start and the backend owns the exchange. The UserManager mock remains for the
+ * Keycloak-only paths (devAutoLogin, logout SLO).
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -18,7 +22,7 @@ import type { MeResponse } from "@/types/api";
 // ---------------------------------------------------------------------------
 // GET /me — authStore.setSession calls this via raw `fetch` (not mocked by the
 // oidc-client-ts mock below). Every test in this file that calls setSession
-// (directly or through handleCallback/silentRenew/devAutoLogin) needs it stubbed,
+// (directly or through handleCallback/devAutoLogin) needs it stubbed,
 // so it defaults to an "active, has projects" response in beforeEach and can be
 // overridden per test.
 // ---------------------------------------------------------------------------
@@ -44,17 +48,11 @@ function stubMe(body: MeResponse = ME_ACTIVE, ok = true, status = 200): void {
 // Mock oidc-client-ts
 // ---------------------------------------------------------------------------
 
-const mockSigninRedirect = vi.fn().mockResolvedValue(undefined);
-const mockSigninRedirectCallback = vi.fn();
-const mockSigninSilent = vi.fn();
 const mockSignoutRedirect = vi.fn().mockResolvedValue(undefined);
 const mockGetUser = vi.fn().mockResolvedValue(null);
 
 vi.mock("oidc-client-ts", () => {
   class MockUserManager {
-    signinRedirect = mockSigninRedirect;
-    signinRedirectCallback = mockSigninRedirectCallback;
-    signinSilent = mockSigninSilent;
     signoutRedirect = mockSignoutRedirect;
     getUser = mockGetUser;
   }
@@ -91,17 +89,73 @@ afterEach(() => {
 });
 
 // ---------------------------------------------------------------------------
-// Requirement: oidc-login-redirecta-a-keycloak
-// Scenario: login() invoca signinRedirect del UserManager
+// login() — we own the PKCE start now (design D9)
+//
+// It no longer calls signinRedirect(): the BACKEND performs the code exchange
+// (Google refuses it without client_secret), so the code_verifier has to be ours to
+// hand over, and oidc-client-ts keeps its own inside library-internal stateStore keys.
 // ---------------------------------------------------------------------------
 
 describe("login", () => {
-  it("test_login_redirects_to_keycloak_authorization_endpoint", async () => {
-    const { login } = await import("@/lib/auth/oidc");
+  beforeEach(() => {
+    process.env.NEXT_PUBLIC_OIDC_ISSUER = "https://accounts.google.com";
+    process.env.NEXT_PUBLIC_OIDC_CLIENT_ID = "client-123";
+    process.env.NEXT_PUBLIC_OIDC_REDIRECT_URI = "https://app.test/auth/callback";
+  });
 
+  it("test_login_redirects_to_the_idp_authorization_endpoint", async () => {
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, search: "" });
+
+    const { login } = await import("@/lib/auth/oidc");
     await login();
 
-    expect(mockSigninRedirect).toHaveBeenCalledOnce();
+    expect(assign).toHaveBeenCalledOnce();
+    const url = new URL(assign.mock.calls[0][0] as string);
+    expect(url.origin + url.pathname).toBe("https://accounts.google.com/o/oauth2/v2/auth");
+    expect(url.searchParams.get("client_id")).toBe("client-123");
+    expect(url.searchParams.get("redirect_uri")).toBe("https://app.test/auth/callback");
+  });
+
+  it("test_user_manager_configured_with_pkce_s256", async () => {
+    // Same requirement as before the rewrite, now satisfied by our own code: the
+    // authorization request MUST carry an S256 challenge. `plain` would offer no
+    // protection over sending the bare code.
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, search: "" });
+
+    const { login } = await import("@/lib/auth/oidc");
+    await login();
+
+    const url = new URL(assign.mock.calls[0][0] as string);
+    expect(url.searchParams.get("code_challenge_method")).toBe("S256");
+    expect(url.searchParams.get("code_challenge")).toBeTruthy();
+  });
+
+  it("stores the flow secret in sessionStorage and NOTHING in localStorage", async () => {
+    // Risk R6. The verifier is a flow secret; localStorage outlives the tab and is
+    // readable by any script that reaches the origin.
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, search: "" });
+
+    const { login } = await import("@/lib/auth/oidc");
+    await login();
+
+    expect(sessionStorage.getItem("mobeats_kb.pkce_verifier")).toBeTruthy();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("does not ask the IdP for offline access", async () => {
+    // Design D7: no provider refresh token is wanted, and not asking is what
+    // guarantees there is none to leak.
+    const assign = vi.fn();
+    vi.stubGlobal("location", { ...window.location, assign, search: "" });
+
+    const { login } = await import("@/lib/auth/oidc");
+    await login();
+
+    const url = new URL(assign.mock.calls[0][0] as string);
+    expect(url.searchParams.get("access_type")).toBeNull();
   });
 });
 
@@ -171,205 +225,212 @@ describe("devAutoLogin — gated to the local Keycloak profile", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Requirement: auth-callback-intercambia-code-por-token
-// Scenario: handleCallback extrae el token y llama setSession
+// handleCallback() — posts the code to OUR backend (design D1)
+//
+// It no longer calls signinRedirectCallback(). The exchange happens server-side, so
+// this reads the code and state off the URL, checks the state against the flow this
+// browser started, and trades the code for OUR session token at POST /auth/session.
 // ---------------------------------------------------------------------------
+
+/** Puts a callback URL in place and seeds a matching stored flow. */
+async function seedCallback(params: string, matchState = true): Promise<string> {
+  const { beginFlow } = await import("@/lib/auth/pkce");
+  const flow = await beginFlow();
+  const search = matchState ? `${params}&state=${flow.state}` : params;
+  vi.stubGlobal("location", { ...window.location, search, assign: vi.fn() });
+  return flow.verifier;
+}
+
+/** Stubs POST /auth/session, then GET /me for the setSession that follows. */
+function stubSessionExchange(
+  body: unknown,
+  { ok = true, status = 200 }: { ok?: boolean; status?: number } = {},
+): ReturnType<typeof vi.fn> {
+  const fetchMock = vi
+    .fn()
+    .mockResolvedValueOnce({ ok, status, json: async () => body })
+    .mockResolvedValue({ ok: true, status: 200, json: async () => ME_ACTIVE });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
 
 describe("handleCallback", () => {
-  it("test_handle_callback_calls_set_session_with_id_token", async () => {
-    // El backend valida aud + custom claims que SOLO trae el ID token de Cognito (no el access).
-    mockSigninRedirectCallback.mockResolvedValueOnce({
-      id_token: VALID_JWT,
-      profile: { sub: "u-1" },
-    });
-
+  it("test_handle_callback_calls_set_session_with_the_backend_session_token", async () => {
+    const verifier = await seedCallback("?code=abc");
+    const fetchMock = stubSessionExchange({ session_token: VALID_JWT, expires_at: 1 });
     const setSessionSpy = vi.spyOn(authStore.getState(), "setSession");
-    const pushMock = vi.fn();
 
     const { handleCallback } = await import("@/lib/auth/oidc");
-    await handleCallback(pushMock);
+    await handleCallback(vi.fn());
 
+    // The token stored is OURS, not the IdP's.
     expect(setSessionSpy).toHaveBeenCalledWith(VALID_JWT);
+    // And the verifier reached the backend — without it the exchange cannot work.
+    const posted = JSON.parse(String(fetchMock.mock.calls[0][1].body));
+    expect(posted).toMatchObject({ code: "abc", code_verifier: verifier });
   });
 
-  // Scenario: handleCallback redirige a / tras exito
-  // frontend-auth (delta) MODIFIED requirement auth-callback-intercambia-code-por-token:
-  // the post-login landing moved from /chat to / (figma-shell-home-migration Fase 8) — /
-  // is now the inicio module launcher, not a bare redirect, so the main entry flow must
-  // land there instead of mid-workflow in chat.
   it("test_handle_callback_redirects_to_home_on_success", async () => {
-    mockSigninRedirectCallback.mockResolvedValueOnce({
-      id_token: VALID_JWT,
-      profile: { sub: "u-1" },
-    });
-
-    const pushMock = vi.fn();
+    await seedCallback("?code=abc");
+    stubSessionExchange({ session_token: VALID_JWT, expires_at: 1 });
+    const push = vi.fn();
 
     const { handleCallback } = await import("@/lib/auth/oidc");
-    await handleCallback(pushMock);
+    await handleCallback(push);
 
-    expect(pushMock).toHaveBeenCalledWith("/");
+    expect(push).toHaveBeenCalledWith("/");
   });
 
-  // Scenario: handleCallback limpia el store y redirige a /login en error
-  it("test_handle_callback_clears_store_and_redirects_on_error", async () => {
-    mockSigninRedirectCallback.mockRejectedValueOnce(new Error("invalid_grant"));
-
-    const clearSpy = vi.spyOn(authStore.getState(), "clear");
-    const pushMock = vi.fn();
+  it("refuses a callback whose state does not match — the CSRF case", async () => {
+    // And it must NOT reach the backend: a code from a flow this browser did not start
+    // has no business being exchanged.
+    await seedCallback("?code=abc&state=forged", false);
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const push = vi.fn();
 
     const { handleCallback } = await import("@/lib/auth/oidc");
-    await handleCallback(pushMock);
+    await handleCallback(push);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(push).toHaveBeenCalledWith("/login?error=callback_failed");
+  });
+
+  it("clears the stored verifier even when the callback fails — single use", async () => {
+    // A verifier left behind could be replayed against a second code, which is the
+    // reuse PKCE exists to prevent.
+    await seedCallback("?code=abc&state=forged", false);
+    vi.stubGlobal("fetch", vi.fn());
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(vi.fn());
+
+    expect(sessionStorage.getItem("mobeats_kb.pkce_verifier")).toBeNull();
+  });
+
+  it("reports an IdP-side error without inventing a more specific cause", async () => {
+    await seedCallback("?error=access_denied");
+    vi.stubGlobal("fetch", vi.fn());
+    const push = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(push);
+
+    expect(push).toHaveBeenCalledWith("/login?error=callback_failed");
+  });
+
+  it("test_handle_callback_clears_store_and_redirects_on_error", async () => {
+    await seedCallback("?code=abc");
+    stubSessionExchange({ title: "Unauthorized" }, { ok: false, status: 401 });
+    const clearSpy = vi.spyOn(authStore.getState(), "clear");
+    const push = vi.fn();
+
+    const { handleCallback } = await import("@/lib/auth/oidc");
+    await handleCallback(push);
 
     expect(clearSpy).toHaveBeenCalled();
-    expect(pushMock).toHaveBeenCalledWith("/login?error=callback_failed");
+    expect(push).toHaveBeenCalledWith("/login?error=callback_failed");
   });
 });
-
-// ---------------------------------------------------------------------------
-// Requirement: the callback MUST tell apart a failed code exchange from a token the
-// store refused, and it MUST NOT land on /chat when the session was never established.
-//
-// Before this, handleCallback pushed '/chat' unconditionally: a token without the
-// custom claims left the store 'anon', AuthGuard bounced back to /login, and the user
-// looped forever with no error on screen and nothing in the console.
-// ---------------------------------------------------------------------------
 
 describe("handleCallback — tells the failure reasons apart", () => {
-  // sub/jti/exp present -> a shape-VALID identity token. Whether it ends up
-  // 'authed' or 'no_access' now depends entirely on GET /me, not the token itself.
-  const IDENTITY_ONLY_JWT = makeJwt({ sub: "u-1", jti: "j-1", exp: 9999999999 });
-  const EXPIRED_JWT = makeJwt({ sub: "u-1", jti: "j-2", exp: 1 });
-
-  it("redirects with error=inactive_account when GET /me resolves an inactive user", async () => {
-    stubMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
-    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: IDENTITY_ONLY_JWT });
-    const pushMock = vi.fn();
-
-    const { handleCallback } = await import("@/lib/auth/oidc");
-    await handleCallback(pushMock);
-
-    expect(pushMock).toHaveBeenCalledWith("/login?error=inactive_account");
-  });
-
-  it("redirects with error=no_project_access when GET /me resolves zero project_ids", async () => {
-    stubMe({ org_id: "org-1", status: "active", project_ids: [], roles: {} });
-    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: IDENTITY_ONLY_JWT });
-    const pushMock = vi.fn();
+  it.each([
+    ["inactive_account"],
+    ["access_check_failed"],
+    ["invalid_token"],
+  ])("forwards the backend's %s code to the login page", async (code) => {
+    // Design D11: the backend discloses the causes that are safe to disclose as a
+    // Problem Detail `code`, and they map onto messages the login page already has.
+    await seedCallback("?code=abc");
+    stubSessionExchange({ title: "Unauthorized", code }, { ok: false, status: 401 });
+    const push = vi.fn();
 
     const { handleCallback } = await import("@/lib/auth/oidc");
-    await handleCallback(pushMock);
+    await handleCallback(push);
 
-    expect(pushMock).toHaveBeenCalledWith("/login?error=no_project_access");
+    expect(push).toHaveBeenCalledWith(`/login?error=${code}`);
   });
 
-  it("does NOT land on /chat when the store refused the token", async () => {
-    // The loop's root cause: /chat with an 'anon' store means AuthGuard sends the
-    // user straight back to /login, forever.
-    stubMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
-    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: IDENTITY_ONLY_JWT });
-    const pushMock = vi.fn();
+  it("falls back to the generic code when the backend sends one it does not know", async () => {
+    // The `code` crosses a trust boundary. Forwarding an unrecognised value would put
+    // whatever the response said into the URL and render a raw key at the user.
+    await seedCallback("?code=abc");
+    stubSessionExchange(
+      { title: "Unauthorized", code: "something_invented" },
+      { ok: false, status: 401 },
+    );
+    const push = vi.fn();
 
     const { handleCallback } = await import("@/lib/auth/oidc");
-    await handleCallback(pushMock);
+    await handleCallback(push);
 
-    expect(pushMock).not.toHaveBeenCalledWith("/chat");
-    expect(authStore.getState().status).toBe("anon");
+    expect(push).toHaveBeenCalledWith("/login?error=callback_failed");
   });
 
-  it("logs the no_access cause, so diagnosing takes the console and not the AWS CLI", async () => {
-    stubMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
-    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: IDENTITY_ONLY_JWT });
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    const { handleCallback } = await import("@/lib/auth/oidc");
-    await handleCallback(vi.fn());
-
-    expect(errorSpy).toHaveBeenCalled();
-    const logged = errorSpy.mock.calls.flat().join(" ");
-    expect(logged).toContain("inactive_status");
-  });
-
-  it("logs which identity claims were missing when the JWT itself is incomplete", async () => {
-    mockSigninRedirectCallback.mockResolvedValueOnce({
-      id_token: makeJwt({ sub: "u-1" }), // jti/exp absent
+  it("survives a non-JSON error body instead of throwing a parse error", async () => {
+    await seedCallback("?code=abc");
+    const fetchMock = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new SyntaxError("Unexpected token <");
+      },
     });
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", fetchMock);
+    const push = vi.fn();
 
     const { handleCallback } = await import("@/lib/auth/oidc");
-    await handleCallback(vi.fn());
+    await handleCallback(push);
 
-    expect(errorSpy).toHaveBeenCalled();
-    const logged = errorSpy.mock.calls.flat().join(" ");
-    expect(logged).toContain("jti");
-    expect(logged).toContain("exp");
+    expect(push).toHaveBeenCalledWith("/login?error=callback_failed");
   });
 
-  it("reports an expired token as invalid_token, not as no_access", async () => {
-    mockSigninRedirectCallback.mockResolvedValueOnce({ id_token: EXPIRED_JWT });
-    const pushMock = vi.fn();
+  it("redirects with no_project_access when GET /me resolves zero project_ids", async () => {
+    // The token is OURS and valid here, so this is an access-level denial that only
+    // GET /me can see — the backend cannot, because zero grants is not a login failure.
+    await seedCallback("?code=abc");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ session_token: VALID_JWT, expires_at: 1 }),
+      })
+      .mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ ...ME_ACTIVE, project_ids: [], roles: {} }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    const push = vi.fn();
 
     const { handleCallback } = await import("@/lib/auth/oidc");
-    await handleCallback(pushMock);
+    await handleCallback(push);
 
-    expect(pushMock).toHaveBeenCalledWith("/login?error=invalid_token");
+    expect(push).toHaveBeenCalledWith("/login?error=no_project_access");
   });
 
-  it("keeps error=callback_failed when the code exchange itself fails", async () => {
-    // A broken exchange (invalid_grant, redirect_uri mismatch, lost state) is a
-    // DIFFERENT problem from a valid token without claims — same screen would hide it.
-    mockSigninRedirectCallback.mockRejectedValueOnce(new Error("invalid_grant"));
-    const pushMock = vi.fn();
+  it("does NOT land on / when the store refused the token", async () => {
+    await seedCallback("?code=abc");
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({ session_token: VALID_JWT, expires_at: 1 }),
+      })
+      .mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ ...ME_ACTIVE, status: "inactive" }),
+      });
+    vi.stubGlobal("fetch", fetchMock);
+    const push = vi.fn();
 
     const { handleCallback } = await import("@/lib/auth/oidc");
-    await handleCallback(pushMock);
+    await handleCallback(push);
 
-    expect(pushMock).toHaveBeenCalledWith("/login?error=callback_failed");
-  });
-});
-
-// ---------------------------------------------------------------------------
-// Requirement: silent-renew-antes-del-vencimiento
-// Scenario: silentRenew actualiza el token en el store
-// ---------------------------------------------------------------------------
-
-describe("silentRenew", () => {
-  it("test_silent_renew_calls_set_session_with_new_token", async () => {
-    mockSigninSilent.mockResolvedValueOnce({ id_token: NEW_JWT });
-
-    const setSessionSpy = vi.spyOn(authStore.getState(), "setSession");
-
-    const { silentRenew } = await import("@/lib/auth/oidc");
-    await silentRenew(vi.fn());
-
-    expect(setSessionSpy).toHaveBeenCalledWith(NEW_JWT);
-  });
-
-  // Scenario: silentRenew limpia el store y redirige a login si signinSilent falla
-  it("test_silent_renew_clears_and_redirects_on_failure", async () => {
-    mockSigninSilent.mockRejectedValueOnce(new Error("login_required"));
-
-    const clearSpy = vi.spyOn(authStore.getState(), "clear");
-    const redirectMock = vi.fn();
-
-    const { silentRenew } = await import("@/lib/auth/oidc");
-    await silentRenew(redirectMock);
-
-    expect(clearSpy).toHaveBeenCalled();
-    expect(redirectMock).toHaveBeenCalledWith("/login");
-  });
-
-  // The other half of silentRenew's failure surface. Redirecting without saying why
-  // leaves the same "it just kicked me out" report with an empty console.
-  it("logs why the renewal failed instead of redirecting mute", async () => {
-    mockSigninSilent.mockRejectedValueOnce(new Error("login_required"));
-    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    const { silentRenew } = await import("@/lib/auth/oidc");
-    await silentRenew(vi.fn());
-
-    expect(errorSpy).toHaveBeenCalled();
-    expect(errorSpy.mock.calls.flat().join(" ")).toContain("login_required");
+    expect(push).not.toHaveBeenCalledWith("/");
   });
 });
 
@@ -467,58 +528,5 @@ describe("logout — local Keycloak (SLO still applies)", () => {
     await logout();
 
     expect(mockSignoutRedirect).toHaveBeenCalledWith({ id_token_hint: "id-tok-xyz" });
-  });
-});
-
-// ---------------------------------------------------------------------------
-// silentRenew — null user response
-// ---------------------------------------------------------------------------
-
-describe("silentRenew — null response", () => {
-  it("handles null returned by signinSilent gracefully", async () => {
-    mockSigninSilent.mockResolvedValueOnce(null);
-
-    const setSessionSpy = vi.spyOn(authStore.getState(), "setSession");
-
-    const { silentRenew } = await import("@/lib/auth/oidc");
-    await silentRenew(vi.fn());
-
-    // No error, setSession not called when user is null
-    expect(setSessionSpy).not.toHaveBeenCalled();
-  });
-});
-
-// ---------------------------------------------------------------------------
-// silentRenew has the SAME mute-failure hole as handleCallback: signinSilent can
-// resolve fine and still hand back a token the store refuses. setSession then wipes
-// the session and, without a redirect, the user is left on a protected page with an
-// 'anon' store — the loop again, one step removed.
-// ---------------------------------------------------------------------------
-
-describe("silentRenew — token refused by the store", () => {
-  it("redirects with the reason when GET /me resolves no_access for the renewed token", async () => {
-    stubMe({ org_id: "org-1", status: "inactive", project_ids: ["p-1"], roles: {} });
-    mockSigninSilent.mockResolvedValueOnce({
-      id_token: makeJwt({ sub: "u-1", jti: "j-9", exp: 9999999999 }),
-    });
-    const redirectMock = vi.fn();
-    vi.spyOn(console, "error").mockImplementation(() => {});
-
-    const { silentRenew } = await import("@/lib/auth/oidc");
-    await silentRenew(redirectMock);
-
-    expect(redirectMock).toHaveBeenCalledWith("/login?error=inactive_account");
-    expect(authStore.getState().status).toBe("anon");
-  });
-
-  it("does not redirect when the renewed token is accepted", async () => {
-    mockSigninSilent.mockResolvedValueOnce({ id_token: NEW_JWT });
-    const redirectMock = vi.fn();
-
-    const { silentRenew } = await import("@/lib/auth/oidc");
-    await silentRenew(redirectMock);
-
-    expect(redirectMock).not.toHaveBeenCalled();
-    expect(authStore.getState().status).toBe("authed");
   });
 });

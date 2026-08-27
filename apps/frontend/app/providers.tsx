@@ -4,8 +4,6 @@ import { NextIntlClientProvider } from "next-intl";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState, useEffect } from "react";
 import { authStore, SESSION_STORAGE_KEY } from "@/stores/authStore";
-import { silentRenew } from "@/lib/auth/oidc";
-import type { Claims } from "@/types/api";
 
 interface ProvidersProps {
   children: React.ReactNode;
@@ -65,47 +63,26 @@ export default function Providers({ children, locale, messages, timeZone }: Prov
     void (async () => {
       const result = await authStore.getState().setSession(stored);
       if (!result.ok) {
-        // The stored token was expired/invalid/refused — attempt a silent renew
-        // (self-redirects on fail). This also fires for a settled 'no_access', which
-        // is a wasted round trip (re-authing won't grant access) but not incorrect:
-        // silentRenew will get a fresh token, setSession will resolve no_access again,
-        // and clear() + the /login redirect still happen — just one hop later.
-        silentRenew().catch(() => {
-          /* silentRenew handles its own redirect to /login */
-        });
+        // NOTHING to attempt: there is no renewal any more (design D8). setSession has
+        // already cleared the store, so AuthGuard sees status 'anon' and redirects to
+        // /login. Adding a second redirect here would put two things in a race to
+        // navigate.
+        //
+        // The reason is LOGGED rather than swallowed. "It just kicked me out" with an
+        // empty console is the defect this file already fixed once.
+        console.warn("[auth] stored session refused on rehydration:", result);
       }
     })();
   }, []);
 
-  // Proactive silent-renew timer: fire ~60s before exp. Re-schedules when claims change.
-  // The cleanup clears the pending timer on unmount AND whenever claims change to null
-  // (authStore.clear() -> subscriber re-schedules with no claims -> timer cleared).
-  useEffect(() => {
-    const RENEW_LEAD_MS = 60_000;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const schedule = (claims: Claims | null) => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      if (!claims) return;
-      const delay = Math.max(0, claims.exp * 1000 - Date.now() - RENEW_LEAD_MS);
-      timer = setTimeout(() => {
-        silentRenew().catch(() => {
-          /* self-redirects on failure */
-        });
-      }, delay);
-    };
-
-    schedule(authStore.getState().claims);
-    const unsubscribe = authStore.subscribe((state) => schedule(state.claims));
-
-    return () => {
-      if (timer) clearTimeout(timer);
-      unsubscribe();
-    };
-  }, []);
+  // The proactive renew timer is GONE (design D8). It fired ~60s before `exp` to
+  // renew silently; with no renewal mechanism there is nothing to schedule, and
+  // scheduling a logout instead would end sessions EARLIER than they expire — worse
+  // than letting the next request 401 and bounce through AuthGuard.
+  //
+  // The observable consequence, stated so nobody rediscovers it as a bug: a session
+  // lasts its full TTL and then ends. A request in flight at that moment gets a 401 and
+  // the person logs in again.
 
   return (
     <NextIntlClientProvider

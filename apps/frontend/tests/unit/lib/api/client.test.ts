@@ -3,7 +3,7 @@
  *
  * Tests: attaches Authorization: Bearer from authStore;
  * parses RFC 7807 -> ApiError{status,detail};
- * on 401 -> authStore.clear() + attempts silentRenew;
+ * on 401 -> authStore.clear(), and NO renewal (silentRenew is retired, design D8);
  * on 403 -> does NOT redirect, surfaces for a toast.
  *
  * Spec requirement: api-client-adjunta-bearer-y-maneja-errores-http
@@ -20,11 +20,12 @@ import {
 import { makeJwt } from "@/tests/unit/helpers/jwt";
 
 // ---------------------------------------------------------------------------
-// Mock oidc silentRenew — we don't want real network calls
+// Mock the oidc module — no real network calls. `silentRenew` is NOT listed any
+// more: it no longer exists (design D8), and keeping a mock for a function the
+// module does not export would let a test assert against a ghost.
 // ---------------------------------------------------------------------------
 
 vi.mock("@/lib/auth/oidc", () => ({
-  silentRenew: vi.fn().mockResolvedValue(undefined),
   devRenew: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
@@ -151,14 +152,20 @@ describe("apiClient — 403 handling", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Scenario: client llama clear y silentRenew ante 401
+// Scenario: a 401 clears the session and attempts NO renewal
 // ---------------------------------------------------------------------------
 
 describe("apiClient — 401 handling", () => {
-  it("test_api_client_calls_clear_and_silent_renew_on_401", async () => {
+  it("test_api_client_clears_and_attempts_no_renewal_on_401", async () => {
+    // BEHAVIOUR CHANGE, pinned deliberately (design D8): a 401 used to attempt a
+    // silent renewal. There is no renewal mechanism any more — Google answers the
+    // authorize endpoint with X-Frame-Options: DENY, so the iframe transport
+    // signinSilent needs does not exist. A 401 now means expired or revoked, and
+    // clearing drops the store to 'anon', which is what AuthGuard watches.
     seedToken(VALID_JWT);
 
     const clearSpy = vi.spyOn(authStore.getState(), "clear");
+    const { devRenew } = await import("@/lib/auth/oidc");
 
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(null, {
@@ -167,13 +174,12 @@ describe("apiClient — 401 handling", () => {
       })
     );
 
-    // silentRenew is mocked to resolve successfully
-    const { silentRenew } = await import("@/lib/auth/oidc");
-
     await apiClient("/query", { method: "POST", body: "{}" }).catch(() => {});
 
     expect(clearSpy).toHaveBeenCalled();
-    expect(silentRenew).toHaveBeenCalled();
+    // And nothing tried to recover. `devRenew` is gated on NEXT_PUBLIC_DEV_AUTOLOGIN,
+    // which is unset here, so asserting it was NOT called also pins that gate.
+    expect(devRenew).not.toHaveBeenCalled();
   });
 });
 
@@ -459,8 +465,9 @@ describe("apiClient — timeout (D1-D4)", () => {
 
   // RESIL-002 + RISK-002 (review correction): the background timer is a real
   // `setTimeout` that fires at wall-clock `timeoutMs` REGARDLESS of what the
-  // code is doing — including an unbounded `devRenew()`/`silentRenew()` call
-  // (neither is wrapped by `controller.signal`). If one of those calls is
+  // code is doing — including an unbounded `devRenew()` call (`silentRenew()` is
+  // retired, design D8, so `devRenew()` is the only one left, and it is not
+  // wrapped by `controller.signal`). If that call is
   // slow enough that the timer fires WHILE it is still pending, `timedOut`
   // flips to true even though nothing was ever aborted. The OLD catch block
   // (`if (timedOut) throw new ApiTimeoutError(...)`) would then discard a
@@ -468,11 +475,17 @@ describe("apiClient — timeout (D1-D4)", () => {
   // instead — hiding a genuine auth failure. This test proves the 401
   // survives that race.
   it("test_a_slow_401_renewal_does_not_get_misreported_as_a_timeout", async () => {
-    const { silentRenew } = await import("@/lib/auth/oidc");
-    let resolveRenew: () => void = () => {};
-    vi.mocked(silentRenew).mockImplementationOnce(
+    // RETARGETED from silentRenew to devRenew (design D8). The property under test is
+    // unchanged — a deliberately-thrown 401 must survive the background timer firing
+    // during an unbounded renewal call — and devRenew is the unbounded call that
+    // remains, so the guarantee stays verified rather than being deleted with the
+    // function that used to demonstrate it.
+    process.env.NEXT_PUBLIC_DEV_AUTOLOGIN = "true";
+    const { devRenew } = await import("@/lib/auth/oidc");
+    let resolveRenew: (renewed: boolean) => void = () => {};
+    vi.mocked(devRenew).mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
+        new Promise<boolean>((resolve) => {
           resolveRenew = resolve;
         })
     );
@@ -491,11 +504,13 @@ describe("apiClient — timeout (D1-D4)", () => {
     const promise = apiClient("/query", { method: "GET" });
     const assertion = expect(promise).rejects.toMatchObject({ status: 401 });
 
-    // Let the background timer fire WHILE silentRenew() is still pending —
-    // this is the race: `timedOut` becomes true for a reason that has
-    // nothing to do with the eventual, deliberately-thrown ApiError(401).
+    // Let the background timer fire WHILE devRenew() is still pending — this is the
+    // race: `timedOut` becomes true for a reason that has nothing to do with the
+    // eventual, deliberately-thrown ApiError(401).
     await vi.advanceTimersByTimeAsync(DEFAULT_TIMEOUT_MS);
-    resolveRenew();
+    // Resolves FALSE: no renewal happened, so the flow falls through to clear() and
+    // the 401 throw — which is the path whose survival this test is about.
+    resolveRenew(false);
 
     await assertion;
   });

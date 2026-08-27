@@ -13,10 +13,15 @@
  * both halves looking correct. A button that promised Google and sent you to
  * Cognito's hosted UI was the one piece of that migration that shipped ungated.
  *
- * So the copy is deliberately IdP-neutral ("Iniciar sesión" / "Sign in") and this
- * test only bars the RETIRED name. When the five values flip to Google (see
- * infra/secrets/README.md §6.3), naming Google in the copy becomes accurate and
- * this assertion can be tightened then — not before.
+ * TIGHTENED (google-idp-and-backend-session B3). The paragraph above described the
+ * IdP-neutral state and said the assertion could be tightened "when the five values
+ * flip to Google — not before". That is now: the frontend posts to POST /auth/session
+ * and cannot work at all until B4's config lands, so the copy naming Google ships in
+ * the same deployment as the flip rather than ahead of it.
+ *
+ * The test now requires Google to be NAMED, and still bars the retired name. Both
+ * halves matter: the first stops the copy silently reverting to neutral, the second
+ * stops it naming an IdP that no longer exists.
  *
  * Spec: frontend-auth (delta) ADDED requirement
  * copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1.
@@ -34,6 +39,13 @@ const LOCALES = [
 describe("login copy — IdP and access-model wording", () => {
   it.each(LOCALES)("test_login_copy_no_longer_mentions_keycloak ($name)", ({ messages }) => {
     expect(messages.auth.loginWith.toLowerCase()).not.toContain("keycloak");
+    expect(messages.auth.loginWith.toLowerCase()).not.toContain("cognito");
+  });
+
+  it.each(LOCALES)("test_login_copy_names_google_as_the_real_idp ($name)", ({ messages }) => {
+    // Accurate only from this change onward. Before it, dev authenticated against
+    // Cognito and this assertion would have pinned a promise the deployment broke.
+    expect(messages.auth.loginWith.toLowerCase()).toContain("google");
   });
 
   it.each(LOCALES)(

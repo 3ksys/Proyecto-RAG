@@ -12,7 +12,7 @@
   "auth": {
     "login": "Iniciar sesión",
     "logout": "Cerrar sesión",
-    "loginWith": "Iniciar sesión",
+    "loginWith": "Iniciar sesión con Google",
     "productName": "Base de Conocimiento",
     "loginSubtitle": "Ingresa con tu cuenta corporativa",
     "accessRestricted": "Acceso restringido - solo personal Tekiio",

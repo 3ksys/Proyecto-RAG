@@ -20,7 +20,8 @@ import { login, devAutoLogin, type LoginErrorCode } from "@/lib/auth/oidc";
 const DEV_AUTOLOGIN = process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true";
 
 /**
- * ?error=<code> from handleCallback / silentRenew -> message key in messages/*.json.
+ * ?error=<code> from handleCallback -> message key in messages/*.json. (silentRenew
+ * was the other source and is retired — design D8.)
  *
  * Typed as Record<LoginErrorCode, …> so a NEW code without an entry here fails the
  * build. Note what this does NOT cover: nothing ties these values to actual keys in

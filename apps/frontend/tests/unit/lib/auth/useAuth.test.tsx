@@ -15,7 +15,6 @@ vi.mock("@/lib/auth/oidc", () => ({
   login: vi.fn().mockResolvedValue(undefined),
   logout: vi.fn().mockResolvedValue(undefined),
   handleCallback: vi.fn(),
-  silentRenew: vi.fn().mockResolvedValue(undefined),
 }));
 
 // identity-authz-and-areas: seeded directly, not via `setSession` (now async,

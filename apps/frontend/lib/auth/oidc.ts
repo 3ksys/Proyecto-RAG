@@ -5,7 +5,13 @@
  * UserManager configured with WebStorageStateStore(sessionStorage) — NEVER localStorage.
  * Env vars: NEXT_PUBLIC_OIDC_ISSUER, NEXT_PUBLIC_OIDC_CLIENT_ID, NEXT_PUBLIC_OIDC_REDIRECT_URI.
  *
- * Methods exported: login, handleCallback, silentRenew, logout.
+ * Methods exported: login, handleCallback, logout.
+ *
+ * silentRenew is GONE (design D8). It used signinSilent({prompt:'none'}), which
+ * oidc-client-ts implements with a hidden iframe, and Google answers its authorize
+ * endpoint with `X-Frame-Options: DENY` (measured with curl). The transport does not
+ * exist, so removing it deletes code that would be dead rather than dropping a feature.
+ * A 401 now means expired or revoked, and neither is recoverable without a fresh login.
  *
  * NOTE: router.push/replace must be injected or called here via window.location
  * for non-React contexts (logout/renew failure redirects). In tests these are mocked.
@@ -13,6 +19,7 @@
 
 import { UserManager, WebStorageStateStore } from "oidc-client-ts";
 import { authStore, type SetSessionResult } from "@/stores/authStore";
+import { authorizationUrl, beginFlow, consumeFlow } from "@/lib/auth/pkce";
 
 // ---------------------------------------------------------------------------
 // Failure reporting — why the login bounced
@@ -42,12 +49,28 @@ import { authStore, type SetSessionResult } from "@/stores/authStore";
  * - callback_failed      : the authorization-code exchange itself failed
  *                          (invalid_grant, redirect_uri mismatch, lost PKCE state).
  */
-export type LoginErrorCode =
-  | "inactive_account"
-  | "no_project_access"
-  | "access_check_failed"
-  | "invalid_token"
-  | "callback_failed";
+export const LOGIN_ERROR_CODES = [
+  "inactive_account",
+  "no_project_access",
+  "access_check_failed",
+  "invalid_token",
+  "callback_failed",
+] as const;
+
+export type LoginErrorCode = (typeof LOGIN_ERROR_CODES)[number];
+
+/**
+ * Whether a string the BACKEND sent is one of the codes the login page can render.
+ *
+ * The list is derived from the same `as const` array the type comes from, so adding a
+ * code cannot leave the runtime check behind. That matters because this guard sits on
+ * data crossing a trust boundary: `POST /auth/session` returns a Problem Detail `code`,
+ * and forwarding an unrecognised value into `/login?error=` would put whatever the
+ * response said into the URL and render a raw key at the user.
+ */
+export function isLoginErrorCode(value: string): value is LoginErrorCode {
+  return (LOGIN_ERROR_CODES as readonly string[]).includes(value);
+}
 
 type SetSessionFailure = Extract<SetSessionResult, { ok: false }>;
 
@@ -144,13 +167,29 @@ export function getUserManager(): UserManager {
 // ---------------------------------------------------------------------------
 
 /**
- * Initiates OIDC PKCE login flow.
- * Redirects browser to Keycloak authorization endpoint.
- * The PKCE code_verifier is written to the stateStore — configured above to
- * sessionStorage (NOT localStorage), so the flow secret never lands in localStorage.
+ * Starts the Authorization Code + PKCE login by redirecting to the IdP.
+ *
+ * OWNS THE PKCE START (design D9) instead of calling `signinRedirect()`, and the reason
+ * is mechanical: after the flip the code exchange happens in the BACKEND — measured,
+ * Google refuses it without `client_secret`, so it cannot happen in the browser without
+ * publishing the secret in the bundle — so the backend needs the `code_verifier`.
+ * oidc-client-ts keeps its verifier in library-internal `stateStore` keys, so reading it
+ * back out would tie our login to a private layout a minor version may change.
+ *
+ * The verifier and `state` go to `sessionStorage`, never `localStorage` (risk R6), and
+ * are written BEFORE the redirect because the browser leaves this document behind.
  */
 export async function login(): Promise<void> {
-  await getUserManager().signinRedirect();
+  const flow = await beginFlow();
+  window.location.assign(
+    authorizationUrl({
+      issuer: process.env.NEXT_PUBLIC_OIDC_ISSUER ?? "",
+      clientId: process.env.NEXT_PUBLIC_OIDC_CLIENT_ID ?? "",
+      redirectUri: process.env.NEXT_PUBLIC_OIDC_REDIRECT_URI ?? "",
+      challenge: flow.challenge,
+      state: flow.state,
+    }),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -302,67 +341,113 @@ export async function handleCallback(
     window.location.href = path;
   }
 ): Promise<void> {
-  try {
-    const user = await getUserManager().signinRedirectCallback();
-    // Mandamos el ID token al backend, NO el access token. El backend valida aud=client_id
-    // (require_aud) y firma/expiración; en Cognito SOLO el ID token trae aud + jti. Los
-    // permisos (org_id/project_ids/roles) ya NO vienen del token (ni del lado del backend
-    // ni del store) — authStore.setSession los resuelve llamando GET /me.
-    if (!user.id_token) throw new Error("OIDC callback returned no id_token");
+  const params = new URLSearchParams(window.location.search);
 
-    const result = await authStore.getState().setSession(user.id_token);
-    if (!result.ok) {
-      // setSession already cleared the store. Report the reason instead of pretending
-      // the login worked — the user gets a message, the dev gets a console line.
-      push(`/login?error=${reportRejectedToken(result, "callback")}`);
-      return;
-    }
-
-    push("/");
-  } catch (err) {
-    // The code exchange itself failed — a DIFFERENT problem from a token without
-    // claims, and it must not be collapsed into the same message.
-    console.error("[auth] callback: authorization code exchange failed.", err);
+  // An `error` from the IdP means the person never got as far as a code (consent
+  // refused, Workspace policy blocking the app). Reported as the generic failure rather
+  // than invented into a more specific cause we cannot actually distinguish here.
+  if (params.get("error")) {
+    console.error("[auth] callback: the IdP returned an error.", params.get("error"));
     authStore.getState().clear();
     push("/login?error=callback_failed");
+    return;
+  }
+
+  const code = params.get("code");
+  // State check and single-use consumption in ONE step: consumeFlow clears the stored
+  // verifier whatever the outcome, so a failed callback cannot leave one behind to be
+  // replayed against a second code.
+  const verifier = consumeFlow(params.get("state"));
+
+  if (!code || !verifier) {
+    // Either the IdP sent no code, or this browser did not start this login — no stored
+    // flow, or a state that does not match, which is the CSRF case. Neither may reach
+    // the backend.
+    console.error(
+      "[auth] callback: no code, or the state did not match a flow this browser started.",
+    );
+    authStore.getState().clear();
+    push("/login?error=callback_failed");
+    return;
+  }
+
+  let sessionToken: string;
+  try {
+    sessionToken = (await exchangeCodeForSession(code, verifier)).session_token;
+  } catch (err) {
+    // The backend refused the login. It discloses the causes that are safe to disclose
+    // (design D11) as a Problem Detail `code`; anything else is the generic failure.
+    const cause = err instanceof SessionExchangeError ? err.code : null;
+    console.error("[auth] callback: the session exchange failed.", err);
+    // CLEAR before redirecting. A previous session may still be in the store — someone
+    // whose token expired and who logged in again lands here with the old one still
+    // seeded — and leaving it would send them to /login while AuthGuard still believes
+    // they are authenticated. Omitted in the first draft; the test caught it.
+    authStore.getState().clear();
+    const target = cause && isLoginErrorCode(cause) ? cause : "callback_failed";
+    push("/login?error=" + target);
+    return;
+  }
+
+  const result = await authStore.getState().setSession(sessionToken);
+  if (!result.ok) {
+    // The token is ours and valid, so this is GET /me refusing the person: an
+    // access-level denial, not an authentication one. setSession already cleared.
+    push("/login?error=" + reportRejectedToken(result, "callback"));
+    return;
+  }
+
+  push("/");
+}
+
+/** Raised when POST /auth/session refuses the login. `code` is the disclosable cause. */
+export class SessionExchangeError extends Error {
+  readonly code: string | null;
+
+  constructor(message: string, code: string | null) {
+    super(message);
+    this.name = "SessionExchangeError";
+    this.code = code;
   }
 }
 
-// ---------------------------------------------------------------------------
-// silentRenew — refreshes token without user interaction
-// ---------------------------------------------------------------------------
-
 /**
- * Attempts silent token renewal (prompt=none).
- * On success: calls authStore.setSession(newToken).
- * On failure: calls authStore.clear() and navigates to /login.
+ * Trade the authorization code for OUR session token, at OUR backend.
  *
- * A renewal can SUCCEED at the IdP and still hand back a token the store refuses (a
- * user whose claims were revoked mid-session). setSession then wipes the session, so
- * staying put would leave the user on a protected page with an 'anon' store — the same
- * silent bounce as the callback. That case redirects with its reason too.
+ * Uses `fetch` directly rather than the shared API client, deliberately: that client
+ * attaches `Authorization` from `authStore` and, on a 401, clears the session. Both are
+ * wrong here — this call has no session yet, and a 401 from it is a failed LOGIN whose
+ * cause the caller has to read, not a session to tear down.
  */
-export async function silentRenew(
-  redirect: (path: string) => void = (path) => {
-    window.location.href = path;
-  }
-): Promise<void> {
-  try {
-    const user = await getUserManager().signinSilent({ prompt: "none" });
-    if (user?.id_token) {
-      // Ver handleCallback: usamos el ID token (trae aud + jti), no el access token.
-      const result = await authStore.getState().setSession(user.id_token);
-      if (!result.ok) {
-        redirect(`/login?error=${reportRejectedToken(result, "silent renew")}`);
-      }
+async function exchangeCodeForSession(
+  code: string,
+  codeVerifier: string,
+): Promise<{ session_token: string; expires_at: number }> {
+  const response = await fetch((process.env.NEXT_PUBLIC_API_URL ?? "") + "/auth/session", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      code,
+      code_verifier: codeVerifier,
+      redirect_uri: process.env.NEXT_PUBLIC_OIDC_REDIRECT_URI ?? "",
+    }),
+  });
+
+  if (!response.ok) {
+    let problemCode: string | null = null;
+    try {
+      problemCode = ((await response.json()) as { code?: string }).code ?? null;
+    } catch {
+      // A non-JSON error body (a proxy or gateway page) is still a failed login. Losing
+      // the cause is acceptable; throwing a parse error instead of a login failure is not.
     }
-  } catch (err) {
-    // Logged for the same reason as everything else here: a redirect with no
-    // explanation is the "it just kicked me out" report with an empty console.
-    console.error("[auth] silent renew: token renewal failed.", err);
-    authStore.getState().clear();
-    redirect("/login");
+    throw new SessionExchangeError(
+      "session exchange failed with " + String(response.status),
+      problemCode,
+    );
   }
+
+  return (await response.json()) as { session_token: string; expires_at: number };
 }
 
 // ---------------------------------------------------------------------------

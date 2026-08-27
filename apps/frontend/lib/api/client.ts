@@ -5,7 +5,8 @@
  * 1. Prepends NEXT_PUBLIC_API_URL to every path
  * 2. Attaches Authorization: Bearer <token> from authStore (reads directly from store)
  * 3. Parses RFC 7807 application/problem+json error responses -> ApiError
- * 4. On HTTP 401: calls authStore.clear() + silentRenew()
+ * 4. On HTTP 401: calls authStore.clear(). There is NO renewal (design D8) —
+ *    AuthGuard sees status 'anon' and redirects.
  * 5. On HTTP 403: throws ApiError (does NOT redirect — UI shows toast)
  * 6. Bounds every request with a per-call timeout tier (design.md D1-D4,
  *    sources-debt-paydown). One AbortController + one setTimeout wrap BOTH
@@ -27,7 +28,7 @@
  */
 
 import { authStore } from "@/stores/authStore";
-import { silentRenew, devRenew } from "@/lib/auth/oidc";
+import { devRenew } from "@/lib/auth/oidc";
 import type { ProblemDetail } from "@/types/api";
 
 // ---------------------------------------------------------------------------
@@ -116,7 +117,8 @@ export function isTimeoutError(e: unknown): e is ApiTimeoutError {
 // isAbortError — RESIL-002 + RISK-002 (review correction). The background
 // `setTimeout` that drives `timedOut` fires at wall-clock `timeoutMs`
 // REGARDLESS of what the code is doing at that moment — including the
-// 401-renewal calls (`devRenew()`/`silentRenew()` below), which are NOT
+// 401-renewal call (`devRenew()` below — `silentRenew()` is retired, design
+// D8), which is NOT
 // wrapped by `controller.signal`. A slow renewal can let the timer fire
 // while it is still pending, flipping `timedOut` to true for a reason
 // unrelated to any actual abort. Checking `timedOut` ALONE would then
@@ -232,9 +234,13 @@ export async function apiClient<T = unknown>(
           return (await retry.json()) as T;
         }
       }
-      // Clear auth state and attempt silent renewal
+      // Clear auth state. There is NO renewal to attempt any more (design D8): a 401
+      // means the session expired or was revoked, and neither is recoverable without a
+      // fresh login. clear() drops the store to 'anon', which is what AuthGuard watches
+      // to redirect — so the bounce still happens, one layer up.
+      //
+      // This is a real behaviour CHANGE, not a cleanup: a 401 used to attempt recovery.
       authStore.getState().clear();
-      await silentRenew();
       // Throw after handling to allow callers to catch and retry if needed
       throw new ApiError(401, "Unauthorized", "about:blank", "Unauthorized");
     }
@@ -283,7 +289,7 @@ export async function apiClient<T = unknown>(
     // abort's own rejection (`isAbortError`), not merely "the timer happened
     // to fire at some point during this call" (RESIL-002 + RISK-002). Any
     // other rejection (a deliberately-thrown ApiError — e.g. a real 401 that
-    // raced a slow, unbounded devRenew()/silentRenew() call above — or a raw
+    // raced a slow, unbounded devRenew() call above — or a raw
     // offline TypeError from fetch itself) propagates exactly as-is —
     // RESIL-102 regression guard.
     if (timedOut && isAbortError(e)) {

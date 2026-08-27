@@ -16,7 +16,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import Providers from "@/app/providers";
 
 vi.mock("@/lib/auth/oidc", () => ({
-  silentRenew: vi.fn().mockResolvedValue(undefined),
 }));
 
 function DefaultOptionsProbe() {

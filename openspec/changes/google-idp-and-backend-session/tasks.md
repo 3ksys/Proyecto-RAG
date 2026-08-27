@@ -83,15 +83,28 @@ que emita el token propio mientras el middleware resuelve por email da 401 a tod
 - [x] **2.6** Tests unitarios + integración con un token endpoint de Google falso: éxito, `hd` ajeno, `aud` ajeno, código ya usado, timeout de Google, usuario inexistente, usuario `inactive`.
 - [x] **2.7** Mutación sobre el endpoint: es frontera de seguridad. En particular mutar la validación de `hd` y la de `aud`.
 
-## B3 — Frontend
+## B3 — Frontend — **COMPLETO**
 
-- [ ] **3.1** `login()`: armar la URL de autorización con PKCE S256 propio, `state`, y el `code_verifier` en `sessionStorage` (NUNCA `localStorage`, riesgo R6).
-- [ ] **3.2** `handleCallback`: validar `state`, postear `{code, code_verifier}` a `/auth/session`, guardar el token propio en `authStore`. Ya no usa `signinRedirectCallback()`.
-- [ ] **3.3** Retirar `silentRenew` y arreglar sus TRES call sites: `providers.tsx` (dos) y `client.ts` en el retry de 401 (design D8). Un 401 pasa a mandar al login. **Cambio de comportamiento observable** — necesita test propio, no solo compilar.
-- [ ] **3.4** `authStore.setSession` sobre el token propio: ya resuelve permisos por `GET /me`, así que el cambio es de forma de token, no de flujo.
-- [ ] **3.5** Copy `loginWith` → Google en los dos locales, y **tensar** `login-copy.test.ts` para EXIGIR que nombre Google. Su docstring ya dice que ese momento es cuando los cinco valores se voltean. Satisface el MUST pendiente `copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1`.
-- [ ] **3.6** Tests: callback exitoso, `state` que no coincide, `/auth/session` devolviendo cada uno de los cuatro códigos, 401 llevando al login sin intentar renovar.
-- [ ] **3.7** Grepear `silentRenew` y `signinRedirectCallback` en todo `tests/` antes de dar por hecho el batch: un set dirigido es ciego justo donde está el cambio, y saltear eso ya costó 18 tests rotos en un commit reportado como verde.
+**B3 NO ES DESPLEGABLE SOLO.** El frontend postea a `POST /auth/session`, que no puede
+emitir token hasta que existan las claves de firma — o sea B4. B3 y B4 son **un solo
+despliegue**, y por eso la copy que nombra Google entra acá y no espera.
+
+**Unidad 3.4 resultó ser CERO trabajo, y eso es un hallazgo:** `authStore.setSession` ya
+decodifica solo `sub`/`jti`/`exp` y resuelve permisos por `GET /me`, que es exactamente lo
+que el token propio lleva. El diseño previo pagó por adelantado esta factura también.
+
+**El grep transversal (3.7) encontró lo que el typecheck NO ve:** dos archivos de test
+mockeando `silentRenew` —una función que ya no existe, así que el mock deja al test
+asertando contra un fantasma— y tres comentarios describiéndola como código vivo. Un
+`vi.mock` con una clave extra typechequea perfecto, y un comentario colgado también.
+
+- [x] **3.1** `login()`: armar la URL de autorización con PKCE S256 propio, `state`, y el `code_verifier` en `sessionStorage` (NUNCA `localStorage`, riesgo R6).
+- [x] **3.2** `handleCallback`: validar `state`, postear `{code, code_verifier}` a `/auth/session`, guardar el token propio en `authStore`. Ya no usa `signinRedirectCallback()`.
+- [x] **3.3** Retirar `silentRenew` y arreglar sus TRES call sites: `providers.tsx` (dos) y `client.ts` en el retry de 401 (design D8). Un 401 pasa a mandar al login. **Cambio de comportamiento observable** — necesita test propio, no solo compilar.
+- [x] **3.4** `authStore.setSession` sobre el token propio: ya resuelve permisos por `GET /me`, así que el cambio es de forma de token, no de flujo.
+- [x] **3.5** Copy `loginWith` → Google en los dos locales, y **tensar** `login-copy.test.ts` para EXIGIR que nombre Google. Su docstring ya dice que ese momento es cuando los cinco valores se voltean. Satisface el MUST pendiente `copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1`.
+- [x] **3.6** Tests: callback exitoso, `state` que no coincide, `/auth/session` devolviendo cada uno de los cuatro códigos, 401 llevando al login sin intentar renovar.
+- [x] **3.7** Grepear `silentRenew` y `signinRedirectCallback` en todo `tests/` antes de dar por hecho el batch: un set dirigido es ciego justo donde está el cambio, y saltear eso ya costó 18 tests rotos en un commit reportado como verde.
 
 ## B4 — Config, secrets y despliegue
 

@@ -12,7 +12,7 @@
   "auth": {
     "login": "Sign in",
     "logout": "Sign out",
-    "loginWith": "Sign in",
+    "loginWith": "Sign in with Google",
     "productName": "Knowledge Base",
     "loginSubtitle": "Sign in with your corporate account",
     "accessRestricted": "Restricted access - Tekiio staff only",
