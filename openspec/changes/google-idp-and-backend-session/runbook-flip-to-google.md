@@ -66,19 +66,30 @@ Se mide con `${#CS}` sobre una sustitución de comando, NO con `wc -c` sobre un 
 por `jq -r`: `jq -r` agrega un salto de línea, así que `wc -c` devuelve **36** para un secret
 correcto de 35 y el control marcaría MAL un valor bueno. La sustitución de comando come el salto.
 
-**Dos valores equivocados, los DOS vistos en dev:** el Client ID pelado (**72 bytes**) y el JSON
-que GCP deja descargar (`client_secret_….json`, **~520 bytes**), que trae el secret ADENTRO junto
-al `client_id` y las URIs. Por eso el chequeo busca `GOCSPX-` también como SUBCADENA: si aparece
-adentro pero el valor no *empieza* con eso, lo guardado es un envoltorio — y entonces NO hay que
-volver a pedir el secret, se extrae con `jq -r '.web.client_secret'` del propio valor guardado.
+**Dos valores equivocados, los DOS medidos en dev — ninguno era el secret:**
+
+| lo guardado | largo | cómo se detectó |
+|---|---|---|
+| el **Client ID** pelado | 72 | coincide al byte con el Client ID, que es público |
+| un **párrafo de prosa** citando `GOCSPX-...` y el Client ID | 521 | `GOCSPX-` presente pero seguido de `...`: el secret venía ELIDIDO en el origen |
+
+El segundo es el caso importante y el que casi se nos pasa: el valor **contiene** el prefijo
+`GOCSPX-`, así que cualquier chequeo de subcadena lo aprueba, pero después del prefijo hay
+puntos suspensivos en vez de los 28 caracteres. El secret nunca viajó. Se localizó mapeando
+cada alfanumérico a `A` y todo lo demás a `.` —que no revela ningún contenido— y viendo tres
+separadores donde tenían que ir 28 caracteres.
+
+**De ahí la lección: el chequeo tiene que ser de FORMA EXACTA, anclado a los dos extremos.**
+Los chequeos incrementales que usé (largo, después prefijo, después subcadena) necesitaron
+tres vueltas; un solo `grep -qxE` los habría cerrado los dos de una:
 
 ```bash
 CS=$(aws secretsmanager get-secret-value --region "$REGION" \
   --secret-id "$PROJECT/$ENV/google-oauth" --query SecretString --output text \
   | jq -r '."client-secret"')
+printf %s "$CS" | grep -qxE 'GOCSPX-[A-Za-z0-9_-]{28}' \
+  && echo "forma OK" || echo "forma MAL: no es GOCSPX- + 28 caracteres de [A-Za-z0-9_-]"
 printf 'largo=%s (esperado 35)\n' "${#CS}"
-case "$CS" in GOCSPX-*) echo "prefijo OK";; *) echo "prefijo MAL: revisar la captura";; esac
-case "$CS" in *GOCSPX-*) echo "OJO: hay un GOCSPX- ADENTRO -> se guardo un envoltorio";; esac
 unset CS
 ```
 
