@@ -13,12 +13,22 @@ Security invariants — NON-NEGOTIABLE (design §2.2, R1 + R-new3):
    *before* the signing key is resolved or used — so a symmetric-confusion token
    (HS256 signed with the PUBLIC key as the HMAC secret) is rejected by ORDER,
    not by a downstream decode failure (the historical python-jose gotcha, R-new3).
-2. ``iss`` / ``aud`` / ``exp`` / ``nbf`` validated. The PRESENCE of
-   ``exp``/``aud``/``iss``/``sub`` is forced EXPLICITLY via the ``require_*``
-   decode options — NOT implied by ``verify_aud=True``: python-jose 3.5.0's
-   ``_validate_aud`` returns early when ``aud`` is absent (its raise is commented
-   out upstream), so ``verify_aud`` alone catches a MISMATCH, never the ABSENCE.
-   ``require_aud`` closes that gap at the crypto layer. ``iss`` may be a TUPLE
+2. ``iss`` / ``aud`` / ``exp`` / ``nbf`` validated, and the OPERATIVE options are the
+   ``require_*`` ones plus the ``issuer=``/``audience=`` ARGUMENTS to ``jwt.decode``.
+   ``verify_exp``/``verify_iss``/``verify_aud`` are set here but are **INERT** in this
+   configuration — MEASURED with a probe against python-jose 3.5.0: with the matching
+   ``require_*`` set to True, flipping a ``verify_*`` to False changes nothing, the
+   token is still rejected. They are kept because they are correct-if-honoured, so a
+   jose version that starts respecting them does not silently loosen this call.
+   What they must NOT be is DESCRIBED as the control — a documented control that does
+   nothing is unauditable, and the spec this change ships says so normatively
+   (``backend-session-tokens`` §tolerancia-de-clock-skew-explicita-y-verificada).
+   The concrete hazard, which is why the 4R rated this CRITICAL rather than a wording
+   nit: ``_build_claims`` below checks only claim PRESENCE, never value match. So an
+   engineer who removed ``require_aud``/``require_iss`` as "redundant" — believing the
+   paragraph that used to sit here, which said ``verify_aud`` still catches a mismatch
+   — would downgrade audience and issuer enforcement to presence-only, reopening the
+   cross-audience gap this very comment claims to close. ``iss`` may be a TUPLE
    (identity-authz-and-areas §5, R5): Google's own "Verify the ID token"
    guidance says the value is ``accounts.google.com`` OR
    ``https://accounts.google.com``, and jose's ``issuer`` option accepts either

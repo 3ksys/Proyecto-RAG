@@ -6,10 +6,11 @@ instantiate adapters.
 
 B2.4 wires the auth path:
 
-    get_auth_port() -> OIDCAuthAdapter(
+    get_idp_token_verifier() -> OIDCAuthAdapter(
         issuer / jwks_uri / audience / google_workspace_hd from Settings (NOT
         hardcoded),
     )
+    get_auth_port() -> whichever validator the middleware uses, chosen by config
 
 B3.0 adds the transactional session dependency:
 
@@ -27,11 +28,17 @@ B3.2 adds:
     get_queue_port() -> _StubQueuePort (stub; real ArqQueueAdapter is Fase 6 / B3.4)
     get_rbac_service() -> RbacService (pure, exported from rbac.py sub-module)
 
-SINGLETON (critical): ``get_auth_port`` is memoized with ``lru_cache`` so the SAME
-``OIDCAuthAdapter`` instance is reused across every request. The adapter holds the
-in-memory JWKS cache as instance state — if a fresh adapter were built per request
-the JWKS would be re-fetched from the IdP on every single request (defeating the
-cache and hammering Keycloak/Google).
+SINGLETON (critical): ``get_idp_token_verifier`` and ``get_session_token_issuer`` are
+memoized with ``lru_cache`` so the SAME adapter instance is reused across every
+request. The OIDC adapter holds the in-memory JWKS cache as instance state — if a
+fresh adapter were built per request the JWKS would be re-fetched from the IdP on
+every single request (defeating the cache and hammering Keycloak/Google).
+
+``get_auth_port`` is ALSO memoized and is now a SELECTOR between those two
+(google-idp-and-backend-session). So TWO caches sit between a configuration change and
+the adapter returned, and clearing ``get_auth_port`` alone does NOT pick up new OIDC
+config — clear ``get_settings`` and the provider as well. A test found this by changing
+``OIDC_AUDIENCE`` and receiving the previous adapter. See that function's docstring.
 
 The OIDC ``issuer``/``jwks_uri``/``audience``/``google_workspace_hd`` and the
 Valkey ``redis_url`` come from :class:`Settings` (environment / ConfigMap /
@@ -199,7 +206,7 @@ def get_session_token_issuer() -> RS256SessionTokenAdapter:
     """
     settings = get_settings()
     return RS256SessionTokenAdapter(
-        private_key_pem=settings.session_token_private_key_pem,
+        private_key_pem=settings.session_token_private_key_pem.get_secret_value(),
         public_key_pem=settings.session_token_public_key_pem,
         issuer=settings.session_token_issuer,
         audience=settings.session_token_audience,
@@ -229,6 +236,23 @@ def get_code_exchange_port() -> CodeExchangePort:
 @lru_cache(maxsize=1)
 def get_auth_port() -> AuthPort:
     """Return the validator the MIDDLEWARE uses — exactly one, chosen by configuration.
+
+    CLEARING THIS CACHE ALONE IS NOT ENOUGH, and a test found it the hard way. This
+    function is a SELECTOR over two providers that are themselves ``lru_cache``d, so there
+    are TWO caches between a configuration change and the adapter handed back:
+
+        get_settings() -> get_idp_token_verifier() -> get_auth_port()
+
+    A test that changed ``OIDC_AUDIENCE`` and cleared only ``get_auth_port`` received an
+    adapter built from the PREVIOUS configuration, because the provider underneath was
+    still warm. If you change OIDC configuration, clear ``get_settings``, the provider
+    (``get_idp_token_verifier`` / ``get_session_token_issuer``) AND this one.
+
+    The decorator stays rather than being dropped for tidiness: ~33 existing call sites
+    across four integration test files clear this cache to reset state between tests, and
+    every one of them is correct — none changes OIDC config, so a warm inner adapter is
+    the same adapter. Dropping it would have been churn in files this change has no
+    business touching.
 
     This is the deployment switch for the IdP flip, and it is NOT the two-validator
     fallback design D6 forbids. The difference matters: a fallback tries one validator

@@ -104,14 +104,28 @@ class Settings(BaseSettings):
     # server-side; once the backend is in that path it signs its own session token
     # instead of handing Google's ID token back to the browser (design D1).
     #
-    # ALL FIVE ARE EMPTY/DEFAULT ON PURPOSE. B1 ships the adapter UNWIRED — design
-    # D6 requires exactly one token validator, and `api/middleware/auth.py` still
-    # feeds `IdentityResolverPort.resolve(email=...)` from the Google ID token's
-    # `email` claim, which this token does not carry (design D4). Wiring is atomic
-    # with the code-exchange endpoint (B2). So "nothing configured" is the correct
-    # current state, and `_require_coherent_session_token_config` below rejects
-    # only the PARTIAL states, which boot fine and then fail on the first login.
-    session_token_private_key_pem: str = ""
+    # EMPTY IS THE PRE-FLIP STATE, and it is legal. These four being configured IS the
+    # switch that turns the new login flow on (`session_auth_enabled` below): with them
+    # empty the backend keeps validating the IdP's ID token, which is what lets it ship
+    # and run before the five config values move to Google.
+    #
+    # `_require_coherent_session_token_config` below rejects the PARTIAL states, which
+    # boot fine and then fail on the first login — the worst place to find a missing env
+    # var.
+    #
+    # (This comment said "B1 ships the adapter UNWIRED... wiring is atomic with B2" until
+    # the 4R caught it. B2 landed in the same change and wired it.)
+    # SecretStr, not str — RISK-001, CRITICAL from the 4R. This was a bare `str` while
+    # `oidc_client_secret` below was already a SecretStr, and the comment on THAT field
+    # states the rule this one broke: pydantic reprs Settings in validation errors, so a
+    # secret that relies on nobody printing it leaks on the first traceback. The private
+    # key is the MORE powerful of the two — whoever holds it can mint a valid session
+    # token for ANY `sub`, which does not bypass the token-confusion mitigation so much as
+    # forge the token that mitigation trusts.
+    session_token_private_key_pem: SecretStr = SecretStr("")
+    # The PUBLIC key stays a plain `str` on purpose: it is meant to be publishable, and
+    # wrapping it would make it harder to use for no benefit. Pinned by
+    # `test_the_public_key_is_NOT_a_secret`.
     session_token_public_key_pem: str = ""
     session_token_issuer: str = ""
     session_token_audience: str = ""
@@ -896,7 +910,9 @@ class Settings(BaseSettings):
         blank, truncated, or wrong env var.
         """
         parts = {
-            "SESSION_TOKEN_PRIVATE_KEY_PEM": self.session_token_private_key_pem.strip(),
+            "SESSION_TOKEN_PRIVATE_KEY_PEM": (
+                self.session_token_private_key_pem.get_secret_value().strip()
+            ),
             "SESSION_TOKEN_PUBLIC_KEY_PEM": self.session_token_public_key_pem.strip(),
             "SESSION_TOKEN_ISSUER": self.session_token_issuer.strip(),
             "SESSION_TOKEN_AUDIENCE": self.session_token_audience.strip(),
@@ -922,7 +938,76 @@ class Settings(BaseSettings):
                     "the first token is signed."
                 )
 
+        self._require_the_key_pair_to_correspond(
+            private_pem=parts["SESSION_TOKEN_PRIVATE_KEY_PEM"],
+            public_pem=parts["SESSION_TOKEN_PUBLIC_KEY_PEM"],
+        )
+
         return self
+
+    @staticmethod
+    def _require_the_key_pair_to_correspond(*, private_pem: str, public_pem: str) -> None:
+        """Refuse to boot when the two configured keys are not a pair.
+
+        RESIL-002, CRITICAL from the 4R, and MEASURED rather than reasoned. A probe with a
+        deliberately mismatched pair showed: the process BOOTS, ``issue()`` emits a token
+        happily, and ``verify_token()`` then rejects that same token with "Signature
+        verification failed". Every login succeeds and every subsequent request 401s — a
+        total outage presenting with no configuration error anywhere, which is exactly the
+        failure class the other boot validators exist to eliminate.
+
+        Plausible rather than theoretical: rotation is manual (declared debt, design D3)
+        and the two keys are separate Secrets Manager properties a human has to update
+        together.
+
+        The shape check above cannot catch it — both values ARE valid PEM blocks.
+
+        DERIVES the public key from the private one and compares, rather than doing a
+        sign/verify round trip: same guarantee, no signature to generate, and the
+        comparison is exact.
+
+        The earlier version of this method's docstring claimed a parse would put "a crypto
+        dependency in api/, and the hexagonal boundary keeps crypto in infrastructure/".
+        That was OVERSTATED: import-linter's contracts constrain ``domain``,
+        ``application``, ``ports`` and ``rag`` — not ``api`` — so this import breaks
+        nothing. The real reason the check was shape-only was that nobody had costed the
+        failure it misses.
+        """
+        from cryptography.hazmat.primitives import serialization
+
+        try:
+            private_key = serialization.load_pem_private_key(
+                private_pem.encode("utf-8"), password=None
+            )
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                "SESSION_TOKEN_PRIVATE_KEY_PEM is PEM-shaped but could not be parsed as a "
+                f"private key: {exc}. Signing would fail on the first login."
+            ) from exc
+
+        try:
+            configured_public = serialization.load_pem_public_key(public_pem.encode("utf-8"))
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                "SESSION_TOKEN_PUBLIC_KEY_PEM is PEM-shaped but could not be parsed as a "
+                f"public key: {exc}. Verification would fail on the first request."
+            ) from exc
+
+        as_bytes = {
+            "encoding": serialization.Encoding.PEM,
+            "format": serialization.PublicFormat.SubjectPublicKeyInfo,
+        }
+        derived = private_key.public_key().public_bytes(**as_bytes)  # type: ignore[arg-type]
+        if derived != configured_public.public_bytes(**as_bytes):  # type: ignore[arg-type]
+            raise ValueError(
+                "SESSION_TOKEN_PRIVATE_KEY_PEM and SESSION_TOKEN_PUBLIC_KEY_PEM are not a "
+                "pair: the public key derived from the private one does not match the "
+                "configured public key. Measured consequence if this booted: every login "
+                "succeeds and every subsequent request returns 401, because the verifier "
+                "rejects the tokens the issuer signs — with no configuration error "
+                "anywhere. Most likely cause is a half-finished key rotation (the two keys "
+                "are separate Secrets Manager properties)."
+            )
 
     @property
     def session_auth_enabled(self) -> bool:
@@ -940,7 +1025,7 @@ class Settings(BaseSettings):
         read from outside the class misstates its scope.
         """
         return bool(
-            self.session_token_private_key_pem.strip()
+            self.session_token_private_key_pem.get_secret_value().strip()
             and self.session_token_public_key_pem.strip()
             and self.session_token_issuer.strip()
             and self.session_token_audience.strip()

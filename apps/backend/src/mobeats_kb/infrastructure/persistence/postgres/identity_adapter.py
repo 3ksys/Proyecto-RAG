@@ -134,10 +134,7 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # from. It was the sole written rationale for the raise below, so a
             # reader who checked the named file would find the premise gone and
             # conclude the guard was vestigial.)
-            if iat is None:
-                raise IdentityResolutionError("token has no iat to check against tokens_valid_from")
-            if iat < int(tokens_valid_from.timestamp()):
-                raise IdentityResolutionError("token issued before tokens_valid_from")
+            self._require_iat_after_revocation_floor(iat, tokens_valid_from)
 
         async with self._app_sessionmaker() as session, session.begin():
             connection = await session.connection()
@@ -184,10 +181,7 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # thing to compare it against. Treating a missing `iat` as "nothing to
             # check" would turn per-person revocation into something a caller evades
             # by omitting a claim.
-            if iat is None:
-                raise IdentityResolutionError("token has no iat to check against tokens_valid_from")
-            if iat < int(tokens_valid_from.timestamp()):
-                raise IdentityResolutionError("token issued before tokens_valid_from")
+            self._require_iat_after_revocation_floor(iat, tokens_valid_from)
 
         async with self._app_sessionmaker() as session, session.begin():
             connection = await session.connection()
@@ -204,6 +198,34 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             roles=effective,
             org_role=org_role,
         )
+
+    @staticmethod
+    def _require_iat_after_revocation_floor(iat: int | None, tokens_valid_from: datetime) -> None:
+        """Reject a token issued before the revocation floor. ONE implementation.
+
+        RDBL-004 from the 4R: this was copy-pasted into both `resolve` and
+        `resolve_by_user_id`, TEXTUALLY IDENTICAL, while the grants logic 70 lines away had
+        been extracted precisely because the spec forbids two paths that can diverge. The
+        duplication had already cost something concrete rather than hypothetical: a
+        mutation-testing script mutated the copy in the EMAIL path while running only the
+        by-id tests, and reported a false "survived" on a guard it never touched.
+
+        FAIL-CLOSED on a missing `iat`, and that is the load-bearing part.
+        `tokens_valid_from` is `NOT NULL DEFAULT now()`, so a revocation floor ALWAYS exists
+        for every person, and `iat` is the only thing to compare it against. If a missing
+        `iat` were treated as "nothing to check", per-person revocation would become
+        something a caller evades by omitting a claim.
+
+        A second layer, not the only one: `oidc_adapter.py` sets `require_iat: True` and the
+        session token adapter requires `iat` too, so a token with none is already rejected
+        at the crypto layer. It stays because relaxing that one decode option — plausible,
+        since `require_iat` is not universal across IdPs — would otherwise silently turn
+        revocation into a no-op with no error anywhere.
+        """
+        if iat is None:
+            raise IdentityResolutionError("token has no iat to check against tokens_valid_from")
+        if iat < int(tokens_valid_from.timestamp()):
+            raise IdentityResolutionError("token issued before tokens_valid_from")
 
     async def _effective_permissions(
         self, connection: AsyncConnection, user_id: str, org_id: str

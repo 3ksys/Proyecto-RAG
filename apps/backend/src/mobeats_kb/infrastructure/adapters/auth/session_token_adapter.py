@@ -1,14 +1,21 @@
 """RS256SessionTokenAdapter — issues and verifies the app's own session token.
 
-## NOT WIRED YET, on purpose
+## WIRED, and what selects it
 
-This adapter is NOT registered in the composition root by B1, and wiring it there
-would break the running login. Design D6 requires the middleware to validate
-exactly ONE token shape, and ``api/middleware/auth.py`` currently feeds
-``IdentityResolverPort.resolve(email=...)`` from the token's ``email`` claim. This
-token has no ``email`` (design D4), so a premature swap would resolve every
-request against a blank email and 401 everyone. The swap is atomic with the
-code-exchange endpoint and the ``resolve``-by-user-id path (B2).
+Registered in the composition root: ``get_auth_port`` returns this adapter when
+``Settings.session_auth_enabled`` is true (the four ``SESSION_TOKEN_*`` values
+configured), and the IdP's ID-token validator otherwise. That is a boot-time
+selection from configuration, NOT an in-request fallback — design D6 requires the
+middleware to accept exactly one token shape, and it does.
+
+``api/middleware/auth.py`` branches on the SAME predicate to decide how to resolve
+identity: by ``users.id`` for this token, by ``email`` for the IdP's. They read one
+predicate precisely so they cannot disagree about which mode is live.
+
+(This section said "NOT WIRED YET, on purpose" until the 4R caught it. That was true
+for B1 and stopped being true when B2 landed inside the same change. A reader who
+trusted it would have treated this file — which signs the app's session credential —
+as dead code awaiting a future step.)
 
 ## Why RS256
 

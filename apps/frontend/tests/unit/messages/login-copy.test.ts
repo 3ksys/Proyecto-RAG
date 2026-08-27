@@ -3,15 +3,20 @@
  * reflect the post-S1 access model (D4: a single org; an admin creates the user row
  * and assigns a role — nobody "assigns an organization").
  *
- * WHY THE BUTTON DOES NOT NAME AN IdP, and why this test does not require it to.
- * The header used to say the copy "MUST reflect Google as the real IdP". That was
- * written while S2 was in flight and it stopped being true before it shipped: dev
- * still authenticates with COGNITO on purpose — `auth.issuer` in
- * charts/mobeats-kb/values-dev.yaml and NEXT_PUBLIC_OIDC_ISSUER in
- * .gitlab/ci/build.yml both point there until the Google Client ID exists, because
- * the frontend and the backend have to agree on the IdP or the login breaks with
- * both halves looking correct. A button that promised Google and sent you to
- * Cognito's hosted UI was the one piece of that migration that shipped ungated.
+ * WHY THE BUTTON WAS IdP-NEUTRAL FOR A WHILE — history, kept because it is the reason
+ * the assertion below is worded as it is.
+ * The header once said the copy "MUST reflect Google as the real IdP". That was written
+ * while S2 was in flight and stopped being true before it shipped: dev still
+ * authenticated with COGNITO on purpose, because the frontend and the backend have to
+ * agree on the IdP or the login breaks with both halves looking correct. A button that
+ * promised Google and sent you to Cognito's hosted UI was the one piece of that
+ * migration that shipped ungated, and commit 65b3551 exists to undo it.
+ *
+ * That state is OVER. `auth.issuer` in charts/mobeats-kb/values-dev.yaml and
+ * NEXT_PUBLIC_OIDC_ISSUER in .gitlab/ci/build.yml both point at Google now
+ * (google-idp-and-backend-session B4), so this paragraph is history rather than a
+ * description of the current wiring — said explicitly because a comment that reads as
+ * present tense about a state that ended is how the next reader gets misled.
  *
  * TIGHTENED (google-idp-and-backend-session B3). The paragraph above described the
  * IdP-neutral state and said the assertion could be tightened "when the five values

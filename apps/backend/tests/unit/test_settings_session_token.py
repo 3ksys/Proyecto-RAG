@@ -24,11 +24,40 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-# Shape-valid enough for the validator, which checks presence and PEM shape rather
-# than parsing key material (parsing would put a crypto dependency in `api/`, which
-# the hexagonal boundary keeps in `infrastructure/`).
-PRIVATE_PEM = "-----BEGIN PRIVATE KEY-----\nMIIfake\n-----END PRIVATE KEY-----\n"
-PUBLIC_PEM = "-----BEGIN PUBLIC KEY-----\nMIIfake\n-----END PUBLIC KEY-----\n"
+
+def _generate_pair() -> tuple[str, str]:
+    """A REAL RSA pair, generated ONCE for this module.
+
+    These constants used to be FAKE PEM blocks — shape-valid, unparseable — because the
+    validator only looked for "-----BEGIN". The 4R correction (RESIL-002) made it PARSE
+    the keys and require them to CORRESPOND, which a fake block cannot satisfy. The tests
+    breaking was the check working: a boot validator that accepts unparseable key material
+    is not checking the thing that matters.
+
+    Generated once at import rather than per test: RSA-2048 keygen is ~100 ms and every
+    test here that configures the signer would otherwise pay it.
+    """
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    public = (
+        key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("ascii")
+    )
+    return private, public
+
+
+PRIVATE_PEM, PUBLIC_PEM = _generate_pair()
 ISSUER = "https://api.kb.test"
 AUDIENCE = "mobeats-kb-api"
 
@@ -85,7 +114,10 @@ def test_nothing_configured_boots(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_settings_cache()
     try:
         settings = Settings()
-        assert settings.session_token_private_key_pem == ""
+        # `.get_secret_value()` because the field is a SecretStr now (RISK-001). Comparing
+        # the field itself would compare against `SecretStr('')`, which is not `""`.
+        assert settings.session_token_private_key_pem.get_secret_value() == ""
+        assert settings.session_auth_enabled is False
     finally:
         _clear_settings_cache()
 
@@ -135,14 +167,23 @@ def test_partial_configuration_is_rejected(
 def test_a_key_that_is_not_pem_shaped_is_rejected(
     monkeypatch: pytest.MonkeyPatch, pem_field: str
 ) -> None:
-    """Catches the truncated / wrong-variable env var before the first login does."""
+    """Catches the truncated / wrong-variable env var before the first login does.
+
+    Asserts the SHAPE message specifically, not just that some SESSION_TOKEN error was
+    raised. Since the correspondence check (RESIL-002) parses the keys, it ALSO rejects a
+    non-PEM value — so a generic assertion could not tell the two guards apart, and
+    mutation testing duly reported the shape check as an equivalent mutant. The shape
+    check earns its place by producing the clearer message ("does not look like a PEM
+    block") before a parse error can confuse the operator, and pinning that message is
+    what makes it a verified guard rather than a decorative one.
+    """
     _configure(monkeypatch, **{pem_field: "not-a-pem"})
 
     from mobeats_kb.api.settings import Settings
 
     _clear_settings_cache()
     try:
-        with pytest.raises(ValidationError, match="SESSION_TOKEN"):
+        with pytest.raises(ValidationError, match="does not look like a PEM block"):
             Settings()
     finally:
         _clear_settings_cache()
@@ -289,5 +330,151 @@ def test_the_client_secret_is_not_exposed_by_repr(monkeypatch: pytest.MonkeyPatc
         assert CLIENT_SECRET not in str(settings.oidc_client_secret)
         # And it must still be RETRIEVABLE, or the adapter cannot use it.
         assert settings.oidc_client_secret.get_secret_value() == CLIENT_SECRET
+    finally:
+        _clear_settings_cache()
+
+
+# ---------------------------------------------------------------------------
+# 4R correction transaction. Two findings, both from the review, both measured.
+# ---------------------------------------------------------------------------
+
+
+def test_the_session_private_key_is_not_exposed_by_repr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RISK-001, CRITICAL from the 4R. The signing key must redact itself.
+
+    It was declared as a bare `str` while `oidc_client_secret` three lines below was a
+    `SecretStr` — and the comment on THAT field states the rule this one broke: pydantic
+    reprs Settings in validation errors, so a secret that relies on nobody printing it
+    leaks on the first traceback.
+
+    The private key is the MORE powerful of the two: whoever holds it can mint a valid
+    session token for ANY `sub`, satisfying every check in the verifier and in
+    `resolve_by_user_id`, without touching Google, PKCE or the Workspace domain check. It
+    does not bypass the token-confusion mitigation — it forges the token that mitigation
+    trusts.
+    """
+    _configure(monkeypatch)
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        settings = Settings()
+        assert PRIVATE_PEM not in repr(settings)
+
+        # And it must still be RETRIEVABLE, or nothing can sign.
+        assert settings.session_token_private_key_pem.get_secret_value() == PRIVATE_PEM
+    finally:
+        _clear_settings_cache()
+
+
+def test_the_public_key_is_NOT_a_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The positive control for the finding above: only the PRIVATE key is redacted.
+
+    Without this, "make everything a SecretStr" would pass the test above while making a
+    value that is meant to be published harder to use for no benefit.
+    """
+    _configure(monkeypatch)
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        assert Settings().session_token_public_key_pem == PUBLIC_PEM
+    finally:
+        _clear_settings_cache()
+
+
+def test_a_mismatched_key_pair_is_rejected_at_boot(monkeypatch: pytest.MonkeyPatch) -> None:
+    """RESIL-002, CRITICAL from the 4R. MEASURED, not reasoned.
+
+    A probe showed that with a mismatched pair the process BOOTS, `issue()` emits a token
+    happily, and `verify_token()` then rejects that same token with "Signature
+    verification failed". So every login succeeds and every subsequent request 401s — a
+    total outage with no configuration error anywhere, which is precisely the failure
+    class the other boot validators exist to eliminate.
+
+    Plausible because rotation is manual (declared debt) and the two keys are separate
+    Secrets Manager properties a human has to update together.
+
+    The shape check cannot catch this: both values ARE valid PEM blocks.
+    """
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    def _pair() -> tuple[str, str]:
+        key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        private = key.private_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PrivateFormat.PKCS8,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).decode("ascii")
+        public = (
+            key.public_key()
+            .public_bytes(
+                encoding=serialization.Encoding.PEM,
+                format=serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+            .decode("ascii")
+        )
+        return private, public
+
+    private_a, _ = _pair()
+    _, public_b = _pair()
+
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PRIVATE_KEY_PEM=private_a,
+        SESSION_TOKEN_PUBLIC_KEY_PEM=public_b,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="SESSION_TOKEN"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_a_MATCHING_key_pair_boots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Positive control for the correspondence check.
+
+    Without it, a check that rejected every pair would pass the test above while making
+    the application unbootable — the same trap as any guard verified only by its
+    rejections.
+    """
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    public = (
+        key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("ascii")
+    )
+
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PRIVATE_KEY_PEM=private,
+        SESSION_TOKEN_PUBLIC_KEY_PEM=public,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        assert Settings().session_token_issuer == ISSUER
     finally:
         _clear_settings_cache()

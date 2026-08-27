@@ -239,7 +239,28 @@ function _isLocalKeycloakProfile(): boolean {
 }
 
 function _isDevAutoLogin(): boolean {
-  return process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true" && _isLocalKeycloakProfile();
+  const requested = process.env.NEXT_PUBLIC_DEV_AUTOLOGIN === "true";
+  const keycloak = _isLocalKeycloakProfile();
+
+  // RESIL-004, from the 4R, and it CONTRADICTED what the runbook claimed. The runbook and
+  // tasks.md both said a stray NEXT_PUBLIC_DEV_AUTOLOGIN=true against Google "fails
+  // loudly — an immediate 401". It does not: this gate returns false before any network
+  // call, so there is no request, no 401, no backend log line and no client-side error.
+  // The misconfiguration produced ZERO observable signal anywhere.
+  //
+  // One line of warning is the whole fix. The gate itself is correct and stays — running
+  // a password grant against Google would be worse than doing nothing.
+  if (requested && !keycloak) {
+    console.warn(
+      "[auth] NEXT_PUBLIC_DEV_AUTOLOGIN is enabled but the issuer is not a local Keycloak " +
+        "realm, so the dev auto-login is SKIPPED. It uses a password grant, which only " +
+        "Keycloak's Direct Access Grants route offers — and the backend would reject the " +
+        "resulting token anyway, because it did not come through POST /auth/session. " +
+        "Turn the flag off, or point the issuer at a local realm.",
+    );
+  }
+
+  return requested && keycloak;
 }
 
 /**

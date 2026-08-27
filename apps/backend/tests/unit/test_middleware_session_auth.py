@@ -116,22 +116,21 @@ def session_mode(monkeypatch: pytest.MonkeyPatch, keypair: tuple[str, str]) -> N
     )
     from mobeats_kb.api.settings import get_settings
 
-    for cached in (
+    # ALL FIVE, and the list is not padding: get_auth_port caches WHICH validator was
+    # selected, and the providers cache the adapters themselves. This fixture CHANGES
+    # configuration, so leaving any of them warm hands back something built from the
+    # previous config — the exact trap a test in test_auth_middleware.py hit.
+    caches = (
         get_settings,
-        get_auth_port,
         get_session_token_issuer,
         get_idp_token_verifier,
         get_code_exchange_port,
-    ):
+        get_auth_port,
+    )
+    for cached in caches:
         cached.cache_clear()
     yield
-    for cached in (
-        get_settings,
-        get_auth_port,
-        get_session_token_issuer,
-        get_idp_token_verifier,
-        get_code_exchange_port,
-    ):
+    for cached in caches:
         cached.cache_clear()
 
 

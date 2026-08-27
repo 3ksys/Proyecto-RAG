@@ -281,11 +281,19 @@ def test_get_auth_port_returns_oidc_adapter(monkeypatch: pytest.MonkeyPatch) -> 
     import mobeats_kb.api.dependencies as deps
     from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 
-    deps.get_auth_port.cache_clear()  # reset the singleton for a clean read
+    # The provider is what holds the memoization now — `get_auth_port` is a selector and
+    # carries no cache of its own (google-idp-and-backend-session).
+    # BOTH caches: the provider holds the adapter, get_auth_port holds the selection.
+    deps.get_idp_token_verifier.cache_clear()
+    deps.get_auth_port.cache_clear()
     adapter = deps.get_auth_port()
 
+    # And with the session signer UNCONFIGURED — the default, and the state before the
+    # config flip — the selector must hand back the IdP validator. That is what lets the
+    # backend ship and run before the five values move to Google.
     assert isinstance(adapter, OIDCAuthAdapter)
     assert adapter._audience == "mobeats-backend"  # canonical, from config
+    deps.get_idp_token_verifier.cache_clear()
     deps.get_auth_port.cache_clear()
 
 
@@ -294,10 +302,16 @@ def test_auth_port_is_a_singleton() -> None:
     in-memory JWKS cache is not rebuilt (and thus not re-fetched) per request."""
     import mobeats_kb.api.dependencies as deps
 
+    # The memoization moved INWARDS: `get_auth_port` is now a selector between two
+    # memoized providers, so it is the provider that must be cleared. The property under
+    # test is unchanged — two calls must hand back the same adapter, or the JWKS cache is
+    # rebuilt (and re-fetched) per request.
+    deps.get_idp_token_verifier.cache_clear()
     deps.get_auth_port.cache_clear()
     first = deps.get_auth_port()
     second = deps.get_auth_port()
     assert first is second  # same instance → same JWKS cache, fetched once
+    deps.get_idp_token_verifier.cache_clear()
     deps.get_auth_port.cache_clear()
 
 
@@ -308,8 +322,13 @@ def test_audience_comes_from_config_not_hardcoded(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setenv("OIDC_AUDIENCE", "some-other-client")
     deps.get_settings.cache_clear()
+    # Clear the PROVIDER, not `get_auth_port`. This test is what found the trap: clearing
+    # only the outer function returned an adapter built from the previous configuration,
+    # because the provider underneath was still memoized.
+    deps.get_idp_token_verifier.cache_clear()
     deps.get_auth_port.cache_clear()
     adapter = deps.get_auth_port()
     assert adapter._audience == "some-other-client"
     deps.get_settings.cache_clear()
+    deps.get_idp_token_verifier.cache_clear()
     deps.get_auth_port.cache_clear()

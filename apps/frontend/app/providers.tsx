@@ -17,11 +17,23 @@ interface ProvidersProps {
  * - NextIntlClientProvider: i18n (es/en)
  * - QueryClientProvider: TanStack Query (server-state cache)
  * - Auth rehydration: reads sessionStorage on mount (reload survival). `setSession`
- *   validates `exp` (an expired/invalid token clears -> we attempt a silent renew).
+ *   validates `exp`; an expired or refused token CLEARS the store and AuthGuard takes it
+ *   from there. There is NO renewal attempt — see below.
  *   NEVER touches localStorage (XSS — spec token-en-memoria-nunca-localStorage).
- * - Proactive silent-renew timer: renews ~60s before `exp` so the session does not die
- *   mid-task (spec silent-renew-antes-del-vencimiento). Cleared on unmount and whenever
- *   claims clear (covers "timer MUST be cleared on authStore.clear()").
+ * - NO proactive renew timer, and NO silent renew (design D8). Both existed here and both
+ *   are gone. `signinSilent` needs a hidden iframe and Google answers its authorize
+ *   endpoint with `X-Frame-Options: DENY` (measured), so the transport does not exist —
+ *   this is deleted code, not a dropped feature. The spec requirement
+ *   `silent-renew-antes-del-vencimiento` is under REMOVED in the frontend-auth delta.
+ *   Consequence, stated here because it is what a reader of this file needs to know: a
+ *   session lasts its full TTL and then ends. A request in flight at that moment gets a
+ *   401 and the person logs in again.
+ *
+ *   Two independent 4R lenses flagged this docstring for describing the removed
+ *   mechanisms as live. Worth recording WHY the earlier grep missed it: that grep looked
+ *   for the identifier `silentRenew`, and this text said "silent renew" in prose. An
+ *   identifier grep cannot see prose, so it is not a substitute for reading the
+ *   top-of-file docs when a mechanism is removed.
  */
 export default function Providers({ children, locale, messages, timeZone }: ProvidersProps) {
   const [queryClient] = useState(
