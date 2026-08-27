@@ -11,20 +11,46 @@ Strict TDD activo: test rojo antes de implementación en cada unidad.
 
 ---
 
-## B1 — Token de sesión propio (backend, sin Google todavía)
+## B1 — Token de sesión propio (backend) — **COMPLETO**, commit `a57a91b`
 
-Se puede mergear y desplegar solo: el middleware acepta el token propio, y como todavía nadie lo
-emite, el login sigue andando por Cognito. Es el batch que hace verificable el resto.
+**CORRECCIÓN DE PLANIFICACIÓN, hecha en el checkpoint entre unidades.** La versión original de
+este batch decía que se podía desplegar solo «porque el middleware acepta el token propio y
+todavía nadie lo emite». **Es falso.** Design D6 exige UN solo validador, y
+`api/middleware/auth.py` alimenta `IdentityResolverPort.resolve(email=...)` desde el claim
+`email` del id_token de Google, que el token propio no lleva. Cablearlo en B1 habría resuelto
+cada request contra un email vacío: 401 a todo el mundo. **El adapter se embarca SIN CABLEAR** y
+el swap es atómico con el endpoint de intercambio (B2). Las unidades 1.3 y 1.4 de la versión
+original describían trabajo que el middleware YA HACE, así que se retiran de acá.
 
-- [ ] **1.1** Port + adapter de sesión: firmar y verificar RS256 con claims `iss`/`aud`/`sub`/`jti`/`iat`/`exp` y NADA más (design D4). Tolerancia de clock skew EXPLÍCITA, no la default de la librería.
-- [ ] **1.2** `settings.py`: clave privada de firma, `iss` y `aud` propios, TTL de sesión (default 8 h). Validación de arranque que RECHACE el proceso si la clave falta o el TTL es absurdo — mismo patrón que `_require_google_workspace_hd_when_google_is_the_issuer`.
-- [ ] **1.3** Middleware: validar el token propio. **Una sola forma de token** (design D6). El camino de Google sale del middleware.
-- [ ] **1.4** Chequeo per-request de `users.status` y `token.iat < users.tokens_valid_from` (design D5, PRD :122). Sin esto la sesión de 8 h viola el requerimiento crítico.
-- [ ] **1.5** Tests: firma/verificación, vencido, manipulado, `iss` ajeno, `aud` ajeno, `iat` anterior a `tokens_valid_from`, usuario `inactive`. **Y el test que exige que un id_token de Google VÁLIDO sea RECHAZADO por el middleware** (design D6) — sin ese test la mitigación no está verificada, solo escrita.
-- [ ] **1.6** Mutación obligatoria sobre el validador: es frontera de seguridad. Mutar cada rama de rechazo (firma, `exp`, `iss`, `aud`, `status`, `tokens_valid_from`) y confirmar rojo en cada una. Una guarda verde por coincidencia acá es un bypass de auth.
+- [x] **1.1** `SessionTokenIssuerPort` + `RS256SessionTokenAdapter`: firma y verifica RS256 con `iss`/`aud`/`sub`/`jti`/`iat`/`exp` y nada más (design D4). Tolerancia de clock skew explícita, y un test que prueba que ese valor CAMBIA un resultado.
+- [x] **1.2** `settings.py`: cinco campos, validador que rechaza al arranque la configuración PARCIAL (clave sin par, claves sin `iss`/`aud`, PEM sin forma) y cota superior del TTL contra la confusión segundos/milisegundos.
+- [x] **1.3** De-duplicación: el forjador del token de algorithm-confusion sube a `conftest` y los tres call sites del test del OIDC se migran, en vez de dejar dos copias verbatim de un helper de seguridad.
+- [x] **1.4** Mutación sobre la frontera de seguridad: **14/14 muertas**, re-corridas después de `ruff format`. La primera pasada tuvo 6 sobrevivientes con 18 tests verdes — dos huecos reales de test (el ORDEN de la allowlist de algoritmos; `iss`/`aud` faltantes del test de claim ausente), un hallazgo de librería (`verify_exp`/`verify_iss`/`verify_aud` son INERTES en python-jose 3.5.0 mientras el `require_*` esté activo) y un mutante equivalente (con `issuer=` pasado a `decode`, un `iss` ausente se rechaza sin importar `require_iss`).
+- [x] **1.5** Gates: `ruff check`, `ruff format --check`, `mypy`, `lint-imports` limpios; suite completa 1857 passed / 1 skipped / exit 0 con Docker arriba y `KB_REQUIRE_INTEGRATION=1`.
 
-## B2 — Intercambio de código con Google (backend)
+**MOVIDO A B2:** `resolve_by_user_id`. Era la única unidad que quedaba de B1, y una unidad sola
+está por debajo del piso de ~4 que este repo midió como 2,14× más barato por unidad. Además B2 la
+necesita en el mismo clúster de dependencias: el endpoint resuelve por email una vez en el login,
+el middleware por `user_id` en cada request.
 
+## B2 — Intercambio de código con Google + resolución por id + CABLEADO (backend)
+
+Este batch es el que vuelve real el token propio: hasta que se cablee, `RS256SessionTokenAdapter`
+es código muerto a propósito. El cableado MUST ser atómico con 2.8 y 2.9 — un composition root
+que emita el token propio mientras el middleware resuelve por email da 401 a todos.
+
+- [ ] **2.8** `IdentityResolverPort`: resolución por **id de usuario de la app**, misma
+  `ResolvedIdentity`, mismos rechazos (`inactive`, id inexistente, `iat` viejo, `iat` ausente).
+  **MUST NOT escribir** — la activación de `pending` pertenece al login, que es el único momento
+  con `email` e `idp_subject` verificados. Efecto colateral bueno: hoy `resolve()` puede hacer un
+  write en CADA request; con esto, una sola vez por login.
+- [ ] **2.9** Reusar la MISMA lógica de grants efectivos que la resolución por email. Duplicarla
+  dejaría los dos caminos divergiendo en permisos, que es la clase de defecto que nadie ve hasta
+  que alguien accede a algo que no le corresponde. Test explícito de equivalencia entre ambos.
+- [ ] **2.10** Cablear el composition root: `AuthPort` pasa a ser el validador del token propio.
+  El validador de Google queda encerrado en el endpoint de intercambio. **Una sola forma de
+  token** (design D6), con el test que exige que un id_token de Google válido sea RECHAZADO por
+  el middleware — sin ese test la mitigación está escrita, no verificada.
 - [ ] **2.1** Adapter del token endpoint de Google: POST server-side con `client_secret`, `code`, `code_verifier`, `redirect_uri`, `grant_type`. **Sin** `access_type=offline` (design D7).
 - [ ] **2.2** Router de auth NUEVO (hoy no existe): `POST /auth/session` recibe `{code, code_verifier}` → intercambia → valida el id_token con `OIDCAuthAdapter` (firma, `aud`, `hd=tekiio.com.ar`, `exp`) → resuelve el usuario por `idp_subject` → emite el token propio.
 - [ ] **2.3** `settings.py`: `GOOGLE_OAUTH_CLIENT_ID` y `GOOGLE_OAUTH_CLIENT_SECRET`.
@@ -55,7 +81,11 @@ emite, el login sigue andando por Cognito. Es el batch que hace verificable el r
 ## Gates del ciclo
 
 - [ ] Docker arriba ANTES de cualquier fase que toque persistencia (`docker version`, nunca los puertos). Sin daemon, los tests de integración se auto-saltean y la suite reporta éxito igual.
-- [ ] Suite completa UNA vez, en gates. Dentro de apply solo dirigido, incluyendo siempre los guards transversales.
+- [ ] Suite completa UNA vez **por CICLO, no por batch**. Medido en B1: 46 min (2770 s), la MITAD
+  del wall clock del batch entero. Correrla en B2, B3 y B4 serían ~2,3 h de gate repetido. Dentro
+  de cada batch va solo dirigido, incluyendo siempre los guards transversales. La completa se
+  corre antes de cerrar el ciclo, que es lo que CI va a correr igual. **Excepción ya usada:** B1
+  se commiteó solo, así que se corrió entera ahí.
 - [ ] `ruff check`, `ruff format --check`, mypy, import-linter, `npm run lint`, `npm run typecheck` — leídos del CI y corridos verbatim.
 - [ ] Mutación AL FINAL, contra el código que se embarca: si un gate obliga a tocar código después, la evidencia de mutación caduca.
 - [ ] `task ci:validate` antes de push.
