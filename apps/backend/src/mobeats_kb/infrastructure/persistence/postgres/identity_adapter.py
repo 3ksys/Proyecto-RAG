@@ -99,7 +99,9 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         user_id, org_id, status, idp_subject, tokens_valid_from = await self._lookup(email)
 
         if status == "inactive":
-            raise IdentityResolutionError("user is inactive")
+            raise IdentityResolutionError(
+                "user is inactive", code=IdentityResolutionError.CODE_INACTIVE_ACCOUNT
+            )
         # POSITIVE match required, symmetric with the sibling guard in
         # `_activate_pending` below (RISK-001). The earlier
         # `idp_subject is not None and idp_subject != sub` form short-circuited on
@@ -171,7 +173,10 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         # `resolve`'s `status == "inactive"` check — that one has a third state to
         # fall through to, this one does not.
         if status != "active":
-            raise IdentityResolutionError(f"user is {status!r}, not active")
+            raise IdentityResolutionError(
+                f"user is {status!r}, not active",
+                code=IdentityResolutionError.CODE_INACTIVE_ACCOUNT,
+            )
 
         if tokens_valid_from is not None:
             # Same fail-closed reasoning as `resolve`: `tokens_valid_from` is NOT NULL
@@ -227,7 +232,9 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         async with self._identity_sessionmaker() as session:
             row = (await session.execute(_LOOKUP_SQL, {"email": email})).first()
         if row is None:
-            raise IdentityResolutionError("no user for this email")
+            raise IdentityResolutionError(
+                "no user for this email", code=IdentityResolutionError.CODE_UNKNOWN_USER
+            )
         return (
             str(row.id),
             str(row.org_id),
@@ -250,7 +257,9 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         except DBAPIError as exc:
             raise IdentityResolutionError("user id is not a valid identifier") from exc
         if row is None:
-            raise IdentityResolutionError("no user for this id")
+            raise IdentityResolutionError(
+                "no user for this id", code=IdentityResolutionError.CODE_UNKNOWN_USER
+            )
         return (
             str(row.org_id),
             str(row.status),

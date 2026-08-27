@@ -687,6 +687,15 @@ _NO_AUTHORIZATION_DECISION: dict[tuple[str, str], str] = {
         "cannot demand ADMIN; its protection is the narrowed payload (no role/status/"
         "idp_subject), verified by test_get_users_directory_payload_omits_role_status_idp_subject."
     ),
+    ("POST", "/auth/session"): (
+        "This endpoint PRODUCES the credential every guard checks, so it cannot depend "
+        "on one — an authorization decision here would have nothing to authorize "
+        "against. What authenticates the caller is the authorization code plus the PKCE "
+        "verifier, which only the browser that started this login holds, and the "
+        "backend validates the resulting ID token before resolving anybody. It is also "
+        "the narrowest possible unguarded surface: it returns a session token or a 401, "
+        "and it reads no tenant data. See api/routers/auth.py's module docstring."
+    ),
     ("GET", "/health"): (
         "Liveness/readiness probe. Reached by the kubelet with no token at all, so it "
         "sits before authentication, let alone authorization."

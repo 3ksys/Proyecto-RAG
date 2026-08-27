@@ -76,7 +76,13 @@ from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from mobeats_kb.api.settings import Settings, get_settings  # noqa: F401 — re-exported
+from mobeats_kb.infrastructure.adapters.auth.code_exchange_adapter import (
+    HttpCodeExchangeAdapter,
+)
 from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
+from mobeats_kb.infrastructure.adapters.auth.session_token_adapter import (
+    RS256SessionTokenAdapter,
+)
 from mobeats_kb.infrastructure.adapters.embedding.bedrock_embedding_adapter import (
     BedrockEmbeddingAdapter,
 )
@@ -106,6 +112,7 @@ from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
 from mobeats_kb.infrastructure.persistence.postgres.session import get_sessionmaker
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
 from mobeats_kb.ports.auth_port import AuthPort, Claims
+from mobeats_kb.ports.code_exchange_port import CodeExchangePort
 from mobeats_kb.ports.embedding_port import EmbeddingPort
 from mobeats_kb.ports.identity_port import IdentityResolverPort
 from mobeats_kb.ports.llm_port import LLMPort
@@ -149,12 +156,19 @@ def get_queue_port(request: Request) -> QueuePort:
 
 
 @lru_cache(maxsize=1)
-def get_auth_port() -> AuthPort:
-    """Return the SINGLETON ``OIDCAuthAdapter`` (one JWKS cache, reused per request).
+def get_idp_token_verifier() -> AuthPort:
+    """Return the SINGLETON ``OIDCAuthAdapter`` — the IdP's ID token validator.
 
     Memoized: the same instance is returned on every call, so the adapter's
     in-memory JWKS cache survives across requests (one fetch per TTL, not one
     per request).
+
+    RENAMED from ``get_auth_port`` by ``google-idp-and-backend-session``, and the name
+    is the point. This validates the IDP's ID token, which after the flip happens in
+    exactly ONE place — ``POST /auth/session``, once per login. It is no longer what
+    authenticates ordinary requests; ``get_auth_port`` below is. Leaving it called
+    "the auth port" would invite a future reader to reach for it in the middleware,
+    which is precisely the two-validator state design D6 forbids.
 
     identity-authz-and-areas §5: no blacklist wiring here anymore — revocation
     moved to Postgres (`users.status`/`users.tokens_valid_from`, consumed by
@@ -172,6 +186,68 @@ def get_auth_port() -> AuthPort:
         google_workspace_hd=settings.google_workspace_hd,
         jwks_cache_ttl=settings.oidc_jwks_cache_ttl,
     )
+
+
+@lru_cache(maxsize=1)
+def get_session_token_issuer() -> RS256SessionTokenAdapter:
+    """Return the SINGLETON adapter that signs AND verifies the app's session token.
+
+    One object plays both roles on purpose: the two directions must agree on `iss`,
+    `aud` and the key pair, and two separately-constructed objects could be configured
+    to disagree — a state whose symptom is "every login succeeds and every subsequent
+    request 401s", with both halves looking correct.
+    """
+    settings = get_settings()
+    return RS256SessionTokenAdapter(
+        private_key_pem=settings.session_token_private_key_pem,
+        public_key_pem=settings.session_token_public_key_pem,
+        issuer=settings.session_token_issuer,
+        audience=settings.session_token_audience,
+        ttl_seconds=settings.session_token_ttl_seconds,
+        leeway_seconds=settings.session_token_leeway_seconds,
+    )
+
+
+@lru_cache(maxsize=1)
+def get_code_exchange_port() -> CodeExchangePort:
+    """Return the SINGLETON authorization-code exchange adapter.
+
+    ``oidc_audience`` is passed as the client id, not a second setting: the ID token's
+    `aud` IS the client id, so a separate field holding the same value would be free to
+    drift — and the failure that drift produces (the exchange works while validation
+    401s, or the reverse) presents as "the login is broken" with both halves looking
+    right.
+    """
+    settings = get_settings()
+    return HttpCodeExchangeAdapter(
+        token_endpoint=settings.oidc_token_endpoint,
+        client_id=settings.oidc_audience,
+        client_secret=settings.oidc_client_secret.get_secret_value(),
+    )
+
+
+@lru_cache(maxsize=1)
+def get_auth_port() -> AuthPort:
+    """Return the validator the MIDDLEWARE uses — exactly one, chosen by configuration.
+
+    This is the deployment switch for the IdP flip, and it is NOT the two-validator
+    fallback design D6 forbids. The difference matters: a fallback tries one validator
+    and then another WITHIN a request, so any token either accepts is accepted. This
+    picks ONE at process start, from configuration, and the other form is then rejected
+    outright — which is exactly the property D6 asks for.
+
+    - Session signer configured -> the app's own token is the only accepted Bearer.
+    - Not configured -> the IdP's ID token, i.e. the behaviour before this change.
+      That is what lets the backend ship and run before the five config values flip,
+      and what keeps local Keycloak development working meanwhile.
+
+    ``get_current_claims`` branches on the same predicate to decide HOW to resolve
+    identity (by email for an ID token, by user id for ours). Both read
+    ``session_auth_enabled`` so they cannot disagree about which mode is live.
+    """
+    if get_settings().session_auth_enabled:
+        return get_session_token_issuer()
+    return get_idp_token_verifier()
 
 
 # ---------------------------------------------------------------------------

@@ -60,9 +60,25 @@ class IdentityResolutionError(Exception):
     401 mapping for this type, same shape as ``_auth_error_handler``.
     """
 
-    def __init__(self, message: str) -> None:
+    # Machine-readable causes (design D11). These exist so ONE caller —
+    # ``POST /auth/session`` — can tell the browser which of the four login
+    # messages to show, WITHOUT anybody parsing ``message`` strings. The
+    # middleware deliberately ignores them: a caller that merely presents a token
+    # has proven nothing, so its handler keeps returning a generic 401.
+    CODE_UNKNOWN_USER = "access_check_failed"
+    CODE_INACTIVE_ACCOUNT = "inactive_account"
+    # S105 suppressed: ruff's heuristic fires on the NAME containing "TOKEN". This is
+    # a message-selection key sent to the browser on purpose, the opposite of a secret.
+    CODE_INVALID_TOKEN = "invalid_token"  # noqa: S105
+
+    def __init__(self, message: str, *, code: str = CODE_INVALID_TOKEN) -> None:
         super().__init__(message)
         self.message = message
+        # Defaults to the most conservative of the three: a rejection whose cause
+        # was not classified says "the token is not usable", never "your account is
+        # disabled" — inventing the more specific message would be a guess shown to
+        # a person as fact.
+        self.code = code
 
     def __str__(self) -> str:
         return self.message

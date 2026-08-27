@@ -29,6 +29,7 @@ from __future__ import annotations
 from fastapi import Depends, HTTPException, Request, status
 
 from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+from mobeats_kb.api.settings import get_settings
 from mobeats_kb.ports.auth_port import AuthPort, Claims
 from mobeats_kb.ports.identity_port import IdentityResolverPort
 
@@ -105,12 +106,32 @@ async def get_current_claims(
     """
     token = _extract_bearer(request)
     token_claims = await auth.verify_token(token)
-    email = str(token_claims.raw.get("email", ""))
     iat_raw = token_claims.raw.get("iat")
     iat = int(iat_raw) if iat_raw is not None else None
-    identity = await identity_resolver.resolve(
-        email=email, sub=token_claims.sub, iat=iat, raw=token_claims.raw
-    )
+
+    # google-idp-and-backend-session: HOW identity is resolved follows WHICH token this
+    # is, and both follow the same predicate `get_auth_port` used to choose the
+    # validator — so the two cannot get out of step.
+    #
+    # Session mode: the Bearer is a token we signed, its `sub` IS `users.id`, and it
+    # carries no `email` at all (design D4), so resolving by email would look every
+    # request up by an empty string.
+    #
+    # IdP mode: the Bearer is the IdP's ID token, whose `sub` is the IdP subject and
+    # whose `email` is the lookup key — the behaviour before this change, kept so the
+    # backend can ship before the five config values flip and so local Keycloak
+    # development keeps working.
+    #
+    # TRANSITIONAL. This branch disappears when the IdP-token mode is retired; until
+    # then it is one explicit branch in one place rather than a fallback, which is the
+    # distinction design D6 turns on.
+    if get_settings().session_auth_enabled:
+        identity = await identity_resolver.resolve_by_user_id(user_id=token_claims.sub, iat=iat)
+    else:
+        email = str(token_claims.raw.get("email", ""))
+        identity = await identity_resolver.resolve(
+            email=email, sub=token_claims.sub, iat=iat, raw=token_claims.raw
+        )
     claims = Claims(
         sub=identity.user_id,
         org_id=identity.org_id,

@@ -925,12 +925,19 @@ class Settings(BaseSettings):
         return self
 
     @property
-    def _session_signing_configured(self) -> bool:
-        """Whether the app is set up to sign its own session tokens.
+    def session_auth_enabled(self) -> bool:
+        """Whether the app authenticates with the session token it signs itself.
 
-        The signer being configured is the signal that the post-flip login flow is ON.
-        Read by ``_require_exchange_credentials_when_sessions_are_signed`` below, so
-        the two validators agree on what "on" means instead of each deciding.
+        The signer being configured IS the switch: there is no separate boolean to get
+        out of step with the keys. THREE readers depend on this meaning one thing —
+        ``_require_exchange_credentials_when_sessions_are_signed`` below,
+        ``get_auth_port`` (which validator the middleware gets) and
+        ``get_current_claims`` (how identity is resolved). If they disagreed, the app
+        would mint tokens nobody accepts, or resolve identity by a claim the token does
+        not carry.
+
+        PUBLIC, not underscored: it is read from two other modules, and a private name
+        read from outside the class misstates its scope.
         """
         return bool(
             self.session_token_private_key_pem.strip()
@@ -955,7 +962,7 @@ class Settings(BaseSettings):
         ``test_exchange_credentials_without_session_tokens_are_accepted`` is the
         positive control that keeps this validator from breaking it.
         """
-        if not self._session_signing_configured:
+        if not self.session_auth_enabled:
             return self
 
         if not self.oidc_client_secret.get_secret_value().strip():

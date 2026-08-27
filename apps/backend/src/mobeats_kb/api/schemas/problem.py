@@ -29,3 +29,10 @@ class ProblemDetail(BaseModel):
     status: int
     detail: str | None = None
     instance: str | None = None
+    # EXTENSION MEMBER, which RFC 7807 §3.2 allows explicitly — not a parallel error
+    # format. Carries a machine-readable cause where one is safe to disclose (design
+    # D11): today only identity-resolution rejections set it, and those are only
+    # reachable after a token WE signed for that user has already validated. `detail`
+    # stays the human string; this is what the client switches a message on, so nobody
+    # has to parse prose.
+    code: str | None = None

@@ -33,40 +33,55 @@ está por debajo del piso de ~4 que este repo midió como 2,14× más barato por
 necesita en el mismo clúster de dependencias: el endpoint resuelve por email una vez en el login,
 el middleware por `user_id` en cada request.
 
-## B2 — Intercambio de código con Google + resolución por id + CABLEADO (backend)
+## B2 — Intercambio de código con Google + resolución por id + CABLEADO — **COMPLETO**
+
+Dos decisiones nuevas salieron de escribir este batch y quedaron en `design.md`:
+
+- **D10**, del checkpoint entre clústeres: el endpoint de intercambio es AGNÓSTICO del
+  IdP, porque hardcodear Google dejaba el dev local con Keycloak sin camino y forzaba
+  dos validadores según el entorno.
+- **D11**, de escribir el router: dónde SÍ se puede distinguir la causa de un rechazo.
+  La primera versión de esa decisión era más complicada y no más segura — se revisó al
+  implementarla, porque `IdentityResolutionError` solo es alcanzable DESPUÉS de un token
+  válido, así que el handler único es correcto y no hace falta un caso especial por ruta.
+
+Y una PENDIENTE detectada, sin resolver: `NEXT_PUBLIC_DEV_AUTOLOGIN` (password grant
+contra Keycloak) es INCOMPATIBLE con el modo sesión del backend — produce un token de
+Keycloak que el middleware rechaza. La falla es ruidosa (401 inmediato), no silenciosa,
+pero hay que declararlo en el runbook de B4.
 
 Este batch es el que vuelve real el token propio: hasta que se cablee, `RS256SessionTokenAdapter`
 es código muerto a propósito. El cableado MUST ser atómico con 2.8 y 2.9 — un composition root
 que emita el token propio mientras el middleware resuelve por email da 401 a todos.
 
-- [ ] **2.8** `IdentityResolverPort`: resolución por **id de usuario de la app**, misma
+- [x] **2.8** `IdentityResolverPort`: resolución por **id de usuario de la app**, misma
   `ResolvedIdentity`, mismos rechazos (`inactive`, id inexistente, `iat` viejo, `iat` ausente).
   **MUST NOT escribir** — la activación de `pending` pertenece al login, que es el único momento
   con `email` e `idp_subject` verificados. Efecto colateral bueno: hoy `resolve()` puede hacer un
   write en CADA request; con esto, una sola vez por login.
-- [ ] **2.9** Reusar la MISMA lógica de grants efectivos que la resolución por email. Duplicarla
+- [x] **2.9** Reusar la MISMA lógica de grants efectivos que la resolución por email. Duplicarla
   dejaría los dos caminos divergiendo en permisos, que es la clase de defecto que nadie ve hasta
   que alguien accede a algo que no le corresponde. Test explícito de equivalencia entre ambos.
-- [ ] **2.10** Cablear el composition root: `AuthPort` pasa a ser el validador del token propio.
+- [x] **2.10** Cablear el composition root: `AuthPort` pasa a ser el validador del token propio.
   El validador del IdP queda encerrado en el endpoint de intercambio. **Una sola forma de
   token** (design D6), con el test que exige que un id_token del IdP válido sea RECHAZADO por
   el middleware — sin ese test la mitigación está escrita, no verificada.
-- [ ] **2.11** **El CUERPO del middleware también cambia**, no solo el cableado (detectado en el
+- [x] **2.11** **El CUERPO del middleware también cambia**, no solo el cableado (detectado en el
   checkpoint, faltaba en esta lista): `get_current_claims` hoy hace
   `resolve(email=token_claims.raw["email"])` y pasa a `resolve_by_user_id(user_id=claims.sub,
   iat=...)`. El token propio no lleva email, así que dejar el cuerpo como está resolvería cada
   request contra un email vacío.
-- [ ] **2.1** Adapter de intercambio de código, **agnóstico del IdP** (design D10): POST
+- [x] **2.1** Adapter de intercambio de código, **agnóstico del IdP** (design D10): POST
   server-side con `client_secret`, `code`, `code_verifier`, `redirect_uri`,
   `grant_type=authorization_code`, contra el token endpoint que sale de CONFIGURACIÓN. No
   hardcodea Google, porque hardcodearlo dejaría el dev local con Keycloak sin camino y forzaría
   dos validadores según el entorno — lo que D6 prohíbe.
-- [ ] **2.2** Router de auth NUEVO (hoy no existe): `POST /auth/session` recibe `{code, code_verifier}` → intercambia → valida el id_token con `OIDCAuthAdapter` (firma, `aud`, `hd=tekiio.com.ar`, `exp`) → resuelve el usuario por `idp_subject` → emite el token propio.
-- [ ] **2.3** `settings.py`: `GOOGLE_OAUTH_CLIENT_ID` y `GOOGLE_OAUTH_CLIENT_SECRET`.
-- [ ] **2.4** Caminos de denegación DISTINGUIBLES, mapeados a los cuatro códigos que el frontend ya sabe mostrar (`inactive_account`, `no_project_access`, `access_check_failed`, `invalid_token`). Un error genérico acá reintroduce la pantalla muda que este diseño ya arregló una vez.
-- [ ] **2.5** El error de Google NO se filtra crudo al cliente: `client_secret is missing` o similar es información de configuración nuestra. Log completo, respuesta genérica.
-- [ ] **2.6** Tests unitarios + integración con un token endpoint de Google falso: éxito, `hd` ajeno, `aud` ajeno, código ya usado, timeout de Google, usuario inexistente, usuario `inactive`.
-- [ ] **2.7** Mutación sobre el endpoint: es frontera de seguridad. En particular mutar la validación de `hd` y la de `aud`.
+- [x] **2.2** Router de auth NUEVO (hoy no existe): `POST /auth/session` recibe `{code, code_verifier}` → intercambia → valida el id_token con `OIDCAuthAdapter` (firma, `aud`, `hd=tekiio.com.ar`, `exp`) → resuelve el usuario por `idp_subject` → emite el token propio.
+- [x] **2.3** `settings.py`: `GOOGLE_OAUTH_CLIENT_ID` y `GOOGLE_OAUTH_CLIENT_SECRET`.
+- [x] **2.4** Caminos de denegación DISTINGUIBLES, mapeados a los cuatro códigos que el frontend ya sabe mostrar (`inactive_account`, `no_project_access`, `access_check_failed`, `invalid_token`). Un error genérico acá reintroduce la pantalla muda que este diseño ya arregló una vez.
+- [x] **2.5** El error de Google NO se filtra crudo al cliente: `client_secret is missing` o similar es información de configuración nuestra. Log completo, respuesta genérica.
+- [x] **2.6** Tests unitarios + integración con un token endpoint de Google falso: éxito, `hd` ajeno, `aud` ajeno, código ya usado, timeout de Google, usuario inexistente, usuario `inactive`.
+- [x] **2.7** Mutación sobre el endpoint: es frontera de seguridad. En particular mutar la validación de `hd` y la de `aud`.
 
 ## B3 — Frontend
 

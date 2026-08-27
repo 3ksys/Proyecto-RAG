@@ -173,6 +173,55 @@ Consecuencia sobre el alcance: el error del proveedor NO se filtra crudo al clie
 configurable el mensaje podría además nombrar un host interno. Log completo, respuesta
 genérica.
 
+## D11 — Dónde SÍ se puede distinguir la causa, y por qué no es un auth oracle
+
+Conflicto detectado al escribir el router: `error_handlers.py` devuelve un 401
+**genérico** para toda falla de auth, a propósito, para no dar un oráculo. Pero la
+pantalla de login muestra cuatro mensajes distinguibles, y volver a un único mensaje
+mudo sería reintroducir exactamente el defecto que ese diseño ya arregló una vez.
+
+La línea no está entre "seguro" y "útil", está entre **antes y después de probar
+identidad**:
+
+- **Falla del intercambio o de la validación del id_token** (código inválido, `hd`
+  ajeno, firma mala): el llamador NO probó nada. Respuesta 401 genérica, sin código.
+  Acá un oráculo sí regalaría información a alguien no autenticado.
+- **Denegación de identidad DESPUÉS de un id_token válido** (no hay usuario, cuenta
+  inactiva, token viejo): el llamador **ya completó un login de Google con una cuenta
+  real del Workspace**. Decirle "tu cuenta está desactivada" no le revela nada que no
+  pueda inferir, y es la diferencia entre un mensaje accionable y una pantalla muda.
+
+Implementación: `IdentityResolutionError` gana un `code` legible por máquina, y su
+handler lo incluye SIEMPRE, sin caso especial por ruta.
+
+**Revisión de la primera versión de esta decisión, que era más complicada y no más
+segura.** Empecé escribiendo que solo `POST /auth/session` expondría el código y que
+el middleware seguiría genérico. Al implementarlo se vuelve evidente que la distinción
+no hace falta: `IdentityResolutionError` **solo es alcanzable después de un token
+válido**. Un token forjado, vencido o con firma mala muere antes, en
+`verify_token`, y sale por `_auth_error_handler`, que sigue siendo genérico. Para
+llegar a la resolución de identidad hay que presentar un token que NOSOTROS firmamos
+para ese usuario, lo que exige haberse logueado como esa persona.
+
+Así que el handler único es correcto, y encima gana algo: una sesión cuyo usuario se
+desactiva a mitad de uso deja de recibir un 401 mudo y recibe el motivo.
+
+`_auth_error_handler` NO lleva código, y eso no es una omisión: es la ruta
+pre-identidad, donde el llamador todavía no probó nada.
+
+El `code` viaja como **extension member** del Problem Detail, que RFC 7807 permite
+explícitamente, en vez de inventar un formato de error paralelo.
+
+Los códigos se mapean sobre los cuatro que el frontend YA sabe mostrar, así que no
+hace falta copy nueva:
+
+| Rechazo de `resolve` | Código al cliente |
+|---|---|
+| cuenta `inactive` | `inactive_account` |
+| no existe usuario para ese email | `access_check_failed` — su texto actual ya dice «o que tu cuenta todavía no está dada de alta» |
+| `idp_subject` no coincide / `iat` anterior a `tokens_valid_from` | `invalid_token` |
+| falla del intercambio o del id_token | `callback_failed` |
+
 ## Riesgos residuales
 
 | Riesgo | Estado |

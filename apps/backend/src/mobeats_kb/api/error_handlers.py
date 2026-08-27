@@ -117,9 +117,16 @@ def _problem_response(
     headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     """Serialize ``problem`` as ``application/problem+json``."""
+    # `code` is an OPTIONAL extension member (RFC 7807 §3.2). Where it does not apply
+    # it must be ABSENT, not serialized as null: an inapplicable member rendered as
+    # null still changes the document's shape, and this repo pins the exact key set of
+    # a generic problem response (`test_get_sources_no_auth_returns_401` and siblings).
+    # Excluded by NAME rather than with `exclude_none`, which would also drop `detail`
+    # and `instance` and quietly change every other response.
+    exclude = {"code"} if problem.code is None else None
     return JSONResponse(
         status_code=problem.status,
-        content=problem.model_dump(mode="json"),
+        content=problem.model_dump(mode="json", exclude=exclude),
         media_type=_PROBLEM_MEDIA_TYPE,
         headers=headers,
     )
@@ -166,6 +173,16 @@ async def _identity_resolution_error_handler(
         status=status.HTTP_401_UNAUTHORIZED,
         detail=_GENERIC_401_DETAIL,
         instance=request.url.path,
+        # Machine-readable cause (design D11). SAFE here and NOT in
+        # `_auth_error_handler`, and the asymmetry is the whole point: this exception
+        # is only reachable AFTER a token we signed for that user has validated, so
+        # the caller has already proven they are that person. A forged, expired or
+        # badly signed token dies earlier, in `verify_token`, and leaves through the
+        # generic handler above with no cause at all.
+        #
+        # `detail` stays the same generic string for every cause — the code is what a
+        # client switches on, so there is no need to vary human prose per reason.
+        code=exc.code,
     )
     return _problem_response(problem, headers=_WWW_AUTHENTICATE)
 

@@ -151,6 +151,7 @@ register_exception_handlers(app)
 # Business routers (B3.2 — Fase 3)
 # ---------------------------------------------------------------------------
 from mobeats_kb.api.routers import (  # noqa: E402
+    auth,
     conversations,
     generate,
     identity,
@@ -165,6 +166,13 @@ from mobeats_kb.api.routers import (  # noqa: E402
 # end_session_endpoint and its ID tokens carry no jti, so server-side logout
 # via a jti-keyed blacklist cannot exist anymore. Logout is client-side only;
 # server-side revocation is now an admin action (users.status/tokens_valid_from).
+# google-idp-and-backend-session: POST /auth/session — the login exchange. The ONLY
+# endpoint that talks to the IdP and the only place the client secret is used. It has
+# no auth dependency BY NECESSITY: it is what produces the credential the others check.
+app.include_router(
+    auth.router,
+    tags=["auth"],
+)
 app.include_router(
     identity.router,
     tags=["identity"],
