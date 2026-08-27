@@ -51,6 +51,35 @@ mano se rompe. Y **borrar el `private.pem`**: el home de CloudShell persiste.
 Si alguno ya existe, `create-secret` falla con `ResourceExistsException` y **eso es
 correcto**. No sobreescribir con `put-secret-value` sin saber qué había.
 
+**Verificar QUÉ se guardó, no solo que se guardó.** Este control FALTABA y el error ocurrió:
+en dev quedó el **Client ID** guardado como `client-secret`. Los dos valores se copian de la
+misma pantalla de la consola de GCP, así que confundirlos es el error natural, y **nada
+posterior lo detecta**: `Settings` no puede saber si un string es el secret correcto, y Google
+recién responde `invalid_client` en el primer intercambio de código — con el motivo solo en el
+log del api, por diseño (D11). El síntoma que ve la persona es `callback_failed`, que no
+distingue esto de otras cinco causas.
+
+El TAMAÑO lo delata sin imprimir nada: un client secret de Google es `GOCSPX-` + 28 =
+**35 bytes**, y el Client ID de este proyecto son **72**.
+
+```bash
+aws secretsmanager get-secret-value --region "$REGION" \
+  --secret-id "$PROJECT/$ENV/google-oauth" --query SecretString --output text \
+  | jq -r '."client-secret"' > /tmp/cs
+printf 'largo=%s (esperado 35)\n' "$(wc -c < /tmp/cs)"
+grep -q '^GOCSPX-' /tmp/cs && echo "prefijo OK" || echo "prefijo MAL: revisar la captura de GCP"
+shred -u /tmp/cs 2>/dev/null || rm -f /tmp/cs
+```
+
+Si está mal, ahí SÍ corresponde `put-secret-value` —ya se sabe qué había— con el mismo
+`jq -n --arg` de arriba, y después **forzar el resync** del ExternalSecret, porque su
+`refreshInterval` es de 1 h y hasta entonces el pod seguiría con el valor viejo:
+
+```bash
+kubectl -n mobeats-kb-dev annotate externalsecret mobeats-kb-app \
+  force-sync="$(date +%s)" --overwrite
+```
+
 **a.2 — Habilitarlos en IAM.** Ya está en el repo: `infra/terraform/main.tf` tiene los dos
 `data "aws_secretsmanager_secret"` y sus dos entradas en `secret_arns`. Correr `apply:dev`.
 
