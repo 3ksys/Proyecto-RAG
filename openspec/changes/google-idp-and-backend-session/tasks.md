@@ -48,10 +48,19 @@ que emita el token propio mientras el middleware resuelve por email da 401 a tod
   dejaría los dos caminos divergiendo en permisos, que es la clase de defecto que nadie ve hasta
   que alguien accede a algo que no le corresponde. Test explícito de equivalencia entre ambos.
 - [ ] **2.10** Cablear el composition root: `AuthPort` pasa a ser el validador del token propio.
-  El validador de Google queda encerrado en el endpoint de intercambio. **Una sola forma de
-  token** (design D6), con el test que exige que un id_token de Google válido sea RECHAZADO por
+  El validador del IdP queda encerrado en el endpoint de intercambio. **Una sola forma de
+  token** (design D6), con el test que exige que un id_token del IdP válido sea RECHAZADO por
   el middleware — sin ese test la mitigación está escrita, no verificada.
-- [ ] **2.1** Adapter del token endpoint de Google: POST server-side con `client_secret`, `code`, `code_verifier`, `redirect_uri`, `grant_type`. **Sin** `access_type=offline` (design D7).
+- [ ] **2.11** **El CUERPO del middleware también cambia**, no solo el cableado (detectado en el
+  checkpoint, faltaba en esta lista): `get_current_claims` hoy hace
+  `resolve(email=token_claims.raw["email"])` y pasa a `resolve_by_user_id(user_id=claims.sub,
+  iat=...)`. El token propio no lleva email, así que dejar el cuerpo como está resolvería cada
+  request contra un email vacío.
+- [ ] **2.1** Adapter de intercambio de código, **agnóstico del IdP** (design D10): POST
+  server-side con `client_secret`, `code`, `code_verifier`, `redirect_uri`,
+  `grant_type=authorization_code`, contra el token endpoint que sale de CONFIGURACIÓN. No
+  hardcodea Google, porque hardcodearlo dejaría el dev local con Keycloak sin camino y forzaría
+  dos validadores según el entorno — lo que D6 prohíbe.
 - [ ] **2.2** Router de auth NUEVO (hoy no existe): `POST /auth/session` recibe `{code, code_verifier}` → intercambia → valida el id_token con `OIDCAuthAdapter` (firma, `aud`, `hd=tekiio.com.ar`, `exp`) → resuelve el usuario por `idp_subject` → emite el token propio.
 - [ ] **2.3** `settings.py`: `GOOGLE_OAUTH_CLIENT_ID` y `GOOGLE_OAUTH_CLIENT_SECRET`.
 - [ ] **2.4** Caminos de denegación DISTINGUIBLES, mapeados a los cuatro códigos que el frontend ya sabe mostrar (`inactive_account`, `no_project_access`, `access_check_failed`, `invalid_token`). Un error genérico acá reintroduce la pantalla muda que este diseño ya arregló una vez.

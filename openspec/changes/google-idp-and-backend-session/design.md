@@ -150,6 +150,29 @@ oidc-client-ts depende de internals de la librería. El verifier sigue en `sessi
 Consecuencia declarada: para Google, oidc-client-ts queda aportando **solo** el logout de Keycloak
 local. Se deja instalada y se marca la deuda; retirarla es un cambio aparte.
 
+## D10 — El endpoint de intercambio es AGNÓSTICO del IdP
+
+Detectado en el checkpoint del orquestador entre clústeres de B2, no en la planificación
+original: cablear el middleware a una sola forma de token **rompe el dev local con Keycloak**.
+Hoy `devAutoLogin` obtiene un token de Keycloak por password grant y el middleware lo valida
+con `OIDCAuthAdapter`. Si el middleware solo acepta tokens que firmamos nosotros, ese camino
+deja de existir, y `tasks.md` no lo mencionaba en ninguna unidad.
+
+Descartado: dejar el camino viejo vivo solo en local. Eso significa **dos validadores según
+el entorno**, que es exactamente lo que D6 prohíbe — y un fallback de validación es el agujero
+que D6 existe para cerrar. Además el entorno donde el fallback vive es el que menos se audita.
+
+Adoptado: el adaptador de intercambio recibe el **token endpoint desde la configuración**, no
+hardcodea el de Google. Keycloak local pasa por el mismo camino y obtiene igual un token
+propio. Un solo camino de auth en todos los entornos, que es la propiedad que hace auditable
+el diseño. El costo extra es un valor de configuración más, en el mismo lugar donde ya viven
+`issuer` y `jwks_uri`.
+
+Consecuencia sobre el alcance: el error del proveedor NO se filtra crudo al cliente. Un
+`client_secret is missing` es información de configuración NUESTRA, y con un endpoint
+configurable el mensaje podría además nombrar un host interno. Log completo, respuesta
+genérica.
+
 ## Riesgos residuales
 
 | Riesgo | Estado |

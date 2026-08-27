@@ -52,6 +52,13 @@ def _configure(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
         "SESSION_TOKEN_ISSUER": ISSUER,
         "SESSION_TOKEN_AUDIENCE": AUDIENCE,
         "SESSION_TOKEN_TTL_SECONDS": "28800",
+        # Part of a COMPLETE configuration, not an extra: once the signer is on,
+        # every login goes through the code exchange, so a signer without these is
+        # a login that cannot start. Two of the tests below existed before that
+        # invariant and started failing when it landed — correctly, because they
+        # were describing a state that is no longer legal.
+        "OIDC_TOKEN_ENDPOINT": TOKEN_ENDPOINT,
+        "OIDC_CLIENT_SECRET": CLIENT_SECRET,
     }
     env.update(overrides)
     for key, value in env.items():
@@ -184,5 +191,103 @@ def test_the_ttl_cap_itself_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None
     _clear_settings_cache()
     try:
         assert Settings().session_token_ttl_seconds == 24 * 60 * 60
+    finally:
+        _clear_settings_cache()
+
+
+# ---------------------------------------------------------------------------
+# B2: the exchange credentials. A session signer with no way to START a login
+# is the same class of defect as a half-configured signer — it boots and fails
+# on the first attempt.
+# ---------------------------------------------------------------------------
+
+TOKEN_ENDPOINT = "https://oauth2.provider.test/token"
+CLIENT_SECRET = "test-client-secret-never-real"
+
+
+def test_session_tokens_configured_without_a_client_secret_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Signing sessions but unable to exchange a code is a login that cannot start.
+
+    The session signer being configured is the signal that the new flow is ON. Without
+    `OIDC_CLIENT_SECRET` the exchange endpoint gets a 400 from the provider on the very
+    first login — measured, that is exactly `invalid_request / client_secret is missing`.
+    Refusing at boot turns a broken login into a configuration error.
+    """
+    _configure(monkeypatch, OIDC_CLIENT_SECRET="")
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="OIDC_CLIENT_SECRET"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_session_tokens_configured_without_a_token_endpoint_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Design D10: the endpoint is configuration, so an empty one is a real state."""
+    _configure(monkeypatch, OIDC_TOKEN_ENDPOINT="")
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="OIDC_TOKEN_ENDPOINT"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_exchange_credentials_without_session_tokens_are_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The POSITIVE control, and the state B1 shipped in.
+
+    A client secret can legitimately be present before the session signer is wired.
+    Without this case a validator that simply demanded both together would pass the two
+    rejections above while breaking the deployment that exists right now.
+    """
+    for key in (
+        "SESSION_TOKEN_PRIVATE_KEY_PEM",
+        "SESSION_TOKEN_PUBLIC_KEY_PEM",
+        "SESSION_TOKEN_ISSUER",
+        "SESSION_TOKEN_AUDIENCE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("OIDC_CLIENT_SECRET", CLIENT_SECRET)
+    monkeypatch.setenv("OIDC_TOKEN_ENDPOINT", TOKEN_ENDPOINT)
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        assert Settings().oidc_token_endpoint == TOKEN_ENDPOINT
+    finally:
+        _clear_settings_cache()
+
+
+def test_the_client_secret_is_not_exposed_by_repr(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A secret that prints itself ends up in a log or a traceback.
+
+    `Settings` is repr'd by pydantic in validation errors and by anything that logs
+    configuration at startup, so the secret has to be a type that redacts itself rather
+    than a plain str that happens not to be printed today.
+    """
+    _configure(monkeypatch)
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        settings = Settings()
+        assert CLIENT_SECRET not in repr(settings)
+        assert CLIENT_SECRET not in str(settings.oidc_client_secret)
+        # And it must still be RETRIEVABLE, or the adapter cannot use it.
+        assert settings.oidc_client_secret.get_secret_value() == CLIENT_SECRET
     finally:
         _clear_settings_cache()

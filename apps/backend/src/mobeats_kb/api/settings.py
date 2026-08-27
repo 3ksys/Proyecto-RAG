@@ -40,6 +40,21 @@ _GOOGLE_ISSUERS: tuple[str, ...] = ("accounts.google.com", "https://accounts.goo
 # the suite.
 _SESSION_TOKEN_TTL_MAX_SECONDS = 24 * 60 * 60
 
+# Default for `oidc_token_endpoint`: the local Keycloak realm, same shape as the
+# `oidc_issuer`/`oidc_jwks_uri` defaults.
+#
+# MODULE level rather than inline in the field, and not for style: ruff's S105
+# heuristic fires on a name containing "token" and reports the diagnostic on the STRING
+# line, while `ruff format` insists on wrapping a line that long into parentheses — so
+# an inline suppression on the assignment line and the formatter fight each other in a
+# loop. Extracting it keeps the string and its suppression on one line permanently.
+#
+# (And do not spell the suppression directive out in prose here: ruff parses it as a
+# real directive wherever it appears and warns that the bare form is invalid.)
+_DEFAULT_OIDC_TOKEN_ENDPOINT = (
+    "http://mobeats-kb-keycloak:8080/realms/mobeats/protocol/openid-connect/token"  # noqa: S105, E501 - an endpoint URL, not a secret
+)
+
 
 class Settings(BaseSettings):
     """Runtime configuration, populated from environment variables.
@@ -106,6 +121,26 @@ class Settings(BaseSettings):
     # configured-but-ignored option is a silent no-op and this repo already shipped
     # one (an oidc-client-ts `pkce_method` that did nothing).
     session_token_leeway_seconds: int = 30
+
+    # --- Credenciales del intercambio de código (design D10) ----------------- #
+    # Consumed by HttpCodeExchangeAdapter. The endpoint is CONFIGURATION, never a
+    # hardcoded Google URL: hardcoding it would leave local Keycloak development
+    # without a path through this flow and force a second token validator to survive
+    # in local environments, which is exactly what design D6 forbids — in the
+    # environment that gets audited least. Default is the local Keycloak realm, same
+    # shape as `oidc_issuer`/`oidc_jwks_uri` above.
+    oidc_token_endpoint: str = _DEFAULT_OIDC_TOKEN_ENDPOINT
+    # NO separate client-id field ON PURPOSE. `oidc_audience` already IS the client id
+    # — the ID token's `aud` equals it, and this file's own comment on that field says
+    # it must match `NEXT_PUBLIC_OIDC_CLIENT_ID`. A second field holding the same value
+    # is a drift waiting to happen, and the failure it produces (an exchange that works
+    # while token validation 401s, or the reverse) presents as "the login is broken"
+    # with both halves looking correct.
+    #
+    # SecretStr, not str: pydantic repr's Settings in validation errors and anything
+    # that logs configuration at startup would print it. A secret that relies on
+    # nobody printing it is a secret that leaks on the first traceback.
+    oidc_client_secret: SecretStr = SecretStr("")
 
     @property
     def oidc_issuers(self) -> tuple[str, ...]:
@@ -886,6 +921,57 @@ class Settings(BaseSettings):
                     "A truncated or wrong env var would otherwise surface only when "
                     "the first token is signed."
                 )
+
+        return self
+
+    @property
+    def _session_signing_configured(self) -> bool:
+        """Whether the app is set up to sign its own session tokens.
+
+        The signer being configured is the signal that the post-flip login flow is ON.
+        Read by ``_require_exchange_credentials_when_sessions_are_signed`` below, so
+        the two validators agree on what "on" means instead of each deciding.
+        """
+        return bool(
+            self.session_token_private_key_pem.strip()
+            and self.session_token_public_key_pem.strip()
+            and self.session_token_issuer.strip()
+            and self.session_token_audience.strip()
+        )
+
+    @model_validator(mode="after")
+    def _require_exchange_credentials_when_sessions_are_signed(self) -> Settings:
+        """Refuse to boot able to SIGN a session but unable to START one.
+
+        Once the session signer is configured, every login goes through the
+        authorization-code exchange, and that exchange needs the client secret — this
+        is the measured part, not a precaution: without it the provider answers
+        ``400 invalid_request / client_secret is missing``. A process that boots in that
+        state presents as "the login is broken" with no configuration error anywhere,
+        which is the worst place to discover a missing env var.
+
+        The converse is deliberately LEGAL: exchange credentials may be present before
+        the signer is wired. That is the state B1 shipped in, and
+        ``test_exchange_credentials_without_session_tokens_are_accepted`` is the
+        positive control that keeps this validator from breaking it.
+        """
+        if not self._session_signing_configured:
+            return self
+
+        if not self.oidc_client_secret.get_secret_value().strip():
+            raise ValueError(
+                "OIDC_CLIENT_SECRET must be set once the session signer is configured: "
+                "every login then goes through the authorization-code exchange, and the "
+                "provider rejects that exchange without a client secret (measured: "
+                "400 invalid_request / client_secret is missing)."
+            )
+
+        if not self.oidc_token_endpoint.strip():
+            raise ValueError(
+                "OIDC_TOKEN_ENDPOINT must be set once the session signer is configured: "
+                "the code exchange posts there, and the endpoint is configuration rather "
+                "than a hardcoded provider URL on purpose (design D10)."
+            )
 
         return self
 
