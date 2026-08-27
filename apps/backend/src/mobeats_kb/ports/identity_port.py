@@ -99,3 +99,42 @@ class IdentityResolverPort(abc.ABC):
                 ``tokens_valid_from``.
         """
         ...
+
+    @abc.abstractmethod
+    async def resolve_by_user_id(self, *, user_id: str, iat: int | None) -> ResolvedIdentity:
+        """Resolve the KB's OWN user id to an identity + permissions.
+
+        The PER-REQUEST counterpart of ``resolve``. After
+        ``google-idp-and-backend-session`` the Bearer on every request is a token
+        the BACKEND signed, and it deliberately carries no ``email`` (design D4) —
+        it carries ``sub`` = ``users.id``. So resolution splits into two moments
+        with different properties: ``resolve`` runs ONCE at login, where the
+        IdP-verified email and subject exist; this runs on every request
+        afterwards.
+
+        MUST NOT WRITE. ``resolve`` can UPDATE a ``pending`` row to ``active``;
+        that activation needs an ``idp_subject`` this token does not carry, so it
+        belongs to the login. Keeping the per-request path read-only also removes a
+        write that could previously fire on any request from any user.
+
+        MUST return the same ``ResolvedIdentity`` shape as ``resolve``, computed by
+        the SAME effective-grant logic. Two independent implementations of "what can
+        this person see" would be free to diverge, which is the class of defect
+        nobody notices until somebody reaches a collection that is not theirs.
+
+        Args:
+            user_id: the KB's own ``users.id``, taken from the session token's
+                ``sub``.
+            iat: the token's issued-at (unix seconds), or ``None`` if absent.
+                Compared against ``tokens_valid_from``.
+
+        Raises:
+            IdentityResolutionError: no row for ``user_id``, the row is not
+                ``active`` (``inactive`` OR ``pending`` — this path cannot
+                activate), ``iat`` is older than ``tokens_valid_from``, or ``iat``
+                is ``None`` while a ``tokens_valid_from`` floor exists. The last one
+                is a REJECTION, not a skipped comparison: treating a missing claim
+                as "nothing to check" would make per-person revocation evadable by
+                omitting it.
+        """
+        ...

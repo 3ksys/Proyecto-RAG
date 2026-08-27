@@ -14,7 +14,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from mobeats_kb.application.services.permission_resolution import (
     Grant,
@@ -32,6 +32,12 @@ if TYPE_CHECKING:
 _LOOKUP_SQL = sa.text(
     "SELECT id, org_id, status, idp_subject, tokens_valid_from FROM users WHERE email = :email"
 )
+
+# Per-request counterpart, keyed by the KB's own id (the session token's `sub`).
+# `idp_subject` is deliberately NOT selected: there is nothing to compare it against
+# on this path — the session token carries no IdP subject — and selecting a column
+# only to ignore it invites a future reader to "use" it.
+_LOOKUP_BY_ID_SQL = sa.text("SELECT org_id, status, tokens_valid_from FROM users WHERE id = :id")
 
 _SET_ORG_GUC_SQL = sa.text("SELECT set_config('app.current_org_id', :org, true)")
 
@@ -59,7 +65,21 @@ _ORG_COLLECTIONS_SQL = sa.text("SELECT id, area_id FROM projects WHERE org_id = 
 
 
 class PostgresIdentityAdapter(IdentityResolverPort):
-    """Resolve ``email`` -> KB identity + effective permissions from Postgres."""
+    """Resolve a caller to a KB identity + effective permissions, from Postgres.
+
+    TWO entry points, for two moments with different properties:
+
+    - ``resolve(email=...)`` runs ONCE per login, where the IdP-verified email and
+      subject exist. It is the only one that may WRITE (activating a ``pending``
+      row).
+    - ``resolve_by_user_id(...)`` runs on EVERY subsequent request, keyed by the
+      session token's ``sub``. Read-only.
+
+    Both compute permissions through ``_effective_permissions``, deliberately the
+    single implementation: two copies of "what can this person see" are free to
+    drift, and the symptom of that drift is somebody reaching a collection that is
+    not theirs.
+    """
 
     def __init__(
         self,
@@ -124,17 +144,8 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             if status == "pending":
                 status = await self._activate_pending(connection, user_id, sub)
 
-            grants = await self._fetch_grants(connection, user_id)
-            all_collection_ids, areas = await self._fetch_org_collections(connection, org_id)
+            effective, org_role = await self._effective_permissions(connection, user_id, org_id)
 
-        effective = resolve_effective_grants(
-            grants=grants, areas=areas, all_collection_ids=all_collection_ids
-        )
-        # org_role comes from the RAW grant row, never from `effective` (design
-        # §7 S3 — see ResolvedIdentity.org_role docstring for why the expanded
-        # map cannot answer "does this user hold an ORG grant"). At most one
-        # `scope_type == 'org'` row exists per user (role_grants_org_uq).
-        org_role = next((g.role for g in grants if g.scope_type == "org"), None)
         return ResolvedIdentity(
             user_id=user_id,
             org_id=org_id,
@@ -143,6 +154,73 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             roles=effective,
             org_role=org_role,
         )
+
+    async def resolve_by_user_id(self, *, user_id: str, iat: int | None) -> ResolvedIdentity:
+        """Per-request resolution by the KB's own user id. See the port for the contract.
+
+        READ-ONLY, deliberately. The `pending` -> `active` activation that `resolve`
+        performs is absent here, and a `pending` row is a REJECTION: activating would
+        need an `idp_subject` that the session token does not carry, so it belongs to
+        the login. That also means this path — which runs on every request of every
+        user — cannot fail on a write.
+        """
+        org_id, status, tokens_valid_from = await self._lookup_by_id(user_id)
+
+        # Only `active` passes. `pending` is rejected rather than activated (see the
+        # docstring), so the condition is deliberately NOT the mirror image of
+        # `resolve`'s `status == "inactive"` check — that one has a third state to
+        # fall through to, this one does not.
+        if status != "active":
+            raise IdentityResolutionError(f"user is {status!r}, not active")
+
+        if tokens_valid_from is not None:
+            # Same fail-closed reasoning as `resolve`: `tokens_valid_from` is NOT NULL
+            # DEFAULT now(), so a revocation floor always exists and `iat` is the only
+            # thing to compare it against. Treating a missing `iat` as "nothing to
+            # check" would turn per-person revocation into something a caller evades
+            # by omitting a claim.
+            if iat is None:
+                raise IdentityResolutionError("token has no iat to check against tokens_valid_from")
+            if iat < int(tokens_valid_from.timestamp()):
+                raise IdentityResolutionError("token issued before tokens_valid_from")
+
+        async with self._app_sessionmaker() as session, session.begin():
+            connection = await session.connection()
+            # The GUC is transaction-local (`set_config(..., true)`), so this needs a
+            # transaction even though nothing is written.
+            await connection.execute(_SET_ORG_GUC_SQL, {"org": org_id})
+            effective, org_role = await self._effective_permissions(connection, user_id, org_id)
+
+        return ResolvedIdentity(
+            user_id=user_id,
+            org_id=org_id,
+            status=status,
+            project_ids=tuple(effective.keys()),
+            roles=effective,
+            org_role=org_role,
+        )
+
+    async def _effective_permissions(
+        self, connection: AsyncConnection, user_id: str, org_id: str
+    ) -> tuple[dict[str, str], str | None]:
+        """Effective grants + org role. ONE implementation, used by both resolutions.
+
+        Extracted rather than duplicated because the spec requires the two paths to
+        agree (`identity-provisioning` §resolucion-de-identidad-por-id-de-usuario). Two
+        independent copies of "what can this person see" are free to drift, and the
+        symptom of that drift is somebody reaching a collection that is not theirs.
+        """
+        grants = await self._fetch_grants(connection, user_id)
+        all_collection_ids, areas = await self._fetch_org_collections(connection, org_id)
+        effective = resolve_effective_grants(
+            grants=grants, areas=areas, all_collection_ids=all_collection_ids
+        )
+        # org_role comes from the RAW grant row, never from `effective` (design
+        # §7 S3 — see ResolvedIdentity.org_role docstring for why the expanded
+        # map cannot answer "does this user hold an ORG grant"). At most one
+        # `scope_type == 'org'` row exists per user (role_grants_org_uq).
+        org_role = next((g.role for g in grants if g.scope_type == "org"), None)
+        return effective, org_role
 
     async def _lookup(self, email: str) -> tuple[str, str, str, str | None, datetime | None]:
         """Step (A): read the row as ``mobeats_identity``, no GUC set."""
@@ -155,6 +233,27 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             str(row.org_id),
             str(row.status),
             row.idp_subject,
+            row.tokens_valid_from,
+        )
+
+    async def _lookup_by_id(self, user_id: str) -> tuple[str, str, datetime | None]:
+        """Per-request read as ``mobeats_identity``, no GUC set — mirrors ``_lookup``.
+
+        A malformed id is a rejection, not a 500: ``users.id`` is a uuid column, so a
+        ``sub`` that is not a uuid makes Postgres raise on the cast. That can only
+        reach here from a token WE signed, so it means either a bug on our side or a
+        forged token, and both belong on the 401 path.
+        """
+        try:
+            async with self._identity_sessionmaker() as session:
+                row = (await session.execute(_LOOKUP_BY_ID_SQL, {"id": user_id})).first()
+        except DBAPIError as exc:
+            raise IdentityResolutionError("user id is not a valid identifier") from exc
+        if row is None:
+            raise IdentityResolutionError("no user for this id")
+        return (
+            str(row.org_id),
+            str(row.status),
             row.tokens_valid_from,
         )
 

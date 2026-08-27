@@ -624,3 +624,184 @@ async def test_get_me_without_token_returns_401() -> None:
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.get("/me")
     assert resp.status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# google-idp-and-backend-session B2: resolution by the app's OWN user id.
+#
+# Spec: identity-provisioning §resolucion-de-identidad-por-id-de-usuario
+#
+# The per-request path can no longer key on `email`: after the IdP flip the Bearer
+# is a token the BACKEND signed, and it deliberately carries no email (design D4).
+# It carries `sub` = users.id. So resolution splits in two moments: by email ONCE
+# at login (where the IdP-verified email and subject exist), and by id on every
+# request afterwards.
+#
+# That split also removes a write from the hot path. `resolve()` can UPDATE a
+# `pending` row to `active`; today that can fire on any request. `resolve_by_user_id`
+# must not write at all.
+# ---------------------------------------------------------------------------
+
+
+async def _seed_active_user_with_a_grant(
+    owner_conn: AsyncConnection, org: str, email: str, sub: str
+) -> str:
+    """An `active` user holding one collection-scoped grant.
+
+    A user with NO grants would make the equivalence test below vacuous: both
+    resolutions would return empty permissions and the assertion would hold even if
+    the two code paths computed grants differently.
+    """
+    user_id = await _insert_user(
+        owner_conn, org_id=org, email=email, status="active", idp_subject=sub
+    )
+    project_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": project_id, "org": org, "n": f"Project for {email}"},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO role_grants (id, org_id, user_id, scope_type, collection_id, role) "
+            "VALUES (:id, :org, :uid, 'collection', :pid, 'analyst')"
+        ),
+        {"id": str(uuid.uuid4()), "org": org, "uid": user_id, "pid": project_id},
+    )
+    await owner_conn.commit()
+    return user_id
+
+
+async def test_resolve_by_user_id_matches_resolve_by_email(
+    adapter: PostgresIdentityAdapter, owner_conn: AsyncConnection, org: str
+) -> None:
+    """The two paths MUST agree. This is the test that stops them diverging.
+
+    Two code paths computing effective permissions independently is the class of
+    defect nobody notices until somebody sees a collection that is not theirs.
+    """
+    sub = "sub-by-id-equivalence"
+    email = "by-id-equivalence@example.com"
+    user_id = await _seed_active_user_with_a_grant(owner_conn, org, email, sub)
+
+    by_email = await adapter.resolve(email=email, sub=sub, iat=_FRESH_IAT)
+    by_id = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    assert by_id.user_id == by_email.user_id
+    assert by_id.org_id == by_email.org_id
+    assert by_id.status == by_email.status
+    assert by_id.project_ids == by_email.project_ids
+    assert by_id.roles == by_email.roles
+    assert by_id.org_role == by_email.org_role
+    # Not an empty-vs-empty comparison — the seed grants one collection.
+    assert by_id.roles, "the seeded grant should produce at least one effective role"
+
+
+async def test_resolve_by_user_id_rejects_unknown_id(
+    adapter: PostgresIdentityAdapter, org: str
+) -> None:
+    """A deleted user leaves perfectly valid signed tokens in circulation."""
+    with pytest.raises(IdentityResolutionError):
+        await adapter.resolve_by_user_id(user_id=str(uuid.uuid4()), iat=_FRESH_IAT)
+
+
+async def test_resolve_by_user_id_rejects_inactive_user(
+    adapter: PostgresIdentityAdapter, owner_conn: AsyncConnection, org: str
+) -> None:
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org,
+        email="inactive-by-id@example.com",
+        status="inactive",
+        idp_subject="sub-inactive-by-id",
+    )
+
+    with pytest.raises(IdentityResolutionError):
+        await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+
+async def test_resolve_by_user_id_rejects_stale_iat(
+    adapter: PostgresIdentityAdapter, owner_conn: AsyncConnection, org: str
+) -> None:
+    """PRD :122 — revocation must land on the NEXT request, without a logout."""
+    user_id = await _seed_active_user_with_a_grant(
+        owner_conn, org, "stale-iat-by-id@example.com", "sub-stale-by-id"
+    )
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET tokens_valid_from = now() WHERE id = :id"), {"id": user_id}
+    )
+    await owner_conn.commit()
+
+    stale_iat = int(time.time()) - 3600
+    with pytest.raises(IdentityResolutionError):
+        await adapter.resolve_by_user_id(user_id=user_id, iat=stale_iat)
+
+
+async def test_resolve_by_user_id_rejects_missing_iat(
+    adapter: PostgresIdentityAdapter, owner_conn: AsyncConnection, org: str
+) -> None:
+    """Absent `iat` must REJECT, not skip the comparison.
+
+    `tokens_valid_from` is NOT NULL DEFAULT now(), so a revocation floor always
+    exists and `iat` is the only thing to compare it against. Treating "no iat" as
+    "nothing to check" would make per-person revocation something a caller evades by
+    omitting a claim.
+    """
+    user_id = await _seed_active_user_with_a_grant(
+        owner_conn, org, "no-iat-by-id@example.com", "sub-no-iat-by-id"
+    )
+
+    with pytest.raises(IdentityResolutionError):
+        await adapter.resolve_by_user_id(user_id=user_id, iat=None)
+
+
+async def test_resolve_by_user_id_does_not_activate_pending(
+    adapter: PostgresIdentityAdapter, owner_conn: AsyncConnection, org: str
+) -> None:
+    """A `pending` row must be rejected AND left untouched — no write on this path.
+
+    Activating here would need an `idp_subject` this token does not carry, so the
+    activation belongs to the login. The second assertion is the one that matters:
+    without it, an implementation that activated the row and THEN raised would pass.
+    """
+    user_id = await _insert_user(
+        owner_conn, org_id=org, email="pending-by-id@example.com", status="pending"
+    )
+
+    with pytest.raises(IdentityResolutionError):
+        await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+    )
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT status, idp_subject FROM users WHERE id = :id"), {"id": user_id}
+        )
+    ).first()
+    assert row is not None
+    assert row.status == "pending", "resolve_by_user_id must not write"
+    assert row.idp_subject is None, "resolve_by_user_id must not record a subject"
+
+
+async def test_resolve_by_user_id_rejects_a_malformed_id_with_401_not_500(
+    adapter: PostgresIdentityAdapter, org: str
+) -> None:
+    """A `sub` that is not a uuid must be a rejection, not a database error.
+
+    `users.id` is a uuid column, so Postgres raises on the cast. This can only be
+    reached through a token WE signed, which means either a bug on our side or a
+    forged token — both belong on the 401 path, and neither should surface as a 500
+    to the caller.
+
+    Written because the guard was added without one: the implementation caught
+    `DBAPIError` and nothing exercised it, so the catch could have been deleted (or
+    never have worked) with the suite still green.
+    """
+    with pytest.raises(IdentityResolutionError):
+        await adapter.resolve_by_user_id(user_id="not-a-uuid", iat=_FRESH_IAT)
