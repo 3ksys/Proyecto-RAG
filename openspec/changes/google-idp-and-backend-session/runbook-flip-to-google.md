@@ -84,14 +84,54 @@ fuente en este repo, así que esta corrección es manual.
 
 ## 1. Backend primero
 
+**El ExternalSecret NO se aplica crudo — corrección posterior al 4R (2026-08-27).** La
+primera versión de este paso decía `kubectl apply -f infra/secrets/40-external-secret-app.yaml`
+y eso ROMPE la app entera, no solo el auth: el archivo tiene dos placeholders
+(`REPLACE_RDS_HOST`, `REPLACE_ELASTICACHE_HOST`) que su `template:` interpola en
+`APP_DATABASE_URL`, `REDIS_URL` e `IDENTITY_DATABASE_URL`. Un `apply` directo los escribe
+LITERALES sobre un Secret que hoy funciona, y las tres conexiones se caen. El procedimiento
+canónico —con el `sed`— está en `infra/secrets/README.md` §1, que ya advierte esto.
+
+**Precondición: el repo tiene que estar EN CloudShell.** El `sed` lee un archivo del repo y
+CloudShell arranca sin él: falla con `No such file or directory` y `kubectl apply` recibe cero
+objetos. `git clone <repo> && cd ai-knowledgebase && git checkout dev` (o `git pull`) primero —
+mismo requisito que `README.md` §2 ya declara para el chart.
+
+**Y el `wait` de abajo NO detecta esa falla.** Si el `sed` no aplicó nada, el ExternalSecret que
+ya vive en el cluster desde la Fase E sigue ahí y `wait --for=condition=Ready` devuelve
+`condition met` sincronizando las claves VIEJAS. Ese verde no dice nada sobre las nuevas: lo
+único que las prueba es el `describe` del final.
+
+**El `describe` es el instrumento correcto, no `get -o jsonpath`.** `describe` imprime nombre y
+TAMAÑO de cada clave, nunca su valor, así que además delata una clave presente pero VACÍA —
+que un listado de nombres a secas oculta. (La versión anterior de este paso usaba
+`-o jsonpath` con sintaxis de go-template; kubectl la rechaza con
+`unrecognized character in action: U+002C`.)
+
 ```bash
-# El chart ya trae los valores; solo hay que aplicar.
-kubectl apply -f infra/secrets/40-external-secret-app.yaml
-kubectl -n mobeats-kb-dev get externalsecret mobeats-kb-app   # SecretSynced
-# Verificar que las CUATRO claves nuevas llegaron al Secret, SIN imprimir sus valores:
-kubectl -n mobeats-kb-dev get secret mobeats-kb-app-secret -o jsonpath='{range $k,$v := .data}{$k}{"\n"}{end}' \
+RDS_HOST=$(aws rds describe-db-instances --region us-east-1 \
+  --db-instance-identifier mobeats-kb-dev-postgres \
+  --query 'DBInstances[0].Endpoint.Address' --output text)
+ELASTICACHE_HOST=$(aws elasticache describe-replication-groups --region us-east-1 \
+  --replication-group-id mobeats-kb-dev-valkey \
+  --query 'ReplicationGroups[0].NodeGroups[0].PrimaryEndpoint.Address' --output text)
+echo "rds=$RDS_HOST  valkey=$ELASTICACHE_HOST"   # NO seguir si alguno esta vacio
+
+sed -e "s#REPLACE_RDS_HOST#${RDS_HOST}#" -e "s#REPLACE_ELASTICACHE_HOST#${ELASTICACHE_HOST}#" \
+  infra/secrets/40-external-secret-app.yaml | kubectl apply -f -
+
+kubectl -n mobeats-kb-dev wait --for=condition=Ready externalsecret/mobeats-kb-app --timeout=120s
+
+# Las TRES claves nuevas, SIN imprimir sus valores:
+kubectl -n mobeats-kb-dev describe secret mobeats-kb-app-secret \
   | grep -E "OIDC_CLIENT_SECRET|SESSION_TOKEN_(PRIVATE|PUBLIC)_KEY_PEM"
 ```
+
+**Son TRES claves en el Secret, no cuatro** (la versión anterior de este paso decía cuatro):
+el par RS256 son dos, más el client secret. Y se verifican por el nombre del `template:`, no
+por el `secretKey`: `googleClientSecret` / `sessionPrivateKey` / `sessionPublicKey` son alias
+de fetch que NO aparecen en el Secret. Grepear por esos alias daría cero con la sincronización
+perfecta — un falso negativo que se lee como «no sincronizó».
 
 Después desplegar el api con la imagen que ya incluye B1+B2.
 
