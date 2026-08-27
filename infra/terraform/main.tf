@@ -121,6 +121,30 @@ data "aws_secretsmanager_secret" "identity" {
   name = "${var.project}/${var.environment}/identity"
 }
 
+# google-idp-and-backend-session. Los DOS secretos que el flip del IdP agrega, con el
+# mismo tratamiento que `identity` de arriba y por las mismas razones: referenciados por
+# NOMBRE (Secrets Manager le pega un sufijo aleatorio al ARN), armados con las variables
+# (un literal `mobeats-kb/dev/...` haría que `apply:prod` apunte al secreto de DEV), y
+# creados A MANO antes del apply.
+#
+# NO los crea terraform, y eso es deliberado en los dos casos:
+#   - `google-oauth` lo emite la consola de GCP; no hay nada que generar acá.
+#   - `session-token` es el par RS256 con el que el api firma su token de sesión. Un
+#     `random_password`/`tls_private_key` dejaría la CLAVE PRIVADA en texto plano en el
+#     state, y con ella se puede firmar un token válido para cualquier usuario. Mismo
+#     razonamiento que la password de `identity`: sacarla de un literal para meterla en el
+#     state no sería una mejora.
+#
+# PRECONDICIÓN, igual que arriba: si no existen, el plan falla con "couldn't find
+# resource" antes de tocar nada. Ése es el fallo correcto.
+data "aws_secretsmanager_secret" "google_oauth" {
+  name = "${var.project}/${var.environment}/google-oauth"
+}
+
+data "aws_secretsmanager_secret" "session_token" {
+  name = "${var.project}/${var.environment}/session-token"
+}
+
 module "iam" {
   source = "./modules/iam"
 
@@ -143,5 +167,12 @@ module "iam" {
     module.data.rds_master_user_secret_arn,
     module.data.valkey_auth_secret_arn,
     data.aws_secretsmanager_secret.identity.arn,
+    # google-idp-and-backend-session: leídos por el ExternalSecret `mobeats-kb-app`
+    # (infra/secrets/40-external-secret-app.yaml) para poblar OIDC_CLIENT_SECRET y el par
+    # SESSION_TOKEN_*. Sin estas dos líneas los secretos EXISTEN y el ExternalSecret queda
+    # en SecretSyncedError por acceso denegado — el síntoma que el comentario de arriba
+    # advierte, apuntando al ExternalSecret y no al IAM.
+    data.aws_secretsmanager_secret.google_oauth.arn,
+    data.aws_secretsmanager_secret.session_token.arn,
   ]
 }

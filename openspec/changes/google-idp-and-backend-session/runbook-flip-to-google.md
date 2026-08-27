@@ -11,20 +11,54 @@ dos casos el síntoma es «el login está roto» con las dos mitades pareciendo 
 
 ## 0. Antes de empezar — tres cosas que no dependen de este repo
 
-**(a) Los dos secrets de AWS Secrets Manager NO EXISTEN todavía.** No los crea terraform ni
-el chart. Hay que crearlos a mano:
+**(a) Los dos secrets de AWS Secrets Manager, en TRES pasos y en este orden.** La primera
+versión de este runbook decía solo «crearlos a mano» y omitía los otros dos. Crear los
+secrets NO alcanza: `infra/terraform/main.tf` mantiene una **allowlist de ARNs exactos**, y
+su propio comentario advierte que un secreto ausente de esa lista deja el ExternalSecret en
+`SecretSyncedError` por acceso denegado — con el síntoma apuntando al ExternalSecret y no al
+IAM.
 
-```
-mobeats-kb/dev/google-oauth    { "client-secret": "<el de la consola de GCP>" }
-mobeats-kb/dev/session-token   { "private-key-pem": "...", "public-key-pem": "..." }
-```
-
-El par RS256 se genera local y **la privada no se commitea a ningún lado**:
+**a.1 — Crear los secrets.** Desde CloudShell, que es donde esta fase corre según
+`infra/secrets/README.md`. El par RS256 conviene generarlo AHÍ, no local: así la clave
+privada nunca sale de AWS.
 
 ```bash
+export REGION=us-east-1 PROJECT=mobeats-kb ENV=dev
+
+# Prompt oculto: el secret no entra al historial del shell.
+read -rs -p "Google client secret: " GOOGLE_SECRET; echo
+aws secretsmanager create-secret --region "$REGION" \
+  --name "$PROJECT/$ENV/google-oauth" \
+  --description "OAuth client secret del client de Google de Tekiio (dev)" \
+  --secret-string "$(jq -n --arg s "$GOOGLE_SECRET" '{"client-secret":$s}')"
+unset GOOGLE_SECRET
+
+umask 077
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out private.pem
 openssl rsa -pubout -in private.pem -out public.pem
+aws secretsmanager create-secret --region "$REGION" \
+  --name "$PROJECT/$ENV/session-token" \
+  --description "Par RS256 con el que el api firma su token de sesion (dev)" \
+  --secret-string "$(jq -n --arg priv "$(cat private.pem)" --arg pub "$(cat public.pem)" \
+      '{"private-key-pem":$priv,"public-key-pem":$pub}')"
+shred -u private.pem 2>/dev/null || rm -f private.pem
+rm -f public.pem
 ```
+
+`jq -n --arg` es lo que escapa los saltos de línea del PEM correctamente; armar ese JSON a
+mano se rompe. Y **borrar el `private.pem`**: el home de CloudShell persiste.
+
+Si alguno ya existe, `create-secret` falla con `ResourceExistsException` y **eso es
+correcto**. No sobreescribir con `put-secret-value` sin saber qué había.
+
+**a.2 — Habilitarlos en IAM.** Ya está en el repo: `infra/terraform/main.tf` tiene los dos
+`data "aws_secretsmanager_secret"` y sus dos entradas en `secret_arns`. Correr `apply:dev`.
+
+Terraform NUNCA ve los VALORES de estos secretos, solo sus ARNs, y los deriva por NOMBRE
+armado con `${var.project}/${var.environment}/...`. Por eso no hace falta —ni conviene—
+pasarle el contenido a nadie para este paso.
+
+**a.3 — Recién ahí** el ExternalSecret puede sincronizar (paso 1 de este runbook).
 
 Sin `client-secret` **ningún login funciona**, y eso está medido, no supuesto: Google
 responde `400 invalid_request / client_secret is missing` al intercambio de código.
