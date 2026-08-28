@@ -282,6 +282,31 @@ nunca de una mitad.
 
 ## Lo que este cambio ROMPE, declarado
 
+**Toda persona ya activada contra Cognito queda AFUERA hasta que se resetee su fila.**
+`users.idp_subject` guarda el `sub` del IdP con el que la fila se activó, y Google emite un
+`sub` completamente distinto. La guarda de `identity_adapter.py:113`
+—`status == "active" and idp_subject != sub`— rechaza ese login. **Este cambio NO lo resuelve:**
+no hay migración que resetee el campo, y se verificó que no está contemplado en ningún
+artefacto del cambio.
+
+El síntoma es `/login?error=invalid_token`, que la tabla del paso 3 atribuye correctamente a
+«`idp_subject` que no coincide» — pero sin la causa de migración, que es la única razón por la
+que puede pasarle a TODO el mundo a la vez y no a una persona aislada.
+
+El reset tiene que ser **UNA SOLA sentencia**, y eso no es estilo:
+
+```sql
+UPDATE users SET status = 'pending', idp_subject = NULL WHERE email = :email;
+```
+
+`users_active_requires_idp_subject` es `CHECK (status <> 'active' OR idp_subject IS NOT NULL)`,
+así que un `UPDATE users SET idp_subject = NULL` a secas sobre una fila `active` **viola la
+constraint**. Hay que bajar el `status` en el mismo statement. Después el primer login con
+Google reactiva la fila y graba el `sub` de Google (`_ACTIVATE_PENDING_SQL`).
+
+NO aplica a una fila recién creada por `60-bootstrap-admin.yaml`: nace en `pending` con
+`idp_subject` NULL, y el primer login la activa sin más. El diagnóstico más barato es
+intentar el login: si cae en `invalid_token`, es esto.
 **`NEXT_PUBLIC_DEV_AUTOLOGIN` es incompatible con el modo sesión.** Obtiene un token de
 Keycloak por password grant, salteando el endpoint de intercambio, así que el middleware lo
 rechazaría. Dejarlo apagado cuando el backend está en modo sesión.
