@@ -24,6 +24,7 @@ existentes; la columna de la izquierda es el orden real.
 | 5 | `40-external-secret-app.yaml` | `mobeats-kb-app-secret` (APP_DATABASE_URL, REDIS_URL, **IDENTITY_DATABASE_URL**). Requiere el secret `mobeats-kb/dev/identity` en Secrets Manager — ver §1 |
 | 6 | `30-migration-job.yaml` | Job `mobeats-kb-migrate`: preflight de identidad → `alembic upgrade head` → `verify` |
 | 7 | `60-bootstrap-admin.yaml` | Job `mobeats-kb-bootstrap-admin`: el PRIMER `org_admin`. Sin esto nadie puede entrar — ver §6 |
+| — | `61-reset-idp-subject.yaml` | **Sólo al migrar de IdP.** Resetea `users.idp_subject` para que el primer login con el IdP nuevo reactive cada fila. Sin esto, toda persona ya activada da `invalid_token` — ver la cabecera del manifest |
 
 ---
 

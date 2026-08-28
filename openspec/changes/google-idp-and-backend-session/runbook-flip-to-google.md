@@ -285,9 +285,15 @@ nunca de una mitad.
 **Toda persona ya activada contra Cognito queda AFUERA hasta que se resetee su fila.**
 `users.idp_subject` guarda el `sub` del IdP con el que la fila se activó, y Google emite un
 `sub` completamente distinto. La guarda de `identity_adapter.py:113`
-—`status == "active" and idp_subject != sub`— rechaza ese login. **Este cambio NO lo resuelve:**
-no hay migración que resetee el campo, y se verificó que no está contemplado en ningún
-artefacto del cambio.
+—`status == "active" and idp_subject != sub`— rechaza ese login.
+
+**El paso de datos SÍ estaba anticipado, y la versión anterior de esta nota lo negaba mal.**
+Está en los comentarios de `infra/secrets/60-bootstrap-admin.yaml` (:48-57), con el `UPDATE`
+incluido y declarándose «no está en ningún otro lado». Lo cierto es lo más acotado: no figura
+en ningún artefacto de ESTE cambio, y no había nada EJECUTABLE — sólo un comentario que había
+que encontrar. Ahora hay un Job, `infra/secrets/61-reset-idp-subject.yaml`, que descubre el
+`org_id`, aplica la sentencia única, verifica dentro de la transacción y hace rollback si el
+UPDATE no aplicó.
 
 El síntoma es `/login?error=invalid_token`, que la tabla del paso 3 atribuye correctamente a
 «`idp_subject` que no coincide» — pero sin la causa de migración, que es la única razón por la
