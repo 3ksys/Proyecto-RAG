@@ -159,6 +159,19 @@ ser un paso suelto.
   comandos. Heredoc citado o escritura directa.
 - **Revertir una mutación con `cp` desde backup, jamás `git checkout --`**: en un árbol sin
   commitear, checkout destruye trabajo no commiteado junto con la mutación.
+- **Pipear la salida de un test runner le roba su exit code.** `pytest ... | tail -8` deja como
+  estado del pipeline el de `tail`, que siempre triunfa: una corrida con `1 ERROR` reportó
+  **exit 0** y me lo creí. Leer `${PIPESTATUS[0]}`, o no pipear y redirigir a archivo. El mismo
+  pipe además **buffea todo hasta el final**, así que el archivo de salida queda en 0 bytes —
+  89 minutos sin ninguna forma de ver progreso ni de saber si el proceso está vivo.
+- **Una suite que parece colgada: correr `--durations` ANTES de concluir que murió.** Interpreté
+  un archivo de salida congelado como "proceso matado por timeout" tres veces y las tres estaba
+  equivocado: pytest estaba adentro de UN test durante 11,2 minutos
+  (`test_xlsx_memory_ceiling.py`). Lo que costó esa conclusión no fue tiempo sino **evidencia**:
+  borré tres testcontainers creyéndolos huérfanos cuando eran de la corrida VIVA, y el `ERROR`
+  que apareció ya no se pudo atribuir a nada. Se reprodujo limpio después y no reapareció, o sea
+  que era artefacto de la contaminación. **El resultado de una corrida que uno manipuló no es
+  evidencia**, ni a favor ni en contra.
 
 ## Proceso
 
