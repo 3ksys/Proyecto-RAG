@@ -614,6 +614,14 @@ async def test_get_me_reflects_database_grants_not_token_claims(
     assert body["status"] == "active"
     assert body["project_ids"] == [project_id]
     assert body["roles"] == {project_id: "analyst"}
+    # google-idp-and-backend-session: the DISPLAY source for the greeting and the
+    # user menu. It has to come from the `users` ROW, because the session token the
+    # backend signs carries no `email` at all (design D4) and its `sub` is
+    # `users.id`. Without this the frontend's display-name chain fell through to
+    # `sub` and greeted the person with an internal UUID — measured in dev on
+    # 2026-08-28, and the reason this assertion exists rather than the field being
+    # merely "nice to have".
+    assert body["email"] == email
 
 
 async def test_get_me_without_token_returns_401() -> None:
@@ -695,8 +703,16 @@ async def test_resolve_by_user_id_matches_resolve_by_email(
     assert by_id.project_ids == by_email.project_ids
     assert by_id.roles == by_email.roles
     assert by_id.org_role == by_email.org_role
+    assert by_id.email == by_email.email
     # Not an empty-vs-empty comparison — the seed grants one collection.
     assert by_id.roles, "the seeded grant should produce at least one effective role"
+    # Same non-vacuity reasoning applied to `email`, and it is not decorative: the
+    # equality assertion above passes just as happily with BOTH sides empty. `email`
+    # is the display source for GET /me and this by-id path is the one production
+    # runs on every request, so an empty value here is exactly the regression it
+    # exists to close — the UI greeting a person with their internal UUID — coming
+    # back through the door a bare equality check leaves open.
+    assert by_id.email == email
 
 
 async def test_resolve_by_user_id_rejects_unknown_id(

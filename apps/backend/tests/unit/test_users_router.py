@@ -147,6 +147,7 @@ class _OrgRoleResolver:
             status="active",
             project_ids=(),
             roles={},
+            email="users-router@test.invalid",
             org_role=self._org_role,
         )
 

@@ -428,6 +428,73 @@ describe("setSession — email and name extraction from the OIDC ID token", () =
 // Requirement: the eager rehydration at module load must not fail mute either.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// google-idp-and-backend-session: `email` for DISPLAY comes from GET /me.
+//
+// The session token the backend signs carries iss/aud/sub/jti/iat/exp and NO
+// `email` (design D4), and its `sub` is `users.id` — an internal UUID. While
+// `claims.email` was token-only, `getDisplayName(name, email, sub)` fell all the
+// way through to `sub` and the UI greeted the person with that UUID. Measured in
+// dev on 2026-08-28: "¡Hola, 0c99af28-e957-4239-aad1-ce978e878abf!".
+//
+// These tests pin the SOURCE and its PRECEDENCE, which is where the regression
+// lived — not the derivation, which `displayName.test.ts` already covers.
+// ---------------------------------------------------------------------------
+
+describe("setSession — email for display", () => {
+  it("takes email from GET /me when the session token carries none", async () => {
+    mockMe({ ...ME_ACTIVE, email: "base.conocimiento@tekiio.com.ar" });
+
+    // VALID_JWT deliberately has no `email` claim — like the real session token.
+    await store.getState().setSession(VALID_JWT);
+
+    expect(store.getState().claims?.email).toBe("base.conocimiento@tekiio.com.ar");
+  });
+
+  it("prefers GET /me over the token's own email claim", async () => {
+    // The database row is authoritative for identity; a token claim can be stale
+    // (an admin changed the address after the token was issued).
+    const tokenWithEmail = makeJwt({
+      sub: "u-1",
+      jti: "jti-xyz",
+      exp: 9999999999,
+      email: "stale@old.example",
+    });
+    mockMe({ ...ME_ACTIVE, email: "fresh@tekiio.com.ar" });
+
+    await store.getState().setSession(tokenWithEmail);
+
+    expect(store.getState().claims?.email).toBe("fresh@tekiio.com.ar");
+  });
+
+  it("falls back to the token's email when /me omits it", async () => {
+    // A new frontend against an api that predates this change, and IdP-token mode
+    // (local Keycloak), where the id_token does carry `email`.
+    const tokenWithEmail = makeJwt({
+      sub: "u-1",
+      jti: "jti-xyz",
+      exp: 9999999999,
+      email: "from.token@tekiio.com.ar",
+    });
+    mockMe(ME_ACTIVE);
+
+    await store.getState().setSession(tokenWithEmail);
+
+    expect(store.getState().claims?.email).toBe("from.token@tekiio.com.ar");
+  });
+
+  it("leaves email ABSENT rather than empty when neither source has a value", async () => {
+    // Truthiness, not presence — same finding as displayName.ts's Lote 15. An
+    // empty string here would make getDisplayName render "¡Hola, !" instead of
+    // falling through to the next priority.
+    mockMe({ ...ME_ACTIVE, email: "" });
+
+    await store.getState().setSession(VALID_JWT);
+
+    expect(store.getState().claims?.email).toBeUndefined();
+  });
+});
+
 describe("rehydrateFromSessionStorage", () => {
   it("authenticates from a valid stored token", async () => {
     mockMe(ME_ACTIVE);

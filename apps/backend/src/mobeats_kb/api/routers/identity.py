@@ -15,7 +15,11 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
-from mobeats_kb.api.middleware.auth import get_current_claims, get_current_identity_status
+from mobeats_kb.api.middleware.auth import (
+    get_current_claims,
+    get_current_identity_email,
+    get_current_identity_status,
+)
 from mobeats_kb.ports.auth_port import Claims
 
 router = APIRouter()
@@ -33,6 +37,7 @@ class MeResponse(BaseModel):
     status: str
     project_ids: list[str]
     roles: dict[str, str]
+    email: str
 
 
 @router.get(
@@ -44,10 +49,12 @@ class MeResponse(BaseModel):
 async def get_me(
     claims: Claims = Depends(get_current_claims),
     status: str = Depends(get_current_identity_status),
+    email: str = Depends(get_current_identity_email),
 ) -> MeResponse:
     return MeResponse(
         org_id=claims.org_id,
         status=status,
         project_ids=list(claims.project_ids),
         roles=dict(claims.roles),
+        email=email,
     )

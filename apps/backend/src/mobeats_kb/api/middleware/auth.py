@@ -149,6 +149,11 @@ async def get_current_claims(
     # claims.roles/project_ids. Same request.state precedent as
     # identity_status just above (a real reader, not a decorative field).
     request.state.identity_org_role = identity.org_role
+    # google-idp-and-backend-session: DISPLAY data for GET /me, read by
+    # get_current_identity_email below. Same request.state precedent as
+    # identity_status, and deliberately NOT a field on Claims — Claims is
+    # permission-bearing and this is a label for a greeting.
+    request.state.identity_email = identity.email
     return claims
 
 
@@ -178,6 +183,32 @@ def get_current_identity_status(
             headers=_WWW_AUTHENTICATE,
         )
     return str(status_value)
+
+
+def get_current_identity_email(
+    request: Request,
+    claims: Claims = Depends(get_current_claims),
+) -> str:
+    """Read the caller's own ``email`` resolved by ``get_current_claims``, for ``GET /me``.
+
+    Same shape and same reason as ``get_current_identity_status`` above, including
+    the deliberately-unused ``claims`` parameter: it is the explicit dependency edge
+    that forces ``get_current_claims`` to run — and therefore
+    ``request.state.identity_email`` to exist — before this function does.
+
+    Absent state is a 401, not an empty string. Reaching here without it means
+    ``get_current_claims`` did not run, so the caller is not authenticated; handing
+    back ``""`` would let ``GET /me`` answer 200 with no identity in it.
+    """
+    del claims
+    email_value = getattr(request.state, "identity_email", None)
+    if email_value is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers=_WWW_AUTHENTICATE,
+        )
+    return str(email_value)
 
 
 def get_current_org_role(

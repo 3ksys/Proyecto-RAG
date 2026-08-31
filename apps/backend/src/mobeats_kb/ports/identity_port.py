@@ -36,6 +36,20 @@ class ResolvedIdentity:
     'org'`` (at most one per user — ``role_grants_org_uq``), never inferred
     from the expanded ``roles``/``project_ids``. ``None`` means the caller
     holds no org-scoped grant at all (only collection-scoped ones, or none).
+
+    ``email`` is DISPLAY data with exactly one reader, ``GET /me`` — the same
+    shape as ``status``, and it lives here for the same reason: on ``Claims`` it
+    would be the "field with one reader" smell, and ``Claims`` is a
+    permission-bearing object that display data has no business joining.
+
+    It is REQUIRED, not defaulted to ``""``, and that is the point. Its whole job
+    is to be the display source the session token cannot provide: that token
+    carries iss/aud/sub/jti/iat/exp and no ``email`` (design D4), with ``sub`` =
+    ``users.id``. A default would let a resolver that forgets to populate it
+    compile and ship, and the symptom would not be an error — it is the UI
+    silently greeting a person with their internal UUID, the exact regression
+    this field exists to close (measured in dev, 2026-08-28). Required means mypy
+    names every construction site that misses it.
     """
 
     user_id: str
@@ -43,6 +57,7 @@ class ResolvedIdentity:
     status: str
     project_ids: tuple[str, ...]
     roles: dict[str, str]
+    email: str
     org_role: str | None = None
 
 

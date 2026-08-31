@@ -352,6 +352,11 @@ class _PassthroughIdentityResolver:
             status="active",
             project_ids=claims.project_ids,
             roles=claims.roles,
+            # Echo the token's own email when it has one (this double exists to pass
+            # the token straight through), otherwise a marker. `.invalid` is RFC 2606
+            # reserved, so it is unmistakable if it ever reaches an assertion.
+            email=str((getattr(claims, "raw", None) or {}).get("email", ""))
+            or "passthrough@test.invalid",
         )
 
 
@@ -377,7 +382,7 @@ class _LegacyTokenIdentityResolver:
 
         from mobeats_kb.ports.identity_port import ResolvedIdentity
 
-        del email, iat
+        del iat
         payload = raw or {}
         raw_project_ids = payload.get("project_ids") or []
         if isinstance(raw_project_ids, str):
@@ -389,6 +394,9 @@ class _LegacyTokenIdentityResolver:
             status="active",
             project_ids=tuple(str(p) for p in raw_project_ids),
             roles={str(k): str(v) for k, v in roles.items()},
+            # This double reads everything from the token, so the email it was
+            # called with is the right answer here too.
+            email=email or "legacy@test.invalid",
         )
 
 

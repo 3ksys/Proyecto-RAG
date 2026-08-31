@@ -88,6 +88,10 @@ class _FakeResolver:
             status="active",
             project_ids=("collection-1",),
             roles={"collection-1": "analyst"},
+            # The per-request path gets no email from the token — it reads it from
+            # the `users` row, which this double stands in for. `.invalid` (RFC 2606)
+            # so it is unmistakable if it ever surfaces in an assertion.
+            email="session-user@test.invalid",
             org_role=None,
         )
 

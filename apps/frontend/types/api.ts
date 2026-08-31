@@ -286,6 +286,22 @@ export interface MeResponse {
   status: string;
   project_ids: string[];
   roles: Record<string, string>;
+  /**
+   * The caller's own email, from their `users` row — the DISPLAY source for the
+   * greeting and the user menu (google-idp-and-backend-session).
+   *
+   * OPTIONAL here while the backend declares it REQUIRED, and the asymmetry is
+   * deliberate: this is a wire type, and during a rolling deploy a new frontend
+   * can reach an api that predates the field. Strict on what we emit, tolerant on
+   * what we consume. `authStore` therefore checks truthiness, never presence.
+   *
+   * Why it has to come from here at all: the session token the backend signs
+   * carries iss/aud/sub/jti/iat/exp and no `email` (design D4), and its `sub` is
+   * `users.id`. With `claims.email` sourced only from the token,
+   * `getDisplayName(name, email, sub)` fell through to `sub` and the UI greeted
+   * the person with that internal UUID — measured in dev on 2026-08-28.
+   */
+  email?: string;
 }
 
 // ---------------------------------------------------------------------------

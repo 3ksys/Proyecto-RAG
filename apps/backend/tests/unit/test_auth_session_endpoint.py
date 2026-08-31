@@ -105,6 +105,9 @@ class _FakeResolver:
             status="active",
             project_ids=("collection-1",),
             roles={"collection-1": "analyst"},
+            # Echoed, not invented: the login path resolves BY email, so the
+            # resolved identity's email is the one it was asked about.
+            email=email,
             org_role=None,
         )
 

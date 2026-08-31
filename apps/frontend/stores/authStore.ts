@@ -259,6 +259,27 @@ export function createAuthStore() {
         };
       }
 
+      // `email` is DISPLAY-ONLY (greeting, user menu), never a permission source.
+      //
+      // GET /me wins over the token, and that precedence is the fix for a measured
+      // regression: the session token the backend signs carries no `email` at all
+      // (design D4) and its `sub` is `users.id`, so once the IdP flipped to Google
+      // this claim was always absent and `getDisplayName(name, email, sub)` fell
+      // through to `sub` — the UI greeted the person with an internal UUID
+      // ("¡Hola, 0c99af28-…!", dev, 2026-08-28).
+      //
+      // The token's own claim stays as the FALLBACK, for IdP-token mode (local
+      // Keycloak, whose id_token does carry `email`) and for a new frontend against
+      // an api that predates `MeResponse.email`.
+      //
+      // TRUTHINESS, not presence — same finding as `lib/auth/displayName.ts`'s Lote
+      // 15: an empty string must fall through to the next source, otherwise the
+      // greeting renders "¡Hola, !".
+      const displayEmail =
+        (typeof me.email === "string" && me.email) ||
+        (typeof decoded.email === "string" && decoded.email) ||
+        undefined;
+
       const claims: Claims = {
         sub: decoded.sub as string,
         org_id: me.org_id,
@@ -266,8 +287,11 @@ export function createAuthStore() {
         roles: { ...me.roles },
         jti: decoded.jti as string,
         exp: decoded.exp as number,
-        // OIDC profile scope — optional, must not fail validation when absent
-        ...(typeof decoded.email === "string" ? { email: decoded.email } : {}),
+        ...(displayEmail ? { email: displayEmail } : {}),
+        // `name` has no database counterpart yet: `users.display_name` exists but is
+        // NOT in `mobeats_identity`'s column GRANT, so exposing it needs a migration
+        // (deferred to the next migration-bearing cycle). Token-only until then,
+        // which means absent under Google.
         ...(typeof decoded.name === "string" ? { name: decoded.name } : {}),
       };
 
