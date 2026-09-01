@@ -118,7 +118,10 @@ async def test_bootstrap_cli_creates_first_admin_pending_with_org_grant(
 
         grant_row = (
             await conn.execute(
-                sa.text("SELECT role, scope_type, granted_by FROM role_grants WHERE user_id = :id"),
+                sa.text(
+                    "SELECT role, scope_type, granted_by, granted_via "
+                    "FROM role_grants WHERE user_id = :id"
+                ),
                 {"id": user_row.id},
             )
         ).first()
@@ -126,6 +129,20 @@ async def test_bootstrap_cli_creates_first_admin_pending_with_org_grant(
         assert grant_row.role == "org_admin"
         assert grant_row.scope_type == "org"
         assert grant_row.granted_by is None
+        # `granted_via` — added because `sdd-verify` found the fix that introduced it
+        # (commit d773e21) had NO test pinning it: this test passed identically before
+        # and after, so a silent regression to the column DEFAULT would have gone
+        # unnoticed. The column's whole purpose is letting someone later find exactly
+        # the auto-created grants without touching admin-made ones, so a provenance
+        # value nothing asserts is a provenance value nothing protects.
+        #
+        # It must be 'bootstrap' and NOT the DEFAULT 'admin': this writer is the
+        # bootstrap CLI, and labelling its grant as admin-made is precisely the
+        # mislabel the column exists to prevent.
+        assert grant_row.granted_via == "bootstrap", (
+            "the bootstrap CLI must label its own grant 'bootstrap', not fall through to "
+            f"the column DEFAULT 'admin' (got {grant_row.granted_via!r})"
+        )
     await engine.dispose()
 
 
