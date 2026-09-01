@@ -118,3 +118,67 @@ def test_self_service_requires_session_auth_enabled(monkeypatch: pytest.MonkeyPa
             Settings()
     finally:
         _clear_settings_cache()
+
+
+def test_a_fully_valid_self_service_configuration_boots(monkeypatch: pytest.MonkeyPatch) -> None:
+    """THE positive control for this file (RELY-004). Without it, nothing here fails.
+
+    The four tests above all assert REFUSALS. A clause that was too strict — an
+    inverted condition, a precondition that can never be satisfied, a typo in a
+    comparison — would make self-service impossible to enable in ANY
+    configuration and every one of them would still pass. The feature would be
+    dead on arrival and this file would report success, which is precisely the
+    shape of the "test that cannot fail" this change's 4R found elsewhere.
+
+    So: all four of design D1's preconditions satisfied at once, and the gate is
+    expected to be OPEN — `self_service_org_id` readable, `session_auth_enabled`
+    true. Same discipline as `test_nothing_configured_boots` in
+    `test_settings_session_token.py`, which that file's docstring calls its
+    positive control for the same reason.
+
+    The signer values are the ones `test_settings_session_token.py` already
+    proves are a coherent set; a REAL RSA pair is required because the boot
+    validator parses the key material and requires the two halves to correspond.
+    """
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private_pem = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    public_pem = (
+        key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("ascii")
+    )
+
+    monkeypatch.setenv("SELF_SERVICE_ORG_ID", _VALID_ORG_ID)
+    monkeypatch.setenv("GOOGLE_WORKSPACE_HD", _HD)
+    monkeypatch.setenv("OIDC_ISSUER", _GOOGLE_ISSUER)
+    monkeypatch.setenv("SESSION_TOKEN_PRIVATE_KEY_PEM", private_pem)
+    monkeypatch.setenv("SESSION_TOKEN_PUBLIC_KEY_PEM", public_pem)
+    monkeypatch.setenv("SESSION_TOKEN_ISSUER", "https://api.kb.test")
+    monkeypatch.setenv("SESSION_TOKEN_AUDIENCE", "mobeats-kb-api")
+    monkeypatch.setenv("SESSION_TOKEN_KID", "kid-current")
+    monkeypatch.setenv("OIDC_TOKEN_ENDPOINT", "https://oauth2.provider.test/token")
+    monkeypatch.setenv("OIDC_CLIENT_SECRET", "test-client-secret-never-real")
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        settings = Settings()
+        assert settings.self_service_org_id == _VALID_ORG_ID
+        assert settings.google_workspace_hd == _HD
+        # The gate the adapter's feature check reads: non-empty means ON.
+        assert settings.self_service_org_id.strip() != ""
+        # The precondition whose absence the test above proves is refused.
+        assert settings.session_auth_enabled is True
+    finally:
+        _clear_settings_cache()

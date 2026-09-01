@@ -635,13 +635,21 @@ async def test_verify_still_accepts_a_token_signed_with_the_current_key(
 
 @pytest.mark.asyncio
 async def test_verify_rejects_an_unknown_kid(
-    adapter: RS256SessionTokenAdapter,
+    adapter: RS256SessionTokenAdapter, rsa_keypair: RSAKeyPair
 ) -> None:
     """A kid outside the trusted set is rejected — NEVER tried against another key.
 
     Trying the other configured key(s) anyway would make `kid` decorative and the
     accepted-key set a property of configuration rather than of the token — the
     "documented control that does nothing" class this repo already shipped once.
+
+    SIGNED WITH THE CURRENT KEY, and that is the whole test (RELY-005). This used
+    to sign with `PREVIOUS_PRIVATE_PEM` against a single-key adapter, so the
+    signature failed no matter what the `kid` guard did: the rejection was
+    guaranteed by the wrong key, and the test could not tell a working guard from
+    a deleted one. Signing with the key the adapter DOES trust and stamping a kid
+    it does not means the only possible reason to reject is the kid — remove the
+    guard and this token verifies.
     """
     now = int(time.time())
     token = jwt.encode(
@@ -653,13 +661,45 @@ async def test_verify_rejects_an_unknown_kid(
             "iat": now,
             "exp": now + 3600,
         },
-        PREVIOUS_PRIVATE_PEM,
+        rsa_keypair.private_pem,
         algorithm="RS256",
         headers={"kid": "not-in-the-trusted-set"},
     )
 
     with pytest.raises(AuthenticationError):
         await adapter.verify_token(token)
+
+
+@pytest.mark.asyncio
+async def test_verify_rejects_an_unknown_kid_even_when_another_trusted_key_would_verify(
+    adapter_with_previous_key: RS256SessionTokenAdapter,
+) -> None:
+    """The multi-key half of the same property: the kid DECIDES, config does not.
+
+    Two keys are trusted here and the token is signed with one of them — the
+    PREVIOUS key, whose real kid the adapter would accept — but stamped with a kid
+    that is in neither entry. An implementation that iterated the trusted map
+    instead of looking the kid up would verify this token successfully. So this is
+    the case that separates "the kid selects the key" from "the kid is checked
+    after a key was found that works".
+    """
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "iss": ISSUER,
+            "aud": AUDIENCE,
+            "sub": USER_ID,
+            "jti": "unknown-kid-with-valid-signature",
+            "iat": now,
+            "exp": now + 3600,
+        },
+        PREVIOUS_PRIVATE_PEM,
+        algorithm="RS256",
+        headers={"kid": "not-in-the-trusted-set"},
+    )
+
+    with pytest.raises(AuthenticationError):
+        await adapter_with_previous_key.verify_token(token)
 
 
 @pytest.mark.asyncio
