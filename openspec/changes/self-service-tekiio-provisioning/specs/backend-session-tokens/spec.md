@@ -79,8 +79,14 @@ correspondencia.)
 
 `Settings` MUST rechazar el arranque del proceso cuando la configuración del firmante de sesión
 esté PARCIALMENTE presente: clave privada sin pública, claves sin `iss`/`aud`/`kid`, o un valor que
-no tenga forma de bloque PEM. La ausencia TOTAL MUST ser legal, porque el adaptador se embarca sin
-cablear.
+no tenga forma de bloque PEM. La ausencia TOTAL MUST ser legal, y la razón VIGENTE es el modo
+IdP previo al flip: mientras `session_auth_enabled` es false el middleware valida el token del
+propio IdP y este firmante no se consulta nunca, así que un conjunto `SESSION_TOKEN_*` vacío es un
+estado de despliegue real, no uno a medio terminar.
+
+(La justificación anterior —"el adaptador se embarca sin cablear"— quedó RETRACTADA:
+`session_token_adapter.py:15-18` deja registrado que sí está cableado. Se corrige acá porque un
+MUST cuya razón declarada caducó invita al próximo lector a borrar el MUST.)
 
 La clave anterior (`session_token_public_key_pem_previous` + `session_token_kid_previous`) MUST
 ser un par opcional pero coherente entre sí: configurar una mitad sin la otra MUST rechazar el

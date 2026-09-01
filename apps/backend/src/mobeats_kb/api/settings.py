@@ -1032,8 +1032,15 @@ class Settings(BaseSettings):
 
         Same fail-closed-at-boot shape as
         ``_require_google_workspace_hd_when_google_is_the_issuer`` above, applied to
-        a different gap. Nothing configured is legal (B1 ships the adapter unwired
-        — see the field comments). What is not legal is a subset: a private key
+        a different gap. Nothing configured is legal, and the LIVE reason is
+        pre-flip IdP mode: while `session_auth_enabled` is false the middleware
+        validates the IdP's own token and this signer is never consulted, so an
+        empty set of `SESSION_TOKEN_*` is a real deployment state, not a
+        half-finished one. (The older justification — "B1 ships the adapter
+        unwired" — has been RETRACTED: `session_token_adapter.py:15-18` records
+        that the adapter IS wired now. A MUST whose stated reason expired invites
+        the next reader to delete the MUST.) What is not legal is a subset: a
+        private key
         with no public key, keys with no issuer/audience/kid, or a value that is
         not PEM-shaped at all. Every one of those constructs happily and then fails
         on the FIRST login attempt, where the operator sees a broken login and no
@@ -1045,11 +1052,21 @@ class Settings(BaseSettings):
         kid fails exactly like one configured without an issuer, just one request
         later (the first one that hits ``verify_token``, not the first login).
 
-        The PEM check is deliberately a SHAPE check, not a parse: parsing key
-        material would put a ``cryptography`` dependency in ``api/``, and the
-        hexagonal boundary keeps crypto in ``infrastructure/`` (import-linter
-        enforces it for ``jose``). Shape is enough for the realistic error — a
-        blank, truncated, or wrong env var.
+        The PEM check HERE is deliberately a SHAPE check, not a parse, and the
+        reason is NOT a dependency boundary. That claim used to sit in this
+        docstring; the same class refutes it 130 lines below
+        (``_require_corresponding_key_pair``: import-linter's contracts constrain
+        ``domain``/``application``/``ports``/``rag``, NOT ``api``), and two of this
+        class's own validators import ``cryptography`` anyway. Leaving both
+        accounts standing meant one class carried two contradictory explanations
+        of a single constraint.
+
+        The real reason is division of labour: this validator answers "is every
+        piece PRESENT", which a shape check answers completely for the realistic
+        error (a blank, truncated, or wrong env var). Whether the material PARSES
+        and whether the two halves CORRESPOND are separate questions, and they are
+        genuinely checked — by ``_require_corresponding_key_pair`` and by the
+        previous-key validator, both of which do parse.
         """
         parts = {
             "SESSION_TOKEN_PRIVATE_KEY_PEM": (
