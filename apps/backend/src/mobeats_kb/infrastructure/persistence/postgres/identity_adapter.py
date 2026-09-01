@@ -497,16 +497,42 @@ class PostgresIdentityAdapter(IdentityResolverPort):
     async def _lookup_by_id(self, user_id: str) -> tuple[str, str, str, datetime | None, str]:
         """Per-request read as ``mobeats_identity``, no GUC set — mirrors ``_lookup``.
 
-        A malformed id is a rejection, not a 500: ``users.id`` is a uuid column, so a
-        ``sub`` that is not a uuid makes Postgres raise on the cast. That can only
-        reach here from a token WE signed, so it means either a bug on our side or a
-        forged token, and both belong on the 401 path.
+        A malformed id is a rejection, not a 500, and the parse happens HERE, in
+        Python, BEFORE the query. That ordering is the whole point.
+
+        This used to wrap the session in ``except DBAPIError`` and re-raise
+        ``IdentityResolutionError("user id is not a valid identifier")``.
+        ``OperationalError``, ``InterfaceError`` and ``ProgrammingError`` are all
+        ``DBAPIError`` subclasses, so — measured against this driver, not assumed —
+        a statement timeout (57014), a connection terminated mid-statement (08003,
+        a failover) and an insufficient privilege all took that branch. On a path
+        that runs on EVERY authenticated request, that turned a degraded database
+        into a mass 401: the frontend clears the session on a 401, so the whole
+        user base is logged out, while the 5xx rate an alert keys on stays flat and
+        the only log line names a malformed identifier — pointing the responder at
+        the token instead of the database.
+
+        (Only a STATEMENT failure reached that handler. A connect failure —
+        refused, bad password, unknown database — surfaces as the raw asyncpg
+        exception, which SQLAlchemy never wraps as a ``DBAPIError``, so it already
+        propagated. The silent class was the degraded one, which is the harder one
+        to diagnose.)
+
+        Parsing first removes the ambiguity instead of trying to classify it after
+        the fact: a malformed ``sub`` never reaches the database, and a database
+        failure has nothing to be confused with. The NORMALISED uuid is what goes
+        to the query — ``uuid.UUID`` accepts spellings Postgres does not (braces,
+        the ``urn:uuid:`` prefix), and passing the raw string through would send
+        one of those straight back into the cast error this guard exists to
+        prevent.
         """
         try:
-            async with self._identity_sessionmaker() as session:
-                row = (await session.execute(_LOOKUP_BY_ID_SQL, {"id": user_id})).first()
-        except DBAPIError as exc:
+            normalised_id = str(uuid.UUID(user_id))
+        except (ValueError, TypeError, AttributeError) as exc:
             raise IdentityResolutionError("user id is not a valid identifier") from exc
+
+        async with self._identity_sessionmaker() as session:
+            row = (await session.execute(_LOOKUP_BY_ID_SQL, {"id": normalised_id})).first()
         if row is None:
             raise IdentityResolutionError(
                 "no user for this id", code=IdentityResolutionError.CODE_UNKNOWN_USER

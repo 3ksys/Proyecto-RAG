@@ -987,6 +987,84 @@ async def test_resolve_by_user_id_rejects_a_malformed_id_with_401_not_500(
         await adapter.resolve_by_user_id(user_id="not-a-uuid", iat=_FRESH_IAT)
 
 
+def _adapter_on_a_schemaless_database(
+    identity_engine_url: str, app_sessionmaker: async_sessionmaker[AsyncSession]
+) -> tuple[PostgresIdentityAdapter, Any]:
+    """An adapter whose identity connection REACHES a database that has no ``users``.
+
+    The maintenance database on the same container: the connection succeeds (so
+    this is NOT a connect-time failure, which asyncpg raises unwrapped and
+    SQLAlchemy never turns into a ``DBAPIError``), and the lookup SELECT then
+    fails server-side with 42P01 ``undefined_table``. That is the shape of every
+    degraded-database failure that DOES reach the adapter's exception handling:
+    a statement error on a live connection.
+    """
+    from sqlalchemy.ext.asyncio import async_sessionmaker as make_sessionmaker
+
+    schemaless_url = identity_engine_url.rsplit("/", 1)[0] + "/postgres"
+    engine = create_async_engine(schemaless_url, poolclass=sa.pool.NullPool)
+    adapter = PostgresIdentityAdapter(
+        identity_sessionmaker=make_sessionmaker(engine, expire_on_commit=False),
+        app_sessionmaker=app_sessionmaker,
+    )
+    return adapter, engine
+
+
+async def test_a_database_failure_on_the_per_request_lookup_is_not_a_401(
+    identity_engine_url: str,
+    app_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    """A failing query is a 5xx. Only a malformed identifier is a 401.
+
+    `_lookup_by_id` used to wrap the whole session in `except DBAPIError` and
+    re-raise `IdentityResolutionError("user id is not a valid identifier")`.
+    Measured against this driver: a statement timeout (57014), a connection
+    terminated mid-statement (08003, i.e. a failover) and an insufficient
+    privilege all arrive as `DBAPIError` — so all of them became a 401 whose
+    only log line blamed the token.
+
+    What that costs on THIS path: `resolve_by_user_id` runs on EVERY
+    authenticated request, and the frontend clears the session on a 401. A
+    degraded database therefore logged out the entire user base while
+    `/health` (no DB probe) kept the pods Ready and the 5xx rate stayed flat.
+
+    The fix is not a better classification after the fact — it is parsing the
+    uuid in Python BEFORE the query, so the malformed case never needs the
+    database and the database's own failures have nothing to be confused with.
+    """
+    from sqlalchemy.exc import DBAPIError
+
+    adapter, engine = _adapter_on_a_schemaless_database(identity_engine_url, app_sessionmaker)
+    try:
+        with pytest.raises(DBAPIError) as excinfo:
+            await adapter.resolve_by_user_id(user_id=str(uuid.uuid4()), iat=_FRESH_IAT)
+        # 42P01 = undefined_table. Pinning it proves the failure reached the
+        # caller as the DATABASE error it is, not as a rejection.
+        assert getattr(excinfo.value.orig, "sqlstate", None) == "42P01"
+    finally:
+        await engine.dispose()
+
+
+async def test_a_malformed_user_id_is_rejected_without_querying_the_database(
+    identity_engine_url: str,
+    app_sessionmaker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The uuid parse happens BEFORE the query — observable, not asserted by comment.
+
+    Same adapter as the test above, pointed at a database where the lookup
+    SELECT cannot succeed. If the malformed id still produces
+    `IdentityResolutionError` rather than 42P01, the only possible explanation
+    is that no query ran. That is what makes "a malformed `sub` never touches
+    the database" a checked property instead of a claim in a docstring.
+    """
+    adapter, engine = _adapter_on_a_schemaless_database(identity_engine_url, app_sessionmaker)
+    try:
+        with pytest.raises(IdentityResolutionError):
+            await adapter.resolve_by_user_id(user_id="not-a-uuid", iat=_FRESH_IAT)
+    finally:
+        await engine.dispose()
+
+
 # ---------------------------------------------------------------------------
 # self-service-tekiio-provisioning D1-D3: auto-provisioning on first login.
 #
