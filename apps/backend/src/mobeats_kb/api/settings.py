@@ -990,6 +990,14 @@ class Settings(BaseSettings):
         key is configured — precisely the failure this change exists to close
         (proposal Risk #1). Shape is still checked, same as any other configured
         public key.
+
+        KNOWN GAP, flagged rather than silently resolved (tasks.md 6.4): design D4
+        #9 also calls for refusing a ``public_previous`` that is the SAME key as
+        ``public`` (DER-normalized comparison). NOT implemented here: that check
+        needs the previous key PARSED, and the spec's MODIFIED requirement for
+        this same field states the previous key ``MUST validarse solo por forma
+        de PEM`` — shape only. Design and spec disagree on this one point;
+        resolving it either way is a spec/design decision, not an apply-phase one.
         """
         previous_public = self.session_token_public_key_pem_previous.strip()
         previous_kid = self.session_token_kid_previous.strip()
