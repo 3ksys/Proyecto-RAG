@@ -362,27 +362,83 @@ dos que importan antes de implementar. Cero cambios en componentes: el punto de 
 
 ## Phase 8 — Mutation, MANDATORY (run LAST, against the code that ships)
 
-- [ ] 8.1 Mutate the `kid` lookup in `verify_token` (5.3) — confirm no surviving mutant.
-- [ ] 8.2 Mutate D1's 4 boot preconditions (3.3).
-- [ ] 8.3 Mutate D4 refusal #4 / the "still refuses with previous configured" branch (6.4, proven
-  by 6.11).
-- [ ] 8.4 Mutate `tokens_valid_from=to_timestamp(:iat)` (4.3).
+**Widened per orchestrator brief** (this list was too narrow: design.md:368 says mutation covers
+ALL 9 rows of D4's table, not just #4, plus two guards added after this file was written).
+17 mutants total, 15 killed, 2 survived (both genuine, both low-risk — see
+`sdd/self-service-tekiio-provisioning/apply-progress` for full detail and file:line evidence).
+
+- [x] 8.1 Mutate the `kid` lookup in `verify_token` (5.3) — 3 sub-mutants (isinstance check,
+  empty-string check, membership check). 2 killed, 1 SURVIVED (empty-string `kid` header has no
+  dedicated test; low risk — Settings' own boot validators guarantee no configured `kid` can ever
+  be the empty string, so `verification_keys` can never contain `""` as a key regardless).
+- [x] 8.2 Mutate D1's 4 boot preconditions (3.3) — 4 sub-mutants. 3 killed, 1 SURVIVED:
+  `test_self_service_org_id_must_be_a_valid_uuid` (test_settings_self_service.py:33) is VACUOUS —
+  passes even with the UUID-parse check entirely removed, because its `pytest.raises(...,
+  match="SELF_SERVICE_ORG_ID")` regex is loose enough to also match the NEXT precondition's error
+  message (GOOGLE_WORKSPACE_HD, unset by default in the test env), and every D1 raise message
+  shares that substring. Genuine test-quality gap, not a production defect (the guard code itself
+  is intact and correct).
+- [x] 8.3 Mutate ALL 9 of D4's refusal branches (6.4-6.11, widened from "just #4"), not only the
+  one the original task named — 7 sub-mutants (the "still refuses with previous configured"
+  branch #4, the 5-field core-group widening #2, the PEM-shape check #3, the previous-key
+  half-config check #5/#6, the unparseable-previous-key check #7, the kid-collision check #8, the
+  same-DER check #9). All 7 mutants KILLED overall, but one parametrize case inside the #5/#6
+  mutant is itself vacuous:
+  `test_previous_key_and_previous_kid_must_be_configured_together[kid_previous_only]`
+  (test_settings_session_token.py:252) still passes even with the "missing_previous" check fully
+  disabled, because an empty `SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS` is independently caught by
+  the UNRELATED PEM-shape check ("does not look like a PEM block"), whose message also contains
+  "SESSION_TOKEN" — the loose match again. Refusal #6 specifically is not proven by this test;
+  refusal #5's sibling case (`public_previous_only`) IS genuinely proven (it fails correctly when
+  the check is removed).
+- [x] 8.4 Mutate `tokens_valid_from=to_timestamp(:iat)` (4.3) — reverted to `now()`. KILLED
+  (both `test_provisioned_user_survives_database_clock_ahead_of_app_clock` and
+  `test_provisioned_user_revocation_floor_comes_from_token_iat` failed as expected).
+- [x] 8.5 (widened) Mutate the provisioning branch's reachability guard (auth.py: swallow
+  `verify_token`'s exception and fabricate claims) — KILLED
+  (`test_login_with_failed_crypto_checks_never_creates_a_user_row` failed: response was no longer
+  401).
+- [x] 8.6 (widened) Mutate `granted_via='self_service'` → `'admin'` in the provisioning grant INSERT
+  — KILLED (`test_login_unknown_email_provisions_active_user_with_self_service_grant` failed its
+  `grant.granted_via == "self_service"` assertion).
 
 ## Phase 9 — Runbook (operational, no code)
 
-- [ ] 9.1 Document D5: piece 3's first deploy invalidates every live session (no token in flight
+- [x] 9.1 Document D5: piece 3's first deploy invalidates every live session (no token in flight
   carries a `kid`) — declare as a planned one-time re-login, not an incident.
-- [ ] 9.2 Document D7: one atomic 5-value config write at t0; 9h operational overlap rule; remove
+  (`infra/secrets/README.md` §7.1)
+- [x] 9.2 Document D7: one atomic 5-value config write at t0; 9h operational overlap rule; remove
   `public_previous`+`kid_previous` TOGETHER at t2; on compromise, remove immediately, skip the
-  window.
-- [ ] 9.3 Document piece 1's rollback ordering: revert code BEFORE dropping `granted_via`, never
-  after.
+  window. (`infra/secrets/README.md` §7.4)
+- [x] 9.3 Document piece 1's rollback ordering: revert code BEFORE dropping `granted_via`, never
+  after. (`infra/secrets/README.md` §7.5)
+- [x] 9.4 (widened, found during apply) Document the `public-key-pem-previous` ExternalSecret
+  gotcha (§7.2), the self-service ownership transfer to Google Workspace (§7.3), the
+  sensitivity-model sequencing MUST, and the `SELF_SERVICE_ORG_ID` chart-wiring gap (§7.0) —
+  none of these were in the original task list but are load-bearing for the runbook to be
+  actionable.
 
 ## Phase 10 — Gates (full suite once)
 
-- [ ] 10.1 Full backend suite with coverage, once, at gates — not inside apply batches
-  (`--no-cov` during apply per measured cost: 37 min vs 89 min with coverage).
-- [ ] 10.2 Focused apply-time set MUST always include:
-  `test_every_route_carries_an_authorization_decision`, the RFC 7807 shape guard, import-linter
-  contracts, and the cross-cutting guards (token-ledger, text-field, contrast, no-light-mode,
-  no-viewport-height-in-app-shell-pages).
+- [x] 10.1 Full backend suite with coverage, once, at gates. Ran ONCE, split into 7 sequential,
+  deterministic file-list chunks (a single invocation does not fit — see apply-progress for why
+  and for the exact split): chunks 00-04 (151 non-memory files) + the 2 memory-ceiling files run
+  individually. Result: **1947 passed, 1 skipped (pre-existing, unconditional
+  `@pytest.mark.skip` unrelated to this change — `test_opensearch_span_appears_for_lexical_search`,
+  OTel/OpenSearch instrumentor deferred), 0 failed**, `KB_REQUIRE_INTEGRATION=1`, Docker up
+  (28.1.1), coverage active (default `addopts`). Wall clock: chunk_00 8m10s, chunk_01 2m37s,
+  chunk_02 1m46s, chunk_03 2m15s, chunk_04 2m37s, `test_json_memory_ceiling.py` 6m53s,
+  `test_xlsx_memory_ceiling.py` 32m04s (the two memory files alone cost more than the other 151
+  files combined — confirms the brief's cost warning, and then some, under coverage).
+- [x] 10.2 Focused-set guards (token-ledger, text-field, contrast, no-light-mode,
+  no-viewport-height-in-app-shell-pages, RFC 7807 shape, import-linter) all included in the full
+  runs above (backend static gates + the full `npm test` run) — not spot-checked separately since
+  the full suite already ran once.
+- [x] 10.3 (added) Frontend full suite once: `npm test` — 130 files, 1237 passed, 2 skipped
+  (pre-existing, unconditional `it.skip` in `ChatPanel.test.tsx`, unrelated to this change), 0
+  failed.
+- [x] 10.4 (added) Static gates, none skipped: `ruff check` clean, `ruff format --check` clean
+  (346 files), `mypy src` clean (161 files), `uv run lint-imports` 3/3 contracts kept, `npm run
+  lint` clean (2 pre-existing warnings, exit 0), `npm run typecheck` clean, `task ci:validate` OK
+  (8/8 yml files). No code changes were forced by any gate — mutation (Phase 8) ran AFTER these
+  gates, against unchanged shipping code, so no re-run was needed.

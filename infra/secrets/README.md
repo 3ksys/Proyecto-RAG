@@ -413,3 +413,135 @@ UPDATE users SET idp_subject = NULL, status = 'pending', activated_at = NULL;
 ```
 
 El primer login por Google reactiva a cada persona con su `sub` de Google — el mismo camino de D6.
+
+## 7. `self-service-tekiio-provisioning` — kid, rotación de firma y auto-aprovisionamiento
+
+**MUST antes de tocar cualquier valor de esta sección**: el grant `viewer`/`org` que el
+aprovisionamiento self-service otorga es seguro **solo mientras ninguna collection tenga
+contenido restringido** — hoy no existe un concepto de sensibilidad/área en el schema, así que
+`viewer` en `scope_type='org'` expande dinámicamente a TODA collection que exista
+(`identity_adapter.py:66-74`). El modelo de sensibilidad/áreas **tiene que estar en producción
+ANTES** de ingerir el primer material restringido bajo esta estructura. Si el contenido llega
+primero, cada usuario auto-aprovisionado lo lee desde su primer request, sin señal ni auditoría
+que lo distinga (`proposal.md:18-20`, `design.md:391`). No es un paso operativo de este runbook —
+es la condición que hace aceptable correr los pasos de abajo.
+
+### 7.0 Antes de tocar nada: `SELF_SERVICE_ORG_ID` no tiene wiring en el chart todavía
+
+Verificado (`grep -rn selfServiceOrgId charts/mobeats-kb/` → cero resultados): ni
+`charts/mobeats-kb/templates/configmaps.yaml` ni `values-dev.yaml` tienen una entrada para
+`SELF_SERVICE_ORG_ID`. El pod recibe env vars **solo** vía `envFrom: configMapRef`
+(`api-deployment.yaml:56-62`), así que hoy no hay forma de setear esta variable con un
+`helm upgrade` — el feature gate existe en el código (`settings.py:109`) pero está inalcanzable
+desde el chart. Esto también afecta a la palanca de rollback: "limpiar `SELF_SERVICE_ORG_ID` en
+el ConfigMap" (design.md, tabla de Rollback) asume una entrada que todavía no existe.
+**Antes de habilitar self-service en cualquier entorno**, agregar `SELF_SERVICE_ORG_ID` a
+`configmaps.yaml` (mismo patrón que `SESSION_TOKEN_KID`, `:217`) y a `values-dev.yaml`, default
+vacío. Sin ese paso de chart, todo lo que sigue en esta sección queda documentado pero
+inejecutable.
+
+### 7.1 El primer deploy invalida TODAS las sesiones vivas — una vez, a propósito
+
+Ningún token en circulación hoy trae `kid`: `issue()` firma sin `headers=` desde antes de este
+cambio, así que `header.get("kid")` es `None` para toda sesión abierta. La verificación por `kid`
+rechaza un `kid` ausente como **rechazo duro**, nunca como fallback a la clave actual (D6). El
+resultado: en el momento exacto del deploy de este cambio, **cada sesión activa deja de
+verificar y su dueño tiene que volver a loguearse una vez**.
+
+**Esto es un paso planeado, no un incidente.** Declarar lo siguiente ANTES del deploy, para que
+quien mire los logs esa tarde no lo lea como una caída:
+- Es esperado que aparezcan rechazos `401` con `kid ausente` inmediatamente después del rollout.
+- Un solo click de Google por persona restaura la sesión; no requiere ninguna acción de soporte.
+- El momento es deliberado: hoy la base de usuarios son un puñado de filas creadas a mano por un
+  admin. Una vez que el auto-aprovisionamiento self-service (§7.3) esté activo, la misma
+  invalidación forzada alcanzaría a **todo** Tekiio en simultáneo — pagar este costo ahora, en su
+  mínimo histórico, es la razón por la que D5 lo elige así (`design.md:230-246`).
+
+### 7.2 La property `public-key-pem-previous` tiene que existir en Secrets Manager ANTES de aplicar el ExternalSecret — aunque sea vacía
+
+Ya está documentado inline en el propio manifiesto
+(`infra/secrets/40-external-secret-app.yaml`, comentario sobre `sessionPreviousPublicKey`), pero
+quedó sin actionar en el runbook — corregido acá:
+
+```bash
+# Verificar que la property existe (no hace falta que tenga valor):
+aws secretsmanager get-secret-value --secret-id mobeats-kb/dev/session-token --region us-east-1 \
+  --query SecretString --output text | python3 -c "import json,sys; d=json.load(sys.stdin); \
+  print('OK' if 'public-key-pem-previous' in d else 'FALTA public-key-pem-previous')"
+
+# Si falta, agregarla vacía (estado legal sin rotación en curso):
+aws secretsmanager get-secret-value --secret-id mobeats-kb/dev/session-token --region us-east-1 \
+  --query SecretString --output text > /tmp/session-token.json
+python3 -c "import json; d=json.load(open('/tmp/session-token.json')); \
+  d.setdefault('public-key-pem-previous', ''); json.dump(d, open('/tmp/session-token.json','w'))"
+aws secretsmanager put-secret-value --secret-id mobeats-kb/dev/session-token --region us-east-1 \
+  --secret-string file:///tmp/session-token.json
+rm /tmp/session-token.json   # no dejar el material en disco
+```
+
+**Por qué esto importa más de lo que parece**: si la property falta, External Secrets no falla
+solo esa entrada — falla la sincronización de **TODO el target** `mobeats-kb-app-secret`, incluidas
+las tres URLs de base de datos. El síntoma en `kubectl describe externalsecret mobeats-kb-app`
+apunta al ExternalSecret; la causa real es la property ausente en Secrets Manager. Es la misma
+clase de fallo que la Fase D3 ya documenta para el ExternalSecret de Postgres (§3 de este mismo
+archivo): el síntoma señala al recurso de Kubernetes, no a la causa en Secrets Manager.
+
+### 7.3 El self-service cambia quién puede entrar — y quién lo desactiva
+
+Hasta este cambio, entrar requería que un admin creara la fila y el grant de cada usuario
+(`bootstrap_admin.py` / `POST /users`). Con `SELF_SERVICE_ORG_ID` configurado (y §7.0 resuelto),
+**cualquier cuenta de Google Workspace del dominio configurado en `googleWorkspaceHd`
+(`tekiio.com.ar` en dev) se auto-aprovisiona en su primer login** como `status='active'`, con un
+grant `scope_type='org'` `role='viewer'` `granted_via='self_service'`.
+
+Esto mueve el control de acceso: **desaprovisionar deja de ser un paso de este repo y pasa a ser
+trabajo de Google Workspace** (deshabilitar la cuenta ahí saca a la persona en su próximo intento
+de login) — o, si hace falta cortar el acceso sin tocar Workspace,
+`UPDATE users SET status = 'inactive' WHERE email = '<email>'` corta el acceso en la siguiente
+verificación de `resolve()` sin esperar la expiración del token (8 h).
+
+### 7.4 Secuencia de rotación del par RS256 (D7)
+
+TTL de sesión: 28800 s = 8 h. Leeway: 30 s.
+
+| Momento | Acción |
+|---|---|
+| `t0` | UNA escritura atómica de los cinco valores juntos: `private=NUEVA`, `public=NUEVA`, `kid=NUEVO`, `public_previous=VIEJA`, `kid_previous=VIEJO` → un solo `helm upgrade` (API + ConfigMap + refresh del ExternalSecret) |
+| `t0`+ | Rollout en curso: los pods nuevos firman con `kid=NUEVO`; los pods viejos siguen firmando con `kid=VIEJO` hasta que dejan de sivir tráfico |
+| `t1` | Rollout **completo** (no el inicio) — el último pod viejo firma el último token con el `kid` viejo cuando termina de drenar |
+| `t1` + 8 h + 30 s | Ventana mínima segura para retirar la clave anterior. Regla operativa: **9 horas** |
+| `t2` | Retirar `public_previous` **y** `kid_previous` JUNTOS (validador D4 #5/#6 exige "los dos o ninguno") → segundo `helm upgrade` |
+
+**La trampa que hay que declarar antes de tocar Secrets Manager**: el par actual tiene que
+corresponderse (D4 #4), así que la clave privada nueva NUNCA se escribe sin la pública nueva en
+la MISMA escritura. Un operador que actualiza Secrets Manager en dos pasos separados se encuentra
+con el pod rechazando el arranque — eso es el validador funcionando, no un bug.
+
+**Un `kid` ausente o desconocido es un RECHAZO, nunca un fallback a la clave actual.** No existe
+una ruta de "probar todas las claves configuradas" — el `kid` decide, no la config.
+
+**El solapamiento es una comodidad, nunca una extensión "por las dudas".** Mientras dure, una
+clave anterior filtrada sigue firmando sesiones válidas. Ante sospecha de compromiso: saltar
+`t1`-`t2`, retirar la clave anterior YA, y aceptar que cada sesión firmada con ella muere en el
+acto — retirarla del mapa de verificación ES la revocación; no hay otra palanca para un revoke
+por clave.
+
+### 7.5 Rollback, por pieza — ninguna pieza necesita revertir una migración
+
+| Pieza | Cómo revertir | ¿Rollback de migración? |
+|---|---|---|
+| Auto-aprovisionamiento | Limpiar `SELF_SERVICE_ORG_ID` (una vez resuelto §7.0) → un `helm upgrade`, sin cambio de imagen. Vuelve al rechazo `CODE_UNKNOWN_USER` de siempre | **No.** Las filas ya creadas quedan como usuarios `active` ordinarios con un grant `viewer` ordinario; `granted_via='self_service'` las hace ubicables para un `status='inactive'` masivo si hay que re-cerrar el acceso |
+| `display_name` | Revertir el commit de API/adapter. El GRANT es aditivo y no molesta si se deja | No — `alembic downgrade` lo revoca vía `DROP OWNED BY mobeats_identity`, que barre TODOS los privilegios de ese rol, no solo este; downgradear más allá de esta revisión no es un revoke quirúrgico |
+| Rotación (kid) | Sacar `kid_previous`/`public_previous`, revertir `issue()`/`verify_token()` JUNTO con los Settings — la #2 del validador (D4) exige el core "todo o nada", así que revertir a medias tira el pod a CrashLoopBackOff | No |
+
+**Orden obligatorio para la pieza de auto-aprovisionamiento**: revertir el código ANTES de
+dropear `granted_via`, nunca al revés. La columna es `NOT NULL` sin default en el INSERT del
+código de aprovisionamiento — dropearla con el código todavía en pie tira el primer login de
+cada usuario nuevo. La columna es segura de dejar para siempre.
+
+**El revert de la pieza de rotación necesita probarse, no asumirse.** Un adapter de una sola
+clave que recibe un token con un header `kid` está *esperado* a ignorarlo y verificar
+normalmente (python-jose solo consulta `kid` para JWK sets, no para una clave PEM plana) —
+esperado, no verificado. Un test lo fija
+(`test_single_key_adapter_ignores_a_kid_header_and_verifies_normally`,
+`test_session_token_adapter.py:746`); correrlo es parte de este rollback, no un supuesto.
