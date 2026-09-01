@@ -180,13 +180,15 @@ dos que importan antes de implementar. Cero cambios en componentes: el punto de 
 
 ## Phase 3 — Self-service boot gate (PR 2; Settings-only, can start parallel to Phase 1/2)
 
-- [ ] 3.1 Add `Settings.self_service_org_id: str = ""` (`api/settings.py`); empty means off,
+**Status: DONE (2026-09-01), branch `feat/self-service-tekiio-provisioning-pr2`.**
+
+- [x] 3.1 Add `Settings.self_service_org_id: str = ""` (`api/settings.py`); empty means off,
   reproduces today's `CODE_UNKNOWN_USER` exactly.
-- [ ] 3.2 RED: 4 new unit tests, new `tests/unit/test_settings_self_service.py` (not spec-cited —
+- [x] 3.2 RED: 4 new unit tests, new `tests/unit/test_settings_self_service.py` (not spec-cited —
   named to match repo convention): `test_self_service_org_id_must_be_a_valid_uuid`,
   `test_self_service_requires_a_configured_workspace_hd`,
   `test_self_service_requires_a_google_issuer`, `test_self_service_requires_session_auth_enabled`.
-- [ ] 3.3 GREEN: `model_validator` enforcing D1's 4 preconditions when `self_service_org_id` is
+- [x] 3.3 GREEN: `model_validator` enforcing D1's 4 preconditions when `self_service_org_id` is
   non-empty: UUID-parses; `google_workspace_hd` non-empty; `"accounts.google.com" in oidc_issuer`;
   `session_auth_enabled` true (non-obvious — IdP mode calls `resolve()` per request via
   `middleware/auth.py:128-134`, so this clause is what makes "one call site" config-enforced).

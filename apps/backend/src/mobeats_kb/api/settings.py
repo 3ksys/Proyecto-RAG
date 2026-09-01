@@ -16,6 +16,7 @@ module, so there is ONE canonical singleton and no circular-import risk
 
 from __future__ import annotations
 
+import uuid
 from functools import lru_cache
 from typing import Any
 
@@ -97,6 +98,15 @@ class Settings(BaseSettings):
     # boot in the first place. Filled in when the Google Cloud project lands
     # (tasks.md 4.5).
     google_workspace_hd: str = ""
+
+    # --- Self-service auto-provisioning (self-service-tekiio-provisioning D1) #
+    # Feature gate. Empty means "off" and reproduces today's `CODE_UNKNOWN_USER`
+    # rejection exactly (`PostgresIdentityAdapter.resolve` — there is no row and
+    # provisioning does not exist until an operator opts in). Non-empty is
+    # refused at boot unless ALL FOUR of
+    # `_require_coherent_self_service_provisioning`'s preconditions hold — see
+    # that validator for why each one guards a DIFFERENT failure mode.
+    self_service_org_id: str = ""
 
     # --- Session token the APP signs itself (google-idp-and-backend-session) - #
     # Consumed by RS256SessionTokenAdapter. Measured cause: Google refuses the
@@ -884,6 +894,78 @@ class Settings(BaseSettings):
                 "See design.md §5 and infrastructure/adapters/auth/oidc_adapter.py "
                 "(_require_workspace_domain)."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _require_coherent_self_service_provisioning(self) -> Settings:
+        """Refuse self-service auto-provisioning without its four preconditions (D1).
+
+        ``self_service_org_id`` non-empty is the feature gate — empty reproduces
+        today's ``CODE_UNKNOWN_USER`` rejection exactly
+        (``PostgresIdentityAdapter.resolve``), so this validator returns
+        immediately when it is empty. Once it is set, ALL FOUR of the following
+        must hold, or the process refuses to boot rather than accepting logins
+        under a broken security premise — each one guards a DIFFERENT failure
+        mode, same fail-closed-at-boot shape as
+        ``_require_google_workspace_hd_when_google_is_the_issuer`` right above:
+
+        - it parses as a UUID: ``users.org_id`` is a FK to ``orgs(id)``, so a
+          malformed value would fail the provisioning INSERT at the FIRST
+          self-service login, not at boot.
+        - ``google_workspace_hd`` is non-empty: the entire security premise of
+          self-service is the ``hd`` check, which
+          ``OIDCAuthAdapter._require_workspace_domain`` SKIPS entirely when this
+          is empty — self-service with the check skipped would provision ANY
+          Google account, Workspace or personal.
+        - ``oidc_issuer`` names Google (``"accounts.google.com" in oidc_issuer``):
+          Keycloak/Cognito never emit ``hd`` at all, so self-service can never be
+          safe there. Declared limitation: no self-service in local dev.
+        - ``session_auth_enabled`` is true. Non-obvious: in IdP mode
+          ``middleware/auth.py`` calls ``resolve()`` on EVERY request, so an
+          unguarded feature gate would make provisioning a WRITE on the
+          per-request path — exactly the property ``resolve_by_user_id``'s
+          read-only contract removed on purpose. This clause is what makes
+          "``resolve()`` has one call site" configuration-enforced instead of
+          code-reading-enforced.
+        """
+        org_id = self.self_service_org_id.strip()
+        if not org_id:
+            return self
+
+        try:
+            uuid.UUID(org_id)
+        except ValueError as exc:
+            raise ValueError(
+                f"SELF_SERVICE_ORG_ID={org_id!r} is not a valid UUID. users.org_id is "
+                "a foreign key to orgs(id); a malformed value would fail the "
+                "provisioning INSERT at the FIRST self-service login, not at boot."
+            ) from exc
+
+        if not self.google_workspace_hd.strip():
+            raise ValueError(
+                "SELF_SERVICE_ORG_ID requires GOOGLE_WORKSPACE_HD to be set: the "
+                "entire security premise of self-service provisioning is the `hd` "
+                "check, which OIDCAuthAdapter skips when this value is empty — "
+                "self-service with the check skipped would provision ANY Google "
+                "account, Workspace or personal."
+            )
+
+        if "accounts.google.com" not in self.oidc_issuer:
+            raise ValueError(
+                "SELF_SERVICE_ORG_ID requires OIDC_ISSUER to be Google (contains "
+                "'accounts.google.com'): Keycloak/Cognito never emit `hd` at all, "
+                "so self-service can never be safe there."
+            )
+
+        if not self.session_auth_enabled:
+            raise ValueError(
+                "SELF_SERVICE_ORG_ID requires the session-token signer to be "
+                "fully configured (SESSION_TOKEN_* / session_auth_enabled): in "
+                "IdP mode middleware/auth.py calls resolve() on EVERY request, "
+                "so an unguarded feature gate would make provisioning a WRITE "
+                "on the per-request path."
+            )
+
         return self
 
     @field_validator("session_token_ttl_seconds")
