@@ -8,6 +8,10 @@
 > (per-request, read-only) y `el-email-del-llamante-es-la-fuente-de-display`. Esta capa agrega el
 > aprovisionamiento en sí, agrega `display_name` como segunda fuente de saludo, y refuerza —sin
 > cambiarlo— que el camino per-request sigue sin escribir ni aprovisionar.
+>
+> Y supersede `mobeats-identity-rol-de-lectura-pre-guc` de
+> `openspec/changes/identity-authz-and-areas/specs/identity-provisioning/spec.md`, cuyo conjunto
+> exacto de columnas del GRANT quedó falso al agregar `display_name`.
 
 ## ADDED Requirements
 
@@ -284,3 +288,77 @@ coincidan, que es una propiedad que nadie puede garantizar.
 - **THEN** lanza `IdentityResolutionError` y NO inserta ninguna fila
 - **AND** aceptarlo dejaría el piso a merced del reloj de la base, que es lo que este requirement evita
 - _Verificación pytest:_ `test_provisioning_refuses_a_token_without_iat`
+
+---
+
+### Requirement: mobeats-identity-rol-de-lectura-pre-guc
+
+(Previously: el `GRANT SELECT` de `mobeats_identity` sobre `users` era **exactamente**
+`{id, org_id, email, status, idp_subject, tokens_valid_from}` —seis columnas— y su escenario de
+conjunto exacto citaba `test_mobeats_identity_grant_covers_exactly_six_columns`. La Fase 1 de este
+cambio agregó `display_name` al GRANT y renombró ese test a `..._exactly_seven_columns`, así que el
+conjunto normativo y la cita quedaron falsos. Se supersede acá en vez de editar el delta de
+`identity-authz-and-areas` porque ese cambio ya se embarcó y los deltas de este repo se APILAN
+sobre los no archivados.
+
+El riesgo concreto que cierra: un lector que restaurara el conjunto de seis correría
+`REVOKE SELECT (display_name)` y rompería el saludo de `GET /me` — la regresión que la pieza de
+`display_name` de este mismo cambio existe para cerrar.)
+
+MUST existir el rol de base `mobeats_identity`: `LOGIN`, `NOINHERIT`, `NOSUPERUSER`,
+`NOBYPASSRLS`, con `GRANT SELECT` de exactamente `(id, org_id, email, status, idp_subject,
+tokens_valid_from, display_name)` sobre `users`, y una política `identity_lookup_users` cuyo
+`USING` solo matchea cuando `app.current_org_id` está vacío/ausente.
+
+`display_name` entra por la MISMA razón que `email` en su momento: el token de sesión no lleva
+ninguno de los dos (design D4), así que la lectura per-request (`resolve_by_user_id`) es el único
+lugar donde el camino autenticado puede obtenerlos, y `GET /me` es su lector. El GRANT es
+column-scoped y aditivo: no toca ninguno de los otros seis privilegios.
+
+**Lo que esa política NO garantiza.** `tenant_isolation_users` es preexistente (migración B2), **no
+lleva cláusula `TO`** —así que aplica también a este rol— y Postgres hace **OR** de las políticas
+permisivas. El predicado efectivo de `mobeats_identity` sobre `users` es por lo tanto
+`org_id = GUC` **OR** `GUC IS NULL`, **no** "solo con el GUC vacío". Con el GUC apuntando a un org
+real, este rol **sí** ve las filas de ese org. No es exposición en este slice (la conexión de
+identidad es un engine físicamente separado, `_lookup` corre **sin** GUC, y las siete columnas son
+subconjunto de lo que `mobeats_app` ya lee), pero afirmar la propiedad prolija dejaría un invariante
+que la base nunca hizo cumplir. **Angostar `identity_lookup_users` NO cierra la ventana con el GUC
+puesto**: la política que habría que mover es `tenant_isolation_users`.
+
+#### Scenario: mobeats_identity no ve nada con un GUC de org que no posee filas
+
+- **GIVEN** una conexión como `mobeats_identity` con `app.current_org_id` seteado a un org **sin
+  filas propias**
+- **WHEN** se hace `SELECT` sobre `users`
+- **THEN** 0 filas (ambas políticas deniegan, por la misma razón inequívoca)
+- _Verificación pytest (integración, testcontainers):_ `test_mobeats_identity_sees_nothing_with_org_guc_set`
+
+#### Scenario: con un GUC que SÍ matchea, mobeats_identity ve las filas de ese org
+
+La conducta real de la combinación OR, fijada a propósito para que un cambio futuro no se apoye en
+la propiedad que la base no cumple.
+
+- **GIVEN** una conexión como `mobeats_identity` con `app.current_org_id` seteado a un org **que
+  tiene filas**
+- **WHEN** se hace `SELECT` sobre `users`
+- **THEN** ve las filas de **ese** org (vía `tenant_isolation_users`), y **solo** de ese org — una
+  fila de otro org sí sería una fuga cross-tenant
+- _Verificación pytest (integración, testcontainers):_
+  `test_mobeats_identity_with_a_matching_org_guc_sees_that_orgs_users`
+
+#### Scenario: mobeats_app no ve nada sobre users sin el GUC de org puesto
+
+- **GIVEN** una conexión como `mobeats_app` sin `app.current_org_id` seteado
+- **WHEN** se hace `SELECT` sobre `users`
+- **THEN** 0 filas (la política de `tenant_isolation_users` sigue aplicando; `identity_lookup_users`
+  no lleva cláusula `TO mobeats_app`)
+- _Verificación pytest:_ `test_mobeats_app_sees_nothing_without_org_guc`
+
+#### Scenario: la migración crea el rol con las columnas exactas otorgadas
+
+- **GIVEN** la migración de S1 más la de este cambio, ambas aplicadas
+- **WHEN** se consulta `information_schema.column_privileges` para `mobeats_identity` sobre `users`
+- **THEN** el conjunto de columnas con `SELECT` es exactamente `{id, org_id, email, status,
+  idp_subject, tokens_valid_from, display_name}`
+- **AND** restaurar el conjunto de seis rompería el saludo de `GET /me`, no solo un test
+- _Verificación pytest:_ `test_mobeats_identity_grant_covers_exactly_seven_columns`

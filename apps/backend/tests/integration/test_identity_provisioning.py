@@ -421,11 +421,20 @@ async def test_mobeats_identity_grant_covers_exactly_seven_columns(
 
     RENAMED from `..._exactly_six_columns` (self-service-tekiio-provisioning
     Phase 1): `display_name` joined the GRANT, same pattern `email` used when
-    it was added. Not a spec-cited name — this is a repo-convention guard, not
-    one of the two spec deltas' pinned pytest names — so renaming rather than
-    leaving the old name orphaned is the right call, matching how
-    `test_resolve_by_user_id_rejects_unknown_id_without_provisioning` was
-    handled for a cited name elsewhere in this same change (tasks.md 4.16).
+    it was added.
+
+    This docstring used to say the old name was "not a spec-cited name". That
+    was FALSE: it is cited at
+    `openspec/changes/identity-authz-and-areas/specs/identity-provisioning/spec.md:130`,
+    inside an UNARCHIVED requirement whose `THEN` pins the SIX-column set. The
+    rename therefore left both a dangling citation and a live requirement that
+    contradicts the shipped schema. Closed by a `## MODIFIED Requirements`
+    entry in this change's `identity-provisioning` delta (seven columns, this
+    test name) plus a supersession marker on the old scenario.
+
+    What that requirement is actually protecting is not this test: a reader who
+    restored the six-column MUST would run `REVOKE SELECT (display_name)` and
+    break `GET /me`'s greeting.
     """
     rows = (
         await owner_conn.execute(

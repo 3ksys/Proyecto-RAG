@@ -123,6 +123,15 @@ la propiedad que la base no cumple.
 
 #### Scenario: la migración crea el rol con las columnas exactas otorgadas
 
+> **SUPERSEDIDO** por `## MODIFIED Requirements` →
+> `Requirement: mobeats-identity-rol-de-lectura-pre-guc` en
+> `openspec/changes/self-service-tekiio-provisioning/specs/identity-provisioning/spec.md`.
+> Ese cambio agregó `display_name` al GRANT: el conjunto normativo son **siete** columnas y el
+> test se llama `test_mobeats_identity_grant_covers_exactly_seven_columns`. El nombre citado abajo
+> ya no resuelve a ningún test, y restaurar el conjunto de seis correría
+> `REVOKE SELECT (display_name)` y rompería el saludo de `GET /me`. Se conserva el texto original
+> como registro de lo que se embarcó en ESTA capa.
+
 - **GIVEN** la migración de S1 aplicada
 - **WHEN** se consulta `information_schema.column_privileges` para `mobeats_identity` sobre `users`
 - **THEN** el conjunto de columnas con `SELECT` es exactamente `{id, org_id, email, status,

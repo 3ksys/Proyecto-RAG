@@ -110,9 +110,20 @@ Cross-cutting (all units): mutation (Phase 8), runbook (Phase 9), full suite onc
 **Apply-phase finding, not in tasks.md/spec**: the additive GRANT breaks a PRE-EXISTING pinned
 test, `test_mobeats_identity_grant_covers_exactly_six_columns` (an exact-set boundary guard, same
 discipline as `test_conversations_migration.py`'s `_EXPECTED_COLUMNS`). Renamed to
-`..._exactly_seven_columns` and widened to include `display_name` — not a spec-cited name, so
-renaming (not leaving the old name orphaned) matches how `test_resolve_by_user_id_rejects_
-unknown_id_without_provisioning` was handled for a cited rename elsewhere in this change (4.16).
+`..._exactly_seven_columns` and widened to include `display_name`.
+
+**CORRECTED (4R, WU6).** The sentence that used to sit here — "not a spec-cited name" — was
+**FALSE**, and it is the repo's own rule ("borrar o reemplazar código exige revisar si algún
+requirement lo nombra normativamente") applied and answered wrongly. The name IS cited, at
+`openspec/changes/identity-authz-and-areas/specs/identity-provisioning/spec.md:130`, inside an
+UNARCHIVED requirement whose `THEN` asserts the GRANT is **exactly** the six-column set. So the
+rename left a dangling citation AND a live requirement that contradicts the shipped schema.
+
+Closed by: a `## MODIFIED Requirements` entry for `mobeats-identity-rol-de-lectura-pre-guc` in this
+change's `identity-provisioning` delta (seven columns, correct test name), plus a `SUPERSEDIDO`
+marker on the old scenario. The concrete risk it closes is not a red test: a reader restoring the
+exact six-column MUST would run `REVOKE SELECT (display_name)` and break `GET /me`'s greeting — the
+regression Phase 2 of this change exists to close.
 
 ## Phase 2 — `display_name` into `GET /me` and the per-request path (PR 1, needs 1.6)
 
