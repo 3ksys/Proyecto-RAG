@@ -1,0 +1,262 @@
+# Tasks: Self-Service Tekiio Provisioning
+
+**Size budget deviation, declared.** The `sdd-tasks` skill caps this artifact at 530 words with
+1-2 line tasks. This document runs longer. Reason: 36 unique pytest test names are cited across
+the two spec deltas and each needs an explicit RED-before-GREEN task (Strict TDD, active per
+brief), plus 4 mandatory mutation tasks and 2 boot-validator rewrites with 9 refusal branches.
+Matches the precedent both `spec.md` and `design.md` already set in this same change, for the
+same reason: the specific brief instruction (name every cited test exactly, order test-first)
+overrides the generic skill default.
+
+## Corrections to the brief
+
+1. **Test-name count: the brief said 26, the spec deltas cite 36 unique pytest names.** Counted
+   directly from both files: 18 in `specs/identity-provisioning/spec.md`, 18 in
+   `specs/backend-session-tokens/spec.md` (`secrets-config` cites zero pytest names — its 3
+   scenarios verify via `kubectl`/`helm template`, not pytest). Of those 36, **12 already exist**
+   in the codebase under the exact cited name and need MODIFICATION, not creation:
+   `test_resolve_by_user_id_matches_resolve_by_email`, `..._rejects_inactive_user`,
+   `..._rejects_stale_iat`, `..._rejects_missing_iat`, `..._does_not_activate_pending`
+   (`tests/integration/test_identity_provisioning.py:685-808`); `test_nothing_configured_boots`,
+   `test_fully_configured_boots`, `test_partial_configuration_is_rejected`,
+   `test_a_key_that_is_not_pem_shaped_is_rejected`, `test_non_positive_ttl_is_rejected`,
+   `test_a_ttl_that_looks_like_milliseconds_is_rejected`, `test_the_ttl_cap_itself_is_accepted`
+   (`tests/unit/test_settings_session_token.py:97-222`). Tasked below as MODIFY, not CREATE.
+2. **One cited name is a near-miss of an existing test.** The spec cites
+   `test_resolve_by_user_id_rejects_unknown_id_without_provisioning`; the existing test
+   (`test_identity_provisioning.py:718`) is named `test_resolve_by_user_id_rejects_unknown_id` and
+   does not assert the "AND no row created" clause the spec's scenario adds. Tasked as a rename +
+   assertion addition (4.16), not a new test — creating a second test under the cited name would
+   leave two tests for one scenario and the old name orphaned.
+3. **Widening the core coherent group from 4 to 5 fields breaks two existing tests silently if
+   left alone.** `test_a_mismatched_key_pair_is_rejected_at_boot` and
+   `test_a_MATCHING_key_pair_boots` (`test_settings_session_token.py:390,443`) construct `Settings`
+   with only the 4 original fields; once `SESSION_TOKEN_KID` joins the "all or none" group (D4 #2),
+   both would start failing on a partial-config error instead of exercising the correspondence
+   check they exist to test. Tasked as MODIFY (6.7), not left implicit.
+4. **Design D6's non-string-`kid` rejection (dict → `TypeError` → 500) has no spec scenario or
+   MUST clause.** Both cited backend-session-tokens scenarios cover "absent" and "unknown" kid,
+   not "wrong JSON type". Task 5.10 implements and tests it anyway — it is a measured, named
+   failure mode in design (`identity_adapter.py:316-327`'s CORS-opacity cost applies identically
+   here) — but it is flagged here because CLAUDE.md's own rule is to grep spec citations against
+   code, and this test would not resolve to any MUST if the codebase is ever audited that way.
+   Recommend adding a scenario to the spec delta before or alongside apply.
+
+## Review Workload Forecast
+
+| Field | Value |
+|-------|-------|
+| Estimated changed lines | ~450-550 production, ~750-950 test code → **~1200-1500 total** |
+| 400-line budget risk | **High** |
+| Chained PRs recommended | Yes |
+| Suggested split | PR 1 (migration + display_name) → PR 2 (self-service provisioning, depends on PR 1's migration) → PR 3 (RS256 rotation, independent of PR 1/PR 2) |
+| Delivery strategy | ask-on-risk |
+| Chain strategy | pending — orchestrator asks the user |
+
+```text
+Decision needed before apply: Yes
+Chained PRs recommended: Yes
+Chain strategy: pending
+400-line budget risk: High
+```
+
+Basis for the estimate: one new Alembic migration, 9 `display_name` touch points (D8), a 4-branch
+Settings gate (D1), a `resolve()` control-flow split + provisioning INSERT (D1-D3), a kid-keyed
+issue/verify rewrite (D4-D6), a 9-branch boot validator split (D4), a chart/Secret split (D7), and
+~24 brand-new pytest functions plus 12 modified ones. PR 3 has **no** migration dependency and can
+ship independently of PR 1/PR 2 (design's rollback section already treats the three pieces as
+independently revertable levers).
+
+### Suggested Work Units
+
+| Unit | Goal | Likely PR | Focused test command | Runtime harness | Rollback boundary |
+|------|------|-----------|----------------------|-----------------|-------------------|
+| 1 | Migration (`granted_via` + `display_name` GRANT) + `display_name` into `GET /me`/per-request | PR 1 | `cd apps/backend && uv run pytest tests/integration/test_role_grants_granted_via_migration.py tests/integration/test_identity_provisioning.py -k "display_name or granted_via or matches_resolve_by_email" -q --no-cov` | Docker required (testcontainers Postgres) — real upgrade/downgrade + real GRANT | Revert the API/adapter commit; GRANT is additive/harmless if left. `granted_via` column safe to leave forever if code reverts first (never after) |
+| 2 | Self-service provisioning: boot gate (D1) + `resolve()` dispatcher + `_provision()` + `tokens_valid_from` fix (D2/D3) | PR 2 | `cd apps/backend && uv run pytest tests/unit/test_settings_self_service.py tests/unit/test_identity_adapter_guards.py tests/integration/test_identity_provisioning.py -k provision -q --no-cov` | Docker required — concurrency scenarios need two real sessions against Postgres | Clear `SELF_SERVICE_ORG_ID` in the ConfigMap, one helm upgrade, no migration rollback; rows stay `active`, findable via `granted_via='self_service'` |
+| 3 | RS256 kid-based issue/verify (D4-D6) + boot validator split (D4) + ConfigMap/Secret split (D7) | PR 3 | `cd apps/backend && uv run pytest tests/unit/test_session_token_adapter.py tests/unit/test_settings_session_token.py -q --no-cov` | N/A for pytest (pure unit, no DB); `helm template charts/mobeats-kb/ -f charts/mobeats-kb/values-dev.yaml` for the chart scenario, no cluster needed | Unset `kid_previous`/`public_previous` + revert `issue()`/`verify_token()`/Settings TOGETHER (D4 #2 gates boot on a partial revert) |
+
+Cross-cutting (all units): mutation (Phase 8), runbook (Phase 9), full suite once (Phase 10).
+
+---
+
+## Phase 1 — Migration: shared schema foundation (PR 1, blocks Phase 2's GRANT and Phase 4's INSERT)
+
+- [ ] 1.1 RED: `test_migration_adds_granted_via_column_defaulting_existing_rows_to_admin` — new
+  `tests/integration/test_role_grants_granted_via_migration.py`; upgrade, assert every pre-existing
+  row (incl. the bootstrap row) reads `granted_via='admin'`.
+- [ ] 1.2 RED: `test_migration_granted_via_check_rejects_a_fourth_value` — same file; INSERT with
+  `granted_via='bogus'` raises.
+- [ ] 1.3 RED: `test_migration_downgrade_drops_granted_via_column` — same file; downgrade, assert
+  column absent.
+- [ ] 1.4 GREEN: new Alembic revision, `down_revision=20260824_0003_d1e2f3a4b5c6`:
+  `ALTER TABLE role_grants ADD COLUMN granted_via text NOT NULL DEFAULT 'admin' CHECK (granted_via
+  IN ('admin','bootstrap','self_service'))`. **No data `UPDATE`** (D3 — the migration Job runs as
+  `rds_superuser` under `FORCE ROW LEVEL SECURITY` with no org GUC; a bare UPDATE is a silent 0-row
+  no-op there and green everywhere it is tested).
+- [ ] 1.5 RED: `test_migration_grants_mobeats_identity_select_on_display_name` — same file; assert
+  `mobeats_identity` can `SELECT display_name` post-migration.
+- [ ] 1.6 GREEN: same migration, `GRANT SELECT (display_name) ON users TO mobeats_identity`
+  (additive; `identity_lookup_users` policy untouched).
+
+## Phase 2 — `display_name` into `GET /me` and the per-request path (PR 1, needs 1.6)
+
+- [ ] 2.1 Add `display_name: str` (required, no default, **before** `org_role`) to
+  `ResolvedIdentity` in `ports/identity_port.py:60`.
+- [ ] 2.2 Widen `_LOOKUP_SQL` (`identity_adapter.py:32-34`) and `_LOOKUP_BY_ID_SQL` (`:48-50`) to
+  select `display_name`; delete the stale ", yet" comment at `:46-47`.
+- [ ] 2.3 Pass `display_name` through both lookup tuples and both `ResolvedIdentity(...)`
+  constructions (`:158,206`).
+- [ ] 2.4 Update 6 construction sites: `tests/conftest.py`, `test_users_router.py`,
+  `test_require_dependency.py`, `test_middleware_session_auth.py`, `test_auth_session_endpoint.py`.
+- [ ] 2.5 Wire `middleware/auth.py:156` (`request.state.identity_display_name`) and `:188-211`
+  (`get_current_identity_display_name`, keep the deliberately-unused `Depends(get_current_claims)`
+  edge — `:167-175` explains why it is not decorative).
+- [ ] 2.6 Add `MeResponse.display_name` + handler wiring, `routers/identity.py:40,52,59`.
+- [ ] 2.7 RED: `test_get_me_includes_display_name_from_the_database` (new,
+  `test_identity_provisioning.py`).
+- [ ] 2.8 RED: `test_resolve_by_user_id_includes_display_name` (new, same file).
+- [ ] 2.9 MODIFY existing `test_resolve_by_user_id_matches_resolve_by_email` (`:685-715`): add
+  `display_name` to the equivalence assertions plus a non-vacuous check, same pattern already used
+  for `email` at `:709-715`.
+- [ ] 2.10 GREEN: make 2.7-2.9 pass.
+
+## Phase 3 — Self-service boot gate (PR 2; Settings-only, can start parallel to Phase 1/2)
+
+- [ ] 3.1 Add `Settings.self_service_org_id: str = ""` (`api/settings.py`); empty means off,
+  reproduces today's `CODE_UNKNOWN_USER` exactly.
+- [ ] 3.2 RED: 4 new unit tests, new `tests/unit/test_settings_self_service.py` (not spec-cited —
+  named to match repo convention): `test_self_service_org_id_must_be_a_valid_uuid`,
+  `test_self_service_requires_a_configured_workspace_hd`,
+  `test_self_service_requires_a_google_issuer`, `test_self_service_requires_session_auth_enabled`.
+- [ ] 3.3 GREEN: `model_validator` enforcing D1's 4 preconditions when `self_service_org_id` is
+  non-empty: UUID-parses; `google_workspace_hd` non-empty; `"accounts.google.com" in oidc_issuer`;
+  `session_auth_enabled` true (non-obvious — IdP mode calls `resolve()` per request via
+  `middleware/auth.py:128-134`, so this clause is what makes "one call site" config-enforced).
+
+## Phase 4 — Provisioning control flow (PR 2, needs 1.4 + 3.1-3.3)
+
+- [ ] 4.1 Extract `resolve()`'s current body (`identity_adapter.py:109-168`) verbatim into
+  `_resolve_existing(email, sub, iat)`; `resolve()` becomes a dispatcher. Every existing test in
+  `test_identity_provisioning.py` MUST stay green, unmodified, after this step — it is the
+  refactor's own safety net.
+- [ ] 4.2 Amend `identity_port.py:119-124` docstring: `raw` is read for DISPLAY data on the
+  provisioning path only, never for authority (it currently says the adapter IGNORES `raw`, which
+  becomes false). Move the mirrored spec sentence with it.
+- [ ] 4.3 Add `_provision(email, sub, iat, raw)`: `display_name = str(raw.get("name","")).strip()
+  or email.split("@",1)[0]`; INSERT `users` with `status='active'`, `idp_subject=:sub`,
+  `tokens_valid_from=to_timestamp(:iat)` (NOT `DEFAULT now()`); INSERT `role_grants`
+  (`scope_type='org'`, `role='viewer'`, `granted_via='self_service'`, `granted_by=NULL`); call
+  `_effective_permissions` in the SAME transaction.
+- [ ] 4.4 Wire `resolve()`: `_resolve_existing` raising `CODE_UNKNOWN_USER` → call `_provision`; on
+  `IntegrityError` → rollback → retry `_resolve_existing` exactly once (no loop), regardless of
+  which unique index raised.
+- [ ] 4.5 Refuse to provision when `iat is None` → `IdentityResolutionError`, fail-closed.
+- [ ] 4.6 RED: `test_login_unknown_email_provisions_active_user_with_self_service_grant`
+- [ ] 4.7 RED: `test_provisioning_falls_back_to_email_local_part_when_name_claim_is_absent`
+- [ ] 4.8 RED: `test_self_service_viewer_sees_collections_created_after_provisioning`
+- [ ] 4.9 RED: `test_login_with_failed_crypto_checks_never_creates_a_user_row`
+- [ ] 4.10 RED: `test_concurrent_first_logins_for_the_same_new_email_create_exactly_one_user`
+- [ ] 4.11 RED: `test_provisioning_race_against_a_concurrently_admin_created_pending_row_activates_it`
+- [ ] 4.12 RED: `test_provisioning_recovers_identically_regardless_of_which_unique_index_raised` —
+  **UNIT** test (mocked `IntegrityError` per index), `tests/unit/test_identity_adapter_guards.py`
+  — spec says unit, not integration.
+- [ ] 4.13 RED: `test_provisioned_user_revocation_floor_comes_from_token_iat`
+- [ ] 4.14 RED: `test_provisioned_user_survives_database_clock_ahead_of_app_clock` — the only test
+  that proves the corrected D2 finding. Technique: monkeypatch `time.time()` used by `issue()` to
+  read N seconds BEHIND real wall-clock while Postgres `now()` stays real — equivalent by
+  relativity to "DB ahead of app" — then assert the next request does NOT 401.
+- [ ] 4.15 RED: `test_provisioning_refuses_a_token_without_iat`
+- [ ] 4.16 RENAME existing `test_resolve_by_user_id_rejects_unknown_id` (`:718-723`) →
+  `test_resolve_by_user_id_rejects_unknown_id_without_provisioning`; add the row-count-unchanged
+  assertion the current test does not make (spec's `AND` clause).
+- [ ] 4.17 GREEN: make 4.6-4.15 pass; all in `test_identity_provisioning.py` unless noted.
+
+## Phase 5 — RS256 kid-based issue/verify (PR 3, independent of PR 1/PR 2)
+
+- [ ] 5.1 `RS256SessionTokenAdapter.__init__` (`session_token_adapter.py:62-77`): replace single
+  `public_key_pem` with `signing_kid: str` + `verification_keys: dict[str, str]`; raise at
+  construction if `signing_kid not in verification_keys`.
+- [ ] 5.2 `issue()` (`:83-96`): stamp `headers={"kid": self._signing_kid}` on `jwt.encode`.
+- [ ] 5.3 `verify_token()` (`:102-172`): read `kid` from the already-read unverified header,
+  type-check `str`, look up in `verification_keys`; absent/empty/non-str/unknown →
+  `AuthenticationError`, never a fallback. Order preserved: algorithm allowlist, then kid lookup,
+  then `jwt.decode`.
+- [ ] 5.4 RED: `test_issued_token_header_carries_the_current_kid`
+- [ ] 5.5 RED: `test_verify_accepts_a_token_signed_with_the_previous_key_during_overlap`
+- [ ] 5.6 RED: `test_verify_still_accepts_a_token_signed_with_the_current_key`
+- [ ] 5.7 RED: `test_verify_rejects_an_unknown_kid`
+- [ ] 5.8 RED: `test_verify_rejects_a_token_with_no_kid_header`
+- [ ] 5.9 RED: `test_init_raises_when_signing_kid_is_not_in_verification_keys` (not spec-cited;
+  composition-root guard from design D4).
+- [ ] 5.10 RED: `test_verify_rejects_a_non_string_kid_without_500` (not spec-cited — see
+  Corrections item 4; a `dict` kid must not reach the mapping lookup raw, `identity_adapter.py:
+  316-327`'s CORS-opacity cost applies here too).
+- [ ] 5.11 GREEN: make 5.4-5.10 pass; all in `tests/unit/test_session_token_adapter.py`.
+- [ ] 5.12 RED+GREEN: `test_single_key_adapter_ignores_a_kid_header_and_verifies_normally` — pins
+  design's declared rollback guarantee (python-jose ignores `kid` for a bare PEM string).
+
+## Phase 6 — Boot validator split (PR 3)
+
+- [ ] 6.1 Add `Settings.session_token_kid`, `session_token_kid_previous`,
+  `session_token_public_key_pem_previous` (all `str = ""`).
+- [ ] 6.2 Widen `_require_coherent_session_token_config`'s core-group dict (`:912-919`) to 5
+  entries (add `SESSION_TOKEN_KID`).
+- [ ] 6.3 Rename `_require_the_key_pair_to_correspond` → `_require_the_current_pair_to_correspond`
+  (`:948-1010`), body unchanged.
+- [ ] 6.4 Add previous-key checks: both-or-neither (`kid_previous`/`public_previous`); PEM-shape;
+  `kid_previous != kid`; `public_previous` DER-normalized-not-equal to `public`; current-pair
+  correspondence (6.3) still fires regardless of previous-key presence.
+- [ ] 6.5 Wire `SESSION_TOKEN_KID`/`_PREVIOUS` + `PUBLIC_KEY_PEM_PREVIOUS` into the composition
+  root (`get_auth_port`), passing `signing_kid`/`verification_keys` to `RS256SessionTokenAdapter`
+  (needs 5.1).
+- [ ] 6.6 MODIFY `test_partial_configuration_is_rejected` (`:148`) to cover the 5th field.
+- [ ] 6.7 MODIFY `test_a_mismatched_key_pair_is_rejected_at_boot` (`:390`) and
+  `test_a_MATCHING_key_pair_boots` (`:443`) to include `SESSION_TOKEN_KID` in their fixture —
+  otherwise both start failing on a partial-config error instead of the correspondence check they
+  exist to test (Corrections item 3).
+- [ ] 6.8 RED: `test_previous_key_and_previous_kid_must_be_configured_together`
+- [ ] 6.9 RED: `test_a_previous_key_that_is_not_pem_shaped_is_rejected_when_configured`
+- [ ] 6.10 RED: `test_kid_and_kid_previous_must_differ`
+- [ ] 6.11 RED: `test_a_noncorresponding_current_key_pair_still_refuses_to_boot_even_with_a_valid_previous_key`
+  — THE test that matters per design; write first, keep it red until 6.4 is correct.
+- [ ] 6.12 RED: `test_a_previous_public_key_that_does_not_correspond_to_the_current_private_key_still_boots`
+- [ ] 6.13 MODIFY `test_fully_configured_boots` (`:125`) to include kid; RED:
+  `test_fully_configured_with_overlap_exposes_kid_and_previous_kid` (new).
+- [ ] 6.14 GREEN: make 6.6-6.13 pass; all in `tests/unit/test_settings_session_token.py`.
+
+## Phase 7 — ConfigMap/Secret split (PR 3)
+
+- [ ] 7.1 `charts/mobeats-kb/templates/configmaps.yaml`: add `SESSION_TOKEN_KID` /
+  `SESSION_TOKEN_KID_PREVIOUS` next to `:209-214`; chart supplies a default so `helm upgrade` never
+  lands the new image without a kid.
+- [ ] 7.2 `infra/secrets/40-external-secret-app.yaml`: add `SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS`
+  next to `:61-62`, PEM material only — no kid here.
+- [ ] 7.3 Verify: `helm template charts/mobeats-kb/ -f charts/mobeats-kb/values-dev.yaml | grep -c
+  SESSION_TOKEN_KID` returns `2`; neither match falls inside the `ExternalSecret` block.
+
+## Phase 8 — Mutation, MANDATORY (run LAST, against the code that ships)
+
+- [ ] 8.1 Mutate the `kid` lookup in `verify_token` (5.3) — confirm no surviving mutant.
+- [ ] 8.2 Mutate D1's 4 boot preconditions (3.3).
+- [ ] 8.3 Mutate D4 refusal #4 / the "still refuses with previous configured" branch (6.4, proven
+  by 6.11).
+- [ ] 8.4 Mutate `tokens_valid_from=to_timestamp(:iat)` (4.3).
+
+## Phase 9 — Runbook (operational, no code)
+
+- [ ] 9.1 Document D5: piece 3's first deploy invalidates every live session (no token in flight
+  carries a `kid`) — declare as a planned one-time re-login, not an incident.
+- [ ] 9.2 Document D7: one atomic 5-value config write at t0; 9h operational overlap rule; remove
+  `public_previous`+`kid_previous` TOGETHER at t2; on compromise, remove immediately, skip the
+  window.
+- [ ] 9.3 Document piece 1's rollback ordering: revert code BEFORE dropping `granted_via`, never
+  after.
+
+## Phase 10 — Gates (full suite once)
+
+- [ ] 10.1 Full backend suite with coverage, once, at gates — not inside apply batches
+  (`--no-cov` during apply per measured cost: 37 min vs 89 min with coverage).
+- [ ] 10.2 Focused apply-time set MUST always include:
+  `test_every_route_carries_an_authorization_decision`, the RFC 7807 shape guard, import-linter
+  contracts, and the cross-cutting guards (token-ledger, text-field, contrast, no-light-mode,
+  no-viewport-height-in-app-shell-pages).
