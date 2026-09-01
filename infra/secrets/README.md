@@ -408,8 +408,39 @@ culpar.
 Antes del switch de los cinco valores (`auth.issuer`/`jwksUri`/`audience`/`googleWorkspaceHd` en
 `values-dev.yaml` más los dos `NEXT_PUBLIC_OIDC_*` de `.gitlab/ci/build.yml`):
 
+**Usá el Job, no SQL a mano: `infra/secrets/61-reset-idp-subject.yaml`.** Ese Job existe
+precisamente porque el `UPDATE` directo que esta sección prescribía **no funciona y no lo dice**.
+
+La versión anterior de este bloque decía, sin `WHERE` y sin filtro de estado:
+
 ```sql
+-- NO USAR. Se conserva para que quien lo recuerde entienda por qué está mal.
 UPDATE users SET idp_subject = NULL, status = 'pending', activated_at = NULL;
+```
+
+Tiene dos salidas y las dos son malas:
+
+1. **Como está, afecta CERO filas y no levanta ningún error.** `users` está bajo
+   `ENABLE`+`FORCE ROW LEVEL SECURITY` y el master de RDS es `rds_superuser`, **no** un superuser
+   real, así que sin `app.current_org_id` seteado la política no matchea nada. El operador ve un
+   `UPDATE 0` que parece un no-op benigno y sigue adelante creyendo que el paso de datos corrió.
+2. **Si se le agrega el GUC para que funcione** —que es lo que el propio header del Job enseña—
+   entonces sí matchea, y sin `AND status <> 'inactive'` **baja a `pending` las filas revocadas a
+   propósito**. `pending` no es un estado de rechazo: el primer login las reactiva. O sea que
+   deshace toda revocación de la tabla, en silencio, y este mismo documento afirma en §7.3 que eso
+   no pasa.
+
+El Job hace las dos cosas bien: setea el GUC, excluye `inactive`, cuenta e imprime los salteos, y
+verifica dentro de la transacción antes de commitear. Si aun así hace falta SQL a mano, tiene que
+llevar las dos cláusulas:
+
+```sql
+SELECT set_config('app.current_org_id', '<org-uuid>', true);
+UPDATE users
+   SET idp_subject = NULL, status = 'pending', activated_at = NULL
+ WHERE org_id = '<org-uuid>'
+   AND idp_subject IS NOT NULL
+   AND status <> 'inactive';   -- sin esto se deshacen las revocaciones
 ```
 
 El primer login por Google reactiva a cada persona con su `sub` de Google — el mismo camino de D6.

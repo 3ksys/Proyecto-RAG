@@ -113,7 +113,7 @@ def downgrade() -> None:
     # Column-scoped REVOKE, not `DROP OWNED BY` — this migration only ever
     # GRANTed one column, so revoking exactly that column is the surgical
     # inverse. `DROP OWNED BY` (the pattern `20260824_0002`'s downgrade uses)
-    # would sweep EVERY privilege `mobeats_identity` holds, including the five
+    # would sweep EVERY privilege `mobeats_identity` holds, including the SIX
     # columns and one policy this migration never touched.
     op.execute("REVOKE SELECT (display_name) ON users FROM mobeats_identity")
     op.execute("ALTER TABLE role_grants DROP COLUMN IF EXISTS granted_via")

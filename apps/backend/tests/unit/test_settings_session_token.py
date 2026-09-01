@@ -111,7 +111,14 @@ def _configure(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
 
 
 def test_nothing_configured_boots(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The default state. B1 ships the adapter unwired, so empty MUST be legal.
+    """The default state: empty MUST be legal, because it is the PRE-FLIP IdP mode.
+
+    NOT because "B1 ships the adapter unwired" — that premise was RETRACTED
+    (`session_token_adapter.py:15-18`, and `settings.py`'s own note). The adapter IS
+    wired; what keeps total absence legal is that the backend still validates the IdP's
+    id_token in that state, which is local Keycloak and every pre-flip environment.
+    Left uncorrected here by the 4R correction transaction and caught by its scoped
+    validator — the sixth instance this cycle of prose describing the pre-fix state.
 
     This is the positive control for the whole file: without it, a validator that
     simply demanded the keys unconditionally would pass every rejection test below
