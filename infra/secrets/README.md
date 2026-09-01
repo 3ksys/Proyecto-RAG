@@ -426,19 +426,47 @@ primero, cada usuario auto-aprovisionado lo lee desde su primer request, sin se�
 que lo distinga (`proposal.md:18-20`, `design.md:391`). No es un paso operativo de este runbook —
 es la condición que hace aceptable correr los pasos de abajo.
 
-### 7.0 Antes de tocar nada: `SELF_SERVICE_ORG_ID` no tiene wiring en el chart todavía
+### 7.0 Antes de tocar nada: el chart YA está cableado, y dev sale ENCENDIDO
 
-Verificado (`grep -rn selfServiceOrgId charts/mobeats-kb/` → cero resultados): ni
-`charts/mobeats-kb/templates/configmaps.yaml` ni `values-dev.yaml` tienen una entrada para
-`SELF_SERVICE_ORG_ID`. El pod recibe env vars **solo** vía `envFrom: configMapRef`
-(`api-deployment.yaml:56-62`), así que hoy no hay forma de setear esta variable con un
-`helm upgrade` — el feature gate existe en el código (`settings.py:109`) pero está inalcanzable
-desde el chart. Esto también afecta a la palanca de rollback: "limpiar `SELF_SERVICE_ORG_ID` en
-el ConfigMap" (design.md, tabla de Rollback) asume una entrada que todavía no existe.
-**Antes de habilitar self-service en cualquier entorno**, agregar `SELF_SERVICE_ORG_ID` a
-`configmaps.yaml` (mismo patrón que `SESSION_TOKEN_KID`, `:217`) y a `values-dev.yaml`, default
-vacío. Sin ese paso de chart, todo lo que sigue en esta sección queda documentado pero
-inejecutable.
+Verificado en el árbol que se embarca:
+
+```bash
+grep -rn selfServiceOrgId charts/mobeats-kb/
+# charts/mobeats-kb/templates/configmaps.yaml:237: SELF_SERVICE_ORG_ID: {{ (.Values.auth).selfServiceOrgId | default "" | quote }}
+# charts/mobeats-kb/values-dev.yaml:137:           selfServiceOrgId: "455de1e7-eca1-41a6-8467-9086e1dae138"
+```
+
+O sea: **el auto-aprovisionamiento self-service se enciende en dev con el próximo
+`helm upgrade`**, sin ningún paso adicional. No es algo que el operador corra — es un estado que
+llega con el deploy. El UUID es el de la org de dev, leído de la base durante el reset de
+`idp_subject` del 2026-08-31; `values-dev.yaml:120-136` lleva la advertencia larga.
+
+Ningún otro entorno queda encendido: `values.yaml` no define `auth.selfServiceOrgId`, el template
+cae al default `""`, y vacío es el estado legal de "apagado" que reproduce exactamente el rechazo
+`access_check_failed` de siempre.
+
+**Lo que hay que decidir ANTES del `helm upgrade`, no después:**
+
+1. ¿La condición de §7 —modelo de sensibilidad/áreas en producción antes de ingerir material
+   restringido— se sostiene hoy en dev? Si no, poner `selfServiceOrgId: ""` en los values de ese
+   entorno ANTES del upgrade. Es un cambio de values, sin cambio de imagen.
+2. ¿Ese UUID nombra la org correcta del entorno al que se despliega? Un UUID bien formado que no
+   nombra ninguna fila de `orgs` ya no se traga en silencio: el adapter deja propagar la violación
+   de FK y escribe una línea de log que nombra `SELF_SERVICE_ORG_ID`. Antes de ese arreglo el
+   síntoma era un `access_check_failed` indistinguible de la feature apagada.
+3. El validador de arranque exige `GOOGLE_WORKSPACE_HD`, un `OIDC_ISSUER` de Google y el firmante
+   de sesión completo. Con self-service encendido y alguno de esos ausente, el pod **no arranca**.
+   Eso es el validador funcionando.
+
+**§7.2 es un prerrequisito del deploy, no un paso opcional de esta sección.** La revisión anterior
+de este bloque afirmaba que el gate era "inalcanzable desde el chart" y que "todo lo que sigue en
+esta sección queda documentado pero inejecutable" — las dos afirmaciones eran falsas en el árbol
+que se embarca, y su costo concreto era mandar al operador a saltear §7.2, cuya property faltante
+no rompe una entrada sino la sincronización del target `mobeats-kb-app-secret` ENTERO, las tres
+URLs de base incluidas.
+
+La palanca de rollback de `design.md` ("limpiar `SELF_SERVICE_ORG_ID` en el ConfigMap") está viva y
+es ejecutable hoy: es `selfServiceOrgId: ""` más un `helm upgrade`.
 
 ### 7.1 El primer deploy invalida TODAS las sesiones vivas — una vez, a propósito
 
@@ -452,12 +480,20 @@ verificar y su dueño tiene que volver a loguearse una vez**.
 quien mire los logs esa tarde no lo lea como una caída:
 - Es esperado que aparezcan rechazos `401` con `kid ausente` inmediatamente después del rollout.
 - Un solo click de Google por persona restaura la sesión; no requiere ninguna acción de soporte.
-- El momento es deliberado: hoy la base de usuarios son un puñado de filas creadas a mano por un
-  admin. Una vez que el auto-aprovisionamiento self-service (§7.3) esté activo, la misma
+- El momento es deliberado, y la ventana la cierra ESTE mismo upgrade: el self-service se enciende
+  en el mismo `helm upgrade` (§7.0), así que la invalidación alcanza a la población de ANTES del
+  deploy —un puñado de filas creadas a mano por un admin— y a partir de ahí la base crece sola.
+  Una vez que el auto-aprovisionamiento self-service (§7.3) esté activo, la misma
   invalidación forzada alcanzaría a **todo** Tekiio en simultáneo — pagar este costo ahora, en su
   mínimo histórico, es la razón por la que D5 lo elige así (`design.md:230-246`).
 
 ### 7.2 La property `public-key-pem-previous` tiene que existir en Secrets Manager ANTES de aplicar el ExternalSecret — aunque sea vacía
+
+**PRERREQUISITO DURO DEL DEPLOY. Correr esto ANTES del `helm upgrade`, no como parte del
+troubleshooting.** Si la property falta, no falla esta entrada sola: falla la sincronización del
+target `mobeats-kb-app-secret` COMPLETO, las tres URLs de base incluidas, y el api no arranca.
+(Una revisión anterior de §7.0 declaraba esta sección "inejecutable", que es exactamente el
+camino por el que un operador se saltea este paso.)
 
 Ya está documentado inline en el propio manifiesto
 (`infra/secrets/40-external-secret-app.yaml`, comentario sobre `sessionPreviousPublicKey`), pero
@@ -489,7 +525,7 @@ archivo): el síntoma señala al recurso de Kubernetes, no a la causa en Secrets
 ### 7.3 El self-service cambia quién puede entrar — y quién lo desactiva
 
 Hasta este cambio, entrar requería que un admin creara la fila y el grant de cada usuario
-(`bootstrap_admin.py` / `POST /users`). Con `SELF_SERVICE_ORG_ID` configurado (y §7.0 resuelto),
+(`bootstrap_admin.py` / `POST /users`). Con `SELF_SERVICE_ORG_ID` configurado,
 **cualquier cuenta de Google Workspace del dominio configurado en `googleWorkspaceHd`
 (`tekiio.com.ar` en dev) se auto-aprovisiona en su primer login** como `status='active'`, con un
 grant `scope_type='org'` `role='viewer'` `granted_via='self_service'`.
@@ -497,8 +533,19 @@ grant `scope_type='org'` `role='viewer'` `granted_via='self_service'`.
 Esto mueve el control de acceso: **desaprovisionar deja de ser un paso de este repo y pasa a ser
 trabajo de Google Workspace** (deshabilitar la cuenta ahí saca a la persona en su próximo intento
 de login) — o, si hace falta cortar el acceso sin tocar Workspace,
-`UPDATE users SET status = 'inactive' WHERE email = '<email>'` corta el acceso en la siguiente
-verificación de `resolve()` sin esperar la expiración del token (8 h).
+`UPDATE users SET status = 'inactive' WHERE email = '<email>'`.
+
+**El mecanismo, dicho bien, porque es el documento que se lee bajo presión**: donde self-service
+está encendido, el validador de arranque exige `session_auth_enabled` en true, así que el chequeo
+por request es `resolve_by_user_id`, no `resolve()`. `resolve()` corre **una sola vez, en el
+login**. `resolve_by_user_id` rechaza todo lo que no sea `active`, o sea que el `inactive` **corta
+en el request siguiente** —no en el próximo login, y sin esperar la expiración del token (8 h)—.
+Fijado por `test_deactivating_user_blocks_next_request_without_logout`.
+
+**Y esa revocación sobrevive a un flip de IdP**: `61-reset-idp-subject.yaml` excluye a propósito
+las filas `inactive` de su reset e imprime cuántas salteó. Sin esa exclusión el Job las bajaba a
+`pending`, y `pending` no es un estado de rechazo: la persona revocada volvía a entrar en su
+siguiente login, con sus grants originales.
 
 ### 7.4 Secuencia de rotación del par RS256 (D7)
 
@@ -530,7 +577,7 @@ por clave.
 
 | Pieza | Cómo revertir | ¿Rollback de migración? |
 |---|---|---|
-| Auto-aprovisionamiento | Limpiar `SELF_SERVICE_ORG_ID` (una vez resuelto §7.0) → un `helm upgrade`, sin cambio de imagen. Vuelve al rechazo `CODE_UNKNOWN_USER` de siempre | **No.** Las filas ya creadas quedan como usuarios `active` ordinarios con un grant `viewer` ordinario; `granted_via='self_service'` las hace ubicables para un `status='inactive'` masivo si hay que re-cerrar el acceso |
+| Auto-aprovisionamiento | `selfServiceOrgId: ""` en los values → un `helm upgrade`, sin cambio de imagen. La palanca está VIVA hoy (§7.0). Vuelve al rechazo `CODE_UNKNOWN_USER` de siempre | **No.** Las filas ya creadas quedan como usuarios `active` ordinarios con un grant `viewer` ordinario; `granted_via='self_service'` las hace ubicables para un `status='inactive'` masivo si hay que re-cerrar el acceso — y ese `inactive` masivo lo respeta el Job de reset de `idp_subject`, que excluye esas filas y lo informa |
 | `display_name` | Revertir el commit de API/adapter. El GRANT es aditivo y no molesta si se deja | No — `alembic downgrade` lo revoca vía `DROP OWNED BY mobeats_identity`, que barre TODOS los privilegios de ese rol, no solo este; downgradear más allá de esta revisión no es un revoke quirúrgico |
 | Rotación (kid) | Sacar `kid_previous`/`public_previous`, revertir `issue()`/`verify_token()` JUNTO con los Settings — la #2 del validador (D4) exige el core "todo o nada", así que revertir a medias tira el pod a CrashLoopBackOff | No |
 
