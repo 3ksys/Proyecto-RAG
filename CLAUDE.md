@@ -37,8 +37,28 @@ review no encontraba nada.
    los que cruzan archivos.
    Medido: estuvo apagada en **14 de 24** filas que la registran, y saltearla ya costó **18 tests
    rotos en un commit reportado como verde** — el set dirigido omitía el único archivo que mockeaba
-   la función cambiada. **Un set dirigido es ciego exactamente donde está el cambio.** Cuesta ~5 min
-   de frontend, y es lo único de esta lista que AGREGA tiempo.
+   la función cambiada. **Un set dirigido es ciego exactamente donde está el cambio.**
+
+   **Cuánto cuesta, medido el 2026-08-31 (antes solo estaba el número del frontend):**
+
+   | suite | sin coverage | con coverage |
+   |---|---|---|
+   | frontend (130 archivos, 1233 tests) | ~4,5 min | — |
+   | backend (1904 tests + 1 skip) | **37,2 min** | **89,1 min** |
+
+   El coverage cuesta **2,4×**: agrega ~52 min. No es gate —no hay `--cov-fail-under` global— y la
+   unidad de cobertura de este repo es la mutación, no el porcentaje, así que **en local se corre
+   con `--no-cov`** y el número real lo produce CI.
+
+   Y el costo sin coverage está **concentrado en dos archivos**: `test_xlsx_memory_ceiling.py` (6
+   tests, 24,9 min) y `test_json_memory_ceiling.py` (1,8 min) son el **91% del tiempo de unit**; un
+   solo test tarda 11,2 min. Son caros POR DISEÑO —construyen workbooks grandes para medir techos
+   de memoria— así que **no se recortan, se aíslan**: correr el resto de unit toma ~1 min, lo que
+   permite iterar rápido y pagar los dos archivos pesados una sola vez, en gates.
+
+   Consecuencia práctica: la suite completa del backend **no cabe en una sola llamada de 10 min**.
+   Partirla por lista ordenada de archivos (determinístico, reproducible) es lo que funciona; ver
+   los gotchas de tooling sobre exit codes pipeados y `--durations`.
 3. **Batches de apply por clúster de dependencias**, techo ~250k tokens y **piso ~4 unidades**.
    **Mantener el checkpoint del orquestador entre clústeres**: el batcheo es lo que atrapó tres
    errores de planificación antes de que llegaran al final.
@@ -116,9 +136,12 @@ sin poder decir por qué. Palancas vigentes: `1_docker_up`, `2_suite_once`, `3_b
 nunca se probó, y la evidencia la contradice — las dos mayores ganancias de apply vinieron de
 briefs LARGOS con el diseño resuelto. La reemplaza `7_design_resolved_before_delegating`.
 
-Advertencia honesta sobre este mecanismo: es una regla pasiva y depende de que la recuerde. Por eso
-va atada al checkpoint del orquestador entre clústeres, que es un ritual que ya existe, en vez de
-ser un paso suelto.
+Advertencia honesta, y ahora MEDIDA: esta es una regla pasiva y **está fallando**. Sobre 107
+filas, `levers` aparece en **6** y un `effort` usable en **7**. O sea que en ~94% de las filas la
+comparación entre ciclos NO es atribuible: se ve que un ciclo tardó menos y no se puede decir por
+qué — que es justamente lo único para lo que existe el archivo. Atarla al checkpoint del
+orquestador entre clústeres no alcanzó. **Mientras esos dos campos falten, cualquier afirmación de
+que una palanca funcionó es una impresión, no una medición**, y hay que decirlo así.
 
 ## Lo que NO se recorta para ganar velocidad
 

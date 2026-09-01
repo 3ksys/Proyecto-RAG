@@ -37,26 +37,43 @@ con una consulta en vez de leerse.
 
 ## La consulta
 
+Ojo con las filas de fase `cycle`: son resúmenes de CICLO COMPLETO y **duplican** las filas por
+fase del mismo cambio. Hay dos, y sumarlas junto al resto infla el total de 44,3 h a 52,5 h y de
+22,58 M a 26,10 M de tokens. Cualquier consulta de totales tiene que **excluir `phase == "cycle"`**.
+
 Ojo con las lentes: **el 4R corre en paralelo**, así que el wall clock del bloque de review es el
 **máximo** de las lentes, no la suma. Esta consulta lo ajusta; una suma ingenua infla el review
 tres veces y hace parecer caro lo más barato del proceso.
 
 ```bash
-cd "$(git rev-parse --show-toplevel)" && python -c "
+cd "$(git rev-parse --show-toplevel)" && python - <<'PY'
 import io, json, collections
-rows=[json.loads(l) for l in io.open('openspec/metrics/sdd-cycle-times.jsonl',encoding='utf-8')]
+PH=('explore','propose','spec','design','tasks','apply','review','correction',
+    'verify','archive','gates')
+def norm(p):
+    p=(p or '?').lower()
+    return next((k for k in PH if p.startswith(k)), p.split()[0][:12])
+rows=[json.loads(l) for l in io.open('openspec/metrics/sdd-cycle-times.jsonl',encoding='utf-8') if l.strip()]
+rows=[r for r in rows if norm(r.get('phase'))!='cycle' and (r.get('phase') or '').lower()!='cycle']
+def mins(r):
+    v=r.get('wall_clock_min'); return v if isinstance(v,(int,float)) else 0.0
 by=collections.defaultdict(lambda: collections.defaultdict(float))
-for r in rows: by[r['change']][r['phase']] += r['wall_clock_min']
-for change, ph in by.items():
-    lenses=[r['wall_clock_min'] for r in rows if r['change']==change and r['phase']=='review'
-            and 'review-' in r['agent'] and 'validator' not in r['agent']]
+nn=collections.defaultdict(int)
+for r in rows:
+    by[r.get('change','?')][norm(r.get('phase'))] += mins(r)
+    if not isinstance(r.get('wall_clock_min'),(int,float)): nn[r.get('change','?')]+=1
+for change, ph in sorted(by.items(), key=lambda x:-sum(x[1].values())):
+    lenses=[mins(r) for r in rows if r.get('change')==change and norm(r.get('phase'))=='review'
+            and 'review-' in (r.get('agent') or '') and 'validator' not in (r.get('agent') or '')]
     adj=dict(ph)
-    if len(lenses)>1: adj['review'] = ph['review'] - (sum(lenses)-max(lenses))
+    if len(lenses)>1: adj['review']=ph['review']-(sum(lenses)-max(lenses))
     total=sum(adj.values())
-    print(f'{change} -> {total:.0f} min ({total/60:.1f} h)')
+    if total<=0: continue
+    extra=f"  [{nn[change]} fila(s) sin numero, no sumadas]" if nn[change] else ""
+    print(f'{change} -> {total:.0f} min ({total/60:.1f} h){extra}')
     for p,m in sorted(adj.items(), key=lambda x:-x[1]):
-        print(f'   {p:12} {m:6.1f} min {m/total*100:4.0f}%')
-"
+        if m: print(f'   {p:12} {m:6.1f} min {m/total*100:4.0f}%')
+PY
 ```
 
 ## Estado de los datos
