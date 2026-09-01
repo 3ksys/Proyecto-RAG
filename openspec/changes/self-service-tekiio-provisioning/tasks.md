@@ -210,18 +210,23 @@ Cross-cutting (all units): mutation (Phase 8), runbook (Phase 9), full suite onc
 - [x] 6.4 Add previous-key checks: both-or-neither (`kid_previous`/`public_previous`); PEM-shape;
   `kid_previous != kid`; current-pair correspondence (6.3) still fires regardless of
   previous-key presence.
-  **APPLY-PHASE FINDING, NOT IMPLEMENTED — design/spec contradiction, flagged not resolved:**
-  the `public_previous` DER-normalized-not-equal-to-`public` refusal (design D4 #9) is
-  NOT implemented. Design D4 #9 requires comparing PARSED key material; the spec delta's
-  MODIFIED requirement for `una-configuracion-parcial-de-sesion-no-arranca` states, verbatim,
-  "La clave anterior MUST validarse solo por forma de PEM, igual que cualquier otra clave
-  pública configurada" — shape-only, explicitly no parse. Implementing #9 without a parse
-  step is not possible (DER bytes require parsing), so #9 as designed contradicts the spec's
-  own text for the SAME field. Unlike task 5.10 (non-string-kid), no spec scenario or cited
-  test name backs #9 either — `specs/backend-session-tokens/spec.md`'s previous-key scenarios
-  cover both-or-neither, PEM-shape, and kid-uniqueness only. Left unimplemented rather than
-  silently reconciling design and spec in either direction; needs an explicit decision
-  (amend spec to add the scenario + allow a parse for this one comparison, or drop D4 #9).
+  **RESOLVED 2026-09-01, in favour of the design.** A prior apply batch found a genuine
+  design/spec contradiction here and correctly flagged it instead of resolving it
+  unilaterally: design D4 #9 (refuse a `public_previous` that is the SAME key as `public`,
+  DER-normalized) required parsing the previous key, while the spec's MODIFIED requirement
+  for the same field said, verbatim, the previous key validates "solo por forma de PEM". The
+  user resolved it in favour of the design. The backing requirement
+  `la-clave-anterior-se-parsea-y-tiene-que-ser-distinta-de-la-actual` was added to
+  `specs/backend-session-tokens/spec.md`, and the contradicting sentence in the MODIFIED
+  requirement above was corrected so the file no longer disagrees with itself. Implemented in
+  `settings.py`'s `_require_coherent_previous_key`: the previous key MUST parse (#7) and MUST
+  NOT be the same key as current, compared DER-normalized, never PEM text (#9) — and MUST NOT
+  be checked for correspondence against the current PRIVATE key, which stays exclusive to 6.3.
+- [x] 6.4a RED+GREEN, design D4 #7: `test_settings_rejects_an_unparseable_previous_public_key`
+- [x] 6.4b RED+GREEN, design D4 #9: `test_settings_rejects_a_previous_public_key_equal_to_the_current_one`
+- [x] 6.4c RED+GREEN, design D4 #9 (DER not PEM-text): `test_settings_rejects_the_same_previous_key_under_a_different_pem_encoding`
+- [x] 6.4d Positive control: `test_settings_accepts_a_legitimate_previous_public_key` — already GREEN
+  before 6.4a-c landed (pins the existing accept-path so #7/#9 cannot over-tighten it).
 - [x] 6.5 Wire `SESSION_TOKEN_KID`/`_PREVIOUS` + `PUBLIC_KEY_PEM_PREVIOUS` into the composition
   root, passing `signing_kid`/`verification_keys` to `RS256SessionTokenAdapter` (needs 5.1).
   **Correction**: the task named `get_auth_port` — the actual construction site is

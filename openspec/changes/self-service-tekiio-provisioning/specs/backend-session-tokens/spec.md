@@ -92,10 +92,14 @@ inalcanzable sin que nadie lo note.
 ACTUAL**, nunca a la clave anterior. Una clave pública anterior legítima, publicada solo para
 verificar, POR DISEÑO no corresponde a la clave privada actual — validarla igual que el par activo
 haría que el proceso se niegue a arrancar en el momento exacto en que se configura una segunda
-clave, que es precisamente la falla que este cambio existe para cerrar (Riesgo #1). La clave
-anterior MUST validarse solo por forma de PEM, igual que cualquier otra clave pública configurada.
-El par ACTUAL que no corresponde MUST seguir rechazando el arranque, incluso con una clave anterior
-válida configurada: un validador que solo se relaja es un validador que dejó de chequear.
+clave, que es precisamente la falla que este cambio existe para cerrar (Riesgo #1). La forma de PEM
+de la clave anterior MUST validarse igual que cualquier otra clave pública configurada, pero eso NO
+agota su validación: el requirement `la-clave-anterior-se-parsea-y-tiene-que-ser-distinta-de-la-
+actual` (más abajo) agrega que también debe parsear y debe ser distinta de la actual, DER-
+normalizada — ninguna de esas dos cosas es el chequeo de correspondencia contra la clave PRIVADA
+que este párrafo excluye. El par ACTUAL que no corresponde MUST seguir rechazando el arranque,
+incluso con una clave anterior válida configurada: un validador que solo se relaja es un validador
+que dejó de chequear.
 
 El TTL MUST ser positivo y MUST estar acotado por arriba (sin cambios).
 
@@ -197,3 +201,67 @@ proceso se negaría a arrancar apenas se configure una segunda clave.
 - **THEN** rechaza el token
 - **AND** NO intenta usar ese valor como clave del mapa `{kid: pem}`, que es un modo de crash nombrado
 - _Verificación pytest:_ `test_verify_rejects_a_non_string_kid`
+
+---
+
+### Requirement: la-clave-anterior-se-parsea-y-tiene-que-ser-distinta-de-la-actual
+
+> Reconciliación del ORQUESTADOR, decidida con el usuario el 2026-09-01. `apply` detectó una
+> contradicción REAL entre artefactos y la reportó en vez de resolverla por su cuenta, que es la
+> conducta correcta en una frontera de seguridad: el design prescribía este refuso (#9 de 9) mientras
+> la versión anterior de este spec decía que la clave anterior valida **por forma de PEM solamente**,
+> y ningún escenario la respaldaba. Se resuelve a favor del design, y este requirement es el respaldo
+> que faltaba.
+
+Cuando `SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS` está configurada con un valor no vacío, `Settings`
+MUST rechazar el arranque si:
+
+1. **No parsea** como clave pública. Una clave anterior no parseable no puede verificar nada, así que
+   el solapamiento **no existe** aunque la configuración diga que sí — y el síntoma sería que los
+   tokens firmados con la clave vieja empiezan a dar 401 sin que nadie haya rotado nada.
+2. Su forma **normalizada a DER coincide con la de la clave pública actual**. Configurar la misma
+   clave dos veces hace que la rotación sea un **no-op silencioso**: uno cree que rotó, más tarde
+   retira la "anterior" convencido de que cerró la ventana, y todo sigue verificando porque nunca
+   hubo dos claves. No se rompe nada, y eso es precisamente el problema — el fallo es invisible, que
+   es la clase que los otros validadores de arranque existen para eliminar.
+
+Y MUST NOT exigir que la clave anterior **corresponda** a la privada actual. Ese es el punto entero
+del split del validador: una clave anterior legítima nunca va a corresponder con la privada nueva.
+Confundir las dos cosas es lo que haría fallar el arranque justo cuando la rotación se configura bien.
+
+Comparar por DER y no por bytes del PEM MUST ser deliberado: el mismo material de clave admite
+representaciones PEM distintas (encabezados, saltos de línea, longitud de línea), así que una
+comparación textual aprobaría el caso que este requirement rechaza.
+
+#### Scenario: una clave anterior no parseable no arranca
+
+- **GIVEN** `SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS` con un valor no vacío que no parsea
+- **WHEN** arranca el proceso
+- **THEN** `Settings` rechaza el arranque nombrando esa clave
+- **AND** aceptarlo dejaría un solapamiento declarado pero inexistente
+- _Verificación pytest:_ `test_settings_rejects_an_unparseable_previous_public_key`
+
+#### Scenario: la clave anterior igual a la actual no arranca
+
+- **GIVEN** una clave anterior cuyo DER coincide con el de la clave pública actual
+- **WHEN** arranca el proceso
+- **THEN** `Settings` rechaza el arranque
+- **AND** el motivo es que la rotación seria un no-op que se lee como real
+- _Verificación pytest:_ `test_settings_rejects_a_previous_public_key_equal_to_the_current_one`
+
+#### Scenario: la comparación es por DER, no por texto del PEM
+
+- **GIVEN** la misma clave que la actual, pero con una representación PEM distinta
+- **WHEN** arranca el proceso
+- **THEN** igual rechaza el arranque
+- **AND** este escenario falla si la comparación se hace sobre los bytes del PEM
+- _Verificación pytest:_ `test_settings_rejects_the_same_previous_key_under_a_different_pem_encoding`
+
+#### Scenario: una clave anterior legítima SÍ arranca
+
+- **GIVEN** una clave anterior parseable, distinta de la actual, y que NO corresponde a la privada actual
+- **WHEN** arranca el proceso
+- **THEN** arranca sin error
+- **AND** este escenario es el que impide que el refuso de arriba se vuelva demasiado estricto y
+  rompa el arranque justo cuando la rotación está bien configurada
+- _Verificación pytest:_ `test_settings_accepts_a_legitimate_previous_public_key`

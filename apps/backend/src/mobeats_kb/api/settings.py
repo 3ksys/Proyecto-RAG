@@ -965,11 +965,14 @@ class Settings(BaseSettings):
             public_pem=parts["SESSION_TOKEN_PUBLIC_KEY_PEM"],
         )
 
-        self._require_coherent_previous_key(current_kid=parts["SESSION_TOKEN_KID"])
+        self._require_coherent_previous_key(
+            current_kid=parts["SESSION_TOKEN_KID"],
+            current_public_pem=parts["SESSION_TOKEN_PUBLIC_KEY_PEM"],
+        )
 
         return self
 
-    def _require_coherent_previous_key(self, *, current_kid: str) -> None:
+    def _require_coherent_previous_key(self, *, current_kid: str, current_public_pem: str) -> None:
         """Refuse to boot on a half-configured or unsafe PREVIOUS verification key.
 
         The previous key (design D4 #5-#9, D7 rotation overlap) is an OPTIONAL but
@@ -988,16 +991,25 @@ class Settings(BaseSettings):
         key that no longer exists, so by design it does not correspond to the
         current one. Checking it anyway would refuse to boot the moment a second
         key is configured — precisely the failure this change exists to close
-        (proposal Risk #1). Shape is still checked, same as any other configured
-        public key.
+        (proposal Risk #1).
 
-        KNOWN GAP, flagged rather than silently resolved (tasks.md 6.4): design D4
-        #9 also calls for refusing a ``public_previous`` that is the SAME key as
-        ``public`` (DER-normalized comparison). NOT implemented here: that check
-        needs the previous key PARSED, and the spec's MODIFIED requirement for
-        this same field states the previous key ``MUST validarse solo por forma
-        de PEM`` — shape only. Design and spec disagree on this one point;
-        resolving it either way is a spec/design decision, not an apply-phase one.
+        Design D4 #7/#9, resolved 2026-09-01 in favour of the design (spec
+        requirement ``la-clave-anterior-se-parsea-y-tiene-que-ser-distinta-de-
+        la-actual`` — an earlier version of this same spec field said the
+        previous key validates by PEM shape only, and no scenario backed #9;
+        that sentence was the contradiction, not this check). The previous key
+        MUST also **parse** as a public key (#7) — an unparseable previous key
+        cannot verify anything, so the declared overlap does not exist, and the
+        symptom would be old-key-signed tokens 401ing with nobody having
+        rotated. And it MUST NOT be the SAME key as the current one (#9),
+        compared DER-normalized (``SubjectPublicKeyInfo``) rather than by PEM
+        text, because the same key material admits different PEM encodings
+        (headers, line breaks, line length) and a textual comparison would
+        approve the exact case this refusal exists to reject. The same key
+        configured twice makes rotation a silent no-op: nothing breaks, which
+        is exactly the problem the other boot validators exist to catch.
+        Neither check compares against the current PRIVATE key — #9 only
+        compares the previous PUBLIC key against the current PUBLIC key.
         """
         previous_public = self.session_token_public_key_pem_previous.strip()
         previous_kid = self.session_token_kid_previous.strip()
@@ -1025,11 +1037,42 @@ class Settings(BaseSettings):
                 "block (no '-----BEGIN')."
             )
 
+        from cryptography.hazmat.primitives import serialization
+
+        try:
+            previous_public_key = serialization.load_pem_public_key(previous_public.encode("utf-8"))
+        except (ValueError, TypeError) as exc:
+            raise ValueError(
+                "SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS is PEM-shaped but could not "
+                f"be parsed as a public key: {exc}. An unparseable previous key "
+                "cannot verify anything, so the declared overlap does not exist — "
+                "the symptom would be tokens signed with the old key starting to "
+                "401 with nobody having rotated."
+            ) from exc
+
         if previous_kid == current_kid:
             raise ValueError(
                 "SESSION_TOKEN_KID_PREVIOUS must differ from SESSION_TOKEN_KID: a "
                 "trusted key set with two identical kid entries would leave one "
                 "key unreachable without anyone noticing."
+            )
+
+        as_der = {
+            "encoding": serialization.Encoding.DER,
+            "format": serialization.PublicFormat.SubjectPublicKeyInfo,
+        }
+        current_public_key = serialization.load_pem_public_key(current_public_pem.encode("utf-8"))
+        previous_der = previous_public_key.public_bytes(**as_der)  # type: ignore[arg-type]
+        current_der = current_public_key.public_bytes(**as_der)  # type: ignore[arg-type]
+        if previous_der == current_der:
+            raise ValueError(
+                "SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS is the SAME key as "
+                "SESSION_TOKEN_PUBLIC_KEY_PEM (same DER-normalized "
+                "SubjectPublicKeyInfo, regardless of PEM encoding). Configuring "
+                "the same key twice makes rotation a silent no-op: you believe "
+                "you rotated, later retire the 'previous' key believing the "
+                "window closed, and everything still verifies because there "
+                "were never two keys."
             )
 
     @staticmethod
