@@ -265,7 +265,12 @@ def test_previous_key_and_previous_kid_must_be_configured_together(
 
     _clear_settings_cache()
     try:
-        with pytest.raises(ValidationError, match="SESSION_TOKEN"):
+        # match= ESPECIFICO del mensaje de ESTA guarda, no del prefijo SESSION_TOKEN.
+        # Mutacion del 2026-09-01: con `match="SESSION_TOKEN"` un caso del parametrize
+        # SOBREVIVIA a desactivar esta precondicion, porque casi toda guarda del token de
+        # sesion nombra ese prefijo y cualquiera de ellas satisfacia el match. El test
+        # pasaba sin que la guarda bajo prueba hubiera corrido.
+        with pytest.raises(ValidationError, match="previous-key configuration is incomplete"):
             Settings()
     finally:
         _clear_settings_cache()

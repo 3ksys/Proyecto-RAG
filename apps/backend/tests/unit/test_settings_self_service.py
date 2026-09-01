@@ -44,7 +44,13 @@ def test_self_service_org_id_must_be_a_valid_uuid(monkeypatch: pytest.MonkeyPatc
 
     _clear_settings_cache()
     try:
-        with pytest.raises(ValidationError, match="SELF_SERVICE_ORG_ID"):
+        # match= ESPECIFICO, no solo el nombre de la variable. Mutacion del
+        # 2026-09-01: con `match="SELF_SERVICE_ORG_ID"` este test SOBREVIVIA a
+        # desactivar la guarda del UUID, porque con un org id invalido se dispara OTRA
+        # precondicion del mismo gate y su mensaje tambien nombra la variable. El
+        # match laxo se satisfacia sin que la guarda bajo prueba hubiera corrido.
+        # Un match= no protege por existir: protege por ser especifico.
+        with pytest.raises(ValidationError, match="is not a valid UUID"):
             Settings()
     finally:
         _clear_settings_cache()
