@@ -1225,6 +1225,7 @@ async def test_login_with_failed_crypto_checks_never_creates_a_user_row(
     app_engine_url: str,
     identity_engine_url: str,
     self_service_enabled: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Spec: un token que falla la verificación criptográfica nunca crea una fila.
 
@@ -1235,6 +1236,27 @@ async def test_login_with_failed_crypto_checks_never_creates_a_user_row(
     provisioning actually meet, so it is exercised at the HTTP layer, with the
     REAL `PostgresIdentityAdapter` wired to the test database — a mocked
     resolver would prove nothing about whether provisioning is reachable.
+
+    WHAT THIS ASSERTS, AND WHY IT CHANGED (4R finding)
+    ---------------------------------------------------
+    The original assertion counted rows `WHERE email = <a literal defined in
+    this test>` — but that address never enters the request. The body carries
+    `{code, code_verifier, redirect_uri}` and the verifier rejects before
+    `resolve()` is reachable, so the count was 0 under ANY implementation,
+    including one that provisions on crypto failure. It was the cited
+    verification for a spec MUST ("HTTP 401 y CERO filas nuevas en `users`")
+    and it could not fail.
+
+    Two directly observable properties replace it:
+
+    1. `resolve()` is NEVER CALLED. The real class method is wrapped (not
+       replaced — the wrapper delegates), so the adapter stays fully wired to
+       the real database and the counter observes the exact invariant: "no
+       claim-consuming resolution happens before verification".
+    2. The TOTAL number of `users` rows does not move. That is the spec's own
+       wording, and unlike the email-keyed count it does not depend on knowing
+       an address the request never carried — a row provisioned from whatever
+       the unverified token held would still show up.
     """
     from fastapi.testclient import TestClient
 
@@ -1254,7 +1276,28 @@ async def test_login_with_failed_crypto_checks_never_creates_a_user_row(
         get_sessionmaker,
     )
 
-    email = "never-created-by-crypto-failure@tekiio.com.ar"
+    # The REAL method, wrapped rather than replaced: if verification ever stops
+    # gating this call, the counter moves and this test fails. A stub would have
+    # thrown away the "real adapter, real DB" property the docstring defends.
+    resolve_calls: list[str] = []
+    real_resolve = PostgresIdentityAdapter.resolve
+
+    async def _counting_resolve(
+        self: PostgresIdentityAdapter,
+        *,
+        email: str,
+        sub: str,
+        iat: int | None,
+        raw: dict[str, object] | None = None,
+    ) -> Any:
+        resolve_calls.append(email)
+        return await real_resolve(self, email=email, sub=sub, iat=iat, raw=raw)
+
+    monkeypatch.setattr(PostgresIdentityAdapter, "resolve", _counting_resolve)
+
+    users_before = (
+        await owner_conn.execute(sa.text("SELECT count(*) AS n FROM users"))
+    ).scalar_one()
 
     class _RejectingVerifier:
         async def verify_token(self, token: str) -> Any:
@@ -1299,13 +1342,18 @@ async def test_login_with_failed_crypto_checks_never_creates_a_user_row(
 
     assert resp.status_code == 401, resp.text
 
-    row = (
-        await owner_conn.execute(
-            sa.text("SELECT count(*) AS n FROM users WHERE email = :e"), {"e": email}
-        )
-    ).first()
-    assert row is not None
-    assert row.n == 0
+    # THE load-bearing assertion. `resolve()` consumes the token's claims and is
+    # the only door to provisioning; reaching it at all means verification
+    # stopped gating it.
+    assert resolve_calls == [], (
+        "resolve() ran on a token whose verification FAILED — provisioning is "
+        f"reachable before the crypto layer. Calls: {resolve_calls!r}"
+    )
+
+    users_after = (
+        await owner_conn.execute(sa.text("SELECT count(*) AS n FROM users"))
+    ).scalar_one()
+    assert users_after == users_before
 
 
 async def test_concurrent_first_logins_for_the_same_new_email_create_exactly_one_user(
