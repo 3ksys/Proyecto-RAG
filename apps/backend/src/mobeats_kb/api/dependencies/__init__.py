@@ -203,11 +203,23 @@ def get_session_token_issuer() -> RS256SessionTokenAdapter:
     `aud` and the key pair, and two separately-constructed objects could be configured
     to disagree — a state whose symptom is "every login succeeds and every subsequent
     request 401s", with both halves looking correct.
+
+    ``verification_keys`` is the trusted ``{kid: pem}`` set (self-service-tekiio-
+    provisioning, design D4-D7): the CURRENT key always, and — only while a
+    rotation overlap is configured — the PREVIOUS one too. ``Settings`` already
+    guarantees ``session_token_kid_previous``/``public_key_pem_previous`` are
+    configured together or not at all, so checking one non-empty here is enough.
     """
     settings = get_settings()
+    verification_keys = {settings.session_token_kid: settings.session_token_public_key_pem}
+    if settings.session_token_kid_previous:
+        verification_keys[settings.session_token_kid_previous] = (
+            settings.session_token_public_key_pem_previous
+        )
     return RS256SessionTokenAdapter(
         private_key_pem=settings.session_token_private_key_pem.get_secret_value(),
-        public_key_pem=settings.session_token_public_key_pem,
+        signing_kid=settings.session_token_kid,
+        verification_keys=verification_keys,
         issuer=settings.session_token_issuer,
         audience=settings.session_token_audience,
         ttl_seconds=settings.session_token_ttl_seconds,

@@ -39,6 +39,11 @@ from mobeats_kb.ports.identity_port import IdentityResolutionError, ResolvedIden
 
 SESSION_ISSUER = "https://api.kb.test"
 SESSION_AUDIENCE = "mobeats-kb-api"
+# Self-service-tekiio-provisioning (design D4-D6): SESSION_TOKEN_KID joined the
+# CORE coherent group, and verify_token now resolves keys by kid — every hand-
+# built token below needs one or it is rejected for "missing kid", not for
+# whatever this file's test actually names.
+SESSION_KID = "kid-test-middleware"
 USER_ID = "3f8c1d2e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
 GOOGLE_ISSUER = "https://accounts.google.com"
 GOOGLE_CLIENT_ID = "965524254735-example.apps.googleusercontent.com"
@@ -109,6 +114,7 @@ def session_mode(monkeypatch: pytest.MonkeyPatch, keypair: tuple[str, str]) -> N
     monkeypatch.setenv("SESSION_TOKEN_PUBLIC_KEY_PEM", public_pem)
     monkeypatch.setenv("SESSION_TOKEN_ISSUER", SESSION_ISSUER)
     monkeypatch.setenv("SESSION_TOKEN_AUDIENCE", SESSION_AUDIENCE)
+    monkeypatch.setenv("SESSION_TOKEN_KID", SESSION_KID)
     monkeypatch.setenv("OIDC_CLIENT_SECRET", "test-client-secret-never-real")
     monkeypatch.setenv("OIDC_TOKEN_ENDPOINT", "https://oauth2.provider.test/token")
 
@@ -160,7 +166,7 @@ def _session_token(private_pem: str, **overrides: Any) -> str:
         "exp": FRESH_IAT + 28_800,
     }
     payload.update(overrides)
-    return jwt.encode(payload, private_pem, algorithm="RS256")
+    return jwt.encode(payload, private_pem, algorithm="RS256", headers={"kid": SESSION_KID})
 
 
 # --------------------------------------------------------------------------- #
@@ -208,6 +214,8 @@ def test_google_id_token_as_bearer_is_rejected_by_the_middleware(
         },
         private_pem,
         algorithm="RS256",
+        # A real kid, so a pass proves iss/aud rejects it, not the kid check.
+        headers={"kid": SESSION_KID},
     )
 
     response = client.get("/protected", headers={"Authorization": f"Bearer {google_shaped}"})

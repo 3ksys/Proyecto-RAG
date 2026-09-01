@@ -129,6 +129,21 @@ class Settings(BaseSettings):
     session_token_public_key_pem: str = ""
     session_token_issuer: str = ""
     session_token_audience: str = ""
+    # Label for the CURRENT signing key, joining the "all or none" core group
+    # (design D4 #2, self-service-tekiio-provisioning): a `kid`-keyed verifier
+    # cannot resolve a key it has no label for, so a signer configured without a
+    # kid is exactly as broken as one configured without an issuer. Not a secret —
+    # a kid names a key pair, it is not cryptographic material — so it lives in the
+    # ConfigMap, not the Secret (see charts/mobeats-kb/templates/configmaps.yaml).
+    session_token_kid: str = ""
+    # --- Rotation overlap (design D4 #5-#9, D7): OPTIONAL, but coherent as a pair.
+    # Empty is the no-overlap state and is legal — most of this token's life. When
+    # BOTH are set, `verify_token` also trusts tokens signed with this previous key
+    # while `issue()` keeps signing only with the current one. The previous PUBLIC
+    # key is still Secret material (it is key material, just not the active one);
+    # its `kid` label is ConfigMap, same reasoning as `session_token_kid` above.
+    session_token_public_key_pem_previous: str = ""
+    session_token_kid_previous: str = ""
     session_token_ttl_seconds: int = 8 * 60 * 60
     # Clock-skew tolerance passed EXPLICITLY to python-jose rather than left to its
     # default. The adapter's test asserts this value changes an outcome, because a
@@ -898,10 +913,16 @@ class Settings(BaseSettings):
         ``_require_google_workspace_hd_when_google_is_the_issuer`` above, applied to
         a different gap. Nothing configured is legal (B1 ships the adapter unwired
         — see the field comments). What is not legal is a subset: a private key
-        with no public key, keys with no issuer or audience, or a value that is not
-        PEM-shaped at all. Every one of those constructs happily and then fails on
-        the FIRST login attempt, where the operator sees a broken login and no
+        with no public key, keys with no issuer/audience/kid, or a value that is
+        not PEM-shaped at all. Every one of those constructs happily and then fails
+        on the FIRST login attempt, where the operator sees a broken login and no
         configuration error anywhere.
+
+        The core group is FIVE fields now, not four (self-service-tekiio-
+        provisioning, design D4 #2): ``kid`` joined it because a kid-keyed verifier
+        cannot resolve a key it has no label for — a signer configured without a
+        kid fails exactly like one configured without an issuer, just one request
+        later (the first one that hits ``verify_token``, not the first login).
 
         The PEM check is deliberately a SHAPE check, not a parse: parsing key
         material would put a ``cryptography`` dependency in ``api/``, and the
@@ -916,6 +937,7 @@ class Settings(BaseSettings):
             "SESSION_TOKEN_PUBLIC_KEY_PEM": self.session_token_public_key_pem.strip(),
             "SESSION_TOKEN_ISSUER": self.session_token_issuer.strip(),
             "SESSION_TOKEN_AUDIENCE": self.session_token_audience.strip(),
+            "SESSION_TOKEN_KID": self.session_token_kid.strip(),
         }
         provided = {name for name, value in parts.items() if value}
         if not provided:
@@ -927,7 +949,7 @@ class Settings(BaseSettings):
                 "Session token configuration is incomplete: "
                 f"{', '.join(missing)} is empty while {', '.join(sorted(provided))} "
                 "is set. A partial configuration boots and then fails on the first "
-                "login. Set all four or none."
+                "login. Set all five or none."
             )
 
         for name in ("SESSION_TOKEN_PRIVATE_KEY_PEM", "SESSION_TOKEN_PUBLIC_KEY_PEM"):
@@ -938,16 +960,79 @@ class Settings(BaseSettings):
                     "the first token is signed."
                 )
 
-        self._require_the_key_pair_to_correspond(
+        self._require_the_current_pair_to_correspond(
             private_pem=parts["SESSION_TOKEN_PRIVATE_KEY_PEM"],
             public_pem=parts["SESSION_TOKEN_PUBLIC_KEY_PEM"],
         )
 
+        self._require_coherent_previous_key(current_kid=parts["SESSION_TOKEN_KID"])
+
         return self
 
+    def _require_coherent_previous_key(self, *, current_kid: str) -> None:
+        """Refuse to boot on a half-configured or unsafe PREVIOUS verification key.
+
+        The previous key (design D4 #5-#9, D7 rotation overlap) is an OPTIONAL but
+        COHERENT pair: ``session_token_public_key_pem_previous`` +
+        ``session_token_kid_previous``. Empty is legal — most of this token's life
+        has no rotation in flight. Configuring one half without the other is not:
+        a public key with no kid is unreachable (verification resolves by kid,
+        never by trying every configured key — design D6), and a kid with no key
+        would reject every token signed with it. Both read as harmless and are
+        not — the same "inert config that looks like protection" class design D4
+        names for the mirror-image core-group case.
+
+        Deliberately NOT correspondence-checked against the CURRENT private key
+        (see ``_require_the_current_pair_to_correspond``'s docstring): a
+        legitimate previous public key was generated alongside a previous PRIVATE
+        key that no longer exists, so by design it does not correspond to the
+        current one. Checking it anyway would refuse to boot the moment a second
+        key is configured — precisely the failure this change exists to close
+        (proposal Risk #1). Shape is still checked, same as any other configured
+        public key.
+        """
+        previous_public = self.session_token_public_key_pem_previous.strip()
+        previous_kid = self.session_token_kid_previous.strip()
+
+        previous_parts = {
+            "SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS": previous_public,
+            "SESSION_TOKEN_KID_PREVIOUS": previous_kid,
+        }
+        provided_previous = {name for name, value in previous_parts.items() if value}
+        if not provided_previous:
+            return
+
+        missing_previous = sorted(name for name, value in previous_parts.items() if not value)
+        if missing_previous:
+            raise ValueError(
+                "SESSION_TOKEN previous-key configuration is incomplete: "
+                f"{', '.join(missing_previous)} is empty while "
+                f"{', '.join(sorted(provided_previous))} is set. The previous "
+                "public key and its kid must be configured together, or neither."
+            )
+
+        if "-----BEGIN" not in previous_public:
+            raise ValueError(
+                "SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS does not look like a PEM "
+                "block (no '-----BEGIN')."
+            )
+
+        if previous_kid == current_kid:
+            raise ValueError(
+                "SESSION_TOKEN_KID_PREVIOUS must differ from SESSION_TOKEN_KID: a "
+                "trusted key set with two identical kid entries would leave one "
+                "key unreachable without anyone noticing."
+            )
+
     @staticmethod
-    def _require_the_key_pair_to_correspond(*, private_pem: str, public_pem: str) -> None:
-        """Refuse to boot when the two configured keys are not a pair.
+    def _require_the_current_pair_to_correspond(*, private_pem: str, public_pem: str) -> None:
+        """Refuse to boot when the two configured CURRENT keys are not a pair.
+
+        Applies ONLY to the current signing pair, never to the previous
+        (verification-only) key — see ``_require_coherent_previous_key``'s
+        docstring for why that is by design, not an oversight. This method's own
+        renaming (from ``_require_the_key_pair_to_correspond``) is what makes that
+        scope explicit; the body is otherwise unchanged.
 
         RESIL-002, CRITICAL from the 4R, and MEASURED rather than reasoned. A probe with a
         deliberately mismatched pair showed: the process BOOTS, ``issue()`` emits a token

@@ -55,6 +55,42 @@ AUDIENCE = "mobeats-kb-api"
 USER_ID = "3f8c1d2e-4a5b-6c7d-8e9f-0a1b2c3d4e5f"
 TTL_SECONDS = 8 * 60 * 60
 
+# The CURRENT signing kid, used by every test that does not care about rotation.
+# A raw ``jwt.encode`` call with no ``headers`` produces NO ``kid`` at all, and
+# after the kid rewrite an absent kid is a hard rejection (design D6) — so every
+# hand-built token below must carry this header or it would be rejected for the
+# WRONG reason (missing kid) instead of the one each test isolates.
+KID = "kid-current"
+
+# The PREVIOUS signing kid — a distinct RSA pair, generated once at import (same
+# reasoning as ``rsa_keypair`` in conftest: keygen is ~100 ms and only the overlap
+# tests need a second key).
+PREVIOUS_KID = "kid-previous"
+
+
+def _generate_previous_keypair() -> tuple[str, str]:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa as rsa_mod
+
+    key = rsa_mod.generate_private_key(public_exponent=65537, key_size=2048)
+    private = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    public = (
+        key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("ascii")
+    )
+    return private, public
+
+
+PREVIOUS_PRIVATE_PEM, PREVIOUS_PUBLIC_PEM = _generate_previous_keypair()
+
 # Google's real issuer/audience shape, used only to prove this adapter rejects it.
 GOOGLE_ISSUER = "https://accounts.google.com"
 GOOGLE_AUDIENCE = "965524254735-1tc0qpmen7imc3d97ed5epe5vl6480o2.apps.googleusercontent.com"
@@ -84,7 +120,27 @@ def _valid_payload(*, jti: str, **overrides: object) -> dict[str, object]:
 def adapter(rsa_keypair: RSAKeyPair) -> RS256SessionTokenAdapter:
     return RS256SessionTokenAdapter(
         private_key_pem=rsa_keypair.private_pem,
-        public_key_pem=rsa_keypair.public_pem,
+        signing_kid=KID,
+        verification_keys={KID: rsa_keypair.public_pem},
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        ttl_seconds=TTL_SECONDS,
+        leeway_seconds=30,
+    )
+
+
+@pytest.fixture
+def adapter_with_previous_key(rsa_keypair: RSAKeyPair) -> RS256SessionTokenAdapter:
+    """An adapter configured for the ROTATION OVERLAP window (design D7).
+
+    Trusts BOTH the current key (``KID``, ``rsa_keypair``) and a previous one
+    (``PREVIOUS_KID``, a distinct pair) — the shape ``verify_token`` must accept a
+    token signed with either while ``issue()`` only ever signs with the current one.
+    """
+    return RS256SessionTokenAdapter(
+        private_key_pem=rsa_keypair.private_pem,
+        signing_kid=KID,
+        verification_keys={KID: rsa_keypair.public_pem, PREVIOUS_KID: PREVIOUS_PUBLIC_PEM},
         issuer=ISSUER,
         audience=AUDIENCE,
         ttl_seconds=TTL_SECONDS,
@@ -206,6 +262,7 @@ async def test_verify_rejects_a_wrong_issuer_with_the_right_audience(
         _valid_payload(jti="wrong-iss", iss="https://evil.test"),
         rsa_keypair.private_pem,
         algorithm="RS256",
+        headers={"kid": KID},
     )
 
     with pytest.raises(AuthenticationError):
@@ -225,6 +282,7 @@ async def test_verify_rejects_a_wrong_audience_with_the_right_issuer(
         _valid_payload(jti="wrong-aud", aud="some-other-service"),
         rsa_keypair.private_pem,
         algorithm="RS256",
+        headers={"kid": KID},
     )
 
     with pytest.raises(AuthenticationError):
@@ -283,6 +341,7 @@ async def test_verify_rejects_an_expired_token(
         },
         rsa_keypair.private_pem,
         algorithm="RS256",
+        headers={"kid": KID},
     )
 
     with pytest.raises(AuthenticationError):
@@ -328,6 +387,7 @@ async def test_verify_rejects_a_token_signed_by_a_different_key(
         },
         foreign_pem,
         algorithm="RS256",
+        headers={"kid": KID},
     )
 
     with pytest.raises(AuthenticationError):
@@ -344,8 +404,9 @@ async def test_verify_rejects_the_unsigned_alg_none_token(
     Forged via the shared factory rather than ``jwt.encode``: python-jose refuses
     to EMIT an unsecured JWS (``JWSError: Algorithm none not supported``), so
     building it with the library would test the library's encoder, not our
-    verifier. ``kid=None`` because this adapter has one configured key and never
-    resolves by ``kid``.
+    verifier. ``kid=None`` is safe here even though the adapter now resolves keys
+    by ``kid`` (design D6): the algorithm allowlist is checked BEFORE the kid
+    lookup, so an ``alg=none`` token is rejected before ``kid`` is ever read.
     """
     unsigned = make_jwt_token(_valid_payload(jti="unsigned"), alg="none", kid=None)
 
@@ -394,7 +455,7 @@ async def test_verify_rejects_a_token_missing_a_required_claim(
     payload = _valid_payload(jti="complete")
     del payload[missing]
 
-    token = jwt.encode(payload, rsa_keypair.private_pem, algorithm="RS256")
+    token = jwt.encode(payload, rsa_keypair.private_pem, algorithm="RS256", headers={"kid": KID})
 
     with pytest.raises(AuthenticationError):
         await adapter.verify_token(token)
@@ -417,6 +478,7 @@ async def test_verify_rejects_a_blank_sub(
         },
         rsa_keypair.private_pem,
         algorithm="RS256",
+        headers={"kid": KID},
     )
 
     with pytest.raises(AuthenticationError):
@@ -435,7 +497,12 @@ async def test_verify_rejects_a_blank_jti(
     empty is what would silently break per-token revocation, which is the one
     thing this token has that Google's ID token did not.
     """
-    token = jwt.encode(_valid_payload(jti="   "), rsa_keypair.private_pem, algorithm="RS256")
+    token = jwt.encode(
+        _valid_payload(jti="   "),
+        rsa_keypair.private_pem,
+        algorithm="RS256",
+        headers={"kid": KID},
+    )
 
     with pytest.raises(AuthenticationError):
         await adapter.verify_token(token)
@@ -464,7 +531,8 @@ async def test_clock_skew_leeway_is_actually_applied(rsa_keypair: RSAKeyPair) ->
     """
     lenient = RS256SessionTokenAdapter(
         private_key_pem=rsa_keypair.private_pem,
-        public_key_pem=rsa_keypair.public_pem,
+        signing_kid=KID,
+        verification_keys={KID: rsa_keypair.public_pem},
         issuer=ISSUER,
         audience=AUDIENCE,
         ttl_seconds=TTL_SECONDS,
@@ -484,6 +552,7 @@ async def test_clock_skew_leeway_is_actually_applied(rsa_keypair: RSAKeyPair) ->
             },
             rsa_keypair.private_pem,
             algorithm="RS256",
+            headers={"kid": KID},
         )
 
     within = await lenient.verify_token(token_expiring_at(now - 30, "within-leeway"))
@@ -491,3 +560,210 @@ async def test_clock_skew_leeway_is_actually_applied(rsa_keypair: RSAKeyPair) ->
 
     with pytest.raises(AuthenticationError):
         await lenient.verify_token(token_expiring_at(now - 600, "beyond-leeway"))
+
+
+# --------------------------------------------------------------------------- #
+# Kid-keyed verification (design D4-D6, rotation overlap)                     #
+#                                                                              #
+# The trusted set is {kid: pem}. `issue()` always signs with the CURRENT kid; #
+# `verify_token` resolves the key by the token's OWN `kid` header, never a    #
+# fallback to "the only key configured". An absent, unknown, or non-string    #
+# kid is a hard rejection, same generic 401 the rest of the verifier uses.    #
+# --------------------------------------------------------------------------- #
+
+
+def test_issued_token_header_carries_the_current_kid(
+    adapter_with_previous_key: RS256SessionTokenAdapter,
+) -> None:
+    """Design D5/D6: `issue()` stamps the CURRENT kid, never the previous one."""
+    issued = adapter_with_previous_key.issue(user_id=USER_ID)
+
+    header = jwt.get_unverified_header(issued.token)
+    assert header["kid"] == KID
+
+
+@pytest.mark.asyncio
+async def test_verify_accepts_a_token_signed_with_the_previous_key_during_overlap(
+    adapter_with_previous_key: RS256SessionTokenAdapter,
+) -> None:
+    """This is what lets rotation happen without invalidating live sessions."""
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "iss": ISSUER,
+            "aud": AUDIENCE,
+            "sub": USER_ID,
+            "jti": "signed-with-previous",
+            "iat": now,
+            "exp": now + 3600,
+        },
+        PREVIOUS_PRIVATE_PEM,
+        algorithm="RS256",
+        headers={"kid": PREVIOUS_KID},
+    )
+
+    claims = await adapter_with_previous_key.verify_token(token)
+
+    assert claims.sub == USER_ID
+
+
+@pytest.mark.asyncio
+async def test_verify_still_accepts_a_token_signed_with_the_current_key(
+    adapter_with_previous_key: RS256SessionTokenAdapter,
+) -> None:
+    """The other half of the overlap window: the current key keeps working too."""
+    issued = adapter_with_previous_key.issue(user_id=USER_ID)
+
+    claims = await adapter_with_previous_key.verify_token(issued.token)
+
+    assert claims.sub == USER_ID
+
+
+@pytest.mark.asyncio
+async def test_verify_rejects_an_unknown_kid(
+    adapter: RS256SessionTokenAdapter,
+) -> None:
+    """A kid outside the trusted set is rejected — NEVER tried against another key.
+
+    Trying the other configured key(s) anyway would make `kid` decorative and the
+    accepted-key set a property of configuration rather than of the token — the
+    "documented control that does nothing" class this repo already shipped once.
+    """
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "iss": ISSUER,
+            "aud": AUDIENCE,
+            "sub": USER_ID,
+            "jti": "unknown-kid",
+            "iat": now,
+            "exp": now + 3600,
+        },
+        PREVIOUS_PRIVATE_PEM,
+        algorithm="RS256",
+        headers={"kid": "not-in-the-trusted-set"},
+    )
+
+    with pytest.raises(AuthenticationError):
+        await adapter.verify_token(token)
+
+
+@pytest.mark.asyncio
+async def test_verify_rejects_a_token_with_no_kid_header(
+    adapter: RS256SessionTokenAdapter, rsa_keypair: RSAKeyPair
+) -> None:
+    """Absent is treated as unknown, never as "try the only configured key"."""
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "iss": ISSUER,
+            "aud": AUDIENCE,
+            "sub": USER_ID,
+            "jti": "no-kid-header",
+            "iat": now,
+            "exp": now + 3600,
+        },
+        rsa_keypair.private_pem,
+        algorithm="RS256",
+        # no `headers=` at all — jose emits {"alg": "RS256", "typ": "JWT"}.
+    )
+
+    with pytest.raises(AuthenticationError):
+        await adapter.verify_token(token)
+
+
+def test_init_raises_when_signing_kid_is_not_in_verification_keys(
+    rsa_keypair: RSAKeyPair,
+) -> None:
+    """Composition-root guard (design D4): a signer must verify its own tokens.
+
+    Kills "signs with a key it cannot verify" at CONSTRUCTION, not at the first
+    request — a misconfiguration this shape cannot survive to production.
+    """
+    with pytest.raises(ValueError, match="signing_kid"):
+        RS256SessionTokenAdapter(
+            private_key_pem=rsa_keypair.private_pem,
+            signing_kid="not-a-verification-key",
+            verification_keys={KID: rsa_keypair.public_pem},
+            issuer=ISSUER,
+            audience=AUDIENCE,
+            ttl_seconds=TTL_SECONDS,
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_kid",
+    [123, {"nested": "object"}, ["a", "list"]],
+    ids=["int", "dict", "list"],
+)
+async def test_verify_rejects_a_non_string_kid(
+    adapter: RS256SessionTokenAdapter,
+    rsa_keypair: RSAKeyPair,
+    bad_kid: object,
+) -> None:
+    """Design D6: a non-string kid MUST NOT reach the `{kid: pem}` map as a key.
+
+    `header.get("kid")` is attacker-controlled JSON. A `dict` or `list` value is
+    unhashable, so using it directly as a mapping key would raise `TypeError` —
+    a 500 on an auth path that `identity_adapter.py:316-327` documents as costing
+    the browser an opaque "CORS error" (the catch-all runs above the CORS
+    middleware). The type check MUST short-circuit before any lookup is attempted.
+    """
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "iss": ISSUER,
+            "aud": AUDIENCE,
+            "sub": USER_ID,
+            "jti": "non-string-kid",
+            "iat": now,
+            "exp": now + 3600,
+        },
+        rsa_keypair.private_pem,
+        algorithm="RS256",
+        headers={"kid": bad_kid},
+    )
+
+    with pytest.raises(AuthenticationError):
+        await adapter.verify_token(token)
+
+
+def test_single_key_adapter_ignores_a_kid_header_and_verifies_normally(
+    rsa_keypair: RSAKeyPair,
+) -> None:
+    """Pins design's declared ROLLBACK guarantee (D7 rollback, piece 3).
+
+    Reverting to a single fixed public key (this adapter's pre-rotation shape,
+    ``jose.jwt.decode(token, pem_string, ...)``) must stay safe even if a token
+    still carries a `kid` header: python-jose consults `kid` only when `key` is a
+    JWK-SET, never for a bare PEM string, so the header is inert in that
+    configuration. EXPECTED per design, not previously VERIFIED — this
+    characterization test of the underlying library is the verification. It
+    passes today, unmodified by this change: it pins third-party behaviour, not
+    new production code.
+    """
+    now = int(time.time())
+    token = jwt.encode(
+        {
+            "iss": ISSUER,
+            "aud": AUDIENCE,
+            "sub": USER_ID,
+            "jti": "rollback-pin",
+            "iat": now,
+            "exp": now + 3600,
+        },
+        rsa_keypair.private_pem,
+        algorithm="RS256",
+        headers={"kid": "some-kid-a-single-key-verifier-never-consults"},
+    )
+
+    payload = jwt.decode(
+        token,
+        rsa_keypair.public_pem,
+        algorithms=["RS256"],
+        audience=AUDIENCE,
+        issuer=ISSUER,
+    )
+
+    assert payload["sub"] == USER_ID
