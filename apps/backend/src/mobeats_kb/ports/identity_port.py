@@ -76,9 +76,18 @@ class ResolvedIdentity:
 class IdentityResolutionError(Exception):
     """Raised when identity resolution rejects the caller — maps to HTTP 401.
 
-    Covers every D6 rejection path: no row for the email, ``inactive``,
-    subject mismatch on an already-``active`` row, and a token whose ``iat``
-    is older than ``tokens_valid_from`` (design §5's per-token revocation).
+    Covers every D6 rejection path: ``inactive``, subject mismatch on an
+    already-``active`` row, and a token whose ``iat`` is older than
+    ``tokens_valid_from`` (design §5's per-token revocation).
+
+    "No row for the email" is NO LONGER on that list unconditionally, and the
+    change is the point of self-service-tekiio-provisioning: with the feature
+    gate configured, that branch PROVISIONS rather than rejects. It is still a
+    rejection when the gate is empty (the feature-off default), and it is still
+    a rejection on the by-id path, which cannot provision at all. Two rejections
+    joined the list instead: a blank ``email`` (nothing to key the lookup on) and
+    a provisioning attempt with no ``iat`` (nothing to derive the revocation
+    floor from).
 
     Deliberately a PLAIN exception (not a subclass of the infrastructure-layer
     ``AuthError``): this is a port, and ports MUST NOT import from
@@ -135,11 +144,23 @@ class IdentityResolverPort(abc.ABC):
                 comes from ``users``/``role_grants``, never from the token;
                 only WHETHER a row must already exist changed, not that.
 
+        May PROVISION. When the implementation's self-service gate is configured,
+        "no row for ``email``" creates the ``users`` row and its default
+        ``role_grants`` entry instead of rejecting (self-service-tekiio-
+        provisioning D1-D3). Every OTHER rejection below stays a rejection:
+        provisioning is reachable only through the "no row" branch, never through
+        one that already found a row.
+
         Raises:
-            IdentityResolutionError: no row for ``email``, the row is
-                ``inactive``, the row is ``active`` with a DIFFERENT
-                ``idp_subject``, or ``iat`` is older than
-                ``tokens_valid_from``.
+            IdentityResolutionError: ``email`` is blank (there is nothing to key
+                the lookup on, and the crypto layer does not require the claim —
+                ``email_verified`` being truthy does not imply an ``email``
+                exists); the row is ``inactive``; the row is ``active`` with a
+                DIFFERENT ``idp_subject``; ``iat`` is older than
+                ``tokens_valid_from``; ``iat`` is absent on the provisioning
+                branch; or there is no row AND the self-service gate is empty,
+                which is the feature-off default and the pre-provisioning
+                behaviour unchanged.
         """
         ...
 
@@ -155,10 +176,17 @@ class IdentityResolverPort(abc.ABC):
         IdP-verified email and subject exist; this runs on every request
         afterwards.
 
-        MUST NOT WRITE. ``resolve`` can UPDATE a ``pending`` row to ``active``;
-        that activation needs an ``idp_subject`` this token does not carry, so it
-        belongs to the login. Keeping the per-request path read-only also removes a
-        write that could previously fire on any request from any user.
+        MUST NOT WRITE. ``resolve`` writes on TWO paths — it UPDATEs a ``pending``
+        row to ``active``, and (with the self-service gate configured) INSERTs a
+        new ``users`` row plus its ``role_grants`` entry. Both need an
+        ``idp_subject`` this token does not carry, so both belong to the login.
+        Keeping the per-request path read-only also removes a write that could
+        previously fire on any request from any user.
+
+        A ``user_id`` that is not a well-formed uuid is a REJECTION, decided in
+        Python BEFORE any query. That ordering is contractual, not incidental: it
+        is what keeps a database failure on this path a 5xx instead of a 401 on
+        every authenticated request.
 
         MUST return the same ``ResolvedIdentity`` shape as ``resolve``, computed by
         the SAME effective-grant logic. Two independent implementations of "what can

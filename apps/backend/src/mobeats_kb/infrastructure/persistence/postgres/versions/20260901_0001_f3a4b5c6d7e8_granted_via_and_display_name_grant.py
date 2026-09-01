@@ -10,10 +10,11 @@ Hand-written DDL (no autogenerate). env.py has target_metadata=None.
 TWO INDEPENDENT, ADDITIVE CHANGES (design.md D3, D8 touch point 1)
 -------------------------------------------------------------------
 1. `role_grants.granted_via text NOT NULL DEFAULT 'admin' CHECK (... IN
-   ('admin', 'bootstrap', 'self_service'))` — so the next cycle's self-service
-   provisioning path (design D1) can tag its own grants `'self_service'`
-   without depending on the implicit `granted_by IS NULL` match, which the
-   bootstrap CLI ALSO produces for a different reason (`role = 'org_admin'`).
+   ('admin', 'bootstrap', 'self_service'))` — so the self-service provisioning
+   path (design D1), which ships in THIS SAME change, can tag its own grants
+   `'self_service'` without depending on the implicit `granted_by IS NULL`
+   match, which the bootstrap CLI ALSO produces for a different reason
+   (`role = 'org_admin'`).
 2. `GRANT SELECT (display_name) ON users TO mobeats_identity` — same pattern
    `email` was added under in `20260824_0002` (:313-316): a column added to an
    EXISTING column-scoped GRANT, no new policy, no new role.
@@ -53,7 +54,8 @@ versions/` returns zero matches) — this migration does not start that pattern.
 Every FUTURE writer sets the column explicitly, so the DEFAULT is for
 EXISTING rows only: `POST /users` -> `'admin'` (`users.py:88-91`), the
 bootstrap CLI -> `'bootstrap'` (`scripts/bootstrap_admin.py:109-118`), and the
-self-service provisioning path the next cycle adds -> `'self_service'`.
+self-service provisioning path in this same change -> `'self_service'`
+(`identity_adapter.py`, `_INSERT_SELF_SERVICE_GRANT_SQL`).
 
 ROLLBACK CONTRACT
 -------------------
@@ -64,12 +66,17 @@ downgrade uses and which design.md's rollback section notes is NOT a surgical
 revoke), then `DROP COLUMN granted_via` (the CHECK constraint goes with it,
 Postgres does not need a separate `DROP CONSTRAINT`).
 
-Design.md's rollback section for this piece is explicit about ORDER: if the
-self-service provisioning code ever ships and writes `granted_via`, this
-column must be reverted AFTER that code is reverted, never before — dropping
-it while the provisioning INSERT is still live would break every first login.
-That ordering constraint lives in the runbook (Phase 9), not in this file,
-because this migration predates that code existing at all.
+Design.md's rollback section for this piece is explicit about ORDER, and it is
+LIVE, not conditional: the self-service provisioning code ships in this same
+change and writes `granted_via`, so this column must be reverted AFTER that
+code is reverted, never before — dropping it while the provisioning INSERT is
+still live breaks every first login. The step-by-step lives in the runbook
+(`infra/secrets/README.md` 7.5), not in this file.
+
+(Corrected: this section used to say "if the self-service provisioning code
+ever ships" and describe the writer as belonging to "the next cycle". Both
+were written before the pieces were merged into one change, and a conditional
+reads as "probably does not apply" exactly when it does.)
 """
 
 from __future__ import annotations
