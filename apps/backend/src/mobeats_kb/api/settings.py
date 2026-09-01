@@ -153,6 +153,11 @@ class Settings(BaseSettings):
     # key is still Secret material (it is key material, just not the active one);
     # its `kid` label is ConfigMap, same reasoning as `session_token_kid` above.
     session_token_public_key_pem_previous: str = ""
+    # NORMALISED (stripped) by `_strip_previous_kid` below — RISK-004. The boot
+    # validator evaluated this pair STRIPPED and returned early when both were
+    # empty, while `get_session_token_issuer` tested this field UNSTRIPPED, so a
+    # whitespace-only kid with an empty PEM passed the "both or neither" refusal
+    # AND put a `"   "` key with empty material into the trusted `{kid: pem}` map.
     session_token_kid_previous: str = ""
     session_token_ttl_seconds: int = 8 * 60 * 60
     # Clock-skew tolerance passed EXPLICITLY to python-jose rather than left to its
@@ -967,6 +972,40 @@ class Settings(BaseSettings):
             )
 
         return self
+
+    @field_validator("session_token_kid_previous")
+    @classmethod
+    def _strip_previous_kid(cls, v: str) -> str:
+        """Normalise the previous KID at the boundary (RISK-004).
+
+        Not cosmetic tidying — it removes a SECOND READER of the same question.
+        ``_require_coherent_previous_key_config`` decides "is a previous key
+        configured?" on the STRIPPED pair and returns early when both are empty;
+        ``get_session_token_issuer`` decided the same question on the RAW value. A
+        whitespace-only ``SESSION_TOKEN_KID_PREVIOUS`` with an empty previous PEM
+        therefore satisfied BOTH the "both or neither" refusal (nothing
+        configured, legal) AND the composition root's truthiness test (something
+        configured), which installed a ``"   "`` kid pointing at EMPTY key
+        material in the trusted verification map.
+
+        That map is the verifier's entire authority: an entry whose material
+        cannot verify anything means the declared rotation overlap does not exist
+        — exactly the failure that validator's own rationale says it is there to
+        prevent.
+
+        Stripping here rather than in the caller is deliberate: every future
+        reader agrees automatically instead of having to remember to strip.
+
+        SCOPED TO THE KID, and the PEM is deliberately left alone. Verified rather
+        than assumed symmetric: with a real kid and a blank PEM the validator's own
+        ``.strip()`` leaves the kid set, so the pair reads as half-configured and
+        is already REFUSED — only the both-blank case reached the second reader.
+        And the composition root reads the previous PEM only when the kid is
+        non-empty, which is precisely when the validator has already proven that
+        PEM parses. Re-encoding key material to fix a bug that lives in a label
+        would be a wider change on the signing path for no gain.
+        """
+        return v.strip()
 
     @field_validator("session_token_ttl_seconds")
     @classmethod
