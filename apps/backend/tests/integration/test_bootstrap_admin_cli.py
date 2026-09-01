@@ -83,15 +83,23 @@ async def test_bootstrap_cli_creates_first_admin_pending_with_org_grant(
     result = _run_bootstrap(owner_url, email, org_id)
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
 
-    # READ-003: the closing line told the operator the new admin "puede entrar con
-    # Google". In S1 the IdP is still Cognito — Google is S2. The message has to
-    # name the state the code actually ships in, otherwise the operator waits for a
-    # login flow that does not exist yet. When S2 lands this assertion is the thing
-    # that forces the copy to be updated deliberately instead of drifting.
-    assert "Google" not in result.stdout, (
-        f"the CLI must not promise a Google login while S1 ships Cognito (stdout={result.stdout!r})"
+    # The CLI's closing line must name the IdP that is ACTUALLY wired, because an
+    # operator who is told the wrong one waits for a login flow that does not exist.
+    #
+    # FLIPPED 2026-09-01, and the flip is the mechanism working rather than failing.
+    # READ-003 originally pinned the opposite — "Google" absent, "Cognito" present —
+    # which was correct while S1 shipped Cognito, and it said so: "when S2 lands this
+    # assertion is the thing that forces the copy to be updated deliberately instead
+    # of drifting." S2 landed on 2026-08-27 (Google Workspace live in dev, Cognito
+    # kept only as a commented rollback in `values-dev.yaml`), so the assertion came
+    # due. Until this edit it was ENFORCING the stale copy: anyone correcting the
+    # script would have been failed by the test, which is the strongest form of stale
+    # prose — not merely wrong, but blocking its own fix.
+    assert "Cognito" not in result.stdout, (
+        "the CLI must not promise a Cognito login now that Google is the live IdP "
+        f"(stdout={result.stdout!r})"
     )
-    assert "Cognito" in result.stdout, (
+    assert "Google" in result.stdout, (
         f"the CLI should name the IdP that is actually wired (stdout={result.stdout!r})"
     )
 
