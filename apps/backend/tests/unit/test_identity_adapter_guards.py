@@ -180,17 +180,36 @@ async def test_missing_iat_is_rejected_when_tokens_valid_from_is_set() -> None:
 # ---------------------------------------------------------------------------
 
 
+class _FakeDriverError(Exception):
+    """Stands in for the ADAPTED DBAPI error, carrying the field that identifies it.
+
+    Verified against the installed driver, not assumed: SQLAlchemy's asyncpg
+    dialect copies asyncpg's ``sqlstate`` onto the adapted error and mirrors it
+    as ``pgcode``, psycopg2's spelling (``dialects/postgresql/asyncpg.py``,
+    ``_handle_exception``). A double that omits it is not modelling the driver —
+    and ``_provision`` now DEPENDS on it to tell 23505 (the first-login race,
+    recoverable) from every other integrity failure (a wrong write, which MUST
+    propagate).
+    """
+
+    def __init__(self, message: str, sqlstate: str) -> None:
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
 class _FakeAppConnection:
-    """Connection whose activation UPDATE (or provisioning INSERT) raises a unique violation."""
+    """Connection whose activation UPDATE (or provisioning INSERT) raises an integrity error."""
 
     def __init__(
         self,
         raise_on: str,
         *,
         orig_message: str = 'duplicate key value violates unique constraint "users_idp_subject_key"',
+        orig_sqlstate: str = "23505",
     ) -> None:
         self._raise_on = raise_on
         self._orig_message = orig_message
+        self._orig_sqlstate = orig_sqlstate
         self.executed: list[str] = []
 
     async def execute(self, statement: Any, _params: Any = None) -> _FakeResult:
@@ -200,7 +219,7 @@ class _FakeAppConnection:
             raise IntegrityError(
                 statement=text,
                 params=None,
-                orig=Exception(self._orig_message),
+                orig=_FakeDriverError(self._orig_message, self._orig_sqlstate),
             )
         return _FakeResult(None)
 
@@ -350,3 +369,59 @@ async def test_provisioning_recovers_identically_regardless_of_which_unique_inde
         "the provisioning INSERT must actually have been attempted — otherwise this "
         "test would pass against an adapter that never tries to provision at all"
     )
+
+
+@pytest.mark.parametrize(
+    ("sqlstate", "what_it_means"),
+    [
+        ("23503", 'insert or update on table "users" violates foreign key constraint'),
+        ("23514", 'new row for relation "users" violates check constraint'),
+        ("23502", 'null value in column "org_id" violates not-null constraint'),
+    ],
+)
+async def test_a_non_unique_integrity_error_during_provisioning_is_not_treated_as_a_race(
+    monkeypatch: pytest.MonkeyPatch, sqlstate: str, what_it_means: str
+) -> None:
+    """Only 23505 is the race. Every other integrity failure means the write was WRONG.
+
+    The counterpart of the test above, and the reason the double now carries a
+    SQLSTATE: both arrive as the same Python class (``IntegrityError``), so the
+    only thing that can tell them apart is the code. A blanket
+    ``except IntegrityError`` recovered ALL of them by re-running
+    ``_resolve_existing``, which finds no row and returns
+    ``access_check_failed`` — byte-identical to the feature being switched off.
+
+    23503 is the one that actually happens: a ``SELF_SERVICE_ORG_ID`` that
+    parses as a UUID but names no ``orgs`` row violates ``users.org_id``'s
+    foreign key on the very first provisioning INSERT, which is precisely the
+    failure the boot validator declines to pre-empt.
+
+    The row sequence has exactly ONE element on purpose: ``_lookup`` consumes
+    it, and a recovery attempt would ``pop`` from an empty list and raise
+    ``IndexError``. So "the recovery did not run" is enforced by the fixture
+    rather than asserted by a comment — this test cannot pass while silently
+    taking the path it exists to forbid.
+    """
+    connection = _FakeAppConnection(
+        raise_on="INSERT INTO users", orig_message=what_it_means, orig_sqlstate=sqlstate
+    )
+
+    monkeypatch.setattr(
+        "mobeats_kb.infrastructure.persistence.postgres.identity_adapter.get_settings",
+        lambda: SimpleNamespace(self_service_org_id=_ORG_ID),
+    )
+
+    adapter = PostgresIdentityAdapter(
+        identity_sessionmaker=_sequenced_identity_sessionmaker([None]),
+        app_sessionmaker=lambda: _FakeAppSession(connection),
+    )
+
+    with pytest.raises(IntegrityError) as excinfo:
+        await adapter.resolve(
+            email="misconfigured@example.com",
+            sub="sub-misconfigured",
+            iat=1_700_000_000,
+            raw={"name": "Misconfigured"},
+        )
+
+    assert getattr(excinfo.value.orig, "sqlstate", None) == sqlstate
