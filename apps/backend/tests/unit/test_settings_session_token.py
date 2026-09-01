@@ -58,8 +58,17 @@ def _generate_pair() -> tuple[str, str]:
 
 
 PRIVATE_PEM, PUBLIC_PEM = _generate_pair()
+# A SECOND, unrelated pair — used for the "previous key" scenarios (design D4/D7).
+# Generated once, same reasoning as the pair above: keygen is ~100 ms and only the
+# overlap-related tests below need it.
+PREVIOUS_PRIVATE_PEM, PREVIOUS_PUBLIC_PEM = _generate_pair()
 ISSUER = "https://api.kb.test"
 AUDIENCE = "mobeats-kb-api"
+# The CURRENT signing kid. Part of the "all or none" core group (design D4 #2):
+# `_configure` below sets it by default so every test that does not care about
+# rotation still exercises a FULLY configured signer, not a partial one.
+KID = "kid-current"
+KID_PREVIOUS = "kid-previous"
 
 
 def _clear_settings_cache() -> None:
@@ -80,6 +89,13 @@ def _configure(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
         "SESSION_TOKEN_PUBLIC_KEY_PEM": PUBLIC_PEM,
         "SESSION_TOKEN_ISSUER": ISSUER,
         "SESSION_TOKEN_AUDIENCE": AUDIENCE,
+        # Part of the CORE coherent group now (design D4 #2, 4 fields -> 5). Set
+        # here, in the shared base env, rather than per-test: every test in this
+        # file that calls `_configure` gets a fully-configured signer by default,
+        # which is what widening the core group to 5 fields requires to keep
+        # exercising the checks each test actually names instead of failing on
+        # "SESSION_TOKEN_KID is empty".
+        "SESSION_TOKEN_KID": KID,
         "SESSION_TOKEN_TTL_SECONDS": "28800",
         # Part of a COMPLETE configuration, not an extra: once the signer is on,
         # every login goes through the code exchange, so a signer without these is
@@ -106,6 +122,9 @@ def test_nothing_configured_boots(monkeypatch: pytest.MonkeyPatch) -> None:
         "SESSION_TOKEN_PUBLIC_KEY_PEM",
         "SESSION_TOKEN_ISSUER",
         "SESSION_TOKEN_AUDIENCE",
+        "SESSION_TOKEN_KID",
+        "SESSION_TOKEN_KID_PREVIOUS",
+        "SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS",
     ):
         monkeypatch.delenv(key, raising=False)
 
@@ -132,6 +151,30 @@ def test_fully_configured_boots(monkeypatch: pytest.MonkeyPatch) -> None:
         settings = Settings()
         assert settings.session_token_issuer == ISSUER
         assert settings.session_token_ttl_seconds == 28800
+        assert settings.session_token_kid == KID
+    finally:
+        _clear_settings_cache()
+
+
+def test_fully_configured_with_overlap_exposes_kid_and_previous_kid(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The core five plus a coherent previous-key pair (design D4 #5/#6) boots
+    and exposes every rotation-relevant value."""
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS=PREVIOUS_PUBLIC_PEM,
+        SESSION_TOKEN_KID_PREVIOUS=KID_PREVIOUS,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        settings = Settings()
+        assert settings.session_token_kid == KID
+        assert settings.session_token_kid_previous == KID_PREVIOUS
+        assert settings.session_token_public_key_pem_previous == PREVIOUS_PUBLIC_PEM
     finally:
         _clear_settings_cache()
 
@@ -143,6 +186,7 @@ def test_fully_configured_boots(monkeypatch: pytest.MonkeyPatch) -> None:
         ("SESSION_TOKEN_PUBLIC_KEY_PEM", ""),
         ("SESSION_TOKEN_ISSUER", ""),
         ("SESSION_TOKEN_AUDIENCE", ""),
+        ("SESSION_TOKEN_KID", ""),
     ],
 )
 def test_partial_configuration_is_rejected(
@@ -185,6 +229,244 @@ def test_a_key_that_is_not_pem_shaped_is_rejected(
     try:
         with pytest.raises(ValidationError, match="does not look like a PEM block"):
             Settings()
+    finally:
+        _clear_settings_cache()
+
+
+# ---------------------------------------------------------------------------
+# The PREVIOUS verification key (design D4 #5-#9, D7 rotation overlap). An
+# optional-but-coherent pair, PEM-shape checked, NEVER correspondence-checked
+# against the current private key — a legitimate previous public key does not,
+# and should not, correspond to it.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS": PREVIOUS_PUBLIC_PEM},
+        {"SESSION_TOKEN_KID_PREVIOUS": KID_PREVIOUS},
+    ],
+    ids=["public_previous_only", "kid_previous_only"],
+)
+def test_previous_key_and_previous_kid_must_be_configured_together(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, str]
+) -> None:
+    """Either half alone must refuse to boot, same "all or none" shape as the core.
+
+    A public key with no kid is unreachable — verification resolves by kid, never
+    by trying every configured key. A kid with no key would reject every token
+    signed with it. Both read as harmless and are not: this is the exact "inert
+    config that looks like protection" class design D4 names.
+    """
+    _configure(monkeypatch, **overrides)
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="SESSION_TOKEN"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_a_previous_key_that_is_not_pem_shaped_is_rejected_when_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS="not-a-pem",
+        SESSION_TOKEN_KID_PREVIOUS=KID_PREVIOUS,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="does not look like a PEM block"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_kid_and_kid_previous_must_differ(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A trusted set with two identical kid entries leaves one key unreachable
+    without anyone noticing."""
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS=PREVIOUS_PUBLIC_PEM,
+        SESSION_TOKEN_KID_PREVIOUS=KID,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="SESSION_TOKEN_KID_PREVIOUS"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_a_noncorresponding_current_key_pair_still_refuses_to_boot_even_with_a_valid_previous_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """THE test that matters per design D4: a valid previous key must NEVER
+    compensate for a broken current pair. A validator that only relaxes is a
+    validator that stopped checking."""
+    mismatched_private, _ = _generate_pair()
+
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PRIVATE_KEY_PEM=mismatched_private,
+        # SESSION_TOKEN_PUBLIC_KEY_PEM stays PUBLIC_PEM from the base env, which
+        # does NOT correspond to mismatched_private.
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS=PREVIOUS_PUBLIC_PEM,
+        SESSION_TOKEN_KID_PREVIOUS=KID_PREVIOUS,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="SESSION_TOKEN"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_a_previous_public_key_that_does_not_correspond_to_the_current_private_key_still_boots(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Risk #1 from the proposal: without this scenario, a rewritten validator
+    could still apply the correspondence check to the previous key by accident,
+    and refuse to boot the moment a second key is configured — the exact failure
+    this change exists to close."""
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS=PREVIOUS_PUBLIC_PEM,
+        SESSION_TOKEN_KID_PREVIOUS=KID_PREVIOUS,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        settings = Settings()
+        assert settings.session_token_kid_previous == KID_PREVIOUS
+    finally:
+        _clear_settings_cache()
+
+
+# ---------------------------------------------------------------------------
+# Design D4 #7/#9 — the previous key must PARSE and must be DIFFERENT from the
+# current one (DER-normalized, never PEM text). Resolved 2026-09-01 in favour
+# of the design; the backing requirement is
+# `la-clave-anterior-se-parsea-y-tiene-que-ser-distinta-de-la-actual` in
+# specs/backend-session-tokens/spec.md. Deliberately NOT a correspondence check
+# against the current PRIVATE key — see the tests above for that boundary.
+# ---------------------------------------------------------------------------
+
+
+def test_settings_rejects_an_unparseable_previous_public_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PEM-shaped (has '-----BEGIN') but not valid key material. An unparseable
+    previous key cannot verify anything, so the declared overlap does not
+    exist — the symptom would be tokens signed with the old key starting to
+    401 with nobody having rotated."""
+    unparseable_but_pem_shaped = (
+        "-----BEGIN PUBLIC KEY-----\ndGhpcyBpcyBub3QgYSByZWFsIGtleQ==\n-----END PUBLIC KEY-----\n"
+    )
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS=unparseable_but_pem_shaped,
+        SESSION_TOKEN_KID_PREVIOUS=KID_PREVIOUS,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_settings_rejects_a_previous_public_key_equal_to_the_current_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same key configured twice makes rotation a silent no-op: you believe
+    you rotated, later retire the 'previous' key believing the window closed,
+    and everything still verifies because there were never two keys. Nothing
+    breaks, which is exactly the problem."""
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS=PUBLIC_PEM,
+        SESSION_TOKEN_KID_PREVIOUS=KID_PREVIOUS,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_settings_rejects_the_same_previous_key_under_a_different_pem_encoding(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Pins the DER-normalized comparison: the SAME key, re-encoded with
+    different PEM line wrapping, must still be rejected. A textual comparison
+    of the raw PEM bytes would let this exact case slip through — this
+    scenario fails on purpose if the comparison is ever done that way."""
+    header = "-----BEGIN PUBLIC KEY-----"
+    footer = "-----END PUBLIC KEY-----"
+    body = PUBLIC_PEM.split(header, 1)[1].split(footer, 1)[0]
+    base64_payload = "".join(line.strip() for line in body.splitlines() if line.strip())
+    same_key_different_encoding = f"{header}\n{base64_payload}\n{footer}\n"
+    assert same_key_different_encoding != PUBLIC_PEM  # sanity: PEM bytes differ
+
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS=same_key_different_encoding,
+        SESSION_TOKEN_KID_PREVIOUS=KID_PREVIOUS,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_settings_accepts_a_legitimate_previous_public_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The positive control: a previous key that IS parseable and IS different
+    from the current one (DER-normalized) must still boot. Without this, the
+    refusal above could over-tighten and break boot exactly when rotation is
+    configured correctly."""
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS=PREVIOUS_PUBLIC_PEM,
+        SESSION_TOKEN_KID_PREVIOUS=KID_PREVIOUS,
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        settings = Settings()
+        assert settings.session_token_kid_previous == KID_PREVIOUS
     finally:
         _clear_settings_cache()
 

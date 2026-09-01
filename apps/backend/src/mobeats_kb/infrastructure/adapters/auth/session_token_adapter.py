@@ -63,14 +63,34 @@ class RS256SessionTokenAdapter(AuthPort, SessionTokenIssuerPort):
         self,
         *,
         private_key_pem: str,
-        public_key_pem: str,
+        signing_kid: str,
+        verification_keys: dict[str, str],
         issuer: str,
         audience: str,
         ttl_seconds: int,
         leeway_seconds: int = 0,
     ) -> None:
+        """Construct the adapter, refusing a signer that cannot verify itself.
+
+        ``verification_keys`` is the trusted set (design D4-D6): the CURRENT
+        public key keyed by ``signing_kid``, and — during a rotation overlap —
+        the PREVIOUS one keyed by its own kid. ``issue()`` always signs with
+        ``signing_kid``; ``verify_token`` resolves the key by the token's own
+        ``kid`` header against this set, never a fallback.
+
+        The composition-root guard below kills "signs with a key it cannot
+        verify" at construction, the earliest point a half-wired rotation can be
+        caught, rather than the first request that hits it.
+        """
+        if signing_kid not in verification_keys:
+            raise ValueError(
+                f"signing_kid {signing_kid!r} is not present in verification_keys "
+                f"({sorted(verification_keys)}). A signer must always be able to "
+                "verify the tokens it issues."
+            )
         self._private_key_pem = private_key_pem
-        self._public_key_pem = public_key_pem
+        self._signing_kid = signing_kid
+        self._verification_keys = verification_keys
         self._issuer = issuer
         self._audience = audience
         self._ttl_seconds = ttl_seconds
@@ -92,7 +112,12 @@ class RS256SessionTokenAdapter(AuthPort, SessionTokenIssuerPort):
             "iat": issued_at,
             "exp": expires_at,
         }
-        token = jwt.encode(payload, self._private_key_pem, algorithm=_ALLOWED_ALGORITHMS[0])
+        token = jwt.encode(
+            payload,
+            self._private_key_pem,
+            algorithm=_ALLOWED_ALGORITHMS[0],
+            headers={"kid": self._signing_kid},
+        )
         return IssuedSession(token=token, expires_at=expires_at)
 
     # ------------------------------------------------------------------ #
@@ -102,11 +127,14 @@ class RS256SessionTokenAdapter(AuthPort, SessionTokenIssuerPort):
     async def verify_token(self, token: str) -> Claims:
         """Verify a session token and return its ``Claims``, or raise 401.
 
-        Order matters. The algorithm allowlist is checked against the UNVERIFIED
-        header BEFORE the key is handed to the decoder, which is what stops the
-        algorithm-confusion attack (HMAC the token using the PUBLIC key as the
-        shared secret). Relying on a later decode failure would mean the key had
-        already been used in the wrong role.
+        Order matters, and it is now THREE steps, not two. The algorithm allowlist
+        is checked against the UNVERIFIED header BEFORE the key is handed to the
+        decoder, which is what stops the algorithm-confusion attack (HMAC the
+        token using the PUBLIC key as the shared secret). Then the verification
+        key is resolved by the token's OWN ``kid`` header (design D4-D6) — still
+        before the decoder runs, and still off the unverified header, exactly like
+        ``alg``. Relying on a later decode failure would mean a key had already
+        been used in the wrong role, or the wrong key had already been tried.
         """
         try:
             header: dict[str, Any] = jwt.get_unverified_header(token)
@@ -117,10 +145,22 @@ class RS256SessionTokenAdapter(AuthPort, SessionTokenIssuerPort):
         if alg not in _ALLOWED_ALGORITHMS:
             raise AuthenticationError(f"prohibited or unsupported algorithm: {alg!r}")
 
+        # `kid` is attacker-controlled JSON (design D6). The `isinstance` check
+        # MUST come first: a `dict`/`list` value is unhashable, so `or`'s
+        # short-circuit is what stops it from ever reaching the mapping lookup
+        # and raising `TypeError` — a 500 on an auth path, not the intended 401.
+        # Absent, empty, non-string, or simply unknown are all the SAME
+        # rejection: there is no fallback to "try the only/current key".
+        kid = header.get("kid")
+        if not isinstance(kid, str) or not kid or kid not in self._verification_keys:
+            raise AuthenticationError(f"unknown or missing kid: {kid!r}")
+
+        public_key_pem = self._verification_keys[kid]
+
         try:
             payload: dict[str, Any] = jwt.decode(
                 token,
-                self._public_key_pem,
+                public_key_pem,
                 algorithms=_ALLOWED_ALGORITHMS,
                 audience=self._audience,
                 issuer=self._issuer,
