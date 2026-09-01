@@ -144,6 +144,29 @@ def adapter(
     )
 
 
+@pytest.fixture
+def self_service_enabled(monkeypatch: pytest.MonkeyPatch, org: str) -> None:
+    """Point `PostgresIdentityAdapter`'s self-service feature gate at ``org`` (D1).
+
+    Patches the NAME ``identity_adapter.get_settings`` directly rather than
+    constructing a real ``Settings()`` with the session-token signer fully
+    wired (real RSA keys, OIDC client secret, token endpoint): the OTHER three
+    D1 preconditions (`google_workspace_hd`/`oidc_issuer`/`session_auth_enabled`)
+    are Phase 3's own concern, already covered exhaustively by
+    `test_settings_self_service.py`. Coupling every adapter-level provisioning
+    test to a full boot-validated `Settings` would make them fail for reasons
+    that have nothing to do with what THIS module tests — `resolve()`'s own
+    control flow, not `Settings`'s cross-field validation.
+    """
+    from types import SimpleNamespace
+
+    fake_settings = SimpleNamespace(self_service_org_id=org)
+    monkeypatch.setattr(
+        "mobeats_kb.infrastructure.persistence.postgres.identity_adapter.get_settings",
+        lambda: fake_settings,
+    )
+
+
 async def _insert_user(
     owner_conn: AsyncConnection,
     *,
@@ -838,12 +861,30 @@ async def test_resolve_by_user_id_includes_display_name(
     assert identity.display_name == "Grace Hopper"
 
 
-async def test_resolve_by_user_id_rejects_unknown_id(
-    adapter: PostgresIdentityAdapter, org: str
+async def test_resolve_by_user_id_rejects_unknown_id_without_provisioning(
+    adapter: PostgresIdentityAdapter, owner_conn: AsyncConnection, org: str
 ) -> None:
-    """A deleted user leaves perfectly valid signed tokens in circulation."""
+    """A deleted user leaves perfectly valid signed tokens in circulation.
+
+    Spec `resolucion-de-identidad-por-id-de-usuario` (MODIFIED, self-service-
+    tekiio-provisioning): the new capability elsewhere in this module could
+    tempt a future "unify both paths" change. This path MUST NOT provision —
+    unlike `resolve(email=...)`, a session token's `sub` proves nothing about
+    a user that does not yet exist. The row-count assertion is the clause a
+    bare `pytest.raises` would miss: an implementation that provisioned AND
+    THEN raised for some other reason would still pass without it.
+    """
+    random_id = str(uuid.uuid4())
     with pytest.raises(IdentityResolutionError):
-        await adapter.resolve_by_user_id(user_id=str(uuid.uuid4()), iat=_FRESH_IAT)
+        await adapter.resolve_by_user_id(user_id=random_id, iat=_FRESH_IAT)
+
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) AS n FROM users WHERE id = :id"), {"id": random_id}
+        )
+    ).first()
+    assert row is not None
+    assert row.n == 0, "resolve_by_user_id must never create a row as a side effect"
 
 
 async def test_resolve_by_user_id_rejects_inactive_user(
@@ -944,3 +985,487 @@ async def test_resolve_by_user_id_rejects_a_malformed_id_with_401_not_500(
     """
     with pytest.raises(IdentityResolutionError):
         await adapter.resolve_by_user_id(user_id="not-a-uuid", iat=_FRESH_IAT)
+
+
+# ---------------------------------------------------------------------------
+# self-service-tekiio-provisioning D1-D3: auto-provisioning on first login.
+#
+# Spec: identity-provisioning
+#   §aprovisionamiento-self-service-en-el-primer-login
+#   §el-piso-de-revocacion-de-un-usuario-nuevo-sale-del-token
+#   §resolucion-de-identidad-por-id-de-usuario (MODIFIED — see the rename above)
+# Design: D1 (control flow), D2 (clock-skew finding, CORRECTED severity), D3
+#   (granted_via, no backfill).
+# ---------------------------------------------------------------------------
+
+
+def _generate_rsa_pair() -> tuple[str, str]:
+    """A REAL RSA pair — only test 4.14 needs a genuine signer, so this stays local
+    rather than importing `test_settings_session_token.py`'s module constants across
+    test files. Generated once at import (RSA-2048 keygen is ~100 ms)."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    private = key.private_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PrivateFormat.PKCS8,
+        encryption_algorithm=serialization.NoEncryption(),
+    ).decode("ascii")
+    public = (
+        key.public_key()
+        .public_bytes(
+            encoding=serialization.Encoding.PEM,
+            format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        .decode("ascii")
+    )
+    return private, public
+
+
+_PROVISION_PRIVATE_PEM, _PROVISION_PUBLIC_PEM = _generate_rsa_pair()
+
+
+async def test_login_unknown_email_provisions_active_user_with_self_service_grant(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec: un email verificado sin fila se aprovisiona activo con su grant por default.
+
+    ``status='active'`` DIRECTLY, never `pending` (Decisión B): the subject was
+    already verified by the crypto layer moments before `resolve()` is even
+    called, so `pending` — "invited, not yet proven" — does not apply.
+    """
+    email = "brand-new@tekiio.com.ar"
+    sub = "google-sub-brand-new"
+
+    identity = await adapter.resolve(
+        email=email, sub=sub, iat=_FRESH_IAT, raw={"name": "Ada Lovelace"}
+    )
+
+    assert identity.status == "active"
+    assert identity.email == email
+    assert identity.display_name == "Ada Lovelace"
+    assert identity.org_role == "viewer"
+    assert identity.org_id == org
+
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT status, idp_subject, display_name, org_id FROM users WHERE email = :e"),
+            {"e": email},
+        )
+    ).first()
+    assert row is not None
+    assert row.status == "active"
+    assert row.idp_subject == sub
+    assert row.display_name == "Ada Lovelace"
+    assert str(row.org_id) == org
+
+    grant = (
+        await owner_conn.execute(
+            sa.text(
+                "SELECT scope_type, role, granted_via, granted_by FROM role_grants "
+                "WHERE user_id = :uid"
+            ),
+            {"uid": identity.user_id},
+        )
+    ).first()
+    assert grant is not None
+    assert grant.scope_type == "org"
+    assert grant.role == "viewer"
+    # granted_via MUST NOT rely on the granted_by IS NULL coincidence (spec) — the
+    # bootstrap CLI also leaves granted_by NULL for a totally different reason.
+    assert grant.granted_via == "self_service"
+    assert grant.granted_by is None
+
+
+async def test_provisioning_falls_back_to_email_local_part_when_name_claim_is_absent(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec: sin claim name, display_name cae a la parte local del email."""
+    email = "no-name-claim@tekiio.com.ar"
+
+    identity = await adapter.resolve(email=email, sub="sub-no-name-claim", iat=_FRESH_IAT, raw={})
+
+    assert identity.display_name == "no-name-claim"
+
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT display_name FROM users WHERE email = :e"), {"e": email}
+        )
+    ).first()
+    assert row is not None
+    assert row.display_name == "no-name-claim"
+
+
+async def test_self_service_viewer_sees_collections_created_after_provisioning(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec: el grant por default alcanza collections creadas DESPUÉS del aprovisionamiento.
+
+    The default grant is `scope_type='org'`, which expands DYNAMICALLY to every
+    collection in the org (`_ORG_COLLECTIONS_SQL`) — this is the concrete
+    mechanism behind the spec's declared invariant, not a paraphrase of it.
+    """
+    email = "sees-new-collections@tekiio.com.ar"
+    identity = await adapter.resolve(
+        email=email, sub="sub-sees-new-collections", iat=_FRESH_IAT, raw={"name": "New Person"}
+    )
+    # NOT asserting `project_ids == ()` here: `org` is a MODULE-scoped fixture
+    # shared with every other test in this file, several of which create their
+    # own projects in it — this row's `org_id` legitimately already has
+    # collections from unrelated tests. The scenario this test proves is
+    # narrower and does not need an empty starting set: THIS SPECIFIC project,
+    # created AFTER provisioning, must appear.
+    project_id = str(uuid.uuid4())
+    assert project_id not in identity.project_ids, "sanity: not created yet"
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": project_id, "org": org, "n": "Created After Provisioning"},
+    )
+    await owner_conn.commit()
+
+    resolved_again = await adapter.resolve_by_user_id(user_id=identity.user_id, iat=_FRESH_IAT)
+    assert project_id in resolved_again.project_ids
+    assert resolved_again.roles[project_id] == "viewer"
+
+
+async def test_login_with_failed_crypto_checks_never_creates_a_user_row(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec: un token que falla la verificación criptográfica nunca crea una fila.
+
+    `resolve()` itself performs NO crypto checks — `hd`/`email_verified` are
+    enforced by `OIDCAuthAdapter` BEFORE `POST /auth/session` ever calls
+    `resolve()` (module docstring of `api/routers/auth.py`: exchange, THEN
+    validate, THEN resolve). This is the ONLY place that invariant and
+    provisioning actually meet, so it is exercised at the HTTP layer, with the
+    REAL `PostgresIdentityAdapter` wired to the test database — a mocked
+    resolver would prove nothing about whether provisioning is reachable.
+    """
+    from fastapi.testclient import TestClient
+
+    from mobeats_kb.api.dependencies import (
+        get_code_exchange_port,
+        get_identity_resolver,
+        get_idp_token_verifier,
+    )
+    from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.adapters.auth.exceptions import AuthenticationError
+    from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
+        get_identity_engine,
+        get_identity_sessionmaker,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.session import (
+        get_engine,
+        get_sessionmaker,
+    )
+
+    email = "never-created-by-crypto-failure@tekiio.com.ar"
+
+    class _RejectingVerifier:
+        async def verify_token(self, token: str) -> Any:
+            raise AuthenticationError("email_verified is false")
+
+    class _FixedExchange:
+        async def exchange(self, *, code: str, code_verifier: str, redirect_uri: str) -> str:
+            return "irrelevant-id-token"
+
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    get_identity_engine.cache_clear()
+    get_identity_sessionmaker.cache_clear()
+    get_identity_resolver.cache_clear()
+
+    import os
+
+    os.environ["APP_DATABASE_URL"] = app_engine_url
+    os.environ["IDENTITY_DATABASE_URL"] = identity_engine_url
+
+    app.dependency_overrides[get_code_exchange_port] = lambda: _FixedExchange()
+    app.dependency_overrides[get_idp_token_verifier] = lambda: _RejectingVerifier()
+    app.dependency_overrides.pop(get_identity_resolver, None)  # REAL adapter, real DB
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/auth/session",
+            json={
+                "code": "irrelevant-code",
+                "code_verifier": "irrelevant-verifier",
+                "redirect_uri": "https://rag-kb-dev.tekiio.mobeats.io/auth/callback",
+            },
+        )
+    finally:
+        app.dependency_overrides.pop(get_code_exchange_port, None)
+        app.dependency_overrides.pop(get_idp_token_verifier, None)
+        get_engine.cache_clear()
+        get_sessionmaker.cache_clear()
+        get_identity_engine.cache_clear()
+        get_identity_sessionmaker.cache_clear()
+        get_identity_resolver.cache_clear()
+
+    assert resp.status_code == 401, resp.text
+
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) AS n FROM users WHERE email = :e"), {"e": email}
+        )
+    ).first()
+    assert row is not None
+    assert row.n == 0
+
+
+async def test_concurrent_first_logins_for_the_same_new_email_create_exactly_one_user(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec: dos primeros logins concurrentes para el mismo email producen una sola fila.
+
+    Same email, same sub (spec's exact scenario) — the loser's retry re-reads
+    and finds the SAME subject already recorded, converging cleanly through
+    `_resolve_existing`'s existing subject-match branch. Same style as the
+    pre-existing `test_concurrent_pending_activation_with_two_distinct_subjects`:
+    real concurrency via `asyncio.gather`, asserting the outcome INVARIANT
+    rather than forcing a specific winner.
+    """
+    import asyncio
+
+    email = "race-same-new-email@tekiio.com.ar"
+    sub = "sub-race-same-new-email"
+
+    results = await asyncio.gather(
+        adapter.resolve(email=email, sub=sub, iat=_FRESH_IAT, raw={"name": "Racer"}),
+        adapter.resolve(email=email, sub=sub, iat=_FRESH_IAT, raw={"name": "Racer"}),
+        return_exceptions=True,
+    )
+
+    for result in results:
+        assert not isinstance(result, BaseException), (
+            f"neither concurrent first login may fail (no 500): {results!r}"
+        )
+
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) AS n FROM users WHERE email = :e"), {"e": email}
+        )
+    ).first()
+    assert row is not None
+    assert row.n == 1
+
+    grants = (
+        await owner_conn.execute(
+            sa.text(
+                "SELECT count(*) AS n FROM role_grants rg JOIN users u ON u.id = rg.user_id "
+                "WHERE u.email = :e"
+            ),
+            {"e": email},
+        )
+    ).first()
+    assert grants is not None
+    assert grants.n == 1
+
+
+async def test_provisioning_race_against_a_concurrently_admin_created_pending_row_activates_it(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    owner_engine_url: str,
+    org: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec: la carrera contra una fila pending creada por un admin activa esa fila.
+
+    Deterministic, not timing-dependent: the admin's INSERT is issued but
+    deliberately left UNCOMMITTED on its own connection, which holds the
+    `users.email` UNIQUE index lock. Self-service's own provisioning INSERT
+    (started concurrently) is then forced to wait on that lock and, once the
+    admin connection commits, fails the uniqueness check for real — driving
+    `_provision`'s `IntegrityError` recovery down the SAME path
+    `_activate_pending` already uses, reused verbatim (design D1), not
+    reimplemented for this second caller.
+    """
+    import asyncio
+
+    email = "admin-race-pending@tekiio.com.ar"
+    sub = "sub-admin-race-pending"
+    admin_user_id = str(uuid.uuid4())
+
+    admin_engine = create_async_engine(owner_engine_url, poolclass=sa.pool.NullPool)
+    try:
+        async with admin_engine.connect() as admin_conn:
+            await admin_conn.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+            )
+            await admin_conn.execute(
+                sa.text(
+                    "INSERT INTO users (id, org_id, email, display_name, status) "
+                    "VALUES (:id, :org, :email, :name, 'pending')"
+                ),
+                {"id": admin_user_id, "org": org, "email": email, "name": email.split("@")[0]},
+            )
+            # Deliberately NOT committed yet.
+            provision_task = asyncio.create_task(
+                adapter.resolve(
+                    email=email, sub=sub, iat=_FRESH_IAT, raw={"name": "Self Service Person"}
+                )
+            )
+            await asyncio.sleep(0.3)
+            await admin_conn.commit()
+
+            identity = await provision_task
+    finally:
+        await admin_engine.dispose()
+
+    assert identity.status == "active"
+    assert identity.user_id == admin_user_id
+
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT status, idp_subject FROM users WHERE email = :e"), {"e": email}
+        )
+    ).first()
+    assert row is not None
+    assert row.status == "active"
+    assert row.idp_subject == sub
+
+    count = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) AS n FROM users WHERE email = :e"), {"e": email}
+        )
+    ).first()
+    assert count is not None
+    assert count.n == 1
+
+
+async def test_provisioned_user_revocation_floor_comes_from_token_iat(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec: el piso de un usuario nuevo se deriva del iat, no del reloj de la base.
+
+    Uses a value the transaction's `now()` could not coincidentally produce —
+    a fixed instant clearly outside "whenever this test happened to run" —
+    which is what makes this a check on the VALUE, not merely NOT NULL.
+    """
+    email = "floor-from-iat@tekiio.com.ar"
+    iat = 4_100_000_000  # ~2099 — nowhere near "now" by any real clock
+
+    await adapter.resolve(
+        email=email, sub="sub-floor-from-iat", iat=iat, raw={"name": "Floor Person"}
+    )
+
+    row = (
+        await owner_conn.execute(
+            sa.text(
+                "SELECT extract(epoch from tokens_valid_from)::bigint AS tvf "
+                "FROM users WHERE email = :e"
+            ),
+            {"e": email},
+        )
+    ).first()
+    assert row is not None
+    assert row.tvf == iat, "tokens_valid_from must equal to_timestamp(iat) exactly, not now()"
+
+
+async def test_provisioned_user_survives_database_clock_ahead_of_app_clock(
+    monkeypatch: pytest.MonkeyPatch,
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec: con el reloj de la base adelantado, la primera sesión sigue funcionando.
+
+    The ONLY test that proves the corrected D2 finding, not the refuted one.
+    Technique: `time.time()` is monkeypatched PROCESS-WIDE to read `_SKEW_SECONDS`
+    behind real wall-clock, for BOTH the value this test passes as the token's
+    `iat` (playing Google's verified claim) AND `issue()`'s own internal call —
+    so they end up EQUAL, by construction. Postgres's REAL `now()` is never
+    touched and stays genuinely current throughout, which is the point: under
+    the OLD `DEFAULT now()` code this would have produced a floor `_SKEW_SECONDS`
+    AHEAD of the session's own `iat` — the exact rejection D2 describes. Under
+    the fix (`tokens_valid_from=to_timestamp(:iat)`), the floor and the
+    session's `iat` are the SAME value, so the guard cannot fire regardless of
+    what Postgres's clock reads.
+    """
+    import time as time_module
+
+    _SKEW_SECONDS = 5
+    skewed_now = int(time_module.time()) - _SKEW_SECONDS
+    monkeypatch.setattr(time_module, "time", lambda: float(skewed_now))
+
+    email = "clock-skew-survivor@tekiio.com.ar"
+    sub = "sub-clock-skew-survivor"
+
+    identity = await adapter.resolve(
+        email=email, sub=sub, iat=int(time_module.time()), raw={"name": "Survivor"}
+    )
+
+    from jose import jwt
+
+    from mobeats_kb.infrastructure.adapters.auth.session_token_adapter import (
+        RS256SessionTokenAdapter,
+    )
+
+    issuer = RS256SessionTokenAdapter(
+        private_key_pem=_PROVISION_PRIVATE_PEM,
+        signing_kid="kid-clock-skew-test",
+        verification_keys={"kid-clock-skew-test": _PROVISION_PUBLIC_PEM},
+        issuer="https://api.kb.test",
+        audience="mobeats-kb-api",
+        ttl_seconds=28800,
+    )
+    issued = issuer.issue(user_id=identity.user_id)
+    session_iat = int(jwt.get_unverified_claims(issued.token)["iat"])
+    # Sanity: confirms the monkeypatch actually reached `issue()`'s own clock —
+    # without this, a passing test downstream would prove nothing about D2.
+    assert session_iat == skewed_now
+
+    resolved_again = await adapter.resolve_by_user_id(user_id=identity.user_id, iat=session_iat)
+    assert resolved_again.status == "active"
+
+
+async def test_provisioning_refuses_a_token_without_iat(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    self_service_enabled: None,
+) -> None:
+    """Spec: sin iat no se aprovisiona.
+
+    Accepting a missing `iat` here would leave the new user's revocation floor
+    at the mercy of `DEFAULT now()` — precisely the two-clocks dependency D2's
+    fix removes. Refusing outright is the only option that keeps that property.
+    """
+    email = "no-iat-provision@tekiio.com.ar"
+
+    with pytest.raises(IdentityResolutionError):
+        await adapter.resolve(
+            email=email, sub="sub-no-iat-provision", iat=None, raw={"name": "Nobody"}
+        )
+
+    row = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) AS n FROM users WHERE email = :e"), {"e": email}
+        )
+    ).first()
+    assert row is not None
+    assert row.n == 0

@@ -128,12 +128,12 @@ class IdentityResolverPort(abc.ABC):
                 ``pending`` activation.
             iat: the token's issued-at timestamp (unix seconds), or ``None``
                 if absent. Compared against ``tokens_valid_from``.
-            raw: the FULL verified token payload, for implementations that
-                want it (e.g. logging, or a test double that predates
-                database-backed resolution). ``PostgresIdentityAdapter``
-                IGNORES this — production authority comes from ``users``/
-                ``role_grants``, never from the token, which is the entire
-                point of this port.
+            raw: the FULL verified token payload. ``PostgresIdentityAdapter``
+                reads this for DISPLAY data on the auto-provisioning path
+                ONLY (the Google ``name`` claim, self-service-tekiio-
+                provisioning D1) — NEVER for authority. Authorization always
+                comes from ``users``/``role_grants``, never from the token;
+                only WHETHER a row must already exist changed, not that.
 
         Raises:
             IdentityResolutionError: no row for ``email``, the row is

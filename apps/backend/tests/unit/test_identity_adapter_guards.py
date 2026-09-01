@@ -58,6 +58,12 @@ class _FakeResult:
     def first(self) -> Any:
         return self._row
 
+    def all(self) -> list[Any]:
+        """Only test 4.12 (provisioning recovery) needs this — `_effective_permissions`
+        calls `.all()`, not `.first()`, on the grants/collections queries it runs after
+        a successful recovery."""
+        return [] if self._row is None else [self._row]
+
 
 class _FakeIdentitySession:
     """Async-context-manager stand-in for the ``mobeats_identity`` session."""
@@ -175,10 +181,16 @@ async def test_missing_iat_is_rejected_when_tokens_valid_from_is_set() -> None:
 
 
 class _FakeAppConnection:
-    """Connection whose activation UPDATE raises the unique violation."""
+    """Connection whose activation UPDATE (or provisioning INSERT) raises a unique violation."""
 
-    def __init__(self, raise_on: str) -> None:
+    def __init__(
+        self,
+        raise_on: str,
+        *,
+        orig_message: str = 'duplicate key value violates unique constraint "users_idp_subject_key"',
+    ) -> None:
         self._raise_on = raise_on
+        self._orig_message = orig_message
         self.executed: list[str] = []
 
     async def execute(self, statement: Any, _params: Any = None) -> _FakeResult:
@@ -188,9 +200,7 @@ class _FakeAppConnection:
             raise IntegrityError(
                 statement=text,
                 params=None,
-                orig=Exception(
-                    'duplicate key value violates unique constraint "users_idp_subject_key"'
-                ),
+                orig=Exception(self._orig_message),
             )
         return _FakeResult(None)
 
@@ -247,4 +257,96 @@ async def test_idp_subject_unique_violation_on_activation_is_a_401_not_a_500() -
     assert any("UPDATE users SET status = 'active'" in stmt for stmt in connection.executed), (
         "the activation UPDATE must actually have been attempted — otherwise this test "
         "would pass against an adapter that never writes at all"
+    )
+
+
+# ---------------------------------------------------------------------------
+# self-service-tekiio-provisioning D1 — provisioning race recovery
+# ---------------------------------------------------------------------------
+
+
+class _SequencedIdentitySession:
+    """Async-context-manager whose ``execute()`` returns a DIFFERENT row each call.
+
+    Shares ``rows`` across every session the factory below produces — mirrors
+    ``_lookup`` being invoked TWICE within one ``resolve()``: once by the
+    dispatcher's first ``_resolve_existing`` (finds nothing, hence
+    ``_provision`` is reached), and once more by ``_provision``'s
+    ``IntegrityError`` recovery (finds the row the concurrent winner just
+    committed).
+    """
+
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    async def __aenter__(self) -> _SequencedIdentitySession:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+    async def execute(self, *_args: object, **_kwargs: object) -> _FakeResult:
+        return _FakeResult(self._rows.pop(0))
+
+
+def _sequenced_identity_sessionmaker(rows: list[Any]) -> Any:
+    shared_rows = list(rows)
+    return lambda: _SequencedIdentitySession(shared_rows)
+
+
+@pytest.mark.parametrize(
+    "violated_unique_index_message",
+    [
+        'duplicate key value violates unique constraint "users_email_key"',
+        'duplicate key value violates unique constraint "users_idp_subject_key"',
+    ],
+)
+async def test_provisioning_recovers_identically_regardless_of_which_unique_index_raised(
+    monkeypatch: pytest.MonkeyPatch, violated_unique_index_message: str
+) -> None:
+    """Spec: la recuperación es idéntica sin importar cuál índice único disparó.
+
+    ``_provision``'s ``except IntegrityError`` never inspects the driver's
+    constraint name — parametrized over BOTH unique indexes design names
+    (``users.email``, ``users.idp_subject``) to prove that. An implementation
+    that branched on the constraint name (or only handled one of the two)
+    would fail exactly ONE of these two parametrizations, never neither.
+
+    The winning row is ALREADY ``active`` (a concurrent self-service login won
+    the race) — the recovery reaches the SAME ``_resolve_existing`` guards a
+    normal existing-user resolution would, not a reimplementation.
+    """
+    winner_row = SimpleNamespace(
+        id=_USER_ID,
+        org_id=_ORG_ID,
+        status="active",
+        idp_subject="sub-winner",
+        tokens_valid_from=None,
+        display_name="Winner Display Name",
+    )
+    identity_sessionmaker = _sequenced_identity_sessionmaker([None, winner_row])
+
+    connection = _FakeAppConnection(
+        raise_on="INSERT INTO users", orig_message=violated_unique_index_message
+    )
+
+    monkeypatch.setattr(
+        "mobeats_kb.infrastructure.persistence.postgres.identity_adapter.get_settings",
+        lambda: SimpleNamespace(self_service_org_id=_ORG_ID),
+    )
+
+    adapter = PostgresIdentityAdapter(
+        identity_sessionmaker=identity_sessionmaker,
+        app_sessionmaker=lambda: _FakeAppSession(connection),
+    )
+
+    identity = await adapter.resolve(
+        email="racer@example.com", sub="sub-winner", iat=1_700_000_000, raw={"name": "Racer"}
+    )
+
+    assert identity.user_id == _USER_ID
+    assert identity.status == "active"
+    assert any("INSERT INTO users" in stmt for stmt in connection.executed), (
+        "the provisioning INSERT must actually have been attempted — otherwise this "
+        "test would pass against an adapter that never tries to provision at all"
     )

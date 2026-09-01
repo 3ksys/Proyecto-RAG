@@ -195,41 +195,83 @@ dos que importan antes de implementar. Cero cambios en componentes: el punto de 
 
 ## Phase 4 — Provisioning control flow (PR 2, needs 1.4 + 3.1-3.3)
 
-- [ ] 4.1 Extract `resolve()`'s current body (`identity_adapter.py:109-168`) verbatim into
+**Status: DONE (2026-09-01), branch `feat/self-service-tekiio-provisioning-pr2`.**
+
+- [x] 4.1 Extract `resolve()`'s current body (`identity_adapter.py:109-168`) verbatim into
   `_resolve_existing(email, sub, iat)`; `resolve()` becomes a dispatcher. Every existing test in
   `test_identity_provisioning.py` MUST stay green, unmodified, after this step — it is the
-  refactor's own safety net.
-- [ ] 4.2 Amend `identity_port.py:119-124` docstring: `raw` is read for DISPLAY data on the
+  refactor's own safety net. Verified: 63 pre-existing tests green, unmodified, before any new
+  code was added.
+- [x] 4.2 Amend `identity_port.py:119-124` docstring: `raw` is read for DISPLAY data on the
   provisioning path only, never for authority (it currently says the adapter IGNORES `raw`, which
   becomes false). Move the mirrored spec sentence with it.
-- [ ] 4.3 Add `_provision(email, sub, iat, raw)`: `display_name = str(raw.get("name","")).strip()
+- [x] 4.3 Add `_provision(email, sub, iat, raw)`: `display_name = str(raw.get("name","")).strip()
   or email.split("@",1)[0]`; INSERT `users` with `status='active'`, `idp_subject=:sub`,
   `tokens_valid_from=to_timestamp(:iat)` (NOT `DEFAULT now()`); INSERT `role_grants`
   (`scope_type='org'`, `role='viewer'`, `granted_via='self_service'`, `granted_by=NULL`); call
   `_effective_permissions` in the SAME transaction.
-- [ ] 4.4 Wire `resolve()`: `_resolve_existing` raising `CODE_UNKNOWN_USER` → call `_provision`; on
+- [x] 4.4 Wire `resolve()`: `_resolve_existing` raising `CODE_UNKNOWN_USER` → call `_provision`; on
   `IntegrityError` → rollback → retry `_resolve_existing` exactly once (no loop), regardless of
-  which unique index raised.
-- [ ] 4.5 Refuse to provision when `iat is None` → `IdentityResolutionError`, fail-closed.
-- [ ] 4.6 RED: `test_login_unknown_email_provisions_active_user_with_self_service_grant`
-- [ ] 4.7 RED: `test_provisioning_falls_back_to_email_local_part_when_name_claim_is_absent`
-- [ ] 4.8 RED: `test_self_service_viewer_sees_collections_created_after_provisioning`
-- [ ] 4.9 RED: `test_login_with_failed_crypto_checks_never_creates_a_user_row`
-- [ ] 4.10 RED: `test_concurrent_first_logins_for_the_same_new_email_create_exactly_one_user`
-- [ ] 4.11 RED: `test_provisioning_race_against_a_concurrently_admin_created_pending_row_activates_it`
-- [ ] 4.12 RED: `test_provisioning_recovers_identically_regardless_of_which_unique_index_raised` —
-  **UNIT** test (mocked `IntegrityError` per index), `tests/unit/test_identity_adapter_guards.py`
-  — spec says unit, not integration.
-- [ ] 4.13 RED: `test_provisioned_user_revocation_floor_comes_from_token_iat`
-- [ ] 4.14 RED: `test_provisioned_user_survives_database_clock_ahead_of_app_clock` — the only test
-  that proves the corrected D2 finding. Technique: monkeypatch `time.time()` used by `issue()` to
-  read N seconds BEHIND real wall-clock while Postgres `now()` stays real — equivalent by
-  relativity to "DB ahead of app" — then assert the next request does NOT 401.
-- [ ] 4.15 RED: `test_provisioning_refuses_a_token_without_iat`
-- [ ] 4.16 RENAME existing `test_resolve_by_user_id_rejects_unknown_id` (`:718-723`) →
+  which unique index raised. Implemented as: `resolve()` is the 3-line dispatcher (catches
+  `CODE_UNKNOWN_USER`, checks the feature gate, calls `_provision`); the `IntegrityError` retry
+  lives INSIDE `_provision` itself (its own `except` clause calls back into `_resolve_existing`),
+  matching design's diagram which shows the retry as `_provision`'s own branch, not `resolve()`'s.
+- [x] 4.5 Refuse to provision when `iat is None` → `IdentityResolutionError`, fail-closed.
+- [x] 4.6 RED→GREEN: `test_login_unknown_email_provisions_active_user_with_self_service_grant`
+- [x] 4.7 RED→GREEN: `test_provisioning_falls_back_to_email_local_part_when_name_claim_is_absent`
+- [x] 4.8 RED→GREEN: `test_self_service_viewer_sees_collections_created_after_provisioning`.
+  **Apply-phase correction**: dropped an initial `project_ids == ()` assertion — `org` is a
+  MODULE-scoped fixture shared by the whole test file, so other tests' projects already exist in
+  it by the time this test runs; the assertion that matters (the NEW project appears after
+  creation) doesn't need an empty starting set.
+- [x] 4.9 RED→GREEN: `test_login_with_failed_crypto_checks_never_creates_a_user_row` — HTTP-level
+  (`POST /auth/session` with a rejecting IdP verifier + the REAL `PostgresIdentityAdapter` wired to
+  the test DB), since `resolve()` itself performs no crypto checks; a mocked resolver would prove
+  nothing about reachability.
+- [x] 4.10 RED→GREEN: `test_concurrent_first_logins_for_the_same_new_email_create_exactly_one_user`
+  — same `asyncio.gather` + outcome-invariant style as the pre-existing
+  `test_concurrent_pending_activation_with_two_distinct_subjects`.
+- [x] 4.11 RED→GREEN: `test_provisioning_race_against_a_concurrently_admin_created_pending_row_activates_it`
+  — made DETERMINISTIC rather than timing-dependent: the admin's INSERT is issued on its own
+  connection and deliberately left uncommitted (holding the `users.email` unique-index lock) while
+  self-service's `resolve()` runs concurrently; committing the admin row afterward forces
+  self-service's own INSERT to fail uniqueness for real, exercising `_provision`'s actual
+  `IntegrityError` recovery rather than a race that might silently skip that branch.
+- [x] 4.12 RED→GREEN: `test_provisioning_recovers_identically_regardless_of_which_unique_index_raised`
+  — **UNIT** test (mocked `IntegrityError`), `tests/unit/test_identity_adapter_guards.py`,
+  parametrized over BOTH `users_email_key`/`users_idp_subject_key` constraint-violation messages.
+- [x] 4.13 RED→GREEN: `test_provisioned_user_revocation_floor_comes_from_token_iat`
+- [x] 4.14 RED→GREEN: `test_provisioned_user_survives_database_clock_ahead_of_app_clock` — the only
+  test that proves the CORRECTED D2 finding (see design.md's corrected D2 section — the refuted
+  microsecond-truncation mechanism is NOT what this test pins). Technique: `time.time()` is
+  monkeypatched PROCESS-WIDE to read N seconds behind real wall-clock, for BOTH the value this test
+  passes as the provisioning `iat` (playing Google's verified claim) AND `issue()`'s own internal
+  clock — so they end up EQUAL by construction, while Postgres's real `now()` (unused by the fix)
+  stays genuinely current throughout, proving the outcome no longer depends on the two agreeing.
+- [x] 4.15 RED→GREEN: `test_provisioning_refuses_a_token_without_iat`
+- [x] 4.16 RENAME existing `test_resolve_by_user_id_rejects_unknown_id` (`:718-723`) →
   `test_resolve_by_user_id_rejects_unknown_id_without_provisioning`; add the row-count-unchanged
-  assertion the current test does not make (spec's `AND` clause).
-- [ ] 4.17 GREEN: make 4.6-4.15 pass; all in `test_identity_provisioning.py` unless noted.
+  assertion the current test does not make (spec's `AND` clause). Passed immediately (no production
+  change needed) — `resolve_by_user_id` never provisioned before this change either.
+- [x] 4.17 GREEN: 4.6-4.15 all pass; all in `test_identity_provisioning.py` except 4.12
+  (`test_identity_adapter_guards.py`, as spec-cited).
+
+### TDD Cycle Evidence (Phase 4)
+
+| Task cluster | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| 4.1 (extract `_resolve_existing`) | N/A — pure refactor, safety net is "stays green" | Confirmed 63 pre-existing tests green, unmodified | ruff format post-green |
+| 4.6-4.16 (9 new + 1 modified integration test, 1 new unit test) | Confirmed RED by temporarily reverting `identity_adapter.py`/`identity_port.py` to their pre-Phase-4 committed state (`git checkout HEAD --`, backed up via `cp` first) and re-running the new test files: 9 integration tests ERRORed (`AttributeError: ... has no attribute 'get_settings'` — the new code path does not exist yet) + 2 parametrized unit tests failed the same way; the renamed test (4.16) passed immediately since it needed no new production code | Restored the implementation from the `cp` backup (never `git checkout --` to restore — that would discard the restore itself in an uncommitted tree) and re-ran: all 38 tests in the combined focused set passed | One assertion fix (4.8's `project_ids == ()`, see above); `ruff format` applied post-green |
+
+### Work Unit Evidence (Phase 4)
+
+| Evidence | Value |
+|---|---|
+| Focused test command | `cd apps/backend && KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_identity_provisioning.py tests/integration/test_role_grants_granted_via_migration.py tests/unit/test_identity_adapter_guards.py tests/unit/test_settings_self_service.py tests/unit/test_settings_session_token.py tests/unit/test_require_dependency.py tests/unit/test_rfc7807_handlers.py tests/unit/test_alembic_single_head.py tests/unit/test_users_router.py tests/unit/test_middleware_session_auth.py tests/unit/test_auth_session_endpoint.py -q --no-cov` |
+| Focused test result | 147 passed |
+| Runtime harness | Docker-backed testcontainers Postgres (28.1.1 confirmed up); real concurrent sessions for 4.10/4.11 (one via `asyncio.gather`, one via a deliberately-held-open transaction forcing a genuine unique-index collision); real `RS256SessionTokenAdapter.issue()` + JWT decode for 4.14 |
+| Extra diligence | Full `tests/unit` minus the two memory-ceiling files: 1442 passed (1436 baseline + 6 new: 4 in `test_settings_self_service.py`, 2 parametrized in `test_identity_adapter_guards.py`), 0 regressions. `lint-imports`: 3/3 contracts kept. `ruff check`/`ruff format --check` (after one `ruff format` auto-apply)/`mypy`: all clean on the 3 touched source files. Concurrency tests (4.10, 4.11) re-run 3× to check for flakiness: stable every time. |
+| Rollback boundary | Two commits on `feat/self-service-tekiio-provisioning-pr2`: Phase 3 (Settings boot gate, additive, safe to leave forever even without Phase 4) and Phase 4 (dispatcher + `_provision` + `tokens_valid_from` fix — revert together; `resolve()`'s dispatcher is the single seam both phases share) |
 
 ## Phase 5 — RS256 kid-based issue/verify (PR 3, independent of PR 1/PR 2)
 
