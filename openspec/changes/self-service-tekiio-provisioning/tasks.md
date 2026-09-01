@@ -144,9 +144,20 @@ unknown_id_without_provisioning` was handled for a cited rename elsewhere in thi
 
 **Frontend, per orchestrator brief (not itemized above, executed as an explicit instruction)**:
 `apps/frontend/types/api.ts`'s `MeResponse` gained `display_name?: string` — same required-backend/
-optional-frontend asymmetry as `email`. Declared but NOT wired into `authStore`'s
-`getDisplayName(name, email, sub)` precedence chain — that consumption is left for a later change;
-this PR only ships the wire contract.
+optional-frontend asymmetry as `email`.
+
+**Y SÍ está cableado en la precedencia (cerrado por el orquestador, 2026-09-01).** La versión
+anterior de esta nota lo dejaba "para un cambio posterior". Eso habría hecho que la pieza 2
+embarcara con **cero efecto visible**: migración del GRANT, `display_name` atravesando
+`ResolvedIdentity` y sus 8 sitios de construcción, y hasta `GET /me` — mientras el saludo seguía
+mostrando la parte local del email, porque `getDisplayName(name, email, sub)` solo veía `name` desde
+el token y el token de sesión no lleva ninguno. El 90% difícil sin el 10% que produce el resultado.
+
+`authStore` ahora deriva `name` con la misma precedencia y la misma regla de truthiness que `email`:
+la fila de `users` es la autoridad, el claim del token es el fallback para modo IdP-token (Keycloak
+local) y para un frontend nuevo contra un api viejo. Cuatro tests en
+`tests/unit/stores/authStore.test.ts` §"setSession — name for display", con ROJO confirmado en los
+dos que importan antes de implementar. Cero cambios en componentes: el punto de unión era uno solo.
 
 ### Work Unit Evidence (Phases 1-2, PR 1)
 
