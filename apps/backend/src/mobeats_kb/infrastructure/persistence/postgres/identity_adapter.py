@@ -10,12 +10,15 @@ there, and the pending activation UPDATE happens there too.
 
 from __future__ import annotations
 
+import logging
+import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
+from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.permission_resolution import (
     Grant,
     resolve_effective_grants,
@@ -28,6 +31,38 @@ from mobeats_kb.ports.identity_port import (
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
+
+logger = logging.getLogger(__name__)
+
+# SQLSTATE 23505, `unique_violation`. The ONLY integrity failure that means "the
+# first-login race" — every other one (23503 `foreign_key_violation`, 23514
+# `check_violation`, 23502 `not_null_violation`) means the write was WRONG, and
+# re-running the existing-user path for those turns a misconfiguration into a
+# generic 401 that is byte-identical to the feature being switched off.
+_UNIQUE_VIOLATION = "23505"
+
+
+def _sqlstate(exc: DBAPIError) -> str | None:
+    """The Postgres SQLSTATE behind a SQLAlchemy DBAPI error, or ``None``.
+
+    Verified against the installed driver rather than assumed: SQLAlchemy's
+    asyncpg dialect copies asyncpg's ``sqlstate`` onto the adapted DBAPI error
+    AND mirrors it as ``pgcode``, psycopg2's spelling
+    (``dialects/postgresql/asyncpg.py``, ``_handle_exception``). Measured on
+    this container image: a foreign-key violation arrives as
+    ``IntegrityError`` with ``sqlstate == '23503'`` and a unique violation with
+    ``'23505'`` — the same Python class, told apart only by this code.
+
+    Reading BOTH attributes is what keeps the discrimination working if the URL
+    ever moves off ``+asyncpg``; returning ``None`` when neither is present is
+    deliberate, and every caller MUST treat ``None`` as "not the case I know
+    how to recover from". An unrecognised failure that propagates is visible;
+    one that is silently recovered is not.
+    """
+    orig = exc.orig
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return str(code) if code is not None else None
+
 
 _LOOKUP_SQL = sa.text(
     "SELECT id, org_id, status, idp_subject, tokens_valid_from, display_name "
@@ -74,6 +109,29 @@ _GRANTS_SQL = sa.text(
 # Read under the org GUC already set (ordinary RLS, role `mobeats_app`).
 _ORG_COLLECTIONS_SQL = sa.text("SELECT id, area_id FROM projects WHERE org_id = :org")
 
+# Self-service auto-provisioning (design D1-D3). `status='active'` directly, never
+# `pending`: the subject was already verified by the crypto layer BEFORE this row
+# exists, so `pending` — which encodes "invited, not yet proven" — does not apply.
+# `tokens_valid_from=to_timestamp(:iat)`, NEVER the column's `DEFAULT now()` (D2):
+# deriving the floor from the token's own `iat` removes the dependency on the
+# database clock and the app process clock agreeing, which nothing can guarantee.
+_INSERT_PROVISIONED_USER_SQL = sa.text(
+    "INSERT INTO users "
+    "(id, org_id, email, display_name, status, idp_subject, activated_at, tokens_valid_from) "
+    "VALUES (:id, :org, :email, :display_name, 'active', :sub, now(), to_timestamp(:iat))"
+)
+
+# `granted_via='self_service'` (D3) — MUST NOT rely on the implicit
+# `granted_by IS NULL` coincidence the bootstrap CLI also produces for a different
+# reason (`role='org_admin'`). `scope_type='org'`/`role='viewer'` is the default
+# grant (spec `aprovisionamiento-self-service-en-el-primer-login`); `collection_id`/
+# `area_id` stay unspecified (NULL), matching `role_grants_scope_shape`'s
+# `scope_type = 'org' AND collection_id IS NULL`.
+_INSERT_SELF_SERVICE_GRANT_SQL = sa.text(
+    "INSERT INTO role_grants (id, org_id, user_id, scope_type, role, granted_by, granted_via) "
+    "VALUES (:grant_id, :org, :user_id, 'org', 'viewer', NULL, 'self_service')"
+)
+
 
 class PostgresIdentityAdapter(IdentityResolverPort):
     """Resolve a caller to a KB identity + effective permissions, from Postgres.
@@ -103,10 +161,72 @@ class PostgresIdentityAdapter(IdentityResolverPort):
     async def resolve(
         self, *, email: str, sub: str, iat: int | None, raw: dict[str, object] | None = None
     ) -> ResolvedIdentity:
-        # `raw` is part of the port for callers that want it (see
-        # ports/identity_port.py); production resolution never reads the
-        # token for authority, only for `email`/`sub`/`iat` above.
-        del raw
+        """Resolve an existing user, or auto-provision one (design D1).
+
+        Dispatcher (self-service-tekiio-provisioning D1): the entire
+        pre-existing behaviour moved VERBATIM into ``_resolve_existing`` below —
+        this method's own jobs are refusing an email it cannot key on, and
+        deciding what happens on ``CODE_UNKNOWN_USER``. Any OTHER rejection
+        (`inactive`, subject mismatch, stale/missing `iat`) re-raises unchanged;
+        provisioning is reachable ONLY through the "no row for this email"
+        branch, never through a rejection that already found a row.
+        """
+        # A BLANK email is a refusal, and the premise is verified rather than
+        # defensive: `oidc_adapter._REQUIRED_STANDARD_CLAIMS` is
+        # ("exp", "iss", "aud", "sub") — `email` is NOT required at the crypto
+        # layer — and `_require_email_verified` only checks that
+        # `email_verified` is TRUTHY, never that there is an email for it to
+        # vouch for. `auth.py` then does `str(claims.raw.get("email", ""))`, so
+        # an absent claim arrives here as "".
+        #
+        # Without this, `_provision`'s only validation was `iat is None`:
+        # `display_name` fell back to `email.split("@", 1)[0]` = "", and
+        # `users.email NOT NULL UNIQUE` / `display_name NOT NULL` are both
+        # satisfied by '', so a PERMANENT account was created under the empty
+        # email. The second order is what makes it unrecoverable: a second such
+        # login collides on the '' unique index, the race recovery finds that
+        # row `active` with a DIFFERENT `idp_subject`, and that person is 401
+        # forever with no lever to fix it.
+        #
+        # IN `resolve()`, NOT IN `_provision`, for two reasons. It has to cover
+        # the LOOKUP by '' as well as the INSERT — once such a row exists (from
+        # this bug or any other source) `_resolve_existing` would happily match
+        # it. And this is the port method, the ONE boundary every caller
+        # crosses; `_provision` is one of two branches underneath it.
+        #
+        # The default `CODE_INVALID_TOKEN` is the correct code and is left
+        # implicit for that reason: the token IS unusable. `access_check_failed`
+        # would send an operator looking for a missing `users` row that was
+        # never the problem.
+        if not email.strip():
+            raise IdentityResolutionError(
+                "token carries no email claim: identity resolution keys on email, and "
+                "'email_verified' alone does not supply one"
+            )
+
+        try:
+            return await self._resolve_existing(email=email, sub=sub, iat=iat)
+        except IdentityResolutionError as exc:
+            if exc.code != IdentityResolutionError.CODE_UNKNOWN_USER:
+                raise
+            # Feature gate (D1): empty `self_service_org_id` means "off", and a
+            # bare `raise` here re-raises the SAME exception instance `exc` —
+            # byte-identical to today's rejection, not a new one that happens
+            # to carry the same message.
+            if not get_settings().self_service_org_id.strip():
+                raise
+            return await self._provision(email=email, sub=sub, iat=iat, raw=raw)
+
+    async def _resolve_existing(self, *, email: str, sub: str, iat: int | None) -> ResolvedIdentity:
+        """The pre-provisioning `resolve()` body, extracted verbatim (design D1).
+
+        Every existing caller of `resolve()` that ends up here behaves EXACTLY
+        as before this change — this extraction is a pure refactor, not a
+        behaviour change, which is what lets `resolve()`'s dispatcher reuse
+        these guards instead of reimplementing them for the race-recovery path
+        (`_provision`'s `IntegrityError` handler calls back into this same
+        method).
+        """
         user_id, org_id, status, idp_subject, tokens_valid_from, display_name = await self._lookup(
             email
         )
@@ -170,7 +290,122 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # From the ROW, not from the token: for an EXISTING user this MUST NOT
             # come from the Google `name` claim (design D1/D8) — otherwise an
             # admin-set display name would be silently overwritten on every login.
-            # Only provisioning (a later change) writes this column.
+            # Only `_provision` below writes this column from the token.
+            display_name=display_name,
+            org_role=org_role,
+        )
+
+    async def _provision(
+        self, *, email: str, sub: str, iat: int | None, raw: dict[str, object] | None
+    ) -> ResolvedIdentity:
+        """Auto-provision a Workspace subject with no existing row (design D1-D3).
+
+        Reached ONLY from `resolve()`'s dispatcher, ONLY after `_resolve_existing`
+        raised `CODE_UNKNOWN_USER` with the self-service feature gate on. There is
+        no other entry point: `resolve_by_user_id` MUST NOT provision (spec
+        `resolucion-de-identidad-por-id-de-usuario`, MODIFIED) — a session token's
+        `sub` proves nothing about a user that does not yet exist, unlike the
+        Google `sub` this method receives, which was verified moments earlier by
+        the crypto layer that calls `resolve()`.
+
+        `iat is None` is a REFUSAL, not a fall-through to the column's
+        `DEFAULT now()` (design D2, spec
+        `el-piso-de-revocacion-de-un-usuario-nuevo-sale-del-token`): without an
+        `iat` there is nothing to derive `tokens_valid_from` from, and accepting
+        one would leave the new user's revocation floor set by the DATABASE's
+        clock instead of the token's own — precisely the two-clocks dependency
+        this design decision removes.
+        """
+        if iat is None:
+            raise IdentityResolutionError(
+                "cannot provision without iat: no token issued-at to derive tokens_valid_from from"
+            )
+
+        org_id = get_settings().self_service_org_id.strip()
+        # Google `name` claim if present, else the email's local part — same
+        # fallback `POST /users` already uses (`users.py:198`). `users.display_name`
+        # is `text NOT NULL`, so a value is mandatory, never `None`.
+        display_name = str((raw or {}).get("name", "")).strip() or email.split("@", 1)[0]
+        user_id = str(uuid.uuid4())
+
+        try:
+            async with self._app_sessionmaker() as session, session.begin():
+                connection = await session.connection()
+                await connection.execute(_SET_ORG_GUC_SQL, {"org": org_id})
+                await connection.execute(
+                    _INSERT_PROVISIONED_USER_SQL,
+                    {
+                        "id": user_id,
+                        "org": org_id,
+                        "email": email,
+                        "display_name": display_name,
+                        "sub": sub,
+                        "iat": iat,
+                    },
+                )
+                await connection.execute(
+                    _INSERT_SELF_SERVICE_GRANT_SQL,
+                    {"grant_id": str(uuid.uuid4()), "org": org_id, "user_id": user_id},
+                )
+                # SAME transaction as both INSERTs above (spec's own MUST): a
+                # second transaction here would be a second implementation of
+                # "what can this person see", the exact divergence
+                # `_effective_permissions` exists to prevent.
+                effective, org_role = await self._effective_permissions(connection, user_id, org_id)
+        except IntegrityError as exc:
+            # ONLY a UNIQUE violation is the race. This used to catch every
+            # `IntegrityError`, and the cost was concrete rather than
+            # hypothetical: a `SELF_SERVICE_ORG_ID` that parses as a UUID but
+            # names no `orgs` row violates `users.org_id`'s FK (23503) on this
+            # very INSERT, the handler swallowed it, `_resolve_existing` found
+            # no row, and the caller got `access_check_failed` — byte-identical
+            # to the feature being OFF. `settings.py`'s boot validator
+            # deliberately does NOT check that the org exists, on the stated
+            # grounds that a bad value "would fail the provisioning INSERT at
+            # the FIRST self-service login"; this handler was erasing exactly
+            # that signal.
+            if _sqlstate(exc) != _UNIQUE_VIOLATION:
+                # LOGGED, not just re-raised. An unmapped error on an auth path
+                # leaves through Starlette's outermost `ServerErrorMiddleware`,
+                # ABOVE the CORS middleware, so the browser reports an opaque
+                # "CORS error" (see `_activate_pending`'s docstring). The log
+                # line is the only place the real cause is named.
+                logger.exception(
+                    "self-service provisioning INSERT failed with a NON-unique integrity "
+                    "error (SQLSTATE %s). This is NOT the first-login race: check that "
+                    "SELF_SERVICE_ORG_ID (%s) names an existing row in `orgs`.",
+                    _sqlstate(exc),
+                    org_id,
+                )
+                raise
+            # The race, on EITHER of two unique indexes (`users.email`,
+            # `users.idp_subject` — spec's "la carrera de primer login, en los
+            # DOS índices únicos"). WHICH one fired is not deterministic
+            # (Postgres constraint evaluation order), so recovery MUST NOT
+            # branch on it: re-run the SAME existing-user path `resolve()`
+            # would have taken, ONE attempt, no loop. The winner of the race is
+            # not necessarily another self-service login — it can be an admin's
+            # concurrent `POST /users`, which leaves a `pending` row that
+            # `_resolve_existing` activates, not a second provisioning attempt.
+            #
+            # Logged at INFO because it is EXPECTED and self-healing, but it is
+            # also the only trace that two logins collided — and the recovery
+            # can itself end in a rejection (an `inactive` winner), which would
+            # otherwise look like a first login that inexplicably failed.
+            logger.info(
+                "self-service provisioning lost the first-login race (SQLSTATE %s); "
+                "re-running the existing-user path",
+                _sqlstate(exc),
+            )
+            return await self._resolve_existing(email=email, sub=sub, iat=iat)
+
+        return ResolvedIdentity(
+            user_id=user_id,
+            org_id=org_id,
+            status="active",
+            project_ids=tuple(effective.keys()),
+            roles=effective,
+            email=email,
             display_name=display_name,
             org_role=org_role,
         )
@@ -295,16 +530,42 @@ class PostgresIdentityAdapter(IdentityResolverPort):
     async def _lookup_by_id(self, user_id: str) -> tuple[str, str, str, datetime | None, str]:
         """Per-request read as ``mobeats_identity``, no GUC set — mirrors ``_lookup``.
 
-        A malformed id is a rejection, not a 500: ``users.id`` is a uuid column, so a
-        ``sub`` that is not a uuid makes Postgres raise on the cast. That can only
-        reach here from a token WE signed, so it means either a bug on our side or a
-        forged token, and both belong on the 401 path.
+        A malformed id is a rejection, not a 500, and the parse happens HERE, in
+        Python, BEFORE the query. That ordering is the whole point.
+
+        This used to wrap the session in ``except DBAPIError`` and re-raise
+        ``IdentityResolutionError("user id is not a valid identifier")``.
+        ``OperationalError``, ``InterfaceError`` and ``ProgrammingError`` are all
+        ``DBAPIError`` subclasses, so — measured against this driver, not assumed —
+        a statement timeout (57014), a connection terminated mid-statement (08003,
+        a failover) and an insufficient privilege all took that branch. On a path
+        that runs on EVERY authenticated request, that turned a degraded database
+        into a mass 401: the frontend clears the session on a 401, so the whole
+        user base is logged out, while the 5xx rate an alert keys on stays flat and
+        the only log line names a malformed identifier — pointing the responder at
+        the token instead of the database.
+
+        (Only a STATEMENT failure reached that handler. A connect failure —
+        refused, bad password, unknown database — surfaces as the raw asyncpg
+        exception, which SQLAlchemy never wraps as a ``DBAPIError``, so it already
+        propagated. The silent class was the degraded one, which is the harder one
+        to diagnose.)
+
+        Parsing first removes the ambiguity instead of trying to classify it after
+        the fact: a malformed ``sub`` never reaches the database, and a database
+        failure has nothing to be confused with. The NORMALISED uuid is what goes
+        to the query — ``uuid.UUID`` accepts spellings Postgres does not (braces,
+        the ``urn:uuid:`` prefix), and passing the raw string through would send
+        one of those straight back into the cast error this guard exists to
+        prevent.
         """
         try:
-            async with self._identity_sessionmaker() as session:
-                row = (await session.execute(_LOOKUP_BY_ID_SQL, {"id": user_id})).first()
-        except DBAPIError as exc:
+            normalised_id = str(uuid.UUID(user_id))
+        except (ValueError, TypeError, AttributeError) as exc:
             raise IdentityResolutionError("user id is not a valid identifier") from exc
+
+        async with self._identity_sessionmaker() as session:
+            row = (await session.execute(_LOOKUP_BY_ID_SQL, {"id": normalised_id})).first()
         if row is None:
             raise IdentityResolutionError(
                 "no user for this id", code=IdentityResolutionError.CODE_UNKNOWN_USER

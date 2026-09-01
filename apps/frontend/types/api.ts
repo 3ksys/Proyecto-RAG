@@ -242,8 +242,15 @@ export interface CreateSourceResponse {
  * Resolved auth state stored in the authStore, populated from TWO sources
  * (identity-authz-and-areas, frontend-auth delta, requirement
  * jwt-decodificado-a-claims):
- * - `sub`, `jti`, `exp` (+ optional `email`/`name`) decode straight from the JWT —
- *   identity only, never a permission source.
+ * - `sub`, `jti`, `exp` decode straight from the JWT — identity only, never a
+ *   permission source.
+ * - `email` and `name` are NO LONGER token-sourced. Both resolve from `GET /me`
+ *   FIRST (`MeResponse.email` / `MeResponse.display_name`, i.e. the `users` row),
+ *   with the JWT claim kept only as the fallback for IdP-token mode and for a new
+ *   frontend against an older api — see the two precedence chains in
+ *   `stores/authStore.ts`. The session token the backend signs carries neither
+ *   claim at all (design D4), so "decodes straight from the JWT" would describe
+ *   a source that is empty in the deployed mode.
  * - `org_id`, `project_ids`, `roles` are resolved from `GET /me` (see `MeResponse`
  *   below) — the JWT's custom claims for these are ignored even though the backend
  *   may still emit them during the S1→S2 transition.
@@ -311,11 +318,15 @@ export interface MeResponse {
    * put a new frontend against an api that predates the field. Strict on what
    * we emit, tolerant on what we consume.
    *
-   * NOT YET WIRED into `authStore`'s `getDisplayName(name, email, sub)`
-   * precedence chain — that consumption is a separate, later change. This
-   * field only declares the wire contract Phase 1's migration GRANT and
-   * Phase 2's backend thread-through now produce, so a frontend built against
-   * this api version can read it once that wiring lands.
+   * WIRED. `authStore` reads it FIRST in the display-name precedence chain
+   * (`stores/authStore.ts`, `displayName`): the `users` row wins, the token's
+   * `name` claim is the fallback for IdP-token mode and for a new frontend
+   * against an older api, and `undefined` falls through to the existing
+   * email/sub derivation.
+   *
+   * (This note used to say "NOT YET WIRED ... a separate, later change". The
+   * wiring shipped in the same diff; the identical note in `tasks.md` was
+   * corrected and this copy was missed.)
    */
   display_name?: string;
 }

@@ -106,24 +106,50 @@ async def bootstrap(email: str, org_id: str, display_name: str) -> None:
             if grant_existing is not None:
                 print("✓ ya tenía un grant de alcance org — sin cambios en role_grants")
             else:
+                # `granted_via` va EXPLÍCITO y no por el DEFAULT de la columna.
+                #
+                # self-service-tekiio-provisioning agregó
+                # `granted_via text NOT NULL DEFAULT 'admin' CHECK (IN ('admin','bootstrap',
+                # 'self_service'))` para que, el día que se acote el alcance del grant por
+                # defecto, alguien pueda encontrar EXACTAMENTE los auto-creados sin tocar los
+                # que un admin dio a mano.
+                #
+                # Dejarlo al default rompía eso de dos maneras a la vez: cada corrida futura
+                # de este script crearía un grant etiquetado `'admin'` —que es justo lo que NO
+                # es—, y el valor `'bootstrap'` del enum quedaría muerto sin haberse usado
+                # nunca. La línea de abajo ya imprimía "(bootstrap)", así que el mensaje y la
+                # columna se habrían contradicho.
+                #
+                # Distinto del mislabel que el diseño SÍ aceptó (D3): ése es la fila que ya
+                # existe, y no se puede corregir porque un `UPDATE` de migración corre bajo
+                # FORCE RLS sin GUC de org y afecta cero filas en silencio. Esto es un
+                # escritor que todavía puede escribir bien.
                 await conn.execute(
                     """
-                    INSERT INTO role_grants (id, org_id, user_id, scope_type, role, granted_by)
-                    VALUES ($1, $2, $3, 'org', 'org_admin', NULL)
+                    INSERT INTO role_grants
+                        (id, org_id, user_id, scope_type, role, granted_by, granted_via)
+                    VALUES ($1, $2, $3, 'org', 'org_admin', NULL, 'bootstrap')
                     """,
                     str(uuid.uuid4()),
                     org_id,
                     user_id,
                 )
-                print("✓ grant creado: scope=org role=org_admin granted_by=NULL (bootstrap)")
+                print(
+                    "✓ grant creado: scope=org role=org_admin granted_by=NULL granted_via=bootstrap"
+                )
     finally:
         await conn.close()
 
-    # Cognito, NO Google: en S1 la identidad sigue siendo Cognito y Google es S2
-    # (tasks.md Fase 4). Nombrar el IdP equivocado deja al operador esperando un
-    # flujo de login que todavía no existe. Cuando S2 aterrice, esta línea y la
-    # aserción de `test_bootstrap_admin_cli.py` cambian juntas.
-    print(f"\nListo. {email!r} puede entrar con Cognito — su primer login activa la fila.")
+    # Google, NO Cognito. La versión anterior de estas líneas decía lo contrario y
+    # tenía razón cuando se escribió: en S1 el IdP era Cognito. **S2 aterrizó el
+    # 2026-08-27** — Google Workspace vivo en dev, Cognito queda sólo como bloque
+    # comentado de rollback en `values-dev.yaml` — así que la advertencia que ese
+    # comentario dejaba ("cuando S2 aterrice, esta línea y la aserción de
+    # test_bootstrap_admin_cli.py cambian juntas") venció, y cambian acá juntas.
+    #
+    # Nombrar el IdP equivocado no es un detalle de copy: deja al operador esperando
+    # un flujo de login que ya no existe.
+    print(f"\nListo. {email!r} puede entrar con Google — su primer login activa la fila.")
 
 
 def main() -> None:

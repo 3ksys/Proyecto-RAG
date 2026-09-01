@@ -111,7 +111,14 @@ def _configure(monkeypatch: pytest.MonkeyPatch, **overrides: str) -> None:
 
 
 def test_nothing_configured_boots(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The default state. B1 ships the adapter unwired, so empty MUST be legal.
+    """The default state: empty MUST be legal, because it is the PRE-FLIP IdP mode.
+
+    NOT because "B1 ships the adapter unwired" — that premise was RETRACTED
+    (`session_token_adapter.py:15-18`, and `settings.py`'s own note). The adapter IS
+    wired; what keeps total absence legal is that the backend still validates the IdP's
+    id_token in that state, which is local Keycloak and every pre-flip environment.
+    Left uncorrected here by the 4R correction transaction and caught by its scoped
+    validator — the sixth instance this cycle of prose describing the pre-fix state.
 
     This is the positive control for the whole file: without it, a validator that
     simply demanded the keys unconditionally would pass every rejection test below
@@ -265,7 +272,12 @@ def test_previous_key_and_previous_kid_must_be_configured_together(
 
     _clear_settings_cache()
     try:
-        with pytest.raises(ValidationError, match="SESSION_TOKEN"):
+        # match= ESPECIFICO del mensaje de ESTA guarda, no del prefijo SESSION_TOKEN.
+        # Mutacion del 2026-09-01: con `match="SESSION_TOKEN"` un caso del parametrize
+        # SOBREVIVIA a desactivar esta precondicion, porque casi toda guarda del token de
+        # sesion nombra ese prefijo y cualquiera de ellas satisfacia el match. El test
+        # pasaba sin que la guarda bajo prueba hubiera corrido.
+        with pytest.raises(ValidationError, match="previous-key configuration is incomplete"):
             Settings()
     finally:
         _clear_settings_cache()
@@ -314,7 +326,16 @@ def test_a_noncorresponding_current_key_pair_still_refuses_to_boot_even_with_a_v
 ) -> None:
     """THE test that matters per design D4: a valid previous key must NEVER
     compensate for a broken current pair. A validator that only relaxes is a
-    validator that stopped checking."""
+    validator that stopped checking.
+
+    RDBL-009: the `match=` used to be `"SESSION_TOKEN"`, which every message this
+    class raises contains — in the one test the design names as the only one that
+    sees the boot-validator rewrite's failure mode, and in a file that twice
+    documents why a loose match lets a test pass without the guard running.
+    Tightened to the correspondence message. Proven by mutation (2026-09-01):
+    changing the raised text to another `SESSION_TOKEN...` message keeps the loose
+    match GREEN and turns this one RED.
+    """
     mismatched_private, _ = _generate_pair()
 
     _configure(
@@ -330,7 +351,7 @@ def test_a_noncorresponding_current_key_pair_still_refuses_to_boot_even_with_a_v
 
     _clear_settings_cache()
     try:
-        with pytest.raises(ValidationError, match="SESSION_TOKEN"):
+        with pytest.raises(ValidationError, match="are not a pair"):
             Settings()
     finally:
         _clear_settings_cache()
@@ -758,5 +779,87 @@ def test_a_MATCHING_key_pair_boots(monkeypatch: pytest.MonkeyPatch) -> None:
     _clear_settings_cache()
     try:
         assert Settings().session_token_issuer == ISSUER
+    finally:
+        _clear_settings_cache()
+
+
+def test_a_whitespace_only_previous_kid_never_reaches_the_trusted_key_map(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RISK-004: the boot validator and the composition root MUST read the same value.
+
+    The refusal in `_require_coherent_previous_key_config` evaluates the pair
+    STRIPPED and returns early when both are empty, so
+    `SESSION_TOKEN_KID_PREVIOUS="   "` with an empty previous PEM is a legal
+    "no rotation configured" state. `get_session_token_issuer` then tested
+    `if settings.session_token_kid_previous:` UNSTRIPPED, where `"   "` is
+    truthy — putting a `"   "` key with EMPTY material into the trusted
+    `{kid: pem}` map.
+
+    Why that is not cosmetic: the map is the verifier's whole authority. An
+    entry whose material cannot verify anything means the declared overlap does
+    not exist, which is precisely the failure the previous-key validator's own
+    rationale says it is there to prevent ("the symptom would be old-key-signed
+    tokens 401ing with nobody having rotated"). The mirror case is worse: a REAL
+    kid paired with a whitespace-only PEM boots as "no rotation" and then
+    installs that real kid pointing at empty material.
+
+    Fixed by normalising the KID at the Settings boundary, so there is ONE value
+    and no second reader that can disagree.
+    """
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_KID_PREVIOUS="   ",
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS="",
+    )
+
+    from mobeats_kb.api.dependencies import get_session_token_issuer
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    get_session_token_issuer.cache_clear()
+    try:
+        settings = Settings()
+        assert settings.session_token_kid_previous == ""
+
+        adapter = get_session_token_issuer()
+        assert set(adapter._verification_keys) == {KID}, (
+            "the trusted key map must hold ONLY the current kid — a whitespace-only "
+            f"previous kid leaked in: {set(adapter._verification_keys)!r}"
+        )
+    finally:
+        get_session_token_issuer.cache_clear()
+        _clear_settings_cache()
+
+
+def test_a_whitespace_only_previous_pem_is_refused_rather_than_silently_trusted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The mirror of the case above — and it was ALREADY refused. Pinned, not fixed.
+
+    Checked before assuming, because the two cases look symmetric and are not:
+    with a REAL kid and a whitespace-only PEM, the validator's own `.strip()`
+    makes the PEM empty while the kid stays set, so `provided_previous` is
+    non-empty, the early return does not happen, and the "both or neither"
+    refusal fires. Only the case in the test above slipped through, because
+    there BOTH values strip to empty and the early return hands the decision to
+    a second reader that did not strip.
+
+    This test exists so normalising the kid at the boundary cannot silently turn
+    a refusal into a legal "no rotation configured" state — the direction in
+    which that fix could do damage.
+    """
+    _configure(
+        monkeypatch,
+        SESSION_TOKEN_KID_PREVIOUS=KID_PREVIOUS,
+        SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS="   \n  ",
+    )
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="previous-key configuration is incomplete"):
+            Settings()
     finally:
         _clear_settings_cache()

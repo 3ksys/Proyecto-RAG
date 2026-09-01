@@ -116,6 +116,26 @@ auth:
   # Secret también.
   sessionTokenKid: "session-2026-08"
   #
+  # self-service-tekiio-provisioning: ENCIENDE el auto-aprovisionamiento en dev.
+  #
+  # Con este valor, cualquier cuenta de `tekiio.com.ar` que entre por primera vez recibe
+  # su fila en `users` y un grant `viewer` de alcance org. Vaciarlo es el ROLLBACK de la
+  # pieza 1, y no necesita migración: con la compuerta cerrada, una cuenta sin fila
+  # vuelve a recibir `access_check_failed`, que es el comportamiento previo exacto.
+  #
+  # El UUID es el de la org de dev, leído de la base (`SELECT id, name FROM orgs`) durante
+  # el reset de `idp_subject` del 2026-08-31. NO es un secreto: es un identificador
+  # interno, del mismo tenor que el Client ID de dos bloques más arriba.
+  #
+  # ADVERTENCIA QUE NO ES DECORATIVA: el grant es de alcance `org`, y `_ORG_COLLECTIONS_SQL`
+  # lo expande DINÁMICAMENTE a toda colección de la org en CADA request — incluidas las que
+  # todavía no existen. Es aceptable HOY porque nada está marcado como restringido, y el
+  # contenido actual se va a reemplazar junto con el modelo de sensibilidad. **El modelo de
+  # sensibilidad tiene que aterrizar ANTES de que se ingeste material restringido**: si el
+  # contenido llega primero, toda persona auto-aprovisionada lo lee desde su primera request
+  # y sin ninguna señal. Ver `infra/secrets/README.md` §7.
+  selfServiceOrgId: "455de1e7-eca1-41a6-8467-9086e1dae138"
+  #
   # --- COGNITO, RETIRADO. Se conserva comentado porque ES EL ROLLBACK: revertir estos
   # cuatro valores (y los de build.yml, en el mismo commit) devuelve el login anterior sin
   # tocar código. Borrarlo dejaría el plan de rollback sin los valores que necesita.

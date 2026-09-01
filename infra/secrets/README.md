@@ -408,8 +408,218 @@ culpar.
 Antes del switch de los cinco valores (`auth.issuer`/`jwksUri`/`audience`/`googleWorkspaceHd` en
 `values-dev.yaml` más los dos `NEXT_PUBLIC_OIDC_*` de `.gitlab/ci/build.yml`):
 
+**Usá el Job, no SQL a mano: `infra/secrets/61-reset-idp-subject.yaml`.** Ese Job existe
+precisamente porque el `UPDATE` directo que esta sección prescribía **no funciona y no lo dice**.
+
+La versión anterior de este bloque decía, sin `WHERE` y sin filtro de estado:
+
 ```sql
+-- NO USAR. Se conserva para que quien lo recuerde entienda por qué está mal.
 UPDATE users SET idp_subject = NULL, status = 'pending', activated_at = NULL;
 ```
 
+Tiene dos salidas y las dos son malas:
+
+1. **Como está, afecta CERO filas y no levanta ningún error.** `users` está bajo
+   `ENABLE`+`FORCE ROW LEVEL SECURITY` y el master de RDS es `rds_superuser`, **no** un superuser
+   real, así que sin `app.current_org_id` seteado la política no matchea nada. El operador ve un
+   `UPDATE 0` que parece un no-op benigno y sigue adelante creyendo que el paso de datos corrió.
+2. **Si se le agrega el GUC para que funcione** —que es lo que el propio header del Job enseña—
+   entonces sí matchea, y sin `AND status <> 'inactive'` **baja a `pending` las filas revocadas a
+   propósito**. `pending` no es un estado de rechazo: el primer login las reactiva. O sea que
+   deshace toda revocación de la tabla, en silencio, y este mismo documento afirma en §7.3 que eso
+   no pasa.
+
+El Job hace las dos cosas bien: setea el GUC, excluye `inactive`, cuenta e imprime los salteos, y
+verifica dentro de la transacción antes de commitear. Si aun así hace falta SQL a mano, tiene que
+llevar las dos cláusulas:
+
+```sql
+SELECT set_config('app.current_org_id', '<org-uuid>', true);
+UPDATE users
+   SET idp_subject = NULL, status = 'pending', activated_at = NULL
+ WHERE org_id = '<org-uuid>'
+   AND idp_subject IS NOT NULL
+   AND status <> 'inactive';   -- sin esto se deshacen las revocaciones
+```
+
 El primer login por Google reactiva a cada persona con su `sub` de Google — el mismo camino de D6.
+
+## 7. `self-service-tekiio-provisioning` — kid, rotación de firma y auto-aprovisionamiento
+
+**MUST antes de tocar cualquier valor de esta sección**: el grant `viewer`/`org` que el
+aprovisionamiento self-service otorga es seguro **solo mientras ninguna collection tenga
+contenido restringido** — hoy no existe un concepto de sensibilidad/área en el schema, así que
+`viewer` en `scope_type='org'` expande dinámicamente a TODA collection que exista
+(`identity_adapter.py:66-74`). El modelo de sensibilidad/áreas **tiene que estar en producción
+ANTES** de ingerir el primer material restringido bajo esta estructura. Si el contenido llega
+primero, cada usuario auto-aprovisionado lo lee desde su primer request, sin señal ni auditoría
+que lo distinga (`proposal.md:18-20`, `design.md:391`). No es un paso operativo de este runbook —
+es la condición que hace aceptable correr los pasos de abajo.
+
+### 7.0 Antes de tocar nada: el chart YA está cableado, y dev sale ENCENDIDO
+
+Verificado en el árbol que se embarca:
+
+```bash
+grep -rn selfServiceOrgId charts/mobeats-kb/
+# charts/mobeats-kb/templates/configmaps.yaml:237: SELF_SERVICE_ORG_ID: {{ (.Values.auth).selfServiceOrgId | default "" | quote }}
+# charts/mobeats-kb/values-dev.yaml:137:           selfServiceOrgId: "455de1e7-eca1-41a6-8467-9086e1dae138"
+```
+
+O sea: **el auto-aprovisionamiento self-service se enciende en dev con el próximo
+`helm upgrade`**, sin ningún paso adicional. No es algo que el operador corra — es un estado que
+llega con el deploy. El UUID es el de la org de dev, leído de la base durante el reset de
+`idp_subject` del 2026-08-31; `values-dev.yaml:120-136` lleva la advertencia larga.
+
+Ningún otro entorno queda encendido: `values.yaml` no define `auth.selfServiceOrgId`, el template
+cae al default `""`, y vacío es el estado legal de "apagado" que reproduce exactamente el rechazo
+`access_check_failed` de siempre.
+
+**Lo que hay que decidir ANTES del `helm upgrade`, no después:**
+
+1. ¿La condición de §7 —modelo de sensibilidad/áreas en producción antes de ingerir material
+   restringido— se sostiene hoy en dev? Si no, poner `selfServiceOrgId: ""` en los values de ese
+   entorno ANTES del upgrade. Es un cambio de values, sin cambio de imagen.
+2. ¿Ese UUID nombra la org correcta del entorno al que se despliega? Un UUID bien formado que no
+   nombra ninguna fila de `orgs` ya no se traga en silencio: el adapter deja propagar la violación
+   de FK y escribe una línea de log que nombra `SELF_SERVICE_ORG_ID`. Antes de ese arreglo el
+   síntoma era un `access_check_failed` indistinguible de la feature apagada.
+3. El validador de arranque exige `GOOGLE_WORKSPACE_HD`, un `OIDC_ISSUER` de Google y el firmante
+   de sesión completo. Con self-service encendido y alguno de esos ausente, el pod **no arranca**.
+   Eso es el validador funcionando.
+
+**§7.2 es un prerrequisito del deploy, no un paso opcional de esta sección.** La revisión anterior
+de este bloque afirmaba que el gate era "inalcanzable desde el chart" y que "todo lo que sigue en
+esta sección queda documentado pero inejecutable" — las dos afirmaciones eran falsas en el árbol
+que se embarca, y su costo concreto era mandar al operador a saltear §7.2, cuya property faltante
+no rompe una entrada sino la sincronización del target `mobeats-kb-app-secret` ENTERO, las tres
+URLs de base incluidas.
+
+La palanca de rollback de `design.md` ("limpiar `SELF_SERVICE_ORG_ID` en el ConfigMap") está viva y
+es ejecutable hoy: es `selfServiceOrgId: ""` más un `helm upgrade`.
+
+### 7.1 El primer deploy invalida TODAS las sesiones vivas — una vez, a propósito
+
+Ningún token en circulación hoy trae `kid`: `issue()` firma sin `headers=` desde antes de este
+cambio, así que `header.get("kid")` es `None` para toda sesión abierta. La verificación por `kid`
+rechaza un `kid` ausente como **rechazo duro**, nunca como fallback a la clave actual (D6). El
+resultado: en el momento exacto del deploy de este cambio, **cada sesión activa deja de
+verificar y su dueño tiene que volver a loguearse una vez**.
+
+**Esto es un paso planeado, no un incidente.** Declarar lo siguiente ANTES del deploy, para que
+quien mire los logs esa tarde no lo lea como una caída:
+- Es esperado que aparezcan rechazos `401` con `kid ausente` inmediatamente después del rollout.
+- Un solo click de Google por persona restaura la sesión; no requiere ninguna acción de soporte.
+- El momento es deliberado, y la ventana la cierra ESTE mismo upgrade: el self-service se enciende
+  en el mismo `helm upgrade` (§7.0), así que la invalidación alcanza a la población de ANTES del
+  deploy —un puñado de filas creadas a mano por un admin— y a partir de ahí la base crece sola.
+  Una vez que el auto-aprovisionamiento self-service (§7.3) esté activo, la misma
+  invalidación forzada alcanzaría a **todo** Tekiio en simultáneo — pagar este costo ahora, en su
+  mínimo histórico, es la razón por la que D5 lo elige así (`design.md:230-246`).
+
+### 7.2 La property `public-key-pem-previous` tiene que existir en Secrets Manager ANTES de aplicar el ExternalSecret — aunque sea vacía
+
+**PRERREQUISITO DURO DEL DEPLOY. Correr esto ANTES del `helm upgrade`, no como parte del
+troubleshooting.** Si la property falta, no falla esta entrada sola: falla la sincronización del
+target `mobeats-kb-app-secret` COMPLETO, las tres URLs de base incluidas, y el api no arranca.
+(Una revisión anterior de §7.0 declaraba esta sección "inejecutable", que es exactamente el
+camino por el que un operador se saltea este paso.)
+
+Ya está documentado inline en el propio manifiesto
+(`infra/secrets/40-external-secret-app.yaml`, comentario sobre `sessionPreviousPublicKey`), pero
+quedó sin actionar en el runbook — corregido acá:
+
+```bash
+# Verificar que la property existe (no hace falta que tenga valor):
+aws secretsmanager get-secret-value --secret-id mobeats-kb/dev/session-token --region us-east-1 \
+  --query SecretString --output text | python3 -c "import json,sys; d=json.load(sys.stdin); \
+  print('OK' if 'public-key-pem-previous' in d else 'FALTA public-key-pem-previous')"
+
+# Si falta, agregarla vacía (estado legal sin rotación en curso):
+aws secretsmanager get-secret-value --secret-id mobeats-kb/dev/session-token --region us-east-1 \
+  --query SecretString --output text > /tmp/session-token.json
+python3 -c "import json; d=json.load(open('/tmp/session-token.json')); \
+  d.setdefault('public-key-pem-previous', ''); json.dump(d, open('/tmp/session-token.json','w'))"
+aws secretsmanager put-secret-value --secret-id mobeats-kb/dev/session-token --region us-east-1 \
+  --secret-string file:///tmp/session-token.json
+rm /tmp/session-token.json   # no dejar el material en disco
+```
+
+**Por qué esto importa más de lo que parece**: si la property falta, External Secrets no falla
+solo esa entrada — falla la sincronización de **TODO el target** `mobeats-kb-app-secret`, incluidas
+las tres URLs de base de datos. El síntoma en `kubectl describe externalsecret mobeats-kb-app`
+apunta al ExternalSecret; la causa real es la property ausente en Secrets Manager. Es la misma
+clase de fallo que la Fase D3 ya documenta para el ExternalSecret de Postgres (§3 de este mismo
+archivo): el síntoma señala al recurso de Kubernetes, no a la causa en Secrets Manager.
+
+### 7.3 El self-service cambia quién puede entrar — y quién lo desactiva
+
+Hasta este cambio, entrar requería que un admin creara la fila y el grant de cada usuario
+(`bootstrap_admin.py` / `POST /users`). Con `SELF_SERVICE_ORG_ID` configurado,
+**cualquier cuenta de Google Workspace del dominio configurado en `googleWorkspaceHd`
+(`tekiio.com.ar` en dev) se auto-aprovisiona en su primer login** como `status='active'`, con un
+grant `scope_type='org'` `role='viewer'` `granted_via='self_service'`.
+
+Esto mueve el control de acceso: **desaprovisionar deja de ser un paso de este repo y pasa a ser
+trabajo de Google Workspace** (deshabilitar la cuenta ahí saca a la persona en su próximo intento
+de login) — o, si hace falta cortar el acceso sin tocar Workspace,
+`UPDATE users SET status = 'inactive' WHERE email = '<email>'`.
+
+**El mecanismo, dicho bien, porque es el documento que se lee bajo presión**: donde self-service
+está encendido, el validador de arranque exige `session_auth_enabled` en true, así que el chequeo
+por request es `resolve_by_user_id`, no `resolve()`. `resolve()` corre **una sola vez, en el
+login**. `resolve_by_user_id` rechaza todo lo que no sea `active`, o sea que el `inactive` **corta
+en el request siguiente** —no en el próximo login, y sin esperar la expiración del token (8 h)—.
+Fijado por `test_deactivating_user_blocks_next_request_without_logout`.
+
+**Y esa revocación sobrevive a un flip de IdP**: `61-reset-idp-subject.yaml` excluye a propósito
+las filas `inactive` de su reset e imprime cuántas salteó. Sin esa exclusión el Job las bajaba a
+`pending`, y `pending` no es un estado de rechazo: la persona revocada volvía a entrar en su
+siguiente login, con sus grants originales.
+
+### 7.4 Secuencia de rotación del par RS256 (D7)
+
+TTL de sesión: 28800 s = 8 h. Leeway: 30 s.
+
+| Momento | Acción |
+|---|---|
+| `t0` | UNA escritura atómica de los cinco valores juntos: `private=NUEVA`, `public=NUEVA`, `kid=NUEVO`, `public_previous=VIEJA`, `kid_previous=VIEJO` → un solo `helm upgrade` (API + ConfigMap + refresh del ExternalSecret) |
+| `t0`+ | Rollout en curso: los pods nuevos firman con `kid=NUEVO`; los pods viejos siguen firmando con `kid=VIEJO` hasta que dejan de sivir tráfico |
+| `t1` | Rollout **completo** (no el inicio) — el último pod viejo firma el último token con el `kid` viejo cuando termina de drenar |
+| `t1` + 8 h + 30 s | Ventana mínima segura para retirar la clave anterior. Regla operativa: **9 horas** |
+| `t2` | Retirar `public_previous` **y** `kid_previous` JUNTOS (validador D4 #5/#6 exige "los dos o ninguno") → segundo `helm upgrade` |
+
+**La trampa que hay que declarar antes de tocar Secrets Manager**: el par actual tiene que
+corresponderse (D4 #4), así que la clave privada nueva NUNCA se escribe sin la pública nueva en
+la MISMA escritura. Un operador que actualiza Secrets Manager en dos pasos separados se encuentra
+con el pod rechazando el arranque — eso es el validador funcionando, no un bug.
+
+**Un `kid` ausente o desconocido es un RECHAZO, nunca un fallback a la clave actual.** No existe
+una ruta de "probar todas las claves configuradas" — el `kid` decide, no la config.
+
+**El solapamiento es una comodidad, nunca una extensión "por las dudas".** Mientras dure, una
+clave anterior filtrada sigue firmando sesiones válidas. Ante sospecha de compromiso: saltar
+`t1`-`t2`, retirar la clave anterior YA, y aceptar que cada sesión firmada con ella muere en el
+acto — retirarla del mapa de verificación ES la revocación; no hay otra palanca para un revoke
+por clave.
+
+### 7.5 Rollback, por pieza — ninguna pieza necesita revertir una migración
+
+| Pieza | Cómo revertir | ¿Rollback de migración? |
+|---|---|---|
+| Auto-aprovisionamiento | `selfServiceOrgId: ""` en los values → un `helm upgrade`, sin cambio de imagen. La palanca está VIVA hoy (§7.0). Vuelve al rechazo `CODE_UNKNOWN_USER` de siempre | **No.** Las filas ya creadas quedan como usuarios `active` ordinarios con un grant `viewer` ordinario; `granted_via='self_service'` las hace ubicables para un `status='inactive'` masivo si hay que re-cerrar el acceso — y ese `inactive` masivo lo respeta el Job de reset de `idp_subject`, que excluye esas filas y lo informa |
+| `display_name` | Revertir el commit de API/adapter. El GRANT es aditivo y no molesta si se deja | No — `alembic downgrade` lo revoca vía `DROP OWNED BY mobeats_identity`, que barre TODOS los privilegios de ese rol, no solo este; downgradear más allá de esta revisión no es un revoke quirúrgico |
+| Rotación (kid) | Sacar `kid_previous`/`public_previous`, revertir `issue()`/`verify_token()` JUNTO con los Settings — la #2 del validador (D4) exige el core "todo o nada", así que revertir a medias tira el pod a CrashLoopBackOff | No |
+
+**Orden obligatorio para la pieza de auto-aprovisionamiento**: revertir el código ANTES de
+dropear `granted_via`, nunca al revés. La columna es `NOT NULL` sin default en el INSERT del
+código de aprovisionamiento — dropearla con el código todavía en pie tira el primer login de
+cada usuario nuevo. La columna es segura de dejar para siempre.
+
+**El revert de la pieza de rotación necesita probarse, no asumirse.** Un adapter de una sola
+clave que recibe un token con un header `kid` está *esperado* a ignorarlo y verificar
+normalmente (python-jose solo consulta `kid` para JWK sets, no para una clave PEM plana) —
+esperado, no verificado. Un test lo fija
+(`test_single_key_adapter_ignores_a_kid_header_and_verifies_normally`,
+`test_session_token_adapter.py:746`); correrlo es parte de este rollback, no un supuesto.

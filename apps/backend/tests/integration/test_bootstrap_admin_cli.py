@@ -83,15 +83,23 @@ async def test_bootstrap_cli_creates_first_admin_pending_with_org_grant(
     result = _run_bootstrap(owner_url, email, org_id)
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
 
-    # READ-003: the closing line told the operator the new admin "puede entrar con
-    # Google". In S1 the IdP is still Cognito — Google is S2. The message has to
-    # name the state the code actually ships in, otherwise the operator waits for a
-    # login flow that does not exist yet. When S2 lands this assertion is the thing
-    # that forces the copy to be updated deliberately instead of drifting.
-    assert "Google" not in result.stdout, (
-        f"the CLI must not promise a Google login while S1 ships Cognito (stdout={result.stdout!r})"
+    # The CLI's closing line must name the IdP that is ACTUALLY wired, because an
+    # operator who is told the wrong one waits for a login flow that does not exist.
+    #
+    # FLIPPED 2026-09-01, and the flip is the mechanism working rather than failing.
+    # READ-003 originally pinned the opposite — "Google" absent, "Cognito" present —
+    # which was correct while S1 shipped Cognito, and it said so: "when S2 lands this
+    # assertion is the thing that forces the copy to be updated deliberately instead
+    # of drifting." S2 landed on 2026-08-27 (Google Workspace live in dev, Cognito
+    # kept only as a commented rollback in `values-dev.yaml`), so the assertion came
+    # due. Until this edit it was ENFORCING the stale copy: anyone correcting the
+    # script would have been failed by the test, which is the strongest form of stale
+    # prose — not merely wrong, but blocking its own fix.
+    assert "Cognito" not in result.stdout, (
+        "the CLI must not promise a Cognito login now that Google is the live IdP "
+        f"(stdout={result.stdout!r})"
     )
-    assert "Cognito" in result.stdout, (
+    assert "Google" in result.stdout, (
         f"the CLI should name the IdP that is actually wired (stdout={result.stdout!r})"
     )
 
@@ -110,7 +118,10 @@ async def test_bootstrap_cli_creates_first_admin_pending_with_org_grant(
 
         grant_row = (
             await conn.execute(
-                sa.text("SELECT role, scope_type, granted_by FROM role_grants WHERE user_id = :id"),
+                sa.text(
+                    "SELECT role, scope_type, granted_by, granted_via "
+                    "FROM role_grants WHERE user_id = :id"
+                ),
                 {"id": user_row.id},
             )
         ).first()
@@ -118,6 +129,20 @@ async def test_bootstrap_cli_creates_first_admin_pending_with_org_grant(
         assert grant_row.role == "org_admin"
         assert grant_row.scope_type == "org"
         assert grant_row.granted_by is None
+        # `granted_via` — added because `sdd-verify` found the fix that introduced it
+        # (commit d773e21) had NO test pinning it: this test passed identically before
+        # and after, so a silent regression to the column DEFAULT would have gone
+        # unnoticed. The column's whole purpose is letting someone later find exactly
+        # the auto-created grants without touching admin-made ones, so a provenance
+        # value nothing asserts is a provenance value nothing protects.
+        #
+        # It must be 'bootstrap' and NOT the DEFAULT 'admin': this writer is the
+        # bootstrap CLI, and labelling its grant as admin-made is precisely the
+        # mislabel the column exists to prevent.
+        assert grant_row.granted_via == "bootstrap", (
+            "the bootstrap CLI must label its own grant 'bootstrap', not fall through to "
+            f"the column DEFAULT 'admin' (got {grant_row.granted_via!r})"
+        )
     await engine.dispose()
 
 

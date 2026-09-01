@@ -16,6 +16,7 @@ module, so there is ONE canonical singleton and no circular-import risk
 
 from __future__ import annotations
 
+import uuid
 from functools import lru_cache
 from typing import Any
 
@@ -98,6 +99,15 @@ class Settings(BaseSettings):
     # (tasks.md 4.5).
     google_workspace_hd: str = ""
 
+    # --- Self-service auto-provisioning (self-service-tekiio-provisioning D1) #
+    # Feature gate. Empty means "off" and reproduces today's `CODE_UNKNOWN_USER`
+    # rejection exactly (`PostgresIdentityAdapter.resolve` — there is no row and
+    # provisioning does not exist until an operator opts in). Non-empty is
+    # refused at boot unless ALL FOUR of
+    # `_require_coherent_self_service_provisioning`'s preconditions hold — see
+    # that validator for why each one guards a DIFFERENT failure mode.
+    self_service_org_id: str = ""
+
     # --- Session token the APP signs itself (google-idp-and-backend-session) - #
     # Consumed by RS256SessionTokenAdapter. Measured cause: Google refuses the
     # authorization-code exchange without `client_secret`, so the exchange moved
@@ -143,6 +153,11 @@ class Settings(BaseSettings):
     # key is still Secret material (it is key material, just not the active one);
     # its `kid` label is ConfigMap, same reasoning as `session_token_kid` above.
     session_token_public_key_pem_previous: str = ""
+    # NORMALISED (stripped) by `_strip_previous_kid` below — RISK-004. The boot
+    # validator evaluated this pair STRIPPED and returned early when both were
+    # empty, while `get_session_token_issuer` tested this field UNSTRIPPED, so a
+    # whitespace-only kid with an empty PEM passed the "both or neither" refusal
+    # AND put a `"   "` key with empty material into the trusted `{kid: pem}` map.
     session_token_kid_previous: str = ""
     session_token_ttl_seconds: int = 8 * 60 * 60
     # Clock-skew tolerance passed EXPLICITLY to python-jose rather than left to its
@@ -886,6 +901,112 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _require_coherent_self_service_provisioning(self) -> Settings:
+        """Refuse self-service auto-provisioning without its four preconditions (D1).
+
+        ``self_service_org_id`` non-empty is the feature gate — empty reproduces
+        today's ``CODE_UNKNOWN_USER`` rejection exactly
+        (``PostgresIdentityAdapter.resolve``), so this validator returns
+        immediately when it is empty. Once it is set, ALL FOUR of the following
+        must hold, or the process refuses to boot rather than accepting logins
+        under a broken security premise — each one guards a DIFFERENT failure
+        mode, same fail-closed-at-boot shape as
+        ``_require_google_workspace_hd_when_google_is_the_issuer`` right above:
+
+        - it parses as a UUID: ``users.org_id`` is a FK to ``orgs(id)``, so a
+          malformed value would fail the provisioning INSERT at the FIRST
+          self-service login, not at boot.
+        - ``google_workspace_hd`` is non-empty: the entire security premise of
+          self-service is the ``hd`` check, which
+          ``OIDCAuthAdapter._require_workspace_domain`` SKIPS entirely when this
+          is empty — self-service with the check skipped would provision ANY
+          Google account, Workspace or personal.
+        - ``oidc_issuer`` names Google (``"accounts.google.com" in oidc_issuer``):
+          Keycloak/Cognito never emit ``hd`` at all, so self-service can never be
+          safe there. Declared limitation: no self-service in local dev.
+        - ``session_auth_enabled`` is true. Non-obvious: in IdP mode
+          ``middleware/auth.py`` calls ``resolve()`` on EVERY request, so an
+          unguarded feature gate would make provisioning a WRITE on the
+          per-request path — exactly the property ``resolve_by_user_id``'s
+          read-only contract removed on purpose. This clause is what makes
+          "``resolve()`` has one call site" configuration-enforced instead of
+          code-reading-enforced.
+        """
+        org_id = self.self_service_org_id.strip()
+        if not org_id:
+            return self
+
+        try:
+            uuid.UUID(org_id)
+        except ValueError as exc:
+            raise ValueError(
+                f"SELF_SERVICE_ORG_ID={org_id!r} is not a valid UUID. users.org_id is "
+                "a foreign key to orgs(id); a malformed value would fail the "
+                "provisioning INSERT at the FIRST self-service login, not at boot."
+            ) from exc
+
+        if not self.google_workspace_hd.strip():
+            raise ValueError(
+                "SELF_SERVICE_ORG_ID requires GOOGLE_WORKSPACE_HD to be set: the "
+                "entire security premise of self-service provisioning is the `hd` "
+                "check, which OIDCAuthAdapter skips when this value is empty — "
+                "self-service with the check skipped would provision ANY Google "
+                "account, Workspace or personal."
+            )
+
+        if "accounts.google.com" not in self.oidc_issuer:
+            raise ValueError(
+                "SELF_SERVICE_ORG_ID requires OIDC_ISSUER to be Google (contains "
+                "'accounts.google.com'): Keycloak/Cognito never emit `hd` at all, "
+                "so self-service can never be safe there."
+            )
+
+        if not self.session_auth_enabled:
+            raise ValueError(
+                "SELF_SERVICE_ORG_ID requires the session-token signer to be "
+                "fully configured (SESSION_TOKEN_* / session_auth_enabled): in "
+                "IdP mode middleware/auth.py calls resolve() on EVERY request, "
+                "so an unguarded feature gate would make provisioning a WRITE "
+                "on the per-request path."
+            )
+
+        return self
+
+    @field_validator("session_token_kid_previous")
+    @classmethod
+    def _strip_previous_kid(cls, v: str) -> str:
+        """Normalise the previous KID at the boundary (RISK-004).
+
+        Not cosmetic tidying — it removes a SECOND READER of the same question.
+        ``_require_coherent_previous_key_config`` decides "is a previous key
+        configured?" on the STRIPPED pair and returns early when both are empty;
+        ``get_session_token_issuer`` decided the same question on the RAW value. A
+        whitespace-only ``SESSION_TOKEN_KID_PREVIOUS`` with an empty previous PEM
+        therefore satisfied BOTH the "both or neither" refusal (nothing
+        configured, legal) AND the composition root's truthiness test (something
+        configured), which installed a ``"   "`` kid pointing at EMPTY key
+        material in the trusted verification map.
+
+        That map is the verifier's entire authority: an entry whose material
+        cannot verify anything means the declared rotation overlap does not exist
+        — exactly the failure that validator's own rationale says it is there to
+        prevent.
+
+        Stripping here rather than in the caller is deliberate: every future
+        reader agrees automatically instead of having to remember to strip.
+
+        SCOPED TO THE KID, and the PEM is deliberately left alone. Verified rather
+        than assumed symmetric: with a real kid and a blank PEM the validator's own
+        ``.strip()`` leaves the kid set, so the pair reads as half-configured and
+        is already REFUSED — only the both-blank case reached the second reader.
+        And the composition root reads the previous PEM only when the kid is
+        non-empty, which is precisely when the validator has already proven that
+        PEM parses. Re-encoding key material to fix a bug that lives in a label
+        would be a wider change on the signing path for no gain.
+        """
+        return v.strip()
+
     @field_validator("session_token_ttl_seconds")
     @classmethod
     def _bound_session_token_ttl(cls, v: int) -> int:
@@ -911,8 +1032,15 @@ class Settings(BaseSettings):
 
         Same fail-closed-at-boot shape as
         ``_require_google_workspace_hd_when_google_is_the_issuer`` above, applied to
-        a different gap. Nothing configured is legal (B1 ships the adapter unwired
-        — see the field comments). What is not legal is a subset: a private key
+        a different gap. Nothing configured is legal, and the LIVE reason is
+        pre-flip IdP mode: while `session_auth_enabled` is false the middleware
+        validates the IdP's own token and this signer is never consulted, so an
+        empty set of `SESSION_TOKEN_*` is a real deployment state, not a
+        half-finished one. (The older justification — "B1 ships the adapter
+        unwired" — has been RETRACTED: `session_token_adapter.py:15-18` records
+        that the adapter IS wired now. A MUST whose stated reason expired invites
+        the next reader to delete the MUST.) What is not legal is a subset: a
+        private key
         with no public key, keys with no issuer/audience/kid, or a value that is
         not PEM-shaped at all. Every one of those constructs happily and then fails
         on the FIRST login attempt, where the operator sees a broken login and no
@@ -924,11 +1052,21 @@ class Settings(BaseSettings):
         kid fails exactly like one configured without an issuer, just one request
         later (the first one that hits ``verify_token``, not the first login).
 
-        The PEM check is deliberately a SHAPE check, not a parse: parsing key
-        material would put a ``cryptography`` dependency in ``api/``, and the
-        hexagonal boundary keeps crypto in ``infrastructure/`` (import-linter
-        enforces it for ``jose``). Shape is enough for the realistic error — a
-        blank, truncated, or wrong env var.
+        The PEM check HERE is deliberately a SHAPE check, not a parse, and the
+        reason is NOT a dependency boundary. That claim used to sit in this
+        docstring; the same class refutes it 130 lines below
+        (``_require_corresponding_key_pair``: import-linter's contracts constrain
+        ``domain``/``application``/``ports``/``rag``, NOT ``api``), and two of this
+        class's own validators import ``cryptography`` anyway. Leaving both
+        accounts standing meant one class carried two contradictory explanations
+        of a single constraint.
+
+        The real reason is division of labour: this validator answers "is every
+        piece PRESENT", which a shape check answers completely for the realistic
+        error (a blank, truncated, or wrong env var). Whether the material PARSES
+        and whether the two halves CORRESPOND are separate questions, and they are
+        genuinely checked — by ``_require_corresponding_key_pair`` and by the
+        previous-key validator, both of which do parse.
         """
         parts = {
             "SESSION_TOKEN_PRIVATE_KEY_PEM": (
