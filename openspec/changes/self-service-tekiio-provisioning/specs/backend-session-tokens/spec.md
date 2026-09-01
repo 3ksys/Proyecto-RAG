@@ -265,3 +265,36 @@ comparación textual aprobaría el caso que este requirement rechaza.
 - **AND** este escenario es el que impide que el refuso de arriba se vuelva demasiado estricto y
   rompa el arranque justo cuando la rotación está bien configurada
 - _Verificación pytest:_ `test_settings_accepts_a_legitimate_previous_public_key`
+
+---
+
+### Requirement: el-firmante-no-se-construye-si-no-puede-verificar-lo-que-firma
+
+> Reconciliación del ORQUESTADOR, 2026-09-01. `tasks` marcó esta guarda como "no citada por el spec"
+> (tarea 5.9) y quedó sin reconciliar; `sdd-verify` la volvió a encontrar como WARNING. Es el mismo
+> hueco que ya cerré para la guarda del `kid` no-string, y se cierra igual: una guarda sin requirement
+> es código que nadie puede verificar contra un contrato.
+
+`RS256SessionTokenAdapter` MUST rechazar su propia construcción cuando el `signing_kid` no está entre
+las claves de verificación configuradas.
+
+El motivo es el momento, no la condición. Una rotación cableada a medias —firmar con un `kid` cuya
+clave no está en el conjunto de verificación— produce un proceso que **emite tokens que él mismo no
+puede validar**. Sin esta guarda eso se descubre en la primera request de la primera persona que se
+loguee después del deploy, con la forma de un 401 universal; con la guarda se descubre al construir,
+que es el punto más temprano posible y el único donde todavía no hay nadie afectado.
+
+MUST fallar en la construcción y NOT en el primer uso: un objeto a medio configurar que se deja
+construir es un objeto que alguien va a inyectar, y el `ValueError` deja de ser una precondición para
+volverse un error de runtime en un camino caliente.
+
+#### Scenario: un signing_kid ausente del conjunto de verificación no construye
+
+- **GIVEN** un `signing_kid` que no figura entre las claves de verificación
+- **WHEN** se construye el adapter
+- **THEN** lanza `ValueError` nombrando el `kid` y las claves disponibles
+- **AND** el error ocurre en la construcción, no en el primer `issue()` ni en el primer `verify_token()`
+- _Verificación pytest:_ `test_init_raises_when_signing_kid_is_not_in_verification_keys`
+- **AND** ese test ya existía sin cita (`test_session_token_adapter.py:689`) y ya fija la
+  RAZÓN con `match="signing_kid"`, no solo que algo falle. Lo que faltaba era el requirement,
+  no la cobertura — grepear la cita antes de escribirla es lo que evitó inventar un duplicado.

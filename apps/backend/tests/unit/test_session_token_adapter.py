@@ -222,6 +222,19 @@ async def test_verify_rejects_a_token_shaped_like_a_google_id_token(
     Signing it with our own private key is the strongest form of this test: it
     removes the signature as the thing doing the rejecting, so a pass proves the
     issuer/audience checks are what reject it.
+
+    THE `kid` HEADER IS LOAD-BEARING, and it is here because this test was VACUOUS
+    without it (found by `sdd-verify`, self-service-tekiio-provisioning, 2026-09-01).
+    Once an absent `kid` became a hard rejection, a token built without one was
+    rejected at `session_token_adapter.py:156` — before iss/aud were ever read. The
+    test kept passing while the sentence above ("a pass proves the issuer/audience
+    checks are what reject it") had become false. The docstring was the thing lying,
+    not the code, which is this repo's most-repeated defect shape.
+
+    AND THE `match=` IS WHY IT CANNOT SILENTLY RECUR. Asserting only that *something*
+    raised is what let a new short-circuit take over the rejection unnoticed. Pinning
+    the MESSAGE means any future guard added ahead of the claim check fails this test
+    loudly instead of inheriting its green.
     """
     now = int(time.time())
     google_shaped = jwt.encode(
@@ -236,9 +249,10 @@ async def test_verify_rejects_a_token_shaped_like_a_google_id_token(
         },
         rsa_keypair.private_pem,
         algorithm="RS256",
+        headers={"kid": KID},
     )
 
-    with pytest.raises(AuthenticationError):
+    with pytest.raises(AuthenticationError, match="session token validation failed"):
         await adapter.verify_token(google_shaped)
 
 
