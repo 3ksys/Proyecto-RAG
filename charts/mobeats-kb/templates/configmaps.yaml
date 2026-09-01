@@ -208,6 +208,18 @@ data:
   # comportamiento anterior. Settings rechaza el arranque si quedan A MEDIAS.
   SESSION_TOKEN_ISSUER: {{ (.Values.auth).sessionTokenIssuer | default "" | quote }}
   SESSION_TOKEN_AUDIENCE: {{ (.Values.auth).sessionTokenAudience | default "" | quote }}
+  # self-service-tekiio-provisioning (design D4/D7). Un `kid` es una ETIQUETA que
+  # nombra un par de claves — no material criptografico — por eso vive en el
+  # ConfigMap y no en el Secret, aunque este al lado de config de firma
+  # (specs/secrets-config/spec.md). Se une al grupo "todo o nada" de Settings: un
+  # firmante configurado sin kid falla igual que uno configurado sin issuer.
+  # Vacio es el estado legal PRE-FLIP, igual que los dos de arriba.
+  SESSION_TOKEN_KID: {{ (.Values.auth).sessionTokenKid | default "" | quote }}
+  # Solapamiento de rotacion (design D7): vacio = sin rotacion en curso, el estado
+  # legal por defecto. Cuando se setea, DEBE ir junto con
+  # SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS (el material, en el Secret) — Settings
+  # rechaza el arranque si una mitad del par anterior falta.
+  SESSION_TOKEN_KID_PREVIOUS: {{ (.Values.auth).sessionTokenKidPrevious | default "" | quote }}
   # 8 h por default. Admisible SOLO porque el middleware resuelve estado y permisos contra
   # la base en CADA request (PRD :122). Settings lo acota por arriba a 24 h contra la
   # confusion segundos/milisegundos.

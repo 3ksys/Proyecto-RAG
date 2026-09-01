@@ -107,6 +107,14 @@ auth:
   # CADA request (PRD :122 exige revocación en tiempo real sin logout). Settings acota este
   # valor por arriba a 24 h contra la confusión segundos/milisegundos.
   sessionTokenTtlSeconds: 28800
+  # self-service-tekiio-provisioning (design D4): etiqueta el par RS256 YA desplegado
+  # arriba. NO OPCIONAL desde este cambio — se une al núcleo "todo o nada" de Settings
+  # (issuer/audience/kid/las dos claves), así que sin este valor el próximo
+  # `helm upgrade` tira el pod del api en CrashLoopBackOff (config a medias), no solo
+  # rotación rota. Sin rotación en curso todavía: `sessionTokenKidPrevious` queda sin
+  # setear (vacío es el estado legal), y `SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS` en el
+  # Secret también.
+  sessionTokenKid: "session-2026-08"
   #
   # --- COGNITO, RETIRADO. Se conserva comentado porque ES EL ROLLBACK: revertir estos
   # cuatro valores (y los de build.yml, en el mismo commit) devuelve el login anterior sin
