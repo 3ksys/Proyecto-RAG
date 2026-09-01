@@ -495,6 +495,76 @@ describe("setSession — email for display", () => {
   });
 });
 
+
+// ---------------------------------------------------------------------------
+// self-service-tekiio-provisioning (piece 2): `name` for DISPLAY comes from
+// GET /me's `display_name`.
+//
+// Without this, piece 2 shipped with ZERO user-visible effect. The backend work
+// was done — an additive column GRANT, `display_name` threaded through
+// `ResolvedIdentity` and 8 construction sites, into `GET /me` — and the greeting
+// still rendered the email's local part, because `getDisplayName(name, email, sub)`
+// only ever saw `name` from the token, which Google's session token does not carry.
+// The 90% that was hard, without the 10% that produces the outcome.
+//
+// Same merge point and same precedence rule as `email`: the `users` row is the
+// authority on identity, the token claim is the fallback.
+// ---------------------------------------------------------------------------
+
+describe("setSession — name for display", () => {
+  it("takes name from GET /me's display_name when the session token carries none", async () => {
+    mockMe({ ...ME_ACTIVE, display_name: "Base de Conocimiento" });
+
+    // VALID_JWT has no `name` claim — like the real session token.
+    await store.getState().setSession(VALID_JWT);
+
+    expect(store.getState().claims?.name).toBe("Base de Conocimiento");
+  });
+
+  it("prefers GET /me's display_name over the token's own name claim", async () => {
+    // The row is authoritative: an admin may have corrected the name after the
+    // token was minted.
+    const tokenWithName = makeJwt({
+      sub: "u-1",
+      jti: "jti-xyz",
+      exp: 9999999999,
+      name: "Nombre Viejo",
+    });
+    mockMe({ ...ME_ACTIVE, display_name: "Nombre Nuevo" });
+
+    await store.getState().setSession(tokenWithName);
+
+    expect(store.getState().claims?.name).toBe("Nombre Nuevo");
+  });
+
+  it("falls back to the token's name when /me omits display_name", async () => {
+    // IdP-token mode (local Keycloak), and a new frontend against an api that
+    // predates `MeResponse.display_name`.
+    const tokenWithName = makeJwt({
+      sub: "u-1",
+      jti: "jti-xyz",
+      exp: 9999999999,
+      name: "Del Token",
+    });
+    mockMe(ME_ACTIVE);
+
+    await store.getState().setSession(tokenWithName);
+
+    expect(store.getState().claims?.name).toBe("Del Token");
+  });
+
+  it("leaves name ABSENT rather than empty when neither source has a value", async () => {
+    // Truthiness, not presence — displayName.ts's Lote 15 finding. An empty
+    // `name` here would make getDisplayName render "¡Hola, !" instead of falling
+    // through to the email's local part.
+    mockMe({ ...ME_ACTIVE, display_name: "" });
+
+    await store.getState().setSession(VALID_JWT);
+
+    expect(store.getState().claims?.name).toBeUndefined();
+  });
+});
+
 describe("rehydrateFromSessionStorage", () => {
   it("authenticates from a valid stored token", async () => {
     mockMe(ME_ACTIVE);

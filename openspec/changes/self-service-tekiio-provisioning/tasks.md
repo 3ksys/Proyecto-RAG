@@ -51,13 +51,15 @@ overrides the generic skill default.
 | Chained PRs recommended | Yes |
 | Suggested split | PR 1 (migration + display_name) → PR 2 (self-service provisioning, depends on PR 1's migration) → PR 3 (RS256 rotation, independent of PR 1/PR 2) |
 | Delivery strategy | ask-on-risk |
-| Chain strategy | pending — orchestrator asks the user |
+| Chain strategy | **resolved: feature-branch-chain.** PR 3 shipped first (`feat/self-service-tekiio-provisioning-pr3`, based on `dev`). PR 1 (this Phase 1-2 batch) is based on PR 3's tip, on `feat/self-service-tekiio-provisioning-pr1` — carries PR 3's planning artifacts forward without duplicating them on a second branch. PR 2 will base on PR 1's tip. |
 
 ```text
-Decision needed before apply: Yes
+Decision needed before apply: No — resolved, see Chain strategy above
 Chained PRs recommended: Yes
-Chain strategy: pending
-400-line budget risk: High
+Chain strategy: feature-branch-chain (resolved)
+400-line budget risk: High — PR 1 measured at 701 authored lines (685 insertions/16 deletions
+  across 14 files), confirming the forecast; chaining was the correct call, not oversized for a
+  single reviewer given the pre-approved split
 ```
 
 Basis for the estimate: one new Alembic migration, 9 `display_name` touch points (D8), a 4-branch
@@ -81,44 +83,100 @@ Cross-cutting (all units): mutation (Phase 8), runbook (Phase 9), full suite onc
 
 ## Phase 1 — Migration: shared schema foundation (PR 1, blocks Phase 2's GRANT and Phase 4's INSERT)
 
-- [ ] 1.1 RED: `test_migration_adds_granted_via_column_defaulting_existing_rows_to_admin` — new
+**Status: DONE (2026-09-01), branch `feat/self-service-tekiio-provisioning-pr1`.**
+
+- [x] 1.1 RED: `test_migration_adds_granted_via_column_defaulting_existing_rows_to_admin` — new
   `tests/integration/test_role_grants_granted_via_migration.py`; upgrade, assert every pre-existing
   row (incl. the bootstrap row) reads `granted_via='admin'`.
-- [ ] 1.2 RED: `test_migration_granted_via_check_rejects_a_fourth_value` — same file; INSERT with
+- [x] 1.2 RED: `test_migration_granted_via_check_rejects_a_fourth_value` — same file; INSERT with
   `granted_via='bogus'` raises.
-- [ ] 1.3 RED: `test_migration_downgrade_drops_granted_via_column` — same file; downgrade, assert
+- [x] 1.3 RED: `test_migration_downgrade_drops_granted_via_column` — same file; downgrade, assert
   column absent.
-- [ ] 1.4 GREEN: new Alembic revision, `down_revision=20260824_0003_d1e2f3a4b5c6`:
+- [x] 1.4 GREEN: new Alembic revision. **Apply-phase correction**: `down_revision` is
+  `e2f3a4b5c6d7` (`20260824_0004`), NOT `20260824_0003_d1e2f3a4b5c6` as this task originally said —
+  `20260824_0004_e2f3a4b5c6d7_conversations_shared_by_user_id.py` already landed on top of
+  `d1e2f3a4b5c6` on this branch (PR3's own history), so chaining onto the stale revision would have
+  forked the tree into two heads (`test_alembic_single_head.py` would have caught it). New revision:
+  `f3a4b5c6d7e8` (`20260901_0001`).
   `ALTER TABLE role_grants ADD COLUMN granted_via text NOT NULL DEFAULT 'admin' CHECK (granted_via
   IN ('admin','bootstrap','self_service'))`. **No data `UPDATE`** (D3 — the migration Job runs as
   `rds_superuser` under `FORCE ROW LEVEL SECURITY` with no org GUC; a bare UPDATE is a silent 0-row
   no-op there and green everywhere it is tested).
-- [ ] 1.5 RED: `test_migration_grants_mobeats_identity_select_on_display_name` — same file; assert
+- [x] 1.5 RED: `test_migration_grants_mobeats_identity_select_on_display_name` — same file; assert
   `mobeats_identity` can `SELECT display_name` post-migration.
-- [ ] 1.6 GREEN: same migration, `GRANT SELECT (display_name) ON users TO mobeats_identity`
+- [x] 1.6 GREEN: same migration, `GRANT SELECT (display_name) ON users TO mobeats_identity`
   (additive; `identity_lookup_users` policy untouched).
+
+**Apply-phase finding, not in tasks.md/spec**: the additive GRANT breaks a PRE-EXISTING pinned
+test, `test_mobeats_identity_grant_covers_exactly_six_columns` (an exact-set boundary guard, same
+discipline as `test_conversations_migration.py`'s `_EXPECTED_COLUMNS`). Renamed to
+`..._exactly_seven_columns` and widened to include `display_name` — not a spec-cited name, so
+renaming (not leaving the old name orphaned) matches how `test_resolve_by_user_id_rejects_
+unknown_id_without_provisioning` was handled for a cited rename elsewhere in this change (4.16).
 
 ## Phase 2 — `display_name` into `GET /me` and the per-request path (PR 1, needs 1.6)
 
-- [ ] 2.1 Add `display_name: str` (required, no default, **before** `org_role`) to
+**Status: DONE (2026-09-01), same branch.**
+
+- [x] 2.1 Add `display_name: str` (required, no default, **before** `org_role`) to
   `ResolvedIdentity` in `ports/identity_port.py:60`.
-- [ ] 2.2 Widen `_LOOKUP_SQL` (`identity_adapter.py:32-34`) and `_LOOKUP_BY_ID_SQL` (`:48-50`) to
+- [x] 2.2 Widen `_LOOKUP_SQL` (`identity_adapter.py:32-34`) and `_LOOKUP_BY_ID_SQL` (`:48-50`) to
   select `display_name`; delete the stale ", yet" comment at `:46-47`.
-- [ ] 2.3 Pass `display_name` through both lookup tuples and both `ResolvedIdentity(...)`
+- [x] 2.3 Pass `display_name` through both lookup tuples and both `ResolvedIdentity(...)`
   constructions (`:158,206`).
-- [ ] 2.4 Update 6 construction sites: `tests/conftest.py`, `test_users_router.py`,
+- [x] 2.4 Update 6 construction sites: `tests/conftest.py`, `test_users_router.py`,
   `test_require_dependency.py`, `test_middleware_session_auth.py`, `test_auth_session_endpoint.py`.
-- [ ] 2.5 Wire `middleware/auth.py:156` (`request.state.identity_display_name`) and `:188-211`
+  **Apply-phase finding, a 7th site not in this task's list**: `test_identity_adapter_guards.py`
+  mocks the raw SQL row (a `SimpleNamespace`, not `ResolvedIdentity`) that `_lookup` unpacks —
+  `_lookup`'s new `str(row.display_name)` broke 4 of its tests. Fixed by adding `display_name` to
+  the mocked row.
+- [x] 2.5 Wire `middleware/auth.py:156` (`request.state.identity_display_name`) and `:188-211`
   (`get_current_identity_display_name`, keep the deliberately-unused `Depends(get_current_claims)`
   edge — `:167-175` explains why it is not decorative).
-- [ ] 2.6 Add `MeResponse.display_name` + handler wiring, `routers/identity.py:40,52,59`.
-- [ ] 2.7 RED: `test_get_me_includes_display_name_from_the_database` (new,
+- [x] 2.6 Add `MeResponse.display_name` + handler wiring, `routers/identity.py:40,52,59`.
+- [x] 2.7 RED: `test_get_me_includes_display_name_from_the_database` (new,
   `test_identity_provisioning.py`).
-- [ ] 2.8 RED: `test_resolve_by_user_id_includes_display_name` (new, same file).
-- [ ] 2.9 MODIFY existing `test_resolve_by_user_id_matches_resolve_by_email` (`:685-715`): add
+- [x] 2.8 RED: `test_resolve_by_user_id_includes_display_name` (new, same file).
+- [x] 2.9 MODIFY existing `test_resolve_by_user_id_matches_resolve_by_email` (`:685-715`): add
   `display_name` to the equivalence assertions plus a non-vacuous check, same pattern already used
   for `email` at `:709-715`.
-- [ ] 2.10 GREEN: make 2.7-2.9 pass.
+- [x] 2.10 GREEN: make 2.7-2.9 pass.
+
+**Frontend, per orchestrator brief (not itemized above, executed as an explicit instruction)**:
+`apps/frontend/types/api.ts`'s `MeResponse` gained `display_name?: string` — same required-backend/
+optional-frontend asymmetry as `email`.
+
+**Y SÍ está cableado en la precedencia (cerrado por el orquestador, 2026-09-01).** La versión
+anterior de esta nota lo dejaba "para un cambio posterior". Eso habría hecho que la pieza 2
+embarcara con **cero efecto visible**: migración del GRANT, `display_name` atravesando
+`ResolvedIdentity` y sus 8 sitios de construcción, y hasta `GET /me` — mientras el saludo seguía
+mostrando la parte local del email, porque `getDisplayName(name, email, sub)` solo veía `name` desde
+el token y el token de sesión no lleva ninguno. El 90% difícil sin el 10% que produce el resultado.
+
+`authStore` ahora deriva `name` con la misma precedencia y la misma regla de truthiness que `email`:
+la fila de `users` es la autoridad, el claim del token es el fallback para modo IdP-token (Keycloak
+local) y para un frontend nuevo contra un api viejo. Cuatro tests en
+`tests/unit/stores/authStore.test.ts` §"setSession — name for display", con ROJO confirmado en los
+dos que importan antes de implementar. Cero cambios en componentes: el punto de unión era uno solo.
+
+### Work Unit Evidence (Phases 1-2, PR 1)
+
+| Evidence | Value |
+|---|---|
+| Focused test command | `cd apps/backend && KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_identity_provisioning.py tests/integration/test_role_grants_granted_via_migration.py tests/unit/test_users_router.py tests/unit/test_require_dependency.py tests/unit/test_middleware_session_auth.py tests/unit/test_auth_session_endpoint.py tests/unit/test_rfc7807_handlers.py tests/unit/test_alembic_single_head.py -q --no-cov` |
+| Focused test result | 96 passed |
+| Runtime harness | Docker-backed testcontainers Postgres, real `alembic upgrade`/`downgrade` cycles, real GRANT/REVOKE and CHECK-constraint verification — both integration files exercise it directly |
+| Extra diligence | Full `tests/unit` minus the two memory-ceiling files: 1436 passed (0 regressions); frontend cross-cutting guards (`token-ledger`, `text-field`, `no-hardcoded-colors`, `no-light-mode-tokens`, `no-viewport-height-in-app-shell-pages`): 20 passed; `tsc --noEmit`: clean; `ruff check`/`ruff format --check`/`mypy`/`lint-imports`: clean |
+| Rollback boundary | Two independent commits on `feat/self-service-tekiio-provisioning-pr1` (based on `feat/self-service-tekiio-provisioning-pr3`'s tip): migration commit (additive column + GRANT, safe to leave forever per design's rollback ordering) and display_name-threading commit (revert together; the migration GRANT is harmless if left even without the code) |
+
+### TDD Cycle Evidence (Phases 1-2)
+
+| Task cluster | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| 1.1-1.3 (migration schema + CHECK + downgrade) | Confirmed RED by removing the migration file and running the 4 tests: all failed (missing column/constraint) | Confirmed GREEN after restoring the migration | ruff format applied post-green |
+| 1.5 (display_name GRANT) | Same RED run as above (4 tests failed together without the migration) | Confirmed GREEN | N/A |
+| 2.7/2.8 (new display_name tests) | Confirmed RED: `AttributeError: 'ResolvedIdentity' object has no attribute 'display_name'` before the field existed | Confirmed GREEN after the full thread-through | N/A |
+| 2.9 (equivalence test modification) | Confirmed RED: same `AttributeError` on `by_id.display_name` | Confirmed GREEN | N/A |
 
 ## Phase 3 — Self-service boot gate (PR 2; Settings-only, can start parallel to Phase 1/2)
 

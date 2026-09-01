@@ -280,6 +280,24 @@ export function createAuthStore() {
         (typeof decoded.email === "string" && decoded.email) ||
         undefined;
 
+      // `name` now HAS a database counterpart, and this is what makes piece 2 of
+      // self-service-tekiio-provisioning actually change anything a person sees.
+      //
+      // `users.display_name` was already there but outside `mobeats_identity`'s
+      // column GRANT; that cycle's migration added it and threaded it through
+      // `ResolvedIdentity` into `GET /me`. Until this line, all of that work landed
+      // with ZERO user-visible effect: `getDisplayName(name, email, sub)` only ever
+      // saw `name` from the token, and the session token the backend signs does not
+      // carry one — so the greeting kept rendering the email's local part.
+      //
+      // Same precedence and same truthiness rule as `displayEmail` above: the `users`
+      // row is the authority on identity, the token claim is the fallback for
+      // IdP-token mode (local Keycloak) and for a new frontend against an older api.
+      const displayName =
+        (typeof me.display_name === "string" && me.display_name) ||
+        (typeof decoded.name === "string" && decoded.name) ||
+        undefined;
+
       const claims: Claims = {
         sub: decoded.sub as string,
         org_id: me.org_id,
@@ -288,11 +306,7 @@ export function createAuthStore() {
         jti: decoded.jti as string,
         exp: decoded.exp as number,
         ...(displayEmail ? { email: displayEmail } : {}),
-        // `name` has no database counterpart yet: `users.display_name` exists but is
-        // NOT in `mobeats_identity`'s column GRANT, so exposing it needs a migration
-        // (deferred to the next migration-bearing cycle). Token-only until then,
-        // which means absent under Google.
-        ...(typeof decoded.name === "string" ? { name: decoded.name } : {}),
+        ...(displayName ? { name: displayName } : {}),
       };
 
       set({ claims, status: "authed" });

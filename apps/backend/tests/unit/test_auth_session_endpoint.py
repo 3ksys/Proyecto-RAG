@@ -108,6 +108,7 @@ class _FakeResolver:
             # Echoed, not invented: the login path resolves BY email, so the
             # resolved identity's email is the one it was asked about.
             email=email,
+            display_name="Auth Session Test",
             org_role=None,
         )
 

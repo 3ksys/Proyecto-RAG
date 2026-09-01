@@ -152,6 +152,7 @@ async def _insert_user(
     status: str = "pending",
     idp_subject: str | None = None,
     tokens_valid_from: Any | None = None,
+    display_name: str | None = None,
 ) -> str:
     user_id = str(uuid.uuid4())
     await owner_conn.execute(
@@ -161,7 +162,11 @@ async def _insert_user(
         "id": user_id,
         "org": org_id,
         "email": email,
-        "name": email.split("@")[0],
+        # Default unchanged for every pre-existing caller: the email's local part.
+        # `display_name` is an explicit override so a test that cares about the
+        # VALUE (not just its presence) can pin something the email cannot produce
+        # by coincidence.
+        "name": display_name if display_name is not None else email.split("@")[0],
         "status": status,
         "sub": idp_subject,
     }
@@ -383,9 +388,22 @@ async def test_mobeats_app_sees_nothing_without_org_guc(
     assert rows == []
 
 
-async def test_mobeats_identity_grant_covers_exactly_six_columns(
+async def test_mobeats_identity_grant_covers_exactly_seven_columns(
     owner_conn: AsyncConnection,
 ) -> None:
+    """Exact-set boundary, same discipline as `test_conversations_migration.py`'s
+    `_EXPECTED_COLUMNS`: an assertion this precise fails the moment a migration
+    widens (or narrows) the GRANT, forcing whoever does it to come here and say
+    so — which is the point, not friction to route around.
+
+    RENAMED from `..._exactly_six_columns` (self-service-tekiio-provisioning
+    Phase 1): `display_name` joined the GRANT, same pattern `email` used when
+    it was added. Not a spec-cited name — this is a repo-convention guard, not
+    one of the two spec deltas' pinned pytest names — so renaming rather than
+    leaving the old name orphaned is the right call, matching how
+    `test_resolve_by_user_id_rejects_unknown_id_without_provisioning` was
+    handled for a cited name elsewhere in this same change (tasks.md 4.16).
+    """
     rows = (
         await owner_conn.execute(
             sa.text(
@@ -396,7 +414,15 @@ async def test_mobeats_identity_grant_covers_exactly_six_columns(
         )
     ).all()
     columns = {r[0] for r in rows}
-    assert columns == {"id", "org_id", "email", "status", "idp_subject", "tokens_valid_from"}
+    assert columns == {
+        "id",
+        "org_id",
+        "email",
+        "status",
+        "idp_subject",
+        "tokens_valid_from",
+        "display_name",
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -624,6 +650,74 @@ async def test_get_me_reflects_database_grants_not_token_claims(
     assert body["email"] == email
 
 
+async def test_get_me_includes_display_name_from_the_database(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+) -> None:
+    """Spec identity-provisioning §GET /me devuelve el display_name real.
+
+    Same HTTP wiring as ``test_get_me_reflects_database_grants_not_token_claims``
+    right above, narrowed to the field Phase 1's migration GRANT exists to
+    expose. ``display_name`` is set to something the email's local part could
+    never coincidentally produce — same non-vacuity reasoning as that test's own
+    ``email`` assertion — so a passing test proves the value came from the ROW.
+    """
+    from fastapi.testclient import TestClient
+
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+    from mobeats_kb.api.main import app
+    from mobeats_kb.infrastructure.persistence.postgres.identity_session import (
+        get_identity_engine,
+        get_identity_sessionmaker,
+    )
+    from mobeats_kb.infrastructure.persistence.postgres.session import (
+        get_engine,
+        get_sessionmaker,
+    )
+    from tests.conftest import make_auth_override
+
+    email = "display-name-endpoint@example.com"
+    await _insert_user(
+        owner_conn,
+        org_id=org,
+        email=email,
+        status="active",
+        idp_subject="sub-display-name-endpoint",
+        display_name="Ada Lovelace",
+    )
+
+    get_engine.cache_clear()
+    get_sessionmaker.cache_clear()
+    get_identity_engine.cache_clear()
+    get_identity_sessionmaker.cache_clear()
+    get_identity_resolver.cache_clear()
+
+    import os
+
+    os.environ["APP_DATABASE_URL"] = app_engine_url
+    os.environ["IDENTITY_DATABASE_URL"] = identity_engine_url
+
+    app.dependency_overrides[get_auth_port] = lambda: make_auth_override(
+        _http_claims(email=email, sub="sub-display-name-endpoint")
+    )
+    app.dependency_overrides.pop(get_identity_resolver, None)
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.get("/me", headers={"Authorization": "Bearer irrelevant"})
+    finally:
+        app.dependency_overrides.pop(get_auth_port, None)
+        get_engine.cache_clear()
+        get_sessionmaker.cache_clear()
+        get_identity_engine.cache_clear()
+        get_identity_sessionmaker.cache_clear()
+        get_identity_resolver.cache_clear()
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["display_name"] == "Ada Lovelace"
+
+
 async def test_get_me_without_token_returns_401() -> None:
     from fastapi.testclient import TestClient
 
@@ -704,6 +798,7 @@ async def test_resolve_by_user_id_matches_resolve_by_email(
     assert by_id.roles == by_email.roles
     assert by_id.org_role == by_email.org_role
     assert by_id.email == by_email.email
+    assert by_id.display_name == by_email.display_name
     # Not an empty-vs-empty comparison — the seed grants one collection.
     assert by_id.roles, "the seeded grant should produce at least one effective role"
     # Same non-vacuity reasoning applied to `email`, and it is not decorative: the
@@ -713,6 +808,34 @@ async def test_resolve_by_user_id_matches_resolve_by_email(
     # exists to close — the UI greeting a person with their internal UUID — coming
     # back through the door a bare equality check leaves open.
     assert by_id.email == email
+    # Same reasoning, for `display_name` (Phase 1's GRANT / Phase 2's thread-through):
+    # `_seed_active_user_with_a_grant` -> `_insert_user` defaults `display_name` to
+    # the email's local part, so this is a real, specific value — not a bare
+    # not-None check that would pass on an empty string too.
+    assert by_id.display_name == email.split("@")[0]
+
+
+async def test_resolve_by_user_id_includes_display_name(
+    adapter: PostgresIdentityAdapter, owner_conn: AsyncConnection, org: str
+) -> None:
+    """The per-request path also carries display_name, not only the login path.
+
+    Spec identity-provisioning §el camino per-request también lo trae, no solo el
+    login. A value the email's local part could not coincidentally produce, same
+    non-vacuity reasoning as the equivalence test above.
+    """
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org,
+        email="display-name-by-id@example.com",
+        status="active",
+        idp_subject="sub-display-name-by-id",
+        display_name="Grace Hopper",
+    )
+
+    identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    assert identity.display_name == "Grace Hopper"
 
 
 async def test_resolve_by_user_id_rejects_unknown_id(

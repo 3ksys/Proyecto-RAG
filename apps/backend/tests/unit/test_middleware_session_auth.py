@@ -97,6 +97,7 @@ class _FakeResolver:
             # the `users` row, which this double stands in for. `.invalid` (RFC 2606)
             # so it is unmistakable if it ever surfaces in an assertion.
             email="session-user@test.invalid",
+            display_name="Session User",
             org_role=None,
         )
 

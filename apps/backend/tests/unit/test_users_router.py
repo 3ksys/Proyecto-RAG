@@ -148,6 +148,7 @@ class _OrgRoleResolver:
             project_ids=(),
             roles={},
             email="users-router@test.invalid",
+            display_name="Users Router Test",
             org_role=self._org_role,
         )
 

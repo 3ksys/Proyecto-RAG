@@ -30,7 +30,8 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
 
 _LOOKUP_SQL = sa.text(
-    "SELECT id, org_id, status, idp_subject, tokens_valid_from FROM users WHERE email = :email"
+    "SELECT id, org_id, status, idp_subject, tokens_valid_from, display_name "
+    "FROM users WHERE email = :email"
 )
 
 # Per-request counterpart, keyed by the KB's own id (the session token's `sub`).
@@ -38,15 +39,15 @@ _LOOKUP_SQL = sa.text(
 # on this path — the session token carries no IdP subject — and selecting a column
 # only to ignore it invites a future reader to "use" it.
 #
-# `email` IS selected, unlike `idp_subject`, and the difference is that it has a
-# reader: `GET /me` is the display source for the greeting and the user menu. The
-# session token carries no `email` (design D4), so this query is the only place the
-# per-request path can get it. It is inside `mobeats_identity`'s column GRANT
-# already — see the GRANT in `20260824_0002_..._identity_schema_and_role_grants.py`
-# — so nothing here needs a migration. `display_name` is NOT in that GRANT, which is
-# why the greeting uses the email's local part and not the display name (yet).
+# `email` and `display_name` ARE selected, unlike `idp_subject`, and the difference
+# is that both have a reader: `GET /me` is the display source for the greeting and
+# the user menu, and the session token carries neither claim (design D4), so this
+# query is the only place the per-request path can get them. Both columns are
+# inside `mobeats_identity`'s column GRANT — `email` since
+# `20260824_0002_..._identity_schema_and_role_grants.py`, `display_name` since
+# self-service-tekiio-provisioning's Phase 1 migration.
 _LOOKUP_BY_ID_SQL = sa.text(
-    "SELECT org_id, status, email, tokens_valid_from FROM users WHERE id = :id"
+    "SELECT org_id, status, email, tokens_valid_from, display_name FROM users WHERE id = :id"
 )
 
 _SET_ORG_GUC_SQL = sa.text("SELECT set_config('app.current_org_id', :org, true)")
@@ -106,7 +107,9 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         # ports/identity_port.py); production resolution never reads the
         # token for authority, only for `email`/`sub`/`iat` above.
         del raw
-        user_id, org_id, status, idp_subject, tokens_valid_from = await self._lookup(email)
+        user_id, org_id, status, idp_subject, tokens_valid_from, display_name = await self._lookup(
+            email
+        )
 
         if status == "inactive":
             raise IdentityResolutionError(
@@ -164,6 +167,11 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # The IdP-verified email this resolution keyed on — the same value the
             # `users` row holds, since the lookup found the row BY it.
             email=email,
+            # From the ROW, not from the token: for an EXISTING user this MUST NOT
+            # come from the Google `name` claim (design D1/D8) — otherwise an
+            # admin-set display name would be silently overwritten on every login.
+            # Only provisioning (a later change) writes this column.
+            display_name=display_name,
             org_role=org_role,
         )
 
@@ -176,7 +184,7 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         the login. That also means this path — which runs on every request of every
         user — cannot fail on a write.
         """
-        org_id, status, email, tokens_valid_from = await self._lookup_by_id(user_id)
+        org_id, status, email, tokens_valid_from, display_name = await self._lookup_by_id(user_id)
 
         # Only `active` passes. `pending` is rejected rather than activated (see the
         # docstring), so the condition is deliberately NOT the mirror image of
@@ -212,6 +220,8 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # From the `users` row, NOT from the token: the session token carries no
             # `email` at all (design D4). This is the only source on this path.
             email=email,
+            # Same source, same reason as `email` just above.
+            display_name=display_name,
             org_role=org_role,
         )
 
@@ -265,7 +275,7 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         org_role = next((g.role for g in grants if g.scope_type == "org"), None)
         return effective, org_role
 
-    async def _lookup(self, email: str) -> tuple[str, str, str, str | None, datetime | None]:
+    async def _lookup(self, email: str) -> tuple[str, str, str, str | None, datetime | None, str]:
         """Step (A): read the row as ``mobeats_identity``, no GUC set."""
         async with self._identity_sessionmaker() as session:
             row = (await session.execute(_LOOKUP_SQL, {"email": email})).first()
@@ -279,9 +289,10 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             str(row.status),
             row.idp_subject,
             row.tokens_valid_from,
+            str(row.display_name),
         )
 
-    async def _lookup_by_id(self, user_id: str) -> tuple[str, str, str, datetime | None]:
+    async def _lookup_by_id(self, user_id: str) -> tuple[str, str, str, datetime | None, str]:
         """Per-request read as ``mobeats_identity``, no GUC set — mirrors ``_lookup``.
 
         A malformed id is a rejection, not a 500: ``users.id`` is a uuid column, so a
@@ -303,6 +314,7 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             str(row.status),
             str(row.email),
             row.tokens_valid_from,
+            str(row.display_name),
         )
 
     async def _activate_pending(self, connection: AsyncConnection, user_id: str, sub: str) -> str:

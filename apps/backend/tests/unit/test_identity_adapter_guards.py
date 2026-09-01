@@ -87,6 +87,11 @@ def _identity_sessionmaker(
         status=status,
         idp_subject=idp_subject,
         tokens_valid_from=tokens_valid_from,
+        # self-service-tekiio-provisioning Phase 2: `_lookup` now also reads
+        # `display_name` off this row (mirrors `email`'s own addition earlier).
+        # None of the guards this file tests care about its VALUE, only that
+        # `_lookup`'s tuple-unpacking has somewhere to read it from.
+        display_name="guard-test-user",
     )
     return lambda: _FakeIdentitySession(row)
 
