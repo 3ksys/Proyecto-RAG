@@ -173,65 +173,84 @@ Cross-cutting (all units): mutation (Phase 8), runbook (Phase 9), full suite onc
 
 ## Phase 5 — RS256 kid-based issue/verify (PR 3, independent of PR 1/PR 2)
 
-- [ ] 5.1 `RS256SessionTokenAdapter.__init__` (`session_token_adapter.py:62-77`): replace single
+- [x] 5.1 `RS256SessionTokenAdapter.__init__` (`session_token_adapter.py:62-77`): replace single
   `public_key_pem` with `signing_kid: str` + `verification_keys: dict[str, str]`; raise at
   construction if `signing_kid not in verification_keys`.
-- [ ] 5.2 `issue()` (`:83-96`): stamp `headers={"kid": self._signing_kid}` on `jwt.encode`.
-- [ ] 5.3 `verify_token()` (`:102-172`): read `kid` from the already-read unverified header,
+- [x] 5.2 `issue()` (`:83-96`): stamp `headers={"kid": self._signing_kid}` on `jwt.encode`.
+- [x] 5.3 `verify_token()` (`:102-172`): read `kid` from the already-read unverified header,
   type-check `str`, look up in `verification_keys`; absent/empty/non-str/unknown →
   `AuthenticationError`, never a fallback. Order preserved: algorithm allowlist, then kid lookup,
   then `jwt.decode`.
-- [ ] 5.4 RED: `test_issued_token_header_carries_the_current_kid`
-- [ ] 5.5 RED: `test_verify_accepts_a_token_signed_with_the_previous_key_during_overlap`
-- [ ] 5.6 RED: `test_verify_still_accepts_a_token_signed_with_the_current_key`
-- [ ] 5.7 RED: `test_verify_rejects_an_unknown_kid`
-- [ ] 5.8 RED: `test_verify_rejects_a_token_with_no_kid_header`
-- [ ] 5.9 RED: `test_init_raises_when_signing_kid_is_not_in_verification_keys` (not spec-cited;
+- [x] 5.4 RED: `test_issued_token_header_carries_the_current_kid`
+- [x] 5.5 RED: `test_verify_accepts_a_token_signed_with_the_previous_key_during_overlap`
+- [x] 5.6 RED: `test_verify_still_accepts_a_token_signed_with_the_current_key`
+- [x] 5.7 RED: `test_verify_rejects_an_unknown_kid`
+- [x] 5.8 RED: `test_verify_rejects_a_token_with_no_kid_header`
+- [x] 5.9 RED: `test_init_raises_when_signing_kid_is_not_in_verification_keys` (not spec-cited;
   composition-root guard from design D4).
-- [ ] 5.10 RED: `test_verify_rejects_a_non_string_kid_without_500` (not spec-cited — see
-  Corrections item 4; a `dict` kid must not reach the mapping lookup raw, `identity_adapter.py:
-  316-327`'s CORS-opacity cost applies here too).
-- [ ] 5.11 GREEN: make 5.4-5.10 pass; all in `tests/unit/test_session_token_adapter.py`.
-- [ ] 5.12 RED+GREEN: `test_single_key_adapter_ignores_a_kid_header_and_verifies_normally` — pins
+- [x] 5.10 RED: implemented as `test_verify_rejects_a_non_string_kid` — **apply-phase
+  correction**: this task named `test_verify_rejects_a_non_string_kid_without_500`, but
+  `specs/backend-session-tokens/spec.md` was amended (by the orchestrator, per Corrections
+  item 4) with a scenario citing `test_verify_rejects_a_non_string_kid` (no suffix). The spec
+  is the newer, authoritative source — used its exact name instead of tasks.md's stale one.
+  A `dict`/`list` kid must not reach the mapping lookup raw, `identity_adapter.py:316-327`'s
+  CORS-opacity cost applies here too.
+- [x] 5.11 GREEN: make 5.4-5.10 pass; all in `tests/unit/test_session_token_adapter.py`.
+- [x] 5.12 RED+GREEN: `test_single_key_adapter_ignores_a_kid_header_and_verifies_normally` — pins
   design's declared rollback guarantee (python-jose ignores `kid` for a bare PEM string).
 
 ## Phase 6 — Boot validator split (PR 3)
 
-- [ ] 6.1 Add `Settings.session_token_kid`, `session_token_kid_previous`,
+- [x] 6.1 Add `Settings.session_token_kid`, `session_token_kid_previous`,
   `session_token_public_key_pem_previous` (all `str = ""`).
-- [ ] 6.2 Widen `_require_coherent_session_token_config`'s core-group dict (`:912-919`) to 5
+- [x] 6.2 Widen `_require_coherent_session_token_config`'s core-group dict (`:912-919`) to 5
   entries (add `SESSION_TOKEN_KID`).
-- [ ] 6.3 Rename `_require_the_key_pair_to_correspond` → `_require_the_current_pair_to_correspond`
+- [x] 6.3 Rename `_require_the_key_pair_to_correspond` → `_require_the_current_pair_to_correspond`
   (`:948-1010`), body unchanged.
-- [ ] 6.4 Add previous-key checks: both-or-neither (`kid_previous`/`public_previous`); PEM-shape;
-  `kid_previous != kid`; `public_previous` DER-normalized-not-equal to `public`; current-pair
-  correspondence (6.3) still fires regardless of previous-key presence.
-- [ ] 6.5 Wire `SESSION_TOKEN_KID`/`_PREVIOUS` + `PUBLIC_KEY_PEM_PREVIOUS` into the composition
-  root (`get_auth_port`), passing `signing_kid`/`verification_keys` to `RS256SessionTokenAdapter`
-  (needs 5.1).
-- [ ] 6.6 MODIFY `test_partial_configuration_is_rejected` (`:148`) to cover the 5th field.
-- [ ] 6.7 MODIFY `test_a_mismatched_key_pair_is_rejected_at_boot` (`:390`) and
+- [x] 6.4 Add previous-key checks: both-or-neither (`kid_previous`/`public_previous`); PEM-shape;
+  `kid_previous != kid`; current-pair correspondence (6.3) still fires regardless of
+  previous-key presence.
+  **APPLY-PHASE FINDING, NOT IMPLEMENTED — design/spec contradiction, flagged not resolved:**
+  the `public_previous` DER-normalized-not-equal-to-`public` refusal (design D4 #9) is
+  NOT implemented. Design D4 #9 requires comparing PARSED key material; the spec delta's
+  MODIFIED requirement for `una-configuracion-parcial-de-sesion-no-arranca` states, verbatim,
+  "La clave anterior MUST validarse solo por forma de PEM, igual que cualquier otra clave
+  pública configurada" — shape-only, explicitly no parse. Implementing #9 without a parse
+  step is not possible (DER bytes require parsing), so #9 as designed contradicts the spec's
+  own text for the SAME field. Unlike task 5.10 (non-string-kid), no spec scenario or cited
+  test name backs #9 either — `specs/backend-session-tokens/spec.md`'s previous-key scenarios
+  cover both-or-neither, PEM-shape, and kid-uniqueness only. Left unimplemented rather than
+  silently reconciling design and spec in either direction; needs an explicit decision
+  (amend spec to add the scenario + allow a parse for this one comparison, or drop D4 #9).
+- [x] 6.5 Wire `SESSION_TOKEN_KID`/`_PREVIOUS` + `PUBLIC_KEY_PEM_PREVIOUS` into the composition
+  root, passing `signing_kid`/`verification_keys` to `RS256SessionTokenAdapter` (needs 5.1).
+  **Correction**: the task named `get_auth_port` — the actual construction site is
+  `get_session_token_issuer()` (`api/dependencies/__init__.py:198-215`); `get_auth_port` only
+  SELECTS between it and `get_idp_token_verifier` based on `session_auth_enabled` and never
+  itself builds an adapter. Wired at the correct site.
+- [x] 6.6 MODIFY `test_partial_configuration_is_rejected` (`:148`) to cover the 5th field.
+- [x] 6.7 MODIFY `test_a_mismatched_key_pair_is_rejected_at_boot` (`:390`) and
   `test_a_MATCHING_key_pair_boots` (`:443`) to include `SESSION_TOKEN_KID` in their fixture —
   otherwise both start failing on a partial-config error instead of the correspondence check they
   exist to test (Corrections item 3).
-- [ ] 6.8 RED: `test_previous_key_and_previous_kid_must_be_configured_together`
-- [ ] 6.9 RED: `test_a_previous_key_that_is_not_pem_shaped_is_rejected_when_configured`
-- [ ] 6.10 RED: `test_kid_and_kid_previous_must_differ`
-- [ ] 6.11 RED: `test_a_noncorresponding_current_key_pair_still_refuses_to_boot_even_with_a_valid_previous_key`
+- [x] 6.8 RED: `test_previous_key_and_previous_kid_must_be_configured_together`
+- [x] 6.9 RED: `test_a_previous_key_that_is_not_pem_shaped_is_rejected_when_configured`
+- [x] 6.10 RED: `test_kid_and_kid_previous_must_differ`
+- [x] 6.11 RED: `test_a_noncorresponding_current_key_pair_still_refuses_to_boot_even_with_a_valid_previous_key`
   — THE test that matters per design; write first, keep it red until 6.4 is correct.
-- [ ] 6.12 RED: `test_a_previous_public_key_that_does_not_correspond_to_the_current_private_key_still_boots`
-- [ ] 6.13 MODIFY `test_fully_configured_boots` (`:125`) to include kid; RED:
+- [x] 6.12 RED: `test_a_previous_public_key_that_does_not_correspond_to_the_current_private_key_still_boots`
+- [x] 6.13 MODIFY `test_fully_configured_boots` (`:125`) to include kid; RED:
   `test_fully_configured_with_overlap_exposes_kid_and_previous_kid` (new).
-- [ ] 6.14 GREEN: make 6.6-6.13 pass; all in `tests/unit/test_settings_session_token.py`.
+- [x] 6.14 GREEN: make 6.6-6.13 pass; all in `tests/unit/test_settings_session_token.py`.
 
 ## Phase 7 — ConfigMap/Secret split (PR 3)
 
-- [ ] 7.1 `charts/mobeats-kb/templates/configmaps.yaml`: add `SESSION_TOKEN_KID` /
+- [x] 7.1 `charts/mobeats-kb/templates/configmaps.yaml`: add `SESSION_TOKEN_KID` /
   `SESSION_TOKEN_KID_PREVIOUS` next to `:209-214`; chart supplies a default so `helm upgrade` never
   lands the new image without a kid.
-- [ ] 7.2 `infra/secrets/40-external-secret-app.yaml`: add `SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS`
+- [x] 7.2 `infra/secrets/40-external-secret-app.yaml`: add `SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS`
   next to `:61-62`, PEM material only — no kid here.
-- [ ] 7.3 Verify: `helm template charts/mobeats-kb/ -f charts/mobeats-kb/values-dev.yaml | grep -c
+- [x] 7.3 Verify: `helm template charts/mobeats-kb/ -f charts/mobeats-kb/values-dev.yaml | grep -c
   SESSION_TOKEN_KID` returns `2`; neither match falls inside the `ExternalSecret` block.
 
 ## Phase 8 — Mutation, MANDATORY (run LAST, against the code that ships)
