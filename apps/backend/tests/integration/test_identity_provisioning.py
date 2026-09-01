@@ -1549,6 +1549,57 @@ async def test_provisioning_refuses_a_token_without_iat(
     assert row.n == 0
 
 
+@pytest.mark.parametrize("blank_email", ["", "   ", "\t"])
+async def test_a_token_with_no_email_claim_is_refused_and_provisions_nothing(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    org: str,
+    self_service_enabled: None,
+    blank_email: str,
+) -> None:
+    """An absent `email` claim is a refusal, not a user whose email is ''.
+
+    The premise is verified, not assumed: `_REQUIRED_STANDARD_CLAIMS` is
+    `("exp", "iss", "aud", "sub")` — `email` is NOT required at the crypto
+    layer — and `_require_email_verified` only checks that `email_verified` is
+    truthy. `auth.py` then does `str(claims.raw.get("email", ""))`, so an absent
+    claim arrives here as `""`.
+
+    Before this guard, `_provision`'s only validation was `iat is None`:
+    `display_name` fell back to `email.split("@", 1)[0]` = `""`, and
+    `users.email NOT NULL UNIQUE` / `display_name NOT NULL` are both satisfied
+    by `''`, so a PERMANENT account was created under the empty email.
+
+    The second order is what makes it unrecoverable: a second such login
+    collides on the `''` unique index, the race recovery finds that row
+    `active` with a DIFFERENT `idp_subject`, and the person is 401 forever with
+    no lever to fix it. That is why the refusal lives in `resolve()` rather
+    than in `_provision`: it has to cover the LOOKUP by `''` too, not only the
+    INSERT.
+    """
+    with pytest.raises(IdentityResolutionError) as excinfo:
+        await adapter.resolve(
+            email=blank_email,
+            sub="sub-no-email-claim",
+            iat=_FRESH_IAT,
+            raw={"email_verified": True, "name": "No Email Person"},
+        )
+
+    # The message has to NAME the missing claim: this rejection is the only
+    # evidence an operator gets, and "access_check_failed" would send them
+    # looking for a missing `users` row that was never the problem.
+    assert "email" in str(excinfo.value)
+
+    count = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) AS n FROM users WHERE email = :e OR trim(email) = ''"),
+            {"e": blank_email},
+        )
+    ).first()
+    assert count is not None
+    assert count.n == 0
+
+
 async def test_a_self_service_org_that_names_no_org_row_is_not_swallowed_as_a_race(
     adapter: PostgresIdentityAdapter,
     owner_conn: AsyncConnection,

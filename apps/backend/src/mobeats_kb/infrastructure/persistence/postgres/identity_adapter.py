@@ -163,14 +163,47 @@ class PostgresIdentityAdapter(IdentityResolverPort):
     ) -> ResolvedIdentity:
         """Resolve an existing user, or auto-provision one (design D1).
 
-        Three-line dispatcher (self-service-tekiio-provisioning D1): the entire
+        Dispatcher (self-service-tekiio-provisioning D1): the entire
         pre-existing behaviour moved VERBATIM into ``_resolve_existing`` below —
-        this method's only new job is deciding what happens on
-        ``CODE_UNKNOWN_USER``. Any OTHER rejection (`inactive`, subject
-        mismatch, stale/missing `iat`) re-raises unchanged; provisioning is
-        reachable ONLY through the "no row for this email" branch, never
-        through a rejection that already found a row.
+        this method's own jobs are refusing an email it cannot key on, and
+        deciding what happens on ``CODE_UNKNOWN_USER``. Any OTHER rejection
+        (`inactive`, subject mismatch, stale/missing `iat`) re-raises unchanged;
+        provisioning is reachable ONLY through the "no row for this email"
+        branch, never through a rejection that already found a row.
         """
+        # A BLANK email is a refusal, and the premise is verified rather than
+        # defensive: `oidc_adapter._REQUIRED_STANDARD_CLAIMS` is
+        # ("exp", "iss", "aud", "sub") — `email` is NOT required at the crypto
+        # layer — and `_require_email_verified` only checks that
+        # `email_verified` is TRUTHY, never that there is an email for it to
+        # vouch for. `auth.py` then does `str(claims.raw.get("email", ""))`, so
+        # an absent claim arrives here as "".
+        #
+        # Without this, `_provision`'s only validation was `iat is None`:
+        # `display_name` fell back to `email.split("@", 1)[0]` = "", and
+        # `users.email NOT NULL UNIQUE` / `display_name NOT NULL` are both
+        # satisfied by '', so a PERMANENT account was created under the empty
+        # email. The second order is what makes it unrecoverable: a second such
+        # login collides on the '' unique index, the race recovery finds that
+        # row `active` with a DIFFERENT `idp_subject`, and that person is 401
+        # forever with no lever to fix it.
+        #
+        # IN `resolve()`, NOT IN `_provision`, for two reasons. It has to cover
+        # the LOOKUP by '' as well as the INSERT — once such a row exists (from
+        # this bug or any other source) `_resolve_existing` would happily match
+        # it. And this is the port method, the ONE boundary every caller
+        # crosses; `_provision` is one of two branches underneath it.
+        #
+        # The default `CODE_INVALID_TOKEN` is the correct code and is left
+        # implicit for that reason: the token IS unusable. `access_check_failed`
+        # would send an operator looking for a missing `users` row that was
+        # never the problem.
+        if not email.strip():
+            raise IdentityResolutionError(
+                "token carries no email claim: identity resolution keys on email, and "
+                "'email_verified' alone does not supply one"
+            )
+
         try:
             return await self._resolve_existing(email=email, sub=sub, iat=iat)
         except IdentityResolutionError as exc:
