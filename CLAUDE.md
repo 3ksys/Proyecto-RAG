@@ -53,7 +53,7 @@ review no encontraba nada.
    Y el costo sin coverage está **concentrado en dos archivos**: `test_xlsx_memory_ceiling.py` (6
    tests, 24,9 min) y `test_json_memory_ceiling.py` (1,8 min) son el **91% del tiempo de unit**; un
    solo test tarda 11,2 min. Son caros POR DISEÑO —construyen workbooks grandes para medir techos
-   de memoria— así que **no se recortan, se aíslan**: correr el resto de unit toma ~1 min, lo que
+   de memoria— así que **no se recortan, se aíslan**: correr el resto de unit toma **6,5 min** medidos (yo habia estimado ~1 min restando slices, y la medicion directa me corrigio), lo que
    permite iterar rápido y pagar los dos archivos pesados una sola vez, en gates.
 
    Consecuencia práctica: la suite completa del backend **no cabe en una sola llamada de 10 min**.
@@ -195,6 +195,13 @@ que una palanca funcionó es una impresión, no una medición**, y hay que decir
   que apareció ya no se pudo atribuir a nada. Se reprodujo limpio después y no reapareció, o sea
   que era artefacto de la contaminación. **El resultado de una corrida que uno manipuló no es
   evidencia**, ni a favor ni en contra.
+- **`ruff format` puede mover un `# type: ignore` fuera de su línea de error y desactivarlo en
+  silencio.** Medido el 2026-09-01: al envolver una expresión en varias líneas, el formateo dejó el
+  `# type: ignore[arg-type]` en una línea que ya no tenía el error, y **27 errores `arg-type`
+  quedaron sin cubrir** sin que nada lo dijera. Se detectó comparando con `git stash` que mypy
+  estaba limpio antes de la edición. Si `mypy` empieza a reportar errores en un archivo que solo se
+  reformateó, mirar dónde quedó el `type: ignore` antes de tocar el tipo. La forma segura es una
+  llamada por línea, de modo que el comentario no pueda separarse de su error.
 
 ## Proceso
 
