@@ -220,6 +220,21 @@ data:
   # SESSION_TOKEN_PUBLIC_KEY_PEM_PREVIOUS (el material, en el Secret) — Settings
   # rechaza el arranque si una mitad del par anterior falta.
   SESSION_TOKEN_KID_PREVIOUS: {{ (.Values.auth).sessionTokenKidPrevious | default "" | quote }}
+  # self-service-tekiio-provisioning: la org a la que se dan de alta las personas que
+  # entran por primera vez con una cuenta del Workspace configurado.
+  #
+  # ES LA COMPUERTA DE LA FEATURE, no un parametro accesorio: `settings.py` trata
+  # `self_service_org_id` no vacio como "auto-aprovisionamiento ENCENDIDO", y vacio
+  # reproduce exactamente el comportamiento anterior (una cuenta sin fila en `users`
+  # recibe `access_check_failed`). Por eso vacio es el default y es un estado legal.
+  #
+  # No es secreto —es un identificador interno, del mismo tenor que el Client ID que ya
+  # vive en este ConfigMap— asi que va aca y no en el Secret.
+  #
+  # Que este cableado importa mas de lo que parece: sin esta linea el chart no tiene
+  # ninguna forma de encender la feature, y desplegarla completa no cambiaria nada. Ese
+  # hueco lo encontro la fase 9 del ciclo y estuvo a punto de irse a dev asi.
+  SELF_SERVICE_ORG_ID: {{ (.Values.auth).selfServiceOrgId | default "" | quote }}
   # 8 h por default. Admisible SOLO porque el middleware resuelve estado y permisos contra
   # la base en CADA request (PRD :122). Settings lo acota por arriba a 24 h contra la
   # confusion segundos/milisegundos.
