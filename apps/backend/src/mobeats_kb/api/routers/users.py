@@ -85,9 +85,20 @@ _INSERT_USER_SQL = text(
     "INSERT INTO users (id, org_id, email, display_name, status) "
     "VALUES (:id, :org_id, :email, :display_name, 'pending')"
 )
+# `granted_via` va EXPLÍCITO, aunque el DEFAULT de la columna diera el mismo valor.
+#
+# Dos razones, y la segunda es la que importa. La primera: `design.md` D3 y el docstring
+# de la migración `f3a4b5c6d7e8` YA afirmaban que este INSERT lo escribe explícitamente,
+# y no lo hacía — una contradicción entre prosa y código que `sdd-verify` encontró, y que
+# se cierra volviendo la prosa verdadera en vez de corrigiéndola a la baja.
+#
+# La segunda: apoyarse en un DEFAULT para un valor de PROCEDENCIA es frágil de una manera
+# silenciosa. Si algún día el DEFAULT cambia, este endpoint cambia de significado sin que
+# nadie lo edite y sin que ningún test lo note. El valor que este escritor quiere decir es
+# 'admin' porque un admin lo creó; decirlo es lo que lo hace independiente del default.
 _INSERT_ORG_GRANT_SQL = text(
-    "INSERT INTO role_grants (id, org_id, user_id, scope_type, role, granted_by) "
-    "VALUES (:grant_id, :org_id, :user_id, 'org', :role, :granted_by)"
+    "INSERT INTO role_grants (id, org_id, user_id, scope_type, role, granted_by, granted_via) "
+    "VALUES (:grant_id, :org_id, :user_id, 'org', :role, :granted_by, 'admin')"
 )
 _DIRECTORY_SQL = text(
     "SELECT id, display_name, email FROM users WHERE status = 'active' ORDER BY display_name"
