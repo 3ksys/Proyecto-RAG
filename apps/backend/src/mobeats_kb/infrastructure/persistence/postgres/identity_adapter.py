@@ -10,6 +10,7 @@ there, and the pending activation UPDATE happens there too.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -30,6 +31,38 @@ from mobeats_kb.ports.identity_port import (
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession, async_sessionmaker
+
+logger = logging.getLogger(__name__)
+
+# SQLSTATE 23505, `unique_violation`. The ONLY integrity failure that means "the
+# first-login race" — every other one (23503 `foreign_key_violation`, 23514
+# `check_violation`, 23502 `not_null_violation`) means the write was WRONG, and
+# re-running the existing-user path for those turns a misconfiguration into a
+# generic 401 that is byte-identical to the feature being switched off.
+_UNIQUE_VIOLATION = "23505"
+
+
+def _sqlstate(exc: DBAPIError) -> str | None:
+    """The Postgres SQLSTATE behind a SQLAlchemy DBAPI error, or ``None``.
+
+    Verified against the installed driver rather than assumed: SQLAlchemy's
+    asyncpg dialect copies asyncpg's ``sqlstate`` onto the adapted DBAPI error
+    AND mirrors it as ``pgcode``, psycopg2's spelling
+    (``dialects/postgresql/asyncpg.py``, ``_handle_exception``). Measured on
+    this container image: a foreign-key violation arrives as
+    ``IntegrityError`` with ``sqlstate == '23503'`` and a unique violation with
+    ``'23505'`` — the same Python class, told apart only by this code.
+
+    Reading BOTH attributes is what keeps the discrimination working if the URL
+    ever moves off ``+asyncpg``; returning ``None`` when neither is present is
+    deliberate, and every caller MUST treat ``None`` as "not the case I know
+    how to recover from". An unrecognised failure that propagates is visible;
+    one that is silently recovered is not.
+    """
+    orig = exc.orig
+    code = getattr(orig, "sqlstate", None) or getattr(orig, "pgcode", None)
+    return str(code) if code is not None else None
+
 
 _LOOKUP_SQL = sa.text(
     "SELECT id, org_id, status, idp_subject, tokens_valid_from, display_name "
@@ -286,7 +319,32 @@ class PostgresIdentityAdapter(IdentityResolverPort):
                 # "what can this person see", the exact divergence
                 # `_effective_permissions` exists to prevent.
                 effective, org_role = await self._effective_permissions(connection, user_id, org_id)
-        except IntegrityError:
+        except IntegrityError as exc:
+            # ONLY a UNIQUE violation is the race. This used to catch every
+            # `IntegrityError`, and the cost was concrete rather than
+            # hypothetical: a `SELF_SERVICE_ORG_ID` that parses as a UUID but
+            # names no `orgs` row violates `users.org_id`'s FK (23503) on this
+            # very INSERT, the handler swallowed it, `_resolve_existing` found
+            # no row, and the caller got `access_check_failed` — byte-identical
+            # to the feature being OFF. `settings.py`'s boot validator
+            # deliberately does NOT check that the org exists, on the stated
+            # grounds that a bad value "would fail the provisioning INSERT at
+            # the FIRST self-service login"; this handler was erasing exactly
+            # that signal.
+            if _sqlstate(exc) != _UNIQUE_VIOLATION:
+                # LOGGED, not just re-raised. An unmapped error on an auth path
+                # leaves through Starlette's outermost `ServerErrorMiddleware`,
+                # ABOVE the CORS middleware, so the browser reports an opaque
+                # "CORS error" (see `_activate_pending`'s docstring). The log
+                # line is the only place the real cause is named.
+                logger.exception(
+                    "self-service provisioning INSERT failed with a NON-unique integrity "
+                    "error (SQLSTATE %s). This is NOT the first-login race: check that "
+                    "SELF_SERVICE_ORG_ID (%s) names an existing row in `orgs`.",
+                    _sqlstate(exc),
+                    org_id,
+                )
+                raise
             # The race, on EITHER of two unique indexes (`users.email`,
             # `users.idp_subject` — spec's "la carrera de primer login, en los
             # DOS índices únicos"). WHICH one fired is not deterministic
@@ -296,6 +354,16 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # not necessarily another self-service login — it can be an admin's
             # concurrent `POST /users`, which leaves a `pending` row that
             # `_resolve_existing` activates, not a second provisioning attempt.
+            #
+            # Logged at INFO because it is EXPECTED and self-healing, but it is
+            # also the only trace that two logins collided — and the recovery
+            # can itself end in a rejection (an `inactive` winner), which would
+            # otherwise look like a first login that inexplicably failed.
+            logger.info(
+                "self-service provisioning lost the first-login race (SQLSTATE %s); "
+                "re-running the existing-user path",
+                _sqlstate(exc),
+            )
             return await self._resolve_existing(email=email, sub=sub, iat=iat)
 
         return ResolvedIdentity(

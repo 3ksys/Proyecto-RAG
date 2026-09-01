@@ -1469,3 +1469,68 @@ async def test_provisioning_refuses_a_token_without_iat(
     ).first()
     assert row is not None
     assert row.n == 0
+
+
+async def test_a_self_service_org_that_names_no_org_row_is_not_swallowed_as_a_race(
+    adapter: PostgresIdentityAdapter,
+    owner_conn: AsyncConnection,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A NON-unique IntegrityError is a misconfiguration, never the first-login race.
+
+    `SELF_SERVICE_ORG_ID` is validated as a UUID at boot but its EXISTENCE is
+    not (`settings.py`'s own docstring declines to check it, on the stated
+    grounds that a bad value "would fail the provisioning INSERT at the FIRST
+    self-service login"). `users.org_id` is `NOT NULL REFERENCES orgs(id)`
+    (`20260603_0001:73`), so a well-formed UUID that names no org row violates
+    that FK — SQLSTATE 23503, which SQLAlchemy's asyncpg dialect surfaces as
+    `IntegrityError`, the SAME class as the 23505 unique violation the race
+    recovery exists for.
+
+    A blanket `except IntegrityError` therefore made the two indistinguishable:
+    recovery re-ran `_resolve_existing`, found no row, and returned
+    `access_check_failed` — byte-identical to the feature being OFF. The
+    operator's evidence for "self-service is misconfigured" and for
+    "self-service is disabled" was the same 401.
+
+    Two properties, both required: the FK violation PROPAGATES (not a 401), and
+    it is LOGGED naming the setting, because this module carried no logger at
+    all and an unmapped error on an auth path reaches the browser as an opaque
+    CORS failure (`_activate_pending`'s docstring documents why).
+    """
+    import logging
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import IntegrityError
+
+    ghost_org = str(uuid.uuid4())
+    monkeypatch.setattr(
+        "mobeats_kb.infrastructure.persistence.postgres.identity_adapter.get_settings",
+        lambda: SimpleNamespace(self_service_org_id=ghost_org),
+    )
+
+    email = "ghost-org-provision@tekiio.com.ar"
+
+    with caplog.at_level(logging.ERROR), pytest.raises(IntegrityError) as excinfo:
+        await adapter.resolve(
+            email=email, sub="sub-ghost-org", iat=_FRESH_IAT, raw={"name": "Ghost Org"}
+        )
+
+    # 23503 = foreign_key_violation. Pinning the CODE is what makes this test
+    # about the discrimination rather than about "some IntegrityError happened":
+    # 23505 (unique_violation) is the one that MUST still be recovered, and the
+    # two arrive as the same Python class.
+    assert getattr(excinfo.value.orig, "sqlstate", None) == "23503"
+
+    assert any("SELF_SERVICE_ORG_ID" in record.getMessage() for record in caplog.records), [
+        record.getMessage() for record in caplog.records
+    ]
+
+    count = (
+        await owner_conn.execute(
+            sa.text("SELECT count(*) AS n FROM users WHERE email = :e"), {"e": email}
+        )
+    ).first()
+    assert count is not None
+    assert count.n == 0
