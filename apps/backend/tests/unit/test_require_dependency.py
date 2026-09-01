@@ -926,6 +926,7 @@ def _app_with_require_org(*, action: str, org_role: str | None, sub: str = "user
                 project_ids=(),
                 roles={},
                 email="org-role@test.invalid",
+                display_name="Org Role Test",
                 org_role=org_role,
             )
 

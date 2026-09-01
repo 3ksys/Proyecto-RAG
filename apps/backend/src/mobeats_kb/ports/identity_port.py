@@ -50,6 +50,17 @@ class ResolvedIdentity:
     silently greeting a person with their internal UUID, the exact regression
     this field exists to close (measured in dev, 2026-08-28). Required means mypy
     names every construction site that misses it.
+
+    ``display_name`` is the SAME shape and the SAME reason as ``email`` — the
+    columns just landed in two different migrations. ``users.display_name`` is
+    ``text NOT NULL`` (``20260603_0001:75``) and was already populated for every
+    user; what it was missing was a column-level GRANT for ``mobeats_identity``
+    (self-service-tekiio-provisioning Phase 1). REQUIRED, not defaulted to
+    ``""``, for the identical reason ``email`` is: mypy does not type the test
+    doubles that construct this class, so a default would let a resolver that
+    forgets to populate it compile and ship, and the symptom would be the UI
+    silently falling back to something worse (the email's local part, or the
+    internal UUID), not an error.
     """
 
     user_id: str
@@ -58,6 +69,7 @@ class ResolvedIdentity:
     project_ids: tuple[str, ...]
     roles: dict[str, str]
     email: str
+    display_name: str
     org_role: str | None = None
 
 

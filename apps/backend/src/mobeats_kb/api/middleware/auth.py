@@ -154,6 +154,9 @@ async def get_current_claims(
     # identity_status, and deliberately NOT a field on Claims — Claims is
     # permission-bearing and this is a label for a greeting.
     request.state.identity_email = identity.email
+    # self-service-tekiio-provisioning Phase 2: same shape and same reason as
+    # identity_email just above. Read by get_current_identity_display_name below.
+    request.state.identity_display_name = identity.display_name
     return claims
 
 
@@ -209,6 +212,33 @@ def get_current_identity_email(
             headers=_WWW_AUTHENTICATE,
         )
     return str(email_value)
+
+
+def get_current_identity_display_name(
+    request: Request,
+    claims: Claims = Depends(get_current_claims),
+) -> str:
+    """Read the caller's own ``display_name`` resolved by ``get_current_claims``.
+
+    Same shape and same reason as ``get_current_identity_email`` right above,
+    including the deliberately-unused ``claims`` parameter: it is the explicit
+    dependency edge that forces ``get_current_claims`` to run — and therefore
+    ``request.state.identity_display_name`` to exist — before this function does.
+
+    Absent state is a 401, not an empty string, for the same reason as the
+    sibling function: reaching here without it means ``get_current_claims`` did
+    not run, so handing back ``""`` would let ``GET /me`` answer 200 with no
+    identity in it.
+    """
+    del claims
+    display_name_value = getattr(request.state, "identity_display_name", None)
+    if display_name_value is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers=_WWW_AUTHENTICATE,
+        )
+    return str(display_name_value)
 
 
 def get_current_org_role(

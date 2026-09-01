@@ -302,6 +302,22 @@ export interface MeResponse {
    * the person with that internal UUID — measured in dev on 2026-08-28.
    */
   email?: string;
+  /**
+   * The caller's own `display_name`, from their `users` row
+   * (self-service-tekiio-provisioning Phase 2).
+   *
+   * OPTIONAL here while the backend declares it REQUIRED — same asymmetry and
+   * same reason as `email` above: this is a wire type, and a rolling deploy can
+   * put a new frontend against an api that predates the field. Strict on what
+   * we emit, tolerant on what we consume.
+   *
+   * NOT YET WIRED into `authStore`'s `getDisplayName(name, email, sub)`
+   * precedence chain — that consumption is a separate, later change. This
+   * field only declares the wire contract Phase 1's migration GRANT and
+   * Phase 2's backend thread-through now produce, so a frontend built against
+   * this api version can read it once that wiring lands.
+   */
+  display_name?: string;
 }
 
 // ---------------------------------------------------------------------------

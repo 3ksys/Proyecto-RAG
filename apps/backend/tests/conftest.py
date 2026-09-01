@@ -357,6 +357,9 @@ class _PassthroughIdentityResolver:
             # reserved, so it is unmistakable if it ever reaches an assertion.
             email=str((getattr(claims, "raw", None) or {}).get("email", ""))
             or "passthrough@test.invalid",
+            # Same echo-or-marker shape as `email` just above.
+            display_name=str((getattr(claims, "raw", None) or {}).get("name", ""))
+            or "Passthrough User",
         )
 
 
@@ -397,6 +400,7 @@ class _LegacyTokenIdentityResolver:
             # This double reads everything from the token, so the email it was
             # called with is the right answer here too.
             email=email or "legacy@test.invalid",
+            display_name=str(payload.get("name", "")) or "Legacy User",
         )
 
 

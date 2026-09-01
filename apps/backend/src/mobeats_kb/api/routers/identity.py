@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from mobeats_kb.api.middleware.auth import (
     get_current_claims,
+    get_current_identity_display_name,
     get_current_identity_email,
     get_current_identity_status,
 )
@@ -38,6 +39,7 @@ class MeResponse(BaseModel):
     project_ids: list[str]
     roles: dict[str, str]
     email: str
+    display_name: str
 
 
 @router.get(
@@ -50,6 +52,7 @@ async def get_me(
     claims: Claims = Depends(get_current_claims),
     status: str = Depends(get_current_identity_status),
     email: str = Depends(get_current_identity_email),
+    display_name: str = Depends(get_current_identity_display_name),
 ) -> MeResponse:
     return MeResponse(
         org_id=claims.org_id,
@@ -57,4 +60,5 @@ async def get_me(
         project_ids=list(claims.project_ids),
         roles=dict(claims.roles),
         email=email,
+        display_name=display_name,
     )
