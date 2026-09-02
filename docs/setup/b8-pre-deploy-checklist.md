@@ -43,11 +43,11 @@
 
 - [x] **11. ✅ Adapter OpenSearch** — SigV4 + TLS (modo dual `none`/`sigv4`). Falta activarlo en `values-dev` (#13) — *Código backend*
 - [ ] **12. Chart**: ServiceAccount `mobeats-kb-backend` anotado con `eks.amazonaws.com/role-arn` = `terraform output iam_backend_role_arn` (el SA de External Secrets se anota en su add-on, no en este chart) — *Helm*
-- [ ] **13. `values-dev.yaml`**: endpoints (`terraform output`) + **omitir** `STORAGE_ACCESS_KEY/SECRET` (IRSA) + `audience`=`cognito_audience` + `OPENSEARCH_USE_SSL=true`/`AUTH_MODE=sigv4`/`AWS_REGION=us-east-1` — *Helm*
+- [x] **13. ✅ `values-dev.yaml`**: endpoints (`terraform output`) + **omitir** `STORAGE_ACCESS_KEY/SECRET` (IRSA) + `OPENSEARCH_USE_SSL=true`/`AUTH_MODE=sigv4`/`AWS_REGION=us-east-1`. **Corrección (2026-09-02, ADR-038):** el `audience` del bloque `auth` ya NO es `cognito_audience` — el IdP es Google Workspace y `audience` es el Client ID de Google (Cognito quedó como rollback comentado). Ver `docs/setup/auth-access.md` — *Helm*
 - [ ] **14. Add-ons después de `iam/`**: `aws-ebs-csi-driver` + AWS Load Balancer Controller (con IRSA) + External Secrets — *Add-ons*
 - [ ] **15. Rotación RDS** (7 días por `manage_master_user_password`): Reloader o reconexión — *Deploy*
 - [ ] **16. pgvector**: `CREATE EXTENSION vector` en la migración Alembic post-apply — *Migración*
-- [ ] **17. `callback_urls` de Cognito**: dominio real del frontend de dev — *Decisión*
+- [x] **17. ✅ Redirect URI del frontend de dev**: dominio real (`rag-kb-dev.tekiio.mobeats.io`) registrado en el cliente OAuth de **Google** (consola de Google Cloud). `callback_urls` de Cognito solo importa para el rollback — *Decisión*
 
 ## 🟡 Transversal / recomendado (no bloquea dev)
 

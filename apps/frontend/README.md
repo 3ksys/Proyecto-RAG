@@ -1,36 +1,66 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Mobeats KB — Frontend
 
-## Getting Started
+Frontend de Mobeats Knowledge Base: Next.js 14 (App Router) + TypeScript, login OIDC y
+consultas RAG contra el backend FastAPI.
 
-First, run the development server:
+## Stack
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+- **Next.js 14.2** (App Router) + React 18 + TypeScript
+- **Tailwind CSS** + Radix UI (`@radix-ui/react-*`) + `class-variance-authority`
+- **TanStack Query** (`@tanstack/react-query`) para el estado de servidor
+- **Zustand** (`stores/`) para estado de cliente (p. ej. sesión de auth)
+- **next-intl** — `es`/`en` (`messages/es.json`, `messages/en.json`)
+- **oidc-client-ts** — login OIDC contra el IdP (ver `lib/auth/oidc.ts`)
+- **react-markdown** + `remark-gfm` para renderizar respuestas del RAG
+
+## Estructura
+
+```
+app/            # App Router — (app), (auth), api/
+components/     # Componentes de UI
+lib/            # Cliente HTTP, auth OIDC, hooks de datos
+stores/         # Zustand (authStore, …)
+messages/       # Traducciones next-intl
+tests/          # Unit (Vitest) + fixtures
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Desarrollo local
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Este frontend normalmente se levanta como parte del stack completo (ver el `README.md` de
+la raíz del repo → `task demo:bootstrap` / `task demo:resume`), porque necesita el backend,
+el IdP local (Keycloak) y Postgres/OpenSearch/MinIO corriendo para funcionar de punta a punta.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Para trabajar solo en el frontend (contra un backend ya levantado):
 
-## Learn More
+```bash
+npm run dev          # next dev — http://localhost:3000
+npm run build        # next build
+npm run start         # next start (build de producción)
+npm run lint          # next lint
+npm run typecheck     # tsc --noEmit
+npm run test          # vitest run
+npm run test:watch    # vitest (watch)
+npm run test:coverage # vitest run --coverage --no-file-parallelism
+npm run test:e2e      # playwright test
+```
 
-To learn more about Next.js, take a look at the following resources:
+## Variables de entorno
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Las `NEXT_PUBLIC_*` se hornean en **build time** (Next.js standalone) — cambiar una exige
+un rebuild de la imagen, no alcanza con reiniciar el pod:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+| Variable | Para qué |
+|---|---|
+| `NEXT_PUBLIC_API_URL` | Base URL del backend |
+| `NEXT_PUBLIC_OIDC_ISSUER` | Issuer del IdP (Keycloak local / Google en dev) |
+| `NEXT_PUBLIC_OIDC_CLIENT_ID` | Client ID OIDC (mismo valor que `auth.audience` del backend) |
+| `NEXT_PUBLIC_OIDC_REDIRECT_URI` | Callback de login |
 
-## Deploy on Vercel
+Ver `.gitlab/ci/build.yml` para los valores de `dev` y `Dockerfile` para cómo se inyectan
+como `build-arg`.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Local vs dev — el IdP cambia
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+En local el IdP es **Keycloak** (`values-local.yaml`); en el entorno `dev` en AWS es
+**Google Workspace** (`values-dev.yaml`, dominios `tekiio.com.ar`/`tekiio.com`). El código de
+`lib/auth/oidc.ts` es agnóstico al IdP — lo que cambia son las `NEXT_PUBLIC_OIDC_*` de arriba.

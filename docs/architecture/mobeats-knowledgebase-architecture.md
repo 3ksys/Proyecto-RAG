@@ -9,6 +9,25 @@
 
 > Este documento describe la arquitectura del sistema desde una perspectiva de alto nivel. Es un documento vivo — se actualiza a medida que las decisiones de implementación se concretan.
 >
+> ⚠️ **La capa de identidad y auth de este documento quedó SUPERADA (auditoría del 2026-09-02).**
+> El resto (hexagonal, RAG, datos, cola, observabilidad, equivalencias local↔AWS) sigue vigente.
+> Lo que cambió y ya no vale como destino:
+>
+> - El IdP de la nube **no es Cognito**, es **Google Workspace**; Keycloak sigue siendo el IdP
+>   **local** y eso no cambió.
+> - El JWT del IdP **ya no es el portador de la autorización**. No hay claims
+>   `{org_id, project_ids[], roles}` que leer: el backend valida el ID token, resuelve la persona
+>   contra Postgres (`users` + `role_grants`) y emite **su propio token de sesión RS256** que prueba
+>   **quién**, no **qué puede**.
+> - **`AD-002` está invalidado**: no hay blacklist de `jti` en Redis. Google no emite un `jti`
+>   estable, así que no había clave que blacklistear; la revocación es por `users.status` /
+>   `users.tokens_valid_from`, leídos en cada request.
+>
+> **La fuente normativa es `openspec/specs/`** — en particular `backend-session-tokens`,
+> `identity-provisioning`, `jwt-middleware` y `rbac-authorization`. Este documento **no** se
+> reescribió a un destino nuevo: definir cuál es el IdP objetivo de producción es una decisión de
+> arquitectura pendiente, no un arreglo de redacción.
+>
 > **v0.2.0 — Cambios respecto de v0.1.0:** pivote a arquitectura cloud-agnostic y Kubernetes-native. El entorno local basado en `docker-compose` queda **DEROGADO** (ver ADR-015). El RBAC Service en Node.js queda **DEROGADO** (ver ADR-001 y ADR-008). La cola BullMQ queda **DEROGADA** (ver ADR-008). Se incorpora la arquitectura hexagonal Python/FastAPI, Arq como cola, GitLab CI con 6 stages, y la tabla de equivalencias local↔AWS.
 
 ---
@@ -41,7 +60,7 @@ graph TB
     end
 
     subgraph Auth["Auth & RBAC"]
-        IDP["OIDC IdP\n(Keycloak local / Cognito AWS)"]
+        IDP["OIDC IdP\n(Keycloak local / Google Workspace cloud)"]
         RBAC["RbacService\napplication/services/rbac.py\n(Python — hexagonal)"]
     end
 
@@ -122,17 +141,30 @@ graph TB
 
 | Componente | Tecnología | Responsabilidad |
 |-----------|-----------|----------------|
-| Identity Provider | OIDC: Keycloak (local) / AWS Cognito (AWS) | Autenticación, emisión de JWT (RS256) con claims `{org_id, project_ids[], roles}` |
-| AuthPort + OIDCAuthAdapter | Python (`python-jose` + JWKS) | Valida firma del JWT + consulta blacklist Redis (`jti`) por cada request |
+| Identity Provider | OIDC: Keycloak (local) / **Google Workspace** (cloud) | Autenticación. ⚠️ **Ya NO emite los claims de autorización**: `{org_id, project_ids[], roles}` era el modelo Cognito y quedó atrás |
+| AuthPort + OIDCAuthAdapter | Python (`python-jose` + JWKS) | Valida la firma del ID token + el `hd` de Workspace. ⚠️ **Sin blacklist Redis** — retirada con `AD-002` |
+| SessionTokenIssuerPort + `RS256SessionTokenAdapter` | Python (`python-jose`) | Emite y verifica el **token de sesión propio** (8 h, claims `iss/aud/sub/jti/iat/exp`, `sub` = `users.id`, resolución por `kid`) |
+| IdentityResolverPort + `PostgresIdentityAdapter` | SQLAlchemy | **Donde vive hoy la autorización**: resuelve `users` + `role_grants`, aplica el piso de revocación y setea el GUC de tenant, en cada request |
 | RbacService | `application/services/rbac.py` (Python) | Decide permitir/denegar por recurso antes de ejecutar el use case |
 
 **Flujo de auth v0.2.0:**
 ```
-Cliente → Login con IdP (Keycloak/Cognito) → JWT (RS256) {org_id, project_ids[], roles}
-        → Cada request: Authorization: Bearer {jwt}
-        → middleware/auth: AuthPort.verify_token() — verifica firma + blacklist Redis
+SUPERADO — este era el flujo v0.2.0 (modelo Cognito). El vigente:
+
+Cliente → Login OIDC (Auth Code + PKCE) contra el IdP → authorization code
+        → POST /auth/session: canjea el code → valida el ID token (firma, aud, hd, exp)
+                            → resuelve la persona contra Postgres (users + role_grants)
+                            → recién entonces emite el token de sesión propio (RS256, 8 h)
+        → Cada request: Authorization: Bearer {token de sesión}
+        → middleware/auth: verifica el token propio por `kid`
+                         → resuelve identidad y revocación (users.status / tokens_valid_from)
+                         → set_tenant_guc(org_id)
         → RbacService.authorize() — verifica rol sobre project_id
         → use case ejecuta si autorizado, ForbiddenError (403) si no
+
+El orden «validar antes de resolver, resolver antes de emitir» es una propiedad de seguridad:
+resolver primero buscaría por un `email` de un token cuya firma nunca se verificó, y emitir antes
+de resolver le daría 8 h de sesión a alguien que la base rechaza.
 ```
 
 ### 3.4 Capa de API
@@ -297,11 +329,17 @@ sequenceDiagram
 
 ### 4.4 Flujo de Autenticación y RBAC
 
+> ⚠️ **Diagrama SUPERADO** (auditoría del 2026-09-02). Se conserva porque documenta el modelo de
+> autorización-por-claims que el proyecto **efectivamente tuvo** hasta el flip de IdP, y varias
+> decisiones posteriores sólo se entienden contra él. **No describe el flujo actual**: hoy el IdP es
+> Google Workspace, no hay login por email+password, los claims `roles{}` no existen, y la
+> autorización se lee de Postgres en cada request. El flujo vigente está en el bloque de arriba.
+
 ```mermaid
 sequenceDiagram
     participant User as Usuario
     participant App as Web App / Cliente
-    participant Cognito as AWS Cognito
+    participant Cognito as AWS Cognito (SUPERADO)
     participant RBAC as RBAC Service
     participant API as API Gateway
 
@@ -429,8 +467,8 @@ ALB (Application Load Balancer)
     ├──────────────────────────────────────────┐
     ▼                                          ▼
 EKS Cluster (Multi-AZ)               OIDC IdP
-  ├── Node Group: API                  └── AWS Cognito (prod)
-  │     └── mobeats-kb-api pods              o Keycloak self-hosted
+  ├── Node Group: API                  └── Google Workspace (hoy en dev)
+  │     └── mobeats-kb-api pods              [el IdP de PROD sigue sin decidir]
   ├── Node Group: Workers
   │     ├── mobeats-kb-worker pods (Arq)
   │     ├── Embedding Service pods (BGE-m3 + Ollama)
@@ -442,8 +480,8 @@ EKS Cluster (Multi-AZ)               OIDC IdP
     ▼         ▼                         ▼
 RDS           ElastiCache               OpenSearch
 PostgreSQL    Redis                     Domain (Multi-AZ)
-+ pgvector    (Arq Queue + Cache        (BM25 Index)
-(Multi-AZ)     + JWT blacklist)
++ pgvector    (Arq Queue + Cache)       (BM25 Index)
+(Multi-AZ)
     │
     └── S3 (Raw Docs + Generated Docs)
 
@@ -477,7 +515,7 @@ Observabilidad:
 | ElastiCache Redis | Redis (chart oficial in-cluster) | Redis protocol |
 | AWS OpenSearch Service | OpenSearch (chart oficial in-cluster) | OpenSearch API |
 | S3 | MinIO (chart oficial in-cluster, modo standalone) | S3 API |
-| AWS Cognito | Keycloak (in-cluster) | OIDC / OAuth2 |
+| **Google Workspace** (antes AWS Cognito) | Keycloak (in-cluster) | OIDC / OAuth2 |
 | SigNoz en EKS | SigNoz in-cluster (perfil completo) | OTLP |
 
 **Cómo funciona el swap:** el mismo chart Helm, con distinto values file:
@@ -574,7 +612,7 @@ Stage 6: DEPLOY PROD (blue-green)
 | # | Decisión | Resolución | ADR |
 |---|----------|-----------|-----|
 | AD-001 | Lenguaje del backend principal | Python ≥3.12 + FastAPI, arquitectura hexagonal | ADR-001 |
-| AD-002 | Mecanismo de revocación JWT | Tokens cortos (~15 min) + blacklist Redis por `jti` | ADR-002 |
+| AD-002 | Mecanismo de revocación JWT | ~~Tokens cortos (~15 min) + blacklist Redis por `jti`~~ → **INVALIDADO**: Google no emite un `jti` estable. Revocación por `users.status` / `users.tokens_valid_from`, leídos en cada request. La capability `jwt-revocation` quedó **vacía** | ADR-002 (superado) |
 | AD-003 | Schema `config` por tipo de fuente | JSON Schema por `source.type`, discriminated unions Pydantic | ADR-003 |
 | AD-008 | Cola de tareas async | Arq (async-native, Redis broker); Celery como fallback | ADR-008 |
 | AD-010 | Plataforma CI/CD | GitLab CI, 6 stages, registry :5050. Runner real: `docker+machine` externo y privilegiado (el K8s executor que decidió el ADR nunca se implementó) | ADR-010 |
@@ -606,7 +644,7 @@ Stage 6: DEPLOY PROD (blue-green)
 | Design Técnico B0 | `openspec/changes/archive/bloque-0-fundacion/design.md` |
 | SDD Config | `openspec/config.yaml` |
 | ADR-001 — Python+FastAPI | `docs/adr/ADR-001-python-fastapi-backend.md` |
-| ADR-002 — JWT Redis blacklist | `docs/adr/ADR-002-jwt-revocation-redis-blacklist.md` |
+| ADR-002 — JWT Redis blacklist (**superado**, ver el banner del encabezado) | `docs/adr/ADR-002-jwt-revocation-redis-blacklist.md` |
 | ADR-003 — Config JSON Schema | `docs/adr/ADR-003-source-config-json-schema.md` |
 | ADR-008 — Cola Arq | `docs/adr/ADR-008-queue-arq.md` |
 | ADR-010 — GitLab CI | `docs/adr/ADR-010-cicd-gitlab-ci.md` |

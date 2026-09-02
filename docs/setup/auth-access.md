@@ -1,11 +1,11 @@
-# Autenticación, Autorización y Acceso — Mobeats KB (AWS)
+# Autenticación, Autorización y Acceso — Mobeats KB (AWS, dev)
 
 | Campo | Valor |
 |-------|-------|
-| Versión | 1.0.0 |
-| Fecha | 2026-07-01 |
+| Versión | 2.0.0 |
+| Fecha | 2026-09-02 |
 | Entorno | dev (cuenta `828876761290`, `us-east-1`) |
-| IdP | Amazon Cognito (user pool `us-east-1_D5LYBnwE9`) |
+| IdP | **Google Workspace** (`accounts.google.com`) — dominios `tekiio.com.ar` / `tekiio.com`. Reemplaza a Cognito (ver [ADR-038](../adr/ADR-038-google-idp-and-revocation-by-user-status.md), que supersede ADR-002). Keycloak sigue siendo el IdP de **local**, sin cambios — ver `docs/setup/local-run-backend.md` / `local-k8s-demo-frontend.md`. |
 
 Modelo de identidad y permisos del RAG en AWS: cómo se autentica un usuario, cómo se
 autoriza cada acción, y cómo dar de alta / cambiar el rol de la gente de Tekiio.
@@ -15,32 +15,46 @@ autoriza cada acción, y cómo dar de alta / cambiar el rol de la gente de Tekii
 ## 1. Modelo de auth (de punta a punta)
 
 ```
-Usuario → Cognito (OIDC + PKCE, hosted UI)
-        → Pre-Token Lambda (inyecta custom claims en el ID token)
-        → backend valida el ID token (OIDCAuthAdapter)
-        → 2 capas de control:
+Usuario → Google (OIDC + PKCE, Google Sign-In)
+        → backend intercambia el code y valida el ID token de Google (iss/aud/hd)
+        → backend resuelve identidad contra Postgres (users + role_grants, 2 pasos)
+        → backend emite SU PROPIO session token (RS256) — POST /auth/session
+        → el frontend usa ESE token en cada request; el api ya NO revalida contra Google
+        → 2 capas de control, resueltas EN CADA REQUEST contra la base:
              • RLS  (Postgres FORCE ROW LEVEL SECURITY, por org_id) → aislamiento de datos
              • RBAC (RbacService, por rol en el project)            → permiso de la acción
 ```
 
-- **Login**: el frontend hace OIDC Authorization Code + PKCE contra el **hosted UI de Cognito**
-  (dominio de AWS, no nuestro ALB). Cognito maneja el primer login (cambio de password forzado),
-  MFA (si se habilita) y el recovery por email.
-- **Claims**: la **Pre-Token Lambda** ([`infra/terraform/modules/cognito/lambda/pretoken.py`](../../infra/terraform/modules/cognito/lambda/pretoken.py))
-  transforma 3 custom attributes del usuario en claims del ID token. NO toca la base de datos.
-- **Validación**: el backend valida firma/`iss`/`aud`/`exp` y exige `org_id`, `project_ids`,
-  `roles_json`. Sin ellos → 401.
-- **Aislamiento (RLS)**: cada query corre con el GUC de tenant = `org_id` del token. Una org
-  NUNCA ve datos de otra (deny-by-default, `FORCE` incluso para el owner).
+- **Login**: el frontend hace OIDC Authorization Code + PKCE contra **Google** (Google
+  Sign-In). Google no expone hosted UI propio ni `end_session_endpoint` (RP-Initiated
+  Logout) — el logout es puramente client-side (`lib/auth/oidc.ts::logout`).
+- **Intercambio y validación**: `POST /auth/session` ([`api/routers/auth.py`](../../apps/backend/src/mobeats_kb/api/routers/auth.py))
+  intercambia el `code` por un ID token de Google, lo valida (firma/`iss`/`aud`/`exp` +
+  el claim `hd` contra `GOOGLE_WORKSPACE_HD`), y resuelve la identidad. `jti` NO se exige
+  ni se usa: Google no lo emite (ver §3).
+- **Session token propio**: el backend firma su propio token RS256 (`SessionTokenIssuerPort`)
+  con identidad/audiencia distintas de las de Google **a propósito** — un ID token de
+  Google no puede autenticar contra la API (design D6). El frontend usa este token, no el
+  de Google, en cada llamada. TTL configurable (`session_token_ttl_seconds`, default 8h,
+  tope 24h en `Settings`).
+- **Aislamiento (RLS)**: cada query corre con el GUC de tenant = `org_id` del usuario
+  resuelto. Una org NUNCA ve datos de otra (deny-by-default, `FORCE` incluso para el owner).
 - **Autorización (RBAC)**: [`application/services/rbac.py`](../../apps/backend/src/mobeats_kb/application/services/rbac.py)
-  chequea (a) que el `project_id` esté en `claims.project_ids` (membresía) y (b) que el rol del
-  usuario en ese project permita la acción.
+  chequea (a) que el `project_id` esté entre los grants efectivos del usuario y (b) que el
+  rol en ese project permita la acción. Sin cambios respecto del modelo Cognito — la matriz
+  de roles es la misma (§2).
+- **Revocación en tiempo real**: NO hay blacklist. El middleware ([`api/middleware/auth.py`](../../apps/backend/src/mobeats_kb/api/middleware/auth.py))
+  resuelve `users.status`/`users.tokens_valid_from` contra Postgres **en cada request** — un
+  admin desactiva a alguien o le vence los tokens y el efecto es inmediato, sin esperar que
+  el session token expire. Ver `openspec/specs/jwt-revocation/spec.md` (capability retirada,
+  con el detalle completo de qué reemplazó a qué) y `openspec/specs/jwt-middleware/spec.md`.
 
 ---
 
 ## 2. Roles y permisos
 
-Matriz de `rbac.py` (fuente de verdad). Las acciones son `READ` / `WRITE` / `DELETE` / `ADMIN`.
+Matriz de `rbac.py` (fuente de verdad) — **sin cambios** respecto del modelo anterior; el
+IdP cambió, la matriz de permisos no. Las acciones son `READ` / `WRITE` / `DELETE` / `ADMIN`.
 
 | Rol | READ | WRITE | DELETE | ADMIN | Uso típico |
 |-----|:----:|:-----:|:------:|:-----:|------------|
@@ -52,146 +66,136 @@ Matriz de `rbac.py` (fuente de verdad). Las acciones son `READ` / `WRITE` / `DEL
 
 - **El chat (`POST /query`) requiere solo `READ`** → con `viewer` alcanza.
 - Cargar documentos (`POST /sources`) y validar requieren `WRITE` → `analyst`/`qa`+.
-- Un rol desconocido o ausente = sin permisos (deny-by-default).
+- Un rol desconocido o ausente = sin permisos (deny-by-default, `Role.NONE`).
+- Un grant puede ser de alcance **`org`** (todas las colecciones de la org, hoy: el que
+  otorga el self-service, §4) o de alcance **project/colección** puntual — son cosas
+  distintas y `ResolvedIdentity.org_role` las distingue explícitamente.
 
-> **Decisión actual (acceso Tekiio):** usuarios **individuales** con rol **`viewer`** — solo
-> consultar el chat. El relevamiento de roles finos queda pendiente (§6).
+> **Decisión actual (acceso Tekiio):** usuarios **individuales** con rol **`viewer`** por
+> default vía self-service. El relevamiento de roles finos queda pendiente (§7).
 
 ---
 
-## 3. Custom attributes → claims
+## 3. Identidad en Postgres — `users` + `role_grants`
 
-Cada usuario Cognito lleva 3 custom attributes que el operador setea; la Lambda los mapea a claims:
+El modelo de Cognito (custom attributes + Pre-Token Lambda inyectando claims) **está
+retirado**. La identidad hoy vive en Postgres, no en el token:
 
-| Custom attribute (Cognito) | Formato | Claim (ID token) | Ejemplo |
-|----------------------------|---------|------------------|---------|
-| `custom:org_id` | UUID (string) | `org_id` | `00000000-0000-0000-0000-0000000000a1` |
-| `custom:project_ids` | CSV de UUIDs | `project_ids` (array) | `...b1` (o `...b1,...b2`) |
-| `custom:roles_json` | JSON string `{project: rol}` | `roles_json` | `{"...b1":"viewer"}` |
+| Tabla | Qué guarda |
+|-------|------------|
+| `users` | `id`, `org_id`, `email`, `display_name`, `status` (`pending`/`active`/…), `idp_subject` (el `sub` de Google, `NULL` hasta el primer login), `tokens_valid_from` |
+| `role_grants` | `user_id`, `org_id`, `scope_type` (`org` o project/colección), `role`, `granted_by` |
+| `areas` | Áreas/colecciones de la org (identity-authz-and-areas) |
 
-Los UUIDs del token DEBEN matchear los que existen en Postgres: si no, la RLS deja al usuario
-afuera de sus propios datos. En dev hay **dos** tenants y elegir el equivocado no rompe el login,
-lo que es peor — el usuario entra y no ve nada:
-
-| Tenant | org_id | project_id | Cuándo usarlo |
-|--------|--------|------------|---------------|
-| **Tekiio dev** (real, con los docs ingestados) | `455de1e7-eca1-41a6-8467-9086e1dae138` | `0a258514-bc4c-46f0-bee0-23e3b6d82755` | **Usuarios reales.** Es el default de `provision_cognito_users.sh`. |
-| Seed job | `00000000-0000-0000-0000-0000000000a1` | `00000000-0000-0000-0000-0000000000b1` | Fixtures y pruebas locales. |
-
-> Fuente de verdad: leé los atributos de un usuario que ya funciona con
-> `aws cognito-idp admin-get-user ... --query "UserAttributes[?starts_with(Name,'custom:')]"`.
-
-**Si faltan los custom attributes, el usuario queda en bucle de login.** La Lambda no inventa
-claims: sin `custom:org_id` / `custom:project_ids` el ID token sale sin ellos, el frontend lo
-rechaza y rebota a `/login`. Desde el fix del bucle mudo la pantalla dice *"tu usuario todavía no
-tiene acceso configurado"* y la consola del navegador nombra los claims faltantes — ese síntoma
-significa **este** problema, no una falla de Cognito.
+- La resolución es de **2 pasos** ([`PostgresIdentityAdapter`](../../apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/identity_adapter.py)):
+  (A) lee `users` por email/`sub` como el rol `mobeats_identity`, **sin** GUC de org (política
+  `identity_lookup_users`, de alcance angosto); (B) con el `org_id` ya conocido, cambia a
+  `mobeats_app` **con** el GUC seteado y lee `role_grants`/`areas` bajo el RLS normal.
+- **Activación**: un usuario nace `status='pending'`, `idp_subject=NULL`. En su **primer
+  login** exitoso contra Google, el resolver graba el `sub` real y pasa el status a
+  `active` — no antes.
+- **Revocación**: cambiar `status` a algo distinto de `active`, o adelantar
+  `tokens_valid_from`, corta el acceso en el próximo request (sin esperar el logout ni la
+  expiración del token) — ver §1.
+- Los UUIDs de `org_id`/`project_id` DEBEN existir en Postgres; a diferencia del modelo
+  Cognito (donde un `org_id` mal seteado en un custom attribute dejaba al usuario "adentro
+  pero sin ver nada"), hoy la fila de `users` SIEMPRE apunta a un `org_id` real por FK — el
+  modo de falla equivalente sería un grant sin colección/área existente, no un `org_id` suelto.
 
 ---
 
 ## 4. Alta de usuarios
 
-### Opción A — script (recomendado)
+### Opción A — self-service (default, sin acción del admin)
 
-[`scripts/provision_cognito_users.sh`](../../scripts/provision_cognito_users.sh) da de alta N
-usuarios individuales con el rol elegido y les manda el email de invitación:
+Con `SELF_SERVICE_ORG_ID` configurado (`selfServiceOrgId` en `values-dev.yaml`, activo hoy),
+**cualquier cuenta verificada de `tekiio.com.ar` o `tekiio.com`** que haga login por primera
+vez recibe automáticamente:
+- su fila en `users` (`status='active'`, `idp_subject` = su `sub` de Google),
+- un grant **`viewer` de alcance `org`** (ve todas las colecciones de la org, incluidas las
+  que se creen después — ver la advertencia de sensibilidad en `values-dev.yaml` y
+  `infra/secrets/README.md` §7).
 
-```bash
-# viewer (default) para consultar el chat:
-scripts/provision_cognito_users.sh persona1@tekiio.com persona2@tekiio.com
+La compuerta de seguridad es el claim `hd`: `GOOGLE_WORKSPACE_HD` es una lista separada por
+comas de dominios de Workspace aceptados (hoy `"tekiio.com.ar,tekiio.com"`), y
+`Settings.google_workspace_hds` exige membership exacto (nunca por sufijo) contra cada
+entrada. El api loguea el set efectivo al arrancar (`"effective Google Workspace domain set
+for the hd check: %r"`). Vaciar `SELF_SERVICE_ORG_ID` es el rollback de esta pieza — sin
+migración: una cuenta sin fila vuelve a `access_check_failed`, el comportamiento previo.
 
-# desde un archivo (un email por línea) y con otro rol:
-scripts/provision_cognito_users.sh --role analyst --file emails.txt
+### Opción B — alta explícita con rol (`POST /users`, org_admin)
 
-# ver qué haría, sin crear nada:
-scripts/provision_cognito_users.sh --dry-run persona@tekiio.com
-```
+Para dar de alta a alguien con un rol distinto de `viewer`, o fuera del auto-aprovisionamiento:
+[`POST /users`](../../apps/backend/src/mobeats_kb/api/routers/users.py) (requiere
+`Action.ADMIN`, org_admin) crea la fila `status='pending'`, `idp_subject=NULL`, y su
+`role_grants` en el mismo `INSERT`. La activación (idp_subject + `status='active'`) ocurre
+sola en el primer login — el endpoint nunca marca `active` directamente (constraint de DB
+`users_active_requires_idp_subject` lo impediría).
 
-Defaults (overrideables por flag o env): pool `us-east-1_D5LYBnwE9`, tenant **Tekiio dev**
-(`455de1e7…` / `0a258514…`), rol `viewer`. Correr en **CloudShell** (necesita
-`cognito-idp:AdminCreateUser`). El script arma los atributos con `jq` justamente para esquivar el
-problema de escapado de la Opción B.
+El primer `org_admin` de una org nueva se siembra con
+[`scripts/bootstrap_admin.py`](../../apps/backend/scripts/bootstrap_admin.py) (no hay
+UI/API para el caso "org sin ningún admin todavía").
 
-### Opción B — manual (un usuario)
-
-> **La sintaxis shorthand `Name=…,Value=…` NO sirve para `custom:roles_json`.** El parser del AWS
-> CLI corta en las llaves y comas del JSON y falla con
-> `Error parsing parameter '--user-attributes': Expected: '=', received: '"'`. Hay que pasar
-> `--user-attributes` como **lista JSON**:
-
-```bash
-POOL_ID=us-east-1_D5LYBnwE9
-EMAIL=persona@tekiio.com
-ORG_ID=455de1e7-eca1-41a6-8467-9086e1dae138
-PROJECT_ID=0a258514-bc4c-46f0-bee0-23e3b6d82755
-
-aws cognito-idp admin-create-user --user-pool-id "$POOL_ID" --username "$EMAIL" \
-  --user-attributes "[
-    {\"Name\":\"email\",\"Value\":\"$EMAIL\"},
-    {\"Name\":\"email_verified\",\"Value\":\"true\"},
-    {\"Name\":\"custom:org_id\",\"Value\":\"$ORG_ID\"},
-    {\"Name\":\"custom:project_ids\",\"Value\":\"$PROJECT_ID\"},
-    {\"Name\":\"custom:roles_json\",\"Value\":\"{\\\"$PROJECT_ID\\\":\\\"viewer\\\"}\"}
-  ]" \
-  --desired-delivery-mediums EMAIL
-```
-
-Si el escapado anidado te resulta frágil (lo es), usá el script de la Opción A: hace lo mismo con
-`jq` y sin comillas a mano.
-
-**Flujo de invitación:** Cognito envía un email con password temporal → en el primer login (hosted
-UI) el usuario setea su propia contraseña (mín. 12 chars, mayús/minús/número/símbolo) → obtiene un
-ID token con los claims → ya puede consultar el chat.
+> **`scripts/provision_cognito_users.sh` sigue en el repo pero es SOLO el camino de
+> rollback a Cognito** (junto con el bloque comentado de `values-dev.yaml`) — no es parte
+> del flujo de alta actual. No usarlo salvo que se esté revirtiendo el IdP.
 
 ---
 
-## 5. Cambiar el rol de un usuario
+## 5. Cambiar el rol de un usuario / revocar acceso
 
-Misma trampa de escapado que en la Opción B — `--user-attributes` como lista JSON:
+**No hay endpoint todavía** para modificar el rol de un usuario existente ni para
+suspenderlo — es un hueco conocido, análogo al "relevamiento de roles" que ya figuraba
+pendiente en la versión Cognito de este doc (§7). Hoy se hace por SQL directo contra
+`role_grants` (rol) o `users.status`/`tokens_valid_from` (revocación), con el mismo cuidado
+de RLS que cualquier operación admin (setear el GUC de tenant antes de escribir).
 
-```bash
-aws cognito-idp admin-update-user-attributes --user-pool-id "$POOL_ID" --username "$EMAIL" \
-  --user-attributes "[{\"Name\":\"custom:roles_json\",\"Value\":\"{\\\"$PROJECT_ID\\\":\\\"analyst\\\"}\"}]"
-```
-
-El mismo comando sirve para **reparar un usuario sin atributos** (el que queda en bucle de login):
-agregale los tres en una sola llamada.
-
-> El rol viaja en el token, que se acuña al loguear. El cambio toma efecto cuando el usuario
-> **re-loguea** (o su token se refresca). No es instantáneo sobre un token ya emitido.
+> El rol/estado se lee de Postgres **en cada request** (§1/§3) — a diferencia del modelo
+> Cognito, un cambio toma efecto **inmediato**, no en el próximo re-login.
 
 ---
 
 ## 6. Postura de red / acceso
 
-- **Sin filtro de IP** (`albInboundCidrs=0.0.0.0/0`): Tekiio accede desde ubicaciones variables;
-  un allowlist de IPs estáticas para un equipo distribuido es inmantenible. **El gate real es
-  Cognito** (identidad) + RBAC + RLS. El ALB solo expone el SPA (JS público) y el api (401 sin
-  token válido); el login pasa por el dominio de Cognito, no por el ALB.
+- **Sin filtro de IP** (`albInboundCidrs=0.0.0.0/0`): Tekiio accede desde ubicaciones
+  variables; un allowlist de IPs estáticas para un equipo distribuido es inmantenible.
+  **El gate real es el IdP** (Google + el check de dominio `hd`) + RBAC + RLS. El ALB solo
+  expone el SPA (JS público) y el api (401 sin token válido); el login pasa por Google, no
+  por el ALB.
 - **Para restringir por red** (oficina/VPN): poné el CIDR en el anchor `albInboundCidrs` de
   [`charts/mobeats-kb/values-dev.yaml`](../../charts/mobeats-kb/values-dev.yaml).
-- **Para PROD**: sumar **WAF** (rate limiting + reglas managed) como control de red flexible, en
-  vez de IPs estáticas.
+- **Para PROD**: sumar **WAF** (rate limiting + reglas managed) como control de red flexible,
+  en vez de IPs estáticas.
 
 ---
 
 ## 7. Decisiones y pendientes
 
-- ✅ Usuarios **individuales** (no un password compartido): auditoría por persona (`sub`),
-  RBAC/RLS intactos, rotación por usuario, y refinar roles después sin migrar cuentas.
-- ✅ Rol genérico **`viewer`** para el acceso inicial de Tekiio (solo consultar el chat).
+- ✅ Usuarios **individuales** (no un password compartido): auditoría por persona (`sub` de
+  Google), RBAC/RLS intactos, rotación por usuario, y refinar roles después sin migrar
+  cuentas.
+- ✅ **Google Workspace** como IdP de dev/prod (ADR-038), self-service para
+  `tekiio.com.ar`/`tekiio.com` con rol `viewer` de alcance org.
+- ✅ Revocación por `users.status`/`tokens_valid_from`, verificada en cada request — la
+  blacklist Valkey/`jti` de Cognito quedó retirada (Google no emite `jti` estable).
+- ⏳ **Endpoint para cambiar rol / revocar un usuario existente** (§5) — hoy es SQL manual.
 - ⏳ **Relevamiento de roles y permisos**: definir qué personas necesitan `analyst`/`qa`/
-  `project_manager`, y si hacen falta más projects/orgs. Al refinar, actualizar el `roles_json`
-  de cada usuario (§5) — sin cambios de código (el RBAC ya soporta los 5 roles).
-- ⏳ **MFA**: el pool lo soporta (`mfa_configuration`); evaluar activarlo para prod.
+  `project_manager`, y si hacen falta más colecciones/orgs.
+- ⏳ **Modelo de sensibilidad de colecciones**: el grant `org`-scoped del self-service se
+  expande a TODA colección de la org, incluidas las futuras — debe aterrizar antes de
+  ingestar contenido restringido (`infra/secrets/README.md` §7).
+- ⏳ **MFA**: ya no es config de esta app — depende de la política del **Google Workspace**
+  admin de Tekiio (Cognito's `mfa_configuration` no tiene equivalente acá).
 
 ---
 
 ## Referencias
 
-- Pre-Token Lambda: [`infra/terraform/modules/cognito/lambda/pretoken.py`](../../infra/terraform/modules/cognito/lambda/pretoken.py)
-- RBAC: [`apps/backend/src/mobeats_kb/application/services/rbac.py`](../../apps/backend/src/mobeats_kb/application/services/rbac.py)
-- User pool (Terraform): [`infra/terraform/modules/cognito/main.tf`](../../infra/terraform/modules/cognito/main.tf)
-- Script de alta: [`scripts/provision_cognito_users.sh`](../../scripts/provision_cognito_users.sh)
-- Arquitectura AWS: [`docs/architecture/aws-architecture-dev.md`](../architecture/aws-architecture-dev.md)
-- ADR-018 (Cognito/Keycloak), ADR-032 (OIDC PKCE token en memoria), ADR-002 (blacklist JWT)
+- ADR-038 (Google IdP + revocación por estado, supersede ADR-002): [`docs/adr/ADR-038-google-idp-and-revocation-by-user-status.md`](../adr/ADR-038-google-idp-and-revocation-by-user-status.md)
+- Settings (issuer/hd/session token): [`apps/backend/src/mobeats_kb/api/settings.py`](../../apps/backend/src/mobeats_kb/api/settings.py)
+- Exchange + resolución + emisión de sesión: [`apps/backend/src/mobeats_kb/api/routers/auth.py`](../../apps/backend/src/mobeats_kb/api/routers/auth.py)
+- Resolución de identidad (2 pasos): [`infrastructure/persistence/postgres/identity_adapter.py`](../../apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/identity_adapter.py)
+- Alta de usuarios: [`apps/backend/src/mobeats_kb/api/routers/users.py`](../../apps/backend/src/mobeats_kb/api/routers/users.py)
+- RBAC: [`application/services/rbac.py`](../../apps/backend/src/mobeats_kb/application/services/rbac.py)
+- Capabilities normativas: `openspec/specs/identity-provisioning/spec.md`, `openspec/specs/jwt-middleware/spec.md`, `openspec/specs/jwt-revocation/spec.md` (retirada — registro histórico), `openspec/specs/rbac-authorization/spec.md`
+- Rollback a Cognito (NO usar salvo revert): [`scripts/provision_cognito_users.sh`](../../scripts/provision_cognito_users.sh), bloque comentado en [`charts/mobeats-kb/values-dev.yaml`](../../charts/mobeats-kb/values-dev.yaml)

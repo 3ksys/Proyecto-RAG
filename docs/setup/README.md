@@ -7,7 +7,15 @@ Este directorio contiene las guías de setup del entorno de desarrollo y CI.
 | Archivo | Descripción |
 |---------|-------------|
 | `local-k8s.md` | Setup del cluster Kubernetes local con Docker Desktop + Lens (Fase 4 de B0) |
+| `local-run-backend.md` | Correr el backend local (`uvicorn`) contra data-services en K8s, sin buildear imágenes (Path A) |
+| `local-k8s-demo-frontend.md` | Demo local con frontend + api + worker corriendo DENTRO del cluster (Path B), login OIDC vía Keycloak |
+| `local-demo-runbook.md` | Operación de la demo local día a día (prender/apagar/ingestar sin perder datos) |
+| `auth-access.md` | Modelo de identidad y permisos del RAG en AWS (dev) — IdP Google Workspace, RLS + RBAC |
+| `b8-pre-deploy-checklist.md` | B8 — checklist de pre-deploy a AWS vía Terraform (histórico, gates ya cerrados) |
+| `b8-app-deploy-plan.md` | B8 — plan de ejecución del deploy de la app sobre la infra AWS (fases B–F) |
+| `b8-deploy-runbook.md` | B8 — runbook operativo del deploy en AWS/dev (vivo; incluye rotación de secrets) |
 
 ## Referencias
 
 - `docs/adr/ADR-015-local-k8s-docker-desktop-lens.md`
+- `docs/adr/ADR-038-google-idp-and-revocation-by-user-status.md`

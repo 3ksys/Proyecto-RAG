@@ -75,7 +75,7 @@ Instalar (job CI con `helm`), **en orden**:
 - `externalPostgres.host` = `data_rds_host`; `externalRedis.host` = `data_elasticache_endpoint`
 - `externalOpenSearch.host` = `data_opensearch_endpoint` + `OPENSEARCH_USE_SSL=true` / `AUTH_MODE=sigv4` / `AWS_REGION=us-east-1`
 - `externalS3.bucket` = `data_s3_bucket` (**omitir** `STORAGE_ACCESS_KEY/SECRET` → IRSA)
-- `auth.issuer/jwksUri/audience` = `cognito_*`
+- `auth.issuer/jwksUri/audience/googleWorkspaceHd` = valores de **Google Workspace** (`accounts.google.com` + Client ID + dominios aceptados) — **corrección (2026-09-02, ADR-038): NO `cognito_*`.** Cognito quedó retirado como IdP; Terraform sigue creándolo solo como rollback (ver `values-dev.yaml`, bloque comentado).
 - `image.repository` = `ecr_image_repository_prefix`
 - `LLM_PROVIDER=bedrock` + `BEDROCK_MODEL_ID=anthropic.claude-sonnet-4-6` (model access ✅; 4.x puede requerir el inference profile `us.anthropic.claude-sonnet-4-6`)
 - `keycloak.enabled=false`, `ollama.enabled=false` + `EMBEDDING_PROVIDER=bedrock` (+ opcional `bedrock_embedding_model`; embeddings por Bedrock, **sin** `OLLAMA_BASE_URL`)
@@ -83,7 +83,9 @@ Instalar (job CI con `helm`), **en orden**:
 `helm upgrade --install mobeats-kb ./charts/mobeats-kb -f values-dev.yaml -n mobeats-kb-dev` → pods Running.
 
 ### 🅕 Fase F — DNS + verificación · *Fede + vos*
-- **Route53**: A/ALIAS al hostname del ALB. Depende del **dominio dev** (#17 → `callback_urls` de Cognito).
+- **Route53**: A/ALIAS al hostname del ALB. Depende del **dominio dev** (#17 → registrar el
+  redirect URI en el **cliente OAuth de Google** — consola de Google Cloud, NO Terraform.
+  `callback_urls` de Cognito solo importa para el rollback).
 - **Reloader** (stakater): reinicia pods al rotar la password de RDS (cada 7 días, #15).
 - **Smoke:** `GET /health` (200) + `POST /query` (RAG end-to-end).
 
@@ -109,7 +111,8 @@ Tags subnets (P1, Fede) · ejecutar los jobs/helm en AWS (CI con OIDC) · `terra
 2. **LLM de chat: ✅ RESUELTO** → `anthropic.claude-sonnet-4-6` (ver Decisiones resueltas #3; GLM/Z.ai a evaluar
    en próximas releases). Queda solo el prerequisito operativo: **habilitar el model access de Claude en Bedrock**
    (consola → Bedrock → Model access), sino `InvokeModel` da `AccessDenied`. — *Vos/Fede*
-3. **Dominio de dev** para el frontend + `callback_urls` de Cognito (#17).
+3. **Dominio de dev** para el frontend + registrar su redirect URI en el cliente OAuth de
+   Google (#17; `callback_urls` de Cognito es solo el rollback, no el camino activo).
 4. **Build en CI:** confirmar que el runner ARM64 permite **kaniko** (lo más probable) vs dind.
 
 ---

@@ -6,6 +6,7 @@
 | Fecha | 2026-06-04 |
 | Autores | Equipo Mobeats |
 | Relacionado con | ADR-011, ADR-016, ADR-002 |
+| Enmendado por | `identity-authz-and-areas` / ADR-038 (2026-08-24) — SÓLO las cláusulas que nombran a **Cognito** como IdP de nube y la que justifica `accessTokenLifespan: 900` con la **blacklist Valkey**. La decisión central —Keycloak vía imagen oficial para desarrollo LOCAL— **sigue plenamente vigente**. Ver las notas en §Decisión y §Consecuencias. |
 
 ## Estado: Decidido
 
@@ -36,6 +37,33 @@ Concretamente:
 - **Realm:** `mobeats` por **import declarativo de JSON versionado** en `charts/mobeats-kb/realm/mobeats-realm.json`, montado en el pod vía ConfigMap en `/opt/keycloak/data/import/`. El secret del client confidencial NUNCA se commitea: el JSON usa el placeholder `${KC_API_CLIENT_SECRET}`, que Keycloak resuelve en runtime desde una variable de entorno alimentada por el Secret `mobeats-kb-keycloak-secret`.
 - **Audience canónico:** el `clientId` del client confidencial en el realm JSON, `auth.audience` en los `values`, y el `expected_audience` del `OIDCAuthAdapter` son **todos** `mobeats-backend`, end-to-end. Regla dura: si divergen, los tokens reales se rechazan (R1).
 - **Gating:** `keycloak.enabled: true` en `values-local.yaml`; `false` en `values-local-minimal.yaml` (RAM Windows — R5); `false` en `values-aws.yaml` (en AWS el IdP es Cognito, no Keycloak).
+
+  > **2026-08-24 (`identity-authz-and-areas` / ADR-038):** **Keycloak sigue siendo el IdP de
+  > desarrollo LOCAL y esta decisión NO está superseded.** Verificado hoy:
+  > `charts/mobeats-kb/values-local.yaml:75-76` mantiene `keycloak.enabled: true`, el default de
+  > `oidc_issuer` en `apps/backend/src/mobeats_kb/api/settings.py:74` sigue siendo
+  > `http://mobeats-kb-keycloak:8080/realms/mobeats`, y el chart sigue embarcando
+  > `keycloak-deployment.yaml`, `keycloak-service.yaml`, `keycloak-realm-configmap.yaml` y
+  > `realm/mobeats-realm.json`.
+  >
+  > Lo que cambió es **el IdP de nube, no el local**: donde este ADR dice **Cognito** hay que
+  > leer **Google Workspace**. Cognito fue un IdP intermedio y quedó retirado **como IdP**:
+  > en el chart sobrevive sólo comentado, a propósito, porque es el rollback
+  > (`charts/mobeats-kb/values-dev.yaml:151-157`). **Ojo, el user pool NO está desmantelado:**
+  > `infra/terraform/main.tf:80-87` sigue declarando un `module "cognito"` **activo y sin
+  > comentar**, con sus outputs exportados (`infra/terraform/outputs.tf:59,64,69,99`) y un
+  > script de provisioning vivo (`scripts/provision_cognito_users.sh`). O sea: el plano de
+  > infraestructura todavía crea Cognito aunque ningún código de backend ni de frontend lo
+  > use. Es deuda de infra, no de este ADR, y queda anotada acá sólo para que nadie lea
+  > "Cognito retirado" como "Cognito borrado". El perfil de nube vigente es
+  > `charts/mobeats-kb/values-dev.yaml:85` (`issuer: https://accounts.google.com`), un perfil
+  > que **no existía** cuando se escribió este ADR y que también lleva
+  > `keycloak.enabled: false` (`values-dev.yaml:199-200`). Todas las menciones de Cognito de
+  > este documento —en §Contexto, acá, en `sslRequired`, en §Consecuencias y en la alternativa
+  > del Operator— son **históricas** y se conservan sin editar: son el registro de la
+  > decisión-gate G1 tal como se tomó. La propiedad que las sostenía —"agnóstico al IdP,
+  > el `OIDCAuthAdapter` no cambia, sólo `issuer`/`jwksUri`/`audience` en values"— es
+  > justamente la que hizo posible el swap a Google. Decisión vigente: ADR-038.
 - **Hardening de seguridad del realm (audit Fase 8):**
   - `directAccessGrantsEnabled: false` en AMBOS clients. El Resource Owner Password Credentials grant (ROPC) es un anti-patrón OAuth2 (deprecado en OAuth 2.1: maneja usuario+password directo, sin consentimiento ni MFA) y **no tiene consumidor en el repo** — los tests de B2.7 firman tokens con una clave RSA propia e interceptan el JWKS (`pytest-httpx`), NO usan password grant; el backend-a-sí-mismo usa `client_credentials` (`serviceAccountsEnabled: true`); el login de usuarios va por authorization code flow (`standardFlowEnabled`). Habilitar ROPC sería superficie de fuerza bruta sobre el token endpoint sin caso de uso.
   - `fullScopeAllowed: false` en AMBOS clients (least privilege). Los protocol mappers custom (`org_id`/`project_ids`/`roles_json`/`audience`) están declarados a nivel client y se siguen emitiendo igual — `fullScopeAllowed` solo controla el **role scope mapping** (qué roles realm viajan en el token), no los mappers custom. Reduce el blast radius si un token del client público se filtra (XSS en la SPA).
@@ -54,6 +82,29 @@ Concretamente:
 - (−) El `postInitSQL` corre una sola vez al bootstrap del PGDATA (R-new2): en cluster limpio alcanza, pero si el `Cluster` de B1 ya está bootstrapeado la base `keycloak` debe crearse out-of-band (psql/Job idempotente) o re-bootstrapear el PGDATA local (datos dev descartables). Documentado en `postgres-cluster.yaml`.
 - (−) El `kid`/JWKS de Keycloak rota → el adapter debe manejar rotación (cubierto en el diseño §2.2: cache con refresh ante `kid` desconocido).
 - (decisión) `accessTokenLifespan: 900` (15 min) — borde superior del rango razonable (5–15 min), declarado UNA sola vez a nivel realm (se eliminó el override duplicado `attributes.access.token.lifespan` del client para evitar drift de fuente-de-verdad). La ventana de exposición de un token robado es exactamente este lifespan, PERO la revocación efectiva (logout) NO depende de él: el `OIDCAuthAdapter` consulta la blacklist Valkey fail-closed en cada request (AD-002), así que un token revocado se rechaza al instante. Se mantiene 900 (no 300) porque el `ssoSessionIdleTimeout: 1800` cubre la UX de refresh y la blacklist ya cubre la revocación; es un trade-off consciente, no un descuido.
+
+  > **2026-08-24 (ADR-038) — OJO, la justificación de arriba ya no se sostiene tal cual.**
+  > El texto original se conserva a propósito (es el registro de por qué se eligió 900), pero
+  > **la premisa que lo sostenía desapareció**: ya no hay blacklist Valkey ni consulta
+  > fail-closed en cada request. `BlacklistPort`, `ValkeyBlacklistAdapter`,
+  > `AuthPort.revoke(jti, exp)` y `POST /auth/logout` fueron **eliminados** del código.
+  >
+  > La garantía de revocación **no se perdió, cambió de mecanismo**, y sigue siendo efectiva
+  > en el próximo request: `users.status` y `users.tokens_valid_from` se comparan en
+  > `PostgresIdentityAdapter.resolve`
+  > (`apps/backend/src/mobeats_kb/infrastructure/persistence/postgres/identity_adapter.py:248,270`),
+  > que corre en cada request protegido con **cualquier** IdP — también con el Keycloak local.
+  > El fail-closed también se conserva y cambia de sujeto: antes "si Valkey no responde, 401";
+  > ahora "si Postgres no responde durante la resolución de identidad, 401".
+  >
+  > Consecuencia concreta para quien lea esta línea buscando el estado actual: `900` sigue
+  > siendo el valor del realm local, y sigue siendo defendible — pero **por la revocación en
+  > Postgres, no por una blacklist que ya no existe**. Lo que SÍ se perdió es la granularidad
+  > "revocar exactamente este token": `tokens_valid_from` invalida todos los tokens emitidos
+  > antes de ese instante. Y el logout del propio usuario dejó de tener efecto server-side
+  > inmediato (es client-side only), así que en la ventana de estos 900 segundos un token
+  > robado antes del logout sigue siendo válido salvo que un admin intervenga. Ver
+  > §Consecuencias de ADR-038, que documenta ese tradeoff explícitamente.
 
 ## Alternativas descartadas
 

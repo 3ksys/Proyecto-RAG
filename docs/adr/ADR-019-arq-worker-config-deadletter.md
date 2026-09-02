@@ -63,6 +63,11 @@ re-lanza la excepción original al wrapper de dead-letter.
 - **Worker multi-tenant-safe sin estado global:** el GUC se setea por transacción desde el
   payload; no hay variable global de tenant compartida entre jobs.
 - **Un servicio menos:** el broker es el mismo Valkey de la blacklist JWT (ADR-002/ADR-016).
+
+  > **2026-08-24 (ADR-038):** la **blacklist JWT** citada acá ya no existe (retirada: Google no
+  > emite `jti`). El argumento **sigue en pie** por el otro consumidor — el mismo Valkey sirve al
+  > broker de Arq y al cache. La decisión de este ADR no se toca; sólo la referencia cruzada
+  > quedó histórica.
 - **Deuda documentada (no bloqueante):**
   - El retorno del worker reporta `chunks_count=0` aunque persista N (telemetría mentirosa; no
     afecta la persistencia — los chunks existen). A exponer el count real o quitar el campo.

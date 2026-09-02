@@ -31,7 +31,14 @@ Esta capability establece la base de la auto-instrumentacion observable. Los tes
 - Usar `InMemorySpanExporter` con `SimpleSpanProcessor` (sincrono) en lugar de `BatchSpanProcessor` (asincrono) para que los asserts sean inmediatos sin esperar flush.
 - Monkeypatchear el `OTLPSpanExporter` real para que el test no necesite un collector corriendo: se reemplaza con el `InMemorySpanExporter` a nivel de fixture.
 - El fixture `span_exporter` setea el `TracerProvider` global + `yield exporter` + `exporter.clear()` al teardown. Critico: resetear `telemetry._CONFIGURED = False` y `trace.set_tracer_provider(ProxyTracerProvider())` entre tests para evitar contaminacion de estado global.
-- Los tests de auto-instrumentacion de DB/Redis/httpx/OpenSearch son de integracion: levantan la app con `OTEL_ENABLED=true` contra testcontainers reales (Postgres + OpenSearch) y assertan la presencia de spans hijos en `exporter.get_finished_spans()`.
+- Los tests de auto-instrumentacion de DB/Redis/httpx/OpenSearch **eran** el plan de arriba —
+  levantar la app con `OTEL_ENABLED=true` contra testcontainers reales (Postgres + OpenSearch) y
+  assertar spans hijos en `exporter.get_finished_spans()` — y **nunca se escribieron así**. Lo que
+  quedó en `tests/integration/observability/` fueron seis tests que creaban a mano el span que
+  después asertaban; ver la nota de reconciliación (b) al pie para el estado real, test por test.
+  Lo único que hoy verifica auto-instrumentación real en el camino HTTP es
+  `test_real_request_produces_auto_instrumented_http_root_with_children`, y sólo la propiedad de
+  forma (span HTTP raíz + hijos trazables), sobre `GET /health`.
 - Test de pureza (frontera — AD-B7-3): `tests/unit/test_otel_purity.py` recorre via AST-walk los modulos de `mobeats_kb.rag`, `mobeats_kb.application`, `mobeats_kb.ports` y `mobeats_kb.domain` y asserta que ninguno importa `opentelemetry.sdk` ni `opentelemetry.exporter` (permitiendo `opentelemetry.trace` / `opentelemetry.context`). Enforcement real en CI (parte de la suite Strict TDD). El boundary se expresa EXACTO con este test porque import-linter no puede (ver Requirement `frontera-otel-sdk-boundary-test-de-pureza`). import-linter queda SIN CAMBIOS (sigue cubriendo vendor SDKs top-level: anthropic/sqlalchemy/jose/etc.).
 
 Runner:
@@ -55,7 +62,7 @@ uv run lint-imports
 3. `HTTPXClientInstrumentor().instrument()` — cubre los embeddings Ollama en `ollama_adapter.py`.
 4. `OpenSearchInstrumentor().instrument()` — cubre `AsyncOpenSearch` en `opensearch_adapter.py`.
 
-**(Previamente el punto 1 decia `SQLAlchemyInstrumentor().instrument(engine=get_engine().sync_engine)` — "cubre TODAS las queries". Esa afirmacion dejo de ser cierta cuando identity-authz-and-areas agrego un SEGUNDO engine: el paso (A) de la resolucion de identidad — una query sobre `users` que corre en TODOS los requests protegidos — no emitia ningun span. El punto 2 citaba ademas `ValkeyBlacklistAdapter`, retirado por §5; ver el requirement `redis-instrumentor-cubre-blacklist-y-pool-arq` de abajo, que lo amenda por separado.)**
+**(Previamente el punto 1 decia `SQLAlchemyInstrumentor().instrument(engine=get_engine().sync_engine)` — "cubre TODAS las queries". Esa afirmacion dejo de ser cierta cuando identity-authz-and-areas agrego un SEGUNDO engine: el paso (A) de la resolucion de identidad — una query sobre `users` que corre en TODOS los requests protegidos — no emitia ningun span. El punto 2 citaba ademas `ValkeyBlacklistAdapter`, retirado por §5; ver el requirement `redis-instrumentor-cubre-el-pool-arq` de abajo, que lo amenda por separado — ese requirement se llamaba `redis-instrumentor-cubre-blacklist-y-pool-arq` y el nombre siguió nombrando la blacklist un ciclo entero después de que su propio cuerpo documentara que la blacklist se había retirado.)**
 
 MUST llamarse UNICAMENTE dentro del guard `with _LOCK: if not _CONFIGURED:` de `configure_otel()`, DESPUES de que `trace.set_tracer_provider(provider)` ya fue llamado. MUST NOT instalarse si `settings.otel_enabled` es `False`. MUST NOT instalar `opentelemetry-instrumentation-asyncpg` (AD-B7-5 — causa doble conteo R5 porque todas las queries pasan por `async_sessionmaker`).
 
@@ -132,18 +139,34 @@ MUST NOT instrumentar asyncpg directamente (AD-B7-5). El acceso crudo a la conex
 - **WHEN** `POST /query` es invocado con un payload valido `{ project_id, question }`
 - **THEN** `exporter.get_finished_spans()` contiene al menos un span cuyo `name` comienza con `SELECT` o `INSERT` (span SQLAlchemy) o cuyo `attributes["db.system"] == "postgresql"`
 - **AND** ese span tiene un `parent_id` (no es root) — esta anidado bajo el span HTTP de FastAPI
-- _Verificacion pytest:_ `test_sqlalchemy_span_appears_as_child_under_http_root` (integracion)
+- _Verificacion pytest:_ **SIN VERIFICAR.** Este scenario citaba
+  `test_sqlalchemy_span_appears_as_child_under_http_root`, que nunca invocó `POST /query` ni
+  levantó el testcontainer de Postgres que el GIVEN exige: creaba a mano un span con
+  `db.system=postgresql` y después lo asertaba, así que pasaba idéntico con
+  `SQLAlchemyInstrumentor` desinstalado. Renombrado a
+  `test_exporter_captures_db_system_postgresql_attribute_smoke` — que es lo que siempre fue,
+  un smoke test del exporter.
+  Lo que SÍ está verificado: que **los dos** engines reciben el instrumentor, en
+  `tests/unit/observability/test_auto_instrumentation.py::test_install_auto_instrumentation_calls_all_four_instrumentors`
+  (compara los engines RECIBIDOS, no un `call_count`). Falta el anidamiento real de un span
+  SQL bajo el span HTTP, que necesita Postgres vivo.
 
 #### Scenario: el span SQLAlchemy contiene el atributo db.system
 
 - **GIVEN** mismas condiciones que el scenario anterior
 - **WHEN** `POST /query` ejecuta queries SQL
 - **THEN** existe al menos un span con `attributes["db.system"] == "postgresql"` en `get_finished_spans()`
-- _Verificacion pytest:_ `test_sqlalchemy_span_has_db_system_attribute` (integracion)
+- _Verificacion pytest:_ **SIN VERIFICAR**, y el scenario es redundante: su THEN es un
+  subconjunto del anterior, que ya exige `db.system == "postgresql"`. Lo citaba
+  `test_sqlalchemy_span_has_db_system_attribute`, estrictamente más débil que el otro test
+  sintético — el mismo atributo puesto a mano, sin chequear nombre de span ni statement — y
+  por eso fusionado dentro de `test_exporter_captures_db_system_postgresql_attribute_smoke`.
+  Dos citas a dos tests sintéticos parecían dos verificaciones independientes; no había
+  ninguna.
 
 ---
 
-### Requirement: redis-instrumentor-cubre-blacklist-y-pool-arq
+### Requirement: redis-instrumentor-cubre-el-pool-arq
 
 `RedisInstrumentor` MUST instalarse de forma global (sin engine especifico — instrumenta todas las conexiones Redis del proceso). Esto cubre:
 
@@ -157,6 +180,15 @@ request autenticado. Esa blacklist fue retirada por identity-authz-and-areas §5
 el instrumentor de SQLAlchemy, no por este). El único consumidor real de Redis que queda es el pool
 de arq — el nombre y el escenario de abajo se reescriben contra él.)**
 
+**(Nombre del requirement corregido: era `redis-instrumentor-cubre-blacklist-y-pool-arq`. El cuerpo
+documentaba desde el ciclo anterior que la blacklist estaba retirada, pero el NOMBRE seguía
+nombrándola, así que cualquier búsqueda por "blacklist" seguía cayendo acá. Antes de renombrar se
+grepeó el nombre viejo en todo el repo: aparecía sólo en este archivo y en el docstring de
+`tests/integration/observability/test_e2e_auto_instrumentation.py`, ambos actualizados; ningún test
+lo cita como identificador, así que el rename no deja citas colgando. Las copias en
+`openspec/changes/archive/` conservan el nombre viejo a propósito — son el registro histórico del
+ciclo en que se escribió.)**
+
 #### Scenario: un job arq encolado genera un span Redis hijo bajo el span del job
 
 - **GIVEN** `OTEL_ENABLED=true` con `InMemorySpanExporter`
@@ -165,8 +197,16 @@ de arq — el nombre y el escenario de abajo se reescriben contra él.)**
 - **WHEN** un job arq es encolado (`arq.enqueue_job`)
 - **THEN** `exporter.get_finished_spans()` contiene al menos un span con `attributes["db.system"] == "redis"`
 - **AND** ese span tiene `parent_id != None` (anidado — no es root)
-- _Verificacion pytest:_ `test_redis_span_appears_as_child_for_arq_pool_operation` (integracion) —
-  renombrado desde `test_redis_span_appears_as_child_for_blacklist_check`
+- _Verificacion pytest:_ **SIN VERIFICAR.** Lo citaba
+  `test_redis_span_appears_as_child_for_arq_pool_operation` (que a su vez venía renombrado
+  desde `test_redis_span_appears_as_child_for_blacklist_check`), y ese test NO encola ningún
+  job: abría un span manual cuyo NOMBRE era el string `"arq.enqueue_job"` y le seteaba
+  `db.system=redis` a mano. El WHEN de este scenario — "un job arq es encolado" — nunca
+  ocurría, ni con `RedisInstrumentor` desinstalado cambiaba el resultado. Renombrado a
+  `test_exporter_captures_nested_redis_span_smoke`.
+  Ojo con la diferencia respecto del scenario de abajo: ése verifica un job **ejecutado**
+  (vía `_make_job_wrapper`, código de producción) y sí está verificado de verdad. **Encolar**
+  sigue sin cobertura y necesita un Redis vivo.
 
 #### Scenario: el span arq job tiene spans Redis hijos para operaciones de cola
 
@@ -199,7 +239,16 @@ Cada llamada HTTP saliente a Ollama DEBE generar un span hijo con `attributes["h
 - **THEN** `exporter.get_finished_spans()` contiene al menos un span con `attributes["http.method"] == "POST"`
 - **AND** ese span tiene `parent_id != None` (anidado — no es root)
 - **AND** `attributes["http.url"]` contiene la URL del endpoint Ollama embeddings
-- _Verificacion pytest:_ `test_httpx_span_appears_for_ollama_embeddings_call` (integracion)
+- _Verificacion pytest:_ **SIN VERIFICAR.** Lo citaba
+  `test_httpx_span_appears_for_ollama_embeddings_call`, que no hace ninguna llamada httpx:
+  setea `http.method=POST` y `http.url` a mano sobre un span propio y después los asserta.
+  Renombrado a `test_exporter_captures_nested_httpx_span_smoke`.
+  Verificarlo de verdad exige un servidor HTTP escuchando, y no alcanza con el test client:
+  `HTTPXClientInstrumentor` parchea `httpx.HTTPTransport.handle_request`, mientras el
+  `TestClient` de Starlette usa su propio transport, así que un request del test client no
+  produce span de cliente httpx (medido).
+  Que el instrumentor se instale está verificado en el unit test citado en el requirement
+  `instrumentors-se-instalan-una-unica-vez-tras-el-provider`.
 
 ---
 
@@ -217,7 +266,15 @@ Cada operacion OpenSearch DEBE generar un span hijo con `attributes["db.system"]
 - **WHEN** `POST /query` es invocado (que en el nodo `retriever` ejecuta la busqueda BM25 via `opensearch_adapter`)
 - **THEN** `exporter.get_finished_spans()` contiene al menos un span con `attributes["db.system"] == "elasticsearch"` (o `"opensearch"` segun la version del instrumentor)
 - **AND** ese span tiene `parent_id != None` (anidado — no es root)
-- _Verificacion pytest:_ `test_opensearch_span_appears_for_lexical_search` (integracion)
+- _Verificacion pytest:_ **SIN VERIFICAR — diferido y DECLARADO.**
+  `test_opensearch_span_appears_for_lexical_search` existe pero está marcado
+  `@pytest.mark.skip` (declaración de autor, NO un salteo por infraestructura ausente, así
+  que el gate de cobertura de integración lo cuenta como exclusión explícita — ver
+  `tests/support/integration_gate.py`). Su body original era sintético y contaba una historia
+  falsa: simulaba una auto-instrumentación que no existe.
+  **Además este THEN no lo puede cumplir la solución que se embarcó**: el atributo que exige es
+  `db.system == "elasticsearch"`, y lo que se instala es `aiohttp-client`, que emite atributos
+  HTTP, no de base de datos. Ver la nota de reconciliación al pie y el punto abierto que dejó.
 
 ---
 
@@ -340,14 +397,40 @@ MUST verificar que los spans auto-instrumentados tienen `parent_id != None` y qu
 - **AND** existe al menos un span con `attributes["db.system"] == "redis"` y `parent_id != None`
 - **AND** existe al menos un span con `attributes["http.method"] == "POST"` (httpx Ollama) y `parent_id != None`
 - **AND** existe al menos un span con `attributes["db.system"]` en `{"elasticsearch", "opensearch"}` y `parent_id != None`
-- _Verificacion pytest:_ `test_e2e_post_query_generates_http_root_with_auto_instrumented_children` (integracion — gate F1)
+- _Verificacion pytest:_ **PARCIAL.**
+  `test_real_request_produces_auto_instrumented_http_root_with_children` (integracion) cubre la
+  propiedad de FORMA con auto-instrumentación REAL: levanta la app SIN patchear
+  `_install_auto_instrumentation`, emite un request real, y asserta que el span HTTP de
+  `FastAPIInstrumentor` es raíz (`parent is None`, `kind == SERVER`) y que todo span de esa traza
+  es trazable hasta él. El test no crea ningún span. Evidencia de que puede fallar: quitando
+  `FastAPIInstrumentor.instrument_app(app)` de `configure_otel`, el test se pone rojo mientras los
+  cinco smoke tests del mismo archivo siguen verdes.
+  **Lo que NO cubre:** corre sobre `GET /health`, no sobre `POST /query`. Los cuatro THEN de
+  atributos de este scenario — `db.system=postgresql`, `db.system=redis`, `http.method` de httpx y
+  `db.system` de OpenSearch — siguen **SIN VERIFICAR**: necesitan Postgres + OpenSearch + Ollama
+  vivos. Se eligió `/health` porque es el único endpoint que no toca ningún adapter, así que la
+  única causa posible de rojo es que la instrumentación HTTP dejó de emitir la jerarquía.
+  Antes citaba `test_e2e_post_query_generates_http_root_with_auto_instrumented_children`, que jamás
+  emitió un `POST /query`: creaba un span llamado `test.integration.verification` y asertaba ese
+  nombre, más un `assert trace.get_tracer_provider() is not None` que no podía fallar nunca
+  (`get_tracer_provider()` devuelve un `ProxyTracerProvider` cuando no hay ninguno seteado y NUNCA
+  devuelve `None`).
 
 #### Scenario: todos los spans hijos son trazables al span HTTP root
 
 - **GIVEN** las mismas condiciones del scenario anterior
 - **WHEN** `POST /query` genera multiples spans
 - **THEN** para cada span con `parent_id != None`, existe una cadena de parent_id que eventualmente llega a un span con `parent_id == None` (el root)
-- _Verificacion pytest:_ `test_all_spans_traceable_to_http_root` (integracion — gate F1)
+- _Verificacion pytest:_ `test_real_request_produces_auto_instrumented_http_root_with_children`
+  (integracion). La
+  caminata de `parent_id` hasta el root corre sobre los spans que emite `FastAPIInstrumentor`, no
+  sobre un árbol que el test acabe de construir, así que puede fallar.
+  Antes citaba `test_all_spans_traceable_to_http_root`, que armaba a mano tres spans cuyo root se
+  llamaba `root.span` — no había ningún span `http.root` en el archivo — de modo que la caminata
+  terminaba siempre por construcción; encima su assert final (`assert current is not None`) también
+  pasaba si la cadena se cortaba en un span intermedio. Renombrado a
+  `test_exporter_preserves_manual_parent_child_hierarchy_smoke`, y ahora sí asserta contra el root
+  ESPERADO en vez de contra "algo no nulo".
 
 ---
 
@@ -375,7 +458,10 @@ import-linter queda SIN CAMBIOS (sigue cubriendo los vendor SDKs top-level: anth
 - **AND** un nodo real (ej. `apps/backend/src/mobeats_kb/rag/nodes/retriever.py`) que importa `from opentelemetry import trace`
 - **WHEN** `uv run pytest tests/unit/test_otel_purity.py` es ejecutado
 - **THEN** el test pasa (exit code 0) — `opentelemetry.trace` esta en la lista de imports permitidos
-- _Verificacion pytest:_ `test_purity_passes_for_otel_api_in_rag` (gate F2)
+- _Verificacion pytest:_ `test_rag_layers_otel_trace_is_allowed`
+  (`tests/unit/test_otel_purity.py`, gate F2) — **cita corregida (auditoría 2026-09-02):** decía
+  `test_purity_passes_for_otel_api_in_rag`, que no resuelve a ningún test. Acá la propiedad SÍ estaba
+  verificada, sólo bajo otro nombre; se retarguetea a ese, no se declara un hueco que no existe.
 
 #### Scenario: lint-imports-queda-kept-sin-cambios-tras-la-decision-ad-b7-3
 
@@ -383,7 +469,13 @@ import-linter queda SIN CAMBIOS (sigue cubriendo los vendor SDKs top-level: anth
 - **AND** los nodos rag importan `opentelemetry.trace` (AD-B7-1)
 - **WHEN** `uv run lint-imports` es ejecutado
 - **THEN** los 3 contratos quedan KEPT (exit code 0)
-- _Verificacion pytest:_ `test_lint_imports_all_contracts_kept_after_ad_b7_3` (gate F2)
+- _Verificacion:_ **no es un pytest — lo verifica el gate de CI.** `uv run lint-imports` corre en
+  `.gitlab/ci/lint.yml` (y en `task backend:lint`), y un contrato BROKEN devuelve exit != 0, con lo
+  cual el THEN de este scenario es exactamente la condición de éxito del job.
+  **Cita corregida (auditoría 2026-09-02):** decía `test_lint_imports_all_contracts_kept_after_ad_b7_3`,
+  que no resuelve a ningún test y nunca existió. Es el modo de falla conocido del control de citas
+  colgadas: el requirement está bien verificado, pero por un instrumento que NO es un pytest, así
+  que inventar el test para que la cita resuelva habría sido el arreglo equivocado.
 
 ---
 
@@ -402,16 +494,62 @@ y captura todas las llamadas HTTP de OpenSearch. Por lo tanto, `_install_auto_in
 instala **4 instrumentors** (SQLAlchemy, Redis, httpx, aiohttp-client). El requirement
 `opensearch-instrumentor-cubre-async-open-search` queda **RECONCILIADO** con esta solución.
 
+**(a.1) PENDIENTE DE DECISIÓN — el texto normativo nunca se reconcilió con esta nota
+(auditoría 2026-09-02).** "Reconciliado" se declaró acá, al pie y en una sección explícitamente no
+normativa, pero los MUST de arriba siguen pidiendo lo que esta misma nota dice que no existe. Tres
+lugares concretos, todos contradichos por el código que se embarcó
+(`api/telemetry.py::_install_auto_instrumentation`, que instala `AioHttpClientInstrumentor`):
+
+- El requirement `instrumentors-se-instalan-una-unica-vez-tras-el-provider`, punto 4, exige
+  `OpenSearchInstrumentor().instrument()`, y su lista de dependencias exige
+  `opentelemetry-instrumentation-opensearch-py` — el paquete que esta nota documenta como
+  inexistente en PyPI. `pyproject.toml` declara `opentelemetry-instrumentation-aiohttp-client`.
+- El scenario de ese requirement exige que `OpenSearchInstrumentor().instrument` sea llamado
+  exactamente una vez; el unit test que lo verifica mockea `AioHttpClientInstrumentor`.
+- El requirement `opensearch-instrumentor-cubre-async-open-search` exige un span con
+  `attributes["db.system"] == "elasticsearch"`. `aiohttp-client` emite atributos HTTP, no de base
+  de datos, así que ese THEN no es alcanzable con la solución embarcada — no es sólo un nombre
+  desactualizado.
+
+No se reescribieron esos MUST acá porque cambiarlos es una decisión de producto, no una corrección
+de cita: hay que elegir entre (i) reescribir el requirement contra atributos HTTP de aiohttp, que es
+lo que realmente se puede observar, (ii) retirarlo y mover la cobertura de timing de OpenSearch al
+span inline `rag.retriever` de F2, que es donde de hecho está, o (iii) mantenerlo como requirement
+NO satisfecho y declarado. Lo que no puede quedar es un MUST que el código contradice sin que el
+archivo lo diga.
+
 **(b) Tests de integración en `tests/integration/observability/`.**
-Los tests en ese directorio son **exporter-smoke tests**: crean spans sintéticos manualmente
+Los tests en ese directorio eran **exporter-smoke tests**: crean spans sintéticos manualmente
 con `tracer.start_as_current_span(...)` y verifican que el `InMemorySpanExporter` los
 captura. No ejercen instrumentación real end-to-end (que requeriría testcontainers +
 adapters reales activos). El test `test_opensearch_span_appears_for_lexical_search` ha sido
 marcado con `pytest.skip` porque su body original era sintético y transmitía una historia
-incorrecta (simulaba instrumentación automática que no existe). La verificación E2E real de
-auto-instrumentación anidada (un `POST /query` real produciendo spans hijos SQLAlchemy/Redis/
-httpx bajo el span HTTP de FastAPI) se realiza en F2 vía el pipeline RAG real con
-testcontainers.
+incorrecta (simulaba instrumentación automática que no existe).
+
+**(b.1) Esta nota describía el problema y NO alcanzó (auditoría 2026-09-02).** Decía correctamente
+que eran smoke tests, pero era una nota *no normativa* al pie, mientras los scenarios normativos
+seguían citando esos mismos tests como su `_Verificacion pytest:_`. Un lector de un requirement veía
+"verificado"; sólo un lector que llegaba hasta acá veía que no. Lo que se hizo:
+
+1. **La causa raíz estaba en el fixture, no en los tests.** `configured_app` —el único fixture que
+   levanta la app— patcheaba `mobeats_kb.api.telemetry._install_auto_instrumentation`, en un archivo
+   llamado `test_e2e_auto_instrumentation.py`. Ese patch se quitó: se verificó ejecutándolo que la
+   instrumentación real no necesita infraestructura viva (`create_async_engine` es lazy y los otros
+   tres instrumentors son parches globales de librería).
+2. **Los seis tests se renombraron, no se borraron**, a `test_exporter_captures_*_smoke` /
+   `test_exporter_preserves_*_smoke` (dos se fusionaron: uno era estrictamente más débil que el
+   otro). Borrarlos habría dejado los scenarios de esta capability en cero cobertura mientras la
+   spec seguía diciendo "verificado" — cambiar una mentira visible por una invisible.
+3. **Se agregó un test real**: `test_real_request_produces_auto_instrumented_http_root_with_children`
+   emite un request real y asserta la jerarquía que produce `FastAPIInstrumentor`, sin crear ningún
+   span. Contraprueba de que puede fallar: al quitar `FastAPIInstrumentor.instrument_app(app)` de
+   `configure_otel`, ese test se pone rojo y los cinco smoke tests siguen verdes.
+4. **Cada scenario dice ahora si está verificado o no**, en lugar de citar un test que no puede
+   fallar para su propiedad.
+
+Sigue pendiente lo mismo que estaba pendiente: la verificación E2E real de auto-instrumentación
+anidada (un `POST /query` real produciendo spans hijos SQLAlchemy/Redis/httpx bajo el span HTTP de
+FastAPI), que necesita el pipeline RAG real con testcontainers.
 
 ---
 

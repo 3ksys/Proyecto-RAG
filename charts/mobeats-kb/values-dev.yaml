@@ -97,11 +97,16 @@ auth:
   # es una LISTA separada por comas de dominios aceptados, un string que Google nunca
   # emite. Settings.google_workspace_hds la parsea, filtra blancos, y exige membership
   # exacto contra cada entrada (nunca por sufijo); el `hd` de un token es UNA de ellas.
-  # OJO con el estado de verificación, porque NO es igual para las dos entradas:
-  # "tekiio.com.ar" tiene un login real exitoso; "tekiio.com" solo tiene un RECHAZO real
-  # observado — es el que motivó este cambio y su admisión sigue SIN verificar en dev.
-  # El paso que la verifica está en `openspec/changes/multi-domain-workspace-access/
-  # deploy-verification.md`, y hasta que corra, "andaba antes" es lo único probado.
+  # LAS DOS ENTRADAS ESTÁN VERIFICADAS con un login real en dev (2026-09-02).
+  # "tekiio.com" era la que faltaba: es la que motivó este cambio, y su admisión quedó
+  # confirmada con `prueba.mobeats@tekiio.com`. En ese mismo login se ejercitó por PRIMERA
+  # VEZ el auto-aprovisionamiento, con `granted_via='self_service'` confirmado en la base.
+  # Evidencia y procedimiento: `openspec/changes/archive/multi-domain-workspace-access/
+  # deploy-verification.md` §EJECUTADO.
+  #
+  # (Corregido el 2026-09-02: esta nota decía "sigue SIN verificar" y apuntaba a la ruta
+  # pre-archivado. Las dos cosas quedaron falsas el MISMO DÍA en que se escribieron: la
+  # primera por el login, la segunda por el `git mv` al archivo.)
   # Formato completo, los dos modos de falla silenciosos, y el log de arranque que los
   # detecta: `charts/mobeats-kb/templates/configmaps.yaml` (GOOGLE_WORKSPACE_HD).
   googleWorkspaceHd: "tekiio.com.ar,tekiio.com"

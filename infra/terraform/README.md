@@ -30,18 +30,18 @@ infra/terraform/                  # raíz del stack (un solo stack, entornos por
 ├── providers.tf                  # provider aws (region + default_tags)
 ├── variables.tf                  # project · environment · kubernetes_version · …
 ├── remote-state.tf               # consume la VPC de Tekiio (terraform_remote_state, read-only) + locals
-├── main.tf                       # (⏳) composición de los módulos
-├── outputs.tf                    # (⏳) endpoints → values-<env>.yaml de Helm
+├── main.tf                       # composición de los módulos
+├── outputs.tf                    # endpoints → values-<env>.yaml de Helm
 ├── envs/
 │   ├── dev.tfvars            # valores de dev
-│   └── prod.tfvars               # (⏳)
+│   └── prod.tfvars               # (⏳) todavía no existe — solo hay workspace `dev`
 └── modules/
-    ├── registry/                 # (⏳) ECR — autónomo, no depende de la red
-    ├── security/                 # (⏳) Security Groups propios (NO crea VPC)
-    ├── eks/                      # (⏳) cluster + node group CPU app + OIDC/IRSA (embeddings por Bedrock, sin node group Ollama)
-    ├── data/                     # (⏳) RDS pgvector · ElastiCache · OpenSearch · S3
-    ├── cognito/                  # (⏳) user pool + app client
-    └── iam/                      # (⏳) IRSA: S3 · Bedrock · External Secrets · ALB Controller
+    ├── registry/                 # ECR — autónomo, no depende de la red
+    ├── security/                 # Security Groups propios (NO crea VPC)
+    ├── eks/                      # cluster + node group CPU app + OIDC/IRSA (embeddings por Bedrock, sin node group Ollama)
+    ├── data/                     # RDS pgvector · ElastiCache · OpenSearch · S3
+    ├── cognito/                  # user pool + app client — provisionado como rollback; el IdP activo en `dev` es Google Workspace (ver `infra/secrets/README.md` §6.3/§7)
+    └── iam/                      # IRSA: S3 · Bedrock · External Secrets · ALB Controller
 ```
 
 ## 3. Convención (alineada a Tekiio — ver ADR-037)

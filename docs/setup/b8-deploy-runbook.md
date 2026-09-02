@@ -28,8 +28,14 @@ Prerequisitos: trust del rol ampliado a `mobeatsproducts/ai-knowledgebase/*` + v
 | `ecr_image_repository_prefix` | `image.repository` del chart (Fase B/E) |
 | `eks_cluster_name` | `update-kubeconfig` (Fase C) |
 | `data_rds_host` / `data_elasticache_endpoint` / `data_opensearch_endpoint` / `data_s3_bucket` | endpoints para `values-dev` (Fase E) |
-| `cognito_issuer` / `cognito_jwks_uri` / `cognito_audience` | bloque `auth` (Fase E) |
+| `cognito_issuer` / `cognito_jwks_uri` / `cognito_audience` | **RETIRADO del bloque `auth` de Fase E** (ver nota abajo) — Terraform sigue creando el user pool (rollback), pero el chart ya no lo consume |
 | `iam_backend_role_arn` / `iam_external_secrets_role_arn` | anotar los SA (Fase D) |
+
+> **Corrección (2026-09-02, ADR-038): el IdP de `auth` YA NO es Cognito, es Google
+> Workspace.** Terraform sigue provisionando el user pool de Cognito (línea de arriba) —
+> se conserva como plan de rollback, ver el bloque comentado en `values-dev.yaml` — pero
+> el bloque `auth` de la Fase E se puebla con los valores de Google (`accounts.google.com`
+> + `GOOGLE_WORKSPACE_HD`), no con `cognito_*`. Ver `docs/setup/auth-access.md`.
 
 > ⚠️ Si el `check` de "2 AZ distintas" aborta el plan → las subnets de `vpcs` no están en 2 AZ (volver a Fede, checklist #7).
 
@@ -89,11 +95,11 @@ Crear **`values-dev.yaml`** con los outputs de la Fase A:
 | `externalRedis.host` / `.port` | `<data_elasticache_endpoint>` / `6379` |
 | `externalOpenSearch.host` + `OPENSEARCH_USE_SSL=true` / `OPENSEARCH_AUTH_MODE=sigv4` / `OPENSEARCH_AWS_REGION=us-east-1` | `<data_opensearch_endpoint>` |
 | `externalS3.bucket` (**OMITIR** `STORAGE_ACCESS_KEY/SECRET` → IRSA) | `<data_s3_bucket>` |
-| `auth.issuer` / `.jwksUri` / `.audience` | `<cognito_issuer>` / `<cognito_jwks_uri>` / `<cognito_audience>` |
+| `auth.issuer` / `.jwksUri` / `.audience` / `.googleWorkspaceHd` | `https://accounts.google.com` / `https://www.googleapis.com/oauth2/v3/certs` / Client ID de Google / dominios Workspace aceptados (CSV) — **NO** `cognito_*` (retirado, ADR-038) |
 | `image.repository` | `<ecr_image_repository_prefix>` |
 | `LLM_PROVIDER` + `BEDROCK_MODEL_ID` | `bedrock` + el model id |
 | `EMBEDDING_PROVIDER` + `bedrock_embedding_model` | `bedrock` + `cohere.embed-multilingual-v3` (embeddings por Bedrock a demanda) |
-| `keycloak.enabled` | `false` (en AWS el IdP es Cognito) |
+| `keycloak.enabled` | `false` (en AWS el IdP es **Google Workspace**; Keycloak es solo local) |
 
 ```bash
 helm upgrade --install mobeats-kb ./charts/mobeats-kb -f charts/mobeats-kb/values-dev.yaml -n mobeats-kb-dev
@@ -162,7 +168,7 @@ El script hace los 5 pasos con dos **gates que abortan** (no avisos):
 | Paso | Qué hace | Gate |
 |---|---|---|
 | 0 | precondiciones | aborta si `kubectl` no llega al cluster, si el workspace ≠ entorno, o si **el fix de redacción no está desplegado** (rotar sin él expone el token nuevo) |
-| 1 | `terraform apply -replace` del `random_password` | muestra el plan y **aborta ante cualquier cambio destructivo** — un replace del replication group destruiría la cola arq y la blacklist JWT |
+| 1 | `terraform apply -replace` del `random_password` | muestra el plan y **aborta ante cualquier cambio destructivo** — un replace del replication group destruiría la cola arq (la blacklist JWT que vivía acá quedó retirada, ADR-038 — ver `docs/setup/auth-access.md`) |
 | 2 | `force-sync` de los dos ExternalSecrets | — |
 | 3 | espera a que la K8s Secret tenga el token nuevo | **aborta sin reiniciar** si no propaga en 120s: reiniciar contra el password viejo deja los pods en CrashLoop |
 | 4 | `rollout restart` de api + worker | obligatorio (Reloader no instalado) |
@@ -190,7 +196,8 @@ esos mismos docs le atribuyen a Reloader **tampoco** reinicia pods hoy. Revisar 
 No asumir que mantiene el token anterior válido durante la rotación: la doc del provider
 sólo describe ese comportamiento para un cluster que ANTES no tenía password. Por eso los
 pasos 2-4 van inmediatamente después del apply y no se confía en una ventana de gracia.
-Mientras dure, lo afectado en dev es la cola arq y la blacklist JWT.
+Mientras dure, lo afectado en dev es la cola arq (la revocación de JWT ya no depende de
+Valkey — ADR-038 — así que no hay blacklist que se vea afectada).
 
 ---
 

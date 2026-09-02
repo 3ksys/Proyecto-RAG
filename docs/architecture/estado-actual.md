@@ -3,18 +3,21 @@
 | Campo | Valor |
 |-------|-------|
 | Versión | **0.12.0** — liberada como `v0.12.0` (canónica: `apps/backend/pyproject.toml`, espejada en `apps/frontend/package.json`) |
-| Fecha | 2026-08-18 (release) · doc revisado 2026-08-18 |
-| Rama | `dev` **coincide** con el release: todo lo que vivía fuera de `v0.11.0` entró en `v0.12.0`. Último commit del release: `e4dab62` |
+| Fecha | 2026-08-18 (release) · **doc revisado 2026-09-02** (auditoría de docs: identidad, sesión propia y conversaciones) |
+| Rama | `dev` **ya NO coincide** con el release: sobre `v0.12.0` entró la cadena de identidad completa (IdP **Google Workspace**, token de sesión propio, self-service) y las **conversaciones**, todo sin tag (`[Unreleased]` en el CHANGELOG). Último commit del release: `e4dab62` |
 | Bloques entregados | **B0 → B8** (releases `v0.1.0`–`v0.12.0`) |
 | Último release | **`v0.12.0`** — ingesta tabular y respuesta honesta: entran **Markdown, JSON, XLSX y CSV** (de 3 a 7 tipos de archivo), las preguntas de agregación sobre una fuente tabular se **rechazan** en vez de contestarse con un total calculado sobre una muestra, y el badge del chat pasa a decir lo que realmente mide (`retrieval_agreement`) |
-| Trabajo posterior al tag | **Ninguno pendiente de liberar.** Todos los cambios que vivían fuera de `v0.11.0` quedaron liberados en `v0.12.0` (ver §1.1) |
-| Entornos vivos | **AWS `dev`** (EKS privado, servicios managed, frontend público con Cognito) ✅ · **local** (Docker Desktop K8s — Path A y Path B) ✅ |
-| Próximo | Camino a **producción** (`main`): `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC. **El roadmap de formatos de ingesta CIERRA con CSV** — MD, JSON, XLSX y CSV están mergeados y desplegados; **PPTX y OCR quedan pospuestos por decisión explícita**, no abandonados. Próxima prioridad declarada: **el rediseño de la UI de la plataforma web**. Sigue abierta, y es hoy la capa más débil, la **calidad del ranking** del retrieval (ver §9) |
+| Trabajo posterior al tag | **Sí, y es sustancial.** Sobre `v0.12.0` entraron la cadena de identidad (IdP **Google Workspace**, token de sesión propio RS256, aprovisionamiento self-service, multi-dominio `hd`) y las **conversaciones** (RLS de dos ejes + 5 rutas). Mergeado en `dev` y desplegado en AWS `dev`, **sin tag**: la versión canónica sigue en `0.12.0` (ver §1.2) |
+| Entornos vivos | **AWS `dev`** (EKS privado, servicios managed, frontend público con **Google Workspace** como IdP) ✅ · **local** (Docker Desktop K8s — Path A y Path B) ✅ |
+| Próximo | Camino a **producción** (`main`): `qa-gate`/`deploy-prod` sin cablear, security scan, WAF, runner in-VPC. **El roadmap de formatos de ingesta CIERRA con CSV** — MD, JSON, XLSX y CSV están mergeados y desplegados; **PPTX y OCR quedan pospuestos por decisión explícita**, no abandonados. Próxima prioridad declarada: **el rediseño de la UI de la plataforma web**. Sigue abierta, y es hoy la capa más débil, la **calidad del ranking** del retrieval (ver §9). Y hay una restricción que **precede** a cualquier ingesta de contenido restringido: el **modelo de sensibilidad** todavía no existe, y el grant por default del self-service (`viewer` org-scoped, expandido dinámicamente a toda colección de la org) deja legible por toda cuenta auto-aprovisionada lo que se ingeste (ver §9) |
 
 > Este documento describe **lo que existe y corre HOY**. La arquitectura objetivo (destino
 > final cloud-agnostic) vive en [`mobeats-knowledgebase-architecture.md`](mobeats-knowledgebase-architecture.md).
 > El detalle profundo del Bloque 3 (capas de defensa de un request) está en
-> [`estado-actual-b3.md`](estado-actual-b3.md) y sigue siendo válido para esa capa.
+> [`estado-actual-b3.md`](estado-actual-b3.md), que es un **snapshot histórico al 2026-06-05**
+> (rama `3_api_ingesta`, API 0.3.1) y **ya no describe la capa vigente**: sus capas de defensa
+> incluyen la blacklist de `jti` en Valkey, **retirada** al archivar `identity-authz-and-areas`.
+> Leerlo como estado actual lleva a conclusiones equivocadas sobre auth.
 > El detalle de la infra AWS está en [`aws-architecture-dev.md`](aws-architecture-dev.md)
 > (+ vista interactiva en [`docs/interactives/`](../interactives/)) y el diseño de red en
 > [`b8-network-design.md`](b8-network-design.md).
@@ -29,16 +32,16 @@
 |--------|---------|--------|-------------|
 | **B0 — Fundación** | `v0.1.0` | ✅ | Monorepo, esqueleto hexagonal, `uv` + `ruff` + `mypy` + `import-linter`, scaffold Helm umbrella, ADRs, roadmap |
 | **B1 — Infra K8s** | `v0.2.0` | ✅ | Postgres 16 + pgvector (CloudNativePG), Valkey, OpenSearch single-node, MinIO + smoke test de conectividad |
-| **B2 — Auth & RBAC** | `v0.3.0` | ✅ | Keycloak (OIDC), validación JWT/JWKS, RBAC por proyecto (5 roles), revocación JWT (Valkey, fail-closed), RLS multi-tenant |
+| **B2 — Auth & RBAC** | `v0.3.0` | ✅ | Keycloak (OIDC), validación JWT/JWKS, RBAC por proyecto (5 roles), ~~revocación JWT (Valkey, fail-closed)~~ — **retirada**, ver §1.2, RLS multi-tenant |
 | **B3 — API + Ingesta** | `v0.4.0` | ✅ | Endpoints REST con RFC 7807, cola **Arq** real, parsers PDF/DOCX/TXT, chunking, `StoragePort` (S3/MinIO), tablas `sources`/`chunks` con RLS, re-ingesta versionada |
 | **B4 — Embeddings** | `v0.5.0` | ✅ | Embeddings **BGE-m3** vía Ollama (1024 dims) — provider **swappable** vía `EMBEDDING_PROVIDER` (Ollama local · Bedrock Cohere Embed Multilingual v3 en AWS, ambos 1024 dims), columna `vector(1024)` + índice HNSW, indexado **BM25** en OpenSearch (dual-write), `BgeTokenCounter` |
 | **B5 — RAG Engine** | `v0.6.0` | ✅ | Grafo **LangGraph** de 5 nodos, retrieval híbrido (pgvector cosine + BM25) fusionado con **RRF**, generación con grounding, `/query` + `/validate` reales, eval RAGAS offline |
 | **B6 — Frontend** | `v0.7.0` | ✅ | SPA **Next.js 14**, OIDC PKCE (token en memoria), chat sobre `/query` con citas + confidence badge, gestión de fuentes, RBAC doble defensa, i18n es/en, E2E Playwright |
 | **B7 — Observabilidad** | `v0.8.0` | 🟡 | OTel Collector + **SigNoz** vía Helm, auto-instrumentación FastAPI/SQLAlchemy/Redis/httpx, spans custom en adapters LLM y nodos RAG, gate de pureza OTel. **Hoy apagado en todos los entornos** (ver §9) |
 | **Local-run / LLM multi-proveedor** | `v0.8.0` | ✅ | 3er adapter LLM (Gemini en Vertex AI) + adapter Ollama local detrás de `LLMPort`, `GET /projects`, UX de chat, robustez de ingesta CPU y errores upstream (503+CORS) |
-| **B8 — AWS / dev** | `v0.9.0` | ✅ | RAG completo corriendo en **EKS privado** (Graviton arm64) sobre managed: RDS Postgres+pgvector, ElastiCache Valkey, OpenSearch Service, S3, **Bedrock** (LLM + embeddings), **Cognito** (reemplaza Keycloak). Frontend público HTTPS + DNS. Deploy **CI-driven** por túnel SSM. `BedrockAdapter` + `BedrockEmbeddingAdapter`, External Secrets, Job Alembic, badge de tokens/costo |
+| **B8 — AWS / dev** | `v0.9.0` | ✅ | RAG completo corriendo en **EKS privado** (Graviton arm64) sobre managed: RDS Postgres+pgvector, ElastiCache Valkey, OpenSearch Service, S3, **Bedrock** (LLM + embeddings), **Cognito** (reemplazó a Keycloak en AWS; a su vez **superseded por Google Workspace**, ver §1.2). Frontend público HTTPS + DNS. Deploy **CI-driven** por túnel SSM. `BedrockAdapter` + `BedrockEmbeddingAdapter`, External Secrets, Job Alembic, badge de tokens/costo |
 | **Restyle Tekiio + LLM por-nodo** | `v0.10.0` | ✅ | Branding Tekiio sources-first, citas `[n]` inline, panel de Documentos + `GET /projects/{id}/sources`, indicador de usuario + logout, invitación Cognito branded, script de provisioning, **Haiku 4.5 en el hot path** / Sonnet 4.6 en el validator, frontend en el CI |
-| **Confiabilidad** | `v0.11.0` | ✅ | **Integración real en CI** (4 services + gate `KB_REQUIRE_INTEGRATION`), **retrieval híbrido destrabado en AWS** (fix de firma SigV4), **`POST /auth/logout`** con revocación de JTI, fixtures dual-mode, **backfill del índice BM25** (nuevo puerto + use case), fix del login en bucle |
+| **Confiabilidad** | `v0.11.0` | ✅ | **Integración real en CI** (4 services + gate `KB_REQUIRE_INTEGRATION`), **retrieval híbrido destrabado en AWS** (fix de firma SigV4), ~~**`POST /auth/logout`** con revocación de JTI~~ (**retirado** después, ver §1.2), fixtures dual-mode, **backfill del índice BM25** (nuevo puerto + use case), fix del login en bucle |
 | **Ingesta tabular + respuesta honesta** | `v0.12.0` | ✅ | **Cuatro formatos nuevos** (Markdown, JSON, **XLSX**, **CSV** — de 3 a 7 tipos), **guard de agregación** sobre fuentes tabulares (rechaza en vez de inventar totales), `retrieval_agreement` aditivo con `confidence` **deprecado pero siempre emitido**, cierre de `RISK-002-CAP` (zip bomb vivo vía DOCX), reconciliador de fuentes huérfanas, y el lote de performance del worker (`Embedding` float32, `_bulk`, chunking O(n log k)) |
 | **Producción (`main`)** | — | ⏳ | `qa-gate` y `deploy-prod` son placeholders; `build` no corre en `main` (no hay imágenes prod) |
 
@@ -108,16 +111,46 @@ commitearon, mergearon y desplegaron.
 
 ---
 
+### 1.2 Trabajo posterior a `v0.12.0` — mergeado y desplegado, **sin tag**
+
+> **Esta sección existe porque la anterior se venció dos veces por dentro** (ver sus dos notas de
+> corrección). La convención es la misma y conviene respetarla: acá va lo que está **mergeado en
+> `dev` y desplegado en AWS `dev`**, con la advertencia de que la versión canónica sigue en
+> `0.12.0` — nada de esto está liberado bajo un tag. El detalle vive en `[Unreleased]` del
+> [`CHANGELOG.md`](../../CHANGELOG.md).
+
+**El cambio de fondo: el IdP de la nube pasó de Cognito a Google Workspace, y el backend dejó de
+confiar en los claims del IdP para autorizar.**
+
+| Cambio | Estado | Qué entrega |
+|--------|--------|-------------|
+| **IdP Google Workspace** | ✅ desplegado en `dev` | `auth.issuer` es `https://accounts.google.com` (`values-dev.yaml:84`). Cognito quedó **retirado del path de auth** y se conserva **comentado como rollback** (`values-dev.yaml:151-157`) |
+| **Token de sesión propio (RS256)** | ✅ desplegado — `openspec/specs/backend-session-tokens/` (9 requirements) | `POST /auth/session` canjea el code, valida el ID token de Google, resuelve la persona contra Postgres y **recién entonces** emite un token propio de 8 h con claims **solo** `iss/aud/sub/jti/iat/exp`, `sub` = `users.id`, verificado por `kid` sin clave de fallback. El token prueba **quién**, no **qué puede** |
+| **Autorización leída de la base, no del token** | ✅ desplegado — `openspec/specs/identity-provisioning/` (13 requirements) | Los `custom:org_id`/`custom:project_ids`/`custom:roles_json` de Cognito **ya no los lee nadie**. Cada request resuelve `users` + `role_grants` por `IdentityResolverPort` y setea el GUC de tenant |
+| **Revocación por estado** | ✅ desplegado — reemplaza la blacklist | `users.status` + `users.tokens_valid_from`, leídos en la resolución de identidad. La propiedad fail-closed **se conserva y cambia de sujeto**: antes "si Valkey no responde, 401"; ahora "si Postgres no responde, 401" |
+| **Aprovisionamiento self-service** | ✅ desplegado, y **ejecutado por primera vez el 2026-09-02** | Cualquier cuenta verificada de Workspace en un dominio configurado se auto-crea su fila en `users` con un grant `viewer` org-scoped en el primer login. Hasta esa fecha nunca había corrido: todos los logins previos eran de usuarios ya aprovisionados. La fila quedó con `granted_via='self_service'`, el único marcador que distingue el alta automática — y **ningún endpoint lo expone**, así que confirmarlo exigió consultar la base |
+| **Multi-dominio `hd`** | ✅ desplegado — `"tekiio.com.ar,tekiio.com"` | `GOOGLE_WORKSPACE_HD` pasa a **lista separada por comas** con pertenencia **exacta, nunca por sufijo** (el match por sufijo en dominios es un bypass clásico, y está prohibido por requirement). Más una **línea de log al arrancar** que emite el conjunto efectivo: con la lista, la frontera efectiva es un resultado de parseo, y un typo en una de dos entradas deja afuera a toda una población mientras la otra mitad sigue andando |
+| **Esquema de identidad en Postgres** | ✅ migrado | `orgs`, `users`, `role_grants`, `areas`, todas con `FORCE ROW LEVEL SECURITY` y políticas por el GUC `app.current_org_id`. Más un **segundo rol** `mobeats_identity`, `NOBYPASSRLS`, con grants **acotados por columna** sobre `users` |
+| **Conversaciones** | ✅ desplegado | Migración `f7a8b9c0d1e2`: `conversations` + `conversation_messages` bajo **RLS de dos ejes** (org + persona), FK compuesta de tres columnas, y 5 rutas nuevas (ver §6). `POST /query` acepta `conversation_id` y persiste el turno en la **misma transacción** |
+
+> **Lo que esto le hace a §1 y §2:** la fila **B2** del cuadro de bloques sigue nombrando la
+> revocación por Valkey, que ya no existe; y la fila **B8** sigue nombrando Cognito como el IdP de
+> AWS. Las dos quedaron anotadas en lugar de reescritas, porque describen **qué entregó ese
+> release**, que es un hecho histórico. Lo vigente es esta sección.
+
+---
+
 ## 2. Entorno AWS `dev` — el entorno real de demo ✅
 
 El RAG completo corre en **Amazon EKS** (cuenta `828876761290`, `us-east-1`, env `dev`) sobre
-servicios **managed**. El acceso es público por HTTPS y el gate es **Cognito**.
+servicios **managed**. El acceso es público por HTTPS y el gate es **Google Workspace** (OIDC), con
+los dominios aceptados por lista de pertenencia exacta.
 
 | Cosa | Valor |
 |------|-------|
 | Frontend | `https://rag-kb-dev.tekiio.mobeats.io` |
 | API | `https://api-rag-kb-dev.tekiio.mobeats.io` |
-| Gate de acceso | **Cognito (OIDC)** — el ALB **no** filtra por IP (`inbound-cidrs: 0.0.0.0/0`) |
+| Gate de acceso | **Google Workspace (OIDC)** — dominios aceptados por lista de pertenencia exacta (`GOOGLE_WORKSPACE_HD`, hoy `"tekiio.com.ar,tekiio.com"`); el ALB **no** filtra por IP (`inbound-cidrs: 0.0.0.0/0`) |
 | Endpoint del API server de EKS | **privado** (sin acceso público) — se opera por túnel SSM |
 
 ### 2.1 Diagrama de runtime — AWS `dev`
@@ -129,7 +162,7 @@ graph TB
     subgraph aws["AWS · cuenta 828876761290 · us-east-1 · env dev"]
         R53["Route53<br/>ALIAS A → ALB<br/>*.tekiio.mobeats.io"]
         ALB["ALB compartido (IngressGroup)<br/>HTTPS · cert ACM wildcard<br/>host-based routing · 80→443"]
-        COG["Cognito User Pool<br/>+ Pre-Token Lambda (V2_0)<br/>claims: org_id · project_ids · roles_json"]
+        COG["Google Workspace<br/>accounts.google.com<br/>OIDC · check de hd por lista exacta"]
 
         subgraph eks["EKS privado · node group Graviton arm64"]
             FE["frontend<br/>Next.js standalone"]
@@ -151,9 +184,9 @@ graph TB
     U --> R53 --> ALB
     ALB -->|"rag-kb-dev.*"| FE
     ALB -->|"api-rag-kb-dev.*"| API
-    U -.->|"login / hosted UI"| COG
-    FE -->|"HTTPS + Bearer ID token"| ALB
-    API -.->|"JWKS"| COG
+    U -.->|"login (Auth Code + PKCE)"| COG
+    FE -->|"HTTPS + Bearer token de sesión (RS256, propio)"| ALB
+    API -.->|"JWKS + code exchange"| COG
     API --> RDS & EC & OSS & S3
     API -->|"IRSA · InvokeModel"| BR
     WK --> RDS & OSS & S3
@@ -174,7 +207,7 @@ graph TB
 
 | Concern | Local | AWS `dev` |
 |---------|-------|-----------|
-| IdP | Keycloak (in-cluster) | **Cognito** + Pre-Token Lambda (V2_0). El backend valida el **ID token** (el `aud` y los custom claims SOLO viven ahí) |
+| IdP | Keycloak (in-cluster) — **sigue vivo y es el IdP local correcto** | **Google Workspace**. El backend valida el ID token de Google, **resuelve la identidad contra Postgres** y emite **su propio token de sesión RS256** (claims `iss/aud/sub/jti/iat/exp`, `sub` = `users.id`, verificación por `kid`); ese token es el que viaja en el resto de las requests |
 | LLM | `vertex_gemini` \| `claude` \| `ollama` | **`bedrock`** — `us.anthropic.claude-sonnet-4-6` (validator) + `us.anthropic.claude-haiku-4-5-20251001-v1:0` (query_analyzer + generator) |
 | Embeddings | Ollama `bge-m3` | **Bedrock** `cohere.embed-multilingual-v3` (1024 dims, mismo `pgvector(1024)`) |
 | OpenSearch | HTTP sin auth (`OPENSEARCH_AUTH_MODE=none`) | HTTPS + **SigV4** (`OPENSEARCH_AUTH_MODE=sigv4`) por IRSA |
@@ -191,10 +224,16 @@ graph TB
 
 - `apps/backend/scripts/kubectl-dev.sh` — túnel SSM efímero + passthrough de `kubectl`.
 - `apps/backend/scripts/scale-worker.sh` — escala el worker (apagarlo es prerequisito del backfill).
-- `apps/backend/scripts/ingest_aws.py` — ingesta batch contra S3/Cognito reales, con retry para
+- `apps/backend/scripts/ingest_aws.py` — ingesta batch contra S3 y el IdP real, con retry para
   sobrevivir cortes del túnel.
-- `scripts/provision_cognito_users.sh` — alta idempotente de usuarios con
-  `custom:org_id`/`custom:project_ids`/`custom:roles_json`. Runbook: [`docs/setup/auth-access.md`](../setup/auth-access.md).
+- ~~`scripts/provision_cognito_users.sh`~~ — **vestigial**. Sigue siendo ejecutable y sigue hablando
+  con el user pool de Cognito, pero los `custom:org_id`/`custom:project_ids`/`custom:roles_json` que
+  escribe **ya no los lee nadie**, y una persona que dé de alta ahí **no puede loguearse** al
+  frontend desplegado (el IdP es Google). Lo reemplaza el **alta self-service** en el primer login
+  (`role_grants.granted_via='self_service'`) más `POST /users` para el alta por admin. No está
+  referenciado por ningún Taskfile ni job de CI. El runbook
+  [`docs/setup/auth-access.md`](../setup/auth-access.md) **todavía documenta el modelo Cognito** y
+  está pendiente de actualizar (fuera del alcance de esta auditoría).
 - `scripts/eks-ssm-tunnel.sh` — el túnel SSM extraído para reusarlo (jump host = un nodo del
   cluster con `PingStatus=Online`; `kubectl` apuntado a `localhost` con `--tls-server-name`
   para no perder la validación del certificado). Se **sourcea**, no se ejecuta.
@@ -252,7 +291,7 @@ graph TB
     subgraph cluster["Docker Desktop K8s — ns mobeats-kb-local"]
         direction TB
         PG[("Postgres 16 + pgvector<br/>:5432 · CloudNativePG")]
-        VK[("Valkey<br/>:6379 · blacklist + cola Arq")]
+        VK[("Valkey<br/>:6379 · cola Arq")]
         OS[("OpenSearch<br/>:9200 · BM25")]
         MIN[("MinIO<br/>:9000/:9001 · S3 raw")]
         KC["Keycloak<br/>:8080 · OIDC IdP"]
@@ -322,12 +361,12 @@ flowchart LR
     subgraph core["Núcleo (puro — sin SDKs externos)"]
         APP["application/<br/>use_cases · services (rbac, chunking, pricing)"]
         RAG["rag/<br/>grafo LangGraph · 7 nodos"]
-        PORTS["ports/<br/>11 interfaces ABC"]
+        PORTS["ports/<br/>15 interfaces ABC"]
         DOM["domain/<br/>entities · value_objects"]
     end
 
     subgraph driven["Driven (salida) — infrastructure/"]
-        AUTH["OIDCAuthAdapter · ValkeyBlacklistAdapter"]
+        AUTH["OIDCAuthAdapter · RS256SessionTokenAdapter<br/>HttpCodeExchangeAdapter · PostgresIdentityAdapter"]
         QUEUE["ArqQueueAdapter"]
         STORE["S3Adapter (MinIO/S3)"]
         EMB["EmbeddingPort: OllamaEmbeddingAdapter ·<br/>BedrockEmbeddingAdapter"]
@@ -353,7 +392,7 @@ flowchart LR
 
 Flecha clave: **`adapters --|implementan|--> ports`**. La infraestructura apunta HACIA ADENTRO.
 Es la **D** de SOLID (Inversión de Dependencias): el núcleo no sabe en qué nube corre, por eso
-`MinIO ↔ S3`, `Valkey ↔ ElastiCache`, `Keycloak ↔ Cognito`, `Ollama ↔ Bedrock` son un cambio de
+`MinIO ↔ S3`, `Valkey ↔ ElastiCache`, `Keycloak ↔ Google Workspace`, `Ollama ↔ Bedrock` son un cambio de
 adapter/config, no una reescritura.
 
 **Dos casos de prueba reales del patrón:**
@@ -368,12 +407,17 @@ adapter/config, no una reescritura.
 
 Tres contratos `import-linter` (KEPT) y un test AST de pureza OTel custodian esta frontera.
 
-### 4.1 Puertos y adapters (11 puertos)
+### 4.1 Puertos y adapters (15 puertos)
 
 | Puerto | Adapter(s) real(es) | SDK confinado | Bloque |
 |--------|---------------------|---------------|--------|
-| `AuthPort` | `OIDCAuthAdapter` (JWKS, allowlist RS256, `revoke`) | `python-jose` | B2 |
-| `BlacklistPort` | `ValkeyBlacklistAdapter` (TTL = exp−now, fail-closed) | `redis` | B2 |
+| `AuthPort` | `OIDCAuthAdapter` (JWKS, allowlist RS256, check de `hd`) · `RS256SessionTokenAdapter` (verifica el token propio, resolución por `kid`, sin clave de fallback) | `python-jose` | B2 · identidad |
+| ~~`BlacklistPort`~~ | **RETIRADO** — `ValkeyBlacklistAdapter` eliminado junto con `AuthPort.revoke()`. Google no emite un `jti` estable, así que no había clave que blacklistear; la revocación se mudó a `users.status`/`users.tokens_valid_from`, leídos en cada request | — | retirado |
+| `CodeExchangePort` | `HttpCodeExchangeAdapter` — canjea el authorization code por el ID token (el ÚNICO lugar donde se usa el client secret) | `httpx` | identidad |
+| `IdentityResolverPort` | `PostgresIdentityAdapter` — resuelve persona → `users` + `role_grants`, aplica el piso de revocación y setea el GUC de tenant | SQLAlchemy | identidad |
+| `SessionTokenIssuerPort` | `RS256SessionTokenAdapter` — emite el token de sesión propio (8 h) | `python-jose` | identidad |
+| `ConversationRepositoryPort` | `PostgresConversationRepository` — conversaciones y turnos bajo RLS de dos ejes (org + persona) | SQLAlchemy | conversaciones |
+| `SourceFormatReaderPort` | `PostgresSourceFormatReader` — lee el tipo de fuente para el guard de agregación | SQLAlchemy | `v0.12.0` |
 | `QueuePort` | `ArqQueueAdapter` (retry, dead-letter, tenant en payload) | `arq` | B3 |
 | `StoragePort` | `S3Adapter` (`put/get/delete`) | `aioboto3` | B3 |
 | `EmbeddingPort` | `OllamaEmbeddingAdapter` (bge-m3) · `BedrockEmbeddingAdapter` (Cohere v3) — switch `EMBEDDING_PROVIDER` | `httpx` · `boto3` | B4 · B8 |
@@ -407,8 +451,8 @@ sequenceDiagram
     participant LLM as LLM (Bedrock/Vertex/Claude/Ollama)
 
     C->>API: POST /query {project_id, question, top_k} + Bearer JWT
-    API->>Auth: verify_token + is_revoked + authorize(READ, project_id)
-    Note over Auth: 401 sin token o revocado · 403 sin permiso · set_tenant_guc(org_id)
+    API->>Auth: verify_token (token propio, por kid) + resolve identidad (Postgres) + authorize(READ, project_id)
+    Note over Auth: 401 sin token o revocado (`users.status`/`tokens_valid_from`) · 403 sin permiso o proyecto inexistente · set_tenant_guc(org_id)
     API->>Graph: build_graph(...).ainvoke(state)
     Graph->>Graph: query_analyzer (intent + filtros, generate_tool) — modelo FAST
     Graph->>Emb: embed(question) → vector(1024)
@@ -488,15 +532,25 @@ se corre como Job. Hoy el código está pero el manifiesto para lanzarlo no. Ver
 | Endpoint | Método | OK | RBAC | Estado |
 |----------|--------|----|------|--------|
 | `/health` | GET | 200 | público | ✅ |
-| `/auth/logout` | POST | 204 | autenticado (sin gate de RBAC) | ✅ v0.11.0 — revoca el `jti` de los claims ya verificados |
+| `/auth/session` | POST | 200 | **público por necesidad** | ✅ **el login**. Canjea el authorization code por el ID token, lo valida, resuelve la persona contra Postgres y **recién entonces** emite el token de sesión. El orden es una propiedad de seguridad, no de estilo: resolver antes de validar buscaría por un `email` que el llamador eligió |
+| ~~`/auth/logout`~~ | POST | — | — | ⛔ **RETIRADO**. Google no publica `end_session_endpoint` y sus ID tokens no traen `jti`, así que no existe logout server-side por blacklist. El logout es **client-side**; la revocación server-side es una acción de admin sobre `users.status`/`tokens_valid_from` |
+| `/me` | GET | 200 | autenticado | ✅ identidad efectiva de la persona (org, grants, display name) resuelta desde Postgres |
 | `/projects` | GET | 200 | autenticado | ✅ `id`+`name` de los proyectos del token (RLS por GUC) |
 | `/projects/{id}/sources` | POST | 201 | `WRITE` | ✅ persiste `Source` + encola ingesta Arq real |
 | `/projects/{id}/sources` | GET | 200 | `READ` | ✅ v0.10.0 — lista fuentes embebidas con `chunk_count` (ver nota de campos abajo) |
 | `/projects/{id}/sources/upload` | POST | 201 | `WRITE` | ✅ multipart — lectura **acotada** del stream ASGI (nunca confía en el `Content-Length` declarado), cap de **25 MiB** (`UPLOAD_MAX_BYTES`, sin override en los values) → 413 · `content_type` fuera del registry → 415 · parte faltante o inválida → 422 · multipart malformado → 400 |
 | `/projects/{id}/sources/formats` | GET | 200 | `READ` | ✅ derivado del **registry de parsers inyectado** (`infrastructure/parsers/parser_factory.py`'s `_REGISTRY`), nunca hardcodeado — la lista completa vive ahí, no se duplica acá para no repetir el error de esta misma fila + `max_bytes`, para que el frontend no duplique el cap |
 | `/projects/{id}/sources/{source_id}` | DELETE | 204 | `DELETE` | ✅ primer uso de este tramo de RBAC (`org_admin` / `project_manager`; `analyst` y `qa` tienen WRITE, no DELETE). 204 **idempotente** · 404 si no existe o el id no parsea · 409 si expira la espera del row lock. Mecánica en §6.1 |
-| `/query` | POST | 200 | `READ` | ✅ grafo RAG completo |
+| `/query` | POST | 200 | `READ` | ✅ grafo RAG completo. Acepta `conversation_id` opcional: sin él nace una conversación, con él se agrega el turno. Las tres escrituras (crear, insertar turno, `UPDATE updated_at` del padre) van en la **misma transacción**. Responde **403** si el `project_id` está en el token pero no en `projects`, **antes** de invocar retrieval o pagar generación |
 | `/validate/test-case` | POST | 200 | `WRITE` | ✅ validación vía LLM |
+| `/users` | GET | 200 | admin | ✅ listado de personas de la org (RLS por GUC) |
+| `/users` | POST | 201 | admin | ✅ alta por admin — coexiste con el alta **self-service** del primer login |
+| `/users/directory` | GET | 200 | autenticado | ✅ directorio acotado para la UI |
+| `/projects/{id}/conversations` | GET | 200 | `READ` | ✅ listado por actividad — RLS de dos ejes (org + `owner_sub`) |
+| `/projects/{id}/conversations/{cid}` | GET | 200 | `READ` | ✅ detalle con ventana de turnos. **404, no 403**, si es de otra persona: indistinguible de inexistente, sin oráculo de existencia |
+| `/projects/{id}/conversations/{cid}` | PATCH | 200 | `READ` | ✅ renombrado. `READ` a propósito: el título no es conocimiento compartido del proyecto, y RLS cierra por `owner_sub` |
+| `/projects/{id}/conversations/{cid}` | DELETE | 204 | `READ` | ✅ borrado **duro**, aislado por proyecto y persona |
+| `/projects/{id}/conversations/{cid}/share` | POST | 201 | `READ` | ✅ compartir una conversación |
 | `/documents/generate` | POST | 202 | `WRITE` | 🟡 contrato OK (202 + `job_id`); generación diferida |
 
 Todos los errores en formato **RFC 7807** (`application/problem+json`) con whitelist anti-leak.
@@ -504,10 +558,12 @@ Los errores de IA (`LLMError`/`EmbeddingAdapterError`) se mapean a **503 con hea
 corren en el `ExceptionMiddleware`, debajo del CORS middleware, para que el browser no reporte un
 "CORS error" opaco.
 
-> **Sobre `/auth/logout`**: no tiene gate de RBAC a propósito. Cerrar tu propia sesión no es una
-> acción privilegiada, y gatearla dejaría sin salida al rol `viewer`, que es con el que accede
-> Tekiio. El frontend la llama **best-effort**: si el backend falla, el logout local sucede igual
-> (abortarlo dejaría al usuario atrapado con la sesión abierta — peor que el estado anterior).
+> **Sobre el logout, que ya NO es un endpoint**: `POST /auth/logout` fue **retirado** al pasar a
+> Google. El razonamiento anterior (no gatearlo con RBAC para no dejar sin salida al rol `viewer`)
+> quedó sin objeto: no hay llamada al backend que hacer. Hoy el logout es **puramente client-side**
+> — el cliente descarta el token de sesión — y no existe forma de invalidarlo server-side antes de
+> su vencimiento de 8 h. Revocar es una **acción de admin** sobre `users.status` /
+> `users.tokens_valid_from`, que la resolución de identidad lee en cada request.
 
 > **Campos del listado (`GET /projects/{id}/sources`)** — además de `name`/`type`/`status`/`chunk_count`:
 > - `id` — ✅ **desplegado**. Es lo que permite apuntar el DELETE a una fila concreta.
@@ -557,7 +613,7 @@ El *por qué* de cada decisión está en su
   corrió TDD estándar en vez del `strict_tdd: true` del proyecto, por directiva explícita de
   velocidad (una sola tarea recibió un RED observado antes del GREEN). Cobertura de módulos por
   bloque ≥ 90% (frontend Vitest ≥ 80%).
-- **1467 tests backend + 1 skipped, exit 0, cobertura 89%** sobre el árbol final de `v0.12.0`,
+- **1467 tests backend + 1 skipped, exit 0, cobertura 89%** — cifra del árbol final de `v0.12.0`, **ya vencida**: la corrida más reciente registrada en el repo da **1963 passed / 1 skipped** ([`multi-domain-workspace-access/reviews/ledger.md:82`](../../openspec/changes/archive/multi-domain-workspace-access/reviews/ledger.md)). **Esta auditoría de docs no volvió a correr la suite**, así que la cifra nueva se cita con su fuente, no se declara como medición propia. Fue medida con
   medidos con `KB_REQUIRE_INTEGRATION=1 uv run pytest` (unit + integración), no colectados.
   <br>El suite **no-integración** son **1145 tests en ~11 min**; la corrida local completa está
   hoy en **~50-72 min**, así que **CI es el gate autoritativo** (`test:backend` con servicios
@@ -585,7 +641,7 @@ El *por qué* de cada decisión está en su
   índice de **producción**).
 - **E2E backend**: flujo HTTP real → RBAC → cola → worker → chunks bajo RLS, con aislamiento cross-tenant.
 - **E2E frontend**: 13 escenarios Playwright en 4 specs (prod build, OIDC mock).
-- **Frontend**: **489 tests + 2 skipped**, 0 fallos, sobre el árbol final de `v0.12.0`; los 2
+- **Frontend**: **489 tests + 2 skipped** sobre el árbol final de `v0.12.0` — **también vencida**: la corrida más reciente registrada da **130 archivos / 1237 passed + 2 skipped** ([`multi-domain-workspace-access/tasks.md:58`](../../openspec/changes/archive/multi-domain-workspace-access/tasks.md)); el salto grande viene de la migración de la UI, no de crecimiento incremental. Sin re-medir acá. Los 2
   skipped son los de cuarentena, **pre-existentes** (ver §9). Crecimiento desde el tag: 385 (merge
   `50b0dbfd`) → 435 (`sources-debt-paydown`) → 479 (2026-08-14) → **489** (badge de concordancia).
   Cobertura medida en la corrida del 2026-08-14: 86.22% statements / 82.11% branches /
@@ -641,8 +697,8 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 |------|--------|---------|
 | `qa-gate` / `deploy-prod` | ⏳ placeholders | El camino a `main` no está cableado; `build` no corre en `main` → no hay imágenes prod |
 | Security scan | ⏳ | Falta trivy sobre las imágenes ECR + `pip-audit` / `npm audit` antes de prod |
-| WAF | ⏳ | Se sacó el filtro de IP del ALB (Cognito es el gate); sumar WAF como control de red flexible |
-| MFA en Cognito | ⏳ | El pool lo soporta; evaluar activarlo |
+| WAF | ⏳ | Se sacó el filtro de IP del ALB (el **IdP** es el gate: `inbound-cidrs: 0.0.0.0/0`); sumar WAF como control de red flexible |
+| MFA | ⏳ | Ya **no** es una decisión de este repo: con Google Workspace como IdP, el MFA lo gobierna el admin de Workspace de Tekiio, no el pool de Cognito. Queda como pedido al cliente, no como tarea de infra |
 | Rotar el secret master de RDS | ⏳ | Pendiente desde B8. **Agravante descubierto el 2026-08-13**: la rotación automática cada 7 días que los docs le atribuyen a **Reloader** no reinicia nada, porque **Reloader no está instalado** (el chart no tiene ninguna anotación suya; ver §2.3). Sin reinicio, los pods siguen con el password viejo hasta que algo los rote por otro motivo. **Atenuante**: ya existe tooling reusable de la rotación de Valkey — `scripts/rotate-valkey-token.sh` y el job `rotate:valkey-dev` — que resuelve exactamente esta secuencia (rotar → force-sync del ExternalSecret → confirmar propagación → `rollout restart`) |
 
 ### Observabilidad (B7 apagado)
@@ -659,7 +715,7 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 
 | Ítem | Estado | Detalle |
 |------|--------|---------|
-| **Manifiesto del Job de backfill BM25 borrado** | ⚠️ inconsistencia | `infra/secrets/60-backfill-search-index.yaml` se eliminó en el commit de release `0.11.0` (`37cfe99`), pero el entrypoint sigue documentando que se corre **como Job**. El código del backfill (puerto, use case, reader, entrypoint) está completo. Falta recrear el manifiesto o documentar el reemplazo |
+| **Manifiesto del Job de backfill BM25 borrado** | ⚠️ inconsistencia | `infra/secrets/60-backfill-search-index.yaml` se eliminó en el commit de release `0.11.0` (`37cfe99`), pero el entrypoint sigue documentando que se corre **como Job**. El código del backfill (puerto, use case, reader, entrypoint) está completo. **Ojo al recrearlo: el slot `60-` ya se reusó** por `60-bootstrap-admin.yaml` (y hay un `61-reset-idp-subject.yaml`), así que volver a ese nombre colisiona — hay que elegir otro prefijo |
 | Connector de Google Drive | ⏳ | La ingesta en AWS fue por script batch (`ingest_aws.py`); el connector automático falta |
 | OCR de PDFs escaneados | ⏳ pospuesto | Los PDFs sin capa de texto no se parsean. **El roadmap de formatos cierra con CSV**: MD, JSON, XLSX y CSV están entregados; **PPTX y OCR quedan pospuestos por decisión explícita**, no abandonados. Cuando se retomen heredan trabajo hecho: el bound de descompresión OOXML, el patrón de corpus de ataque, la derivación de techo por `max()` de dos ramas y la proyección C1 |
 | Transcripción `transcript`/`video` (Whisper) | ⏳ `pending_transcription` | G7 |
@@ -674,8 +730,12 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 
 | Ítem | Estado | Detalle |
 |------|--------|---------|
-| Relevamiento de roles finos | ⏳ | Tekiio accede con `viewer` genérico; el RBAC ya soporta los 5 roles, solo se actualiza `roles_json` |
-| Silent renew degradado con Cognito | 🟡 | `prompt=none` no refresca transparente; al expirar el token el usuario re-loguea |
+| Relevamiento de roles finos | ⏳ | Tekiio accede con `viewer` genérico; el RBAC ya soporta los 5 roles. Ya **no** se actualiza `roles_json` en el token: los roles viven en la tabla `role_grants` y se leen en cada request |
+| **`silentRenew` RETIRADO — y el 401 no tiene degradación elegante** (`RESIL-001`) | ⚠️ **CRITICAL, decisión de producto pendiente** | `silentRenew` se eliminó (design D8): Google responde su endpoint de authorize con `X-Frame-Options: DENY`, así que el refresh transparente en iframe es imposible. Un 401 **termina la sesión** en vez de intentar recuperarla (requirement `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`). El problema es que el 401 pasó a ser **rutinario** — el token de sesión vence a las 8 h — y hay tres superficies sin resolver: la copy `sessionExpired` **no tiene ninguna referencia en código**, así que nadie la ve nunca; `ChatPanel` suprime su único banner de error en 401; y por lo tanto **una generación larga que cruce el vencimiento desaparece en silencio**, sin decirle a la persona que su sesión terminó ni que su pregunta se perdió. Requiere decidir qué ve el usuario, no un fix técnico |
+| **El modelo de sensibilidad tiene que aterrizar ANTES de ingestar contenido restringido** | ⚠️ **la restricción más importante que hereda lo que viene** | El grant por default del self-service es `viewer` **org-scoped**, y se expande **dinámicamente** a toda colección de la org, **incluidas las que todavía no existen**. Hoy resuelve a exactamente una porque solo hay una. Consecuencia directa: en el momento en que se ingeste contenido restringido, queda legible por **toda cuenta auto-aprovisionada** de los dominios configurados. No es un bug: es el default explícito, y el punto en que deja de ser aceptable es el primer documento sensible |
+| **`openspec/specs/frontend-auth/spec.md` se contradice a sí mismo** | ⚠️ MUST colgado | Tres referencias siguen exigiendo `silentRenew()` (en `api-client-adjunta-bearer-y-maneja-errores-http` y `token-en-memoria-nunca-localStorage`) contra el requirement nuevo que lo retira. Ningún delta autorizaba editarlas al archivar, así que quedaron. **Un spec que se contradice no sirve como línea base, y la próxima feature se va a escribir contra él**. Necesita su propio cambio |
+| **`openspec/specs/jwt-revocation/spec.md` quedó VACÍO** | 🟡 decisión del usuario | Sus cuatro requirements se retiraron con `REMOVED` + `Reason` + `Migration`. El archivo se conservó con un registro **no normativo** en vez de borrarlo, porque `openspec/config.yaml:73` exige avisar antes de un merge destructivo. **Borrarlo o dejarlo es decisión del usuario** |
+| **El user pool de Cognito y su Lambda Pre-Token siguen aplicándose por Terraform** | ⚠️ drift real (no es un problema de docs) | `infra/terraform/main.tf:80` sigue invocando `module "cognito"` completo: user pool, `aws_lambda_function.pretoken` (`modules/cognito/lambda.tf:37`), su rol IAM y el permiso de invocación, con `lambda_version = "V2_0"` (`modules/cognito/main.tf:105`). Nada valida contra ese pool ni consume sus claims, pero **cualquier `terraform apply` lo recrea**. Retirarlo es una decisión de infra con un plan de rollback atado: los valores de Cognito se conservan comentados en `values-dev.yaml:151-157` justamente como rollback |
 | **Auto-login de demo** (`NEXT_PUBLIC_DEV_AUTOLOGIN`) | 🟡 deuda | Bypass temporal; bakea credenciales throwaway en el bundle cuando está ON (OFF por default). Revisar/remover |
 | **`RISK-002-CAP`** — el cap de subida acotaba **bytes comprimidos** | ✅ **resuelto y desplegado** (`09abe4a`) | Los 25 MiB se validaban sobre el stream que llegaba, pero un archivo con forma de zip (OOXML) podía expandirse **sin límite** aguas abajo, ya en el parser — el vector estaba **vivo en producción vía DOCX**. Cerrado por `archive_bounds.py`: lectura gobernada (`.open(entry)` + chunks de 64 KiB, nunca confía en `ZipInfo.file_size`) con un cap acumulado de 100 MiB (`Settings.ooxml_max_decompressed_bytes`) y un límite de 1024 miembros (`Settings.ooxml_max_members`), invocada por `DOCXParser` antes de `docx.Document(...)`. El helper es agnóstico de formato — **XLSX ya lo reutiliza sin cambios**, y PPTX lo heredará |
 | **Ingesta de `application/json`** — descopeada en su momento por un hallazgo de seguridad | ✅ **entregada y desplegada** (`53af5ae`) | El flattener por key-path construía `child_prefix = f"{prefix}.{key}"` **fuera de todo presupuesto**, y cada prefijo vivo quedaba en el stack de recursión: con claves de `L` bytes y profundidad `D`, los prefijos vivos suman `L·D(D+1)/2` contra un input de `L·D` → amplificación `(D+1)/2`. Con `json_max_depth=100` eso era **50,5x**. Medido: 24,89 MiB con **una sola hoja** → **1331 MiB** de pico (peor que los 994 MiB del ataque original con millones de hojas). Ni `json_max_leaves` ni `json_max_output_bytes` lo detectaban — eran ciegos por aritmética, no por un bug puntual. **El bound final cobra en cuatro sitios de asignación**, incluidos los bytes del prefijo al construirlos. Lección que quedó: acotar los costos **visibles** no es acotar el costo |
@@ -688,7 +748,7 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 | **Grounding-scope (Phase 4)** | ⏳ **no empezado** | Ojo con redacciones anteriores que sugerían "UI existente sin cablear": **la afordancia nunca se construyó**. `DocumentsSidebar` es read-only y lo declara en su docstring, hay un test que asserta que NO se renderizan checkboxes, y `lib/citations.ts` deriva los títulos del basename de la URL sin leer `excerpt`/`page`. Construirlo es un feature de punta a punta: (a) selección en el panel de Fuentes; (b) filtro por documento en el retrieval — hoy `RetrievalPort.semantic_search(query_vector, project_id, top_k)` no acepta filtro por fuente, así que cambia el puerto, el adapter pgvector y el schema de `POST /query`; (c) servir el excerpt real del chunk para el hover |
 | **`RESIL-104`** — sin pre-chequeo de tamaño en el cliente | ⏳ | El form ya conoce `max_bytes` (lo usa sólo para redactar el mensaje del 413), pero no corta antes: un archivo sobre el cap **se sube completo** y recién ahí el server lo rechaza. Es mejora de UX, no defecto — el 413 se surfacea correctamente |
 | **`RESIL-107`** — cancelación de subida | 🟡 **parcialmente cerrado** | El tramo del **timeout** sí se cerró en `sources-debt-paydown` (`UPLOAD_TIMEOUT_MS = 180_000` vía el único chokepoint de `fetch`, con `AbortController`) — ✅ desplegado, ver §1.1. Lo que **sigue faltando** es la cancelación iniciada por el usuario: no hay botón de cancelar |
-| **`FIX-1`** — clasificación del timeout durante la lectura del body | ⚠️ **NO VERIFICADO** | `apps/frontend/lib/api/client.ts:275` exige que el rechazo sea un `AbortError` para clasificarlo como timeout. Si el timer dispara mientras se lee el **body de la respuesta**, algunos runtimes emiten `TypeError: terminated` con el `AbortError` en `.cause`; en esa ventana el usuario vería copy genérico en vez del copy no-comprometido de timeout. **Razonado desde el control flow, nunca reproducido** — no tratarlo como bug confirmado ni "arreglarlo" sobre inferencia. Viene del review de `sources-debt-paydown` como follow-up no bloqueante |
+| **`FIX-1`** — clasificación del timeout durante la lectura del body | ⚠️ **NO VERIFICADO** | `apps/frontend/lib/api/client.ts:295` exige que el rechazo sea un `AbortError` (helper `isAbortError`, `:133`) para clasificarlo como timeout. Si el timer dispara mientras se lee el **body de la respuesta**, algunos runtimes emiten `TypeError: terminated` con el `AbortError` en `.cause`; en esa ventana el usuario vería copy genérico en vez del copy no-comprometido de timeout. **Razonado desde el control flow, nunca reproducido** — no tratarlo como bug confirmado ni "arreglarlo" sobre inferencia. Viene del review de `sources-debt-paydown` como follow-up no bloqueante |
 
 ### Infra / CI
 
@@ -700,14 +760,14 @@ y abre `AWS-StartPortForwardingSessionToRemoteHost` → `localhost:6443`.
 | App-pod `rag` | ⏳ | `rag.enabled: false` en todos los values; falta `mobeats_kb/rag/__main__.py` si algún día se quiere ese pod |
 | **Tokenizer BGE-m3 horneado en la imagen** | ✅ **desplegado y verificado** | El `Dockerfile` baja `tokenizer.json` en build-time con `ADD --checksum=sha256:…` desde una **revisión pineada** de `BAAI/bge-m3` (URL inmutable + verificación de los bytes que llegan), lo copia al stage runtime y setea `KB_BGE_TOKENIZER_PATH`; el worker resuelve esa variable en el composition root y rutea a `Tokenizer.from_file`, así que la ingesta **no** sale a Hugging Face en runtime. Esto movió **[ADR-025](../adr/ADR-025-bge-token-counter-infra.md)** de aspiración a comportamiento desplegado. El runner de CI soporta `ADD --checksum=` (BuildKit) y tiene salida a `huggingface.co`: `build:api` pasó en el primer intento |
 | **Tarea 4.5 de `sources-debt-paydown`** | ✅ **verificada en producción 2026-08-12** (por otro método que el planeado) | La verificación planeada era manual y local: construir la imagen, correr el worker con la red de salida bloqueada, confirmar que **no** aparece el warning de Hugging Face. Nunca se ejecutó así. Se cerró probando **la propiedad en lugar de su observabilidad**: un `kubectl exec` en el worker desplegado muestra `KB_BGE_TOKENIZER_PATH=/opt/tokenizers/bge-m3/tokenizer.json` apuntando a un archivo regular de **17098108 bytes**, exactamente el tamaño fijado en la tarea 4.1 junto al sha256 de la revisión pineada. Como `bge_token_counter.py:109` rutea con `Path(...).is_file()`, la rama `from_file` queda determinada por el código — cero requests salientes, sin depender de ningún log. Es **mejor** que la verificación original: valida la imagen realmente desplegada, no un build local |
-| **El logging `INFO` de `mobeats_kb.*` se descartaba en silencio (API y worker)** | ✅ **resuelto** — `I-LOG-1`, commit `83bc7cb`, desplegado y verificado en AWS `dev` | **El problema**: ni el proceso de la API ni el worker configuraban un handler. Un `logger.info(...)` de `mobeats_kb.*` no tenía handler propio, propagaba al raíz, el raíz tampoco tenía, y caía en `logging.lastResort` — **que solo emite WARNING o superior**. Consecuencias concretas: el log de rama del tokenizer (`RESIL-005`, agregado justamente para hacer observable un fallback silencioso a la red) nunca se imprimía, y el `put_object` de un overwrite que fallaba después de tocar S3 era invisible en producción. **El arreglo**: [`api/logging_config.py`](../../apps/backend/src/mobeats_kb/api/logging_config.py) agrega un `StreamHandler` al logger **raíz** (no a `mobeats_kb`, porque la causa era la ausencia de handler en toda la cadena de ancestros), invocado desde los dos composition roots — `api/main.py:98` y `worker_settings.py:353`. Nunca llama `dictConfig`, para no pisar los handlers de namespace de `arq`/`uvicorn`. **Efecto colateral aceptado**: `arq` y `uvicorn` no setean `propagate=False`, así que sus records ahora se emiten dos veces; está documentado en el módulo y **no es un bug**. Verificado en producción: el arranque del worker imprime la línea del tokenizer (`from_file (zero outbound network)`) que antes se perdía. **Lección transferible: un test con `caplog` prueba que la llamada ocurre, nunca que el registro se emite** — `caplog` engancha su propio handler y puentea la configuración real del proceso |
+| **El logging `INFO` de `mobeats_kb.*` se descartaba en silencio (API y worker)** | ✅ **resuelto** — `I-LOG-1`, commit `83bc7cb`, desplegado y verificado en AWS `dev` | **El problema**: ni el proceso de la API ni el worker configuraban un handler. Un `logger.info(...)` de `mobeats_kb.*` no tenía handler propio, propagaba al raíz, el raíz tampoco tenía, y caía en `logging.lastResort` — **que solo emite WARNING o superior**. Consecuencias concretas: el log de rama del tokenizer (`RESIL-005`, agregado justamente para hacer observable un fallback silencioso a la red) nunca se imprimía, y el `put_object` de un overwrite que fallaba después de tocar S3 era invisible en producción. **El arreglo**: [`api/logging_config.py`](../../apps/backend/src/mobeats_kb/api/logging_config.py) agrega un `StreamHandler` al logger **raíz** (no a `mobeats_kb`, porque la causa era la ausencia de handler en toda la cadena de ancestros), invocado desde los dos composition roots — `api/main.py:136` y `adapters/queue/worker_settings.py:357`. Nunca llama `dictConfig`, para no pisar los handlers de namespace de `arq`/`uvicorn`. **Efecto colateral aceptado**: `arq` y `uvicorn` no setean `propagate=False`, así que sus records ahora se emiten dos veces; está documentado en el módulo y **no es un bug**. Verificado en producción: el arranque del worker imprime la línea del tokenizer (`from_file (zero outbound network)`) que antes se perdía. **Lección transferible: un test con `caplog` prueba que la llamada ocurre, nunca que el registro se emite** — `caplog` engancha su propio handler y puentea la configuración real del proceso |
 | **Hacer visible el logging activó una fuga de credenciales latente** | ✅ **resuelto y rotado** — commits `be56e5a` / `b35a279`, rotación ejecutada el 2026-08-14 | Consecuencia directa de la fila de arriba, y el motivo por el que merece una fila propia: la línea de arranque del worker que imprime el `redis_url` **es anterior** al fix de logging, pero estaba **inerte** mientras todo `INFO` se descartaba. Al hacer que los records se emitieran, empezó a imprimir el password de Valkey **en claro en cada boot**. Se agregó `redact_dsn()` (conserva esquema, usuario, host, puerto y path; reemplaza solo la contraseña) y un guard repo-wide que barre todo `logger.*` que toque un `settings.*url\|dsn` — **fue el guard el que encontró un segundo sitio** (`backfill_search_index.py`) que la inspección manual no había visto. El token expuesto se rotó (ver §1.1 y §2.3). **Lección transferible: habilitar logging es un cambio con implicancias de seguridad** — puede activar fugas escritas mucho antes, así que todo bootstrap de logging debe ir acompañado de un barrido de lo que los loggers recién audibles realmente imprimen |
 
 ### Tests / calidad
 
 | Ítem | Estado | Detalle |
 |------|--------|---------|
-| 2 tests de `ChatPanel` en cuarentena (`it.skip`) | 🟡 | El mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod. Siguen skipeados tras el cambio del badge ([`ChatPanel.test.tsx:136,166`](../../apps/frontend/tests/unit/ChatPanel.test.tsx)) |
+| 2 tests de `ChatPanel` en cuarentena (`it.skip`) | 🟡 | El mock da `isSuccess`+`data` pero el panel renderiza la respuesta desde el historial de mensajes (al enviar), no del data; reescribir simulando el submit. El componente funciona en prod. Siguen skipeados tras el cambio del badge ([`ChatPanel.test.tsx:634,666`](../../apps/frontend/tests/unit/ChatPanel.test.tsx)) |
 | **CSV se entregó con UNA sola lente de review** | ⚠️ excepción de tier registrada | Las reglas del repo escalan a 4R cualquier cambio de más de 400 líneas de producción, y CSV terminó en ~851. Corrió **sólo `review-risk`**: **fiabilidad, resiliencia y legibilidad nunca se barrieron**. Esa única lente encontró **dos CRITICAL**, ambos confirmados por ejecución directa — `charge_output` cobraba bytes UTF-8 mientras CPython retiene `str` en UCS-4 ante cualquier carácter astral (4,00x medido: un cap de 36 MiB permitía ~144 MiB residentes), y el vector DoS de `csv.Sniffer`. Que una sola lente rindiera eso es el argumento para correr las otras tres, no contra |
 | **La corrida local completa tarda ~50-72 min** | 🟡 | El suite no-integración son 1145 tests en ~11 min; el resto es integración con contenedores. Por eso la corrida completa local se difiere a CI por protocolo, y `tasks.md` de CSV dejó esa tarea explícitamente **sin marcar** en vez de darla por hecha |
 | Flake de vitest en Windows | ✅ **descartado** (2026-07-28) | **No se pudo reproducir**: 11 corridas verdes seguidas con el pool default (294 passed / 2 skipped en todas). vitest nunca se actualizó (4.1.8 desde el scaffold), y los 2 tests en cuarentena lo están por otro motivo. Tampoco se cambió el pool a `threads`: medido, no es materialmente más rápido (35.0s vs 33.3s, con varianza intra-pool de hasta 10.4s). CI corre con el pool **default**, siempre en verde. Si reaparece: capturar el log del timeout ANTES de tocar config |
@@ -754,7 +814,7 @@ operar puntualmente:
 ```bash
 apps/backend/scripts/kubectl-dev.sh get pods -n mobeats-kb   # túnel SSM efímero + kubectl
 apps/backend/scripts/scale-worker.sh 0                       # apagar el worker (p.ej. antes de un backfill)
-scripts/provision_cognito_users.sh                           # alta de usuarios en Cognito
+# scripts/provision_cognito_users.sh  ← VESTIGIAL: el IdP es Google; el alta es self-service o POST /users
 task ci:validate                                             # validar el YAML del pipeline ANTES del push
 ```
 

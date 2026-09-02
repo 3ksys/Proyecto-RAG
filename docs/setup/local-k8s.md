@@ -182,6 +182,8 @@ After running `task up` (or `task up:minimal`), use these commands to reach each
 | OpenSearch | `kubectl port-forward svc/opensearch-cluster-master 9200:9200 -n mobeats-kb-local` | `curl http://localhost:9200/_cluster/health` |
 | MinIO S3 API | `kubectl port-forward svc/mobeats-kb-minio 9000:9000 -n mobeats-kb-local` | S3-compatible endpoint `http://localhost:9000` |
 | MinIO Console (UI) | `kubectl port-forward svc/mobeats-kb-minio 9001:9001 -n mobeats-kb-local` | Browser: `http://localhost:9001` |
+| Keycloak (OIDC, local IdP) | `kubectl port-forward svc/mobeats-kb-keycloak 8080:8080 -n mobeats-kb-local` | `http://localhost:8080` (admin console + realm `mobeats`) |
+| Ollama (embeddings) | `kubectl port-forward svc/mobeats-kb-ollama 11434:11434 -n mobeats-kb-local` | `http://localhost:11434` |
 
 ### Taskfile shortcuts
 
@@ -192,6 +194,8 @@ task pf:postgres      # forwards Postgres rw → localhost:5432
 task pf:valkey        # forwards Valkey → localhost:6379
 task pf:opensearch    # forwards OpenSearch → localhost:9200
 task pf:minio         # forwards MinIO API + Console → localhost:9000 + :9001
+task pf:keycloak      # forwards Keycloak → localhost:8080
+task pf:ollama        # forwards Ollama → localhost:11434
 ```
 
 ---
