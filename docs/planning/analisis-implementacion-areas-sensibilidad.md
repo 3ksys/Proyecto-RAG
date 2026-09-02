@@ -1,5 +1,15 @@
 # Análisis de implementación — eje de acceso Área × Sensibilidad
 
+> [!WARNING]
+> **Documento superado.** Las definiciones de Área / Sub-área / Sensibilidad de este archivo fueron
+> reemplazadas por el requerimiento MVP1 de Tekiio de Septiembre 2026. Ante cualquier conflicto,
+> gana la versión nueva:
+>
+> - [casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md](../requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md)
+> - [matriz-roles-permisos-por-area-tekiio-v1.0.0.md](../requirements/matriz-roles-permisos-por-area-tekiio-v1.0.0.md)
+>
+> Se conserva como registro histórico del razonamiento, **no como línea base**.
+
 | | |
 |---|---|
 | **Versión** | 1.1.0 |

@@ -1,4 +1,14 @@
 # RAG Corporativo
+
+> [!WARNING]
+> **Documento superado.** Las definiciones de roles, permisos y sensibilidad de este archivo fueron
+> reemplazadas por el requerimiento MVP1 de Tekiio de Septiembre 2026. Ante cualquier conflicto,
+> gana la versión nueva:
+>
+> - [casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md](casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md)
+> - [matriz-roles-permisos-por-area-tekiio-v1.0.0.md](matriz-roles-permisos-por-area-tekiio-v1.0.0.md)
+>
+> Se conserva como registro histórico del razonamiento, **no como línea base**.
 ## Modelo de Roles y Permisos
 
 | | |
