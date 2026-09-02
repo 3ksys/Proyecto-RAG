@@ -30,6 +30,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sys
 
 # Rutas ancladas al repo, no al cwd: la tarea del Taskfile corre con
@@ -269,12 +270,26 @@ def norm_phase(p: str | None) -> str:
     return next((k for k in PHASES if p.startswith(k)), p.split()[0][:12] if p.split() else "?")
 
 
+MODELOS_CONOCIDOS = ("opus", "sonnet", "haiku", "fable")
+
+
 def modelo_de(agent: str | None) -> str:
-    """Saca el modelo de `rol (modelo)`. Devuelve '?' si no lo trae."""
-    a = agent or ""
-    if "(" in a and ")" in a:
-        return a[a.index("(") + 1 : a.rindex(")")].strip().lower() or "?"
-    return "?"
+    """Busca un token de modelo conocido en cualquier parte del campo `agent`.
+
+    NO se toma lo que haya entre parentesis: las filas historicas traen parentesis
+    descriptivos ademas del modelo, por ejemplo
+    `apply (sonnet) - s3-c, tarea 5.9 (pantalla usuarios, compartir, primer toast)`.
+    Tomar del primer '(' al ultimo ')' devolvia la descripcion entera como si fuera el
+    modelo, y `compare` fabricaba 16 celdas en `apply` donde habia 2 modelos reales.
+
+    Devuelve 'varios' si aparece mas de uno y '?' si no aparece ninguno: preferible a
+    inventar un nombre que despues se agrupa mal.
+    """
+    a = (agent or "").lower()
+    hits = [m for m in MODELOS_CONOCIDOS if re.search(r"\b" + m, a)]
+    if len(hits) == 1:
+        return hits[0]
+    return "varios" if hits else "?"
 
 
 def mediana(xs: list[float]) -> float:
