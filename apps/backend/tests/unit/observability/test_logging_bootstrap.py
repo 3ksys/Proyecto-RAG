@@ -317,3 +317,95 @@ def test_worker_ingest_info_logs_are_emitted_after_startup(
         root.removeHandler(capture_handler)
 
     assert any(r.getMessage() == "terminal confirmation log" for r in captured)
+
+
+# ---------------------------------------------------------------------------
+# RESIL-002 (review de multi-domain-workspace-access): la frontera de auth
+# efectiva tiene que ser OBSERVABLE
+# ---------------------------------------------------------------------------
+
+
+def test_api_main_emits_the_effective_workspace_domain_set_at_import(
+    monkeypatch: pytest.MonkeyPatch,
+    reset_root_handlers: None,
+) -> None:
+    """Importar `api.main` emite la lista de dominios de Workspace ya PARSEADA.
+
+    RESIL-002: antes de `multi-domain-workspace-access`, `GOOGLE_WORKSPACE_HD`
+    en el ConfigMap ERA la frontera efectiva y se confirmaba por inspección
+    directa. Ahora la frontera es la tupla parseada, y la guarda de arranque
+    se dispara SOLO con el conjunto vacío: cualquier valor mal formado pero no
+    vacío —separado por espacios, una secuencia YAML, un typo en uno de dos
+    dominios— arranca sano y rechaza logins con el motivo únicamente en el
+    log. El typo es además un fallo PARCIAL: bloquea a la población de ESE
+    dominio mientras la otra mitad sigue entrando, sin ninguna señal agregada.
+
+    Y en dev no hay otra vía para leerlo: `signoz`, `observability` y
+    `otelCollector` están en `false` (`charts/mobeats-kb/values-dev.yaml`), el
+    API server privado se alcanza solo por el túnel SSM, y el único job de
+    logs read-only vuelca el worker, no el api.
+
+    `caplog` está PROHIBIDO (I-LOG-1, docstring del módulo): adjunta su propio
+    handler y sortea la configuración real del proceso. Este test instala un
+    handler propio en el logger ROOT y afirma sobre lo que ese árbol real
+    entrega — si `configure_logging` no dejara el root en <= INFO el record se
+    descartaría antes de llegar a cualquier handler y este test fallaría, que
+    es exactamente la propiedad que se quiere.
+    """
+    import importlib
+
+    from mobeats_kb.api.logging_config import _reset_log_configured_for_tests
+    from mobeats_kb.api.settings import get_settings
+
+    records: list[logging.LogRecord] = []
+
+    class _Collector(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            records.append(record)
+
+    # El espacio después de la coma es deliberado: es como una persona escribe
+    # una lista en YAML, y pinea que lo emitido es el valor PARSEADO.
+    monkeypatch.setenv("OIDC_ISSUER", "https://accounts.google.com")
+    monkeypatch.setenv("GOOGLE_WORKSPACE_HD", "tekiio.com.ar, tekiio.com")
+
+    import mobeats_kb.api.main as main_mod
+
+    root = logging.getLogger()
+    collector = _Collector(level=logging.DEBUG)
+    root.addHandler(collector)
+    try:
+        _reset_log_configured_for_tests()
+        get_settings.cache_clear()
+
+        with patch("mobeats_kb.api.telemetry.configure_otel"):
+            importlib.reload(main_mod)
+
+        messages = [record.getMessage() for record in records]
+        matching = [message for message in messages if "tekiio.com.ar" in message]
+        assert matching, (
+            "importar api.main debe emitir la lista efectiva de dominios de "
+            "Workspace: es la ÚNICA confirmación de que se parseó lo que el "
+            f"operador quiso escribir. Records capturados: {messages!r}"
+        )
+        # `tekiio.com` es SUBSTRING de `tekiio.com.ar`, así que buscarlo tal
+        # cual sería una aserción IMPLICADA por la de arriba — el mismo
+        # defecto vacuo que el review encontró en `test_oidc_adapter.py`. Se
+        # borra el dominio largo antes de buscar el corto.
+        assert any("tekiio.com" in message.replace("tekiio.com.ar", "") for message in matching), (
+            f"el log debe emitir la tupla COMPLETA, no solo el primer dominio: {matching!r}"
+        )
+        # Y tiene que ser el valor PARSEADO, no el string crudo del ConfigMap:
+        # si se emitiera crudo, el log no distinguiría "se parseó bien" de "se
+        # parseó en una sola entrada con un espacio adentro", que es el modo de
+        # falla silencioso que este log existe para detectar.
+        assert not any("tekiio.com.ar, tekiio.com" in message for message in matching), (
+            f"el log debe emitir la tupla parseada, no el string crudo del ConfigMap: {matching!r}"
+        )
+    finally:
+        root.removeHandler(collector)
+        monkeypatch.undo()
+        get_settings.cache_clear()
+        # Devolver el módulo a su estado normal: el reload de arriba dejó
+        # `main._settings` y `main.app` construidos con el env monkeypatcheado.
+        with patch("mobeats_kb.api.telemetry.configure_otel"):
+            importlib.reload(main_mod)
