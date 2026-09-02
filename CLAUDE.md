@@ -120,14 +120,18 @@ porque agrega capability y no toca migración ni auth". Si se clasifica en silen
 clasificación equivocada es invisible; dicha en voz alta, el usuario la puede vetar antes de que
 cueste.
 
-**En cada checkpoint de fase, agregar una fila a `openspec/metrics/sdd-cycle-times.jsonl`.** El dato
-ya llega solo: `duration_ms`, `subagent_tokens` y `tool_uses` vienen en la notificación del agente
-que terminó. No hay que instrumentar nada, solo escribir la fila. Formato y consulta en
-`openspec/metrics/README.md`.
+**En cada checkpoint de fase, agregar una fila con `task metrics:row -- ...`.** No se tipea el
+JSON a mano. El dato ya llega solo: `duration_ms`, `subagent_tokens` y `tool_uses` vienen en la
+notificación del agente que terminó. Formato y consulta en `openspec/metrics/README.md`.
 
 La fila MUST llevar **modelo y `effort`**. Sin los dos, un ciclo más lento no se puede atribuir al
-modelo, al effort o al trabajo: hubo 82 filas registrando el modelo y ninguna el effort, y el effort
-es el dial más caro de los dos.
+modelo, al effort o al trabajo, y el effort es el dial más caro de los dos.
+
+**El `effort` lo estampa el script, no se declara.** Sale de `$CLAUDE_EFFORT`, con
+`~/.claude/settings.json:effortLevel` como respaldo. Durante mucho tiempo se creyó que no era
+observable —hay 18 filas que lo dicen textualmente— y era falso: un `env | grep` lo refutaba. El
+**modelo** sí hay que declararlo en `--agent "rol (modelo)"`, porque ese no está expuesto en
+ninguna variable ni archivo de configuración.
 
 **La fila la escribe SIEMPRE el orquestador, nunca el agente.** Un agente NO PUEDE ver su propio
 wall clock ni su consumo de tokens: ese dato solo existe en la notificación. Cuando se le pidió que
@@ -136,21 +140,125 @@ filas con `subagent_tokens: 0`. Una autoestimación indistinguible de una medici
 comparación, que es lo único para lo que existe el archivo. **Si no hay medición, la fila va sin
 número y se dice por qué; no se inventa.**
 
-Registrar también **qué palancas estuvieron activas** en el ciclo (`levers` en la fila de tipo
-`cycle`). Sin eso la comparación entre ciclos no es atribuible: se vería que un ciclo tardó menos
-sin poder decir por qué. Palancas vigentes: `1_docker_up`, `2_suite_once`, `3_big_batches`,
-`4_lanes`, `5_group_grande`, `6_scoped_mutation`, `7_design_resolved_before_delegating`.
+Registrar también **qué palancas estuvieron activas** (`--levers`). Sin eso la comparación entre
+ciclos no es atribuible: se vería que un ciclo tardó menos sin poder decir por qué. Palancas
+vigentes: `1_docker_up`, `2_suite_once`, `3_big_batches`, `4_lanes`, `5_group_grande`,
+`6_scoped_mutation`, `7_design_resolved_before_delegating`, `8_parallel_readonly`,
+`9_parallel_writers`. El script rechaza cualquier otra, así que agregar una palanca nueva
+obliga a tocar `LEVERS_VIGENTES` y este archivo juntos.
+
+### Las dos palancas de paralelización van SEPARADAS
+
+Agregadas el 2026-09-02, las dos en **0-on**: todavía no se probó ninguna.
+
+| Palanca | Qué significa | Riesgo |
+|---|---|---|
+| `8_parallel_readonly` | Varios agentes de solo lectura lanzados **en un mismo mensaje**, para que corran concurrentes | Ninguno. Su único modo de falla es olvidarse |
+| `9_parallel_writers` | Escritores en **worktrees aislados** | Real: alguien paga el merge, y sin aislamiento da lecturas corruptas |
+
+**Por qué no son una sola palanca.** Paralelizar lectura tiene riesgo cero y costo de merge
+cero. Paralelizar escritores puede **perder** tiempo. Con una sola palanca, un ciclo donde la
+lectura ayudó y la escritura perjudicó netearía en "sin efecto" y se concluiría mal — que es
+exactamente el defecto de atribución que este archivo existe para evitar.
+
+`9_parallel_writers` **exige `--note` con detalle**, y el script lo rechaza sin ella: decir
+"paralelizamos" sin cuántos agentes corrieron, sobre qué archivos y si hubo costo de merge no
+es atribuible.
+
+**Advertencia sobre el piso.** El dato medido dice que batchear es **2,14× más barato por
+unidad**, porque el costo fijo por agente —arranque, lectura de contexto, gates— no se divide.
+Dos agentes de 2 unidades es **peor** que uno de 4. Paralelizar `apply` solo tiene sentido entre
+clústeres que ya superan el piso de ~4 unidades cada uno.
+
+**Y lo que NO se paraleliza, por naturaleza:** un rename que toca cientos de archivos. El
+`projects → collections` del ADR-040 son 229 archivos y cinco FKs compuestas; dos worktrees
+renombrando el mismo símbolo colisionan en casi todos, y el merge cuesta más que la ejecución.
+Ese cambio es de escritor único.
+
+**Si una de las dos sigue en 0-on después de varios ciclos, se retira**, igual que
+`7_short_briefs`: una palanca que nunca se activó no probó su premisa y solo ocupa lugar.
 
 **`7_short_briefs` queda RETIRADA.** Figuraba 0-on / 35-off: nunca se activó, así que su premisa
 nunca se probó, y la evidencia la contradice — las dos mayores ganancias de apply vinieron de
 briefs LARGOS con el diseño resuelto. La reemplaza `7_design_resolved_before_delegating`.
 
-Advertencia honesta, y ahora MEDIDA: esta es una regla pasiva y **está fallando**. Sobre 107
-filas, `levers` aparece en **6** y un `effort` usable en **7**. O sea que en ~94% de las filas la
-comparación entre ciclos NO es atribuible: se ve que un ciclo tardó menos y no se puede decir por
-qué — que es justamente lo único para lo que existe el archivo. Atarla al checkpoint del
-orquestador entre clústeres no alcanzó. **Mientras esos dos campos falten, cualquier afirmación de
-que una palanca funcionó es una impresión, no una medición**, y hay que decirlo así.
+**Esta regla dejó de ser pasiva el 2026-09-02.** Era pasiva y estaba fallando; atarla al
+checkpoint del orquestador no alcanzó. Ahora hay dos cosas que la sostienen sin depender de que
+alguien se acuerde:
+
+- `task metrics:row` **estampa** el effort y **deriva** el wall clock de `--duration-ms`. No
+  existe un flag para pasar el wall clock a mano, así que una autoestimación no puede entrar
+  aunque se quiera.
+- `task ci:validate` corre `metrics.py health --strict`, que **falla** si una fila posterior a la
+  fecha de corte no tiene un effort atribuible. Verificado que corta de verdad, no que esté de
+  adorno.
+
+**El estado actual no se escribe acá: se consulta con `task metrics:health`.** Los dos números que
+estaban en este párrafo se pusieron rancios, que es lo que le pasa a toda medición escrita como
+prosa. Al re-medirlos el 2026-09-02: el de `effort` se reproducía exacto (7 sobre las primeras 107
+filas, con "usable" queriendo decir un valor de `{low,medium,high,xhigh}` y no la cadena
+`"default"`), y el de `levers` **no se reproducía bajo ninguna lectura** — 41 por presencia de la
+clave sobre esas mismas 107, 84 sobre las 150 de hoy, 3 si se restringe a filas de tipo `cycle`.
+Ninguno da 6, y queda como discrepancia sin explicar.
+
+Lo que sigue valiendo, y no depende de ningún número: **mientras esos dos campos falten en una
+fila, cualquier afirmación de que una palanca funcionó es una impresión, no una medición**, y hay
+que decirlo así.
+
+## Effort y modelo por fase — HIPOTESIS, no medicion
+
+**La heuristica de como elegir el effort esta en el `CLAUDE.md` global** (*How to pick the effort:
+follow the bottleneck*). Aca va solo el mapeo a las fases de este repo.
+
+**Esta tabla es una hipotesis.** Al 2026-09-02 hay **6 filas comparables** en el ledger y
+**ninguna fase tiene dos efforts distintos medidos**, asi que no hay una sola celda que este
+respaldada por una comparacion. Verificalo con `task metrics:compare`, que lo dice explicitamente
+cuando no alcanza.
+
+| Fase | Effort | Modelo | Por que |
+|---|---|---|---|
+| `explore` | `medium` | Sonnet | Domina el I/O: leer archivos y grepear. Pensar mas no acelera leer |
+| `propose` | `high` | Opus | Decide alcance y encuadre, y un encuadre malo se paga en todas las fases siguientes |
+| `spec` | `medium` | Sonnet | Redacta requirements de un alcance ya decidido |
+| `design` | `high` | Opus | Es la fase de decidir. Es donde el effort rinde |
+| `tasks` | `medium` | Sonnet | Parte en unidades un diseno ya resuelto |
+| `apply` | `medium` | Sonnet | "Escribi el codigo que las tareas describen". `xhigh` aca es la mayor fuente de lentitud evitable |
+| `review` (lentes) | `high` | Opus | El trabajo es *intentar refutar*, que es busqueda pura |
+| `correction` | `high` | Opus | Razonar **por que** un fix es correcto. Un fix mal razonado embarca el bug que el review acababa de cazar |
+| `verify` | `medium` | Sonnet | Ejecuta gates y contrasta contra el contrato |
+| `gates` | `medium` | cualquiera | Es I/O puro: la suite tarda lo mismo a cualquier effort |
+| `archive` | `medium` | Sonnet | Mecanico |
+
+**`xhigh` no figura en ninguna fila a proposito.** Se reserva para un problema de correccion
+genuinamente dificil donde equivocarse sale caro, y eso no es una fase: es una situacion que
+aparece dentro de una. Cuando aparezca, se sube para ese paso y se baja despues.
+
+### Declarar la config antes de arrancar
+
+El `CLAUDE.md` global ya lo manda: **una o dos lineas con la config recomendada, antes de empezar
+un cambio de tamano real. No preguntar — recomendar y seguir salvo correccion.**
+
+Se incumplio en la pasada de requerimientos del 2026-09-02: no se declaro nada y corrio entera en
+`xhigh`, que es justo lo que la tabla de arriba desaconseja para trabajo dominado por I/O. La regla
+existia; lo que falto fue cumplirla.
+
+Con la fila de metricas escrita por `task metrics:row`, lo declarado y lo que efectivamente corrio
+quedan comparables, porque el effort se estampa del entorno y no de lo que alguien dijo que iba a
+usar.
+
+### Como se revisa esta tabla
+
+Con `task metrics:compare`, que agrupa por fase x effort x modelo y **muestra el `n` de cada
+celda**. Dos reglas al leerla:
+
+1. **Una celda con `n < 3` es una anecdota.** Este repo ya se quemo: dos mediciones del mismo par
+   de tests, ambas creyendose aisladas, difirieron **1,7x**, y el span entre extremos fue **2,5x**.
+2. **Mismo effort no es mismo trabajo.** Una fase mas lenta puede serlo por el effort, por el
+   modelo, o porque la unidad era mas grande. Sin el tamano de la unidad el contraste orienta pero
+   no prueba.
+
+Cada vez que una celda se revise contra datos, cambiar el "por que" de esa fila por la medicion que
+lo respalda. Mientras diga un razonamiento y no un numero, sigue siendo hipotesis.
 
 ## Lo que NO se recorta para ganar velocidad
 

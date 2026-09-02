@@ -20,6 +20,50 @@ costo dominante.
   no como un valor por defecto.
 - `note` — para qué sirvió la fase, no qué hizo. Lo que importa después es el rendimiento.
 
+## Cómo se escribe una fila
+
+**No se tipea el JSON.** Se usa el script, que estampa lo observable y rechaza lo inventable:
+
+```bash
+task metrics:row --   --change areas-niveles-proyectos-mvp1   --lane grande   --phase "apply (cluster 1, 6 unidades)"   --agent "sdd-apply (sonnet)"   --duration-ms 276154 --subagent-tokens 149491 --tool-uses 46   --levers 3_big_batches,6_scoped_mutation   --note "..."
+```
+
+Qué pone el script y qué exige:
+
+| Campo | De dónde sale |
+|---|---|
+| `effort` | **Estampado** de `$CLAUDE_EFFORT`, con `~/.claude/settings.json:effortLevel` de respaldo |
+| `date`, `session_id` | Estampados del entorno |
+| `wall_clock_min` | **Derivado** de `--duration-ms`. No hay flag para pasarlo a mano |
+| `agent` | Obligatorio, y tiene que traer el modelo entre paréntesis |
+| `levers` | Validado contra la lista vigente; una palanca inventada es un error |
+
+**Por qué no hay flag para el wall clock.** Cuando se le pidió a un agente que escribiera su
+propia fila, declaró 76 min contra 55,2 medidos — 38% de sobredeclaración — y todas las filas con
+`subagent_tokens: 0`. Una autoestimación indistinguible de una medición envenena lo único para lo
+que existe el archivo. Si de verdad no hay medición, `--no-measurement --why "..."` escribe la fila
+sin números y con el motivo, que es honesto; olvidarse no es una opción disponible.
+
+**Por qué el effort se puede estampar y el modelo no.** El effort de la sesión está en
+`$CLAUDE_EFFORT` y en `settings.json`. El modelo **no está expuesto** en ninguna variable ni
+archivo de configuración, verificado el 2026-09-02, así que hay que declararlo.
+
+Durante mucho tiempo se creíó que el effort tampoco era observable — hay 18 filas históricas que
+lo dicen textualmente, con `"no observable (heredado de la sesión)"` en el campo. **Era falso**, y
+un `env | grep` de dos segundos lo refutaba. Queda un hueco real y sin verificar: si a un
+subagente se le pasa un effort distinto al del padre, el script le estamparía el del padre.
+
+## El gate
+
+`task ci:validate` corre `metrics.py health --strict`, que **falla** si una fila con fecha
+posterior a `EFFORT_MANDATORY_FROM` no tiene un effort atribuible. La fecha de corte es el día
+siguiente al que se instrumentó esto, a propósito: 19 filas del 2026-09-02 se escribieron antes de
+que la regla existiera y gatearlas obligaría a backfillear un dato que ya nadie puede recuperar.
+
+`task metrics:health` sin `--strict` imprime la cobertura y no falla. **Ese comando reemplaza a
+cualquier número escrito en prosa**: los dos que estaban en `CLAUDE.md` se pusieron rancios, y al
+re-medirlos uno se reproducía exacto y el otro no se reproducía bajo ninguna lectura.
+
 ### Por qué `effort` y no solo el modelo
 
 Es probablemente el dial más caro de los dos, y era el único sin instrumentar. Las reglas globales

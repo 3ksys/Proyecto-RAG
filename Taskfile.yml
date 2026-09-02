@@ -26,6 +26,11 @@ tasks:
       # Corre local a propósito: si el pipeline es inválido, GitLab no ejecuta
       # NINGÚN job, así que un job de CI que valide esto nunca correría.
       - uv run --directory apps/backend python ../../scripts/validate-ci-yaml.py
+      # Gate del ledger de metricas: una fila sin un effort atribuible hace que la
+      # comparacion entre ciclos no se pueda atribuir, que es lo unico para lo que el
+      # archivo existe. Corre aca porque `ci:validate` es el gate que ya se corre antes
+      # de cada push. Solo aplica desde EFFORT_MANDATORY_FROM hacia adelante.
+      - uv run --directory apps/backend python ../../scripts/metrics.py health --strict
 
   docs:matriz:
     desc: "Regenerate the roles/permissions matrix doc + JSON from the Tekiio xlsx"
@@ -34,6 +39,30 @@ tasks:
       # cliente, nunca se transcribe a mano. El Excel no se edita (es el artefacto
       # original); las correcciones de nombre viven en ALIAS_AREAS dentro del script.
       - uv run --directory apps/backend python ../../scripts/gen-matriz-roles-permisos.py
+
+  metrics:row:
+    desc: "Add a row to the SDD metrics ledger (effort is stamped from the env, never typed)"
+    cmds:
+      # No hay flag para el wall clock: se DERIVA de --duration-ms, que es el dato que
+      # trae la notificacion del agente. Una autoestimacion no puede entrar. El effort se
+      # estampa de $CLAUDE_EFFORT; el modelo hay que declararlo en --agent porque no es
+      # observable desde el entorno.
+      - uv run --directory apps/backend python ../../scripts/metrics.py add {{.CLI_ARGS}}
+
+  metrics:health:
+    desc: "Report how attributable the metrics ledger is (effort + levers coverage)"
+    cmds:
+      # Reemplaza a los numeros escritos en prosa, que se ponen rancios: los que estaban
+      # en CLAUDE.md quedaron desactualizados y uno de los dos no se reproducia.
+      - uv run --directory apps/backend python ../../scripts/metrics.py health {{.CLI_ARGS}}
+
+  metrics:compare:
+    desc: "Compare wall clock and tokens by phase x effort x model, with n in plain sight"
+    cmds:
+      # Es la query que hace revisable la tabla de effort/modelo. Muestra el n de cada celda
+      # y AVISA cuando es demasiado chico: este repo ya se quemo con una medicion que se creia
+      # aislada y difirio 1,7x de otra que tambien se creia aislada.
+      - uv run --directory apps/backend python ../../scripts/metrics.py compare {{.CLI_ARGS}}
 
   context:
     desc: "Show & switch to the local K8s context (docker-desktop), list namespaces"
