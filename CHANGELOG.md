@@ -231,6 +231,60 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 - **`test_logging_bootstrap.py:226`** cita `main.py:98` para la llamada a `configure_logging`, que
   ahora vive en `:136`. Preexistente, no causado por los cambios de esta tanda.
 
+#### Abiertos tras la auditoría de documentación del 2026-09-02
+
+- **El módulo Cognito de Terraform sigue provisionándose en cada `apply` — DECIDIDO: se deja.**
+  `infra/terraform/main.tf:80-87` invoca `module "cognito"` sin comentar, sus outputs siguen
+  exportados (`outputs.tf:59,64,69,99`), `scripts/provision_cognito_users.sh` es ejecutable, y el
+  **Pre-Token Lambda sigue declarado** (`modules/cognito/lambda.tf:37`,
+  `pre_token_generation_config` en `modules/cognito/main.tf:105`). O sea que un `apply` recrearía el
+  user pool **y** la Lambda. Está retirado como IdP, **no desmantelado como infraestructura**, y eso
+  cuesta plata. **Decisión del usuario (2026-09-02): NO se retira, puede servir a futuro.** Queda
+  registrado acá para que no se vuelva a levantar como hallazgo. Nota: el bloque comentado de
+  `values-dev.yaml:151-157` es el plan de rollback declarado, así que el módulo tiene un destino real.
+- **Ningún ADR documenta la adopción de Bedrock, y el repo ya tiene tres ADRs sobre ese mismo eje.**
+  ADR-022 (embeddings bge-m3), ADR-023 (adapter Ollama) y ADR-026 (puerto LLM con adapter Claude)
+  describen configuración que **no está desplegada**: `values-dev.yaml` elige Bedrock tres veces.
+  Alguien que lea ADR-023 concluiría que Ollama sirve los embeddings en dev. Es la misma clase de
+  defecto que esta tanda persiguió —prosa afirmando un estado previo— pero al nivel de decisión de
+  arquitectura, que es donde más cuesta: es el documento que se consulta ANTES de tocar el área.
+  Falta un ADR-039 con el razonamiento (costo, latencia, no operar un node group de GPU,
+  disponibilidad regional) — ése no lo puede inventar un agente.
+- **`openspec/specs/auto-instrumentation/spec.md` tiene un MUST INALCANZABLE.** Tres lugares exigen
+  `OpenSearchInstrumentor().instrument()` y la dependencia `opentelemetry-instrumentation-opensearch-py`,
+  mientras el mismo archivo (`:392-403`) **ya declaraba la decisión reconciliada** vía `aiohttp-client`,
+  que es lo que producción implementa (`telemetry.py:133,156`). Y el `THEN` que pide
+  `db.system == "elasticsearch"` **no se puede satisfacer** con aiohttp-client, que emite atributos
+  HTTP. Peor: el test unitario que verifica ese escenario mockea `AioHttpClientInstrumentor`, o sea
+  que **el test contradice al spec que lo cita**. Tres opciones, y elegir es del usuario: (i)
+  reescribirlo contra los atributos HTTP realmente observables, (ii) retirarlo y mover la cobertura
+  de timing de OpenSearch al span inline `rag.retriever` donde ya vive, o (iii) dejarlo como
+  requirement explícitamente no satisfecho.
+- **Nada compara los tipos de TypeScript contra los schemas de Pydantic.** `AD-B6-5` exige que un
+  "drift test" falle si el contrato del backend cambia. `tsc --noEmit` **no** satisface eso: solo
+  chequea la consistencia interna del frontend. Así que un cambio de contrato del backend puede
+  embarcar en verde. Cerrar el hueco es un cambio, no una reconciliación de documentación.
+- **No hay `.dockerignore` en ningún lado**, y `apps/frontend/Dockerfile:28` es `COPY . .`. Verificado:
+  `apps/frontend/.next/cache/webpack/` **contiene `silentRenew`**, código retirado. Hoy no es
+  load-bearing porque el build recompila, pero es el mecanismo por el que un artefacto viejo entra al
+  contexto de build — y agregar un `.dockerignore` puede cambiar el build si excluye algo necesario,
+  así que no es limpieza gratis.
+- **Los cinco tests de smoke de observabilidad siguen sin poder fallar si la instrumentación se
+  rompe** — y ahora eso está dicho en sus nombres, sus docstrings y el spec. Es una limitación
+  documentada, no un defecto oculto. La cobertura real de "los cuatro instrumentors se instalan"
+  vive en `tests/unit/observability/test_auto_instrumentation.py:36`, y el nuevo
+  `test_real_request_produces_auto_instrumented_http_root_with_children` pinea la forma del span raíz
+  de FastAPI. Los hijos de SQLAlchemy/Redis/httpx/OpenSearch **siguen sin verificar**: requieren
+  Postgres, OpenSearch y Ollama vivos.
+- **`docs/interactives/aws-architecture-dev.html` quedó rancio a propósito.** Es SVG inline hecho a
+  mano con coordenadas absolutas, y el texto del panel vive en un array JS aparte: editar solo el JS
+  dejaría el diagrama contradiciendo al panel **dentro del mismo archivo**, peor que estar
+  uniformemente desactualizado. Y su propia instrucción "regenerá el HTML" **no tiene tooling detrás**
+  — no hay generador en el repo. Decisión pendiente: re-autorarlo o retirarlo y quedarse con el `.md`.
+- **`docs/planning/integracion-sales-pipeline-rag.md`** sigue diciendo "Formatos: 11 → 3" y llama a
+  eso su "mayor incógnita de esfuerzo". Son **7** formatos embarcados, así que el hueco real es solo
+  PPTX más imágenes/OCR y ese dimensionamiento es mucho más chico.
+
 ## [0.12.0] - 2026-08-18
 
 Release de **ingesta tabular y respuesta honesta**: la plataforma pasa de 3 a **7 tipos de
