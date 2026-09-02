@@ -28,6 +28,12 @@ La decisión se revisará al implementar el primer worker real en B3. Si Arq cub
 
 - Arq es async-native (asyncio): los workers son coroutines, se integran sin thread pools en el mismo runtime que FastAPI. La alternativa síncrona (Celery por defecto) requiere gevent o threads para ser compatible con código async.
 - Redis es el broker de Arq — el mismo Redis que gestiona la blacklist JWT (ADR-002) y el cache. Un servicio menos en el stack.
+
+  > **2026-08-24 (ADR-038):** la mención de la **blacklist JWT** de arriba es histórica — esa
+  > blacklist fue retirada (Google no emite `jti`; la revocación vive en
+  > `users.status`/`users.tokens_valid_from`). El argumento de esta línea **sigue en pie**: el
+  > broker de Arq y el cache siguen compartiendo el mismo Valkey, así que sigue siendo un
+  > servicio menos en el stack. La decisión de este ADR (Arq) no se toca.
 - El `QueuePort` abstrae Arq del dominio: el use case llama a `queue_port.enqueue(job)` sin saber que atrás hay Arq. Si en el futuro se migra a Celery o a cualquier otro sistema, el cambio es local al adaptador `ArqAdapter`.
 - El ecosistema de Arq es más pequeño que el de Celery: menos integraciones pre-hechas, menos documentación de casos edge. Mitigado: el `QueuePort` hace que este riesgo esté contenido al adaptador.
 - Dead-letter queue (DLQ) no es first-class en Arq como lo era en BullMQ: se implementa en el `ArqAdapter` con retry configurable y una cola de fallidos separada. Más código a mantener, pero la lógica está encapsulada.

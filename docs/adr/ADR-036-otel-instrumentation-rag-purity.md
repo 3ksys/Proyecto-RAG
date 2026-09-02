@@ -6,7 +6,7 @@
 | Fecha | 2026-06-08 |
 | Autores | Equipo Mobeats |
 
-## Estado: Aceptada
+## Estado: Decidido
 
 ## Contexto
 
