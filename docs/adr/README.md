@@ -85,6 +85,7 @@ duplicados.
 | [036](ADR-036-otel-instrumentation-rag-purity.md) | Frontera de instrumentación OTel: spans inline + pureza hexagonal con test de pureza custom | Decidido |
 | [037](ADR-037-iac-terraform-stack-strategy.md) | Organización del Terraform (B8): stacks aislados en monorepo, entornos por workspace, red por remote_state | Decidido |
 | [038](ADR-038-google-idp-and-revocation-by-user-status.md) | Google como IdP y revocación por estado de usuario (supersede ADR-002) | Decidido |
+| [039](ADR-039-bedrock-como-proveedor-de-llm-y-embeddings-en-dev.md) | Amazon Bedrock como proveedor de LLM y embeddings en dev/cloud (enmienda 022/023/026 en su cláusula de despliegue) | Decidido |
 
 Total: **33 ADRs**.
 
