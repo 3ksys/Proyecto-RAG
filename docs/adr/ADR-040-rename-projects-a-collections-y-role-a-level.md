@@ -7,6 +7,7 @@
 | Autores | Equipo Mobeats |
 | Requerimiento | [casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md](../requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md) (MVP1 Tekiio) |
 | Enmienda | Ninguno en su decisión. Renombra identificadores que ADR-032, ADR-033 y ADR-038 mencionan de paso; ninguna de esas decisiones cambia de sentido. |
+| **Enmendado** | **Enmienda 1 (2026-09-02)** — la afirmación de que `project_roles` no tiene consumidores era **falsa**: tiene 4 requirements normativos y 6 tests vivos. El plan cambia. Leer la Enmienda antes de actuar sobre este ADR. |
 
 ## Estado: Decidido
 
@@ -29,7 +30,7 @@ La tabla `projects` hoy conflaciona **dos** cosas, y ninguna de las dos es el "P
 
    | Tabla | Migración |
    |---|---|
-   | `project_roles` (legado, sin consumidores) | `20260603_0001:109` |
+   | `project_roles` (sin consumidores de produccion, pero ver Enmienda 1) | `20260603_0001:109` |
    | `sources` | `20260605_0001:69` |
    | `chunks` | `20260605_0001:96` |
    | `conversations` | `20260820_0001:132` |
@@ -108,8 +109,9 @@ archivos que el primero ya tocó.
   pertenecer a una colección, y el Proyecto nuevo es un agrupador **opcional**. Son dos cambios de
   schema distintos —renombrar la columna a `collection_id`, y agregar un `project_id` nullable
   nuevo— y el índice se recrea para el orden que la UI necesita.
-- **`project_roles`** es legado sin consumidores. Se retira en el mismo ciclo en vez de renombrarse:
-  renombrar código muerto es pagar el costo dos veces.
+- **`project_roles`** no tiene consumidores de **producción**, pero sí de spec y de test. Se retira
+  en el mismo ciclo, **acompañada de un delta de `rls-multitenancy`** que reapunta lo que la nombra.
+  Ver **Enmienda 1**, que corrige lo que esta línea afirmaba originalmente.
 
 ### De proceso
 
@@ -151,3 +153,50 @@ sobre los mismos archivos. Ver decisión 4.
 **Deprecar el enum `Role` en vez de retirarlo.** Descartado: un identificador deprecado que ya
 significa otra cosa en el producto es peor que uno borrado, porque el lector no tiene forma de saber
 cuál de los dos sentidos aplica en el archivo que está leyendo.
+---
+
+## Enmienda 1 (2026-09-02) — `project_roles` sí tiene consumidores
+
+**Este ADR afirmaba que `project_roles` es "legado sin consumidores" y que por eso se retira.
+Era falso**, y la mitad falsa es la que importa. Lo encontró la fase `explore` de
+`areas-niveles-proyectos-mvp1` y se verificó con `grep` directo antes de aceptarlo.
+
+Sin consumidores en código de **producción**: cierto. Ningún repositorio, servicio, router ni
+adapter la usa, y la entidad `domain/entities/project_role.py` está exportada y nunca se instancia.
+
+Pero tiene consumidores vivos en dos capas que el ADR no contempló:
+
+| Capa | Evidencia |
+|---|---|
+| **Spec normativo** | 4 requirements en `openspec/specs/rls-multitenancy/spec.md` la nombran: `:40` (MUST existir las tablas), `:67` (MUST habilitarse RLS en las tres), `:117` y `:155-161`. El scenario de `:46` exige que `SELECT tablename FROM pg_tables WHERE tablename IN ('users','projects','project_roles')` retorne **exactamente 3 filas** |
+| **Tests** | 30 menciones en `apps/backend/tests/integration/test_rls_multitenancy.py`, con el caso de `:520` rotulado **CRITICAL integrity vector** |
+
+Retirarla como decía la versión original habría sido la **séptima** instancia de MUST colgado de
+este repo. A diferencia de las seis anteriores, esta se detectó antes de ejecutarla.
+
+### Lo que cambia en el plan
+
+1. **`project_roles` se sigue retirando**, pero **con un delta de `rls-multitenancy`** que retira o
+   reescribe los 4 requirements que la nombran. Retirarla sin el delta no es una opción.
+2. **Los tests no se borran, se reapuntan.** Los dos casos CRITICAL prueban una propiedad de la **FK
+   compuesta**, no de `project_roles` en particular. `role_grants` tiene las mismas FKs compuestas
+   (`20260824_0003:113-119`), así que reapuntarlos **preserva la cobertura** en vez de destruirla.
+   Borrar un test CRITICAL porque su tabla se retira es perder la propiedad que verificaba.
+
+### La consecuencia que ninguna de las dos versiones había visto
+
+**El rename `projects` → `collections` rompe `rls-multitenancy` igual, independientemente de lo que
+se decida sobre `project_roles`.** El scenario de `:46` asevera el nombre literal `projects`: si la
+tabla pasa a llamarse `collections`, esa consulta retorna 1 fila en vez de 3 y el requirement queda
+falso.
+
+O sea que **el delta de `rls-multitenancy` no es opcional ni condicional: lo obliga el rename**. Eso
+no estaba en la sección de Consecuencias original y es trabajo que hay que planificar.
+
+### Por qué la afirmación original pasó
+
+El dato venía de un gap analysis delegado que reportó "legacy, no consumers" mirando **solo código
+de producción**, y se aceptó sin grepear `openspec/specs/` ni los tests. Es exactamente el control
+que el `CLAUDE.md` de este repo ya nombra como el más barato que hay: **grepear cada nombre citado
+en un spec contra el código**, y su recíproco — grepear el código que se va a borrar contra los
+specs. El typecheck atrapa el import colgado; nada atrapa el MUST colgado.
