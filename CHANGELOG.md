@@ -12,6 +12,43 @@ y el proyecto adhiere a [Semantic Versioning 2.0.0](https://semver.org/lang/es/)
 
 ## [Unreleased]
 
+**Multi-dominio de Google Workspace en el check de `hd`, y el self-service ejecutado por primera vez**
+
+`GOOGLE_WORKSPACE_HD` pasa de un dominio único comparado por igualdad exacta a una **lista separada
+por comas** con pertenencia exacta. El disparador fue concreto: una cuenta real `@tekiio.com` fue
+rechazada contra el único `tekiio.com.ar` configurado, y el motivo quedó en el log del api con el
+valor incluido (`token hd='tekiio.com'`). Ambos dominios resuelven a la MISMA organización, así que
+no hubo mapa dominio→org, ni esquema nuevo, ni migración.
+
+La forma elegida deja el campo como `str` y agrega una property derivada que parsea, hace `strip` y
+**descarta blancos** — y ese descarte es la parte que importa: `"".split(",")` devuelve `['']`, que
+es *truthy*, y un valor de solo comas hace que `not valor.strip()` **no dispare** mientras el
+conjunto parseado queda vacío. Con el conjunto vacío el adapter saltea el check de `hd` por
+completo y aceptaría cualquier cuenta de Google, personales incluidas: exactamente el fail-open que
+la guarda de arranque existe para prevenir. La guarda ahora evalúa la **tupla filtrada**, nunca el
+string crudo. La pertenencia es igualdad exacta contra el conjunto enumerado, **nunca por sufijo** —
+el matcheo por sufijo en dominios es un bypass de autenticación clásico y está prohibido por
+requirement, no por convención.
+
+Verificado en dev el 2026-09-02 con `prueba.mobeats@tekiio.com`, y en el mismo login se ejercitó
+por **primera vez** el auto-aprovisionamiento embarcado en el ciclo anterior: hasta ese momento
+nunca había corrido, porque todos los logins previos eran de usuarios ya aprovisionados. La fila
+quedó con `granted_via='self_service'`, que es el único marcador que distingue el alta automática
+de una creada por admin — y ningún endpoint lo expone, así que confirmarlo exigió consultar la base.
+
+**Los seis cambios pendientes quedaron archivados: `openspec/specs/` vuelve a ser una línea base
+confiable**
+
+Mientras un cambio no se archiva, sus requirements no están en `openspec/specs/`, así que cada
+delta nuevo se escribe contra una línea base que no refleja el código — y eso se acumula. Se
+archivaron los seis en el orden que las dependencias de spec obligan, y el orden no era cosmético:
+`claims-custom-decodificados` va 3 → 7 → 9 escenarios en la secuencia correcta, y al revés daría
+3 → 9 → **7**, perdiendo dos escenarios sin que nada lo reporte.
+
+`openspec/specs/` pasa de 70 a **72 capabilities**, de 469 a **508 requirements** y de 1191 a
+**1326 escenarios**, verificado contra una línea base tomada antes de empezar. Dos capabilities
+nuevas: `identity-provisioning` (13 requirements) y `backend-session-tokens` (9).
+
 **Confianza en la existencia del proyecto — guardas simétricas frontend/backend**
 
 Cierra **W8**: un `project_id` presente en el JWT (`claims.project_ids`) pero ausente como fila real
@@ -39,6 +76,26 @@ Cada consulta en `/query` se persiste como un turno en una conversación, con du
 El sidebar adopta una segunda variante bajo `/chat` que renderiza la lista de conversaciones del proyecto activo con renombrado inline en el navbar. Nuevas capabilities: hook `useConversations(projectId)` que fetcha la lista por actividad; hook `useRenameConversation(projectId)` que envía PATCH al servidor y ambos invalidan la query key del sidebar bajo `conversation-mutations-invalidate-sidebar-list-query`; ruta dinámica `/chat/[conversationId]` renderiza el historial de turnos; `?new=1` abre un composer en blanco para iniciar conversación nueva. Navbar: nuevo left slot que renderiza el título activo de conversación con activación (click o Enter/Space) para editar inline, commit en Enter/blur, cancel en Escape o título vacío; new AppNav icon-only mode para el rail del sidebar; double-module-icon highlight en `/chat` como desviación declarada (pertenece a per-module-routing, fuera de scope) — **RESUELTA despues**, al darle al Asistente de Proyecto su propia ruta `/project-assistant`: era el unico fix que el propio requirement admitia, y `aria-current-exclusivity` quedo intacta porque nunca fue el problema. Dos constantes de fallback: "Untitled conversation" en English (verbatim, no traducido) cuando el primer turno fue pregunta vacía; deviations de rename-activation-affordance y Plus-icon vs literal-plus (ambas en Figma ya resuelta o inferida). Se retira el botón "＋ Nuevo chat" de ChatComposer, reemplazado por el sidebar's "Nueva consulta".
 
 ### Added
+
+**Identidad — multi-dominio, self-service y observabilidad del arranque**
+
+- **Multi-dominio de Workspace** (`oidc-jwks-validation`): `GOOGLE_WORKSPACE_HD` acepta una lista
+  separada por comas; la pertenencia es exacta contra el conjunto enumerado y el mensaje de rechazo
+  **enumera todos** los dominios configurados junto con el `hd` del token. Esa enumeración no es
+  cosmética: es el único lugar donde el valor de `hd` queda registrado (el cuerpo del 401 lo omite a
+  propósito), y es lo que permite distinguir "dominio no listado" de "typo en una entrada" de "valor
+  mal parseado" sin adivinar.
+- **Línea de log al arrancar** que emite el conjunto efectivo de dominios. Antes del cambio, el
+  valor del ConfigMap **era** el dominio efectivo y se confirmaba por inspección; con la lista, la
+  frontera efectiva es un resultado de parseo que ningún proceso emitía. Un typo en una de dos
+  entradas deja afuera a toda la población de ese dominio mientras la otra mitad sigue andando —
+  falla parcial, sin rechazo de arranque y sin señal agregada.
+- **`openspec/specs/identity-provisioning/`** (13 requirements) y
+  **`openspec/specs/backend-session-tokens/`** (9), creadas al archivar la cadena de identidad.
+- **`openspec/changes/archive/multi-domain-workspace-access/deploy-verification.md`** — artefacto de
+  verificación propio del cambio. Existe porque el único chequeo post-deploy documentado usaba una
+  cuenta del dominio que **ya funcionaba antes**, y una verificación así no puede distinguir
+  "segundo dominio admitido" de "segundo dominio todavía rechazado".
 
 **Ingesta — Markdown y decompresión segura de OOXML**
 
@@ -77,6 +134,20 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 
 ### Security
 
+- **Fail-open por blancos en la frontera de autenticación (cerrado):** `not valor.strip()` **no** es
+  equivalente a "el conjunto parseado está vacío". Medido: `','`, `' , '` y `',,'` hacen que la
+  guarda no dispare mientras la lista filtrada queda vacía, y con la lista vacía el adapter saltea
+  el check de `hd` y acepta cualquier cuenta de Google. Ambas guardas de arranque evalúan ahora la
+  tupla filtrada. Cubierto por mutación: devolver la guarda a truthiness del string crudo mata un
+  test dedicado.
+- **Sin matcheo por sufijo en dominios:** la pertenencia es igualdad exacta contra el conjunto, y un
+  subdominio de un dominio permitido **rechaza**. Es un requirement negativo explícito para que un
+  refactor futuro no "generalice" a `endswith`, que es un bypass clásico. Cubierto por mutación.
+- **`in` contra una tupla, nunca contra un string:** `'tekiio.co' not in 'tekiio.com'` da `False`, o
+  sea que contra un string un token con `hd='tekiio.co'` **pasaría** la guarda. La anotación
+  `tuple[str, ...]` es lo que sostiene esa propiedad y `mypy` la vigila en los 12 sitios de
+  construcción.
+
 - **OOXML zip-bomb (`RISK-002-CAP`):** `archive-decompression-bound` rechaza cualquier archivo OOXML cuya decompresión acumulada cruza el cap (100 MiB por defecto), antes de materializar el archivo en memoria. Ataca el vector: un zip pequeño (5 MiB) que descomprime a órdenes de magnitud más (100+ MiB) cuando `python-docx` intenta abrirlo. La lectura gobernada aborta al instant de cruzar el cap, sin esperar a acabar de leer todos los miembros.
 - **JSON memory amplification (cuatro capas):** pre-parse input byte cap (6 MiB) rechaza documentos que amplifican ~45x en parse, bounds independientes en construcción de prefijo, conteo de hojas y bytes de salida previenen acumulación de stack / multiplicación de output. Un documento que pasa los cuatro caps garantiza que peak de worker no cruza 300 MiB.
 - **RLS dual-axis cierre:** un turno sin su conversación es imposible (FK compuesta), un turno ajeno es invisible (política sobre dos ejes), un insert con dueño ajeno es rechazado por `WITH CHECK`.
@@ -101,6 +172,64 @@ Migración `f7a8b9c0d1e2` que crea `conversations` y `conversation_messages` baj
 - **RELI-001** (`query-project-existence-check`, distinto del RELI-001 de arriba — IDs de ledger no son globalmente únicos entre cambios) — la cláusula `AND org_id = :org_id` del paso 6 de `router-composition-root-set-tenant-guc-antes-de-retrieval` no se puede aislar con ningún test caja-negra: `projects` es FORCE RLS y el rol de app es `NOBYPASSRLS`, así que Postgres re-impone la misma restricción aunque el SQL la omitiera — toda respuesta HTTP es idéntica con o sin la cláusula. Se mantiene como defensa en profundidad documentada en el propio código, no como brecha de cobertura de tests.
 - **RESI-002 residual** (`query-project-existence-check`) — `insert_conversation` no traduce una violación de FK a un error de dominio. Inalcanzable en producto hoy (no existe endpoint self-service de DELETE para `projects`); si la fila desaparece entre el paso 6 y el `INSERT` final, un `IntegrityError` crudo se vuelve 500 con traceback completo vía el handler genérico existente.
 - **RESI-003** (`frontend-claims-shape-guard`, distinto del RESI-003 de arriba) — un token rechazado por la guarda de forma de `project_ids` es invisible para operadores: el rechazo ocurre client-side, antes de cualquier llamada al backend, y el frontend no tiene SDK de error-tracking ni error boundary de React. Preexistente (el camino `missing_claims` tiene el mismo perfil de visibilidad); este cambio agrega una vía más al mismo canal ciego, no crea uno nuevo.
+
+#### Abiertos al 2026-09-02 — identidad, auth y archivado
+
+- **RESIL-001** (`google-idp-and-backend-session`) — **CRITICAL, DECISIÓN DE PRODUCTO PENDIENTE.** Un
+  401 pasó a ser rutinario (el token de sesión vence a las 8 h) y no hay degradación elegante. Tres
+  superficies: la copy `sessionExpired` no tiene **ninguna** referencia en código, así que nadie la
+  ve nunca; `ChatPanel` suprime su único banner de error en 401; y por lo tanto **una generación
+  larga que cruce el vencimiento desaparece en silencio**, sin decirle a la persona que su sesión
+  terminó ni que su pregunta se perdió. Sobrevivió al archivado a propósito: archivar mergea specs,
+  no cierra hallazgos. Requiere decidir qué ve el usuario, no un fix técnico.
+- **Contradicción viva en `openspec/specs/frontend-auth/spec.md`** — **un spec que se contradice a sí
+  mismo no sirve como línea base, y la próxima feature se va a escribir contra él.** Tres
+  referencias a `silentRenew` siguen exigiendo "llamar `authStore.clear()` y luego intentar
+  `silentRenew()`" (`api-client-adjunta-bearer-y-maneja-errores-http`) y "llamar `silentRenew()` o
+  limpiar" (`token-en-memoria-nunca-localStorage`), contra el requirement nuevo
+  `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`. Ningún delta autorizaba editarlas al
+  archivar, así que quedaron. **Sexta instancia** de la clase MUST-colgado que el `CLAUDE.md`
+  rastrea. Necesita su propio cambio.
+- **`openspec/specs/jwt-revocation/spec.md` quedó como capability VACÍA** — sus cuatro requirements
+  se retiraron con `REMOVED` + `Reason` + `Migration` (Google no emite `jti`, así que no hay clave
+  estable para blacklistear; la revocación se mudó a `users.status` / `users.tokens_valid_from`). El
+  archivo se conservó con un registro no normativo en vez de borrarlo, porque `openspec/config.yaml:73`
+  exige avisar antes de un merge destructivo. **Borrarlo o dejarlo es decisión del usuario.**
+- **El modelo de sensibilidad MUST aterrizar ANTES de ingestar contenido restringido.** El grant por
+  defecto del self-service es `viewer` **org-scoped**, y se expande **dinámicamente** a toda
+  colección de la org, incluidas las que todavía no existen. Hoy resolvió a exactamente una porque
+  solo hay una. Consecuencia: el momento en que se ingesta contenido restringido, queda legible por
+  toda cuenta auto-aprovisionada. Es la restricción más importante que hereda la próxima feature.
+- **La tarea 4.5 de `google-idp-and-backend-session` sigue abierta** — corregir el pedido a
+  infraestructura cuya línea "ningún client secret" es falsa. Ese documento ya circuló, y la
+  corrección es **necesaria antes de pedir el client de producción**. Las otras seis tareas de gate
+  de esa lista estaban sin tildar pero **sí se ejecutaron** (Docker, suite completa, gates
+  estáticos, mutación, `ci:validate`, 4R): era bookkeeping viejo, no trabajo pendiente.
+- **RESIL-005** — el intercambio de código no tiene retry ni cliente HTTP pooleado.
+- **RISK-003** — el `hd` se compara tal cual: sin normalización de mayúsculas ni punto final del
+  FQDN. La dirección de falla es **fail-closed** y el valor desplegado es minúscula, así que no hay
+  defecto vivo; pero la falla que produce es justo la que este cambio vino a arreglar (una cuenta
+  legítima rechazada), y aparece como un 401 sin explicación en vez de un error de configuración.
+  Cambiar la semántica de matcheo de una frontera de autenticación merece su propia decisión.
+- **RDBL-006** — `OIDCAuthAdapter.__init__` tiene seis parámetros posicionables. Agregar `*` es
+  seguro porque todos los llamadores usan keywords, y habría evitado el costo real ya pagado: el
+  cambio de firma forzó ediciones en **12** sitios de construcción, 8 de los cuales la planificación
+  no había anticipado.
+- **El borde `<` del piso de revocación está cubierto SOLO por integración.** Mutación medida
+  (`<` → `<=`): **sobrevive** los 9 tests unitarios de `test_identity_adapter_guards.py` y **muere**
+  en `test_identity_provisioning.py` (5 failed). El borde está cubierto y no hizo falta fix, pero
+  sin el daemon de Docker esos tests se auto-saltean y el mutante sobrevive en silencio. Importa
+  porque `iat == tokens_valid_from` ocurre en la primera request post-login, no es un caso raro:
+  con `<=` cada alta nueva fallaría.
+- **Seis citas de test colgadas que no se pueden arreglar sin adivinar** — dos en
+  `conversation-endpoints` cuyos candidatos reales no se parecen a lo citado, y cuatro en
+  `api-endpoints` sin ningún candidato. Elegir qué test verifica un requirement es análisis, no
+  bookkeeping, y **una cita equivocada parece verificada**, que es peor que una colgada. Auditoría
+  repo-wide re-medida: **106 de 1062 citas únicas (10%)** no resuelven, concentradas en
+  `ollama-helm-deploy` (19), `rag-evaluation` (16) y `rag-graph` (14) — esos tres son 49 de las 106,
+  lo que sigue sugiriendo capabilities retiradas cuyo spec quedó.
+- **`test_logging_bootstrap.py:226`** cita `main.py:98` para la llamada a `configure_logging`, que
+  ahora vive en `:136`. Preexistente, no causado por los cambios de esta tanda.
 
 ## [0.12.0] - 2026-08-18
 
