@@ -225,6 +225,20 @@ que una palanca funcionó es una impresión, no una medición**, y hay que decir
   y dos unidades de trabajo habían editado ese archivo después. Re-tomar el backup inmediatamente
   antes de cada ronda de mutación, y verificar por hash las dos veces: antes de mutar y después de
   revertir.
+- **Un reemplazo de string que no matchea nada se ve EXACTAMENTE igual que uno exitoso.** Es la
+  misma familia que "verificar que la mutación se aplicó", pero en edición de archivos, y aparece de
+  dos formas medidas el 2026-09-02:
+  1. **El heredoc de Bash colapsa `\n` a `
+`**, así que un reemplazo que apuntaba a un
+     backslash-n literal (dentro de un diagrama mermaid) matcheó cero y el script imprimió éxito.
+     Lo cazó únicamente un conteo OK/MISS por reemplazo. Construir el literal con `chr(92)`.
+  2. **Deducir la indentación de una salida que uno mismo padeó con `sed 's/^/  /'`**: creí 4
+     espacios donde había 2, y fallé dos ediciones seguidas por eso. Sacar los bytes reales
+     (`cat -A`, o imprimir la línea entre delimitadores) antes de escribir el patrón.
+
+  La defensa es la misma en los dos casos: **`assert` sobre el match, o contar OK/MISS**, nunca
+  imprimir "listo" después de un `.replace()`. Y para bloques largos, reemplazar **por índice de
+  línea** en vez de por texto: es inmune a acentos, a la indentación y al encoding de la consola.
 - **Un test de logging basado en `caplog` sobrevive a la mutación que más importa.** Cambiar
   `.info` por `.debug` en una línea de arranque deja la app muda en producción, y `caplog` lo deja
   pasar porque instala su propio handler. El test tiene que verificar el logger raíz real.

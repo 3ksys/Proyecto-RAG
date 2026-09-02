@@ -3,7 +3,7 @@
 | Campo | Valor |
 |-------|-------|
 | Versión | 1.0.0 |
-| Fecha | 2026-07-01 |
+| Fecha | 2026-07-01 · **revisado 2026-09-02** (auditoría de docs: el IdP pasó de Cognito a Google Workspace) |
 | Entorno | **dev** (single-AZ) |
 | Cuenta AWS | `828876761290` |
 | Región | `us-east-1` |
@@ -15,6 +15,13 @@
 > - Hosteado: <https://claude.ai/code/artifact/69a93141-e454-47d4-83e8-b3ffb169702b>
 >
 > Este documento (`.md`) es la fuente de verdad versionada; el HTML es la vista interactiva.
+>
+> ⚠️ **El HTML está DESACTUALIZADO respecto de este `.md`** (auditoría del 2026-09-02). Sigue
+> mostrando **Cognito** como IdP y la Lambda Pre-Token como sustrato del RBAC, y su ALB dice
+> «filtro IP». No se editó a mano a propósito: su topología es un **SVG con coordenadas
+> absolutas escritas a mano**, y corregir sólo los textos del panel dejaría el diagrama
+> contradiciendo al panel dentro del mismo archivo — peor que estar uniformemente vencido.
+> Hasta que se regenere, **creerle a este `.md`**.
 
 ---
 
@@ -22,7 +29,8 @@
 
 RAG multi-tenant desplegado en **Amazon EKS con endpoint privado** sobre servicios **managed** (in-cluster OFF).
 El acceso operativo y el deploy del CI entran por un **túnel SSM** — el API server no está expuesto a internet.
-La arquitectura hexagonal permite swapear proveedores (Bedrock, Cognito, RDS) sin tocar el dominio ni el RAG.
+La arquitectura hexagonal permite swapear proveedores (Bedrock, el IdP, RDS) sin tocar el dominio ni el RAG.
+El IdP ya ejerció ese swap **dos veces**: Keycloak → Cognito → **Google Workspace**.
 
 ```mermaid
 flowchart TB
@@ -30,7 +38,7 @@ flowchart TB
     subgraph edge["Edge / Red"]
       r53["Route 53<br/>DNS + ALIAS A"]
       acm["ACM<br/>cert wildcard *.tekiio.mobeats.io"]
-      alb["ALB compartido<br/>HTTPS + redirect + filtro IP"]
+      alb["ALB compartido<br/>HTTPS + redirect + host routing"]
     end
     subgraph eksg["EKS privado — mobeats-kb-dev (1× m7g.large Graviton)"]
       fe["frontend<br/>Next.js 14"]
@@ -47,14 +55,14 @@ flowchart TB
       vk[("ElastiCache<br/>Valkey")]
       s3[("S3<br/>raw docs")]
     end
-    cog["Cognito<br/>OIDC + PKCE"]
+    cog["Google Workspace<br/>OIDC + PKCE"]
     sm["Secrets Manager<br/>(+ External Secrets)"]
 
     user --> r53 --> alb
     acm -. TLS .-> alb
     alb -->|host rag-kb-dev| fe
     alb -->|host api-rag-kb-dev| api
-    fe -. login/logout OIDC .-> cog
+    fe -. login OIDC (Auth Code + PKCE) .-> cog
     api -. valida ID token .-> cog
     api --> gen
     api --> emb
@@ -85,7 +93,7 @@ flowchart TB
 |----------|---------------|---------|-------|
 | **Route 53** | Hosted zone `tekiio.mobeats.io` | DNS. Registros ALIAS A `rag-kb-dev` y `api-rag-kb-dev` → ALB | Zona en esta cuenta |
 | **ACM** | Cert wildcard `*.tekiio.mobeats.io` | Termina TLS en el ALB; cubre frontend + api | Validado por DNS, auto-renovado |
-| **ALB** | 1 ALB internet-facing (IngressGroup `mobeats-kb-dev`) | Host-based routing: `rag-kb-dev`→frontend, `api-rag-kb-dev`→api. HTTPS, redirect 80→443, filtro por IP (`inbound-cidrs`) | Lo provisiona el AWS Load Balancer Controller desde los Ingress |
+| **ALB** | 1 ALB internet-facing (IngressGroup `mobeats-kb-dev`) | Host-based routing: `rag-kb-dev`→frontend, `api-rag-kb-dev`→api. HTTPS, redirect 80→443. **Sin filtro por IP**: `inbound-cidrs` es `0.0.0.0/0` (`values-dev.yaml:66`) — el gate de acceso es el IdP, no la red | Lo provisiona el AWS Load Balancer Controller desde los Ingress |
 
 ### 2.2 Cómputo — EKS
 
@@ -93,9 +101,9 @@ flowchart TB
 |----------|---------------|---------|-------|
 | **Amazon EKS** | Control plane, K8s 1.34, endpoint **privado** | Orquestación. Acceso por túnel SSM | `endpoint_public_access=false` |
 | **Managed Node Group** | 1× `m7g.large` (Graviton arm64, 2 vCPU/8 GiB), desired 1 / min 1 / max 3 | Corre todos los pods + add-ons. SSM habilitado (jump host al endpoint privado) | arm64 debe matchear la imagen arm64 del runner |
-| **api** (FastAPI) | pod · 1 réplica | Sirve `/query`, `/validate`, `/sources`. RAG in-process (query_analyzer → retriever → reranker → generator/validator). Valida JWT de Cognito | IRSA → Bedrock/S3/OpenSearch |
-| **worker** (Arq) | pod · 1 réplica | Ingesta async: S3 → parse (PDF/DOCX/TXT) → chunk → embed (Cohere) → persist (pgvector) → index (OpenSearch). Cola vía Valkey | Retry + dead-letter |
-| **frontend** (Next.js 14) | pod · 1 réplica | SPA del chat. OIDC Auth Code + PKCE, respuestas citadas, badge de confianza y tokens/costo | `NEXT_PUBLIC_*` horneadas en build |
+| **api** (FastAPI) | pod · 1 réplica | Sirve `/query`, `/validate`, `/sources`. RAG in-process (query_analyzer → retriever → reranker → generator/validator). Valida el **token de sesión propio** (RS256, por `kid`) y resuelve la identidad contra RDS en cada request | IRSA → Bedrock/S3/OpenSearch |
+| **worker** (Arq) | pod · 1 réplica | Ingesta async: S3 → parse (PDF/DOCX/TXT/MD/JSON/XLSX/CSV — 7 tipos, el registry de `parser_factory.py` es la fuente) → chunk → embed (Cohere) → persist (pgvector) → index (OpenSearch). Cola vía Valkey | Retry + dead-letter |
+| **frontend** (Next.js 14) | pod · 1 réplica | SPA del chat. OIDC Auth Code + PKCE contra Google; canjea el code por el token de sesión en `POST /auth/session`. Respuestas citadas, badge de concordancia y tokens/costo | `NEXT_PUBLIC_*` horneadas en build |
 | **Add-ons** | ALB Controller · EBS CSI · External Secrets | Provisionan el ALB, volúmenes EBS gp3 y sincronizan Secrets Manager → K8s Secrets | Los 3 con IRSA |
 
 ### 2.3 IA — Amazon Bedrock
@@ -113,15 +121,18 @@ flowchart TB
 |----------|--------------|---------|-------|
 | **RDS PostgreSQL 16 + pgvector** | `db.t4g.medium`, 20 GB gp3 (autoscale 100), **single-AZ** | Fuente de verdad: orgs/users/projects/sources/chunks + `embedding vector(1024)` HNSW. RLS multi-tenant por `org_id` | Multi-AZ en prod. Secreto en Secrets Manager |
 | **Amazon OpenSearch 2.17** | `t3.small.search` ×1, 20 GB EBS | Índice léxico BM25 (`mobeats-kb-chunks`) para retrieval híbrido | **Best-effort:** si SigV4 falla, degrada a semantic-only (pgvector). Re-habilitar BM25 es deuda |
-| **ElastiCache (Valkey 7.2)** | `cache.t4g.micro` ×1 | Cola Arq + cache + blacklist de JWT (fail-closed) | single node en dev |
+| **ElastiCache (Valkey 7.2)** | `cache.t4g.micro` ×1 | Cola Arq + cache. **Ya NO tiene la blacklist de JWT**: se retiró junto con la revocación por `jti` | single node en dev |
 | **Amazon S3** | `mobeats-kb-dev-raw` | Documentos raw. Key `{org_id}/{source_id}/{filename}` | IRSA; `force_destroy=true` en dev |
 
 ### 2.5 Identidad
 
 | Servicio | Tipo | Función | Notas |
 |----------|------|---------|-------|
-| **Amazon Cognito** | User pool `us-east-1_D5LYBnwE9`, OIDC + PKCE | IdP en AWS (reemplaza Keycloak). Hosted UI para login/logout | Logout por `/logout` del hosted UI (Cognito no expone `end_session_endpoint`) |
-| **Lambda (Pre-Token-Gen)** | Trigger V2_0 | Inyecta custom claims (`org_id`, `project_ids`, `roles_json`) en el ID token | Sustrato del RBAC + RLS |
+| **Google Workspace** | `accounts.google.com`, OIDC + PKCE | **El IdP vigente.** El backend valida el ID token de Google y comprueba el `hd` contra una lista de pertenencia **exacta** (`GOOGLE_WORKSPACE_HD`, hoy `"tekiio.com.ar,tekiio.com"`) | No hay logout server-side: Google no publica `end_session_endpoint` y sus ID tokens no traen `jti` |
+| **Token de sesión propio (RS256)** | Emitido por el api | Lo que realmente autentica el resto de las requests. Claims **solo** `iss/aud/sub/jti/iat/exp`, `sub` = `users.id`, verificación por `kid`. Vence a las **8 h** | Prueba **quién**, no **qué puede**: la autorización se lee de `users`/`role_grants` en cada request |
+| **RDS — `users` · `role_grants` · `orgs` · `areas`** | Tablas con `FORCE RLS` | El sustrato real del RBAC + RLS multi-tenant, por el GUC `app.current_org_id`. Revocación por `users.status` / `users.tokens_valid_from` | Segundo rol `mobeats_identity`, `NOBYPASSRLS`, con grants acotados por columna |
+| ~~**Amazon Cognito**~~ | User pool `us-east-1_D5LYBnwE9` | **RETIRADO del path de auth.** Nada valida contra este pool. Sus valores se conservan **comentados** en `values-dev.yaml:151-157` porque **son el plan de rollback** | ⚠️ **Pero el recurso sigue existiendo**: `infra/terraform/main.tf:80` aún aplica `module "cognito"` completo — ver §5 |
+| ~~**Lambda (Pre-Token-Gen)**~~ | Trigger V2_0 | **RETIRADA del path de auth.** Los custom claims (`org_id`, `project_ids`, `roles_json`) que inyecta **ya no los lee nadie** | ⚠️ Sigue declarada y se recrea con cualquier `terraform apply` (`modules/cognito/lambda.tf:37`) — ver §5 |
 
 ### 2.6 Secrets · IAM · CI · Soporte
 
@@ -151,7 +162,7 @@ sequenceDiagram
     participant R as retriever
     participant RR as reranker
     participant G as generator (Haiku)
-    U->>A: GET https://rag-kb-dev... (login Cognito)
+    U->>A: GET https://rag-kb-dev... (login Google Workspace)
     U->>A: POST /query (Bearer ID token)
     A->>API: host api-rag-kb-dev
     API->>AN: intent + filtros (tool use)
@@ -165,7 +176,7 @@ sequenceDiagram
 
 ### 3.2 Ingesta (worker)
 
-`POST /sources` (alta + encola) → upload a **S3** `{org_id}/{source_id}/{filename}` → el **worker** baja el raw → parsea (PDF/DOCX/TXT) → chunkea (≤2048 chars, límite de Cohere) → embebe (**Cohere**) → persiste en **pgvector** → indexa en **OpenSearch** → marca la source `completed`/`failed`. Cola y estado vía **Valkey**.
+`POST /sources` (alta + encola) → upload a **S3** `{org_id}/{source_id}/{filename}` → el **worker** baja el raw → parsea (PDF/DOCX/TXT/MD/JSON/XLSX/CSV) → chunkea (≤2048 chars, límite de Cohere) → embebe (**Cohere**) → persiste en **pgvector** → indexa en **OpenSearch** → marca la source `completed`/`failed`. Cola y estado vía **Valkey**.
 
 ---
 
@@ -263,9 +274,15 @@ aws budgets create-budget \
 
 ## 5. Deuda / notas post-B8
 
-- **Retrieval híbrido OpenSearch (SigV4)** deshabilitado en AWS → corre semantic-only. Re-habilitar BM25 + RRF es deuda.
+- ~~**Retrieval híbrido OpenSearch (SigV4)** deshabilitado en AWS~~ — **resuelto en `v0.11.0`**: el `403 signature does not match` venía de firmar headers hop-by-hop; el adapter ahora los excluye (RFC 9110 §7.6.1) y BM25 + RRF corren en AWS. `_safe_lexical` queda como red de seguridad, no como modo normal.
 - **Connector de Google Drive** pendiente (la ingesta en AWS fue por script batch).
 - **Rotar el secret master de RDS**.
+- ⚠️ **El módulo Cognito sigue aplicándose aunque el IdP ya sea Google.** `infra/terraform/main.tf:80`
+  invoca `module "cognito"` completo — user pool, `aws_lambda_function.pretoken` con
+  `lambda_version = "V2_0"`, su rol IAM y el permiso de invocación. Nada en el path de auth lo
+  consume, pero **cualquier `terraform apply` lo recrea**. Retirarlo es una decisión de infra, y no
+  es gratis: los valores comentados en `values-dev.yaml:151-157` son el plan de rollback declarado,
+  así que borrar el módulo sin reemplazarlo deja ese rollback sin destino.
 - **Observabilidad OFF** en dev (imagen del collector migró a GHCR) — reactivar con backend OTLP.
 - **Calidad de Haiku en español**: validar con más queries variadas del corpus antes de darlo por definitivo (revertir = cambiar `bedrockFastModelId`).
 
@@ -277,4 +294,5 @@ aws budgets create-budget \
 - Diseño de red B8: [`docs/architecture/b8-network-design.md`](./b8-network-design.md)
 - Runbook de deploy: [`docs/setup/b8-deploy-runbook.md`](../setup/b8-deploy-runbook.md)
 - Arquitectura general (cloud-agnostic): [`docs/architecture/mobeats-knowledgebase-architecture.md`](./mobeats-knowledgebase-architecture.md)
-- ADRs relevantes: ADR-037 (IaC Terraform), ADR-018 (Cognito/Keycloak), ADR-026 (LLMPort), ADR-030 (LangGraph RAG)
+- ADRs relevantes: ADR-037 (IaC Terraform), ADR-018 (Cognito/Keycloak — **superado por el flip a Google Workspace**), ADR-026 (LLMPort), ADR-030 (LangGraph RAG)
+- ADR-002 (blacklist de `jti` en Valkey) quedó **invalidado**: Google no emite un `jti` estable. Ver `openspec/specs/jwt-revocation/spec.md`, hoy una capability vacía con el registro de los cuatro retiros.

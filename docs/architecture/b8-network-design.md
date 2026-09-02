@@ -4,7 +4,7 @@
 |-------|-------|
 | Proyecto | Mobeats Knowledge Base |
 | Bloque | **B8 — AWS / producción** (entorno: **dev**) |
-| Fecha | 2026-06-22 |
+| Fecha | 2026-06-22 · **nota de revisión 2026-09-02**: el IdP dejó de ser Cognito y pasó a **Google Workspace**, lo que cambia un requisito de red (ver §3.3 y §4). El resto del diseño no se re-revisó. |
 | Estado | **Propuesta / Draft** — para revisión del equipo de Infra |
 | Premisa | La **VPC + subnets** y el **state backend de Terraform** (bucket S3 compartido con **lock nativo `use_lockfile`**, sin DynamoDB — según la convención de Tekiio) son **recursos compartidos**: los aprovisiona el equipo de Infra, **no** el Terraform de la aplicación. Este documento describe **qué necesita** la solución de esa red compartida. Ver [ADR-037](../adr/ADR-037-iac-terraform-stack-strategy.md) para la estrategia de organización del Terraform. |
 
@@ -105,6 +105,12 @@ El **VPC CNI de EKS asigna una IP de la subnet a cada Pod**. Las subnets de la c
 
 - Las subnets **privada-app** necesitan **salida vía NAT Gateway** (pull de imágenes desde
   ECR, llamadas a la API de Bedrock si no se usa VPC endpoint).
+- ⚠️ **Requisito nuevo desde el cambio de IdP (2026-09-02): el pod del `api` necesita salida a
+  internet hacia Google**, y esto **NO se puede cubrir con un VPC endpoint**. Cuando el IdP era
+  Cognito, era un servicio regional de AWS y un interface endpoint alcanzaba; Google Workspace es
+  internet público. Concretamente el `api` llama a `accounts.google.com` (canje del authorization
+  code, el único lugar donde se usa el client secret) y a `www.googleapis.com` (JWKS para validar
+  la firma del ID token). **Sin esa salida, el login no funciona en absoluto** — no degrada, falla.
 - Las subnets **públicas** enrutan a un **Internet Gateway**.
 - **A confirmar con Infra:** ¿el NAT Gateway lo provee la VPC compartida, o lo crea el
   Terraform de la aplicación en las subnets públicas?
@@ -146,7 +152,9 @@ Justifica por qué el diseño separa las capas: no todos los servicios viven den
 | OpenSearch Service | Sí | privada-data | subnets según zone-awareness |
 | ALB (ingress) | Sí | pública | ≥2 públicas en ≥2 AZ |
 | NAT Gateway | Sí | pública | salida de las privadas |
-| S3 / Cognito / Bedrock / Secrets Manager / ECR / CloudWatch | **No** (regionales) | — | VPC endpoint o NAT |
+| S3 / Bedrock / Secrets Manager / ECR / CloudWatch | **No** (regionales de AWS) | — | VPC endpoint o NAT |
+| **Google Workspace** (`accounts.google.com`, `www.googleapis.com`) — el IdP | **No** (internet público) | — | ⚠️ **Sólo NAT.** No existe VPC endpoint para un servicio que no es de AWS |
+| ~~Cognito~~ | — | — | Retirado del path de auth; ver la nota de revisión del encabezado |
 
 ---
 
