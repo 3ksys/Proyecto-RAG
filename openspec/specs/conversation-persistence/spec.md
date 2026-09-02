@@ -241,7 +241,7 @@ de datos de D1 hace el rename gratuito ahora — sin backfill, sin migración de
 - **WHEN** se inspecciona `qual` y `with_check`
 - **THEN** las cuatro expresiones referencian `app.current_org_id` y `app.current_user_id`
   (no `app.current_user_sub`), cada una envuelta en `NULLIF(..., '')`
-- _Verificación pytest:_ `test_conversation_policies_reference_both_gucs_with_nullif_and_renamed_user_guc`
+- _Verificación pytest:_ `test_conversation_policies_reference_both_gucs_with_nullif`
 
 #### Scenario: la política de la tabla hija incluye el término owner_user_id
 
@@ -255,7 +255,7 @@ de datos de D1 hace el rename gratuito ahora — sin backfill, sin migración de
 - **GIVEN** los índices de `conversations`
 - **WHEN** se inspecciona la definición del índice de listado
 - **THEN** cubre `(org_id, owner_user_id, project_id, updated_at DESC)` en ese orden
-- _Verificación pytest:_ `test_conversations_activity_index_covers_org_owner_user_id_project_updated_at`
+- _Verificación pytest:_ `test_conversations_activity_index_covers_org_owner_project_updated_at`
 
 #### Scenario: el grant compuesto de las dos tablas incluye DELETE
 
@@ -478,7 +478,7 @@ owner_user_id)`.
 - **GIVEN** las constraints de `conversation_messages`
 - **WHEN** se inspecciona la FK hacia `conversations`
 - **THEN** sus columnas son exactamente `(conversation_id, org_id, owner_user_id)`
-- _Verificación pytest:_ `test_conversation_messages_composite_fk_has_three_columns_with_owner_user_id`
+- _Verificación pytest:_ `test_conversation_messages_composite_fk_has_three_columns`
 
 #### Scenario: un turno con dueño distinto al de su conversación es imposible
 
