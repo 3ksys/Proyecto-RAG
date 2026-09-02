@@ -99,7 +99,10 @@ APP_ENV=local
 ```
 task backend:migrate   # uv run --env-file .env alembic upgrade head
 ```
-Corre las 3: B2 RLS multi-tenant, B3 sources/chunks, B4 embedding HNSW. Crea el rol `mobeats_app`.
+`alembic upgrade head` corre TODAS las migraciones pendientes (12 al momento de escribir
+esto — empiezan en B2 RLS multi-tenant / B3 sources-chunks / B4 embedding HNSW, e incluyen
+el schema de identidad `users`/`role_grants`/`areas`). Crea los roles `mobeats_app` y
+`mobeats_identity` (ver `IDENTITY_DATABASE_URL` arriba).
 
 ## 7. Correr el backend
 ```
@@ -109,7 +112,8 @@ API en `http://localhost:8000` · OpenAPI en `/docs`.
 
 ## 8. Auth / obtener un token
 El realm local ya trae un **user de test sembrado** + `directAccessGrants` habilitado en
-`mobeats-frontend` (SOLO local; AWS usa Cognito) → sacás token con un curl. Credenciales:
+`mobeats-frontend` (SOLO local; AWS/dev usa Google Workspace como IdP, ver
+`docs/setup/auth-access.md`) → sacás token con un curl. Credenciales:
 - user **`analyst-local`** / pass **`analyst-local-dev`** · rol `analyst` (READ + WRITE)
 - `org_id` = `00000000-0000-0000-0000-0000000000a1`
 - `project_id` = `00000000-0000-0000-0000-0000000000b1` (usalo en el body de `/query`, `/sources`)
