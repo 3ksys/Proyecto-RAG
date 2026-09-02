@@ -397,7 +397,13 @@ mobeats-kb-bootstrap-admin`) — los Job tienen spec inmutable.
 
 La fila queda en `status='pending'`. **El primer login la activa** y le graba el `idp_subject`.
 
-### 6.3 Cuando el IdP pase a Google — el paso de datos que nadie espera
+### 6.3 El flip de IdP a Google — YA OCURRIÓ en `dev`; el paso de datos que casi nadie espera
+
+**Esto ya pasó.** `values-dev.yaml` tiene `auth.issuer`/`jwksUri`/`audience`/`googleWorkspaceHd`
+apuntando a Google (Cognito quedó comentado como rollback), y los dos `NEXT_PUBLIC_OIDC_*` de
+`.gitlab/ci/build.yml` también. No queda ningún switch pendiente en `dev` hoy. Esta sección se
+conserva como runbook del mecanismo — para la próxima vez que un entorno haga el mismo salto de
+IdP (p. ej. un futuro `prod`) — y como registro de por qué el Job de reset existe.
 
 La activación graba `idp_subject` con el `sub` del IdP, y la guarda de cada request exige que
 coincida (es el CRITICAL de fail-open que el 4R encontró, funcionando). **El `sub` de Cognito y el
@@ -405,8 +411,8 @@ de Google son distintos**, así que todo usuario activado bajo Cognito queda afu
 issuer — con un error sobre el sujeto, en el momento exacto en que hay diez cosas candidatas a
 culpar.
 
-Antes del switch de los cinco valores (`auth.issuer`/`jwksUri`/`audience`/`googleWorkspaceHd` en
-`values-dev.yaml` más los dos `NEXT_PUBLIC_OIDC_*` de `.gitlab/ci/build.yml`):
+Antes de repetir el switch de los cinco valores (`auth.issuer`/`jwksUri`/`audience`/`googleWorkspaceHd`
+en `values-<env>.yaml` más los dos `NEXT_PUBLIC_OIDC_*` de `.gitlab/ci/build.yml`) en otro entorno:
 
 **Usá el Job, no SQL a mano: `infra/secrets/61-reset-idp-subject.yaml`.** Ese Job existe
 precisamente porque el `UPDATE` directo que esta sección prescribía **no funciona y no lo dice**.
