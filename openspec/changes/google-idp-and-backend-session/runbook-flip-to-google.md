@@ -245,6 +245,13 @@ en el pipeline, no hay nada que desplegar.
 
 Con una cuenta `@tekiio.com.ar`. Qué mirar, en orden:
 
+> **2026-09-02 (`multi-domain-workspace-access`):** esta sección sigue siendo el chequeo correcto
+> del flip a Google, pero **no verifica** el cambio a múltiples dominios de Workspace:
+> `@tekiio.com.ar` es el dominio que ya funcionaba, así que un login exitoso con esa cuenta pasa
+> igual si el segundo dominio quedó admitido o si sigue rechazado. Para verificar ESE cambio hay
+> que usar una cuenta del dominio nuevo — ver
+> `openspec/changes/multi-domain-workspace-access/deploy-verification.md`.
+
 1. El botón dice «Iniciar sesión con Google» y redirige a `accounts.google.com`.
 2. Vuelve a `/auth/callback` y de ahí a `/`.
 3. En DevTools → Network hay un `POST /auth/session` con **200**, y su respuesta trae
