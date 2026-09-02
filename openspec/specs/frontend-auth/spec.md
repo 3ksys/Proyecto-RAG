@@ -37,6 +37,21 @@
 > de `project_ids`, no solo presencia). A diferencia de los dos anteriores, este delta llegó
 > **completo y sin degradación** — las 2 scenarios base se conservan verbatim y se agregan 5 nuevas
 > (total 7) — así que no hizo falta ninguna restauración. Ver fila 4 del mapa de abajo.
+>
+> **Quinto y sexto change — y RECONCILIACIÓN 2026-09-02.** La cabecera de arriba habla de "tres
+> cambios" más un cuarto, pero después llegaron dos más: `google-idp-and-backend-session` (flip de
+> IdP a Google, intercambio de código mudado al backend, **retiro de `silentRenew`** por design D8)
+> e `identity-authz-and-areas` (permisos resueltos desde Postgres por request, retiro de la
+> blacklist de `jti`). Ninguno de los dos actualizó la cabecera ni el mapa de procedencia, así que
+> esta spec quedó **contradiciéndose a sí misma**: tres lugares seguían mandando `silentRenew()`
+> mientras el requirement `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla` —el que
+> shippeó— manda lo contrario.
+>
+> Esta reconciliación NO cambia ningún comportamiento: alinea el texto con el código ya embarcado.
+> Cada enunciado reescrito lleva su cita `file:line`. Lo reconciliado: la nota de testing, la
+> cláusula de expiración de `token-en-memoria-nunca-localStorage`, la cláusula de 401 y su scenario
+> en `api-client-adjunta-bearer-y-maneja-errores-http`, dos citas de test colgadas, el mapa de
+> procedencia, y el registro de retiro que faltaba. Ver [RETIRADO](#retirado-silent-renew-antes-del-vencimiento).
 
 ---
 
@@ -47,22 +62,35 @@
 | `bloque-6-frontend` | base | §F1 "Auth OIDC PKCE"; AD-B6-1..5; Riesgos R1, R6 | 10 `ADDED` |
 | `sources-debt-paydown` | 2.º | `design.md` — D1, D2, D3, D4 | 1 `MODIFIED` |
 | `figma-shell-home-migration` | 3.º | `design.md` — Decisión 4 (aterrizaje a `/` en lugar de `/chat`) | 1 `MODIFIED` (aplicado al mismo `auth-callback-intercambia-code-por-token`) |
-| | | **Total** | **10 requirements** |
+| `frontend-claims-shape-guard` | 4.º | validación de FORMA de `project_ids` | 1 `MODIFIED` |
+| `google-idp-and-backend-session` | 5.º | design D6, D7, **D8**; el flip de IdP a Google | 2 `ADDED`, 2 `MODIFIED` (renombres), **1 `REMOVED`** |
+| `identity-authz-and-areas` | 6.º | design D3, D4; §5 (retiro de la blacklist de `jti`) | 1 `ADDED`, 3 `MODIFIED` |
+| | | **Total** | **12 requirements, 40 scenarios** |
 
 ### Mapa requirement → origen
 
-| # | Requirement | Origen final | Resolución |
+> **Reconciliado 2026-09-02.** Este mapa describía el estado tras los primeros cuatro cambios y
+> quedó atrasado: dos cambios posteriores (`google-idp-and-backend-session`,
+> `identity-authz-and-areas`) renombraron requirements, retiraron uno y agregaron tres, y el mapa
+> seguía diciendo "intacto" para filas que ya no lo estaban. Las filas de abajo reflejan el estado
+> **actual** del cuerpo de esta spec; la columna "Resolución" dice qué le pasó al requirement de la
+> base, no qué decía el delta que lo tocó por última vez.
+
+| # | Requirement (nombre actual) | Origen final | Resolución |
 |---|---|---|---|
-| 1 | `oidc-login-redirecta-a-keycloak` | `openspec/changes/bloque-6-frontend/specs/frontend-auth/spec.md:49` | intacto |
-| 2 | `auth-callback-intercambia-code-por-token` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:79` → `MODIFIED` por `openspec/changes/figma-shell-home-migration/specs/frontend-auth/spec.md:10` | redirect cambiado: `/chat` → `/` (aterrizaje a pantalla de inicio con lanzador de módulos) |
-| 3 | `token-en-memoria-nunca-localStorage` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:118` | intacto |
-| 4 | `jwt-decodificado-a-claims` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:163` → `MODIFIED` por `openspec/changes/frontend-claims-shape-guard/specs/frontend-auth/spec.md:12` | `project_ids` ahora valida FORMA, no solo presencia: normaliza string único a array de 1, rechaza forma inesperada/array con no-string/elemento en blanco; 2 scenarios base conservados + 5 nuevos (7 total) |
-| 5 | `silent-renew-antes-del-vencimiento` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:195` | intacto |
-| 6 | `logout-limpia-token-y-revoca-sesion` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:229` | intacto |
+| 1 | `oidc-login-redirecta-al-idp` | `openspec/changes/bloque-6-frontend/specs/frontend-auth/spec.md:49` → `MODIFIED` por `openspec/changes/archive/google-idp-and-backend-session/specs/frontend-auth/spec.md` | **renombrado y reescrito** (era `oidc-login-redirecta-a-keycloak`): el intercambio de código se mudó al backend y el frontend genera PKCE él mismo. NO intacto |
+| 2 | `auth-callback-cambia-el-code-por-la-sesion-del-backend` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:79` → `MODIFIED` por `openspec/changes/figma-shell-home-migration/specs/frontend-auth/spec.md:10` → `MODIFIED` por `.../archive/google-idp-and-backend-session/specs/frontend-auth/spec.md` | **renombrado y reescrito** (era `auth-callback-intercambia-code-por-token`): el intercambio se mudó al backend (`POST /auth/session`) y el `id_token` del IdP ya no vuelve al browser. El redirect `/chat` → `/` de `figma-shell-home-migration` se conserva. NO intacto |
+| 3 | `token-en-memoria-nunca-localStorage` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:118` | nombre intacto; **cuerpo reconciliado 2026-09-02**: la rama `silentRenew()` ante un token expirado se reemplazó por `clear()` (ver fila 5) |
+| 4 | `jwt-decodificado-a-claims` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:163` → `MODIFIED` por `openspec/changes/frontend-claims-shape-guard/specs/frontend-auth/spec.md:12` → `MODIFIED` por `.../archive/identity-authz-and-areas/specs/frontend-auth/spec.md` | **reescrito**: `org_id`/`project_ids`/`roles` ya NO se derivan del JWT — vienen de `GET /me`, porque el token de sesión del backend solo lleva `iss/aud/sub/jti/iat/exp` (`apps/backend/src/mobeats_kb/infrastructure/adapters/auth/session_token_adapter.py:107-114`). La validación de FORMA de `project_ids` que aportó `frontend-claims-shape-guard` quedó absorbida. NO intacto |
+| 5 | ~~`silent-renew-antes-del-vencimiento`~~ | `.../bloque-6-frontend/specs/frontend-auth/spec.md:195` → `REMOVED` por `openspec/changes/archive/google-idp-and-backend-session/specs/frontend-auth/spec.md:144` | **RETIRADO.** El mapa decía "intacto" y era falso: el requirement no está en el cuerpo de esta spec desde `google-idp-and-backend-session`, y su retiro no tenía registro acá. Registro agregado en [RETIRADO](#retirado-silent-renew-antes-del-vencimiento). Reemplazado por el requirement 13 |
+| 6 | `logout-limpia-token-y-revoca-sesion` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:229` → `MODIFIED` por `.../archive/identity-authz-and-areas/specs/frontend-auth/spec.md` | **reescrito**: ya NO hay revocación server-side — `POST /auth/logout` fue retirado (tombstone en `apps/backend/src/mobeats_kb/api/main.py:181-184`) y el `signoutRedirect()` del IdP quedó gateado al perfil Keycloak local. El nombre conserva "revoca-sesion" por estabilidad de la clave, pero el cuerpo dice lo contrario. NO intacto |
 | 7 | `auth-guard-redirige-no-autenticados` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:257` | intacto |
-| 8 | `api-client-adjunta-bearer-y-maneja-errores-http` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:292` → `MODIFIED` por `openspec/changes/sources-debt-paydown/specs/frontend-auth/spec.md:12` | delta = autoridad sobre lo que cambió; contenido degradado restaurado desde la base |
+| 8 | `api-client-adjunta-bearer-y-maneja-errores-http` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:292` → `MODIFIED` por `openspec/changes/sources-debt-paydown/specs/frontend-auth/spec.md:12` | delta = autoridad sobre lo que cambió; contenido degradado restaurado desde la base. **Cuerpo reconciliado 2026-09-02**: la cláusula de 401 mandaba `silentRenew()` y contradecía al requirement 13 |
 | 9 | `use-can-mapea-rol-a-permisos-espejando-el-backend` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:345` | intacto |
 | 10 | `tipos-ts-espejan-contrato-backend-frozen` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:402` | intacto |
+| 11 | `copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1` | `ADDED` por `.../archive/google-idp-and-backend-session/specs/frontend-auth/spec.md:122` → `MODIFIED` por `.../archive/identity-authz-and-areas/specs/frontend-auth/spec.md` | agregado después de que se escribió este mapa; faltaba la fila |
+| 12 | `dev-auto-login-gateado-al-perfil-local` | `ADDED` por `.../archive/identity-authz-and-areas/specs/frontend-auth/spec.md` | ídem |
+| 13 | `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla` | `ADDED` por `.../archive/google-idp-and-backend-session/specs/frontend-auth/spec.md` | ídem. Es el reemplazo declarado del requirement 5 |
 
 ### Metadatos heredados de `bloque-6-frontend`
 
@@ -88,6 +116,39 @@
 | Change | `sources-debt-paydown` |
 | Design ref | `design.md` — D1, D2, D3, D4 |
 
+### Deriva de los metadatos heredados (registrada 2026-09-02, NO reescrita)
+
+Las dos tablas de arriba son **registro histórico de lo que declaró cada change en su momento**, no
+una descripción del estado actual. Reescribirlas falsificaría ese registro, así que se dejan
+verbatim y la deriva se anota acá. Cuatro puntos donde ya no describen el código embarcado:
+
+1. **`silentRenew` en "Archivos afectados"** — la entrada dice `oidc.ts` *(UserManager — login,
+   handleCallback, silentRenew, logout)*. `silentRenew` está retirado; los métodos exportados hoy
+   son `login`, `handleCallback`, `logout` (`apps/frontend/lib/auth/oidc.ts:8`), más `devAutoLogin`
+   / `devRenew`. Ver [RETIRADO](#retirado-silent-renew-antes-del-vencimiento).
+2. **ADR-002 (JWT blacklist)** — dice *"el backend revoca jti; el frontend pasa el token"*. La
+   blacklist de `jti` en Valkey está **retirada**: Google no emite un `jti` estable, así que no hay
+   clave que blacklistear (`apps/backend/src/mobeats_kb/api/middleware/auth.py:15-17`). La
+   revocación vive ahora en `users.status` / `users.tokens_valid_from`, leídos en cada request.
+   Registro completo en `openspec/specs/jwt-revocation/spec.md`. **Ojo:** Valkey/Redis SIGUE vivo,
+   pero para la cola `arq`, no para auth
+   (`apps/backend/src/mobeats_kb/api/settings.py:270-275`) — "la blacklist se retiró" no es
+   "Valkey se retiró".
+3. **ADR-018 y "Depende de B2 (Keycloak realm `mobeats`)"** — Keycloak dejó de ser el ÚNICO IdP,
+   pero **sigue vivo como el IdP LOCAL** (`charts/mobeats-kb/values-local.yaml:75-79`,
+   `charts/mobeats-kb/templates/keycloak-deployment.yaml:27-28`). El IdP de dev/cloud es Google
+   (`charts/mobeats-kb/values-dev.yaml:80-86`, `.gitlab/ci/build.yml:101`). Los dos son actuales:
+   el gate estático `/realms/` en el issuer es lo que separa las dos ramas
+   (`oidc.ts::_isLocalKeycloakProfile`), y por eso los requirements de logout y de dev-auto-login
+   hablan de "perfil Keycloak local" en lugar de dar a Keycloak por retirado.
+4. **"Claims: sub/org_id/project_ids/roles/jti/exp" en "Depende de"** — describía claims que
+   viajaban EN el token. El token de sesión que emite el backend lleva únicamente
+   `iss/aud/sub/jti/iat/exp`
+   (`apps/backend/src/mobeats_kb/infrastructure/adapters/auth/session_token_adapter.py:107-114`);
+   `org_id`/`project_ids`/`roles` se resuelven desde Postgres en cada request
+   (`apps/backend/src/mobeats_kb/api/middleware/auth.py:128-143`) y llegan al frontend por
+   `GET /me`. El requirement `jwt-decodificado-a-claims` ya refleja esto correctamente.
+
 ---
 
 ## Nota de testing — heredada de `bloque-6-frontend`
@@ -102,13 +163,19 @@ Esta capability es la frontera de seguridad del frontend. Los tests DEBEN:
   verificar que `sessionStorage` recibe el token (respaldo para reload) y lo limpia en logout.
 - **Boundary del API client**: mockear `fetch` con `vi.fn()` o `msw`; verificar que
   `client.ts` adjunta `Authorization: Bearer <token>`, parsea RFC 7807 en errores, y
-  ante 401 llama `authStore.clear()` + `oidc.silentRenew()`.
+  ante 401 llama `authStore.clear()` y **NO intenta renovación alguna**
+  (`apps/frontend/lib/api/client.ts:8-9`). El requirement autoritativo es
+  `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`.
 - **RBAC unit**: `useCan` es pura logica de mapeo — testear sin render, pasando
   directamente el estado del store; verificar todos los roles contra READ/WRITE/ADMIN/DELETE.
 - Los tests DEBEN correr con `vitest run` sin levantar Keycloak ni el backend real.
 - Strict TDD: el test RED canonico es
-  `test_login_redirects_to_keycloak_authorization_endpoint` — falla porque `oidc.ts`
-  aun no existe; la implementacion lo hace pasar.
+  `test_login_redirects_to_the_idp_authorization_endpoint`
+  (`apps/frontend/tests/unit/lib/auth/oidc.test.ts:106`) — falla porque `oidc.ts`
+  aun no existe; la implementacion lo hace pasar. (Se llamaba
+  `test_login_redirects_to_keycloak_authorization_endpoint`; fue renombrado con el
+  requirement cuando el IdP dejó de ser solo Keycloak, y esta cita quedó colgada
+  hasta esta reconciliación.)
 
 Runner:
 ```
@@ -257,7 +324,18 @@ ni `useAuth.ts`. `authStore.clear()` MUST eliminar el token del estado Zustand Y
 `sessionStorage`. Al montar el `AuthProvider` (en `app/providers.tsx`), MUST rehidratar
 el store leyendo `sessionStorage` si existe un token previo, para sobrevivir reload
 sin forzar re-login; sin embargo, MUST validar la expiracion (`claims.exp`) antes de
-marcar `status: 'authed'` — si el token expiró, MUST llamar `silentRenew()` o limpiar.
+marcar `status: 'authed'` — si el token expiró, MUST llamar `authStore.clear()` y MUST NOT
+intentar renovación alguna.
+
+La validación de `exp` MUST ocurrir en `setSession`, no solo en la rehidratación: tanto
+`handleCallback()` como la rehidratación eager pasan por ahí, así que un token con reloj
+desfasado, replayado o recién vencido no puede dejar la UI en `authed`
+(`apps/frontend/stores/authStore.ts:207-214` — un `exp` pasado llama `get().clear()` y
+resuelve `{ ok: false, reason: 'expired' }`, sin ninguna llamada de renovación).
+
+**(Previamente esta cláusula decía "MUST llamar `silentRenew()` o limpiar". `silentRenew`
+está RETIRADO — ver [RETIRADO](#retirado-silent-renew-antes-del-vencimiento) — así que la
+única rama que queda es limpiar.)**
 
 #### Scenario: setSession guarda en sessionStorage pero no en localStorage
 
@@ -457,8 +535,11 @@ y adjuntar el header `Authorization: Bearer <token>` a cada request saliente.
 MUST prepender `process.env.NEXT_PUBLIC_API_URL` a cada path relativo.
 MUST parsear respuestas de error con `Content-Type: application/problem+json`
 (RFC 7807) y lanzar un `ApiError` con `{ status: number, detail: string, type: string }`.
-Ante HTTP 401: MUST llamar `authStore.clear()` y luego intentar `silentRenew()`;
-si `silentRenew` falla, MUST redirigir a `/login`. MUST NOT redirigir ante 403;
+Ante HTTP 401: MUST llamar `authStore.clear()` y MUST NOT intentar renovación alguna en el
+camino de producción; la sesión termina y `AuthGuard`, que observa el estado `anon`, lleva a
+`/login` (`apps/frontend/lib/api/client.ts:8-9`). El requirement autoritativo de esa
+conducta, con su excepción acotada de dev, es
+`un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`. MUST NOT redirigir ante 403;
 MUST lanzar `ApiError` con `status: 403` para que la capa de UI muestre un toast.
 Ningun componente MUST importar `client.ts` directamente — los componentes usan hooks
 de `lib/api/hooks.ts`. Ningun hook MUST leer `accessToken` directamente del store —
@@ -469,9 +550,12 @@ no responde antes de ese límite, el cliente MUST reportar la condición como un
 tiempo agotado — distinguible, de forma estructural (no por texto libre), de
 cualquier rechazo efectivo del servidor. MUST NOT sintetizar un código de estado
 HTTP que nunca existió para esa condición. Si la request dispara un reintento
-interno (p. ej. tras un 401), ese reintento MUST consumir el tiempo restante del
+interno, ese reintento MUST consumir el tiempo restante del
 límite original, no uno nuevo — el límite total percibido por quien llama nunca
-se duplica en silencio.
+se duplica en silencio. El ÚNICO reintento interno que queda es el de `devRenew()` tras un
+401, gateado a `NEXT_PUBLIC_DEV_AUTOLOGIN === "true"`
+(`apps/frontend/lib/api/client.ts:223`); el reintento de `silentRenew()` que existía antes
+está retirado.
 
 (Previously: ninguna request tenía límite de tiempo; una request colgada
 esperaba indefinidamente, sin producir jamás un error observable. Ver design.md D1-D4.)
@@ -487,6 +571,12 @@ esperaba indefinidamente, sin producir jamás un error observable. Ver design.md
 > Las 4 líneas `_Verificacion vitest:_` de los primeros 4 scenarios también fueron restauradas
 > desde la base; los 2 scenarios de tiempo agotado son aporte nuevo del delta y no traen test
 > nombrado — **no se inventa ninguno al archivar**.
+>
+> **Reconciliado 2026-09-02.** De esas 4 líneas restauradas, **una citaba un test que ya no
+> existía** (`test_api_client_calls_clear_and_silent_renew_on_401`): se restauró desde la base sin
+> revisarla contra el código, y el archivado la dio por buena. Es el modo de falla del propio
+> control de restauración — restaurar es copiar, no verificar. Las otras 3 sí resuelven. Los 2
+> scenarios de tiempo agotado ya tienen test y quedaron citados.
 
 #### Scenario: client adjunta Authorization Bearer en cada request
 
@@ -502,12 +592,24 @@ esperaba indefinidamente, sin producir jamás un error observable. Ver design.md
 - THEN se lanza `ApiError` con `status: 403` y no hay redirección
 - _Verificacion vitest:_ `test_api_client_throws_403_without_redirect`
 
-#### Scenario: client llama clear y silentRenew ante 401
+#### Scenario: client limpia y no renueva ante 401
 
 - GIVEN una respuesta 401
 - WHEN se hace la request
-- THEN `authStore.clear()` y `silentRenew()` son invocados
-- _Verificacion vitest:_ `test_api_client_calls_clear_and_silent_renew_on_401`
+- THEN `authStore.clear()` es invocado
+- **AND** NINGUNA renovación se intenta — `devRenew` (el único mecanismo que queda) no es
+  llamado, porque `NEXT_PUBLIC_DEV_AUTOLOGIN` no está puesto en el camino de producción
+- _Verificacion vitest:_ `test_api_client_clears_and_attempts_no_renewal_on_401`
+  (`apps/frontend/tests/unit/lib/api/client.test.ts:159`, dentro de
+  `describe("apiClient — 401 handling")`)
+
+> **Scenario reapuntado, no borrado.** Decía *"client llama clear y silentRenew ante 401"* y
+> citaba `test_api_client_calls_clear_and_silent_renew_on_401`, un test que no existe. La
+> mitad que sobrevivió al retiro de `silentRenew` es la llamada a `clear()`, y la mitad que
+> se invirtió (renovar → no renovar) es la que ahora se asevera explícitamente. Se conserva
+> acá porque es la vista de la propiedad **desde la frontera del API client**; el requirement
+> autoritativo, con la excepción acotada de dev, es
+> `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`.
 
 #### Scenario: client no adjunta Bearer si el token es null
 
@@ -521,12 +623,21 @@ esperaba indefinidamente, sin producir jamás un error observable. Ver design.md
 - GIVEN una request cuyo servidor nunca responde
 - WHEN transcurre el límite de tiempo de esa llamada
 - THEN el llamador recibe una condición de tiempo agotado identificable sin parsear texto de error, y nunca un `status` HTTP sintético
+- _Verificacion vitest:_ `test_api_client_rejects_with_ApiTimeoutError_after_default_timeout`
+  (`apps/frontend/tests/unit/lib/api/client.test.ts:355`). **Al archivar no había test nombrado y
+  deliberadamente no se inventó uno; ya existe, así que la cita se agrega al reconciliar
+  (2026-09-02) en vez de dejar el scenario sin mapear —`openspec/config.yaml:47` exige al menos un
+  caso de prueba por spec.**
 
 #### Scenario: un reintento interno tras un 401 no reinicia el límite de tiempo
 
-- GIVEN una request que dispara el reintento interno de renovación de sesión
+- GIVEN una request que dispara el reintento interno de renovación de sesión (hoy `devRenew()`, el
+  único que queda — ver [RETIRADO](#retirado-silent-renew-antes-del-vencimiento))
 - WHEN el reintento también tarda en resolver
 - THEN el tiempo agotado se reporta a más tardar cuando vence el límite original de la request, nunca el doble
+- _Verificacion vitest:_ `test_401_retry_consumes_the_remaining_budget_not_a_fresh_one`
+  (`apps/frontend/tests/unit/lib/api/client.test.ts:527`). Misma nota que el scenario anterior: cita
+  agregada al reconciliar, no inventada al archivar.
 
 ---
 
@@ -619,6 +730,18 @@ interface CreateSourceResponse { source_id: string; job_id: string; status: stri
 interface ProblemDetail { type: string; status: number; detail: string; title?: string; }
 ```
 
+**Nota sobre `Claims`, agregada al reconciliar (2026-09-02):** este espejo SIGUE siendo exacto —
+`apps/backend/src/mobeats_kb/ports/auth_port.py:16-26` mantiene los seis campos
+(`sub`, `org_id`, `project_ids`, `roles`, `jti`, `exp`), más un `raw` que el tipo TS omite
+deliberadamente. Lo que NO debe leerse acá es que el token los transporte: el token de sesión lleva
+solo `iss/aud/sub/jti/iat/exp` (`session_token_adapter.py:107-114`) y el backend puebla
+`org_id`/`project_ids`/`roles` desde Postgres en cada request
+(`api/middleware/auth.py:128-143`), devolviéndolos por `GET /me`. `Claims` es la forma
+**agregada** que el frontend termina teniendo, no el payload del JWT — que es exactamente lo que
+manda el requirement `jwt-decodificado-a-claims`. El tipo real agrega además `email?` y `name?`
+opcionales (`apps/frontend/types/api.ts:261-275`); el bloque de arriba lista el mínimo obligatorio,
+no un cierre exhaustivo.
+
 MUST existir un test de tipo (compile-time via `tsc --noEmit`) o un test de runtime
 que construya un objeto de cada tipo y verifique que TypeScript lo acepta sin errores.
 El test de drift (AD-B6-5) MUST fallar si alguien cambia los campos del contrato
@@ -629,7 +752,11 @@ sin actualizar `types/api.ts`.
 - **GIVEN** `types/api.ts` con la interfaz `Claims`
 - **WHEN** `const c: Claims = { sub: 'u', org_id: 'o', project_ids: ['p'], roles: {}, jti: 'j', exp: 1 }`
 - **THEN** TypeScript compila sin error (`tsc --noEmit` exit 0)
-- _Verificacion vitest:_ `test_claims_type_accepts_valid_shape` (runtime assertion + `tsc` en CI)
+- _Verificación (typecheck, NO vitest):_ `npm run typecheck` (`tsc --noEmit`,
+  `apps/frontend/package.json:10`), gate de CI en `.gitlab/ci/lint.yml:53`. La forma se ejercita de
+  verdad porque `apps/frontend/stores/authStore.ts:301` construye un literal
+  `const claims: Claims = { ... }`: si a `Claims` le falta o le sobra un campo requerido, ese
+  literal deja de compilar.
 
 #### Scenario: QueryResponse acepta confidence null y float
 
@@ -637,14 +764,41 @@ sin actualizar `types/api.ts`.
 - **WHEN** `const r: QueryResponse = { answer: 'resp', sources: [], status: 'ok', confidence: null }`
 - **AND** `const r2: QueryResponse = { ..., confidence: 0.82 }`
 - **THEN** ambos compilan sin error
-- _Verificacion vitest:_ `test_query_response_type_accepts_null_and_float_confidence`
+- _Verificación (typecheck, NO vitest):_ `npm run typecheck` / `.gitlab/ci/lint.yml:53`.
+  `QueryResponse` se consume tipado en `apps/frontend/lib/api/useQueryKnowledge.ts:74` y
+  `apps/frontend/components/organisms/ChatPanel.tsx:164`, así que un `confidence` que deje de
+  admitir `null` rompe la compilación.
 
 #### Scenario: SourceConfig es un union discriminado por type con los 5 tipos del backend
 
 - **GIVEN** `types/api.ts` con `SourceConfig`
 - **WHEN** se construyen objetos para los 5 tipos: `google_drive`, `openproject`, `transcript`, `video`, `manual`
 - **THEN** TypeScript acepta cada uno con sus campos propios y rechaza campos invalidos
-- _Verificacion vitest:_ `test_source_config_discriminated_union_covers_all_five_types`
+- _Verificación (typecheck, NO vitest):_ `npm run typecheck` / `.gitlab/ci/lint.yml:53`.
+  `SourceConfig` se consume tipado en
+  `apps/frontend/components/molecules/SourceConfigFields.tsx:37`.
+
+> **Las tres líneas de verificación de arriba fueron corregidas al reconciliar (2026-09-02), y el
+> hallazgo importa más que la corrección.** Citaban
+> `test_claims_type_accepts_valid_shape`,
+> `test_query_response_type_accepts_null_and_float_confidence` y
+> `test_source_config_discriminated_union_covers_all_five_types` como `_Verificacion vitest:_`.
+> **Ninguno de los tres existe**, y no es que falten: **no pueden existir como se los nombraba**. Un
+> test de vitest no puede afirmar la forma de una interfaz de TypeScript, porque las interfaces se
+> borran en compilación — no hay valor en runtime que aserverar. No existe
+> `apps/frontend/tests/unit/types/`, y el requirement mismo ya ofrecía la salida correcta al decir
+> *"un test de tipo (compile-time via `tsc --noEmit`) **o** un test de runtime"*: el instrumento real
+> es el primero. Así que el requirement **estaba verificado todo este tiempo**, solo mal citado —
+> que es el modo de falla que el control de "grepear cada nombre de test citado" tiene declarado en
+> `CLAUDE.md`. Se reemplazó el instrumento imposible por el real en lugar de inventar tres nombres.
+>
+> **Hueco que SÍ queda, declarado en vez de tapado:** la cláusula de abajo dice que *"el test de
+> drift (AD-B6-5) MUST fallar si alguien cambia los campos del contrato sin actualizar
+> `types/api.ts`"*. `tsc --noEmit` NO hace eso: valida que el frontend sea coherente **consigo
+> mismo**, no contra los schemas Pydantic del backend. Nada automatizado compara las dos
+> definiciones hoy, así que un cambio de contrato en el backend puede embarcar con el typecheck
+> verde. Se registra como hueco de verificación conocido; cerrarlo es un cambio, no una
+> reconciliación, y por eso no se toca acá.
 
 ---
 
@@ -783,6 +937,42 @@ próximo request reciba el 401.
 
 ---
 
+## RETIRADO (registro histórico, NO normativo)
+
+`google-idp-and-backend-session` retiró este requirement con un bloque
+`## REMOVED Requirements` (`openspec/changes/archive/google-idp-and-backend-session/specs/frontend-auth/spec.md:144`),
+pero **el retiro nunca se registró en esta spec principal**: el requirement desapareció del cuerpo y
+el mapa de procedencia siguió diciendo "intacto". El registro se agrega acá el 2026-09-02, con el
+mismo formato no normativo que usa `openspec/specs/jwt-revocation/spec.md`.
+
+**Es registro histórico NO normativo**: nada de lo que sigue es un requirement vigente.
+
+### Retirado: `silent-renew-antes-del-vencimiento`
+
+- **Reason:** el mecanismo no puede existir contra Google, y está MEDIDO, no inferido.
+  `silentRenew` usaba `signinSilent({ prompt: 'none' })`, que oidc-client-ts implementa con un
+  **iframe oculto**, y Google responde su authorize endpoint con `X-Frame-Options: DENY` (medido con
+  `curl`). El transporte no existe, así que retirarlo borra código que sería muerto — no es una
+  función que se decidió no soportar. Ver `apps/frontend/lib/auth/oidc.ts:10-14`.
+- **Migration:** reemplazado por `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`. Un 401
+  limpia `authStore` y termina la sesión; `AuthGuard` observa `anon` y lleva a `/login`
+  (`apps/frontend/lib/api/client.ts:8-9`). El timer proactivo que disparaba ~60 s antes del `exp`
+  desapareció y NO se convirtió en un logout anticipado. La única renovación que sobrevive es
+  `devRenew()`, que es **otra cosa**: auto-login de dev, con doble gate —
+  `NEXT_PUBLIC_DEV_AUTOLOGIN === "true"` **y** un issuer con forma de realm de Keycloak
+  (`_isDevAutoLogin()` compone los dos en `apps/frontend/lib/auth/oidc.ts:241-243`, y `devRenew()`
+  lo consulta antes de cualquier request en `oidc.ts:325`; el sitio de reintento del 401 está en
+  `apps/frontend/lib/api/client.ts:223`). Ver el requirement
+  `dev-auto-login-gateado-al-perfil-local`. **Retirar `silentRenew` NO retiró `devRenew`**, y
+  confundirlos sería leer este registro como si hubiera borrado el auto-login de dev.
+- **Verificación de que el retiro está completo:** `silentRenew` tiene **cero ocurrencias como
+  identificador** en `apps/frontend/` — los 8 hits que quedan son prosa en comentarios
+  (`app/(auth)/login/page.tsx:23`, `app/providers.tsx:34`, `lib/api/client.ts:120`,
+  `lib/auth/oidc.ts:10`, `tests/unit/lib/api/client.test.ts:6,23,468,478`). El test que dependía de
+  él fue **reapuntado, no borrado**: `tests/unit/lib/api/client.test.ts:478` lo documenta.
+
+---
+
 ## RESTAURADO AL ARCHIVAR
 
 El bloque `MODIFIED` de `sources-debt-paydown`
@@ -795,7 +985,7 @@ simplemente omitió.
 |---|---|---|---|
 | 1 | `_Verificacion vitest:_ test_api_client_attaches_bearer_token` | `openspec/changes/bloque-6-frontend/specs/frontend-auth/spec.md:313` | El delta eliminó las 4 líneas de verificación. `openspec/config.yaml:47` exige que cada spec mapee a al menos un caso de prueba; estos tests ya existen nombrados en la base. |
 | 2 | `_Verificacion vitest:_ test_api_client_throws_403_without_redirect` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:323` | Ídem. |
-| 3 | `_Verificacion vitest:_ test_api_client_calls_clear_and_silent_renew_on_401` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:333` | Ídem. |
+| 3 | ~~`_Verificacion vitest:_ test_api_client_calls_clear_and_silent_renew_on_401`~~ → `test_api_client_clears_and_attempts_no_renewal_on_401` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:333`; reapuntado a `apps/frontend/tests/unit/lib/api/client.test.ts:159` | Ídem en su momento, pero **el test restaurado dejó de existir**: `silentRenew` se retiró en `google-idp-and-backend-session` y el test fue renombrado, no borrado. Restaurar una cita en 2026-08 y no revisarla contra el código es exactamente cómo una cita colgada sobrevive a un archivado. Reconciliado 2026-09-02. |
 | 4 | `_Verificacion vitest:_ test_api_client_omits_bearer_when_no_token` | `.../bloque-6-frontend/specs/frontend-auth/spec.md:341` | Ídem. |
 | 5 | Mitad positiva de la cláusula de frontera: *"— los componentes usan hooks de `lib/api/hooks.ts`"* | `.../bloque-6-frontend/specs/frontend-auth/spec.md:303-304` | El delta (`:23`) conservó solo la prohibición. Sin la mitad positiva, la spec dice qué **no** hacer pero no por dónde **sí** pasa un componente; la frontera arquitectónica deja de ser accionable. |
 
@@ -805,7 +995,9 @@ simplemente omitió.
   tiempo restante, no uno nuevo) y la nota `(Previously: …)`.
 - Los 2 scenarios nuevos (`:62`, `:68`): tiempo agotado reportado como tal sin `status` HTTP
   sintético, y reintento que no reinicia el límite. **Sin test nombrado en el origen — no se
-  inventa ninguno al archivar.**
+  inventa ninguno al archivar.** _(Actualizado 2026-09-02: los tests ya existen, así que la cita se
+  agregó al reconciliar. No se inventó nada entonces ni ahora — se citó lo que se pudo verificar
+  con un grep.)_
 - La prosa condensada de los 4 scenarios de la base. El delta la reescribió más breve
   (p. ej. sin el detalle del mock de `fetch` ni la llamada exacta a `apiClient`) pero **conserva las
   mismas aserciones observables**; se toma la versión del delta y solo se le re-adjunta la línea de
