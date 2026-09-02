@@ -50,6 +50,17 @@
 > message_id). Ver `sdd/figma-conversation-chrome/archive-report` (Engram) para evidencia
 > completa.
 >
+> **Quinto change que modificó esta capability:**
+> `openspec/changes/chat-url-canonicalization/specs/chat-query/spec.md`, archivado el
+> 2026-09-02. Modificó `conversation-route-intent-resolves-panel-state` (retira el texto
+> normativo que declaraba el URL de una pestaña `?new=1` como no-canonicalizable y su scenario
+> de recarga que lo verificaba; el URL ahora MUST pasar a `/chat/{id}` tras la primera respuesta,
+> per el nuevo requirement) y agregó `new-chat-url-is-canonicalized-after-first-answer`
+> (canonicalización acotada a `?new=1`, prefetch de turnos antes de `router.replace`,
+> degradación si el prefetch falla, y guardas contra desmontaje de página o cambio de proyecto a
+> mitad de consulta). Ver `sdd/chat-url-canonicalization/archive-report` (Engram) para evidencia
+> completa.
+>
 > **Nota de staleness detectada al archivar el lote #2a (no la resuelve este merge).** El lote
 > #2a eliminó `components/molecules/SourceCitation.tsx` y su test —código muerto heredado del
 > baseline, sin consumidores de producción— pero su delta NO declaró `MODIFIED` ni `REMOVED`
@@ -713,7 +724,7 @@ control.
 
 ---
 
-### Requirement: conversation-route-intent-resolves-panel-state (agregado por `figma-conversation-chrome`)
+### Requirement: conversation-route-intent-resolves-panel-state (agregado por `figma-conversation-chrome`, modificado por `chat-url-canonicalization`)
 
 `app/(app)/chat/[conversationId]/page.tsx` MUST leer el segmento dinámico de ruta y pasarlo como
 prop `conversationId` de `ChatPanel` (`ChatPanel.tsx:185,188`), para que `/chat/{id}` renderice el

@@ -85,7 +85,12 @@ Valkey MUST requerir autenticación mediante password. En entorno local, la pass
 
 ### Requirement: valkey-persistencia
 
-Los datos almacenados en Valkey (incluida la blacklist de JWT que B2 usará) MUST persistir ante un reinicio del pod. El chart MUST configurar persistencia habilitada (`persistence.enabled: true`) con `storageClass: hostpath` y tamaño mínimo `1Gi`.
+Los datos almacenados en Valkey (incluidos los jobs encolados por arq) MUST persistir ante un
+reinicio del pod. El chart MUST configurar persistencia habilitada (`persistence.enabled: true`)
+con `storageClass: hostpath` y tamaño mínimo `1Gi`.
+
+**(Previamente: el ejemplo citaba "la blacklist de JWT que B2 usará" — esa blacklist fue retirada
+por identity-authz-and-areas §5; el único consumidor real de Valkey que queda es el pool arq.)**
 
 #### Scenario: PVC creado y Bound
 

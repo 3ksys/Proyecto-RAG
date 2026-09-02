@@ -121,86 +121,127 @@ npm run test -- apps/frontend/tests/unit/stores/
 
 ## Requirements
 
-### Requirement: oidc-login-redirecta-a-keycloak
+### Requirement: oidc-login-redirecta-al-idp
 
-`lib/auth/oidc.ts` MUST exportar una funcion `login()` que invoque
-`UserManager.signinRedirect()` de `oidc-client-ts` con los parametros de configuracion
-leidos exclusivamente de variables de entorno `NEXT_PUBLIC_OIDC_*`
-(`authority`, `client_id`, `redirect_uri`, `scope`). MUST configurar el `UserManager`
-con `response_type: 'code'` y `pkce_method: 'S256'` (Authorization Code + PKCE).
-MUST NOT hardcodear el issuer, client_id ni redirect_uri; esos valores MUST venir de
-`process.env.NEXT_PUBLIC_OIDC_*`. La funcion MUST NOT almacenar nada en `localStorage`
-antes de redirigir; el `code_verifier` PKCE lo maneja `oidc-client-ts` internamente
-en `sessionStorage`.
+`login()` MUST construir la URL de autorización del IdP y navegar a ella, y MUST generar
+y persistir el `code_verifier` y el `state` de PKCE **él mismo**, no delegarlos a
+oidc-client-ts.
 
-#### Scenario: login() invoca signinRedirect del UserManager
+El motivo es mecánico, no de gusto: el intercambio de código ocurre en el BACKEND —medido,
+Google lo rechaza sin `client_secret`, así que no puede ocurrir en el browser sin publicar
+el secret en el bundle— y el backend necesita el `code_verifier`. oidc-client-ts lo guarda
+en claves internas de su `stateStore`, así que leerlo de ahí ataría el login a una
+disposición privada que una versión menor puede cambiar.
 
-- **GIVEN** `oidc-client-ts` mockeado con `vi.mock`
-- **AND** variables de entorno `NEXT_PUBLIC_OIDC_ISSUER` (mapea al setting `authority` de oidc-client-ts), `NEXT_PUBLIC_OIDC_CLIENT_ID`,
-  `NEXT_PUBLIC_OIDC_REDIRECT_URI` configuradas con valores de test
-- **WHEN** `await login()` es invocado
-- **THEN** `UserManager.prototype.signinRedirect` es llamado exactamente una vez
-- _Verificacion vitest:_ `test_login_redirects_to_keycloak_authorization_endpoint`
+El challenge MUST ser **S256**. El verifier y el `state` MUST ir a `sessionStorage` y MUST
+NOT ir a `localStorage` (riesgo R6), y MUST escribirse ANTES del redirect, porque el
+browser abandona el documento.
 
-#### Scenario: UserManager se configura con PKCE S256
+La request de autorización MUST NOT pedir `access_type=offline` (design D7): no se quiere
+refresh token del proveedor, y no pedirlo es lo que garantiza que no exista uno que
+filtrar.
 
-- **GIVEN** `oidc-client-ts` mockeado
-- **WHEN** se importa `lib/auth/oidc.ts` (instanciacion del modulo)
-- **THEN** el `UserManager` es construido con `{ response_type: 'code', pkce_method: 'S256' }`
-- _Verificacion vitest:_ `test_user_manager_configured_with_pkce_s256`
+**(Previamente, requirement `oidc-login-redirecta-a-keycloak`: `login()` invocaba
+`UserManager.signinRedirect()` de oidc-client-ts, que manejaba el `code_verifier`
+internamente en `sessionStorage`. Renombrado además de reescrito porque el IdP dejó de ser
+Keycloak.)**
+
+#### Scenario: login redirige al authorize endpoint del IdP con el challenge
+
+- **GIVEN** issuer, client id y redirect uri configurados
+- **WHEN** se llama `login()`
+- **THEN** el browser navega al authorize endpoint del IdP
+- **AND** la URL lleva `code_challenge` y `code_challenge_method=S256`
+- **AND** lleva `response_type=code` y el `state`
+- _Verificación vitest:_ `test_login_redirects_to_the_idp_authorization_endpoint`,
+  `test_user_manager_configured_with_pkce_s256`
+
+#### Scenario: el secreto del flow va a sessionStorage y nada a localStorage
+
+- **GIVEN** un login que arranca
+- **WHEN** se persiste el flow
+- **THEN** el `code_verifier` está en `sessionStorage`
+- **AND** `localStorage` queda vacío
+- _Verificación vitest:_ "stores the flow secret in sessionStorage and NOTHING in
+  localStorage" (`tests/unit/lib/auth/oidc.test.ts`), más la batería de
+  `tests/unit/lib/auth/pkce.test.ts`, que incluye el **vector de referencia del RFC 7636**
+  — el challenge se compara contra el par verifier/challenge que publica la propia
+  especificación, así que un verde significa que coincide con el estándar y no solo
+  consigo mismo
+
+#### Scenario: no se pide offline access
+
+- **GIVEN** un login que arranca
+- **WHEN** se arma la URL de autorización
+- **THEN** no lleva `access_type` ni `prompt`
+- _Verificación vitest:_ "does not ask the IdP for offline access"
 
 ---
 
-### Requirement: auth-callback-intercambia-code-por-token
+### Requirement: auth-callback-cambia-el-code-por-la-sesion-del-backend
 
-`app/auth/callback/page.tsx` MUST invocar `lib/auth/oidc.handleCallback()` al
-montarse. `handleCallback()` MUST llamar `UserManager.signinRedirectCallback()`
-para intercambiar el `code` por el `access_token` usando el `code_verifier` PKCE
-almacenado en `sessionStorage` por `oidc-client-ts`. MUST extraer el
-`access_token` del `User` retornado y llamar
-`authStore.setSession(token)`. Una vez completado el intercambio, MUST redirigir
-al usuario a `/` (la pantalla de inicio) usando `router.push('/')`
-(Next.js App Router) — no a `/chat`. MUST NOT exponer el `access_token` en
-la URL ni en `localStorage`. Si `signinRedirectCallback` lanza, MUST
-limpiar el store (`authStore.clear()`) y redirigir a
-`/login?error=callback_failed`.
+`handleCallback()` MUST leer `code` y `state` de la URL, MUST verificar el `state` contra
+el flow que ESTE browser inició, y MUST postear `code` + `code_verifier` a
+`POST /auth/session`. MUST NOT intercambiar el código contra el IdP.
 
-(Previously: redirigía a `/chat` via `router.push('/chat')`. Cambiado
-porque `figma-shell-home-migration` convierte `/` en la pantalla de aterrizaje
-con el lanzador de módulos; el flujo de entrada principal debe aterrizar ahí, no
-a mitad del flujo de trabajo en el chat.)
+El verifier MUST consumirse de una sola vez: el flow guardado MUST borrarse pase lo que
+pase, **incluido un `state` que no coincide**. Un verifier que sobrevive a un callback
+fallido puede reusarse contra un segundo código, que es exactamente la reutilización que
+PKCE existe para impedir.
 
-#### Scenario: handleCallback extrae el token y llama setSession
+Un `state` que no coincide, o la ausencia de flow guardado, MUST ser un fallo de login y
+MUST NOT llegar al backend: es un callback que este browser no inició.
 
-- GIVEN `UserManager.signinRedirectCallback` mockeado para resolver con
-  `{ id_token: 'tok-abc123', profile: { sub: 'u1' } }`
-- AND `authStore.setSession` espiado
-- WHEN `await handleCallback()`
-- THEN `authStore.setSession` es llamado con `'tok-abc123'` (el `id_token`, no el
-  `access_token` — el backend valida `aud` + custom claims que solo trae el ID token
-  de Cognito; ver comentario en `lib/auth/oidc.ts::handleCallback`)
-- _Verificacion vitest:_ `test_handle_callback_calls_set_session_with_id_token`
-  (preexistente en `dev`, sin tocar por este cambio — ver `tasks.md` 8.1, "quedan sin
-  cambios"; esta prosa se corrige aquí porque este delta reescribe el requirement
-  completo y no debe perpetuar el nombre de verificación desactualizado)
+El token que se guarda en `authStore` MUST ser el del backend. El id_token del IdP MUST
+NOT volver al browser.
 
-#### Scenario: handleCallback redirige a / tras exito
+**(Previamente, requirement `auth-callback-intercambia-code-por-token`: `handleCallback()`
+llamaba `UserManager.signinRedirectCallback()` para intercambiar el `code` contra el IdP
+en el browser y guardaba el `id_token` del IdP. Renombrado además de reescrito porque el
+intercambio se mudó al backend. El aterrizaje en `/` tras un login exitoso se conserva —
+ver el scenario de éxito.)**
 
-- GIVEN un callback exitoso (`signinRedirectCallback` resuelve)
-- AND `router.push` espiado
-- WHEN `await handleCallback()`
-- THEN `router.push` es llamado con `'/'`
-- _Verificacion vitest:_ `test_handle_callback_redirects_to_home_on_success`
+#### Scenario: el callback guarda el token de sesión del backend
 
-#### Scenario: handleCallback limpia el store y redirige a /login en error
+- **GIVEN** un callback con `code` y un `state` que coincide
+- **AND** `POST /auth/session` responde con `session_token`
+- **WHEN** corre `handleCallback`
+- **THEN** `authStore.setSession` recibe ESE token
+- **AND** el body posteado lleva el `code` y el `code_verifier` guardado
+- _Verificación vitest:_ `test_handle_callback_calls_set_session_with_the_backend_session_token`,
+  `test_handle_callback_redirects_to_home_on_success`
 
-- GIVEN `UserManager.signinRedirectCallback` mockeado para rechazar con
-  `new Error('invalid_grant')`
-- AND `authStore.clear` espiado
-- WHEN `await handleCallback()`
-- THEN `authStore.clear` es llamado
-- AND `router.push` es llamado con `'/login?error=callback_failed'`
-- _Verificacion vitest:_ `test_handle_callback_clears_store_and_redirects_on_error`
+#### Scenario: un state que no coincide no llega al backend
+
+- **GIVEN** un callback cuyo `state` no es el que este browser emitió
+- **WHEN** corre `handleCallback`
+- **THEN** no se hace ninguna request al backend
+- **AND** redirige a `/login?error=callback_failed`
+- **AND** el verifier guardado queda BORRADO
+- _Verificación vitest:_ "refuses a callback whose state does not match — the CSRF case",
+  "clears the stored verifier even when the callback fails — single use"
+
+#### Scenario: el motivo del backend se propaga, y uno desconocido no
+
+- **GIVEN** `POST /auth/session` responde 401 con un `code` de Problem Detail
+- **WHEN** ese código es uno de los que la pantalla de login sabe mostrar
+- **THEN** redirige a `/login?error=<ese código>`
+- **WHEN** el código es uno que no conoce
+- **THEN** redirige a `/login?error=callback_failed`
+- **AND** esa segunda mitad importa: el `code` cruza una frontera de confianza, y
+  propagar un valor desconocido pondría lo que dijera la respuesta en la URL y
+  renderizaría una clave cruda al usuario
+- _Verificación vitest:_ "forwards the backend's %s code to the login page",
+  "falls back to the generic code when the backend sends one it does not know"
+
+#### Scenario: el store se limpia cuando el intercambio falla
+
+- **GIVEN** un callback cuyo intercambio el backend rechaza
+- **WHEN** corre `handleCallback`
+- **THEN** `authStore.clear()` fue llamado
+- **AND** esto no es simetría: una sesión anterior puede seguir sembrada, y dejarla
+  mandaría a la persona a `/login` mientras `AuthGuard` todavía la cree autenticada
+- _Verificación vitest:_ `test_handle_callback_clears_store_and_redirects_on_error`
 
 ---
 
@@ -251,201 +292,125 @@ marcar `status: 'authed'` — si el token expiró, MUST llamar `silentRenew()` o
 
 ### Requirement: jwt-decodificado-a-claims
 
-`authStore.setSession(token)` MUST decodificar el JWT sin verificar firma
-(la verificacion la hizo `oidc-client-ts` via JWKS antes de retornar el token)
-usando `jwt-decode` (o equivalente). MUST mapear el payload a la interfaz `Claims`
-definida en `types/api.ts` con los campos exactos del backend frozen:
-`sub: string`, `org_id: string`, `project_ids: string[]`, `roles: Record<string, string>`,
-`jti: string`, `exp: number`. MUST almacenar las `claims` en el store
-(`authStore.claims`). Si el JWT no contiene alguno de los campos obligatorios
-(`sub`, `org_id`, `project_ids`, `jti`, `exp`), MUST llamar `authStore.clear()`
-y NO marcar `status: 'authed'`. MUST NOT usar `any` en el tipo de retorno del decode.
+`authStore` MUST dejar de derivar `org_id`, `project_ids` y `roles` del payload decodificado del
+JWT. En su lugar, tras `setSession(token)`, MUST llamar `GET /me` y poblar
+`authStore.claims.org_id`/`project_ids`/`roles` con la respuesta del backend. `sub`, `jti` y `exp`
+siguen decodificándose del token (identidad y expiración), pero MUST NOT considerarse fuente de
+permisos.
 
-`project_ids` MUST además validarse por FORMA en este mismo límite, no solo por
-presencia — nunca vía un cast (`decoded.project_ids as string[]` es compile-time only y
-deja pasar cualquier forma). Si el valor decodificado es un string no vacío, `setSession`
-MUST envolverlo en un array de un elemento — mismo criterio que `_parse_project_ids` del
-backend (`oidc_adapter.py:353-366`): un claim de un solo valor puede serializar como
-escalar, y rechazarlo penalizaría a un usuario legítimo de un solo proyecto. Si el valor
-no es ni string ni array de strings, `setSession` MUST rechazar el token por el mismo
-camino estructurado que `missing_claims`, sin marcar `status: 'authed'`.
+(Previamente: los cuatro campos —`org_id`, `project_ids`, `roles`, y el resto— se leían todos del
+JWT decodificado con `jwt-decode`, con la validación de forma de `project_ids` descrita en el
+requirement base. Tras D3, el token solo prueba identidad; los permisos vienen de la BD vía
+`GET /me`.)
 
-Este chequeo MUST vivir únicamente en este límite — nunca como guard agregado en un
-consumidor — porque cerrar solo el síntoma más ruidoso deja vivo el otro:
+Si `GET /me` falla (401/403/network), MUST llamar `authStore.clear()` y NO marcar
+`status: 'authed'` — el mismo criterio fail-closed que el guard de claims ausentes.
 
-| Síntoma | Sitio verificado | Efecto sin este guard |
-|---|---|---|
-| Crash | `useCan.ts:99` (`canDoAnywhere`, `.some`) — vía `AppSidebarClient.tsx:75`→`modules.ts:76`, montado en TODA ruta autenticada | `TypeError`: cae el shell completo |
-| Crash | `roleLabel.ts:65-67` (`.filter`/`.map`) | `TypeError` |
-| Crash | `ProjectSelector.tsx:48` (`.map`) | `TypeError` |
-| Silencioso | `useCan.ts:56`, `roleLabel.ts:56` (`.includes`) | Substring, no membresía — permiso o rol incorrecto, SIN crash |
-| Silencioso | `chat/page.tsx:57,67`, `chat/[conversationId]/page.tsx:53,63` (`projectIds[0]`) | `project_id` de 1 carácter, persistido en `sessionStorage` y enviado al backend |
+La llamada a `GET /me` MUST tener un **timeout acotado** vía `AbortController`. Un `fetch` pelado no
+tiene cota propia: si el backend acepta la conexión y no responde nunca, la promesa nunca resuelve,
+el store queda en `resolving` para siempre y `AuthGuard` —que trata `resolving` como
+`authenticating`— muestra un spinner sin cota ni reintento. Al expirar, el timeout MUST tratarse
+como el fallo de `/me` que ya está manejado (limpiar sesión, fail-closed), **nunca** como un
+`authed` optimista. El timer MUST limpiarse en el camino feliz, para que un timeout viejo no
+desarme una sesión sana.
 
-(Previously: `project_ids: decoded.project_ids as string[]` era un cast sin validar
-forma; cualquier valor pasaba. Este bloque agrega la normalización/rechazo de arriba;
-las 2 scenarios base se conservan.)
+#### Scenario: un GET /me colgado se aborta y falla cerrado
 
-#### Scenario: setSession decodifica el token y popula claims
+- **GIVEN** un JWT válido y un `GET /me` que acepta la conexión y no responde nunca
+- **WHEN** `authStore.setSession(jwt)` y transcurre `ME_REQUEST_TIMEOUT_MS`
+- **THEN** la promesa resuelve `{ ok: false, reason: 'me_request_failed' }`, `status` es `'anon'`,
+  y `accessToken`/`claims`/`sessionStorage` quedan limpios
+- **AND** antes de que expire, `status` MUST seguir siendo `'resolving'` (la cota no dispara antes)
+- **AND** una resolución exitosa MUST NOT ser abortada por un timer viejo
+- _Verificación vitest (fake timers, sin temporizadores reales):_
+  `aborts a hung GET /me and fails closed instead of pending forever`,
+  `passes an AbortSignal to fetch`,
+  `does not abort a request that already succeeded`
 
-- **GIVEN** un JWT firmado con payload
-  `{ sub: 'u-1', org_id: 'org-1', project_ids: ['p-1', 'p-2'], roles: { 'p-1': 'analyst', 'p-2': 'viewer' }, jti: 'jti-xyz', exp: 9999999999 }`
-- **WHEN** `authStore.setSession(jwtString)`
-- **THEN** `authStore.claims` contiene exactamente esos campos
-- **AND** `authStore.status` es `'authed'`
-- _Verificacion vitest:_ `test_set_session_decodes_jwt_to_claims`
+#### Scenario: setSession decodifica identidad y puebla permisos desde GET /me
 
-#### Scenario: setSession llama clear si el JWT carece de org_id
-
-- **GIVEN** un JWT cuyo payload NO contiene `org_id`
-- **AND** `authStore.clear` espiado
-- **WHEN** `authStore.setSession(malformedJwt)`
-- **THEN** `authStore.clear` es llamado
-- **AND** `authStore.status` NO es `'authed'`
-- _Verificacion vitest:_ `test_set_session_clears_on_missing_org_id`
-
-#### Scenario: project_ids como string único se normaliza a un array de un elemento
-
-- **GIVEN** un JWT válido salvo `project_ids: 'proj-1'` (string, no array)
+- **GIVEN** un JWT válido con `sub`
+- **AND** `GET /me` responde `{org_id, project_ids: ["p-1","p-2"], roles: {...}}`
 - **WHEN** `authStore.setSession(jwt)`
-- **THEN** `authStore.claims.project_ids` es `['proj-1']`
-- **AND** `authStore.status` es `'authed'`
-- **AND** `useCan`, `canDoAnywhere`, `roleLabel` y `ProjectSelector` operan sobre un array
-  real: ni lanzan `TypeError` ni hacen matching por substring vía `.includes`
-- _Verificacion vitest:_ `test_project_ids_single_string_normalized_to_array`
+- **THEN** `authStore.claims.org_id`/`project_ids`/`roles` reflejan la respuesta de `/me`, no el
+  payload del JWT
+- _Verificación vitest:_ `test_set_session_populates_permissions_from_get_me_not_jwt_payload`
 
-#### Scenario: project_ids con forma inesperada rechaza el token
+#### Scenario: GET /me fallando limpia la sesión
 
-- **GIVEN** un JWT válido salvo `project_ids: 42` (ni string ni array de strings)
-- **AND** `authStore.clear` espiado
+- **GIVEN** un JWT válido pero `GET /me` responde 401
 - **WHEN** `authStore.setSession(jwt)`
-- **THEN** `setSession` DEBE devolver `{ ok: false, reason: 'malformed_token' }`
-- **AND** `authStore.clear` es llamado
-- **AND** `authStore.status` NO es `'authed'`
-- _Verificacion vitest:_ `test_project_ids_invalid_shape_rejects_token`
-
-La razon devuelta es parte del contrato observable, no un detalle interno: `oidc.ts`
-rutea `malformed_token` a `invalid_token` ("reintentar puede funcionar") y
-`missing_claims` a `no_access` ("un operador tiene que corregir tus atributos"). Un
-escenario que solo exigiera que `clear` fuera llamado no podria fallar ante una
-regresion que reclasificara la razon, y cada usuario afectado veria el mensaje
-equivocado.
-
-#### Scenario: project_ids como array con elementos no-string rechaza el token
-
-La regla normativa exige un array cuyos elementos sean TODOS strings, y un array de
-elementos no-string es una clase de entrada DISTINTA de "no es un array": pasa un
-`Array.isArray` y falla igual. Sin escenario propio la regla queda cubierta solo en
-prosa, y ningun test podria fallar por ella.
-
-- **GIVEN** un JWT verificado cuyo `project_ids` es `[1, 2]`
-- **WHEN** `authStore.setSession(jwt)`
-- **THEN** la sesion se rechaza por la misma via estructurada que una forma inesperada
-- **AND** `setSession` DEBE devolver `{ ok: false, reason: 'malformed_token' }`
-- **AND** `claims` NO queda populado, asi que ningun consumidor recibe elementos que
-  rompan la comparacion por identidad de `.includes` ni produzcan un `project_id`
-  no-string aguas abajo
-- _Verificacion vitest:_ `test_project_ids_array_with_non_string_elements_rejects_token`
-
-#### Scenario: project_ids como array con un elemento en blanco rechaza el token completo
-
-Un array puede pasar `Array.isArray` y tener todos sus elementos de tipo string y aun
-asi contener uno vacio o de solo espacios. Es una clase de entrada TERCERA, distinta de
-"no es array" y de "elementos no-string": la guarda de presencia tampoco la atrapa,
-porque para arrays solo evalua `length === 0`. La regla DEBE aplicar la misma exigencia
-por valor en la rama escalar y en la rama de array; una rama mas permisiva que la otra,
-dentro de la funcion cuyo unico trabajo es cerrar una brecha de forma, es la brecha.
-
-Un elemento en blanco no es cosmetico: `chat/page.tsx` autoselecciona `projectIds[0]`,
-asi que un blanco a la cabeza se vuelve el `project_id` activo, se persiste, y toda
-consulta posterior recibe 403 — una sesion que se auto-bloquea, construida desde un
-token que el backend habria rechazado de plano (valida cada elemento como UUID canonico
-en `oidc_adapter.py`).
-
-- **GIVEN** un JWT verificado cuyo `project_ids` es `['proj-1', '   ']`
-- **WHEN** `authStore.setSession(jwt)`
-- **THEN** `setSession` DEBE devolver `{ ok: false, reason: 'malformed_token' }`
-- **AND** el claim se rechaza COMPLETO: un elemento invalido detras de uno valido NO se
-  tolera ni se filtra
-- **AND** `claims` queda en `null`
-- _Verificacion vitest:_ `test_project_ids_array_with_blank_string_element_rejects_token`
-
-#### Scenario: project_ids escalar en blanco pertenece a la guarda de presencia
-
-Frontera explicita entre las dos guardas, porque no esta donde parece. Un valor escalar
-en blanco NUNCA llega a la guarda de forma: `isClaimAbsent` corre primero y para un
-string evalua `trim() === ''`, de modo que `'   '` es un claim AUSENTE. La razon
-resultante es `missing_claims`, y es la mejor de las dos: un atributo del IdP con solo
-espacios es precisamente algo que un operador debe corregir, no algo que el usuario
-pueda resolver reintentando.
-
-- **GIVEN** un JWT verificado cuyo `project_ids` es `'   '`
-- **WHEN** `authStore.setSession(jwt)`
-- **THEN** `setSession` DEBE devolver
-  `{ ok: false, reason: 'missing_claims', missing: ['project_ids'] }`
-- **AND** `authStore.status` NO es `'authed'`
-- _Verificacion vitest:_ `test_project_ids_blank_scalar_is_owned_by_the_presence_guard`
-
----
-
-### Requirement: silent-renew-antes-del-vencimiento
-
-`lib/auth/oidc.ts` MUST exportar `silentRenew()` que invoque
-`UserManager.signinSilent({ prompt: 'none' })` para obtener un nuevo token
-sin interaccion del usuario (via iframe oculto o redirect silencioso).
-Si `signinSilent` resuelve, MUST llamar `authStore.setSession(newToken)`.
-Si `signinSilent` rechaza (por ejemplo, la sesion SSO expiro o el usuario
-fue deslogueado de Keycloak), MUST llamar `authStore.clear()` y redirigir
-a `/login`. El `AuthProvider` MUST registrar un timer (o `setInterval`) que
-invoque `silentRenew()` aprox. 60 segundos antes de `claims.exp` para renovar
-proactivamente; el timer MUST limpiarse en `authStore.clear()` (evitar re-renew
-tras logout).
-
-#### Scenario: silentRenew actualiza el token en el store
-
-- **GIVEN** `UserManager.signinSilent` mockeado para resolver con
-  `{ access_token: 'new-tok-456' }`
-- **AND** `authStore.setSession` espiado
-- **WHEN** `await silentRenew()`
-- **THEN** `authStore.setSession` es llamado con `'new-tok-456'`
-- _Verificacion vitest:_ `test_silent_renew_calls_set_session_with_new_token`
-
-#### Scenario: silentRenew limpia el store y redirige a login si signinSilent falla
-
-- **GIVEN** `UserManager.signinSilent` mockeado para rechazar con
-  `new Error('login_required')`
-- **AND** `authStore.clear` espiado
-- **WHEN** `await silentRenew()`
-- **THEN** `authStore.clear` es llamado
-- **AND** el usuario es redirigido a `/login`
-- _Verificacion vitest:_ `test_silent_renew_clears_and_redirects_on_failure`
+- **THEN** `authStore.clear()` es llamado y `status` no es `'authed'`
+- _Verificación vitest:_ `test_set_session_clears_store_when_get_me_fails`
 
 ---
 
 ### Requirement: logout-limpia-token-y-revoca-sesion
 
-`lib/auth/oidc.ts` MUST exportar `logout()` que (1) llame `authStore.clear()`
-para limpiar token y claims del estado y de `sessionStorage`, y (2) invoque
-`UserManager.signoutRedirect()` para cerrar la sesion en Keycloak (SLO — Single Logout).
-El `signoutRedirect` MUST pasar `id_token_hint` si esta disponible en el `User` de
-`oidc-client-ts`. MUST NOT dejar restos del token en `sessionStorage` ni en `localStorage`
-tras el logout. No se requiere llamar al endpoint `POST /logout` del backend en el MVP
-(la revocacion del jti es best-effort; el backend maneja la expiracion del JWT).
+`lib/auth/oidc.ts` MUST exportar `logout()` que (1) llame `authStore.clear()` para limpiar token y
+claims del estado y de `sessionStorage`, y (2) redirija a la pantalla de logout del IdP SOLO cuando
+el issuer configurado tiene forma de Keycloak (`NEXT_PUBLIC_OIDC_ISSUER` contiene `/realms/`) — el
+único IdP de este código que publica `end_session_endpoint`. Contra cualquier otro issuer
+configurado (Google en producción; Cognito, mientras existió) `logout()` MUST limitarse a
+`clear()`, sin intentar `signoutRedirect()` ni llamar a ningún endpoint propio. MUST NOT dejar
+restos del token en `sessionStorage` ni en `localStorage` tras el logout. MUST NOT llamar a ningún
+endpoint de revocación server-side propio del backend — no existe uno (ver más abajo).
 
-#### Scenario: logout llama clear y signoutRedirect
+**Por qué no hay llamada al backend:** `POST /auth/logout` y la blacklist de `jti` que revocaba
+fueron RETIRADOS por identity-authz-and-areas §5 [`jwt-revocation` §insercion-en-blacklist-con-ttl,
+`auth-integration-tests` §escenario-token-revocado-401]: los ID tokens de Google no traen `jti`
+estable, así que no hay clave de blacklist que insertar. Revocar una sesión server-side sigue
+siendo posible, pero ahora es exclusivamente una acción de ADMIN (`users.status='inactive'`,
+`users.tokens_valid_from`) — nunca algo que el botón de logout del propio usuario dispare. Llamar
+a la ruta vieja acá pegaría contra un 404.
 
-- **GIVEN** `UserManager.signoutRedirect` mockeado
+**Por qué no hay redirect de IdP contra Google:** Google no publica `end_session_endpoint`
+(verificado contra `https://accounts.google.com/.well-known/openid-configuration`), y
+`UserManager.signoutRedirect()` resuelve ese endpoint del discovery de OIDC — no puede funcionar
+sin uno. Intentarlo igual lanzaría una excepción tratando de construir una URL para un endpoint que
+no existe. Cognito tenía el mismo hueco (la rama específica de su hosted-UI que este delta
+reemplaza existía solo por eso) y ya está retirado.
+
+**Decisión de implementación resuelta (`oidc.ts::_isLocalKeycloakProfile`):** en vez de sondear el
+discovery document en tiempo de ejecución para decidir si el IdP soporta SLO, el gate es estático:
+`NEXT_PUBLIC_OIDC_ISSUER` con forma de URL de Keycloak (`/realms/` en la ruta) es la única señal
+usada, la misma que gatea `devAutoLogin` (ver el requirement `dev-auto-login-gateado-al-perfil-local`).
+Es el mismo criterio por el que la revisión anterior de este delta dejaba la forma exacta de la
+rama sin resolver.
+
+#### Scenario: logout contra Keycloak local sigue usando signoutRedirect
+
+- **GIVEN** `NEXT_PUBLIC_OIDC_ISSUER` con forma de Keycloak (contiene `/realms/`), que SÍ publica
+  `end_session_endpoint`
+- **AND** `UserManager.signoutRedirect` mockeado, `authStore.clear` espiado
+- **WHEN** `await logout()`
+- **THEN** `authStore.clear` es llamado, y luego `UserManager.signoutRedirect` exactamente una vez
+- _Verificación vitest:_ `test_logout_calls_clear_then_signout_redirect`
+  (`describe("logout — local Keycloak (SLO still applies)")`)
+
+#### Scenario: logout ya no llama a POST /auth/logout (endpoint retirado)
+
+- **GIVEN** un usuario autenticado con un `accessToken` válido, en cualquier configuración de IdP
+- **WHEN** `await logout()`
+- **THEN** ningún `fetch` se dispara contra `/auth/logout` — `revokeAccessTokenServerSide()` y su
+  invocación fueron eliminadas del código
+- _Verificación vitest:_ `never calls fetch, regardless of outcome`
+  (`describe("logout — no server-side revocation call exists anymore")`). El
+  `describe("logout — revocación server-side del JTI")` que asertaba la llamada vieja fue
+  eliminado en este mismo batch (una aserción de un `fetch` que ya no ocurre es peor que ningún
+  test — invita a que alguien la "arregle" reintroduciendo la llamada).
+
+#### Scenario: logout contra un IdP sin end_session_endpoint no revienta (Google/producción)
+
+- **GIVEN** `NEXT_PUBLIC_OIDC_ISSUER` SIN forma de Keycloak (p. ej. `https://accounts.google.com`,
+  o no configurado)
 - **AND** `authStore.clear` espiado
 - **WHEN** `await logout()`
-- **THEN** `authStore.clear` es llamado antes de `signoutRedirect`
-- **AND** `UserManager.signoutRedirect` es llamado exactamente una vez
-- _Verificacion vitest:_ `test_logout_calls_clear_then_signout_redirect`
-
-#### Scenario: logout no deja token en sessionStorage
-
-- **GIVEN** `authStore` con token activo y `sessionStorage` poblado
-- **WHEN** `await logout()`
-- **THEN** `sessionStorage.getItem('mobeats_kb.access_token')` retorna `null`
-- _Verificacion vitest:_ `test_logout_removes_token_from_session_storage`
+- **THEN** `authStore.clear` es llamado igual, `manager.getUser()`/`signoutRedirect()` NUNCA se
+  invocan, y `logout()` no lanza ni cuelga esperando una redirección que el IdP no puede servir
+- _Verificación vitest:_ `clears the session and does not attempt signoutRedirect`,
+  `removes the token from sessionStorage`
+  (`describe("logout — Google/production (no end_session_endpoint)")`)
 
 ---
 
@@ -680,6 +645,141 @@ sin actualizar `types/api.ts`.
 - **WHEN** se construyen objetos para los 5 tipos: `google_drive`, `openproject`, `transcript`, `video`, `manual`
 - **THEN** TypeScript acepta cada uno con sus campos propios y rechaza campos invalidos
 - _Verificacion vitest:_ `test_source_config_discriminated_union_covers_all_five_types`
+
+---
+
+### Requirement: copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1
+
+`messages/{es,en}.json` MUST nombrar Google en `loginWith`, y MUST NOT nombrar ningún IdP
+retirado (Keycloak, Cognito).
+
+Hasta `google-idp-and-backend-session` la copy era **deliberadamente neutra** y esta cláusula
+estaba pendiente: nombrar Google mientras dev autenticaba contra Cognito fue la única pieza de la
+migración anterior que se embarcó sin gate. Ahora es exacto, porque el frontend postea a
+`POST /auth/session` y no puede funcionar hasta que exista la configuración de firma — o sea que
+la copy viaja en el mismo despliegue que el flip, no antes.
+
+D6 tiene TRES formas de denegar acceso (no existe fila de `users` para el email, `inactive`, cero
+`project_ids`), pero el frontend solo puede distinguir DOS: `GET /me` que resuelve con éxito y dice
+`inactive` o `project_ids: []` (dos causas en `SetSessionResult.no_access.cause`, ver
+`authStore.ts`); la tercera causa (sin fila de `users`) se manifiesta como un 401 de `GET /me` en
+sí mismo — indistinguible desde el frontend de una falla transitoria de red/5xx/timeout, porque el
+401 no trae un discriminador en el cuerpo.
+
+En consecuencia, `messages/{es,en}.json` MUST tener TRES mensajes de "sin acceso", no uno
+colapsado y no tres específicos:
+- `errorInactiveAccount` — causa `inactive_status`. MUST nombrar la acción del operador
+  (reactivar la cuenta).
+- `errorNoProjectAccess` — causa `empty_project_ids`. MUST nombrar la acción del operador
+  (otorgar acceso a una colección).
+- `errorAccessCheckFailed` — cubre `me_request_failed` (red/5xx/timeout O la tercera causa de D6,
+  indistinguibles entre sí). MUST ser un genérico HONESTO: no debe prometer que reintentar
+  resolverá el problema (cierto solo para una de las dos causas que cubre) ni inventar una causa
+  específica que el frontend no puede confirmar.
+
+Escribir tres mensajes específicos (uno por causa real de D6) sería una MENTIRA DE COBERTURA: el
+tercero nunca podría mostrarse tal cual, porque el frontend no tiene forma de armarlo a partir de
+un 401 sin cuerpo.
+
+`errorNoAccess`, la clave única previa a `identity-authz-and-areas`, MUST considerarse retirada —
+describía un modelo ("una organización y un proyecto") que dejó de ser cierto tras D4/S1, y
+colapsaba las dos causas distinguibles en un mensaje que no le decía al operador cuál de las dos
+acciones tomar. Los dos locales MUST actualizarse en el mismo cambio; una clave sin traducción
+degrada a next-intl mostrando la clave cruda en runtime.
+
+#### Scenario: la copy nombra Google y no nombra un IdP retirado
+
+- **GIVEN** los dos locales
+- **WHEN** se lee `auth.loginWith`
+- **THEN** contiene "google"
+- **AND** no contiene "keycloak" ni "cognito"
+- _Verificación vitest:_ `test_login_copy_names_google_as_the_real_idp`,
+  `test_login_copy_no_longer_mentions_keycloak`
+
+#### Scenario: cada causa distinguible nombra la acción del operador
+
+- **GIVEN** los dos locales
+- **WHEN** se leen `errorInactiveAccount` y `errorNoProjectAccess`
+- **THEN** ninguno de los dos afirma que se asigna "una organización" (falso tras D4/S1), y cada
+  uno nombra una acción distinta (reactivar vs. otorgar acceso)
+- _Verificación vitest:_ `test_error_no_access_copy_reflects_post_s1_access_model`,
+  `names the operator action for each distinguishable cause`
+
+#### Scenario: el genérico honesto no promete un arreglo específico
+
+- **GIVEN** los dos locales
+- **WHEN** se lee `errorAccessCheckFailed`
+- **THEN** el texto no afirma que reintentar/volver a iniciar sesión resolverá el problema
+- _Verificación vitest:_ `the honest-generic message does not promise a specific fix`
+
+---
+
+### Requirement: dev-auto-login-gateado-al-perfil-local
+
+`devAutoLogin()` (y su renovación, `devRenew()`) MUST negarse a ejecutar el password grant cuando
+el issuer configurado (`NEXT_PUBLIC_OIDC_ISSUER`) no tiene forma de Keycloak (`/realms/` en la
+URL), incluso si `NEXT_PUBLIC_DEV_AUTOLOGIN === "true"`. El gate MUST basarse en la forma del
+issuer, NO en `NODE_ENV` ni en un flag aislado: un build con el flag encendido por error mientras
+apunta a Google MUST seguir negándose, en cualquier entorno, no solo en los que `NODE_ENV` llama
+"production".
+
+#### Scenario: DEV_AUTOLOGIN=true no alcanza contra Google
+
+- **GIVEN** `NEXT_PUBLIC_DEV_AUTOLOGIN=true` y `NEXT_PUBLIC_OIDC_ISSUER` apuntando a Google
+- **WHEN** `devAutoLogin()`
+- **THEN** resuelve `false` SIN disparar ningún `fetch`
+- _Verificación vitest:_ `refuses to run — and never makes a network request — when pointed at Google`
+
+#### Scenario: DEV_AUTOLOGIN=true funciona contra Keycloak local
+
+- **GIVEN** `NEXT_PUBLIC_DEV_AUTOLOGIN=true` y `NEXT_PUBLIC_OIDC_ISSUER` con forma de Keycloak
+- **WHEN** `devAutoLogin()`
+- **THEN** intenta el password grant contra `${issuer}/protocol/openid-connect/token`
+- _Verificación vitest:_ `attempts the password grant when enabled against a Keycloak-shaped issuer`
+
+---
+
+### Requirement: un-401-termina-la-sesion-en-vez-de-intentar-recuperarla
+
+Un HTTP 401 MUST limpiar `authStore` y MUST NOT intentar renovación alguna **en el
+camino de producción**. La sesión termina y `AuthGuard`, que observa el estado `anon`, MUST
+llevar a `/login`.
+
+**Excepción acotada, declarada porque la primera versión de este requirement decía "MUST
+NOT intentar renovación alguna" sin calificar, y el código la contradecía** (lo señaló la
+lente de reliability del 4R): con `NEXT_PUBLIC_DEV_AUTOLOGIN === "true"` un 401 todavía
+dispara UN reintento de `devRenew()`. Es un bypass de dev preexistente, gateado además a un
+issuer con forma de realm de Keycloak, distinto del `silentRenew` retirado. Un MUST
+incondicional que el código no cumple es peor que uno acotado: convierte el spec en algo
+que nadie puede usar para verificar.
+
+**Es un cambio de comportamiento, no una limpieza**: antes un 401 intentaba recuperarse.
+Con una sesión de 8 h y sin mecanismo de renovación, un 401 significa vencida o revocada,
+y ninguna de las dos se recupera sin volver a loguearse.
+
+El timer proactivo que disparaba ~60 s antes del `exp` MUST desaparecer, no convertirse en
+un logout anticipado: terminar la sesión ANTES de que expire es peor que dejar que el
+próximo request reciba el 401.
+
+#### Scenario: un 401 limpia y no renueva
+
+- **GIVEN** una sesión sembrada
+- **WHEN** una request recibe 401
+- **THEN** `authStore.clear()` fue llamado
+- **AND** no se intentó ninguna renovación
+- _Verificación vitest:_ `test_api_client_clears_and_attempts_no_renewal_on_401`
+
+#### Scenario: un 401 lento sigue reportándose como 401 y no como timeout
+
+- **GIVEN** una llamada de renovación sin acotar por el `AbortSignal` (`devRenew`, el
+  único que queda)
+- **AND** el timer de timeout dispara mientras esa llamada está pendiente
+- **WHEN** la request termina
+- **THEN** el error es el 401 deliberado, no un timeout
+- **AND** este escenario se CONSERVA reapuntado: la propiedad (RESIL-002/RISK-002) no
+  cambió, cambió cuál es la llamada sin acotar que la demuestra. Borrarlo junto con
+  `silentRenew` habría perdido la garantía
+- _Verificación vitest:_ `test_a_slow_401_renewal_does_not_get_misreported_as_a_timeout`
 
 ---
 

@@ -66,3 +66,69 @@ sin confundirlo con la verificación.
   (deuda declarada, RISK-003). El valor desplegado es minúscula y la dirección de falla es
   fail-closed, así que no hay defecto vivo; cambiar la semántica de matching de una frontera de
   autenticación merece su propia decisión.
+
+## EJECUTADO — 2026-09-02
+
+**Resultado: PASA.** Login exitoso con `prueba.mobeats@tekiio.com` en dev, sobre el merge de este
+cambio en `dev` (`bf2c077`). Este archivo pasa de procedimiento pendiente a registro.
+
+Se verificaron **dos** cosas de un saque, y la segunda no estaba prevista acá: fue la **primera
+ejecución real del auto-aprovisionamiento**, que se embarcó en `self-service-tekiio-provisioning` y
+hasta hoy nunca había corrido —todos los logins anteriores eran de usuarios ya aprovisionados—.
+
+### Evidencia contra la base
+
+`GET /me` ya prueba que la fila existe: se sirve desde Postgres, y el token de sesión solo lleva
+`iss/aud/sub/jti/iat/exp`, así que `display_name`, `email` y `roles` no pueden venir de otro lado.
+Además `status='active'` con el CHECK `users_active_requires_idp_subject` garantiza a nivel de
+esquema que hay `idp_subject`.
+
+Lo que `/me` **no** puede dar es la procedencia, porque ningún endpoint expone `granted_via`
+(la query de `GET /users` selecciona solo `scope_type, collection_id, area_id, role`). Consultado
+directo:
+
+```
+[control] sin GUC -> 0 filas    (RLS filtrando)
+[real]    con GUC -> 1 fila
+  status=active   tiene_idp_subject=True
+  granted_via='self_service'   granted_by IS NULL   scope_type='org'   role='viewer'
+  activated_at      = 13:37:17.998937
+  tokens_valid_from = 13:37:17
+```
+
+`granted_via='self_service'` distingue el alta automática de `'admin'` (POST /users) y de
+`'bootstrap'` (el CLI). **El control de dos líneas es lo que hace interpretable el resultado**: con
+solo la consulta del GUC, cero filas sería ambiguo —"no existe" y "RLS me filtra" se ven igual—.
+`control 0` + `real 1` prueba existencia Y que RLS no está bypasseado; `control 1` habría significado
+RLS roto.
+
+Para repetirlo hace falta `APP_DATABASE_URL` (rol `mobeats_app`): `IDENTITY_DATABASE_URL`
+(`mobeats_identity`) **no sirve**, tiene grant de columnas sobre `users` y ninguno sobre
+`role_grants`. Y el GUC es obligatorio con cualquier rol, porque `tenant_isolation_role_grants` no
+tiene la excepción de GUC-nulo que sí tiene `identity_lookup_users`.
+
+### Un borde que este login ejerció, y que solo cubre la integración
+
+`tokens_valid_from` es `to_timestamp(:iat)` —precisión de segundo, del `iat` entero del JWT— mientras
+`activated_at` es `now()` con microsegundos. De ahí la diferencia de forma arriba.
+
+La guarda del piso de revocación (`identity_adapter.py:488`) es `iat < int(tokens_valid_from
+.timestamp())`. **No** la llama `_provision`; la llaman `_resolve_existing` y `resolve_by_user_id`,
+que corre en **cada request de cada usuario**. Así que el primer login aprovisiona sin tocarla y la
+request siguiente sí la toca. Con los datos de arriba, el provisioning terminó en el segundo 17 a
+`.998937`, o sea que el token de sesión se emitió dentro del **mismo segundo 17**: con `<=` en vez de
+`<`, `17 <= 17` habría rechazado la primera request post-login.
+
+**Mutación corrida el 2026-09-02** (`<` → `<=`, aplicación verificada por `sed`, revertida con `cp`
+desde backup y confirmada byte-idéntica por md5):
+
+| tier | resultado |
+|---|---|
+| `tests/unit/test_identity_adapter_guards.py` | **sobrevive** — 9 passed, exit 0 |
+| `tests/integration/test_identity_provisioning.py` | **muere** — 5 failed, exit 1 |
+
+El borde **está cubierto y no hizo falta ningún fix**, pero la cobertura vive **solo en la capa de
+integración** —entre los que fallan está `test_provisioned_user_survives_database_clock_ahead_of_app_clock`—.
+Consecuencia operativa: sin el daemon de Docker esos tests se auto-saltean, así que el mutante
+sobrevive en silencio. Es exactamente lo que la regla 1 del `CLAUDE.md` existe para prevenir, y acá
+tiene un caso concreto que la respalda.

@@ -239,11 +239,32 @@ que una palanca funcionó es una impresión, no una medición**, y hay que decir
 - `task ci:validate` antes de push: un yml roto corre 0 jobs.
 - **Borrar o reemplazar código exige revisar si algún requirement lo nombra normativamente.** El
   typecheck atrapa el import colgado; nada atrapa el MUST colgado. Van cinco casos.
+- **Dos contratos VIVOS que dejó el archivado del 2026-09-02, y ninguno se arregla archivando.**
+  1. `openspec/specs/frontend-auth/spec.md` tiene **tres referencias a `silentRenew`** que ahora
+     **contradicen directamente** al requirement nuevo `un-401-termina-la-sesion-en-vez-de-intentar-recuperarla`:
+     `api-client-adjunta-bearer-y-maneja-errores-http` sigue exigiendo "llamar `authStore.clear()` y
+     luego intentar `silentRenew()`", y `token-en-memoria-nunca-localStorage` dice "llamar
+     `silentRenew()` o limpiar". Ningún delta autorizaba editarlas, así que quedaron. Es la **sexta**
+     instancia de la clase MUST-colgado, y necesita su propio cambio: un spec que se contradice a sí
+     mismo no se puede usar como línea base.
+  2. `openspec/specs/jwt-revocation/spec.md` quedó como **capability VACÍA** — sus cuatro
+     requirements se retiraron con `REMOVED` + `Reason` + `Migration` (Google no emite `jti`, así
+     que no hay clave estable para blacklistear; la revocación se mudó a
+     `users.status`/`tokens_valid_from`). El archivo se conservó con un registro no normativo en vez
+     de borrarlo, porque `openspec/config.yaml:73` exige avisar antes de un merge destructivo.
+     **Borrarlo o dejarlo es una decisión pendiente del usuario**, no del agente que archiva.
 - **Grepear cada nombre de test citado en un spec contra el código** es uno de los controles más
-  baratos que hay, y se usó tres veces en un día para cazar MUSTs colgados. Estado actual auditado:
-  **92 de 843 nombres citados (11%) no resuelven a ningún test existente**, concentrados en
-  `ollama-helm-deploy` (17), `rag-evaluation` (15) y `rag-graph` (8). Esa concentración sugiere
-  capabilities retiradas cuyo spec quedó, no citas mal escritas. Pendiente de auditoría propia.
-  Ojo con el modo de falla del propio control: si una cita nombra un instrumento que **no puede**
-  hacer el trabajo (un test de vitest para afirmar la forma de una interfaz de TypeScript, que se
-  borra en compilación), el requirement puede estar perfectamente verificado por otro medio.
+  baratos que hay, y se usó tres veces en un día para cazar MUSTs colgados. **Re-medido el
+  2026-09-02, después de archivar los seis cambios pendientes: 106 de 1062 citas únicas (10%) no
+  resuelven**, concentradas en `ollama-helm-deploy` (19), `rag-evaluation` (16) y `rag-graph` (14)
+  — esos tres son **49 de las 106, casi la mitad**. El corpus creció 26% (843 → 1062) y el ratio
+  se mantuvo, así que el archivado no empeoró la proporción. La concentración sigue sugiriendo
+  capabilities retiradas cuyo spec quedó, no citas mal escritas.
+
+  El control tiene **dos** modos de falla propios, y los dos producen falsos positivos:
+  1. Una cita puede nombrar un instrumento que **no puede** hacer el trabajo (un test de vitest
+     para afirmar la forma de una interfaz de TypeScript, que se borra en compilación); ahí el
+     requirement puede estar perfectamente verificado por otro medio — el typecheck.
+  2. Un regex de `test_\w+` levanta también **nombres de archivo y de fixture** como si fueran
+     funciones. Medido: de 17 sospechosos, 1 era un archivo. Hay que clasificar antes de reportar
+     un número, o se declara deuda que no existe.

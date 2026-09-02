@@ -130,21 +130,21 @@ por defecto).
 - **GIVEN** `Claims` con `roles = {"proj-1": "analyst"}` y `project_id = "proj-1"`
 - **WHEN** se invoca `require(Action.WRITE)` con esos claims
 - **THEN** la dependency retorna los `Claims` sin lanzar excepción
-- _Verificación pytest:_ `test_require_write_authorized_returns_claims`
+- _Verificación pytest:_ `test_require_write_with_sufficient_role_returns_claims`
 
 #### Scenario: dependency require(WRITE) con rol insuficiente lanza ForbiddenError
 
 - **GIVEN** `Claims` con `roles = {"proj-1": "viewer"}`
 - **WHEN** se invoca `require(Action.WRITE)` para `proj-1`
 - **THEN** se lanza `ForbiddenError`
-- _Verificación pytest:_ `test_require_write_viewer_raises_forbidden`
+- _Verificación pytest:_ `test_require_write_viewer_role_raises_403`
 
 #### Scenario: dependency require sin Claims lanza AuthError
 
 - **GIVEN** una request sin header `Authorization`
 - **WHEN** `get_current_claims` no puede extraer un token
 - **THEN** se lanza `AuthError`
-- _Verificación pytest:_ `test_require_no_auth_header_raises_auth_error`
+- _Verificación pytest:_ `test_require_no_auth_header_returns_401`
 
 #### Scenario: require con project_id ausente rechaza incondicionalmente
 
@@ -588,6 +588,94 @@ The response items of `GET /projects/{project_id}/sources` MUST include a failur
 - GIVEN a source whose stored configuration includes a credential alongside its diagnostic
 - WHEN the list is requested
 - THEN the credential value does not appear anywhere in the response body
+
+---
+
+### Requirement: require-org-para-endpoints-de-alcance-organizacion
+
+MUST existir `require_org(action: Action)`, que autoriza contra el grant de alcance `org` del
+llamante y MUST NOT resolver ni exigir `project_id`. Todo endpoint protegido de este cambio MUST
+usar `require()` **o** `require_org()`; el guardián existente se generaliza a ese invariante y su
+piso de sanidad (`>= 4`) sube.
+
+#### Scenario: require_org autoriza sin mirar project_id
+
+- **GIVEN** un usuario con grant de alcance `org` y rol `org_admin`
+- **WHEN** se invoca `require_org(Action.ADMIN)`
+- **THEN** retorna los claims sin exigir `project_id` en ningún lado de la request
+- _Verificación pytest:_ `test_require_org_authorizes_without_project_id`
+
+#### Scenario: el guardián acepta require_org como decisión de autorización válida
+
+- **GIVEN** un endpoint protegido que usa `require_org()` en vez de `require()`
+- **WHEN** corre el guardián generalizado
+- **THEN** no lo marca como bypass, y sigue exigiendo `project_id` en los que usan `require()`
+- _Verificación pytest:_ `test_guard_accepts_require_org_as_valid_authorization_decision`
+
+---
+
+### Requirement: get-users-gestion-de-org-admin
+
+`GET /users` MUST autorizar con `require_org(Action.ADMIN)` y devolver, por usuario: fila completa
+(email, `status`, `display_name`) + sus grants + estado.
+
+#### Scenario: viewer no puede listar la gestión de usuarios
+
+- **GIVEN** un token de rol `viewer`
+- **WHEN** `GET /users`
+- **THEN** HTTP 403
+- _Verificación pytest:_ `test_get_users_management_viewer_returns_403`
+
+#### Scenario: org_admin lista usuarios con rol y estado
+
+- **GIVEN** un token con grant de alcance org y rol `org_admin`
+- **WHEN** `GET /users`
+- **THEN** HTTP 200 y cada item incluye `role` y `status`
+- _Verificación pytest:_ `test_get_users_management_admin_returns_role_and_status`
+
+---
+
+### Requirement: get-users-directory-solo-autenticado-sin-datos-sensibles
+
+`GET /users/directory` MUST autorizar solo con `Depends(get_current_claims)` (sin `require()` ni
+`require_org()`) y devolver `{id, display_name, email}` de usuarios `status='active'` — y **nada
+más**: NUNCA `role`, `status` ni `idp_subject`.
+
+#### Scenario: un viewer puede leer el directorio para elegir destinatario
+
+- **GIVEN** un token de rol `viewer`
+- **WHEN** `GET /users/directory`
+- **THEN** HTTP 200
+- _Verificación pytest:_ `test_get_users_directory_viewer_returns_200`
+
+#### Scenario: el directorio no expone role, status ni idp_subject
+
+- **GIVEN** un token válido cualquiera
+- **WHEN** `GET /users/directory`
+- **THEN** ningún item del body contiene las claves `role`, `status` ni `idp_subject`
+  (aserción sobre claves ausentes, no solo sobre las presentes)
+- _Verificación pytest:_ `test_get_users_directory_payload_omits_role_status_idp_subject`
+
+---
+
+### Requirement: post-users-crea-usuario-pending-con-rol
+
+`POST /users` MUST autorizar con `require_org(Action.ADMIN)`, validar `{email, role}`, y crear la
+fila `status='pending'` más su grant. Un email ya existente MUST responder 409, no 500.
+
+#### Scenario: crear usuario nuevo devuelve 201 en pending
+
+- **GIVEN** un admin y un email sin fila previa
+- **WHEN** `POST /users` con `{email, role: "viewer"}`
+- **THEN** HTTP 201, la fila queda `status='pending'`
+- _Verificación pytest:_ `test_post_users_creates_pending_user_with_grant`
+
+#### Scenario: crear usuario con email ya existente responde 409
+
+- **GIVEN** un email con fila existente
+- **WHEN** `POST /users` con ese email
+- **THEN** HTTP 409, no 500
+- _Verificación pytest:_ `test_post_users_duplicate_email_returns_409_not_500`
 
 ---
 
