@@ -64,6 +64,11 @@ ISSUER_HTTPS = "https://accounts.google.com"
 # The configured Workspace domain every adapter fixture in this file checks
 # `hd` against (identity-authz-and-areas §5).
 GOOGLE_WORKSPACE_HD = "mobeats.io"
+# Multi-domain set (multi-domain-workspace-access): one org, two real Google
+# Workspace domains — used ONLY by the dedicated multi-domain tests below, a
+# SEPARATE adapter instance from the module-level `adapter` fixture (which
+# stays wired to the single-domain `GOOGLE_WORKSPACE_HD` constant above).
+GOOGLE_WORKSPACE_HDS = ("tekiio.com.ar", "tekiio.com")
 
 
 # --------------------------------------------------------------------------- #
@@ -142,7 +147,7 @@ def adapter() -> OIDCAuthAdapter:
         issuer=ISSUER,
         audience=AUDIENCE,
         jwks_uri=JWKS_URI,
-        google_workspace_hd=GOOGLE_WORKSPACE_HD,
+        google_workspace_hds=(GOOGLE_WORKSPACE_HD,),
     )
 
 
@@ -754,7 +759,7 @@ async def test_google_issuer_accepts_bare_and_https_forms(
         issuer=(ISSUER_BARE, ISSUER_HTTPS),
         audience=AUDIENCE,
         jwks_uri=JWKS_URI,
-        google_workspace_hd=GOOGLE_WORKSPACE_HD,
+        google_workspace_hds=(GOOGLE_WORKSPACE_HD,),
     )
 
     bare_token = make_jwt_token(_valid_claims(iss=ISSUER_BARE))
@@ -875,7 +880,7 @@ async def test_no_hd_claim_accepted_when_google_workspace_hd_is_unconfigured(
         issuer=ISSUER,
         audience=AUDIENCE,
         jwks_uri=JWKS_URI,
-        google_workspace_hd="",  # explicitly unconfigured — Keycloak/Cognito shape
+        google_workspace_hds=(),  # explicitly unconfigured — Keycloak/Cognito shape
     )
     claims = _valid_claims()
     del claims["hd"]
@@ -884,6 +889,90 @@ async def test_no_hd_claim_accepted_when_google_workspace_hd_is_unconfigured(
     resolved = await no_domain_adapter.verify_token(token)
 
     assert resolved.sub == "user-123"
+
+
+async def test_google_hosted_domain_accepted_for_any_configured_domain(
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """spec oidc-jwks-validation §claims-custom-decodificados:
+    'hd que coincide con CUALQUIER dominio configurado es aceptado'.
+
+    (multi-domain-workspace-access): one org, two Workspace domains
+    (``tekiio.com.ar`` and ``tekiio.com``) — a token from EITHER configured
+    domain must pass, not just the first one in the tuple. An equality check
+    against a single domain (the pre-multi-domain shape) would reject this.
+    """
+    serve_jwks()
+    multi_domain_adapter = OIDCAuthAdapter(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        jwks_uri=JWKS_URI,
+        google_workspace_hds=GOOGLE_WORKSPACE_HDS,
+    )
+    token = make_jwt_token(_valid_claims(hd="tekiio.com"))
+
+    claims = await multi_domain_adapter.verify_token(token)
+
+    assert claims.sub == "user-123"
+
+
+async def test_google_hosted_domain_mismatch_message_enumerates_all_configured_domains(
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """The rejection message MUST name EVERY configured domain, not just one.
+
+    (multi-domain-workspace-access): with more than one domain configured, an
+    operator reading a message naming only ONE cannot tell whether the
+    token's domain was allowed under a DIFFERENT configured entry — the
+    message is the only place the `hd` value is recorded at all
+    (`api/error_handlers.py:146`).
+    """
+    serve_jwks()
+    multi_domain_adapter = OIDCAuthAdapter(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        jwks_uri=JWKS_URI,
+        google_workspace_hds=GOOGLE_WORKSPACE_HDS,
+    )
+    token = make_jwt_token(_valid_claims(hd="evil.com"))
+
+    with pytest.raises(AuthenticationError) as exc_info:
+        await multi_domain_adapter.verify_token(token)
+
+    message = str(exc_info.value)
+    assert "tekiio.com.ar" in message
+    assert "tekiio.com" in message
+
+
+async def test_google_hosted_domain_subdomain_not_matched_by_suffix(
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """A subdomain of a configured domain MUST NOT be accepted by suffix match.
+
+    (multi-domain-workspace-access): membership MUST be EXACT equality
+    against the enumerated set — never suffix, prefix, or wildcard. Suffix
+    matching on domains is an authentication bypass.
+
+    NAMED MUTATION: rewriting the membership check as
+    ``any(hd.endswith(domain) for domain in ...)`` MUST turn this test from
+    RED to pass-when-it-shouldn't — this is the test that catches that
+    specific regression; the module docstring's own principle (a widened
+    trust boundary must be bought for something) is what it enforces.
+    """
+    serve_jwks()
+    multi_domain_adapter = OIDCAuthAdapter(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        jwks_uri=JWKS_URI,
+        google_workspace_hds=GOOGLE_WORKSPACE_HDS,
+    )
+    token = make_jwt_token(_valid_claims(hd="sub.tekiio.com"))
+
+    with pytest.raises(AuthenticationError):
+        await multi_domain_adapter.verify_token(token)
 
 
 # --- defensive parsing of custom claim SHAPE (closes R4, consumer side) ------ #
@@ -1027,7 +1116,7 @@ async def test_injected_http_client_is_used_for_jwks(
             issuer=ISSUER,
             audience=AUDIENCE,
             jwks_uri=JWKS_URI,
-            google_workspace_hd=GOOGLE_WORKSPACE_HD,
+            google_workspace_hds=(GOOGLE_WORKSPACE_HD,),
             http_client=client,
         )
         claims = await adapter.verify_token(make_jwt_token(_valid_claims()))

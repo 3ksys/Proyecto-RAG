@@ -99,6 +99,33 @@ class Settings(BaseSettings):
     # (tasks.md 4.5).
     google_workspace_hd: str = ""
 
+    @property
+    def google_workspace_hds(self) -> tuple[str, ...]:
+        """The set of Workspace domains an ID token's ``hd`` claim may match.
+
+        (multi-domain-workspace-access): ``google_workspace_hd`` accepts a
+        comma-separated list so ONE organization spanning multiple Google
+        Workspace domains (e.g. a ``.com`` and a ``.com.ar`` variant) can log
+        in without a schema change — there is exactly one org here, just more
+        than one domain name for it.
+
+        NOT the same shape as ``oidc_issuers`` below despite looking similar
+        (a ``str`` field plus a derived tuple property): that property is a
+        CLOSED, hardcoded expansion of exactly two known Google `iss`
+        spellings and parses no operator input at all. This one parses OPEN,
+        operator-supplied configuration, so it has real blank-filtering to
+        get right — bare ``"".split(",")`` returns ``['']``, a one-element
+        list holding a blank string, which is truthy. Any caller that tests
+        the RAW split for truthiness (instead of the filtered result) would
+        treat a comma/whitespace-only value as "configured", silently
+        recreating the fail-open state
+        ``_require_google_workspace_hd_when_google_is_the_issuer`` below
+        exists to prevent. Hence: split on commas, strip each part, drop
+        blanks — every emptiness check downstream (this validator and its
+        `:949` sibling) MUST test THIS filtered tuple, never the raw string.
+        """
+        return tuple(part.strip() for part in self.google_workspace_hd.split(",") if part.strip())
+
     # --- Self-service auto-provisioning (self-service-tekiio-provisioning D1) #
     # Feature gate. Empty means "off" and reproduces today's `CODE_UNKNOWN_USER`
     # rejection exactly (`PostgresIdentityAdapter.resolve` — there is no row and
@@ -890,7 +917,7 @@ class Settings(BaseSettings):
         simply never match, so they are unaffected without needing to be
         named here.
         """
-        if "accounts.google.com" in self.oidc_issuer and not self.google_workspace_hd.strip():
+        if "accounts.google.com" in self.oidc_issuer and not self.google_workspace_hds:
             raise ValueError(
                 "GOOGLE_WORKSPACE_HD must be set to a non-empty Workspace domain when "
                 "OIDC_ISSUER is Google (contains 'accounts.google.com'). Without it, "
@@ -946,7 +973,20 @@ class Settings(BaseSettings):
                 "provisioning INSERT at the FIRST self-service login, not at boot."
             ) from exc
 
-        if not self.google_workspace_hd.strip():
+        # Consistency-only fix, not a live exploit (multi-domain-workspace-access,
+        # verified by case analysis): pydantic runs `model_validator`s in
+        # declaration order, so
+        # `_require_google_workspace_hd_when_google_is_the_issuer` above always
+        # runs first and already refuses to boot with a Google issuer and an
+        # empty/blank-only domain set — by the time this line runs, either the
+        # issuer isn't Google (this validator's own guard below returns before
+        # reaching here) or `google_workspace_hds` is already non-empty. Testing
+        # the FILTERED tuple here anyway, instead of the raw string, is what
+        # keeps this guard correct on its own terms if a future edit reorders
+        # the validators or drops the issuer condition above — see
+        # `google_workspace_hds`'s docstring for why raw-string truthiness is
+        # the wrong check.
+        if not self.google_workspace_hds:
             raise ValueError(
                 "SELF_SERVICE_ORG_ID requires GOOGLE_WORKSPACE_HD to be set: the "
                 "entire security premise of self-service provisioning is the `hd` "

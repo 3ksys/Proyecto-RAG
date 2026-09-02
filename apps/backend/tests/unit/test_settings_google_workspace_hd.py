@@ -115,3 +115,52 @@ def test_google_workspace_hd_default_is_empty() -> None:
 
     field = Settings.model_fields["google_workspace_hd"]
     assert field.default == ""
+
+
+def test_google_issuer_with_blank_only_workspace_hd_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A value holding only commas/whitespace MUST be treated as empty.
+
+    (multi-domain-workspace-access, Q2): ``"".split(",")`` returns ``['']``,
+    which is truthy, so a boot guard that tests the RAW string (or the
+    unfiltered split) for truthiness would NOT fire here. The guard MUST test
+    the FILTERED (stripped, blanks-dropped) collection instead — a
+    comma/whitespace-only value has zero real domains configured, which is
+    exactly the dangerous case this validator exists to catch.
+    """
+    monkeypatch.setenv("OIDC_ISSUER", "https://accounts.google.com")
+    monkeypatch.setenv("GOOGLE_WORKSPACE_HD", " , , ")
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        with pytest.raises(ValidationError, match="GOOGLE_WORKSPACE_HD"):
+            Settings()
+    finally:
+        _clear_settings_cache()
+
+
+def test_google_issuer_with_multiple_workspace_hd_domains_is_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two comma-separated domains construct fine AND parse into the exact tuple.
+
+    (multi-domain-workspace-access): asserting only "no exception" already
+    passes today (a plain multi-domain string is truthy, so the OLD guard
+    would not reject it either) and proves nothing about parsing. The tuple
+    assertion is what actually pins the new behaviour — it fails today with
+    ``AttributeError`` because ``google_workspace_hds`` does not exist yet.
+    """
+    monkeypatch.setenv("OIDC_ISSUER", "https://accounts.google.com")
+    monkeypatch.setenv("GOOGLE_WORKSPACE_HD", "tekiio.com.ar,tekiio.com")
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        settings = Settings()
+        assert settings.google_workspace_hds == ("tekiio.com.ar", "tekiio.com")
+    finally:
+        _clear_settings_cache()

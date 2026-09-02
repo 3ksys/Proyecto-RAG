@@ -61,7 +61,7 @@ from tests.conftest import DEFAULT_JWKS_URI, make_legacy_token_identity_override
 _AUDIENCE = "mobeats-backend"
 _ISSUER = "https://idp.test/realms/mobeats"
 # identity-authz-and-areas §5: the Workspace domain every token in this file
-# carries via `hd`, matching the `google_workspace_hd` _build_adapter wires.
+# carries via `hd`, matching the `google_workspace_hds` _build_adapter wires.
 _GOOGLE_WORKSPACE_HD = "mobeats.io"
 
 # pytest-httpx: some cases reject BEFORE fetching the JWKS (e.g. no header), so
@@ -151,7 +151,7 @@ def _build_adapter() -> OIDCAuthAdapter:
         issuer=settings.oidc_issuer,
         audience=settings.oidc_audience,
         jwks_uri=settings.oidc_jwks_uri,
-        google_workspace_hd=_GOOGLE_WORKSPACE_HD,
+        google_workspace_hds=(_GOOGLE_WORKSPACE_HD,),
     )
 
 

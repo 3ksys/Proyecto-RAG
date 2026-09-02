@@ -15,7 +15,7 @@ would now be caught here.
 
 Strategy (per the audit finding):
 - ``get_auth_port`` is overridden to return a REAL ``OIDCAuthAdapter`` (NOT a mock),
-  built with ``issuer``/``audience``/``jwks_uri``/``google_workspace_hd`` read from the
+  built with ``issuer``/``audience``/``jwks_uri``/``google_workspace_hds`` read from the
   real ``Settings`` (identity-authz-and-areas §5 retired the Valkey blacklist this
   fixture used to also wire — revocation is now Postgres-side, covered by
   ``test_identity_provisioning.py``).
@@ -53,7 +53,7 @@ from tests.conftest import DEFAULT_JWKS_URI, make_legacy_token_identity_override
 _AUDIENCE = "mobeats-backend"
 _ISSUER = "https://idp.test/realms/mobeats"
 # identity-authz-and-areas §5: the Workspace domain this fixture's tokens carry
-# via `hd`, matching the `google_workspace_hd` the real adapter is built with.
+# via `hd`, matching the `google_workspace_hds` the real adapter is built with.
 _GOOGLE_WORKSPACE_HD = "mobeats.io"
 
 # pytest-httpx: the alg=none case rejects BEFORE fetching the JWKS, so the
@@ -135,7 +135,7 @@ def real_adapter(
         issuer=settings.oidc_issuer,
         audience=settings.oidc_audience,
         jwks_uri=settings.oidc_jwks_uri,
-        google_workspace_hd=_GOOGLE_WORKSPACE_HD,
+        google_workspace_hds=(_GOOGLE_WORKSPACE_HD,),
     )
 
 

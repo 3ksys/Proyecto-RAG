@@ -530,7 +530,7 @@ async def test_invalid_org_id_returns_401_not_500(
         # there is no Workspace domain to enforce and `_require_workspace_domain`
         # is a no-op. The argument is REQUIRED rather than defaulted precisely so
         # every construction site has to state which case it is in.
-        google_workspace_hd="",
+        google_workspace_hds=(),
     )
 
     # JWT with valid signature but non-UUID org_id
@@ -698,7 +698,7 @@ async def test_missing_org_id_returns_401(app_url: str, sources_table: None) -> 
         issuer="http://test",
         audience="test",
         jwks_uri="http://test/jwks",
-        google_workspace_hd="",
+        google_workspace_hds=(),
     )
 
     payload_no_org = {
@@ -730,7 +730,7 @@ async def test_valid_uuid_org_id_passes_gate(app_url: str, sources_table: None) 
         issuer="http://test",
         audience="test",
         jwks_uri="http://test/jwks",
-        google_workspace_hd="",
+        google_workspace_hds=(),
     )
 
     valid_uuid = str(uuid.uuid4())
