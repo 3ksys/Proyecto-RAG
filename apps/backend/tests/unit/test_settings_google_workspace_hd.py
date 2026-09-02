@@ -9,9 +9,11 @@ branch reached `dev`.
 
 The fix has two halves, and this file covers the SECOND: `Settings` now
 refuses to boot when `oidc_issuer` names Google (`accounts.google.com`) and
-`google_workspace_hd` is empty — the ONE combination where an empty domain is
-actually dangerous (it would let `OIDCAuthAdapter` skip the `hd` check against
-a real Google issuer, accepting personal accounts). Keycloak/Cognito issuers
+the FILTERED domain set (`google_workspace_hds`) is empty — the ONE combination
+where an empty domain is actually dangerous (it would let `OIDCAuthAdapter`
+skip the `hd` check against a real Google issuer, accepting personal
+accounts). Note "filtered": a commas-only value is a NON-empty string and an
+EMPTY set, which is exactly why the guard reads the tuple. Keycloak/Cognito issuers
 with an empty domain construct fine — see
 `test_non_google_issuer_with_empty_workspace_hd_is_accepted` below, the
 positive control that proves this validator is scoped to Google, not a
