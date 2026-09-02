@@ -143,8 +143,40 @@ número y se dice por qué; no se inventa.**
 Registrar también **qué palancas estuvieron activas** (`--levers`). Sin eso la comparación entre
 ciclos no es atribuible: se vería que un ciclo tardó menos sin poder decir por qué. Palancas
 vigentes: `1_docker_up`, `2_suite_once`, `3_big_batches`, `4_lanes`, `5_group_grande`,
-`6_scoped_mutation`, `7_design_resolved_before_delegating`. El script rechaza cualquier otra, así
-que agregar una palanca nueva obliga a tocar `LEVERS_VIGENTES` y este archivo juntos.
+`6_scoped_mutation`, `7_design_resolved_before_delegating`, `8_parallel_readonly`,
+`9_parallel_writers`. El script rechaza cualquier otra, así que agregar una palanca nueva
+obliga a tocar `LEVERS_VIGENTES` y este archivo juntos.
+
+### Las dos palancas de paralelización van SEPARADAS
+
+Agregadas el 2026-09-02, las dos en **0-on**: todavía no se probó ninguna.
+
+| Palanca | Qué significa | Riesgo |
+|---|---|---|
+| `8_parallel_readonly` | Varios agentes de solo lectura lanzados **en un mismo mensaje**, para que corran concurrentes | Ninguno. Su único modo de falla es olvidarse |
+| `9_parallel_writers` | Escritores en **worktrees aislados** | Real: alguien paga el merge, y sin aislamiento da lecturas corruptas |
+
+**Por qué no son una sola palanca.** Paralelizar lectura tiene riesgo cero y costo de merge
+cero. Paralelizar escritores puede **perder** tiempo. Con una sola palanca, un ciclo donde la
+lectura ayudó y la escritura perjudicó netearía en "sin efecto" y se concluiría mal — que es
+exactamente el defecto de atribución que este archivo existe para evitar.
+
+`9_parallel_writers` **exige `--note` con detalle**, y el script lo rechaza sin ella: decir
+"paralelizamos" sin cuántos agentes corrieron, sobre qué archivos y si hubo costo de merge no
+es atribuible.
+
+**Advertencia sobre el piso.** El dato medido dice que batchear es **2,14× más barato por
+unidad**, porque el costo fijo por agente —arranque, lectura de contexto, gates— no se divide.
+Dos agentes de 2 unidades es **peor** que uno de 4. Paralelizar `apply` solo tiene sentido entre
+clústeres que ya superan el piso de ~4 unidades cada uno.
+
+**Y lo que NO se paraleliza, por naturaleza:** un rename que toca cientos de archivos. El
+`projects → collections` del ADR-040 son 229 archivos y cinco FKs compuestas; dos worktrees
+renombrando el mismo símbolo colisionan en casi todos, y el merge cuesta más que la ejecución.
+Ese cambio es de escritor único.
+
+**Si una de las dos sigue en 0-on después de varios ciclos, se retira**, igual que
+`7_short_briefs`: una palanca que nunca se activó no probó su premisa y solo ocupa lugar.
 
 **`7_short_briefs` queda RETIRADA.** Figuraba 0-on / 35-off: nunca se activó, así que su premisa
 nunca se probó, y la evidencia la contradice — las dos mayores ganancias de apply vinieron de

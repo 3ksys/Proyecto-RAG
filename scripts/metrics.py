@@ -56,7 +56,18 @@ LEVERS_VIGENTES = (
     "5_group_grande",
     "6_scoped_mutation",
     "7_design_resolved_before_delegating",
+    # Agregadas el 2026-09-02 para medir la paralelizacion. Van SEPARADAS a proposito: una
+    # sola palanca las haria inatribuibles. Paralelizar lectura tiene riesgo cero y costo de
+    # merge cero, y su unico modo de falla es olvidarse. Paralelizar escritores puede PERDER
+    # tiempo, porque alguien paga el merge. Juntas, un ciclo donde la lectura ayudo y la
+    # escritura perjudico netearia en "sin efecto" y se concluiria mal.
+    "8_parallel_readonly",
+    "9_parallel_writers",
 )
+
+# Palancas cuya declaracion exige detalle en la nota. Un "paralelizamos" sin decir cuantos
+# agentes ni si hubo costo de merge no es atribuible, y este archivo existe para atribuir.
+LEVERS_QUE_EXIGEN_NOTA = ("9_parallel_writers",)
 
 
 def effort_del_entorno() -> tuple[str | None, str]:
@@ -132,6 +143,17 @@ def cmd_add(args: argparse.Namespace) -> int:
                 f"ERROR: palancas no reconocidas: {desconocidas}\n"
                 f"  Vigentes: {LEVERS_VIGENTES}\n"
                 "  Si se agrego una palanca nueva, actualiza LEVERS_VIGENTES y CLAUDE.md.",
+                file=sys.stderr,
+            )
+            return 2
+
+        exigen = [x for x in levers if x in LEVERS_QUE_EXIGEN_NOTA]
+        if exigen and not args.note.strip():
+            print(
+                f"ERROR: {exigen} exige --note con detalle.\n"
+                "  Decir 'paralelizamos' sin cuantos agentes corrieron, sobre que\n"
+                "  archivos y si hubo costo de merge no es atribuible, y este archivo\n"
+                "  existe para atribuir.",
                 file=sys.stderr,
             )
             return 2
