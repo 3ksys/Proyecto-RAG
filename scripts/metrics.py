@@ -300,6 +300,21 @@ def mediana(xs: list[float]) -> float:
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
 
 
+def es_inline(r: dict) -> bool:
+    """True si la fila la produjo el orquestador y no un subagente delegado.
+
+    Importa porque el orquestador SIEMPRE corre Opus: su fila no es una eleccion de modelo
+    para la fase, y agrupada junto a las delegadas contamina la comparacion por modelo.
+
+    Dos senales, cualquiera alcanza: que el campo `agent` se declare inline/orquestador, o
+    que no haya `subagent_tokens` (un subagente delegado siempre reporta consumo).
+    """
+    a = (r.get("agent") or "").lower()
+    if "inline" in a or "orquestador" in a:
+        return True
+    return not r.get("subagent_tokens")
+
+
 def cmd_compare(args: argparse.Namespace) -> int:
     filas = leer_filas()
 
@@ -315,8 +330,17 @@ def cmd_compare(args: argparse.Namespace) -> int:
         and isinstance(r.get("wall_clock_min"), (int, float))
     ]
 
+    # Y se EXCLUYEN las del orquestador inline. El orquestador siempre corre Opus, asi que
+    # una fila suya no representa una eleccion de modelo para esa fase. Mezclarlas inflaba
+    # `apply/opus` de n=2 a n=5 y movia la mediana de 23,8 a 32,0 min, produciendo la
+    # conclusion falsa de que "Opus no es mas lento en apply".
+    inline = [r for r in utiles if es_inline(r)]
+    utiles = [r for r in utiles if not es_inline(r)]
+
     print(f"filas totales (sin cycle): {len(filas)}")
-    print(f"comparables (effort atribuible + medicion real): {len(utiles)}")
+    print(f"comparables (delegadas, con effort y medicion): {len(utiles)}")
+    if inline:
+        print(f"excluidas por ser del orquestador inline: {len(inline)}")
 
     if not utiles:
         print(

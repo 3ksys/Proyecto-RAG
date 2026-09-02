@@ -210,24 +210,49 @@ que decirlo así.
 **La heuristica de como elegir el effort esta en el `CLAUDE.md` global** (*How to pick the effort:
 follow the bottleneck*). Aca va solo el mapeo a las fases de este repo.
 
-**Esta tabla es una hipotesis.** Al 2026-09-02 hay **6 filas comparables** en el ledger y
-**ninguna fase tiene dos efforts distintos medidos**, asi que no hay una sola celda que este
-respaldada por una comparacion. Verificalo con `task metrics:compare`, que lo dice explicitamente
-cuando no alcanza.
+**Esta tabla es una hipotesis.** Al 2026-09-02, `task metrics:compare` reporta **2 filas
+comparables** en todo el ledger: ninguna fase tiene dos efforts medidos, y **ninguna tiene una
+comparacion valida entre modelos**. Ni una celda esta respaldada por evidencia.
 
-| Fase | Effort | Modelo | Por que |
-|---|---|---|---|
-| `explore` | `medium` | Sonnet | Domina el I/O: leer archivos y grepear. Pensar mas no acelera leer |
-| `propose` | `high` | Opus | Decide alcance y encuadre, y un encuadre malo se paga en todas las fases siguientes |
-| `spec` | `medium` | Sonnet | Redacta requirements de un alcance ya decidido |
-| `design` | `high` | Opus | Es la fase de decidir. Es donde el effort rinde |
-| `tasks` | `medium` | Sonnet | Parte en unidades un diseno ya resuelto |
-| `apply` | `medium` | Sonnet | "Escribi el codigo que las tareas describen". `xhigh` aca es la mayor fuente de lentitud evitable |
-| `review` (lentes) | `high` | Opus | El trabajo es *intentar refutar*, que es busqueda pura |
-| `correction` | `high` | Opus | Razonar **por que** un fix es correcto. Un fix mal razonado embarca el bug que el review acababa de cazar |
-| `verify` | `medium` | Sonnet | Ejecuta gates y contrasta contra el contrato |
-| `gates` | `medium` | cualquiera | Es I/O puro: la suite tarda lo mismo a cualquier effort |
-| `archive` | `medium` | Sonnet | Mecanico |
+Hubo dos intentos fallidos de sacar una conclusion de estos datos, y los dos eran artefactos de
+parseo:
+
+1. `apply` parecia tener 16 modelos distintos. Eran descripciones entre parentesis que el extractor
+   confundia con el modelo.
+2. `apply/opus` parecia empatar con `apply/sonnet` en wall clock (32,0 contra 34,8 min). Tres de
+   esas cinco filas eran del **orquestador inline**, que siempre corre Opus y por lo tanto no es una
+   eleccion de modelo. Delegadas quedan **n=2**, ambas de cambios chicos, contra **n=24** de Sonnet
+   que incluye el ciclo mas grande del repo. No hay comparacion.
+
+**Moraleja para leer este archivo: `compare` excluye las filas inline y avisa con `n<3`. Si una
+conclusion no sobrevive a esos dos filtros, no es una conclusion.**
+
+**Modelo: Opus en todas las fases** (decidido 2026-09-02). El costo por token no es una
+restriccion hoy, y **no existe ninguna medicion que respalde bajar a Sonnet en ninguna fase**. Ante
+la ausencia de evidencia, se elige el modelo mas capaz.
+
+Consecuencia que hay que aceptar con los ojos abiertos: con el modelo constante, la columna
+`modelo` **deja de tener contraste** y nunca se va a poder aprender si Sonnet alcanzaba. Es el mismo
+efecto de seleccion que hizo invalidables los datos anteriores. Se acepta porque **solo vale la pena
+conservar variacion en un dial sobre el que uno actuaria**: si el costo no aprieta, la respuesta
+"Sonnet alcanzaba" no cambiaria nada.
+
+El effort SI sigue variando por fase, porque su costo en tiempo **no lo elimina ningun presupuesto**:
+los tokens de razonamiento se generan en serie.
+
+| Fase | Effort | Por que ese effort |
+|---|---|---|
+| `explore` | `medium` | Domina el I/O: leer archivos y grepear. Pensar mas no acelera leer |
+| `propose` | `high` | Decide alcance y encuadre, y un encuadre malo se paga en todas las fases siguientes |
+| `spec` | `medium` | Redacta requirements de un alcance ya decidido |
+| `design` | `high` | Es la fase de decidir. Es donde el effort rinde |
+| `tasks` | `medium` | Parte en unidades un diseno ya resuelto |
+| `apply` | `medium` | "Escribi el codigo que las tareas describen" |
+| `review` (lentes) | `high` | El trabajo es *intentar refutar*, que es busqueda pura |
+| `correction` | `high` | Razonar **por que** un fix es correcto. Un fix mal razonado embarca el bug que el review acababa de cazar |
+| `verify` | `medium` | Ejecuta gates y contrasta contra el contrato |
+| `gates` | `medium` | Es I/O puro: la suite tarda lo mismo a cualquier effort |
+| `archive` | `medium` | Mecanico |
 
 **`xhigh` no figura en ninguna fila a proposito.** Se reserva para un problema de correccion
 genuinamente dificil donde equivocarse sale caro, y eso no es una fase: es una situacion que
