@@ -47,10 +47,15 @@ Chain strategy: pending
 
 ## Phase 4 — Closing gates (run LAST, against the code being shipped)
 
-- [ ] 4.1 Grep all 5 prescribed test names (1.1, 1.2, 2.1 ×3) against the repo; each MUST resolve to an existing test with that exact name.
-- [ ] 4.2 `docker version` (never port-check) before any DB-touching test in this cycle.
-- [ ] 4.3 Mutation testing on `_require_google_workspace_hd_when_google_is_the_issuer` (`:893`) and `_require_workspace_domain` (`:448-461`) — both are auth boundaries; MANDATORY. Revert a mutation via `cp` from backup, NEVER `git checkout --`.
-- [ ] 4.4 Full backend + frontend suite ONCE, backend unit with `--no-cov` (~6.5 min excluding the two memory-ceiling files); never pipe the runner's output (steals exit code, buffers to an empty file). The apply-time focused set MUST always include the cross-cutting guards: `token-ledger`, `text-field`, contrast, `no-light-mode`, `no-viewport-height-in-app-shell-pages`.
+- [x] 4.1 Grep all 5 prescribed test names (1.1, 1.2, 2.1 ×3) against the repo; each MUST resolve to an existing test with that exact name. All 5 resolved: `test_google_issuer_with_blank_only_workspace_hd_is_rejected` (`tests/unit/test_settings_google_workspace_hd.py:120`), `test_google_issuer_with_multiple_workspace_hd_domains_is_accepted` (`tests/unit/test_settings_google_workspace_hd.py:145`), `test_google_hosted_domain_accepted_for_any_configured_domain` (`tests/unit/test_oidc_adapter.py:894`), `test_google_hosted_domain_mismatch_message_enumerates_all_configured_domains` (`tests/unit/test_oidc_adapter.py:920`), `test_google_hosted_domain_subdomain_not_matched_by_suffix` (`tests/unit/test_oidc_adapter.py:949`). Zero MISSING.
+- [x] 4.2 `docker version` confirmed daemon up (client/server 28.1.1) before any DB-touching test, per rule — never port-check.
+- [x] 4.3 Mutation testing on the settings boot guard (`:920`, filtered-collection truthiness) and adapter `_require_workspace_domain` (`:464` empty-set skip, `:474` membership) — 4 mutants tried, ALL KILLED, zero survivors:
+  1. Membership → suffix match (`hd not in ...` → `any(hd.endswith(d) ...)`, `:474`) — killed by `test_google_hosted_domain_subdomain_not_matched_by_suffix` (1 failed/42 passed).
+  2. Empty-set skip branch inverted (`:464`) — killed by 5 tests: `test_google_hosted_domain_mismatch_rejected`, `test_google_personal_account_with_no_hd_claim_rejected_with_workspace_message`, `test_no_hd_claim_accepted_when_google_workspace_hd_is_unconfigured`, `test_google_hosted_domain_mismatch_message_enumerates_all_configured_domains`, `test_google_hosted_domain_subdomain_not_matched_by_suffix` (5 failed/38 passed).
+  3. Blank-filter dropped from `google_workspace_hds` property (`api/settings.py:127`) — killed by 4 tests: `test_google_issuer_with_empty_workspace_hd_is_rejected`, `test_google_issuer_bare_form_with_empty_workspace_hd_is_rejected`, `test_google_issuer_with_blank_only_workspace_hd_is_rejected`, `test_self_service_requires_a_configured_workspace_hd` (4 failed/12 passed).
+  4. Boot guard reverted to raw-string truthiness (`api/settings.py:920`) — killed by the exact prescribed RED test `test_google_issuer_with_blank_only_workspace_hd_is_rejected` (1 failed/15 passed) — this is the fail-open this change exists to close.
+  Every mutation reverted via `cp` from a pre-mutation backup (never `git checkout --`); `git diff` on both files confirmed byte-identical to the committed state after each revert.
+- [x] 4.4 Full backend + frontend suite ran ONCE, backend unit with `--no-cov`: rest-of-unit 1454 passed in 173.13s, integration 492 passed/1 skipped (author-declared, unrelated to this change) in 535.69s, the two memory-ceiling files 15 passed in 2432.71s (ran concurrently with mutation testing/mypy, so wall time is not comparable to the isolated ~26.7 min baseline). Frontend: 130 files, 1237 passed/2 skipped in 313.49s, exit 0 — this run is the full suite, not a directed subset, so it includes (and passed) every cross-cutting guard file: `tests/unit/token-ledger.test.ts`, `tests/unit/components/text-field.test.tsx`, `tests/unit/token-contrast.test.ts`, `tests/unit/no-light-mode-tokens.test.ts`, `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
 
 ## Out of scope
 
@@ -58,4 +63,4 @@ Chain strategy: pending
 
 ## Batching
 
-1 apply batch (Phases 1-3, 14 units, one commit/PR) + 1 gates pass (Phase 4, run once, after apply). Floor of ~4 units/batch satisfied.
+1 apply batch (Phases 1-3, 12 units, one commit/PR) + 1 gates pass (Phase 4, 4 units, run once, after apply). 16 tasks total (correcting the earlier "14" count in this section — recount: Phase 1 has 6, Phase 2 has 5, Phase 3 has 1, Phase 4 has 4 = 16). Floor of ~4 units/batch satisfied for both batches.
