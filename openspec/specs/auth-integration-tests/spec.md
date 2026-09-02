@@ -62,11 +62,15 @@ MUST existir un fixture de pytest en `apps/backend/tests/conftest.py` que genere
 
 ### Requirement: escenario-happy-path-200
 
-Una request con token válido, no revocado, con el rol adecuado para la acción solicitada MUST llegar al handler y retornar HTTP 200.
+Una request con token válido, no revocado, con el rol adecuado para la acción solicitada MUST
+llegar al handler y retornar HTTP 200.
+
+**(Previamente: el GIVEN citaba `jti` no en blacklist como parte de la condición de validez — ya no
+aplica, `jti` es opcional y no hay blacklist que consultar.)**
 
 #### Scenario: request con token válido y rol suficiente retorna 200
 
-- **GIVEN** un token JWT válido: firma OK, `exp` futuro, `iss`/`aud` correctos, `jti` no en blacklist
+- **GIVEN** un token JWT válido: firma OK, `exp` futuro, `iat` presente, `iss`/`aud` correctos
 - **AND** `claims.roles = {"proj-test": "analyst"}` y se accede a `proj-test` con `Action.READ`
 - **WHEN** se hace `GET /protected/proj-test/resource` con `Authorization: Bearer <valid_token>`
 - **THEN** la response es HTTP 200
@@ -97,21 +101,6 @@ Un token con `exp` en el pasado MUST resultar en HTTP 401 antes de llegar al han
 
 ---
 
-### Requirement: escenario-token-revocado-401
-
-Un token que fue revocado (su `jti` está en la blacklist Valkey) MUST resultar en HTTP 401 incluso si la firma y el `exp` son válidos.
-
-#### Scenario: token revocado retorna 401
-
-- **GIVEN** un token JWT con firma válida y `exp` futuro
-- **AND** su `jti` ya fue insertado en la blacklist via `await auth_port.revoke(jti, exp)` (flujo de logout)
-- **WHEN** se hace `GET /protected/proj-test/resource` con el token revocado
-- **THEN** la response es HTTP 401
-- **AND** el body JSON contiene `{"detail": "..."}` (token revocado, sin revelar el jti)
-- _Verificación pytest:_ `test_revoked_token_returns_401` — secuencia: `revoke(jti, future_exp)` → request con mismo token; assert `response.status_code == 401`
-
----
-
 ### Requirement: escenario-sin-permiso-403
 
 Un token válido y no revocado, pero con rol insuficiente para la acción solicitada, MUST resultar en HTTP 403.
@@ -133,21 +122,6 @@ Un token válido y no revocado, pero con rol insuficiente para la acción solici
 
 ---
 
-### Requirement: escenario-valkey-caido-fail-closed
-
-Cuando Valkey no está disponible durante el procesamiento de una request, el sistema MUST rechazar la request con HTTP 401 (fail-closed, AD-002). MUST NOT retornar 200 asumiendo que el token no está revocado.
-
-#### Scenario: Valkey caído retorna 401 (fail-closed)
-
-- **GIVEN** un token JWT con firma válida y claims válidos (sería un 200 en condiciones normales)
-- **AND** Valkey no disponible (la blacklist no puede consultarse)
-- **WHEN** se hace `GET /protected/proj-test/resource` con ese token
-- **THEN** la response es HTTP 401 (NO 200, NO 503)
-- **AND** el body JSON contiene `{"detail": "..."}` indicando error de autenticación
-- _Verificación pytest:_ `test_valkey_down_fail_closed_returns_401` — `fakeredis` configurado para lanzar `ConnectionError` en reads; assert `response.status_code == 401`
-
----
-
 ### Requirement: escenario-sin-header-authorization-401
 
 Una request a un endpoint protegido sin header `Authorization` MUST retornar HTTP 401 antes de cualquier llamada a `AuthPort`.
@@ -163,11 +137,17 @@ Una request a un endpoint protegido sin header `Authorization` MUST retornar HTT
 
 ### Requirement: cobertura-de-tests-b2
 
-Los tests de B2 (unit + integración) MUST lograr cobertura mínima del **90%** en los módulos de auth (`infrastructure/auth/`, `application/services/rbac.py`, `infrastructure/http/auth_middleware.py`). La cobertura se mide con `pytest-cov` y MUST reportarse en CI.
+Los tests de B2 (unit + integración) MUST lograr cobertura mínima del **90%** en los módulos de auth
+(`infrastructure/auth/`, `application/services/rbac.py`, `infrastructure/http/auth_middleware.py`).
+La cobertura se mide con `pytest-cov` y MUST reportarse en CI.
+
+**(Previamente: el escenario citaba "blacklist implementados (B2.3–B2.6)" entre las dependencias —
+la blacklist ya no existe; la cobertura de auth ahora incluye la resolución de identidad en
+Postgres, no la blacklist Valkey.)**
 
 #### Scenario: uv run pytest corre verde en el stack de B2
 
-- **GIVEN** todos los adaptadores, middleware, RBAC y blacklist implementados (B2.3–B2.6)
+- **GIVEN** todos los adaptadores, middleware y RBAC implementados
 - **WHEN** se ejecuta `uv run pytest apps/backend/tests/ -v --tb=short`
 - **THEN** todos los tests pasan con código 0
 - **AND** no hay warnings de tests skipped por falta de fixtures

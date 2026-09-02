@@ -219,8 +219,8 @@ exclusión cambian, la exclusión en sí no.)
 
 ### Requirement: dos-tablas-con-rls-de-dos-ejes-en-la-misma-migracion
 
-La migración de S1 MUST renombrar `conversations.owner_user_id` a `owner_user_id` y las dos políticas
-MUST comparar contra `app.current_user_id` en vez de `app.current_user_id`, con el mismo `NULLIF`.
+La migración de S1 MUST renombrar `conversations.owner_sub` a `owner_user_id` y las dos políticas
+MUST comparar contra `app.current_user_id` en vez de `app.current_user_sub`, con el mismo `NULLIF`.
 `conversation_messages` MUST llevar `owner_user_id text NOT NULL` desnormalizado.
 `conversations` MUST llevar `CHECK (owner_user_id <> '')` y el índice
 `(org_id, owner_user_id, project_id, updated_at DESC)`.
@@ -240,7 +240,7 @@ de datos de D1 hace el rename gratuito ahora — sin backfill, sin migración de
 - **GIVEN** las definiciones de política en `pg_policies` para las dos tablas
 - **WHEN** se inspecciona `qual` y `with_check`
 - **THEN** las cuatro expresiones referencian `app.current_org_id` y `app.current_user_id`
-  (no `app.current_user_id`), cada una envuelta en `NULLIF(..., '')`
+  (no `app.current_user_sub`), cada una envuelta en `NULLIF(..., '')`
 - _Verificación pytest:_ `test_conversation_policies_reference_both_gucs_with_nullif_and_renamed_user_guc`
 
 #### Scenario: la política de la tabla hija incluye el término owner_user_id
@@ -419,6 +419,15 @@ columnas/GUC renombrados: organización A no ve conversaciones de B; el dueño A
 del dueño B; un INSERT con `owner_user_id` ajeno es rechazado por `WITH CHECK`; GUC de usuario
 ausente o vacío ⇒ 0 filas y ningún error.
 
+> **Los nombres de test con `_sub` de los dos últimos escenarios son deliberados — NO renombrar.**
+> El rename `owner_sub → owner_user_id` (D9) se aplicó a las columnas y los GUC, pero estos tests
+> siguen viviendo con `_sub` en `tests/integration/test_conversation_persistence_rls.py` y
+> `tests/integration/test_guc_runtime_wiring.py`. Se decidió corregir la CITA al nombre real en vez
+> de renombrar el test, porque el spec archivado
+> `openspec/changes/archive/conversation-domain-backend/specs/conversation-persistence/spec.md`
+> (registro histórico inmutable) los cita textualmente: renombrar el test convertiría esas citas
+> archivadas en referencias colgantes nuevas.
+
 #### Scenario: organización A no ve las conversaciones de organización B
 
 - **GIVEN** conversaciones y turnos de `org-B` persistidos
@@ -445,14 +454,14 @@ ausente o vacío ⇒ 0 filas y ningún error.
 - **GIVEN** `app.current_user_id` nunca seteado
 - **WHEN** se listan conversaciones
 - **THEN** 0 filas, ninguna excepción
-- _Verificación pytest:_ `test_conversations_without_user_id_guc_returns_zero_rows_not_error`
+- _Verificación pytest:_ `test_conversations_without_user_sub_guc_returns_zero_rows_not_error`
 
 #### Scenario: GUC de usuario en string vacío devuelve 0 filas
 
 - **GIVEN** `app.current_user_id` seteado en `''`
 - **WHEN** se listan conversaciones
 - **THEN** 0 filas
-- _Verificación pytest:_ `test_conversations_with_empty_user_id_guc_returns_zero_rows`
+- _Verificación pytest:_ `test_conversations_with_empty_user_sub_guc_returns_zero_rows`
 
 ---
 
@@ -489,7 +498,7 @@ owner_user_id)`.
 
 ### Requirement: guc-app-current-user-id-aterriza-con-politica-que-lo-consume
 
-`set_tenant_guc` MUST setear el tercer GUC como `app.current_user_id` (antes `app.current_user_id`),
+`set_tenant_guc` MUST setear el tercer GUC como `app.current_user_id` (antes `app.current_user_sub`),
 tomado de `claims.sub` — que tras D9 contiene el id de usuario de la KB, no el subject del IdP —
 con `set_config(..., true)`. El GUC MUST viajar en la misma migración que la política que lo
 consume.
@@ -509,7 +518,7 @@ columna, por la regla del repo de no dejar un nombre que miente.)
 - **GIVEN** una transacción que setea `app.current_user_id` para A y termina
 - **WHEN** una transacción siguiente reusa la conexión sin setear el GUC
 - **THEN** no devuelve el valor de A, y una consulta de conversaciones devuelve 0 filas
-- _Verificación pytest:_ `test_user_id_guc_does_not_leak_across_pooled_connections`
+- _Verificación pytest:_ `test_user_sub_guc_does_not_leak_across_pooled_connections`
 
 #### Scenario: el GUC renombrado no queda decorativo
 
@@ -702,3 +711,50 @@ test de reversibilidad por valor cero. El orden de rollback importa y MUST respe
 - **WHEN** corre `alembic downgrade e6f7a8b9c0d1` y luego `alembic upgrade head`
 - **THEN** las tablas existen y están vacías: el dato no vuelve
 - _Verificación pytest:_ `test_conversation_downgrade_loses_persisted_rows_by_design`
+
+---
+
+### Requirement: compartir-copia-preserva-la-secuencia-de-turn-index-sin-reusar-el-writer-normal
+
+El `INSERT … SELECT` que copia los turnos al compartir MUST preservar `turn_index` verbatim, y
+MUST NOT reusar el cálculo `COALESCE(MAX(turn_index) + 1, 0)` del writer de turno normal —
+renumeraría la copia y rompería la paginación por cursor. `created_at`/`updated_at` de la copia
+MUST dejarse a la BD (DEFAULT/trigger), igual que el writer existente.
+
+#### Scenario: la copia preserva la secuencia exacta de turn_index
+
+- **GIVEN** una conversación original con turnos `turn_index` 0, 1, 2
+- **WHEN** se comparte y se copia
+- **THEN** la copia tiene turnos con `turn_index` 0, 1, 2 — en esa secuencia, no renumerados
+- _Verificación pytest (integración):_ `test_shared_conversation_copy_preserves_turn_index_sequence`
+
+#### Scenario: un turno con answer NULL se copia como tal
+
+- **GIVEN** un turno original con `answer = NULL`
+- **WHEN** se copia
+- **THEN** el turno copiado también tiene `answer = NULL`
+- _Verificación pytest:_ `test_shared_conversation_copy_preserves_null_answer_turn`
+
+---
+
+### Requirement: shared-by-user-id-columna-de-procedencia-en-la-copia
+
+`conversations` MUST ganar `shared_by_user_id uuid NULL` con
+`FOREIGN KEY (shared_by_user_id, org_id) REFERENCES users(id, org_id)`. `NULL` significa "mía, no
+compartida". La copia de una conversación compartida MUST poblar esta columna con el id del dueño
+original. MUST NOT agregarse una columna `copied_from` apuntando a la conversación original (sería
+permanentemente illegible para su portador bajo RLS — la columna decorativa que este repo evita).
+
+#### Scenario: la copia registra quién la compartió
+
+- **GIVEN** el dueño A comparte una conversación con el destinatario B
+- **WHEN** se lee la copia de B
+- **THEN** `shared_by_user_id` es el id de A
+- _Verificación pytest:_ `test_shared_conversation_copy_records_shared_by_user_id`
+
+#### Scenario: una conversación propia nunca compartida tiene shared_by_user_id nulo
+
+- **GIVEN** una conversación creada directamente por su dueño
+- **WHEN** se lee
+- **THEN** `shared_by_user_id` es `NULL`
+- _Verificación pytest:_ `test_own_never_shared_conversation_has_null_shared_by_user_id`

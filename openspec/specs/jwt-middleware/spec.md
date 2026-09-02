@@ -68,41 +68,40 @@ El middleware MUST extraer el token JWT del header `Authorization: Bearer <token
 
 ### Requirement: validacion-de-token-y-blacklist
 
-El middleware MUST llamar a `AuthPort.verify_token(token)` para validar firma, claims y verificar que el `jti` no esté en la blacklist Valkey. Si `verify_token()` lanza cualquier excepción (firma inválida, expirado, revocado, Valkey caído — todos resultan en `AuthenticationError` del adaptador), el middleware MUST retornar HTTP 401. El middleware MUST NOT capturar excepciones de `verify_token()` de forma genérica para transformarlas en 200.
+El middleware MUST llamar a `AuthPort.verify_token(token)` para validar firma y claims, y
+MUST retornar HTTP 401 si esa llamada lanza cualquier excepción. El middleware MUST NOT
+capturar esas excepciones de forma genérica para transformarlas en 200.
 
-#### Scenario: token válido no revocado pasa al handler
+**Lo que cambia:** la implementación de `AuthPort` que el composition root cablea pasa a ser
+la que valida el token que el backend firmó (`backend-session-tokens`), NO la que valida ID
+tokens de Google. El validador de Google queda encerrado dentro del endpoint de intercambio
+de código, que lo usa UNA vez por login.
 
-- **GIVEN** una request con header `Authorization: Bearer <valid_token>`
-- **AND** `AuthPort.verify_token()` retorna `Claims(sub="user-1", org_id="org-1", ...)`
+El middleware MUST aceptar exactamente UNA forma de token. MUST NOT intentar validar contra
+Google como alternativa cuando la validación del token propio falla. Un fallback así
+convertiría cualquier ID token de Google emitido para nuestro `client_id` en una credencial
+de API válida, salteando los chequeos de identidad — ver
+`backend-session-tokens` §un-id-token-de-google-nunca-autentica-contra-la-api.
+
+#### Scenario: token de sesión válido llega al handler
+
+- **GIVEN** una request con `Authorization: Bearer <session_token>`
+- **AND** `AuthPort.verify_token()` devuelve `Claims(sub="<user_id>", ...)`
+- **AND** la resolución de identidad acepta a ese usuario
 - **WHEN** el middleware procesa la request
-- **THEN** la request llega al handler con código HTTP 200 (o el que retorne el handler)
-- **AND** el objeto `Claims` está inyectado en el contexto del request
-- _Verificación pytest:_ `test_valid_token_reaches_handler` — app de test con endpoint protegido que retorna los claims del contexto; assert `response.status_code == 200`
+- **THEN** la request llega al handler y los `Claims` quedan inyectados en el contexto
+- _Verificación pytest:_ `test_session_token_reaches_handler`
 
-#### Scenario: token inválido (firma o expiración) retorna 401
+#### Scenario: un ID token de Google presentado como Bearer da 401
 
-- **GIVEN** una request con header `Authorization: Bearer <invalid_token>`
-- **AND** `AuthPort.verify_token()` lanza `AuthenticationError`
-- **WHEN** el middleware procesa la request
-- **THEN** retorna HTTP 401 con body JSON `{"detail": "Invalid or expired token"}` (o equivalente)
-- **AND** el handler NO es invocado
-- _Verificación pytest:_ `test_invalid_token_returns_401` — mock `verify_token` que lanza `AuthenticationError`; assert `response.status_code == 401` y handler mock no llamado
-
-#### Scenario: token revocado (jti en blacklist) retorna 401
-
-- **GIVEN** una request con `Authorization: Bearer <revoked_token>`
-- **AND** `AuthPort.verify_token()` lanza `AuthenticationError` (porque el adaptador consultó Valkey y encontró el `jti`)
+- **GIVEN** una request con `Authorization: Bearer <google_id_token>` con firma VÁLIDA de
+  Google y `aud` igual a nuestro `client_id`
 - **WHEN** el middleware procesa la request
 - **THEN** retorna HTTP 401
-- _Verificación pytest:_ `test_revoked_token_returns_401` — mock `verify_token` que lanza `AuthenticationError("Token revoked")`; assert `response.status_code == 401`
-
-#### Scenario: Valkey caído retorna 401 (fail-closed)
-
-- **GIVEN** una request con token válido en firma
-- **AND** Valkey no está disponible — `AuthPort.verify_token()` lanza `AuthenticationError` (fail-closed, AD-002)
-- **WHEN** el middleware procesa la request
-- **THEN** retorna HTTP 401 (NO retorna 200 asumiendo que el token no está revocado)
-- _Verificación pytest:_ `test_valkey_unavailable_fail_closed_returns_401` — mock `verify_token` que lanza `AuthenticationError("Blacklist unavailable")`; assert `response.status_code == 401`
+- **AND** el handler NO es invocado
+- **AND** esto vale incluso si el usuario existe y está activo: el ID token de Google no es
+  una credencial de esta API
+- _Verificación pytest:_ `test_google_id_token_as_bearer_is_rejected_by_the_middleware`
 
 ---
 
@@ -137,3 +136,61 @@ Todas las respuestas 401 del middleware MUST retornar el header `WWW-Authenticat
 - **WHEN** el middleware retorna 401
 - **THEN** la response tiene header `WWW-Authenticate: Bearer` y body JSON `{"detail": "<mensaje>"}` donde el mensaje NO contiene stack trace ni información interna
 - _Verificación pytest:_ `test_401_response_format` — assert `response.headers.get("WWW-Authenticate") == "Bearer"` y `"detail" in response.json()`
+
+---
+
+### Requirement: revocacion-en-tiempo-real-por-request
+
+En CADA request protegido, después de verificar el token y ANTES de dejar pasar la request, el
+middleware MUST resolver el usuario contra Postgres y MUST rechazar con HTTP 401 cuando:
+
+1. no existe usuario para el `sub` del token;
+2. `users.status` no es `active`;
+3. el `iat` del token es anterior a `users.tokens_valid_from`.
+
+**Estos tres pasos son la razón por la que una sesión de 8 h es admisible.** PRD :122 exige
+que el acceso sea revocable **en tiempo real, sin que el usuario haga logout**. Sin los pasos
+2 y 3, un token de 8 h seguiría siendo aceptado durante horas después de que un administrador
+desactivara la cuenta o invalidara sus tokens — y el requerimiento crítico del PRD quedaría
+violado por una decisión de duración de sesión.
+
+Estos pasos MUST NOT cachearse ni diferirse: cachear el resultado reintroduce exactamente la
+ventana que el requerimiento prohíbe. Si el costo de la consulta llegara a ser un problema, la
+respuesta MUST ser optimizar la consulta, no saltearla.
+
+El rechazo MUST ser fail-closed: si la resolución de identidad no puede completarse (base
+inaccesible), el resultado MUST ser 401, nunca dejar pasar la request.
+
+#### Scenario: un usuario desactivado a mitad de sesión pierde el acceso en el request siguiente
+
+- **GIVEN** un token de sesión válido y no expirado
+- **AND** su usuario pasa a `status = 'inactive'` en la base
+- **WHEN** se hace una request protegida con ese MISMO token
+- **THEN** retorna HTTP 401
+- **AND** no hizo falta que el usuario cerrara sesión ni que el token expirara
+- _Verificación pytest:_ `test_inactive_user_is_rejected_on_the_next_request`
+
+#### Scenario: tokens_valid_from invalida los tokens emitidos antes
+
+- **GIVEN** un token de sesión válido con un `iat` conocido
+- **AND** `users.tokens_valid_from` se adelanta a un instante posterior a ese `iat`
+- **WHEN** se hace una request protegida con ese token
+- **THEN** retorna HTTP 401
+- _Verificación pytest:_ `test_token_issued_before_tokens_valid_from_is_rejected`
+
+#### Scenario: un sub que no corresponde a ningún usuario da 401
+
+- **GIVEN** un token de sesión con firma válida cuyo `sub` no existe en `users`
+- **WHEN** se hace una request protegida
+- **THEN** retorna HTTP 401
+- **AND** el caso importa porque el token propio lo firmamos nosotros: un usuario borrado deja
+  tokens perfectamente válidos circulando
+- _Verificación pytest:_ `test_unknown_sub_is_rejected`
+
+#### Scenario: la base inaccesible da 401, no acceso
+
+- **GIVEN** un token de sesión válido
+- **AND** la resolución de identidad falla por indisponibilidad de la base
+- **WHEN** se hace una request protegida
+- **THEN** retorna HTTP 401
+- _Verificación pytest:_ `test_identity_resolution_failure_is_fail_closed`

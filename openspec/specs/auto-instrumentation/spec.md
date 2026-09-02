@@ -50,10 +50,12 @@ uv run lint-imports
 
 `api/telemetry.py` MUST exportar una funcion interna `_install_auto_instrumentation()` que instale exactamente los siguientes cuatro instrumentors (AD-B7-5: SQLAlchemy, NO asyncpg — evita doble conteo R5):
 
-1. `SQLAlchemyInstrumentor().instrument(engine=get_engine().sync_engine)` — cubre TODAS las queries (sessionmaker async + `set_tenant_guc` crudo sobre la misma conexion).
-2. `RedisInstrumentor().instrument()` — cubre `ValkeyBlacklistAdapter` (auth blacklist) y el pool arq del worker.
+1. `SQLAlchemyInstrumentor().instrument(engine=...)` sobre **LOS DOS** engines de Postgres: el de `session.get_engine()` (rol `mobeats_app`) y el de `identity_session.get_identity_engine()` (rol `mobeats_identity`). Son dos `AsyncEngine` distintos y el instrumentor se ata a un engine concreto, asi que hacen falta DOS llamadas.
+2. `RedisInstrumentor().instrument()` — cubre el pool arq del worker.
 3. `HTTPXClientInstrumentor().instrument()` — cubre los embeddings Ollama en `ollama_adapter.py`.
 4. `OpenSearchInstrumentor().instrument()` — cubre `AsyncOpenSearch` en `opensearch_adapter.py`.
+
+**(Previamente el punto 1 decia `SQLAlchemyInstrumentor().instrument(engine=get_engine().sync_engine)` — "cubre TODAS las queries". Esa afirmacion dejo de ser cierta cuando identity-authz-and-areas agrego un SEGUNDO engine: el paso (A) de la resolucion de identidad — una query sobre `users` que corre en TODOS los requests protegidos — no emitia ningun span. El punto 2 citaba ademas `ValkeyBlacklistAdapter`, retirado por §5; ver el requirement `redis-instrumentor-cubre-blacklist-y-pool-arq` de abajo, que lo amenda por separado.)**
 
 MUST llamarse UNICAMENTE dentro del guard `with _LOCK: if not _CONFIGURED:` de `configure_otel()`, DESPUES de que `trace.set_tracer_provider(provider)` ya fue llamado. MUST NOT instalarse si `settings.otel_enabled` es `False`. MUST NOT instalar `opentelemetry-instrumentation-asyncpg` (AD-B7-5 — causa doble conteo R5 porque todas las queries pasan por `async_sessionmaker`).
 
@@ -68,9 +70,11 @@ Las siguientes dependencias DEBEN agregarse a `pyproject.toml` (seccion `[projec
 
 - **GIVEN** `OTEL_ENABLED=true` (via env + `get_settings.cache_clear()`)
 - **AND** `SQLAlchemyInstrumentor`, `RedisInstrumentor`, `HTTPXClientInstrumentor`, `OpenSearchInstrumentor` mockeados con `unittest.mock.patch`
+- **AND** `get_engine` y `get_identity_engine` mockeados devolviendo engines DISTINTOS entre si
 - **AND** `telemetry._CONFIGURED = False` (estado limpio)
 - **WHEN** `configure_otel(app=None)` es invocado
-- **THEN** `SQLAlchemyInstrumentor().instrument` es llamado exactamente una vez con el argumento `engine` apuntando al `sync_engine`
+- **THEN** `SQLAlchemyInstrumentor().instrument` recibe, en orden, el `sync_engine` del engine de aplicacion y el `sync_engine` del engine de identidad
+- **AND** la asercion compara los engines RECIBIDOS, no un `call_count`: un conteo de 2 pasaria instrumentando dos veces el mismo engine, que es el defecto disfrazado de arreglo
 - **AND** `RedisInstrumentor().instrument` es llamado exactamente una vez sin argumentos
 - **AND** `HTTPXClientInstrumentor().instrument` es llamado exactamente una vez sin argumentos
 - **AND** `OpenSearchInstrumentor().instrument` es llamado exactamente una vez sin argumentos
@@ -107,7 +111,13 @@ Las siguientes dependencias DEBEN agregarse a `pyproject.toml` (seccion `[projec
 
 ### Requirement: sqlalchemy-instrumentor-cubre-todas-las-queries-del-sessionmaker
 
-`SQLAlchemyInstrumentor` MUST instrumentar el engine de `get_engine()` (de `infrastructure/persistence/postgres/session.py`) usando su `sync_engine`. Como TODAS las queries — incluyendo `query.py`, `validate.py` y `tenant_guc.py` (`set_tenant_guc`) — pasan por el `async_sessionmaker` construido sobre ese engine, el instrumentor genera un span hijo `db.query` (o `db.sql.query`) por cada operacion SQL ejecutada dentro del contexto del request.
+`SQLAlchemyInstrumentor` MUST instrumentar **los dos** engines de Postgres del proceso, usando el `sync_engine` de cada uno: el de `get_engine()` (`infrastructure/persistence/postgres/session.py`, rol `mobeats_app`) y el de `get_identity_engine()` (`infrastructure/persistence/postgres/identity_session.py`, rol `mobeats_identity`).
+
+Todas las queries de la aplicacion — incluyendo `query.py`, `validate.py` y `tenant_guc.py` (`set_tenant_guc`) — pasan por el `async_sessionmaker` construido sobre el PRIMER engine, y el instrumentor genera un span hijo `db.query` (o `db.sql.query`) por cada operacion SQL ejecutada dentro del contexto del request.
+
+El SEGUNDO engine NO es alcanzable desde ese sessionmaker: es una conexion fisicamente separada, con otro rol, creada precisamente para poder leer `users` ANTES de que exista un GUC de org (design §4). El paso (A) de `PostgresIdentityAdapter.resolve` corre por ahi en TODOS los requests protegidos, asi que sin esta segunda llamada esa query queda fuera de toda traza.
+
+**(Previamente este requirement nombraba un solo engine y afirmaba que cubria "TODAS las queries". Era cierto cuando habia un solo engine y dejo de serlo con `identity-authz-and-areas`; la afirmacion sobrevivio al cambio que la volvio falsa, y el hueco era invisible en las trazas justamente porque no emitia trazas.)**
 
 Cuando un request `POST /query` ejecuta una query SQL (por ejemplo, la busqueda semantica de chunks en `retriever.py`), el span de esa query DEBE aparecer como hijo del span activo en ese momento (el span de nodo `rag.retriever` una vez que `custom-spans-llm-rag` este implementado, o el span HTTP de FastAPI como padre directo en el gate F1 antes de que existan los spans de nodo).
 
@@ -137,21 +147,26 @@ MUST NOT instrumentar asyncpg directamente (AD-B7-5). El acceso crudo a la conex
 
 `RedisInstrumentor` MUST instalarse de forma global (sin engine especifico — instrumenta todas las conexiones Redis del proceso). Esto cubre:
 
-1. `ValkeyBlacklistAdapter` (auth blacklist — verifica jti en cada request autenticado).
-2. El pool de conexiones Redis de arq (worker — cola de jobs).
+1. El pool de conexiones Redis de arq (worker — cola de jobs).
 
 Cada operacion Redis (`GET`, `SET`, `EXPIRE`, etc.) DEBE generar un span hijo con `attributes["db.system"] == "redis"` anidado bajo el span padre activo en ese momento.
 
-#### Scenario: un request autenticado genera un span Redis hijo bajo el span HTTP
+**(Previamente: cubría también `ValkeyBlacklistAdapter` — auth blacklist, verificaba `jti` en cada
+request autenticado. Esa blacklist fue retirada por identity-authz-and-areas §5 (Google no emite
+`jti`; revocación ahora por `users.status`/`tokens_valid_from` en Postgres, que ya está cubierto por
+el instrumentor de SQLAlchemy, no por este). El único consumidor real de Redis que queda es el pool
+de arq — el nombre y el escenario de abajo se reescriben contra él.)**
+
+#### Scenario: un job arq encolado genera un span Redis hijo bajo el span del job
 
 - **GIVEN** `OTEL_ENABLED=true` con `InMemorySpanExporter`
 - **AND** app levantada con `configure_otel(app)` (incluye `RedisInstrumentor`)
 - **AND** Redis corriendo (testcontainer o mock del cliente Redis)
-- **AND** un JWT valido que pasa la verificacion OIDC y fuerza la consulta al blacklist (`ValkeyBlacklistAdapter.is_blacklisted`)
-- **WHEN** `POST /query` con el JWT valido en el header `Authorization`
+- **WHEN** un job arq es encolado (`arq.enqueue_job`)
 - **THEN** `exporter.get_finished_spans()` contiene al menos un span con `attributes["db.system"] == "redis"`
 - **AND** ese span tiene `parent_id != None` (anidado — no es root)
-- _Verificacion pytest:_ `test_redis_span_appears_as_child_for_blacklist_check` (integracion)
+- _Verificacion pytest:_ `test_redis_span_appears_as_child_for_arq_pool_operation` (integracion) —
+  renombrado desde `test_redis_span_appears_as_child_for_blacklist_check`
 
 #### Scenario: el span arq job tiene spans Redis hijos para operaciones de cola
 
@@ -161,7 +176,11 @@ Cada operacion Redis (`GET`, `SET`, `EXPIRE`, etc.) DEBE generar un span hijo co
 - **WHEN** un job arq es encolado y ejecutado (via `_make_job_wrapper`)
 - **THEN** `exporter.get_finished_spans()` contiene el span `arq.job.<nombre>` (root del job)
 - **AND** contiene al menos un span con `attributes["db.system"] == "redis"` anidado bajo el span del job
-- _Verificacion pytest:_ `test_arq_job_has_redis_child_spans` (integracion)
+- _Verificacion pytest:_ `test_arq_job_executes_with_redis_child_span_under_arq_job_span`
+  (integracion) — **corregido acá**: la spec origen citaba `test_arq_job_has_redis_child_spans`,
+  que no resuelve a ningún test existente (mismo defecto de citas colgadas que este repo audita
+  en `CLAUDE.md` — 92/843 al último barrido). Corregido al nombre real mientras se amenda este
+  requirement, no se deja pasar de largo.
 
 ---
 
