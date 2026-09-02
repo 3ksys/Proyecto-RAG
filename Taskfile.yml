@@ -56,6 +56,14 @@ tasks:
       # en CLAUDE.md quedaron desactualizados y uno de los dos no se reproducia.
       - uv run --directory apps/backend python ../../scripts/metrics.py health {{.CLI_ARGS}}
 
+  metrics:compare:
+    desc: "Compare wall clock and tokens by phase x effort x model, with n in plain sight"
+    cmds:
+      # Es la query que hace revisable la tabla de effort/modelo. Muestra el n de cada celda
+      # y AVISA cuando es demasiado chico: este repo ya se quemo con una medicion que se creia
+      # aislada y difirio 1,7x de otra que tambien se creia aislada.
+      - uv run --directory apps/backend python ../../scripts/metrics.py compare {{.CLI_ARGS}}
+
   context:
     desc: "Show & switch to the local K8s context (docker-desktop), list namespaces"
     cmds:

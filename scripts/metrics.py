@@ -230,6 +230,113 @@ def cmd_health(args: argparse.Namespace) -> int:
     return 0
 
 
+# n minimo por celda para que una comparacion signifique algo. No es un umbral estadistico:
+# es el piso por debajo del cual este repo ya demostro que el ruido domina. Dos mediciones del
+# mismo par de tests, ambas creyendose aisladas, difirieron 1,7x; el span entre extremos fue 2,5x.
+N_MINIMO = 3
+
+PHASES = (
+    "explore", "propose", "spec", "design", "tasks", "apply",
+    "review", "correction", "verify", "archive", "gates",
+)
+
+
+def norm_phase(p: str | None) -> str:
+    """Normaliza la fase descriptiva al prefijo del enum. Mismo criterio que el README."""
+    p = (p or "?").lower()
+    return next((k for k in PHASES if p.startswith(k)), p.split()[0][:12] if p.split() else "?")
+
+
+def modelo_de(agent: str | None) -> str:
+    """Saca el modelo de `rol (modelo)`. Devuelve '?' si no lo trae."""
+    a = agent or ""
+    if "(" in a and ")" in a:
+        return a[a.index("(") + 1 : a.rindex(")")].strip().lower() or "?"
+    return "?"
+
+
+def mediana(xs: list[float]) -> float:
+    s = sorted(xs)
+    n = len(s)
+    if not n:
+        return 0.0
+    return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    filas = leer_filas()
+
+    # Las filas `cycle` son resumenes de ciclo completo y DUPLICAN las de fase del mismo
+    # cambio. El README lo advierte: sumarlas infla el total. Se excluyen siempre.
+    filas = [r for r in filas if norm_phase(r.get("phase")) != "cycle"]
+
+    # Solo sirven las filas con effort atribuible Y con medicion real. Una fila sin numeros
+    # es valida en el ledger pero no aporta a una comparacion.
+    utiles = [
+        r for r in filas
+        if r.get("effort") in EFFORT_VALIDOS
+        and isinstance(r.get("wall_clock_min"), (int, float))
+    ]
+
+    print(f"filas totales (sin cycle): {len(filas)}")
+    print(f"comparables (effort atribuible + medicion real): {len(utiles)}")
+
+    if not utiles:
+        print(
+            "\nNo hay ninguna fila comparable todavia.\n"
+            "  La tabla de effort/modelo sigue siendo una HIPOTESIS: no la presentes como medida."
+        )
+        return 0
+
+    celdas: dict[tuple[str, str, str], list[dict]] = {}
+    for r in utiles:
+        k = (norm_phase(r.get("phase")), str(r.get("effort")), modelo_de(r.get("agent")))
+        celdas.setdefault(k, []).append(r)
+
+    print(f"\n{'fase':<12} {'effort':<8} {'modelo':<10} {'n':>3}  "
+          f"{'wall med':>9} {'tokens med':>11}  aviso")
+    print("-" * 78)
+
+    flacas = 0
+    for (fase, eff, mod), rs in sorted(celdas.items()):
+        n = len(rs)
+        wall = mediana([float(r["wall_clock_min"]) for r in rs])
+        toks = [float(r["subagent_tokens"]) for r in rs
+                if isinstance(r.get("subagent_tokens"), (int, float))]
+        tk = mediana(toks) if toks else 0.0
+        aviso = ""
+        if n < N_MINIMO:
+            aviso = f"n<{N_MINIMO}: ANECDOTA, no concluir"
+            flacas += 1
+        print(f"{fase:<12} {eff:<8} {mod:<10} {n:>3}  {wall:>9.1f} {tk:>11,.0f}  {aviso}")
+
+    print(f"\n{flacas} de {len(celdas)} celdas estan por debajo de n={N_MINIMO}.")
+
+    # La comparacion solo tiene sentido cuando la MISMA fase aparece con dos efforts distintos
+    por_fase: dict[str, set[str]] = {}
+    for (fase, eff, _), _rs in celdas.items():
+        por_fase.setdefault(fase, set()).add(eff)
+    contrastables = {f: e for f, e in por_fase.items() if len(e) > 1}
+
+    if contrastables:
+        print("\nFases con mas de un effort medido (las unicas contrastables):")
+        for f, e in sorted(contrastables.items()):
+            print(f"  {f}: {sorted(e)}")
+        print(
+            "\n  Ojo igual: mismo effort no es mismo trabajo. Una fase mas lenta puede serlo\n"
+            "  por el effort, por el modelo o porque el trabajo era mas grande. Sin el tamano\n"
+            "  de la unidad, el contraste orienta pero no prueba."
+        )
+    else:
+        print(
+            "\nNINGUNA fase tiene dos efforts distintos medidos, asi que **no hay ninguna\n"
+            "comparacion posible todavia**. La tabla de effort/modelo es una HIPOTESIS.\n"
+            "Para que deje de serlo hace falta correr la misma fase con dos efforts."
+        )
+
+    return 0
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -252,6 +359,9 @@ def main() -> int:
                    help="solo si el entorno no lo expone o si el subagente corrio con otro")
     a.add_argument("--date", default="", help="por defecto hoy")
     a.set_defaults(func=cmd_add)
+
+    c = sub.add_parser("compare", help="agrupa por fase x effort x modelo, con el n a la vista")
+    c.set_defaults(func=cmd_compare)
 
     h = sub.add_parser("health", help="cobertura de los campos que hacen atribuible la comparacion")
     h.add_argument("--strict", action="store_true", help="exit 1 si alguna fila nueva incumple")

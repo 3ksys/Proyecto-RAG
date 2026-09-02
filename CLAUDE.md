@@ -173,6 +173,61 @@ Lo que sigue valiendo, y no depende de ningún número: **mientras esos dos camp
 fila, cualquier afirmación de que una palanca funcionó es una impresión, no una medición**, y hay
 que decirlo así.
 
+## Effort y modelo por fase — HIPOTESIS, no medicion
+
+**La heuristica de como elegir el effort esta en el `CLAUDE.md` global** (*How to pick the effort:
+follow the bottleneck*). Aca va solo el mapeo a las fases de este repo.
+
+**Esta tabla es una hipotesis.** Al 2026-09-02 hay **6 filas comparables** en el ledger y
+**ninguna fase tiene dos efforts distintos medidos**, asi que no hay una sola celda que este
+respaldada por una comparacion. Verificalo con `task metrics:compare`, que lo dice explicitamente
+cuando no alcanza.
+
+| Fase | Effort | Modelo | Por que |
+|---|---|---|---|
+| `explore` | `medium` | Sonnet | Domina el I/O: leer archivos y grepear. Pensar mas no acelera leer |
+| `propose` | `high` | Opus | Decide alcance y encuadre, y un encuadre malo se paga en todas las fases siguientes |
+| `spec` | `medium` | Sonnet | Redacta requirements de un alcance ya decidido |
+| `design` | `high` | Opus | Es la fase de decidir. Es donde el effort rinde |
+| `tasks` | `medium` | Sonnet | Parte en unidades un diseno ya resuelto |
+| `apply` | `medium` | Sonnet | "Escribi el codigo que las tareas describen". `xhigh` aca es la mayor fuente de lentitud evitable |
+| `review` (lentes) | `high` | Opus | El trabajo es *intentar refutar*, que es busqueda pura |
+| `correction` | `high` | Opus | Razonar **por que** un fix es correcto. Un fix mal razonado embarca el bug que el review acababa de cazar |
+| `verify` | `medium` | Sonnet | Ejecuta gates y contrasta contra el contrato |
+| `gates` | `medium` | cualquiera | Es I/O puro: la suite tarda lo mismo a cualquier effort |
+| `archive` | `medium` | Sonnet | Mecanico |
+
+**`xhigh` no figura en ninguna fila a proposito.** Se reserva para un problema de correccion
+genuinamente dificil donde equivocarse sale caro, y eso no es una fase: es una situacion que
+aparece dentro de una. Cuando aparezca, se sube para ese paso y se baja despues.
+
+### Declarar la config antes de arrancar
+
+El `CLAUDE.md` global ya lo manda: **una o dos lineas con la config recomendada, antes de empezar
+un cambio de tamano real. No preguntar — recomendar y seguir salvo correccion.**
+
+Se incumplio en la pasada de requerimientos del 2026-09-02: no se declaro nada y corrio entera en
+`xhigh`, que es justo lo que la tabla de arriba desaconseja para trabajo dominado por I/O. La regla
+existia; lo que falto fue cumplirla.
+
+Con la fila de metricas escrita por `task metrics:row`, lo declarado y lo que efectivamente corrio
+quedan comparables, porque el effort se estampa del entorno y no de lo que alguien dijo que iba a
+usar.
+
+### Como se revisa esta tabla
+
+Con `task metrics:compare`, que agrupa por fase x effort x modelo y **muestra el `n` de cada
+celda**. Dos reglas al leerla:
+
+1. **Una celda con `n < 3` es una anecdota.** Este repo ya se quemo: dos mediciones del mismo par
+   de tests, ambas creyendose aisladas, difirieron **1,7x**, y el span entre extremos fue **2,5x**.
+2. **Mismo effort no es mismo trabajo.** Una fase mas lenta puede serlo por el effort, por el
+   modelo, o porque la unidad era mas grande. Sin el tamano de la unidad el contraste orienta pero
+   no prueba.
+
+Cada vez que una celda se revise contra datos, cambiar el "por que" de esa fila por la medicion que
+lo respalda. Mientras diga un razonamiento y no un numero, sigue siendo hipotesis.
+
 ## Lo que NO se recorta para ganar velocidad
 
 - **Mutación obligatoria donde el código es un guard o una frontera de seguridad**; opcional en el
