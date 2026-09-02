@@ -147,14 +147,54 @@ def test_google_issuer_with_multiple_workspace_hd_domains_is_accepted(
 ) -> None:
     """Two comma-separated domains construct fine AND parse into the exact tuple.
 
-    (multi-domain-workspace-access): asserting only "no exception" already
-    passes today (a plain multi-domain string is truthy, so the OLD guard
-    would not reject it either) and proves nothing about parsing. The tuple
-    assertion is what actually pins the new behaviour — it fails today with
-    ``AttributeError`` because ``google_workspace_hds`` does not exist yet.
+    (multi-domain-workspace-access): asserting only "no exception" would prove
+    nothing about parsing — a plain multi-domain string is truthy, so the
+    pre-change single-domain guard would not have rejected it either. The
+    tuple assertion is what actually pins the behaviour. While this test was
+    RED it failed with ``AttributeError`` because ``google_workspace_hds`` did
+    not exist yet; it exists now, so the tuple comparison is the whole of what
+    this test rests on.
     """
     monkeypatch.setenv("OIDC_ISSUER", "https://accounts.google.com")
     monkeypatch.setenv("GOOGLE_WORKSPACE_HD", "tekiio.com.ar,tekiio.com")
+
+    from mobeats_kb.api.settings import Settings
+
+    _clear_settings_cache()
+    try:
+        settings = Settings()
+        assert settings.google_workspace_hds == ("tekiio.com.ar", "tekiio.com")
+    finally:
+        _clear_settings_cache()
+
+
+def test_workspace_hd_entries_are_stripped_of_surrounding_whitespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whitespace around each entry is stripped from the VALUE, not just tested.
+
+    (RELY-002, review of multi-domain-workspace-access): the property strips
+    each part TWICE — once in the comprehension's ``if part.strip()``
+    predicate, and once in the value the comprehension yields. Only the
+    PREDICATE was pinned by a test. Measured 2026-09-02: deleting the
+    value-level ``.strip()`` left the mutant ALIVE across all 55 tests in the
+    three domain-touching test files.
+
+    The live consequence is exact, not hypothetical:
+    ``googleWorkspaceHd: "tekiio.com.ar, tekiio.com"`` — with a space after
+    the comma, which is how a human writes a list in YAML — parses to
+    ``" tekiio.com"`` under that mutant. ``hd`` membership is EXACT equality
+    (never suffix, by design), so every ``tekiio.com`` login is rejected
+    while the boot guard stays quiet (the filtered set is non-empty, so it
+    has nothing to complain about) and the suite stays green. That is
+    precisely the production failure this change exists to fix.
+
+    Tabs and a trailing blank entry are in the value on purpose: they pin
+    that ``.strip()`` (all whitespace) is what runs, not a ``" "``-only
+    replace, and that the blank tail is dropped rather than yielded as ``""``.
+    """
+    monkeypatch.setenv("OIDC_ISSUER", "https://accounts.google.com")
+    monkeypatch.setenv("GOOGLE_WORKSPACE_HD", " tekiio.com.ar ,\ttekiio.com , ")
 
     from mobeats_kb.api.settings import Settings
 

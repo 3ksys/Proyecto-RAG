@@ -66,7 +66,14 @@ named only that one domain.)**
 #### Scenario: hd fuera del set rechaza y el mensaje enumera TODOS los dominios
 - **GIVEN** el set anterior y token con `hd="evil.com"`
 - **WHEN** se llama `verify_token`
-- **THEN** lanza `AuthenticationError` cuyo mensaje contiene `tekiio.com.ar` Y `tekiio.com`
+- **THEN** lanza `AuthenticationError` cuyo mensaje nombra `tekiio.com.ar` Y, de forma
+  INDEPENDIENTE, `tekiio.com` — es decir: `tekiio.com` sigue apareciendo después de borrar del
+  mensaje todas las ocurrencias de `tekiio.com.ar`. La condición ingenua ("el mensaje contiene
+  `tekiio.com.ar` Y contiene `tekiio.com`") NO sirve como criterio normativo y quedó descartada:
+  `tekiio.com` es SUBSTRING de `tekiio.com.ar`, así que la segunda mitad está implicada por la
+  primera y un mensaje que renderice sólo el primer dominio la satisface. Medido el 2026-09-02
+  mutando el mensaje a `self._google_workspace_hds[0]!r`: el test seguía pasando. El solape se
+  conserva a propósito porque el escenario de sufijo de abajo lo necesita
 - _pytest:_ `test_google_hosted_domain_mismatch_message_enumerates_all_configured_domains`
 
 #### Scenario: subdominio de un dominio permitido rechaza (sin match por sufijo)
@@ -109,6 +116,19 @@ no comma-list existed to filter.)**
 - **WHEN** se construye `Settings()`
 - **THEN** construye sin excepción
 - _pytest:_ `test_google_issuer_with_multiple_workspace_hd_domains_is_accepted`
+
+#### Scenario: el espacio alrededor de cada entrada se strippea del VALOR, no solo del predicado
+- **GIVEN** issuer Google y `GOOGLE_WORKSPACE_HD=" tekiio.com.ar ,\ttekiio.com , "`
+- **WHEN** se lee `settings.google_workspace_hds`
+- **THEN** vale exactamente `("tekiio.com.ar", "tekiio.com")` — sin espacios adentro de ninguna
+  entrada y sin la entrada vacía del final. El MUST de arriba dice "stripping whitespace" y no
+  tenía escenario propio: el `.strip()` corre DOS veces (en el predicado que descarta blancos y en
+  el valor que se emite) y solo el predicado estaba pineado. Medido el 2026-09-02: borrar el
+  `.strip()` del VALOR dejaba el mutante vivo contra los 55 tests de los tres archivos que tocan
+  dominios. Consecuencia viva: `"tekiio.com.ar, tekiio.com"` —una coma seguida de espacio, como
+  una persona escribe una lista en YAML— produciría `" tekiio.com"`, y como el membership es
+  igualdad EXACTA, rechazaría todos los logins de `tekiio.com` con la guarda de arranque callada
+- _pytest:_ `test_workspace_hd_entries_are_stripped_of_surrounding_whitespace`
 
 #### Scenario: issuer no-Google con valor vacío arranca normalmente (unchanged)
 - **GIVEN** issuer no-Google y `GOOGLE_WORKSPACE_HD=""`
