@@ -120,14 +120,18 @@ porque agrega capability y no toca migración ni auth". Si se clasifica en silen
 clasificación equivocada es invisible; dicha en voz alta, el usuario la puede vetar antes de que
 cueste.
 
-**En cada checkpoint de fase, agregar una fila a `openspec/metrics/sdd-cycle-times.jsonl`.** El dato
-ya llega solo: `duration_ms`, `subagent_tokens` y `tool_uses` vienen en la notificación del agente
-que terminó. No hay que instrumentar nada, solo escribir la fila. Formato y consulta en
-`openspec/metrics/README.md`.
+**En cada checkpoint de fase, agregar una fila con `task metrics:row -- ...`.** No se tipea el
+JSON a mano. El dato ya llega solo: `duration_ms`, `subagent_tokens` y `tool_uses` vienen en la
+notificación del agente que terminó. Formato y consulta en `openspec/metrics/README.md`.
 
 La fila MUST llevar **modelo y `effort`**. Sin los dos, un ciclo más lento no se puede atribuir al
-modelo, al effort o al trabajo: hubo 82 filas registrando el modelo y ninguna el effort, y el effort
-es el dial más caro de los dos.
+modelo, al effort o al trabajo, y el effort es el dial más caro de los dos.
+
+**El `effort` lo estampa el script, no se declara.** Sale de `$CLAUDE_EFFORT`, con
+`~/.claude/settings.json:effortLevel` como respaldo. Durante mucho tiempo se creyó que no era
+observable —hay 18 filas que lo dicen textualmente— y era falso: un `env | grep` lo refutaba. El
+**modelo** sí hay que declararlo en `--agent "rol (modelo)"`, porque ese no está expuesto en
+ninguna variable ni archivo de configuración.
 
 **La fila la escribe SIEMPRE el orquestador, nunca el agente.** Un agente NO PUEDE ver su propio
 wall clock ni su consumo de tokens: ese dato solo existe en la notificación. Cuando se le pidió que
@@ -136,21 +140,38 @@ filas con `subagent_tokens: 0`. Una autoestimación indistinguible de una medici
 comparación, que es lo único para lo que existe el archivo. **Si no hay medición, la fila va sin
 número y se dice por qué; no se inventa.**
 
-Registrar también **qué palancas estuvieron activas** en el ciclo (`levers` en la fila de tipo
-`cycle`). Sin eso la comparación entre ciclos no es atribuible: se vería que un ciclo tardó menos
-sin poder decir por qué. Palancas vigentes: `1_docker_up`, `2_suite_once`, `3_big_batches`,
-`4_lanes`, `5_group_grande`, `6_scoped_mutation`, `7_design_resolved_before_delegating`.
+Registrar también **qué palancas estuvieron activas** (`--levers`). Sin eso la comparación entre
+ciclos no es atribuible: se vería que un ciclo tardó menos sin poder decir por qué. Palancas
+vigentes: `1_docker_up`, `2_suite_once`, `3_big_batches`, `4_lanes`, `5_group_grande`,
+`6_scoped_mutation`, `7_design_resolved_before_delegating`. El script rechaza cualquier otra, así
+que agregar una palanca nueva obliga a tocar `LEVERS_VIGENTES` y este archivo juntos.
 
 **`7_short_briefs` queda RETIRADA.** Figuraba 0-on / 35-off: nunca se activó, así que su premisa
 nunca se probó, y la evidencia la contradice — las dos mayores ganancias de apply vinieron de
 briefs LARGOS con el diseño resuelto. La reemplaza `7_design_resolved_before_delegating`.
 
-Advertencia honesta, y ahora MEDIDA: esta es una regla pasiva y **está fallando**. Sobre 107
-filas, `levers` aparece en **6** y un `effort` usable en **7**. O sea que en ~94% de las filas la
-comparación entre ciclos NO es atribuible: se ve que un ciclo tardó menos y no se puede decir por
-qué — que es justamente lo único para lo que existe el archivo. Atarla al checkpoint del
-orquestador entre clústeres no alcanzó. **Mientras esos dos campos falten, cualquier afirmación de
-que una palanca funcionó es una impresión, no una medición**, y hay que decirlo así.
+**Esta regla dejó de ser pasiva el 2026-09-02.** Era pasiva y estaba fallando; atarla al
+checkpoint del orquestador no alcanzó. Ahora hay dos cosas que la sostienen sin depender de que
+alguien se acuerde:
+
+- `task metrics:row` **estampa** el effort y **deriva** el wall clock de `--duration-ms`. No
+  existe un flag para pasar el wall clock a mano, así que una autoestimación no puede entrar
+  aunque se quiera.
+- `task ci:validate` corre `metrics.py health --strict`, que **falla** si una fila posterior a la
+  fecha de corte no tiene un effort atribuible. Verificado que corta de verdad, no que esté de
+  adorno.
+
+**El estado actual no se escribe acá: se consulta con `task metrics:health`.** Los dos números que
+estaban en este párrafo se pusieron rancios, que es lo que le pasa a toda medición escrita como
+prosa. Al re-medirlos el 2026-09-02: el de `effort` se reproducía exacto (7 sobre las primeras 107
+filas, con "usable" queriendo decir un valor de `{low,medium,high,xhigh}` y no la cadena
+`"default"`), y el de `levers` **no se reproducía bajo ninguna lectura** — 41 por presencia de la
+clave sobre esas mismas 107, 84 sobre las 150 de hoy, 3 si se restringe a filas de tipo `cycle`.
+Ninguno da 6, y queda como discrepancia sin explicar.
+
+Lo que sigue valiendo, y no depende de ningún número: **mientras esos dos campos falten en una
+fila, cualquier afirmación de que una palanca funcionó es una impresión, no una medición**, y hay
+que decirlo así.
 
 ## Lo que NO se recorta para ganar velocidad
 
