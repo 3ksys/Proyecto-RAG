@@ -557,9 +557,19 @@ archivo): el síntoma señala al recurso de Kubernetes, no a la causa en Secrets
 
 Hasta este cambio, entrar requería que un admin creara la fila y el grant de cada usuario
 (`bootstrap_admin.py` / `POST /users`). Con `SELF_SERVICE_ORG_ID` configurado,
-**cualquier cuenta de Google Workspace del dominio configurado en `googleWorkspaceHd`
-(`tekiio.com.ar` en dev) se auto-aprovisiona en su primer login** como `status='active'`, con un
+**cualquier cuenta de Google Workspace de CUALQUIERA de los dominios listados en
+`googleWorkspaceHd` se auto-aprovisiona en su primer login** como `status='active'`, con un
 grant `scope_type='org'` `role='viewer'` `granted_via='self_service'`.
+
+`googleWorkspaceHd` es una **lista separada por comas** desde
+`multi-domain-workspace-access`, y hoy en dev vale **`"tekiio.com.ar,tekiio.com"`**
+(`charts/mobeats-kb/values-dev.yaml`), con self-service **encendido**
+(`selfServiceOrgId` seteado en el mismo archivo). O sea que la población elegible son **dos
+dominios de Workspace, no uno**. Esta sección es la que declara el radio de impacto del
+auto-aprovisionamiento: leer el valor como un solo dominio subestima la población elegible en
+un dominio entero. **El valor desplegado es la fuente de verdad, no este párrafo** — antes de
+una revisión de accesos, leerlo de `values-dev.yaml` (o del log de arranque del api, que emite
+la lista ya parseada) en vez de asumir el que figura acá.
 
 Esto mueve el control de acceso: **desaprovisionar deja de ser un paso de este repo y pasa a ser
 trabajo de Google Workspace** (deshabilitar la cuenta ahí saca a la persona en su próximo intento

@@ -7,7 +7,7 @@ instantiate adapters.
 B2.4 wires the auth path:
 
     get_idp_token_verifier() -> OIDCAuthAdapter(
-        issuer / jwks_uri / audience / google_workspace_hd from Settings (NOT
+        issuer / jwks_uri / audience / google_workspace_hds from Settings (NOT
         hardcoded),
     )
     get_auth_port() -> whichever validator the middleware uses, chosen by config
@@ -40,7 +40,7 @@ the adapter returned, and clearing ``get_auth_port`` alone does NOT pick up new 
 config — clear ``get_settings`` and the provider as well. A test found this by changing
 ``OIDC_AUDIENCE`` and receiving the previous adapter. See that function's docstring.
 
-The OIDC ``issuer``/``jwks_uri``/``audience``/``google_workspace_hd`` and the
+The OIDC ``issuer``/``jwks_uri``/``audience``/``google_workspace_hds`` and the
 Valkey ``redis_url`` come from :class:`Settings` (environment / ConfigMap /
 Secret) — the canonical audience ``mobeats-backend`` is the default,
 overridable per environment with zero code change (Keycloak local → Google
@@ -190,7 +190,7 @@ def get_idp_token_verifier() -> AuthPort:
         issuer=settings.oidc_issuers,
         audience=settings.oidc_audience,
         jwks_uri=settings.oidc_jwks_uri,
-        google_workspace_hd=settings.google_workspace_hd,
+        google_workspace_hds=settings.google_workspace_hds,
         jwks_cache_ttl=settings.oidc_jwks_cache_ttl,
     )
 

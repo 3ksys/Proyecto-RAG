@@ -16,9 +16,12 @@ tests written FIRST:
 - identity-authz-and-areas §5 (Google as IdP, S2): ``jti`` retired as a
   required claim (defaults to ``""``); ``iss`` accepts BOTH
   ``accounts.google.com`` and ``https://accounts.google.com``; ``require_iat``
-  is now mandatory; ``email_verified`` must be true; ``hd`` must equal the
-  configured ``google_workspace_hd``. All verifiable with hand-built payloads
-  — no Google credential needed.
+  is now mandatory; ``email_verified`` must be true; ``hd`` must equal
+  EXACTLY one member of the configured Workspace domain SET
+  (``google_workspace_hds``, plural — multi-domain-workspace-access widened
+  this from equality against ONE domain; never a suffix, prefix or wildcard
+  match, which on domains is an authentication bypass). All verifiable with
+  hand-built payloads — no Google credential needed.
 
 Tests use ``make_jwt_token`` (forges valid AND malicious tokens) + a controllable
 JWKS served via ``pytest-httpx`` (no real network, no Keycloak, no Google).
@@ -61,9 +64,18 @@ DEFAULT_KID = "test-key"
 # contract (`issuer: str | tuple[str, ...]`).
 ISSUER_BARE = "accounts.google.com"
 ISSUER_HTTPS = "https://accounts.google.com"
-# The configured Workspace domain every adapter fixture in this file checks
-# `hd` against (identity-authz-and-areas §5).
+# The single Workspace domain the MODULE-LEVEL `adapter` fixture checks `hd`
+# against (identity-authz-and-areas §5), wired in as a ONE-element tuple since
+# the constructor takes the plural `google_workspace_hds`. NOT every fixture in
+# this file: the multi-domain tests below build their own adapter from
+# `GOOGLE_WORKSPACE_HDS`, and `test_no_hd_claim_accepted_when_google_workspace_
+# hd_is_unconfigured` builds one from `()`.
 GOOGLE_WORKSPACE_HD = "mobeats.io"
+# Multi-domain set (multi-domain-workspace-access): one org, two real Google
+# Workspace domains — used ONLY by the dedicated multi-domain tests below, a
+# SEPARATE adapter instance from the module-level `adapter` fixture (which
+# stays wired to the single-domain `GOOGLE_WORKSPACE_HD` constant above).
+GOOGLE_WORKSPACE_HDS = ("tekiio.com.ar", "tekiio.com")
 
 
 # --------------------------------------------------------------------------- #
@@ -142,7 +154,7 @@ def adapter() -> OIDCAuthAdapter:
         issuer=ISSUER,
         audience=AUDIENCE,
         jwks_uri=JWKS_URI,
-        google_workspace_hd=GOOGLE_WORKSPACE_HD,
+        google_workspace_hds=(GOOGLE_WORKSPACE_HD,),
     )
 
 
@@ -754,7 +766,7 @@ async def test_google_issuer_accepts_bare_and_https_forms(
         issuer=(ISSUER_BARE, ISSUER_HTTPS),
         audience=AUDIENCE,
         jwks_uri=JWKS_URI,
-        google_workspace_hd=GOOGLE_WORKSPACE_HD,
+        google_workspace_hds=(GOOGLE_WORKSPACE_HD,),
     )
 
     bare_token = make_jwt_token(_valid_claims(iss=ISSUER_BARE))
@@ -847,7 +859,7 @@ async def test_no_hd_claim_accepted_when_google_workspace_hd_is_unconfigured(
     make_jwt_token: Callable[..., str],
     serve_jwks: Callable[..., None],
 ) -> None:
-    """Orchestrator correction (2026-08-24): an EMPTY ``google_workspace_hd``
+    """Orchestrator correction (2026-08-24): an EMPTY ``google_workspace_hds``
     means "no Workspace domain to check" — the truthful state for Keycloak and
     Cognito, NEITHER of which ever emits ``hd`` at all. A token with no ``hd``
     claim MUST verify normally against an adapter configured with an empty
@@ -863,7 +875,10 @@ async def test_no_hd_claim_accepted_when_google_workspace_hd_is_unconfigured(
 
     NAMED MUTATION (paired with the ``Settings`` mutation in the settings
     test file): making ``_require_workspace_domain`` skip UNCONDITIONALLY
-    (ignoring ``self._google_workspace_hd`` entirely) would make THIS test
+    (ignoring ``self._google_workspace_hds`` entirely — note the plural: the
+    attribute is a tuple, and the singular name this instruction used to give
+    does not exist, so the mutation was not reproducible as written) would
+    make THIS test
     stay green for the wrong reason but turn
     ``test_google_personal_account_with_no_hd_claim_rejected_with_workspace_message``
     and ``test_google_hosted_domain_mismatch_rejected`` from RED to
@@ -875,7 +890,7 @@ async def test_no_hd_claim_accepted_when_google_workspace_hd_is_unconfigured(
         issuer=ISSUER,
         audience=AUDIENCE,
         jwks_uri=JWKS_URI,
-        google_workspace_hd="",  # explicitly unconfigured — Keycloak/Cognito shape
+        google_workspace_hds=(),  # explicitly unconfigured — Keycloak/Cognito shape
     )
     claims = _valid_claims()
     del claims["hd"]
@@ -884,6 +899,114 @@ async def test_no_hd_claim_accepted_when_google_workspace_hd_is_unconfigured(
     resolved = await no_domain_adapter.verify_token(token)
 
     assert resolved.sub == "user-123"
+
+
+async def test_google_hosted_domain_accepted_for_any_configured_domain(
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """spec oidc-jwks-validation §claims-custom-decodificados:
+    'hd que coincide con CUALQUIER dominio configurado es aceptado'.
+
+    (multi-domain-workspace-access): one org, two Workspace domains
+    (``tekiio.com.ar`` and ``tekiio.com``) — a token from EITHER configured
+    domain must pass, not just the first one in the tuple. An equality check
+    against a single domain (the pre-multi-domain shape) would reject this.
+    """
+    serve_jwks()
+    multi_domain_adapter = OIDCAuthAdapter(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        jwks_uri=JWKS_URI,
+        google_workspace_hds=GOOGLE_WORKSPACE_HDS,
+    )
+    token = make_jwt_token(_valid_claims(hd="tekiio.com"))
+
+    claims = await multi_domain_adapter.verify_token(token)
+
+    assert claims.sub == "user-123"
+
+
+async def test_google_hosted_domain_mismatch_message_enumerates_all_configured_domains(
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """The rejection message MUST name EVERY configured domain, not just one.
+
+    (multi-domain-workspace-access): with more than one domain configured, an
+    operator reading a message naming only ONE cannot tell whether the
+    token's domain was allowed under a DIFFERENT configured entry — the
+    message is the only place the `hd` value is recorded at all
+    (`api/error_handlers.py:146`).
+    """
+    serve_jwks()
+    multi_domain_adapter = OIDCAuthAdapter(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        jwks_uri=JWKS_URI,
+        google_workspace_hds=GOOGLE_WORKSPACE_HDS,
+    )
+    token = make_jwt_token(_valid_claims(hd="evil.com"))
+
+    with pytest.raises(AuthenticationError) as exc_info:
+        await multi_domain_adapter.verify_token(token)
+
+    message = str(exc_info.value)
+    assert "tekiio.com.ar" in message
+    # `tekiio.com` is a SUBSTRING of `tekiio.com.ar`, so a bare
+    # `assert "tekiio.com" in message` is ENTAILED by the assertion above and
+    # adds ZERO constraint: it holds for a message rendering only the FIRST
+    # domain — i.e. the pre-multi-domain, single-domain wording this test
+    # exists to reject — leaving the test unable to fail for the property in
+    # its own name. Measured 2026-09-02: mutating the message to interpolate
+    # `self._google_workspace_hds[0]!r` left this test PASSING.
+    #
+    # Deleting every occurrence of the longer domain first is what makes the
+    # shorter domain's presence INDEPENDENT evidence. Done by string surgery
+    # rather than by choosing two non-overlapping domains because the overlap
+    # is LOAD-BEARING elsewhere: `test_google_hosted_domain_subdomain_not_
+    # matched_by_suffix` below needs `tekiio.com` inside
+    # `GOOGLE_WORKSPACE_HDS` so that `"sub.tekiio.com".endswith(...)` exposes
+    # an `endswith` mutant. Removing it from the shared constant would trade
+    # one vacuous test for another.
+    #
+    # Format-independent on purpose: this holds for the current tuple-`repr`
+    # rendering and for any comma-joined rewrite of the message.
+    residual = message.replace("tekiio.com.ar", "")
+    assert "tekiio.com" in residual, (
+        "the rejection message MUST enumerate EVERY configured domain; a "
+        "message naming only the first domain would leave no independent "
+        f"occurrence of 'tekiio.com'. residual={residual!r}"
+    )
+
+
+async def test_google_hosted_domain_subdomain_not_matched_by_suffix(
+    make_jwt_token: Callable[..., str],
+    serve_jwks: Callable[..., None],
+) -> None:
+    """A subdomain of a configured domain MUST NOT be accepted by suffix match.
+
+    (multi-domain-workspace-access): membership MUST be EXACT equality
+    against the enumerated set — never suffix, prefix, or wildcard. Suffix
+    matching on domains is an authentication bypass.
+
+    NAMED MUTATION: rewriting the membership check as
+    ``any(hd.endswith(domain) for domain in ...)`` MUST turn this test from
+    RED to pass-when-it-shouldn't — this is the test that catches that
+    specific regression; the module docstring's own principle (a widened
+    trust boundary must be bought for something) is what it enforces.
+    """
+    serve_jwks()
+    multi_domain_adapter = OIDCAuthAdapter(
+        issuer=ISSUER,
+        audience=AUDIENCE,
+        jwks_uri=JWKS_URI,
+        google_workspace_hds=GOOGLE_WORKSPACE_HDS,
+    )
+    token = make_jwt_token(_valid_claims(hd="sub.tekiio.com"))
+
+    with pytest.raises(AuthenticationError):
+        await multi_domain_adapter.verify_token(token)
 
 
 # --- defensive parsing of custom claim SHAPE (closes R4, consumer side) ------ #
@@ -1027,7 +1150,7 @@ async def test_injected_http_client_is_used_for_jwks(
             issuer=ISSUER,
             audience=AUDIENCE,
             jwks_uri=JWKS_URI,
-            google_workspace_hd=GOOGLE_WORKSPACE_HD,
+            google_workspace_hds=(GOOGLE_WORKSPACE_HD,),
             http_client=client,
         )
         claims = await adapter.verify_token(make_jwt_token(_valid_claims()))

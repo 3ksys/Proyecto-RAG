@@ -82,8 +82,19 @@ class Settings(BaseSettings):
     oidc_jwks_cache_ttl: int = 3600
 
     # --- Google Workspace domain check (identity-authz-and-areas §5) -------- #
-    # Consumed by OIDCAuthAdapter._require_workspace_domain: an ID token's `hd`
-    # claim MUST equal this value — but ONLY when this setting is non-empty.
+    # OPERATOR surface (env `GOOGLE_WORKSPACE_HD`), and since
+    # multi-domain-workspace-access a COMMA-SEPARATED list. Code MUST NOT read
+    # this raw string: the value every consumer reads is the FILTERED tuple
+    # `google_workspace_hds` right below (comma-split, stripped, blanks
+    # dropped). OIDCAuthAdapter._require_workspace_domain requires an ID
+    # token's `hd` to equal EXACTLY one member of that tuple — but ONLY when
+    # the tuple is non-empty. "Non-empty" always means the FILTERED tuple,
+    # never this string: `" , , "` is truthy here and empty there, and
+    # treating it as configured is exactly the fail-open
+    # `_require_google_workspace_hd_when_google_is_the_issuer` below exists to
+    # prevent. `if not settings.google_workspace_hd:` type-checks clean and is
+    # the wrong check — nothing but this comment stands between the next
+    # consumer and that mistake.
     # UNRESOLVED at design time ("Dominio de Workspace para el check de `hd`:
     # valor exacto a configurar", design.md §11); empty by default on purpose
     # (orchestrator correction, 2026-08-24): Keycloak (local) and Cognito
@@ -98,6 +109,43 @@ class Settings(BaseSettings):
     # boot in the first place. Filled in when the Google Cloud project lands
     # (tasks.md 4.5).
     google_workspace_hd: str = ""
+
+    @property
+    def google_workspace_hds(self) -> tuple[str, ...]:
+        """The set of Workspace domains an ID token's ``hd`` claim may match.
+
+        (multi-domain-workspace-access): ``google_workspace_hd`` accepts a
+        comma-separated list so ONE organization spanning multiple Google
+        Workspace domains (e.g. a ``.com`` and a ``.com.ar`` variant) can log
+        in without a schema change — there is exactly one org here, just more
+        than one domain name for it.
+
+        NOT the same shape as ``oidc_issuers`` below despite looking similar
+        (a ``str`` field plus a derived tuple property): that property is a
+        CLOSED, hardcoded expansion of exactly two known Google `iss`
+        spellings and parses no operator input at all. This one parses OPEN,
+        operator-supplied configuration, so it has real blank-filtering to
+        get right — bare ``"".split(",")`` returns ``['']``, a one-element
+        list holding a blank string, which is truthy. Any caller that tests
+        the RAW split for truthiness (instead of the filtered result) would
+        treat a comma/whitespace-only value as "configured", silently
+        recreating the fail-open state
+        ``_require_google_workspace_hd_when_google_is_the_issuer`` below
+        exists to prevent. Hence: split on commas, strip each part, drop
+        blanks — every emptiness check downstream MUST test THIS filtered
+        tuple, never the raw string. There are two such checks today, and they
+        are named rather than numbered on purpose: the first version of this
+        docstring pointed at a LINE NUMBER, and the same commit that wrote it
+        inserted ~26 lines above the target — so the reference was already
+        wrong the moment it was committed, and it has moved twice since. A
+        line number is stale as soon as anything is inserted; a name is not.
+        The
+        two are ``_require_google_workspace_hd_when_google_is_the_issuer`` and
+        ``_require_coherent_self_service_provisioning``, both
+        ``@model_validator(mode="after")`` methods below. Neither of them is
+        "this validator": this is a ``@property`` and validates nothing.
+        """
+        return tuple(part.strip() for part in self.google_workspace_hd.split(",") if part.strip())
 
     # --- Self-service auto-provisioning (self-service-tekiio-provisioning D1) #
     # Feature gate. Empty means "off" and reproduces today's `CODE_UNKNOWN_USER`
@@ -871,9 +919,15 @@ class Settings(BaseSettings):
         instead.)
 
         ``OIDCAuthAdapter._require_workspace_domain`` SKIPS its own ``hd``
-        check entirely when ``google_workspace_hd`` is empty (correct for
-        Keycloak/Cognito, which never emit ``hd`` at all — see that method's
-        own docstring). That skip is safe ONLY because THIS validator makes
+        check entirely when the FILTERED ``google_workspace_hds`` tuple is
+        empty (correct for Keycloak/Cognito, which never emit ``hd`` at all —
+        see that method's own docstring). The condition below is therefore
+        ``not self.google_workspace_hds`` and NOT
+        ``not self.google_workspace_hd``: the raw string ``" , , "`` is truthy
+        while the filtered tuple is empty, so gating on the raw string would
+        reinstate the exact fail-open this validator exists to close — and it
+        type-checks clean, so no gate would catch the substitution.
+        That skip is safe ONLY because THIS validator makes
         the dangerous combination — a real Google deployment with no domain
         configured — impossible to start in the first place. Without this
         gate, an operator who points ``OIDC_ISSUER`` at Google but forgets
@@ -890,12 +944,17 @@ class Settings(BaseSettings):
         simply never match, so they are unaffected without needing to be
         named here.
         """
-        if "accounts.google.com" in self.oidc_issuer and not self.google_workspace_hd.strip():
+        if "accounts.google.com" in self.oidc_issuer and not self.google_workspace_hds:
             raise ValueError(
-                "GOOGLE_WORKSPACE_HD must be set to a non-empty Workspace domain when "
-                "OIDC_ISSUER is Google (contains 'accounts.google.com'). Without it, "
-                "OIDCAuthAdapter would accept ANY Google account, Workspace or personal — "
-                "the hd check it enforces is skipped precisely when this value is empty. "
+                "GOOGLE_WORKSPACE_HD must name at least ONE Workspace domain when "
+                "OIDC_ISSUER is Google (contains 'accounts.google.com'). It is a "
+                "COMMA-SEPARATED list, read through the filtered "
+                "Settings.google_workspace_hds tuple (split on commas, each entry "
+                "stripped, blanks dropped) — so a value holding only commas and/or "
+                "whitespace counts as UNSET here even though it is a non-empty "
+                "string. Without at least one domain, OIDCAuthAdapter would accept "
+                "ANY Google account, Workspace or personal — the hd check it enforces "
+                "is skipped precisely when that FILTERED tuple is empty. "
                 "See design.md §5 and infrastructure/adapters/auth/oidc_adapter.py "
                 "(_require_workspace_domain)."
             )
@@ -917,11 +976,13 @@ class Settings(BaseSettings):
         - it parses as a UUID: ``users.org_id`` is a FK to ``orgs(id)``, so a
           malformed value would fail the provisioning INSERT at the FIRST
           self-service login, not at boot.
-        - ``google_workspace_hd`` is non-empty: the entire security premise of
-          self-service is the ``hd`` check, which
-          ``OIDCAuthAdapter._require_workspace_domain`` SKIPS entirely when this
-          is empty — self-service with the check skipped would provision ANY
-          Google account, Workspace or personal.
+        - the FILTERED ``google_workspace_hds`` tuple is non-empty: the entire
+          security premise of self-service is the ``hd`` check, which
+          ``OIDCAuthAdapter._require_workspace_domain`` SKIPS entirely when
+          that tuple is empty — self-service with the check skipped would
+          provision ANY Google account, Workspace or personal. Read from the
+          tuple, never from the raw ``google_workspace_hd`` string: ``" , , "``
+          is truthy as a string and empty as a domain set.
         - ``oidc_issuer`` names Google (``"accounts.google.com" in oidc_issuer``):
           Keycloak/Cognito never emit ``hd`` at all, so self-service can never be
           safe there. Declared limitation: no self-service in local dev.
@@ -946,7 +1007,38 @@ class Settings(BaseSettings):
                 "provisioning INSERT at the FIRST self-service login, not at boot."
             ) from exc
 
-        if not self.google_workspace_hd.strip():
+        # Not a live fail-open. The mechanism below was RE-DERIVED from the code
+        # during review (multi-domain-workspace-access): the first version of
+        # this comment described a control flow that does not exist, and this
+        # comment exists precisely so a future reader can re-verify WITHOUT
+        # re-deriving, so the wrong mechanism was worse than no mechanism.
+        #
+        # What actually holds: pydantic runs `model_validator`s in declaration
+        # order, so `_require_google_workspace_hd_when_google_is_the_issuer`
+        # above always runs first, and it raises exactly when the issuer IS
+        # Google AND the filtered domain set is empty. Reaching this line
+        # therefore means NOT(Google AND empty) — the issuer isn't Google, OR
+        # the set is already non-empty.
+        #
+        # So this clause can never fire on the Google path. On a NON-Google
+        # issuer it CAN, and it does: measured 2026-09-02, a valid
+        # SELF_SERVICE_ORG_ID + `GOOGLE_WORKSPACE_HD=" , , "` + the Keycloak
+        # issuer raises HERE (`IDENTITY_DATABASE_URL` must also be set, or
+        # `_require_identity_database_url` fires earlier and hides it). There
+        # is no `return` between this line and the issuer clause below: that
+        # clause sits AFTER this one and RAISES rather than returns, so it
+        # cannot pre-empt this one. The safety conclusion is unchanged — both
+        # clauses refuse to boot, and self-service on a non-Google issuer is
+        # refused either way — only the diagnostic order differs: the operator
+        # is told about GOOGLE_WORKSPACE_HD before being told about
+        # OIDC_ISSUER, which is the less specific of the two causes.
+        #
+        # Testing the FILTERED tuple here instead of the raw string is what
+        # keeps this guard correct on its own terms if a future edit reorders
+        # the validators or drops the issuer condition above — see
+        # `google_workspace_hds`'s docstring for why raw-string truthiness is
+        # the wrong check.
+        if not self.google_workspace_hds:
             raise ValueError(
                 "SELF_SERVICE_ORG_ID requires GOOGLE_WORKSPACE_HD to be set: the "
                 "entire security premise of self-service provisioning is the `hd` "

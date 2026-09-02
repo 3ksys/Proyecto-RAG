@@ -248,7 +248,7 @@ def _build_real_auth_adapter() -> Any:
         issuer=_ISSUER,
         audience=_AUDIENCE,
         jwks_uri=_JWKS_URI,
-        google_workspace_hd=_GOOGLE_WORKSPACE_HD,
+        google_workspace_hds=(_GOOGLE_WORKSPACE_HD,),
     )
 
 

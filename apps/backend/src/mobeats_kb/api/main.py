@@ -13,6 +13,7 @@ B3.1 changes (Fase 2):
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
@@ -133,6 +134,21 @@ app.add_middleware(
 # o de arranque. Ver design D3 y api/logging_config.py para la asimetría con
 # el worker (que configura logging en `_worker_startup`, no a nivel de módulo).
 configure_logging(_settings.log_level)
+
+# RESIL-002 (multi-domain-workspace-access): la frontera de autenticación
+# efectiva es la tupla PARSEADA, no el string del ConfigMap, y la guarda de
+# arranque de `Settings` se dispara SOLO con el conjunto vacío — cualquier
+# valor mal formado pero no vacío (separado por espacios, una secuencia YAML,
+# un typo en uno de dos dominios) arranca sano y rechaza logins con el motivo
+# únicamente acá. Emitirla una vez al arrancar es la única confirmación de que
+# se parseó lo que el operador quiso escribir, y en dev no hay otra vía
+# (signoz/observability/otelCollector en `false`, API server privado tras el
+# túnel SSM, el job de logs read-only vuelca el worker). No es material
+# sensible: son nombres de dominio públicos, no credenciales.
+logging.getLogger(__name__).info(
+    "effective Google Workspace domain set for the `hd` check: %r",
+    _settings.google_workspace_hds,
+)
 
 # Bootstrap OTel (B7 F1 — no-op si OTEL_ENABLED=false).
 # Debe ir DESPUÉS de add_middleware(CORS) y ANTES de register_exception_handlers/include_router

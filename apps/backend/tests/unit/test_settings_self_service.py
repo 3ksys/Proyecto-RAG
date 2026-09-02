@@ -60,8 +60,11 @@ def test_self_service_requires_a_configured_workspace_hd(monkeypatch: pytest.Mon
     """Without ``hd``, the crypto layer's own domain check is a no-op (design D1).
 
     ``OIDCAuthAdapter._require_workspace_domain`` SKIPS its ``hd`` check
-    entirely when ``google_workspace_hd`` is empty — self-service with that
-    check skipped would provision ANY Google account, Workspace or personal.
+    entirely when the FILTERED ``Settings.google_workspace_hds`` tuple is
+    empty — self-service with that check skipped would provision ANY Google
+    account, Workspace or personal. The gate reads that tuple, never the raw
+    ``google_workspace_hd`` string: a comma/whitespace-only value is truthy as
+    a string and empty as a domain set (multi-domain-workspace-access).
     """
     monkeypatch.setenv("SELF_SERVICE_ORG_ID", _VALID_ORG_ID)
     monkeypatch.delenv("GOOGLE_WORKSPACE_HD", raising=False)

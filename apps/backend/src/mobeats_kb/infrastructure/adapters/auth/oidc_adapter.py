@@ -49,14 +49,17 @@ Security invariants — NON-NEGOTIABLE (design §2.2, R1 + R-new3):
    HERE, at the crypto layer, closes the gap one layer earlier — the identity
    adapter's own guard stays as defence-in-depth, not removed.
 6. ``email_verified`` MUST be truthy (unconditional — both Keycloak and
-   Cognito already emit it). ``hd`` MUST equal the configured Workspace
-   domain (``google_workspace_hd``) ONLY WHEN that setting is non-empty —
-   Google-specific defense in depth so a personal (non-Workspace) Google
-   account cannot even attempt the ``identity-provisioning`` email lookup.
-   An empty ``google_workspace_hd`` skips the ``hd`` check entirely (neither
-   Keycloak nor Cognito ever emits ``hd``); ``Settings`` refuses to boot with
-   a Google issuer and an empty domain, so the skip is never reachable in the
-   one deployment where it would matter.
+   Cognito already emit it). ``hd`` MUST EXACTLY match one member of the
+   configured Workspace domain set (``google_workspace_hds``, plural — a
+   single org can span more than one Google Workspace domain) ONLY WHEN that
+   set is non-empty — never by suffix, prefix, or wildcard (a domain-suffix
+   match is a classic authentication bypass). Google-specific defense in
+   depth so a personal (non-Workspace) Google account cannot even attempt the
+   ``identity-provisioning`` email lookup. An empty ``google_workspace_hds``
+   skips the ``hd`` check entirely (neither Keycloak nor Cognito ever emits
+   ``hd``); ``Settings`` refuses to boot with a Google issuer and an empty
+   domain set, so the skip is never reachable in the one deployment where it
+   would matter.
 7. Custom claims (``org_id``/``project_ids``/``roles_json``) parsed DEFENSIVELY
    into ``Claims``: any malformation (bad JSON, wrong shape, non-string values)
    → ``AuthenticationError`` (401), NEVER an unhandled exception (500).
@@ -121,16 +124,16 @@ class OIDCAuthAdapter(AuthPort):
 
     OIDC-agnostic on ``issuer``/``audience``/``jwks_uri``: swapping Keycloak
     (local) → Google (AWS/production, identity-authz-and-areas S2) changes
-    only those values plus ``google_workspace_hd`` — zero code (design §0,
+    only those values plus ``google_workspace_hds`` — zero code (design §0,
     §5, §7 S2, R6).
 
     ``email_verified`` enforcement is unconditional — both Keycloak and
     Cognito already emit it, so it costs nothing and rejects a real gap
-    everywhere. ``hd`` enforcement is CONDITIONAL on ``google_workspace_hd``
+    everywhere. ``hd`` enforcement is CONDITIONAL on ``google_workspace_hds``
     being configured (see ``_require_workspace_domain``'s own docstring for
     the full reasoning): empty means "no Workspace domain to check" (the
     truthful Keycloak/Cognito state, neither ever emits ``hd``), and
-    ``Settings`` refuses to boot with a Google issuer and an empty domain —
+    ``Settings`` refuses to boot with a Google issuer and an empty domain set —
     so the check is never silently absent in the one deployment where it
     matters.
     """
@@ -140,14 +143,14 @@ class OIDCAuthAdapter(AuthPort):
         issuer: str | tuple[str, ...],
         audience: str,
         jwks_uri: str,
-        google_workspace_hd: str,
+        google_workspace_hds: tuple[str, ...],
         jwks_cache_ttl: int = 3600,
         http_client: httpx.AsyncClient | None = None,
     ) -> None:
         self._issuer = issuer
         self._audience = audience
         self._jwks_uri = jwks_uri
-        self._google_workspace_hd = google_workspace_hd
+        self._google_workspace_hds = google_workspace_hds
         self._jwks_cache_ttl = jwks_cache_ttl
         self._http_client = http_client
         # kid → JWK dict. Empty until the first fetch.
@@ -411,31 +414,41 @@ class OIDCAuthAdapter(AuthPort):
             )
 
     def _require_workspace_domain(self, payload: dict[str, Any]) -> None:
-        """``hd`` MUST equal ``google_workspace_hd`` — ONLY when configured.
+        """``hd`` MUST EXACTLY match ONE member of ``google_workspace_hds``.
 
-        (Orchestrator correction, 2026-08-24, resolving the contradiction the
-        prior revision of this file flagged rather than worked around.)
+        (multi-domain-workspace-access): rewritten from a single-string
+        equality check to EXACT membership in an enumerated set — a real
+        Tekiio Workspace login was rejected because the account's `hd`
+        (``tekiio.com``) did not equal the ONE domain then configured
+        (``tekiio.com.ar``), even though both domains belong to the SAME
+        organization. Membership is ALWAYS exact — never suffix, prefix, or
+        wildcard: a domain-suffix match (``hd.endswith(domain)``) is a
+        classic authentication bypass and would let an attacker-controlled
+        ``evil-tekiio.com`` or an unrelated tenant's ``sub.tekiio.com``
+        through. Widening the trust boundary must be bought for something;
+        suffix matching buys nothing this change's motivation requires.
 
-        When ``google_workspace_hd`` is EMPTY this check is a no-op — an
-        empty setting means "no Workspace domain configured", the truthful
+        When ``google_workspace_hds`` is EMPTY this check is a no-op — an
+        empty set means "no Workspace domain configured", the truthful
         state for Keycloak (local) and Cognito (still live in some
         environments during the S1->S2 transition): NEITHER emits ``hd`` at
-        all, so comparing against ``""`` would reject every token from those
-        IdPs, and the resulting message ("account is not part of the ''
-        Workspace domain") would be nonsense to whoever reads it — those IdPs
-        were never Workspace-scoped restrictions in the first place; their
-        own client configuration is what restricts who can log in.
+        all, so rejecting on it would reject every token from those IdPs,
+        and the resulting message would be nonsense to whoever reads it —
+        those IdPs were never Workspace-scoped restrictions in the first
+        place; their own client configuration is what restricts who can log
+        in.
 
         This is NOT a silent hole: ``Settings`` (``api/settings.py``) refuses
-        to start when ``oidc_issuer`` names Google and ``google_workspace_hd``
-        is empty (``_require_google_workspace_hd_when_google_is_the_issuer``).
-        So the ONE environment where skipping this check would matter — a
-        real Google-issuer deployment with no domain configured — is
-        unstartable before it can ever call ``verify_token``. Skipping here is
-        correct specifically BECAUSE the dangerous case is closed one layer
-        up, at boot, not despite it.
+        to start when ``oidc_issuer`` names Google and the FILTERED
+        ``google_workspace_hds`` is empty
+        (``_require_google_workspace_hd_when_google_is_the_issuer``). So the
+        ONE environment where skipping this check would matter — a real
+        Google-issuer deployment with no domain configured — is unstartable
+        before it can ever call ``verify_token``. Skipping here is correct
+        specifically BECAUSE the dangerous case is closed one layer up, at
+        boot, not despite it.
 
-        When ``google_workspace_hd`` IS configured (the real Google
+        When ``google_workspace_hds`` IS configured (the real Google
         deployment), the checks below are unconditional: Google emits ``hd``
         ONLY for accounts that belong to a Workspace domain — a personal
         ``@gmail.com`` account carries NO ``hd`` claim at all. That absence
@@ -443,21 +456,25 @@ class OIDCAuthAdapter(AuthPort):
         rejection, not a malformed or missing standard claim — so the message
         names the real cause instead of "missing required claim" (which would
         send whoever reads the log looking for a broken token, not a personal
-        account).
+        account). Either rejection message enumerates EVERY configured
+        domain, never just one: with more than one domain configured, naming
+        only one would leave an operator unable to tell whether the token's
+        ``hd`` was allowed under a DIFFERENT configured entry.
         """
-        if not self._google_workspace_hd:
+        if not self._google_workspace_hds:
             return
         hd = payload.get("hd")
         if not hd:
             raise AuthenticationError(
-                f"account is not part of the {self._google_workspace_hd!r} Workspace "
-                "domain — the token carries no 'hd' claim at all, which is how "
-                "Google marks a personal (non-Workspace) account, not a malformed token"
+                "account is not part of any of the configured Workspace domains "
+                f"{self._google_workspace_hds!r} — the token carries no 'hd' claim "
+                "at all, which is how Google marks a personal (non-Workspace) "
+                "account, not a malformed token"
             )
-        if hd != self._google_workspace_hd:
+        if hd not in self._google_workspace_hds:
             raise AuthenticationError(
-                f"account is not part of the {self._google_workspace_hd!r} Workspace "
-                f"domain (token hd={hd!r})"
+                "account is not part of any of the configured Workspace domains "
+                f"{self._google_workspace_hds!r} (token hd={hd!r})"
             )
 
     @staticmethod

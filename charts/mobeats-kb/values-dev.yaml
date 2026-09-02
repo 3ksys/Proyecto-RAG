@@ -90,9 +90,21 @@ auth:
   audience: "965524254735-1tc0qpmen7imc3d97ed5epe5vl6480o2.apps.googleusercontent.com"
   # CONFIRMADO por el cliente (2026-08-26). El candidato "mobeats.io" que figuraba acá era
   # INCORRECTO: la plantilla que entra es la de Tekiio, así que el dominio es el de Tekiio.
-  # Este valor es la frontera que impide que cualquier cuenta de Google entre al KB, y
-  # Google lo devuelve en el claim `hd` — verificado en un login real contra el client.
-  googleWorkspaceHd: "tekiio.com.ar"
+  # Este valor es la frontera que impide que cualquier cuenta de Google entre al KB.
+  # multi-domain-workspace-access: una cuenta real de tekiio.com fue rechazada porque solo
+  # "tekiio.com.ar" estaba configurado — mismo cliente, misma org, un segundo dominio de
+  # Workspace. Desde ese cambio esto ya NO es "lo que Google devuelve en el claim `hd`":
+  # es una LISTA separada por comas de dominios aceptados, un string que Google nunca
+  # emite. Settings.google_workspace_hds la parsea, filtra blancos, y exige membership
+  # exacto contra cada entrada (nunca por sufijo); el `hd` de un token es UNA de ellas.
+  # OJO con el estado de verificación, porque NO es igual para las dos entradas:
+  # "tekiio.com.ar" tiene un login real exitoso; "tekiio.com" solo tiene un RECHAZO real
+  # observado — es el que motivó este cambio y su admisión sigue SIN verificar en dev.
+  # El paso que la verifica está en `openspec/changes/multi-domain-workspace-access/
+  # deploy-verification.md`, y hasta que corra, "andaba antes" es lo único probado.
+  # Formato completo, los dos modos de falla silenciosos, y el log de arranque que los
+  # detecta: `charts/mobeats-kb/templates/configmaps.yaml` (GOOGLE_WORKSPACE_HD).
+  googleWorkspaceHd: "tekiio.com.ar,tekiio.com"
   # Endpoint de intercambio de código. Configuración y NO un valor hardcodeado (design D10):
   # hardcodear Google dejaría el dev local con Keycloak sin camino por este flujo y forzaría
   # un SEGUNDO validador de tokens vivo en local, que es lo que D6 prohíbe.

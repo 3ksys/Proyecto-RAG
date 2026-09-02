@@ -6,6 +6,7 @@
 | Fecha | 2026-08-24 |
 | Autores | Equipo Mobeats |
 | Supersede | ADR-002 (revocación de JWT: blacklist Redis + tokens de vida corta) |
+| Enmendado por | `multi-domain-workspace-access` (2026-09-02) — SÓLO la cláusula de `hd`, que pasa de un dominio único a membership exacto contra una lista. Ver la nota en §Decisión. El resto del ADR sigue vigente. |
 
 ## Estado: Decidido
 
@@ -70,6 +71,19 @@ de "cerrar la sesión en el IdP" al que redirigir — Google no expone esa opera
     cuenta de este Workspace"), no un genérico "claim faltante" — confundir las dos cosas manda a
     quien lee el log a depurar un token roto en vez de notar que alguien probó con su cuenta
     personal.
+
+    > **2026-09-02 (`multi-domain-workspace-access`):** la cláusula de `hd` de arriba quedó
+    > **AMPLIADA, no revocada**, y se conserva tal como se decidió a propósito: un ADR es el
+    > registro de qué se decidió y cuándo, y reescribirlo destruiría ese registro. El texto
+    > original —"`hd` MUST igualar el dominio de Workspace configurado"— era correcto en su
+    > momento: había exactamente un dominio. Hoy `GOOGLE_WORKSPACE_HD` es una **lista separada
+    > por comas** y el contrato vigente es **membership exacto** contra el conjunto filtrado
+    > `Settings.google_workspace_hds`: `hd` MUST igualar EXACTAMENTE UNO de los dominios
+    > configurados —nunca por sufijo, subdominio ni wildcard, que en dominios es un bypass de
+    > autenticación— y el mensaje de rechazo enumera TODOS los configurados. El resto de la
+    > cláusula (`email_verified`, y el tratamiento de la AUSENCIA de `hd`) sigue vigente sin
+    > cambios. Un segundo dominio de Workspace **no** está fuera de contrato. Spec normativa
+    > vigente: `openspec/changes/multi-domain-workspace-access/specs/oidc-jwks-validation/spec.md`.
 - **Logout pasa a ser client-side only.** El frontend descarta el token/sesión local; no hay una
   llamada de revocación server-side que el botón de logout del usuario dispare. La revocación
   server-side sigue existiendo, pero como acción de **administrador** (`status`/

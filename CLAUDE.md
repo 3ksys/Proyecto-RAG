@@ -50,11 +50,20 @@ review no encontraba nada.
    unidad de cobertura de este repo es la mutación, no el porcentaje, así que **en local se corre
    con `--no-cov`** y el número real lo produce CI.
 
-   Y el costo sin coverage está **concentrado en dos archivos**: `test_xlsx_memory_ceiling.py` (6
-   tests, 24,9 min) y `test_json_memory_ceiling.py` (1,8 min) son el **91% del tiempo de unit**; un
-   solo test tarda 11,2 min. Son caros POR DISEÑO —construyen workbooks grandes para medir techos
-   de memoria— así que **no se recortan, se aíslan**: correr el resto de unit toma **6,5 min** medidos (yo habia estimado ~1 min restando slices, y la medicion directa me corrigio), lo que
-   permite iterar rápido y pagar los dos archivos pesados una sola vez, en gates.
+   Y el costo sin coverage está **concentrado en dos archivos**: `test_xlsx_memory_ceiling.py` y
+   `test_json_memory_ceiling.py` son el **91% del tiempo de unit**; un solo test tarda 11,2 min.
+   Son caros POR DISEÑO —construyen workbooks grandes para medir techos de memoria— así que **no se
+   recortan, se aíslan**: correr el resto de unit toma **6,5 min** medidos (yo había estimado ~1 min
+   restando slices, y la medición directa me corrigió), lo que permite iterar rápido y pagar los dos
+   archivos pesados una sola vez, en gates.
+
+   **Pero el tiempo de esos dos archivos NO es reproducible, y por eso no sirve como línea base.**
+   Tres mediciones del mismo par: **26,7 min** (la que estaba acá), **40,5 min** (2026-09-02,
+   corriendo en paralelo con mutación, mypy y frontend) y **15,8 min** (2026-09-02, aislados). Span
+   de 2,5× entre extremos, y **1,7× entre dos mediciones que ambas se creían aisladas**. Lo que SÍ
+   es robusto en las tres es la conclusión estructural —dominan el tiempo de unit, así que se
+   aíslan— y eso es lo único que se debe citar. Cualquier número puntual de este par es una anécdota
+   de la carga de máquina de ese momento; si hace falta un número, se mide en el momento.
 
    Consecuencia práctica: la suite completa del backend **no cabe en una sola llamada de 10 min**.
    Partirla por lista ordenada de archivos (determinístico, reproducible) es lo que funciona; ver
@@ -202,6 +211,25 @@ que una palanca funcionó es una impresión, no una medición**, y hay que decir
   estaba limpio antes de la edición. Si `mypy` empieza a reportar errores en un archivo que solo se
   reformateó, mirar dónde quedó el `type: ignore` antes de tocar el tipo. La forma segura es una
   llamada por línea, de modo que el comentario no pueda separarse de su error.
+- **`cat >>` desde Git Bash escribe LF, y este repo mezcla finales de línea por archivo.** Medido
+  el 2026-09-02: al apendear a dos archivos de test que estaban en CRLF quedaron con finales
+  mixtos, y `ruff format --check` quiso reescribir **todo el bloque apendeado**. Si se saltea ese
+  gate —el mismo que ya puso el pipeline en rojo una vez— se embarca una reescritura de finales de
+  línea de archivo entero y **el diff queda irrevisable**, tapando el cambio real. Normalizar en
+  modo binario después de apendear. Ojo también con el aviso `LF will be replaced by CRLF`: dice
+  que el árbol de trabajo y lo que git va a checkoutear NO coinciden.
+- **Un backup para revertir con `cp` se pone RANCIO.** La regla de revertir con `cp` y nunca con
+  `git checkout --` tiene un modo de falla propio: si el backup se tomó ANTES de ediciones
+  intermedias al mismo archivo, revertir una mutación posterior desde él **destruye esas ediciones
+  en silencio**. Pasó dentro de la transacción de corrección del 2026-09-02: el `.bak` era de HEAD
+  y dos unidades de trabajo habían editado ese archivo después. Re-tomar el backup inmediatamente
+  antes de cada ronda de mutación, y verificar por hash las dos veces: antes de mutar y después de
+  revertir.
+- **Un test de logging basado en `caplog` sobrevive a la mutación que más importa.** Cambiar
+  `.info` por `.debug` en una línea de arranque deja la app muda en producción, y `caplog` lo deja
+  pasar porque instala su propio handler. El test tiene que verificar el logger raíz real.
+  Medido el 2026-09-02: así escrito, ese mutante muere (1 failed / 76 passed); con `caplog` habría
+  sobrevivido.
 
 ## Proceso
 
