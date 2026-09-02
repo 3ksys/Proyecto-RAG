@@ -1,4 +1,4 @@
-# ADR-039 — Amazon Bedrock como proveedor de LLM y embeddings en dev/cloud
+# ADR-039 — Amazon Bedrock como proveedor de LLM y embeddings
 
 | Campo | Valor |
 |-------|-------|
@@ -10,14 +10,18 @@
 
 ## Estado: Decidido
 
-> **Este ADR se escribe RETROACTIVAMENTE.** La decisión ya está tomada y desplegada; lo que faltaba
-> era el registro. Se documenta como `Decidido` porque `openspec/specs/adrs-docs/spec.md`
-> (`adr-estado-decidido`) prohíbe `Propuesto` para cualquier ADR nuevo: *"una decisión no se documenta
-> como propuesta, se documenta cuando ya está decidida"*.
+> **Este ADR se escribe RETROACTIVAMENTE.** La decisión ya estaba tomada y desplegada; lo que
+> faltaba era el registro. Se documenta como `Decidido` porque `openspec/specs/adrs-docs/spec.md`
+> (`adr-estado-decidido`) prohíbe `Propuesto` para cualquier ADR nuevo: *"una decisión no se
+> documenta como propuesta, se documenta cuando ya está decidida"*.
 >
-> **La sección §Por qué está DELIBERADAMENTE INCOMPLETA.** Los hechos de abajo se verificaron contra
-> el árbol; el razonamiento es del equipo y no se puede inferir de la configuración. Ver las preguntas
-> concretas en esa sección.
+> **§Por qué fue completada por el equipo el 2026-09-02.** Los hechos técnicos se verificaron
+> contra el árbol; el razonamiento es del equipo y está registrado tal como lo dieron, incluido
+> lo que NO se evaluó.
+>
+> **Alcance:** el nombre del archivo dice `en-dev` porque así se creó, pero la decisión cubre
+> **también producción** (respuesta 5). El archivo no se renombra: su nombre ya es un
+> identificador citado en `docs/adr/README.md` y en `dev`.
 
 ## Contexto
 
@@ -48,27 +52,45 @@ un **inference profile regional** (prefijo `us.`) y que requiere habilitar *mode
 y que el id del profile de Haiku fue **verificado con `aws bedrock-runtime converse`**. Eso es
 evidencia ejecutada, no configuración copiada.
 
-## Por qué — PENDIENTE DEL EQUIPO
+## Por qué
 
-**No completar esta sección con una inferencia.** Un ADR con un "por qué" inventado es peor que un
-ADR ausente: el ausente se nota, el inventado se cita.
+Respondido por el equipo el 2026-09-02. Se registra también lo que **no** se evaluó, porque eso es
+lo que un lector futuro necesita saber antes de confiar en la elección.
 
-Las preguntas que hay que contestar, y que la configuración no responde:
+**1. Bedrock en vez de Anthropic directo: facturación consolidada en AWS y no querer una API key.**
+Las dos razones son de operación, no de capacidad del modelo — el modelo es el mismo Claude por los
+dos caminos. Evitar la API key elimina un secreto de larga vida de Secrets Manager y su rotación;
+el acceso pasa a ser el rol IRSA que el backend ya tenía para S3 y OpenSearch
+(`values-dev.yaml:21`, "sin claves estáticas"). **Ese IRSA es una consecuencia aprovechada, no la
+razón**: ya existía por otros motivos.
 
-1. **¿Por qué Bedrock y no Anthropic directo?** Candidatos plausibles que la config no distingue:
-   facturación consolidada en AWS, no querer una API key de Anthropic en Secrets Manager, requisitos
-   de residencia de datos, o el IRSA que ya existe (`values-dev.yaml:21` anota que el SA del backend
-   llega a S3, Bedrock y OpenSearch **sin claves estáticas** — eso es un beneficio real y verificable,
-   pero no sé si fue **la** razón o una consecuencia agradable).
-2. **¿Por qué Cohere `embed-multilingual-v3` y no bge-m3 en Bedrock?** Y en particular: ¿se comparó
-   la calidad de retrieval en español, o se eligió por disponibilidad en Bedrock?
-3. **¿Por qué existe el split Sonnet/Haiku ahora, cuando el default del código es "sin split"?** El
-   comentario dice "~3× más barato" y que el validator se queda en Sonnet como red de seguridad.
-   ¿Fue una decisión de costo medida o estimada?
-4. **¿Ollama queda como camino soportado para desarrollo local, o es legado en camino a retirarse?**
-   Esto decide si ADR-023 sigue vigente para local o pasa a `Obsoleto`.
-5. **¿Esta elección aplica a producción, o dev es un experimento?** No hay `values-prod.yaml` ni
-   `prod.tfvars` en el repo, así que el registro no lo dice.
+**2. Cohere `embed-multilingual-v3` en vez de bge-m3: disponibilidad en Bedrock.**
+**La calidad de retrieval en español NO se comparó entre los dos modelos.** Se registra explícito
+porque es la afirmación más importante de este ADR para el futuro: el corpus de este RAG es en
+español, y el modelo de embeddings —que determina qué se recupera— se eligió por estar disponible
+en el proveedor, no por medición. No es un error: era la opción disponible y el sistema funciona.
+Pero es un supuesto **sin validar**, así que si alguna vez la calidad de recuperación en español se
+pone en duda, **esto es lo primero que hay que mirar**, no lo último. El instrumento para medirlo ya
+existe en el repo: `apps/backend/eval/ragas_eval.py`.
+
+**3. El split Sonnet/Haiku: costo, ~3× más barato en el hot path.**
+El validator se queda en Sonnet como red de seguridad, así que el ahorro se cobra en el camino de
+alto volumen sin bajar el piso de calidad donde importa. **La procedencia del ~3× no está
+registrada** — si viene del precio por token publicado y no de una factura comparada, el ahorro real
+depende de la mezcla de tokens de entrada y salida, que no es la misma en todos los nodos del grafo.
+Vale confirmarlo contra una factura cuando haya un mes completo con el split activo.
+
+**4. Ollama queda soportado para desarrollo local.**
+Por lo tanto **ADR-023 NO pasa a `Obsoleto`**: su decisión sigue vigente para local y su adapter
+sigue siendo el default del código (`settings.py:343`). Consecuencia práctica: el camino de Ollama
+**tiene que seguir funcionando**, no es código muerto tolerado. Los dos proveedores de embeddings
+conviven y ambos deben producir 1024 dimensiones (ver §Consecuencias verificadas).
+
+**5. Aplica también a producción.**
+O sea que esto **no es un experimento de dev**. Y ahí hay una brecha: no existen `values-prod.yaml`
+ni `prod.tfvars` en el repo, así que la decisión está tomada y su artefacto de configuración todavía
+no. Cuando se cree el perfil de producción, esta elección es su punto de partida, y el prerequisito
+manual de habilitar *model access* en la consola de Bedrock **se repite por cuenta y por región**.
 
 ## Consecuencias verificadas
 
@@ -106,5 +128,5 @@ en la memoria de quien lo hizo — vale anotarlo en el runbook de despliegue.
 | **ADR-026** (puerto LLM + adapter Claude) | El puerto y la forma del adapter — intactos | El proveedor desplegado es Bedrock, no Anthropic directo |
 
 Ninguno pasa a `Obsoleto`: sus decisiones no fueron revertidas, y sus adapters siguen en el código.
-Si la respuesta a la pregunta 4 de §Por qué es "Ollama se retira", entonces ADR-023 **sí** debería
-transicionar a `Obsoleto (superseded by ADR-039)` — y eso es parte de lo que falta decidir.
+**Confirmado por la respuesta 4**: Ollama queda soportado para desarrollo local, así que ADR-023
+sigue `Decidido` y su camino debe seguir funcionando.
