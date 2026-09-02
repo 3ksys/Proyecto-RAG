@@ -189,12 +189,35 @@ data:
   OIDC_JWKS_URI: {{ (.Values.auth).jwksUri | default "http://mobeats-kb-keycloak:8080/realms/mobeats/protocol/openid-connect/certs" | quote }}
   OIDC_AUDIENCE: {{ (.Values.auth).audience | default "mobeats-backend" | quote }}
   # identity-authz-and-areas §5 / tasks.md 4.5 (settings.py: GOOGLE_WORKSPACE_HD).
+  #
+  # FORMATO (multi-domain-workspace-access) — `auth.googleWorkspaceHd` es una LISTA
+  # SEPARADA POR COMAS de dominios de Workspace, NO un solo dominio. Una misma org
+  # puede abarcar varios dominios de Google Workspace y todos van en el MISMO string:
+  #
+  #     googleWorkspaceHd: "tekiio.com.ar,tekiio.com"
+  #
+  # `Settings.google_workspace_hds` la parte por comas, hace strip de cada entrada y
+  # descarta las vacías; el claim `hd` del id_token tiene que ser IGUAL a una entrada
+  # (membership exacto, NUNCA por sufijo). Los espacios alrededor de cada dominio son
+  # inofensivos ("a, b" equivale a "a,b"). NADA MÁS lo es, y los dos modos de falla
+  # son silenciosos:
+  #   - Separar con espacios ("tekiio.com.ar tekiio.com") o escribir una SECUENCIA
+  #     YAML deja UNA sola entrada no vacía. La guarda de arranque NO se dispara
+  #     (la lista no está vacía), el pod arranca sano, y CADA login de Google da 401
+  #     con el motivo únicamente en el log del api.
+  #   - Un typo en uno de dos dominios bloquea a toda la población de ESE dominio
+  #     mientras la otra mitad sigue entrando: fallo PARCIAL, sin señal agregada.
+  # Por eso el api emite la lista efectiva ya parseada al arrancar (`api/main.py`,
+  # inmediatamente después de `configure_logging`): es la única confirmación de que
+  # se parseó lo que se quiso escribir. Ese log es lo que hay que mirar tras cambiar
+  # este valor.
+  #
   # Default "" is safe ONLY while OIDC_ISSUER above is NOT Google — Settings' own
   # `_require_google_workspace_hd_when_google_is_the_issuer` validator refuses to boot
   # the process otherwise (fail-closed on purpose: an empty domain with a real Google
   # issuer would accept ANY Google account). Whoever points `auth.issuer` at Google in
-  # THIS values file MUST set `auth.googleWorkspaceHd` to a real Workspace domain in the
-  # SAME change — the two are not independent knobs.
+  # THIS values file MUST set `auth.googleWorkspaceHd` to at least one real Workspace
+  # domain in the SAME change — the two are not independent knobs.
   GOOGLE_WORKSPACE_HD: {{ (.Values.auth).googleWorkspaceHd | default "" | quote }}
   # google-idp-and-backend-session. El token endpoint del intercambio de codigo es
   # CONFIGURACION y no un valor hardcodeado (design D10): hardcodear Google dejaria el dev
