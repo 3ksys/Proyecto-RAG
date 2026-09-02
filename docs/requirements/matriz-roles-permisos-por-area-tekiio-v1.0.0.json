@@ -1,0 +1,1413 @@
+{
+  "source": "Roles y permisos por Area - RAG Tekiio.xlsx",
+  "version": "1.0.0",
+  "generated_by": "scripts/gen-matriz-roles-permisos.py",
+  "semantics": {
+    "sensitivities": {
+      "P": "Publico interno",
+      "R": "Restringido",
+      "C": "Confidencial"
+    },
+    "hierarchical": false,
+    "note": "P/R/C are independent booleans, not a hierarchy. R does not imply P. Do not fill down when resolving permissions."
+  },
+  "areas": [
+    "ARCOR",
+    "Tecnología",
+    "Comercial Norte & Alianzas",
+    "Comercial Sur",
+    "Marketing",
+    "Talento Humano",
+    "Administración y Finanzas",
+    "Customer Success",
+    "Service Delivery Management"
+  ],
+  "levels": [
+    "Nivel 1",
+    "Nivel 2",
+    "Nivel 3"
+  ],
+  "grants": [
+    {
+      "area": "ARCOR",
+      "level": "Nivel 1",
+      "access": {
+        "ARCOR": {
+          "P": true,
+          "R": false,
+          "C": true
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "ARCOR",
+      "level": "Nivel 2",
+      "access": {
+        "ARCOR": {
+          "P": true,
+          "R": true,
+          "C": true
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "ARCOR",
+      "level": "Nivel 3",
+      "access": {
+        "ARCOR": {
+          "P": true,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Tecnología",
+      "level": "Nivel 1",
+      "access": {
+        "ARCOR": {
+          "P": true,
+          "R": true,
+          "C": true
+        },
+        "Tecnología": {
+          "P": true,
+          "R": true,
+          "C": true
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": true,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Tecnología",
+      "level": "Nivel 2",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": true,
+          "R": true,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": true,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Tecnología",
+      "level": "Nivel 3",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": true,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Comercial Norte & Alianzas",
+      "level": "Nivel 1",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": true,
+          "R": true,
+          "C": true
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Comercial Norte & Alianzas",
+      "level": "Nivel 2",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": true,
+          "R": true,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Comercial Norte & Alianzas",
+      "level": "Nivel 3",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": true,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Comercial Sur",
+      "level": "Nivel 1",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": true,
+          "R": true,
+          "C": true
+        },
+        "Marketing": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Comercial Sur",
+      "level": "Nivel 2",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": true,
+          "R": true,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Comercial Sur",
+      "level": "Nivel 3",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": true,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Marketing",
+      "level": "Nivel 1",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": true,
+          "C": true
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": true,
+          "C": true
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": true,
+          "R": true,
+          "C": true
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Marketing",
+      "level": "Nivel 2",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": true,
+          "R": true,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Marketing",
+      "level": "Nivel 3",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": true,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Talento Humano",
+      "level": "Nivel 1",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": true,
+          "R": true,
+          "C": true
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Talento Humano",
+      "level": "Nivel 2",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": true,
+          "R": true,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Talento Humano",
+      "level": "Nivel 3",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": true,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Administración y Finanzas",
+      "level": "Nivel 1",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": true,
+          "R": true,
+          "C": true
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Administración y Finanzas",
+      "level": "Nivel 2",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": true,
+          "R": true,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Administración y Finanzas",
+      "level": "Nivel 3",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": true,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Customer Success",
+      "level": "Nivel 1",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": true,
+          "R": true,
+          "C": true
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Customer Success",
+      "level": "Nivel 2",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": true,
+          "R": true,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Customer Success",
+      "level": "Nivel 3",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": true,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": false,
+          "R": false,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Service Delivery Management",
+      "level": "Nivel 1",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": true,
+          "R": true,
+          "C": true
+        }
+      }
+    },
+    {
+      "area": "Service Delivery Management",
+      "level": "Nivel 2",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": true,
+          "C": false
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": true,
+          "R": true,
+          "C": false
+        }
+      }
+    },
+    {
+      "area": "Service Delivery Management",
+      "level": "Nivel 3",
+      "access": {
+        "ARCOR": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Tecnología": {
+          "P": false,
+          "R": false,
+          "C": true
+        },
+        "Comercial Norte & Alianzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Comercial Sur": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Marketing": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Talento Humano": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Administración y Finanzas": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Customer Success": {
+          "P": false,
+          "R": false,
+          "C": false
+        },
+        "Service Delivery Management": {
+          "P": true,
+          "R": false,
+          "C": true
+        }
+      }
+    }
+  ],
+  "totals": {
+    "cells": 729,
+    "granted": 85
+  }
+}

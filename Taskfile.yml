@@ -27,6 +27,14 @@ tasks:
       # NINGÚN job, así que un job de CI que valide esto nunca correría.
       - uv run --directory apps/backend python ../../scripts/validate-ci-yaml.py
 
+  docs:matriz:
+    desc: "Regenerate the roles/permissions matrix doc + JSON from the Tekiio xlsx"
+    cmds:
+      # La matriz es la fuente de verdad de autorizacion: se GENERA desde el Excel del
+      # cliente, nunca se transcribe a mano. El Excel no se edita (es el artefacto
+      # original); las correcciones de nombre viven en ALIAS_AREAS dentro del script.
+      - uv run --directory apps/backend python ../../scripts/gen-matriz-roles-permisos.py
+
   context:
     desc: "Show & switch to the local K8s context (docker-desktop), list namespaces"
     cmds:
