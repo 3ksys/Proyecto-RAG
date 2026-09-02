@@ -30,6 +30,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sys
 
 # Rutas ancladas al repo, no al cwd: la tarea del Taskfile corre con
@@ -269,12 +270,26 @@ def norm_phase(p: str | None) -> str:
     return next((k for k in PHASES if p.startswith(k)), p.split()[0][:12] if p.split() else "?")
 
 
+MODELOS_CONOCIDOS = ("opus", "sonnet", "haiku", "fable")
+
+
 def modelo_de(agent: str | None) -> str:
-    """Saca el modelo de `rol (modelo)`. Devuelve '?' si no lo trae."""
-    a = agent or ""
-    if "(" in a and ")" in a:
-        return a[a.index("(") + 1 : a.rindex(")")].strip().lower() or "?"
-    return "?"
+    """Busca un token de modelo conocido en cualquier parte del campo `agent`.
+
+    NO se toma lo que haya entre parentesis: las filas historicas traen parentesis
+    descriptivos ademas del modelo, por ejemplo
+    `apply (sonnet) - s3-c, tarea 5.9 (pantalla usuarios, compartir, primer toast)`.
+    Tomar del primer '(' al ultimo ')' devolvia la descripcion entera como si fuera el
+    modelo, y `compare` fabricaba 16 celdas en `apply` donde habia 2 modelos reales.
+
+    Devuelve 'varios' si aparece mas de uno y '?' si no aparece ninguno: preferible a
+    inventar un nombre que despues se agrupa mal.
+    """
+    a = (agent or "").lower()
+    hits = [m for m in MODELOS_CONOCIDOS if re.search(r"\b" + m, a)]
+    if len(hits) == 1:
+        return hits[0]
+    return "varios" if hits else "?"
 
 
 def mediana(xs: list[float]) -> float:
@@ -283,6 +298,21 @@ def mediana(xs: list[float]) -> float:
     if not n:
         return 0.0
     return s[n // 2] if n % 2 else (s[n // 2 - 1] + s[n // 2]) / 2
+
+
+def es_inline(r: dict) -> bool:
+    """True si la fila la produjo el orquestador y no un subagente delegado.
+
+    Importa porque el orquestador SIEMPRE corre Opus: su fila no es una eleccion de modelo
+    para la fase, y agrupada junto a las delegadas contamina la comparacion por modelo.
+
+    Dos senales, cualquiera alcanza: que el campo `agent` se declare inline/orquestador, o
+    que no haya `subagent_tokens` (un subagente delegado siempre reporta consumo).
+    """
+    a = (r.get("agent") or "").lower()
+    if "inline" in a or "orquestador" in a:
+        return True
+    return not r.get("subagent_tokens")
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
@@ -300,8 +330,17 @@ def cmd_compare(args: argparse.Namespace) -> int:
         and isinstance(r.get("wall_clock_min"), (int, float))
     ]
 
+    # Y se EXCLUYEN las del orquestador inline. El orquestador siempre corre Opus, asi que
+    # una fila suya no representa una eleccion de modelo para esa fase. Mezclarlas inflaba
+    # `apply/opus` de n=2 a n=5 y movia la mediana de 23,8 a 32,0 min, produciendo la
+    # conclusion falsa de que "Opus no es mas lento en apply".
+    inline = [r for r in utiles if es_inline(r)]
+    utiles = [r for r in utiles if not es_inline(r)]
+
     print(f"filas totales (sin cycle): {len(filas)}")
-    print(f"comparables (effort atribuible + medicion real): {len(utiles)}")
+    print(f"comparables (delegadas, con effort y medicion): {len(utiles)}")
+    if inline:
+        print(f"excluidas por ser del orquestador inline: {len(inline)}")
 
     if not utiles:
         print(
