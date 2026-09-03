@@ -1,22 +1,50 @@
 /**
  * NewUserModal.test.tsx — Strict TDD (RED first).
  *
- * Figma migration ledger D.3 ("Nuevo usuario - modal", frame 943:23543). See
- * components/organisms/NewUserModal.tsx for the documented state contract
- * (pristine/dirty/submitting/error) and the real `POST /users` wiring.
+ * Figma migration ledger D.3 ("Nuevo usuario - modal", frame 943:23543).
  *
- * CORRECTION (identity-authz-and-areas, task 5.9): the "Nombre" field and the
- * "Activo" switch are REMOVED — `POST /users`'s `CreateUserRequest` accepts
- * ONLY `{email, role}` (`types/api.ts`'s own docstring: `display_name` is
- * derived server-side, a created user is always `status: "pending"`). Submit
- * is now gated on both fields being filled — an empty/no-role submission to
- * the real endpoint would just be a wasted round trip to a guaranteed 422.
+ * PR3b — EL CUERPO DEL ALTA CAMBIÓ ENTERO, Y CON ÉL EL FORMULARIO
+ * ---------------------------------------------------------------
+ * `CreateUserRequest` ya no es `{email, role}`: es nombre, apellido, email y la
+ * disyunción **Administrador / Área+Nivel (+Sub-área opcional)**. Consecuencias
+ * concretas para este modal, cada una con su test:
+ *
+ * - **"Nombre" VUELVE, y "Apellido" con él.** La versión anterior los había
+ *   quitado con un argumento correcto para su momento: el cuerpo aceptaba sólo
+ *   `{email, role}` y `display_name` se derivaba del local-part del email, así
+ *   que un input "Nombre" habría sido tipeado y descartado en silencio. Ahora el
+ *   cuerpo los pide y `display_name` se deriva de los dos.
+ * - **"Rol" MUERE.** `RoleSelectField` ofrecía los 5 valores de un enum
+ *   retirado; el sujeto no es un escalar.
+ * - **UC-R1: con la marca de administrador tildada, los tres campos de Miembro
+ *   NO SE MUESTRAN.** El backend responde 422 si un administrador trae
+ *   Área/Nivel —"MUST NOT aceptar", no "ignora"—, así que el formulario no tiene
+ *   que poder ARMAR ese cuerpo. Y tildarla LIMPIA lo ya elegido: campos ocultos
+ *   con estado vivo son la forma más común de mandar lo que el usuario cree
+ *   haber descartado.
+ * - **El sujeto es OPCIONAL.** Se puede crear a alguien sin Área ni Nivel; queda
+ *   en el mismo estado que un auto-aprovisionado y `PATCH /users/{id}` es la vía
+ *   de asignación. Es una divergencia declarada de UC-R1, que los pedía
+ *   obligatorios.
  */
 
 import { describe, it, expect, vi } from "vitest";
 import { render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { NewUserModal } from "@/components/organisms/NewUserModal";
+import type { Area } from "@/types/api";
+
+const AREAS: Area[] = [
+  {
+    id: "a-tech",
+    name: "Tecnología",
+    levels: [
+      { id: "l-tech-1", level_number: 1, alias: null },
+      { id: "l-tech-2", level_number: 2, alias: "Jefatura" },
+    ],
+    subareas: [{ id: "s-plataforma", name: "Plataforma" }],
+  },
+];
 
 /** A promise the test controls the resolution/rejection of, so the "submitting" state
  * can be observed deterministically without fake timers. */
@@ -30,85 +58,222 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+function renderModal(overrides: Partial<Parameters<typeof NewUserModal>[0]> = {}) {
+  const props = {
+    open: true,
+    onOpenChange: vi.fn(),
+    areas: AREAS,
+    ...overrides,
+  };
+  return { ...render(<NewUserModal {...props} />), props };
+}
+
+async function fillIdentity(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(screen.getByLabelText("Nombre"), "Ana");
+  await user.type(screen.getByLabelText("Apellido"), "Pérez");
+  await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
+}
+
+const ADMIN_CHECKBOX = { name: /administrador/i };
+
 describe("NewUserModal — visibility", () => {
   it("test_new_user_modal_renders_nothing_when_closed", () => {
-    render(<NewUserModal open={false} onOpenChange={vi.fn()} />);
+    renderModal({ open: false });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("test_new_user_modal_renders_the_figma_title_when_open", () => {
-    render(<NewUserModal open onOpenChange={vi.fn()} />);
+    renderModal();
     const dialog = screen.getByRole("dialog");
     expect(within(dialog).getByText("Nuevo usuario")).toBeInTheDocument();
   });
 });
 
 describe("NewUserModal — pristine state", () => {
-  it("test_new_user_modal_pristine_email_is_empty_and_role_unselected", () => {
-    render(<NewUserModal open onOpenChange={vi.fn()} />);
-
+  it("test_new_user_modal_pristine_identity_fields_are_empty", () => {
+    renderModal();
+    expect(screen.getByLabelText("Nombre")).toHaveValue("");
+    expect(screen.getByLabelText("Apellido")).toHaveValue("");
     expect(screen.getByLabelText("Email")).toHaveValue("");
-    expect(screen.getByRole("combobox", { name: "Rol" })).toHaveValue("");
+  });
+
+  it("test_new_user_modal_pristine_admin_flag_is_unchecked_and_member_fields_are_visible", () => {
+    renderModal();
+    expect(screen.getByRole("checkbox", ADMIN_CHECKBOX)).not.toBeChecked();
+    expect(screen.getByLabelText("Área")).toBeInTheDocument();
+  });
+
+  it("test_new_user_modal_no_longer_renders_a_rol_select: el enum se retiró", () => {
+    renderModal();
+    expect(screen.queryByRole("combobox", { name: "Rol" })).not.toBeInTheDocument();
   });
 
   it("test_new_user_modal_renders_the_pending_until_first_login_note: the UI must not imply the account is ready to use", () => {
-    render(<NewUserModal open onOpenChange={vi.fn()} />);
-
-    expect(
-      screen.getByText(/se crea como pendiente/i)
-    ).toBeInTheDocument();
+    renderModal();
+    expect(screen.getByText(/se crea como pendiente/i)).toBeInTheDocument();
   });
 
-  it("test_new_user_modal_no_longer_renders_a_nombre_field_or_an_activo_switch", () => {
-    render(<NewUserModal open onOpenChange={vi.fn()} />);
-
-    expect(screen.queryByLabelText("Nombre")).not.toBeInTheDocument();
+  it("test_new_user_modal_no_longer_renders_an_activo_switch", () => {
+    renderModal();
     expect(screen.queryByRole("switch", { name: "Activo" })).not.toBeInTheDocument();
   });
 
   it("test_new_user_modal_submit_is_disabled_with_no_fields_filled", () => {
-    render(<NewUserModal open onOpenChange={vi.fn()} />);
+    renderModal();
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toBeDisabled();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// UC-R1 — la disyunción, y que la UI no pueda armar la rama inválida
+// ---------------------------------------------------------------------------
+
+describe("NewUserModal — la marca de administrador (UC-R1)", () => {
+  it("test_new_user_modal_checking_admin_hides_the_three_member_fields", async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.click(screen.getByRole("checkbox", ADMIN_CHECKBOX));
+
+    // NO se muestran — no "se muestran deshabilitados": el cuerpo de un
+    // administrador MUST NOT aceptar ninguno de los tres, así que un control
+    // presente prometería una configuración que el servidor rechaza con 422.
+    expect(screen.queryByLabelText("Área")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Nivel")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Sub-área")).not.toBeInTheDocument();
+  });
+
+  it("test_new_user_modal_checking_admin_clears_an_already_chosen_subject", async () => {
+    const user = userEvent.setup();
+    const onCreateUser = vi.fn().mockResolvedValue(undefined);
+    renderModal({ onCreateUser });
+
+    await fillIdentity(user);
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-2");
+    await user.click(screen.getByRole("checkbox", ADMIN_CHECKBOX));
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    // La aserción de fondo: el cuerpo enviado NO arrastra los ids que el
+    // usuario cree haber descartado al tildar la marca. Un campo oculto con
+    // estado vivo es la forma más común de mandar exactamente eso.
+    await waitFor(() =>
+      expect(onCreateUser).toHaveBeenCalledWith({
+        first_name: "Ana",
+        last_name: "Pérez",
+        email: "ana.perez@tekiio.com",
+        is_admin: true,
+        subject: { areaId: "", levelId: "", subareaId: "" },
+      })
+    );
+  });
+
+  it("test_new_user_modal_unchecking_admin_brings_the_member_fields_back_empty", async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.click(screen.getByRole("checkbox", ADMIN_CHECKBOX));
+    await user.click(screen.getByRole("checkbox", ADMIN_CHECKBOX));
+
+    expect(screen.getByLabelText("Área")).toHaveValue("");
+  });
+
+  it("test_new_user_modal_admin_submit_needs_no_subject_at_all", async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    await fillIdentity(user);
+    await user.click(screen.getByRole("checkbox", ADMIN_CHECKBOX));
+
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toBeEnabled();
+  });
+});
+
+describe("NewUserModal — el sujeto es OPCIONAL y el par es ATÓMICO", () => {
+  it("test_new_user_modal_submit_enables_with_identity_and_no_subject", async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    await fillIdentity(user);
+
+    // Divergencia declarada de UC-R1: crear sin sujeto es válido y deja a la
+    // persona en el mismo estado que un auto-aprovisionado.
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toBeEnabled();
+  });
+
+  it("test_new_user_modal_submit_is_blocked_by_an_area_without_its_level", async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    await fillIdentity(user);
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+
+    // El par incompleto es 422 en el servidor; acá el botón no se habilita, así
+    // que el cuerpo inválido no es expresable desde la UI.
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toBeDisabled();
+  });
+
+  it("test_new_user_modal_submit_enables_once_the_pair_is_complete", async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    await fillIdentity(user);
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
+
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toBeEnabled();
+  });
+
+  it.each([
+    ["Nombre", "Apellido"],
+    ["Apellido", "Nombre"],
+  ])(
+    "test_new_user_modal_submit_stays_disabled_without_%s",
+    async (missing, present) => {
+      const user = userEvent.setup();
+      renderModal();
+
+      await user.type(screen.getByLabelText(present), "Algo");
+      await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
+
+      expect(screen.getByLabelText(missing)).toHaveValue("");
+      expect(screen.getByTestId("new-user-modal-submit-btn")).toBeDisabled();
+    }
+  );
+
+  it("test_new_user_modal_submit_stays_disabled_with_a_blank_email", async () => {
+    const user = userEvent.setup();
+    renderModal();
+
+    await user.type(screen.getByLabelText("Nombre"), "Ana");
+    await user.type(screen.getByLabelText("Apellido"), "Pérez");
+    await user.type(screen.getByLabelText("Email"), "   ");
 
     expect(screen.getByTestId("new-user-modal-submit-btn")).toBeDisabled();
   });
 });
 
-describe("NewUserModal — dirty state (fields edited)", () => {
-  it("test_new_user_modal_typing_updates_email", async () => {
-    const user = userEvent.setup();
-    render(<NewUserModal open onOpenChange={vi.fn()} />);
+describe("NewUserModal — el catálogo puede no estar disponible", () => {
+  it("test_new_user_modal_says_why_the_member_fields_are_missing_instead_of_showing_empty_selects", () => {
+    // `GET /areas` está gateado con `asignar_area_subarea_nivel` y el alta con
+    // `crear_editar_desactivar_usuarios`: son claves DISTINTAS, así que un 403
+    // del catálogo es un caso real, no defensivo. Tres selectores vacíos se
+    // leerían como "no hay Áreas".
+    renderModal({ areas: [], areasNotice: "No tenés permiso para ver las Áreas." });
 
-    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
-
-    expect(screen.getByLabelText("Email")).toHaveValue("ana.perez@tekiio.com");
+    expect(screen.getByText("No tenés permiso para ver las Áreas.")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Área")).not.toBeInTheDocument();
   });
 
-  it("test_new_user_modal_selecting_a_role_updates_the_select", async () => {
+  it("test_new_user_modal_can_still_create_an_administrator_without_the_catalog", async () => {
     const user = userEvent.setup();
-    render(<NewUserModal open onOpenChange={vi.fn()} />);
+    renderModal({ areas: [], areasNotice: "No tenés permiso para ver las Áreas." });
 
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
+    await fillIdentity(user);
+    await user.click(screen.getByRole("checkbox", ADMIN_CHECKBOX));
 
-    expect(screen.getByRole("combobox", { name: "Rol" })).toHaveValue("qa");
-  });
-
-  it("test_new_user_modal_submit_stays_disabled_with_only_email_filled", async () => {
-    const user = userEvent.setup();
-    render(<NewUserModal open onOpenChange={vi.fn()} />);
-
-    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
-
-    expect(screen.getByTestId("new-user-modal-submit-btn")).toBeDisabled();
-  });
-
-  it("test_new_user_modal_submit_enables_once_email_and_role_are_both_filled", async () => {
-    const user = userEvent.setup();
-    render(<NewUserModal open onOpenChange={vi.fn()} />);
-
-    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
-
-    expect(screen.getByTestId("new-user-modal-submit-btn")).not.toBeDisabled();
+    expect(screen.getByTestId("new-user-modal-submit-btn")).toBeEnabled();
   });
 });
 
@@ -117,10 +282,9 @@ describe("NewUserModal — submitting state", () => {
     const user = userEvent.setup();
     const { promise, resolve } = deferred<void>();
     const onCreateUser = vi.fn().mockReturnValue(promise);
-    render(<NewUserModal open onOpenChange={vi.fn()} onCreateUser={onCreateUser} />);
+    renderModal({ onCreateUser });
 
-    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
+    await fillIdentity(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     const submitBtn = screen.getByTestId("new-user-modal-submit-btn");
@@ -133,19 +297,24 @@ describe("NewUserModal — submitting state", () => {
     await waitFor(() => expect(submitBtn).not.toBeDisabled());
   });
 
-  it("test_new_user_modal_submit_calls_on_create_user_with_exactly_email_and_role", async () => {
+  it("test_new_user_modal_submit_calls_on_create_user_with_the_identity_and_the_subject", async () => {
     const user = userEvent.setup();
     const onCreateUser = vi.fn().mockResolvedValue(undefined);
-    render(<NewUserModal open onOpenChange={vi.fn()} onCreateUser={onCreateUser} />);
+    renderModal({ onCreateUser });
 
-    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
+    await fillIdentity(user);
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-2");
+    await user.selectOptions(screen.getByLabelText("Sub-área"), "s-plataforma");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     await waitFor(() =>
       expect(onCreateUser).toHaveBeenCalledWith({
+        first_name: "Ana",
+        last_name: "Pérez",
         email: "ana.perez@tekiio.com",
-        role: "qa",
+        is_admin: false,
+        subject: { areaId: "a-tech", levelId: "l-tech-2", subareaId: "s-plataforma" },
       })
     );
   });
@@ -156,10 +325,9 @@ describe("NewUserModal — success closes the modal", () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
     const onCreateUser = vi.fn().mockResolvedValue(undefined);
-    render(<NewUserModal open onOpenChange={onOpenChange} onCreateUser={onCreateUser} />);
+    renderModal({ onOpenChange, onCreateUser });
 
-    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
+    await fillIdentity(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
@@ -172,10 +340,9 @@ describe("NewUserModal — error state", () => {
     const onOpenChange = vi.fn();
     const { promise, reject } = deferred<void>();
     const onCreateUser = vi.fn().mockReturnValue(promise);
-    render(<NewUserModal open onOpenChange={onOpenChange} onCreateUser={onCreateUser} />);
+    renderModal({ onOpenChange, onCreateUser });
 
-    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
+    await fillIdentity(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
     reject(new Error("Ya existe un usuario con ese email."));
 
@@ -189,10 +356,9 @@ describe("NewUserModal — error state", () => {
   it("test_new_user_modal_rejection_without_an_error_instance_falls_back_to_a_generic_message", async () => {
     const user = userEvent.setup();
     const onCreateUser = vi.fn().mockRejectedValue("network down");
-    render(<NewUserModal open onOpenChange={vi.fn()} onCreateUser={onCreateUser} />);
+    renderModal({ onCreateUser });
 
-    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
+    await fillIdentity(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     const alert = await screen.findByRole("alert");
@@ -205,7 +371,7 @@ describe("NewUserModal — Cancelar", () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
     const onCreateUser = vi.fn();
-    render(<NewUserModal open onOpenChange={onOpenChange} onCreateUser={onCreateUser} />);
+    renderModal({ onOpenChange, onCreateUser });
 
     await user.click(screen.getByRole("button", { name: /cancelar/i }));
 
@@ -215,22 +381,33 @@ describe("NewUserModal — Cancelar", () => {
 });
 
 describe("NewUserModal — reopening resets to pristine", () => {
-  it("test_new_user_modal_reopen_clears_a_previous_error_and_typed_values", async () => {
+  it("test_new_user_modal_reopen_clears_a_previous_error_the_typed_values_and_the_subject", async () => {
     const user = userEvent.setup();
     const onCreateUser = vi.fn().mockRejectedValue(new Error("boom"));
     const { rerender } = render(
-      <NewUserModal open onOpenChange={vi.fn()} onCreateUser={onCreateUser} />
+      <NewUserModal open onOpenChange={vi.fn()} areas={AREAS} onCreateUser={onCreateUser} />
     );
 
-    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
+    await fillIdentity(user);
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
     await screen.findByRole("alert");
 
-    rerender(<NewUserModal open={false} onOpenChange={vi.fn()} onCreateUser={onCreateUser} />);
-    rerender(<NewUserModal open onOpenChange={vi.fn()} onCreateUser={onCreateUser} />);
+    rerender(
+      <NewUserModal
+        open={false}
+        onOpenChange={vi.fn()}
+        areas={AREAS}
+        onCreateUser={onCreateUser}
+      />
+    );
+    rerender(
+      <NewUserModal open onOpenChange={vi.fn()} areas={AREAS} onCreateUser={onCreateUser} />
+    );
 
     expect(screen.getByLabelText("Email")).toHaveValue("");
+    expect(screen.getByLabelText("Área")).toHaveValue("");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
@@ -239,10 +416,9 @@ describe("NewUserModal — default onCreateUser (runtime harness, no injected mo
   it("test_new_user_modal_default_on_create_user_resolves_and_closes_the_modal", async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
-    render(<NewUserModal open onOpenChange={onOpenChange} />);
+    renderModal({ onOpenChange });
 
-    await user.type(screen.getByLabelText("Email"), "ana.perez@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
+    await fillIdentity(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));

@@ -562,7 +562,7 @@ la nota puesta en el call site.
 - [x] 3b.2 **La mitad de LECTURA de la pantalla**: `types/api.ts` al contrato real del sujeto,
       `useUsers` mapea `subject`, columna de sujeto con señal explícita de "sin asignar", filtro por
       sujeto con opciones **derivadas de las filas cargadas**, y retiro de `ROLE_LABELS`/`UserRole`.
-- [ ] 3b.3 **El alta**: nombre + apellido + email + marca de administrador, y los tres campos de
+- [x] 3b.3 **El alta**: nombre + apellido + email + marca de administrador, y los tres campos de
       Miembro **no se muestran** cuando está tildada (UC-R1). Las opciones asignables salen de
       `GET /areas`, **nunca derivadas de la lista** — la primera persona de un Área no sería creable
       y un Área nueva sería invisible.

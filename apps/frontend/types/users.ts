@@ -36,6 +36,7 @@
  * 3b.3/3b.4, no "cuando se pueda".
  */
 
+import type { MemberSubjectDraft } from "@/lib/users/memberSubjectDraft";
 import type { UserSubject } from "@/types/api";
 
 /**
@@ -120,27 +121,39 @@ export interface UserRecord {
 }
 
 /**
- * Payload for the "Nuevo usuario" modal's REAL submit (`POST /users`, mirrors
- * `CreateUserRequest` in `types/api.ts`).
+ * Payload del submit del modal "Nuevo usuario" (`POST /users`).
  *
- * CORRECTION (task 5.9): the mock version of this type had `name`/`active` fields,
- * matching a "Nombre" text input and an "Activo" switch the ORIGINAL mock modal
- * rendered. Neither survives real wiring:
- *   - `name`: `POST /users`'s `CreateUserRequest` validates ONLY `{email, role}` —
- *     `display_name` is deliberately NOT part of the contract (the handler derives it
- *     from the email's local part, `api/schemas/users.py`'s own docstring). A "Nombre"
- *     input would be typed into, submitted, and silently discarded — exactly the kind
- *     of invented-looking-real control this task's brief calls out.
- *   - `active`: a created user's `status` is UNCONDITIONALLY `"pending"` — activation
- *     happens on that person's first login, never at creation (identity-provisioning's
- *     `users_active_requires_idp_subject` CHECK makes an active row without a subject
- *     impossible at the database layer). A switch that implies "you can make this
- *     account active right now" would misrepresent that. `NewUserModal.tsx` replaces
- *     the switch with a static, non-interactive note instead.
+ * PR3b: NO ES `{email, role}` NI UN RENOMBRE DE ESO
+ * --------------------------------------------------
+ * El cuerpo del alta pasó a nombre + apellido + email + la disyunción
+ * Administrador / Área+Nivel (+Sub-área opcional). Los cambios de esta forma y
+ * su razón:
+ *
+ * - **`role` MUERE.** El enum se retiró; el sujeto no es un escalar.
+ * - **`first_name`/`last_name` VUELVEN.** La versión anterior no tenía "Nombre"
+ *   con un argumento correcto para su momento —el cuerpo aceptaba sólo
+ *   `{email, role}` y `display_name` se derivaba del local-part del email, así
+ *   que el input habría sido tipeado y descartado en silencio—. Ahora el cuerpo
+ *   los pide y `display_name` se deriva de los dos.
+ * - **`active` sigue afuera**: el usuario nace `pending` y se activa en su
+ *   primer login.
+ *
+ * `subject` es el BORRADOR del formulario (`MemberSubjectDraft`, con cadenas
+ * vacías para "no elegido") y no la forma del cable: la traducción a
+ * `area_id`/`subarea_id`/`level_id` con sus `null` la hace `toSubjectPayload` en
+ * un solo lugar. Mezclar las dos formas en un tipo obligaría a cada consumidor
+ * a saber si `""` significa "no elegido" o "id vacío".
+ *
+ * Con `is_admin: true` el `subject` MUST estar vacío, y el modal lo garantiza
+ * limpiándolo al tildar la marca: el servidor responde 422 si un administrador
+ * trae Área o Nivel —los rechaza, no los ignora—.
  */
 export interface CreateUserFormInput {
+  first_name: string;
+  last_name: string;
   email: string;
-  role: UserRole | "";
+  is_admin: boolean;
+  subject: MemberSubjectDraft;
 }
 
 /**

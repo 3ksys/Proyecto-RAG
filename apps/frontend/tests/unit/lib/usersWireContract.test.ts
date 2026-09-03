@@ -114,6 +114,9 @@ describe("el contrato de cable de /users y /areas está espejado en types/api.ts
     ["UserManagementItem", "users.py", "UserManagementRow"],
     ["CreateUserResponse", "users.py", "CreateUserResponse"],
     ["UserDirectoryItem", "users.py", "UserDirectoryEntry"],
+    ["AreaLevelOut", "areas.py", "AreaLevel"],
+    ["AreaSubareaOut", "areas.py", "AreaSubarea"],
+    ["AreaOut", "areas.py", "Area"],
   ])(
     "test_wire_contract_field_names_match: %s (%s) <-> %s",
     (pyClass, pyModule, tsInterface) => {
@@ -122,6 +125,20 @@ describe("el contrato de cable de /users y /areas está espejado en types/api.ts
       );
     }
   );
+
+  it("test_create_user_request_mirrors_the_mixin_plus_its_own_fields", () => {
+    // `CreateUserRequest` HEREDA de `SubjectAssignmentMixin`, así que el
+    // contrato de cable es la UNIÓN de los dos cuerpos. La herencia se declara
+    // acá y no se infiere del archivo: inferirla sería reimplementar el MRO de
+    // Python en un test.
+    const expected = [
+      ...pydanticFields("users.py", "SubjectAssignmentMixin"),
+      ...pydanticFields("users.py", "CreateUserRequest"),
+    ];
+    expect(expected).toContain("area_id");
+    expect(expected).toContain("first_name");
+    expect(tsInterfaceFields("CreateUserRequest").sort()).toEqual(expected.sort());
+  });
 
   it("test_the_retired_role_enum_is_gone_from_the_wire_types: `role` y `grants` salieron en PR2b", () => {
     // La aserción que habría atrapado el 422: los dos campos existían en

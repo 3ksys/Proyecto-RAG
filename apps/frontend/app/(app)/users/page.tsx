@@ -3,11 +3,13 @@
 import { useState } from "react";
 import { useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
+import { useAreas } from "@/lib/api/useAreas";
 import { Spinner } from "@/components/atoms/Spinner";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
 import { NewUserModal } from "@/components/organisms/NewUserModal";
 import { UsersTableSection } from "@/components/molecules/UsersTableSection";
 import { subjectFilterOptions } from "@/lib/users/userSubject";
+import { toSubjectPayload } from "@/lib/users/memberSubjectDraft";
 import type { SubjectFilterValue } from "@/lib/users/userSubject";
 import type { CreateUserFormInput } from "@/types/users";
 
@@ -78,6 +80,7 @@ import type { CreateUserFormInput } from "@/types/users";
  */
 export default function UsersPage() {
   const { data: users, isLoading, isError, error } = useUsers();
+  const areasQuery = useAreas();
   const createUserMutation = useCreateUser();
 
   const [subjectFilter, setSubjectFilter] = useState<SubjectFilterValue>("all");
@@ -109,9 +112,16 @@ export default function UsersPage() {
    * `ConversationDeleteFlow.tsx` already uses.
    */
   async function handleCreateUser(input: CreateUserFormInput) {
-    if (input.role === "") return; // guarded by the modal's own disabled submit
     try {
-      await createUserMutation.mutateAsync({ email: input.email, role: input.role });
+      await createUserMutation.mutateAsync({
+        first_name: input.first_name,
+        last_name: input.last_name,
+        email: input.email,
+        is_admin: input.is_admin,
+        // `toSubjectPayload` es el UNICO traductor del borrador al cable: las
+        // cadenas vacias se vuelven `null` y nunca viajan como ids.
+        ...toSubjectPayload(input.subject),
+      });
     } catch (err) {
       const status = (err as { status?: number } | null)?.status;
       if (status === 409) {
@@ -125,6 +135,18 @@ export default function UsersPage() {
   }
 
   const forbidden = isError && (error as { status?: number } | null)?.status === 403;
+
+  // El catalogo de Areas se gatea con `asignar_area_subarea_nivel` y el alta con
+  // `crear_editar_desactivar_usuarios`: son claves DISTINTAS, asi que un 403 de
+  // `/areas` es un caso REAL —un administrador que puede crear usuarios y no
+  // asignarles Area—. Se DICE explicitamente; tres selectores vacios se leerian
+  // como "no hay Areas", que es una afirmacion falsa sobre la organizacion.
+  const areasStatus = (areasQuery.error as { status?: number } | null)?.status;
+  const areasNotice = !areasQuery.isError
+    ? null
+    : areasStatus === 403
+      ? "No tenés permiso para asignar Área y Nivel, así que sólo podés crear administradores. Pedile a otro administrador que le asigne el acceso."
+      : "No pudimos cargar las Áreas. Podés crear el usuario sin acceso y asignárselo después.";
 
   // `min-h-full`, not `min-h-screen` — same fix and same reason as `sources/page.tsx`:
   // no inner scroll container here, so the page grows and the shell's `<main>` stays
@@ -175,6 +197,8 @@ export default function UsersPage() {
       <NewUserModal
         open={newUserOpen}
         onOpenChange={setNewUserOpen}
+        areas={areasQuery.data ?? []}
+        areasNotice={areasNotice}
         onCreateUser={handleCreateUser}
       />
     </main>

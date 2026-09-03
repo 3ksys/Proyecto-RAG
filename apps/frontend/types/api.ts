@@ -646,15 +646,33 @@ export interface ListUsersResponse {
 }
 
 /**
- * Body for `POST /users`. MUST be exactly `{email, role}` — mirrors
- * `CreateUserRequest`'s own docstring: `display_name` is deliberately NOT part
- * of this contract (the handler derives it from the email's local part) and
- * there is no field for `status`/`active` at all (a created user is always
- * `pending`; activation happens on first login, never at creation).
+ * Body for `POST /users`. Mirrors `CreateUserRequest` + `SubjectAssignmentMixin`.
+ *
+ * PR3b — YA NO ES `{email, role}`, Y NO ES UN RENOMBRE
+ * ----------------------------------------------------
+ * Es nombre, apellido, email y la disyunción **Administrador / Área+Nivel**:
+ *
+ * - con `is_admin: true`, el cuerpo MUST NOT traer Área, Sub-área ni Nivel —el
+ *   servidor responde 422, no los ignora, así que mandarlos no es inocuo—;
+ * - sin la marca, el par `(area_id, level_id)` va **completo o ausente**, y la
+ *   Sub-área es opcional pero MUST NOT viajar sola.
+ *
+ * Los tres ids son `string | null` y NO opcionales: `null` es "sin sujeto" y es
+ * un valor significativo, no un campo que se puede omitir. `lib/users/memberSubjectDraft.ts`
+ * es el único lugar que traduce el borrador del formulario a esta forma.
+ *
+ * `display_name` sigue fuera del contrato —el servidor lo deriva, ahora de
+ * nombre + apellido en vez del local-part del email— y no hay ningún campo de
+ * `status`/`active`: el usuario nace `pending` y se activa en su primer login.
  */
 export interface CreateUserRequest {
+  first_name: string;
+  last_name: string;
   email: string;
-  role: string;
+  is_admin: boolean;
+  area_id: string | null;
+  subarea_id: string | null;
+  level_id: string | null;
 }
 
 /**
@@ -685,6 +703,60 @@ export interface UserDirectoryEntry {
 
 export interface ListUsersDirectoryResponse {
   users: UserDirectoryEntry[];
+}
+
+// ---------------------------------------------------------------------------
+// Areas — GET /areas (areas-niveles-proyectos-mvp1, PR3b)
+//
+// El catalogo ASIGNABLE: las Areas de la organizacion con sus Niveles y sus
+// Sub-areas. Mirrors `api/schemas/areas.py` field-by-field.
+//
+// POR QUE ES UN ENDPOINT Y NO SE DERIVA DE `GET /users`
+// -----------------------------------------------------
+// Es una trampa de arranque con la firma de funcionar. Las opciones de FILTRO
+// se derivan de las filas cargadas y esta bien —solo se puede filtrar lo que se
+// cargo—, pero derivar las ASIGNABLES de la misma lista dejaria a la PRIMERA
+// persona de un Area sin poder ser creada nunca y a un Area recien creada
+// invisible. Las dos derivaciones se ven iguales y solo una es valida.
+// ---------------------------------------------------------------------------
+
+/**
+ * Un Nivel de un Area. Mirrors `AreaLevelOut`.
+ *
+ * `id` viaja porque es lo que `users.level_id` persiste. Los Niveles son fijos
+ * —3 por Area, creados con el Area— asi que sintetizarlos desde `level_number`
+ * PARECE seguro: produciria un id inexistente y un 422 `unknown area or level`.
+ * El catalogo devuelve los que HAY.
+ */
+export interface AreaLevel {
+  id: string;
+  level_number: number;
+  alias: string | null;
+}
+
+/** Una Sub-area — informativa y no filtrante. Mirrors `AreaSubareaOut`. */
+export interface AreaSubarea {
+  id: string;
+  name: string;
+}
+
+/**
+ * Un Area con sus Niveles y sus Sub-areas. Mirrors `AreaOut`.
+ *
+ * Las dos listas pueden venir VACIAS y ninguna es un caso teorico:
+ * `subareas: []` es el estado NORMAL de todo despliegue hoy —la tabla no tiene
+ * ningun escritor todavia— y `levels: []` describe un Area creada sin sus
+ * Niveles.
+ */
+export interface Area {
+  id: string;
+  name: string;
+  levels: AreaLevel[];
+  subareas: AreaSubarea[];
+}
+
+export interface ListAreasResponse {
+  areas: Area[];
 }
 
 // ---------------------------------------------------------------------------

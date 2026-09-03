@@ -24,11 +24,13 @@ import userEvent from "@testing-library/user-event";
 
 vi.mock("@/lib/api/useUsers", () => ({ useUsers: vi.fn() }));
 vi.mock("@/lib/api/useCreateUser", () => ({ useCreateUser: vi.fn() }));
+vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
 
 import UsersPage from "@/app/(app)/users/page";
 import { useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
-import type { UserSubject } from "@/types/api";
+import { useAreas } from "@/lib/api/useAreas";
+import type { Area, UserSubject } from "@/types/api";
 import type { UserRecord } from "@/types/users";
 
 const EMPTY_SUBJECT: UserSubject = {
@@ -56,6 +58,20 @@ function memberSubject(areaId: string, areaName: string): UserSubject {
 
 const mockUseUsers = vi.mocked(useUsers);
 const mockUseCreateUser = vi.mocked(useCreateUser);
+const mockUseAreas = vi.mocked(useAreas);
+
+/** El catalogo REAL de `GET /areas` — nunca derivado de la lista de usuarios. */
+const AREAS: Area[] = [
+  {
+    id: "a-tech",
+    name: "Tecnología",
+    levels: [
+      { id: "l-tech-1", level_number: 1, alias: null },
+      { id: "l-tech-2", level_number: 2, alias: "Jefatura" },
+    ],
+    subareas: [],
+  },
+];
 
 function buildUsers(): UserRecord[] {
   return [
@@ -98,6 +114,8 @@ function setupMocks(overrides?: {
   isError?: boolean;
   errorStatus?: number;
   createUserMutate?: ReturnType<typeof vi.fn>;
+  areas?: Area[];
+  areasErrorStatus?: number;
 }) {
   mockUseUsers.mockReturnValue({
     data: overrides?.isError ? undefined : overrides?.users ?? buildUsers(),
@@ -110,6 +128,14 @@ function setupMocks(overrides?: {
     mutateAsync: overrides?.createUserMutate ?? vi.fn().mockResolvedValue(undefined),
     isPending: false,
   } as unknown as ReturnType<typeof useCreateUser>);
+
+  const areasFailed = overrides?.areasErrorStatus !== undefined;
+  mockUseAreas.mockReturnValue({
+    data: areasFailed ? undefined : overrides?.areas ?? AREAS,
+    isLoading: false,
+    isError: areasFailed,
+    error: areasFailed ? { status: overrides?.areasErrorStatus } : null,
+  } as unknown as ReturnType<typeof useAreas>);
 }
 
 beforeEach(() => {
@@ -248,18 +274,79 @@ describe("UsersPage — other fetch errors render a generic retry message", () =
 });
 
 describe("UsersPage — Nuevo usuario wired to POST /users", () => {
+  async function openAndFill(user: ReturnType<typeof userEvent.setup>) {
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+    await user.type(screen.getByLabelText("Nombre"), "Nuevo");
+    await user.type(screen.getByLabelText("Apellido"), "Usuario");
+    await user.type(screen.getByLabelText("Email"), "nuevo@tekiio.com");
+  }
+
   it("test_users_page_new_user_modal_submit_calls_use_create_user_mutate_async", async () => {
     const user = userEvent.setup();
     const mutateAsync = vi.fn().mockResolvedValue(undefined);
     setupMocks({ createUserMutate: mutateAsync });
     render(<UsersPage />);
 
-    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
-    await user.type(screen.getByLabelText("Email"), "nuevo@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "viewer");
+    await openAndFill(user);
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-2");
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
-    expect(mutateAsync).toHaveBeenCalledWith({ email: "nuevo@tekiio.com", role: "viewer" });
+    // El cuerpo del CABLE, no el borrador del formulario: `toSubjectPayload` es
+    // el único traductor, y la Sub-área no elegida viaja como `null` —nunca
+    // como `""`, que sería un id inexistente y un 422—.
+    expect(mutateAsync).toHaveBeenCalledWith({
+      first_name: "Nuevo",
+      last_name: "Usuario",
+      email: "nuevo@tekiio.com",
+      is_admin: false,
+      area_id: "a-tech",
+      subarea_id: null,
+      level_id: "l-tech-2",
+    });
+  });
+
+  it("test_users_page_new_user_modal_creates_an_administrator_without_any_subject", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndFill(user);
+    await user.click(screen.getByRole("checkbox", { name: /administrador/i }));
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(mutateAsync).toHaveBeenCalledWith({
+      first_name: "Nuevo",
+      last_name: "Usuario",
+      email: "nuevo@tekiio.com",
+      is_admin: true,
+      area_id: null,
+      subarea_id: null,
+      level_id: null,
+    });
+  });
+
+  it("test_users_page_new_user_modal_creates_a_user_without_a_subject", async () => {
+    // Crear sin sujeto es VÁLIDO: deja a la persona en el mismo estado que un
+    // auto-aprovisionado, y `PATCH /users/{id}` es la vía de asignación.
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await openAndFill(user);
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(mutateAsync).toHaveBeenCalledWith({
+      first_name: "Nuevo",
+      last_name: "Usuario",
+      email: "nuevo@tekiio.com",
+      is_admin: false,
+      area_id: null,
+      subarea_id: null,
+      level_id: null,
+    });
   });
 
   it("test_users_page_new_user_modal_maps_a_409_to_a_duplicate_email_message", async () => {
@@ -268,9 +355,7 @@ describe("UsersPage — Nuevo usuario wired to POST /users", () => {
     setupMocks({ createUserMutate: mutateAsync });
     render(<UsersPage />);
 
-    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
-    await user.type(screen.getByLabelText("Email"), "duplicado@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "viewer");
+    await openAndFill(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/ya existe un usuario/i);
@@ -282,11 +367,62 @@ describe("UsersPage — Nuevo usuario wired to POST /users", () => {
     setupMocks({ createUserMutate: mutateAsync });
     render(<UsersPage />);
 
-    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
-    await user.type(screen.getByLabelText("Email"), "otro@tekiio.com");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "viewer");
+    await openAndFill(user);
     await user.click(screen.getByTestId("new-user-modal-submit-btn"));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/no tenés permisos/i);
+  });
+});
+
+describe("UsersPage — el catálogo de Áreas puede no estar disponible", () => {
+  it("test_users_page_says_why_the_member_fields_are_missing_on_a_403_from_areas", async () => {
+    // `GET /areas` se gatea con `asignar_area_subarea_nivel` y el alta con
+    // `crear_editar_desactivar_usuarios`: son claves DISTINTAS, así que este
+    // 403 es un caso REAL. Tres selectores vacíos afirmarían que la
+    // organización no tiene Áreas.
+    const user = userEvent.setup();
+    setupMocks({ areasErrorStatus: 403 });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+
+    expect(screen.queryByLabelText("Área")).not.toBeInTheDocument();
+    expect(screen.getByText(/no tenés permiso para asignar/i)).toBeInTheDocument();
+  });
+
+  it("test_users_page_distinguishes_a_failed_areas_fetch_from_a_missing_permission", async () => {
+    // Dos estados distintos que un usuario resolvería distinto: "no tenés
+    // permiso" no se arregla reintentando.
+    const user = userEvent.setup();
+    setupMocks({ areasErrorStatus: 500 });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+
+    expect(screen.getByText(/no pudimos cargar las áreas/i)).toBeInTheDocument();
+  });
+
+  it("test_users_page_can_still_create_an_administrator_without_the_catalog", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ areasErrorStatus: 403, createUserMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Nuevo usuario" }));
+    await user.type(screen.getByLabelText("Nombre"), "Otro");
+    await user.type(screen.getByLabelText("Apellido"), "Admin");
+    await user.type(screen.getByLabelText("Email"), "otro.admin@tekiio.com");
+    await user.click(screen.getByRole("checkbox", { name: /administrador/i }));
+    await user.click(screen.getByTestId("new-user-modal-submit-btn"));
+
+    expect(mutateAsync).toHaveBeenCalledWith({
+      first_name: "Otro",
+      last_name: "Admin",
+      email: "otro.admin@tekiio.com",
+      is_admin: true,
+      area_id: null,
+      subarea_id: null,
+      level_id: null,
+    });
   });
 });
