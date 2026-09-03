@@ -705,6 +705,13 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             platform_permissions=resolve_platform_permissions(granted_keys=level_keys),
             admin_permissions=resolve_admin_permissions(granted_keys=admin_keys, is_admin=is_admin),
             collection_ids=resolved.collection_ids,
+            # LOS DOS SALEN DEL MISMO `resolved`, y ese es el punto. Armar el
+            # mapa por area aca —con una segunda consulta, o particionando
+            # `collection_ids` contra otra lectura de `collections`— seria la
+            # segunda fuente de la misma verdad que `resolve_access` existe
+            # para impedir: `/me` podria mostrar una sensibilidad que el filtro
+            # de una consulta por area no aplica.
+            area_collection_ids=resolved.area_collection_ids,
         )
 
     @staticmethod

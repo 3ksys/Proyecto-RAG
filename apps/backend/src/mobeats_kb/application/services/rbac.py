@@ -56,6 +56,7 @@ from __future__ import annotations
 
 from mobeats_kb.application.services.access_resolution import is_permission_granted
 from mobeats_kb.domain.exceptions import ForbiddenError
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.identity_port import AccessProfile
 
 
@@ -167,6 +168,94 @@ class RbacService:
         self._require_collection_in_set(profile=profile, collection_id=collection_id)
         if not profile.is_admin:
             raise ForbiddenError("Forbidden")
+
+    def authorize_scope(
+        self,
+        *,
+        profile: AccessProfile,
+        scope: ConversationScope,
+        permission: str | None = None,
+    ) -> tuple[str, ...]:
+        """Autorizar por SCOPE de consulta y devolver el conjunto autorizado.
+
+        LA CUARTA DECISION DE AUTORIZACION, Y LA UNICA QUE DEVUELVE ALGO
+        ----------------------------------------------------------------
+        Las otras tres contestan si/no. Esta contesta si/no **y con que
+        conjunto**, y devolverlo no es una comodidad: es lo que impide que el
+        handler arme un conjunto distinto del que se autorizo. El propio
+        comentario de ``api/routers/query.py`` lo advertia antes de que esto
+        existiera —derivar el scope alla desde ``profile.collection_ids``
+        "seria autorizar por alcance en el handler, que es el eje que el design
+        separa a proposito"—. Con la decision y el conjunto saliendo de la
+        misma llamada, esa divergencia no tiene donde ocurrir.
+
+        POR QUE NO ALCANZA ``authorize()`` (spec general-query-scope
+        §la-autorizacion-de-scope-es-explicita-y-fail-closed)
+        -----------------------------------------------------------
+        ``authorize()`` decide sobre UNA coleccion escalar. Un scope es UN area
+        (sus carpetas habilitadas) o General (todas las areas con acceso), o
+        sea de 0 a N colecciones. Y ``require()`` MUST NOT relajarse para
+        aceptar un scope ausente: su fail-closed incondicional y su guardrail
+        se conservan intactos, y este es el hermano explicito —el mismo
+        precedente que ``require_org()`` fijo para los endpoints sin coleccion
+        en scope.
+
+        LAS DOS PUERTAS, EN EL MISMO ORDEN NORMATIVO QUE ``authorize``
+        --------------------------------------------------------------
+        1. **Pertenencia del scope.** General SIEMPRE pasa —UC-A5 lo declara
+           siempre disponible— y su conjunto puede ser vacio. Un area pasa si y
+           solo si es una CLAVE de ``profile.area_collection_ids``.
+        2. **El permiso nombrado**, si la operacion exige uno.
+
+        Ser Admin NO saltea la puerta 1, igual que en
+        ``authorize_admin_subject``: el requirement prohibe el atajo por
+        condicion de administrador, y un Admin con todos los permisos es
+        exactamente el sujeto que un atajo dejaria pasar.
+
+        AUSENTE Y VACIO NO SE COLAPSAN, Y ES LA PARTE QUE UN ``if not`` ROMPE
+        ---------------------------------------------------------------------
+        Se decide con ``in``, NUNCA con la verdad del conjunto. Un area
+        concedida cuya sensibilidad no clasifica ninguna coleccion tiene
+        entrada ``()``: es un scope vacio LEGITIMO y MUST responder 200 con 0
+        chunks (§general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error).
+        Un ``if not profile.area_collection_ids.get(area)`` la trataria igual
+        que un area ajena y devolveria 403 — el requirement declara los dos
+        casos distintos y prohibe colapsarlos.
+
+        Args:
+            profile: el ``AccessProfile`` resuelto en la base para este request.
+            scope: el scope de la consulta — un area concreta, o General.
+            permission: el ``permission_key`` que la operacion exige, o ``None``
+                si es solo lectura de contenido.
+
+        Returns:
+            Las colecciones que esta consulta puede leer, ordenadas y
+            posiblemente vacias. Vacio significa 0 chunks, nunca "sin filtro":
+            el retriever ya trata ``ANY('{}')`` como 0 filas.
+
+        Raises:
+            ForbiddenError: mismo mensaje generico que ``authorize``. MUST NOT
+                filtrar el area pedida ni el nombre del permiso.
+        """
+        if scope.is_general:
+            authorized = profile.collection_ids
+        else:
+            # `in` y no la verdad del conjunto: ver el parrafo "AUSENTE Y VACIO"
+            # arriba. `scope.area_id` no es None aca — `ConversationScope` lo
+            # garantiza en su `__post_init__`, asi que no hay un segundo
+            # chequeo que pueda quedar desincronizado con el del valor.
+            if scope.required_area_id not in profile.area_collection_ids:
+                raise ForbiddenError("Forbidden")
+            authorized = profile.area_collection_ids[scope.required_area_id]
+
+        if permission is not None and not is_permission_granted(
+            permission=permission,
+            platform_permissions=profile.platform_permissions,
+            admin_permissions=profile.admin_permissions,
+            is_admin=profile.is_admin,
+        ):
+            raise ForbiddenError("Forbidden")
+        return tuple(authorized)
 
     def authorize_org(self, *, profile: AccessProfile, permission: str) -> None:
         """Autorizar una operacion de alcance ORGANIZACION — sin coleccion en scope.

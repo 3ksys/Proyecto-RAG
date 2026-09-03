@@ -41,10 +41,19 @@ from mobeats_kb.domain.value_objects.access import (
     ADMIN_PERMISSION_KEYS,
     MINIMUM_ADMIN_PERMISSION_KEY,
 )
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.identity_port import AccessProfile
 
 _COL_A = "col-A"
 _COL_B = "col-B"
+
+# PR3c: el eje de SCOPE necesita dos areas con carpetas distintas. Con una sola
+# area, "devolver el area pedida" y "devolver todo" son indistinguibles.
+_TEC = "area-tecnologia"
+_MKT = "area-marketing"
+_TEC_P = "col-tec-P"
+_TEC_R = "col-tec-R"
+_MKT_C = "col-mkt-C"
 
 
 @pytest.fixture
@@ -56,12 +65,14 @@ def _member(
     *,
     collection_ids: tuple[str, ...] = (_COL_A,),
     platform_permissions: tuple[str, ...] = (),
+    area_collection_ids: dict[str, tuple[str, ...]] | None = None,
 ) -> AccessProfile:
     """Un sujeto Area+Nivel: ``is_admin=False``, con su conjunto y sus permisos."""
     return AccessProfile(
         is_admin=False,
         collection_ids=collection_ids,
         platform_permissions=platform_permissions,
+        area_collection_ids={} if area_collection_ids is None else area_collection_ids,
     )
 
 
@@ -69,12 +80,14 @@ def _admin(
     *,
     collection_ids: tuple[str, ...] = (_COL_A,),
     admin_permissions: tuple[str, ...] = ADMIN_PERMISSION_KEYS,
+    area_collection_ids: dict[str, tuple[str, ...]] | None = None,
 ) -> AccessProfile:
     """El sujeto Admin. Sus permisos de administracion van sembrados por default."""
     return AccessProfile(
         is_admin=True,
         collection_ids=collection_ids,
         admin_permissions=admin_permissions,
+        area_collection_ids={} if area_collection_ids is None else area_collection_ids,
     )
 
 
@@ -333,3 +346,184 @@ def test_forbidden_error_does_not_leak_role_or_action(rbac: RbacService) -> None
         "los cuatro caminos de rechazo MUST compartir el mismo mensaje generico; "
         f"aparecieron: {messages}"
     )
+
+
+# --------------------------------------------------------------------------- #
+# §la-autorizacion-de-scope-es-explicita-y-fail-closed (general-query-scope)   #
+#                                                                             #
+# `authorize_scope` es la CUARTA decision de autorizacion, y la unica que      #
+# DEVUELVE algo: el conjunto de colecciones que la consulta puede leer. Que    #
+# la decision y el conjunto salgan de la misma llamada es lo que impide que el #
+# handler construya un conjunto distinto del que se autorizo — el propio       #
+# comentario de `query.py` lo advierte: derivarlo alla seria "autorizar por    #
+# alcance en el handler", que es el eje que el design separa a proposito.      #
+# --------------------------------------------------------------------------- #
+
+
+def test_general_scope_resolves_to_the_whole_granted_set(rbac: RbacService) -> None:
+    """General cruza areas y devuelve la union, con la sensibilidad de CADA una.
+
+    Spec escenario: "General cruza areas respetando la sensibilidad de cada
+    area". El conjunto por area lo arma `resolve_access` en un solo recorrido,
+    asi que aca se prueba que General entrega la union de ese mapa y no algo
+    reconstruido aparte.
+    """
+    profile = _member(
+        collection_ids=(_TEC_P, _MKT_C),
+        area_collection_ids={_TEC: (_TEC_P,), _MKT: (_MKT_C,)},
+    )
+
+    resolved = rbac.authorize_scope(profile=profile, scope=ConversationScope.general())
+
+    assert resolved == (_TEC_P, _MKT_C)
+
+
+def test_area_scope_resolves_to_only_that_areas_collections(rbac: RbacService) -> None:
+    """Spec escenario: "una consulta a un area concreta se limita a las carpetas
+    habilitadas de esa area".
+
+    Con DOS areas concedidas, no una: con una sola, "devolver el area pedida" y
+    "devolver todo" son indistinguibles.
+    """
+    profile = _member(
+        collection_ids=(_TEC_P, _MKT_C),
+        area_collection_ids={_TEC: (_TEC_P,), _MKT: (_MKT_C,)},
+    )
+
+    assert rbac.authorize_scope(profile=profile, scope=ConversationScope.area(_TEC)) == (_TEC_P,)
+    assert rbac.authorize_scope(profile=profile, scope=ConversationScope.area(_MKT)) == (_MKT_C,)
+
+
+def test_an_area_without_any_granted_sensitivity_is_forbidden_not_empty(
+    rbac: RbacService,
+) -> None:
+    """Spec escenario: "pedir un area a la que no se tiene acceso es 403, no un
+    resultado vacio".
+
+    Devolver una tupla vacia seria indistinguible de "el area existe y hoy esta
+    vacia", y esa confusion es la que convierte un rechazo en una respuesta
+    exitosa sin contexto — el requirement declara los dos casos distintos y
+    prohibe colapsarlos.
+    """
+    profile = _member(
+        collection_ids=(_TEC_P,),
+        area_collection_ids={_TEC: (_TEC_P,)},
+    )
+
+    with pytest.raises(ForbiddenError):
+        rbac.authorize_scope(profile=profile, scope=ConversationScope.area(_MKT))
+
+
+def test_general_with_no_grants_at_all_is_authorized_and_empty(rbac: RbacService) -> None:
+    """UC-A5: General MUST estar SIEMPRE disponible; el conjunto vacio degrada a
+    0 chunks, NO a 403.
+
+    Spec: §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error. Es el
+    criterio de exito n.o 5 de la propuesta, y la unica forma de que un Miembro
+    sin ninguna carpeta habilitada pueda usar el producto en vez de chocar con
+    un rechazo.
+    """
+    profile = _member(collection_ids=(), area_collection_ids={})
+
+    assert rbac.authorize_scope(profile=profile, scope=ConversationScope.general()) == ()
+
+
+def test_an_area_granted_but_with_no_classified_collection_is_empty_not_forbidden(
+    rbac: RbacService,
+) -> None:
+    """LA MITAD QUE UN MAPA CON ENTRADAS VACIAS DISTINGUE Y UN `if not` NO.
+
+    El sujeto SI tiene una concesion en esa area —aparece en `/me`— pero
+    ninguna coleccion clasificada cae dentro. Eso es un scope vacio legitimo
+    (200 con 0 chunks), no un area ajena (403). Si `authorize_scope` decidiera
+    con un `if not` sobre el conjunto del area, los dos casos colapsarian en el
+    rechazo y este test se pondria rojo.
+    """
+    profile = _member(collection_ids=(), area_collection_ids={_TEC: ()})
+
+    assert rbac.authorize_scope(profile=profile, scope=ConversationScope.area(_TEC)) == ()
+
+
+def test_scope_membership_is_checked_before_the_named_permission(rbac: RbacService) -> None:
+    """El MISMO orden normativo que `authorize`: pertenencia primero.
+
+    Caso donde los dos chequeos discrepan — el sujeto tiene el permiso nombrado
+    y NO tiene el area. Con el permiso chequeado primero pasaria la primera
+    puerta sobre un area que no puede ver, y lo unico que lo frenaria seria la
+    segunda.
+    """
+    profile = _member(
+        collection_ids=(_TEC_P,),
+        area_collection_ids={_TEC: (_TEC_P,)},
+        platform_permissions=("compartir_conversaciones",),
+    )
+
+    with pytest.raises(ForbiddenError):
+        rbac.authorize_scope(
+            profile=profile,
+            scope=ConversationScope.area(_MKT),
+            permission="compartir_conversaciones",
+        )
+
+
+def test_scope_authorization_still_demands_the_named_permission(rbac: RbacService) -> None:
+    """Autorizar por scope NO reemplaza al permiso nombrado, lo compone.
+
+    Sin esta mitad, mover un endpoint de `require()` a `require_scope()` le
+    quitaria su permiso en silencio: el conjunto seguiria filtrando el
+    contenido y la capacidad quedaria concedida a cualquiera con acceso al
+    area.
+    """
+    profile = _member(
+        collection_ids=(_TEC_P,),
+        area_collection_ids={_TEC: (_TEC_P,)},
+        platform_permissions=(),
+    )
+
+    with pytest.raises(ForbiddenError):
+        rbac.authorize_scope(
+            profile=profile,
+            scope=ConversationScope.area(_TEC),
+            permission="compartir_conversaciones",
+        )
+
+
+def test_admin_does_not_bypass_the_scope_gate(rbac: RbacService) -> None:
+    """Ser Admin NO es un atajo, igual que en `authorize_admin_subject`.
+
+    El punto 1 del requirement prohibe "un atajo por condicion de
+    administrador", asi que un Admin sin grant sobre esa area tampoco la
+    consulta. Un Admin con todos los permisos es exactamente el sujeto que un
+    atajo dejaria pasar.
+    """
+    profile = _admin(collection_ids=(), area_collection_ids={})
+
+    with pytest.raises(ForbiddenError):
+        rbac.authorize_scope(profile=profile, scope=ConversationScope.area(_MKT))
+
+
+def test_the_general_set_is_the_union_of_the_per_area_sets(rbac: RbacService) -> None:
+    """LA GUARDA CONTRA LAS DOS ORTOGRAFIAS DEL MISMO SCOPE.
+
+    Si General leyera `collection_ids` y el area leyera el mapa, y el perfil
+    trajera los dos poblados por caminos distintos, una consulta General podria
+    conceder lo que la consulta por area filtra. Aca se compara la salida de
+    los DOS caminos de `authorize_scope` entre si, con 2 areas y 3 colecciones,
+    en vez de cada uno contra un literal: con un area sola la igualdad se
+    cumple aunque uno de los dos este mal.
+    """
+    profile = _member(
+        collection_ids=(_TEC_P, _TEC_R, _MKT_C),
+        area_collection_ids={_TEC: (_TEC_P, _TEC_R), _MKT: (_MKT_C,)},
+    )
+
+    general = rbac.authorize_scope(profile=profile, scope=ConversationScope.general())
+    per_area = tuple(
+        cid
+        for area in (_TEC, _MKT)
+        for cid in rbac.authorize_scope(profile=profile, scope=ConversationScope.area(area))
+    )
+
+    # Non-vacuity: dos tuplas vacias serian iguales sin probar nada.
+    assert len(general) == 3
+    assert set(general) == set(per_area)

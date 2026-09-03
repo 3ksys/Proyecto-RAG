@@ -689,22 +689,40 @@ def _uses_require_admin_subject(route: Any) -> bool:
     return _has_dependency_qualname_prefix(route, "require_admin_subject.")
 
 
+def _uses_require_scope(route: Any) -> bool:
+    return _has_dependency_qualname_prefix(route, "require_scope.")
+
+
 def _is_protected(route: Any) -> bool:
     """spec §require-org-para-endpoints-de-alcance-organizacion: el invariante
-    REAL es 'una de las tres decisiones de autorizacion', ninguna obligatoria
+    REAL es 'una de las CUATRO decisiones de autorizacion', ninguna obligatoria
     por si sola.
 
-    PR2b agrega la tercera, ``require_admin_subject()``, para los 3 endpoints
-    que ningun ``permission_key`` del requerimiento cubre. El invariante NO se
-    debilita —sigue prohibiendo que un endpoint protegido no use NINGUNA— y se
-    generaliza, que es la misma operacion que S3 hizo al agregar
+    PR2b agrego la tercera, ``require_admin_subject()``, para los 3 endpoints
+    que ningun ``permission_key`` del requerimiento cubre. PR3c agrega la
+    cuarta, ``require_scope()``, para los endpoints cuyo eje es el SCOPE de
+    consulta (un area, o General) y no una coleccion escalar. El invariante NO
+    se debilita —sigue prohibiendo que un endpoint protegido no use NINGUNA— y
+    se generaliza, que es la misma operacion que S3 hizo al agregar
     ``require_org()``.
 
-    POR QUE UNA TERCERA FACTORY Y NO UN FLAG EN ``require()``: con un booleano,
-    los 3 endpoints del hueco declarado quedarian indistinguibles del resto en
-    una auditoria. Asi, ``grep require_admin_subject`` los devuelve exactos.
+    POR QUE FACTORIES SEPARADAS Y NO FLAGS EN ``require()``: con booleanos, los
+    endpoints del hueco declarado y los de scope quedarian indistinguibles del
+    resto en una auditoria. Asi, ``grep require_admin_subject`` y
+    ``grep require_scope`` devuelven exactamente los suyos.
+
+    OJO CON EL PREFIJO: ``_uses_require`` matchea ``"require."``, no
+    ``"require"``. ``require_scope.<locals>._dep`` NO debe contar como
+    ``require()`` — si contara, el guardrail de project_id acusaria a los
+    endpoints de scope de no exigir algo que esa factory no tiene por diseno.
+    Fijado por ``test_require_scope_is_not_mistaken_for_require_by_the_guardrail``.
     """
-    return _uses_require(route) or _uses_require_org(route) or _uses_require_admin_subject(route)
+    return (
+        _uses_require(route)
+        or _uses_require_org(route)
+        or _uses_require_admin_subject(route)
+        or _uses_require_scope(route)
+    )
 
 
 # Routes that legitimately carry NO authorization decision. This set is the
@@ -1316,4 +1334,298 @@ def test_non_empty_sub_claim_reaches_the_session_factory() -> None:
     # so this test cannot be mistaken for a happy-path assertion.
     assert resp.status_code == 500, (
         f"the spy raises on purpose once reached; expected 500, got {resp.status_code}"
+    )
+
+
+# =========================================================================== #
+# PR3c, unidad 3.4 — `require_scope()`, la CUARTA factory                     #
+#                                                                             #
+# spec general-query-scope §la-autorizacion-de-scope-es-explicita-y-fail-closed#
+#                                                                             #
+# `require()` NO se relaja: su rama `project_id is None` sigue siendo          #
+# fail-closed INCONDICIONAL y su guardrail sigue exigiendo project_id a todo   #
+# endpoint que la use. Lo que se agrega es el hermano explicito para los       #
+# endpoints cuyo scope es una CONVERSACION (un area, o General) y no una       #
+# coleccion escalar — el mismo precedente que `require_org()` fijo para los    #
+# endpoints sin coleccion en scope.                                            #
+# =========================================================================== #
+
+_SCOPE_AREA = str(uuid.uuid4())
+
+
+def _scope_claims(*, sub: str = "user-1", access: Any = None) -> Claims:
+    """Claims con el `AccessProfile` NUEVO declarado explicitamente.
+
+    `kb_access` gana sobre la traduccion del rol viejo que hace
+    `_legacy_access_profile` — ver su docstring: la traduccion existe para no
+    editar decenas de tests viejos, no para ganarle a uno que dice
+    explicitamente que sujeto quiere probar.
+    """
+    claims = Claims(
+        sub=sub,
+        org_id=str(uuid.uuid4()),
+        project_ids=(),
+        roles={},
+        jti="jti-scope",
+        exp=9999999999,
+    )
+    if access is not None:
+        object.__setattr__(claims, "kb_access", access)
+    return claims
+
+
+def _make_scope_app(
+    *,
+    permission: str | None = None,
+    claims_to_return: Claims | None = None,
+    authorize_scope_return: tuple[str, ...] = (),
+    authorize_scope_side_effect: Exception | None = None,
+) -> tuple[FastAPI, MagicMock]:
+    """App minima que ejercita `require_scope(permission)` y expone lo que devuelve.
+
+    Devuelve tambien el mock de `RbacService` para poder aseverar CON QUE scope
+    se llamo — que es la mitad que un 200 no prueba.
+    """
+    from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, get_rbac_service, require_scope
+    from mobeats_kb.api.error_handlers import register_exception_handlers
+
+    test_app = FastAPI()
+    register_exception_handlers(test_app)
+
+    mock_auth = AsyncMock()
+    mock_auth.verify_token.return_value = claims_to_return or _scope_claims()
+
+    mock_rbac = MagicMock(spec=RbacService)
+    if authorize_scope_side_effect is not None:
+        mock_rbac.authorize_scope.side_effect = authorize_scope_side_effect
+    else:
+        mock_rbac.authorize_scope.return_value = authorize_scope_return
+
+    @test_app.post("/scoped")
+    async def endpoint(
+        body: dict[str, Any],
+        authorized: AuthorizedScope = Depends(require_scope(permission)),
+    ) -> dict[str, Any]:
+        del body
+        return {
+            "sub": authorized.claims.sub,
+            "scope_kind": authorized.scope.kind,
+            "area_id": authorized.scope.area_id,
+            "collection_ids": list(authorized.collection_ids),
+        }
+
+    test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
+    test_app.dependency_overrides[get_identity_resolver] = make_identity_override(test_app)
+    test_app.dependency_overrides[get_rbac_service] = lambda: mock_rbac
+    return test_app, mock_rbac
+
+
+def test_require_scope_authorizes_a_declared_area_scope() -> None:
+    """El scope declarado en el body llega a `authorize_scope` tal cual."""
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    app, rbac = _make_scope_app(authorize_scope_return=("col-1", "col-2"))
+    with TestClient(app) as client:
+        response = client.post(
+            "/scoped",
+            json={"scope_kind": "area", "area_id": _SCOPE_AREA},
+            headers=_BEARER,
+        )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scope_kind"] == "area"
+    assert response.json()["area_id"] == _SCOPE_AREA
+    assert rbac.authorize_scope.call_args.kwargs["scope"] == ConversationScope.area(_SCOPE_AREA)
+
+
+def test_require_scope_hands_the_authorized_set_to_the_handler() -> None:
+    """LA RAZON POR LA QUE ESTA FACTORY DEVUELVE UN OBJETO Y NO SOLO `Claims`.
+
+    El conjunto que el handler usa MUST ser EXACTAMENTE el que se autorizo. Si
+    la dependencia solo devolviera `claims`, el handler tendria que rearmarlo
+    desde `profile.collection_ids` — el propio comentario de `query.py` ya
+    advertia que eso seria "autorizar por alcance en el handler", que es el eje
+    que el design separa a proposito.
+    """
+    app, _ = _make_scope_app(authorize_scope_return=("col-A", "col-B"))
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "general"}, headers=_BEARER)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["collection_ids"] == ["col-A", "col-B"]
+
+
+def test_require_scope_rejects_an_unknown_discriminator_with_403_not_500() -> None:
+    """UN SCOPE IRRESOLUBLE SE RECHAZA, y por el camino de autorizacion.
+
+    Spec: "Un request cuyo scope no se pueda resolver MUST rechazarse". El
+    `ValidationError` del valor MUST NO escaparse como 500: un discriminador
+    desconocido es una decision de autorizacion negativa, no un fallo del
+    servidor. Y MUST NOT degradar a General, que los uniria del lado permisivo.
+    """
+    app, rbac = _make_scope_app()
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "organizacion"}, headers=_BEARER)
+
+    assert response.status_code == 403, response.text
+    rbac.authorize_scope.assert_not_called()
+
+
+def test_require_scope_rejects_an_area_scope_that_names_no_area() -> None:
+    """La otra forma ilegal del CHECK de la base, rechazada en el borde.
+
+    Sin esta mitad llegaria al motor y saldria como un 500 de constraint en vez
+    de un rechazo.
+    """
+    app, rbac = _make_scope_app()
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "area"}, headers=_BEARER)
+
+    assert response.status_code == 403, response.text
+    rbac.authorize_scope.assert_not_called()
+
+
+def test_require_scope_with_no_declared_scope_falls_back_to_general() -> None:
+    """AUSENTE NO ES IRRESOLUBLE, y la direccion del default esta razonada.
+
+    Un request que no declara scope —los endpoints de conversacion, cuyo scope
+    vive en la fila y no en el request— resuelve a General, que es SIEMPRE
+    autorizable (UC-A5) y cuyo conjunto es el propio del llamante: no concede
+    nada que no tuviera. Es la MISMA direccion que la migracion `b5c6d7e8f9a0`
+    eligio para el DEFAULT de la columna, y por la misma razon escrita alli:
+    "una conversacion cuyo scope nadie declaro no deberia reclamar en silencio
+    un area que no tiene".
+
+    NO es el fail-open que S3 cerro en `require()`: alli la rama devolvia
+    `claims` SIN llamar a `rbac` en absoluto. Aca se autoriza, con el scope mas
+    conservador que existe. `authorize_scope` SI se llama — eso es lo que este
+    test fija.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    app, rbac = _make_scope_app()
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"question": "hola"}, headers=_BEARER)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scope_kind"] == "general"
+    rbac.authorize_scope.assert_called_once()
+    assert rbac.authorize_scope.call_args.kwargs["scope"] == ConversationScope.general()
+
+
+def test_require_scope_rejects_an_empty_sub_before_authorizing() -> None:
+    """LA GUARDA DE BORDE DE D6, REPETIDA EN LA CUARTA FACTORY.
+
+    Las otras tres la tienen. Si esta se la saltea, un `sub` vacio llega al SQL
+    y el llamante recibe un 404 sobre una conversacion que SI es suya, o un 500
+    por violacion de `WITH CHECK` en una escritura. RLS contiene; el borde es lo
+    que falla FUERTE.
+    """
+    app, rbac = _make_scope_app(claims_to_return=_scope_claims(sub=""))
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "general"}, headers=_BEARER)
+
+    assert response.status_code == 403, response.text
+    rbac.authorize_scope.assert_not_called()
+
+
+def test_require_scope_propagates_the_services_refusal() -> None:
+    """Un area ajena -> 403, sin que la dependencia se lo trague."""
+    app, _ = _make_scope_app(authorize_scope_side_effect=ForbiddenError("Forbidden"))
+    with TestClient(app) as client:
+        response = client.post(
+            "/scoped",
+            json={"scope_kind": "area", "area_id": _SCOPE_AREA},
+            headers=_BEARER,
+        )
+
+    assert response.status_code == 403, response.text
+
+
+def test_require_scope_passes_the_named_permission_through() -> None:
+    """Autorizar por scope NO reemplaza al permiso nombrado.
+
+    Sin esto, mover un endpoint de `require("compartir_conversaciones")` a
+    `require_scope()` le quitaria su permiso en silencio.
+    """
+    app, rbac = _make_scope_app(permission="compartir_conversaciones")
+    with TestClient(app) as client:
+        response = client.post("/scoped", json={"scope_kind": "general"}, headers=_BEARER)
+
+    assert response.status_code == 200, response.text
+    assert rbac.authorize_scope.call_args.kwargs["permission"] == "compartir_conversaciones"
+
+
+def test_require_scope_never_resolves_a_project_id() -> None:
+    """LO QUE DISTINGUE A LA CUARTA FACTORY, y por que el guardrail no le exige
+    project_id.
+
+    `require_scope()` MUST NOT resolver ni exigir un identificador de coleccion
+    —igual que `require_org()`—: su eje es el scope, no la carpeta. Si lo
+    resolviera, un body con `project_id` cambiaria la decision y volveriamos a
+    tener los dos ejes conflados, que es exactamente lo que este cambio separa.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    app, rbac = _make_scope_app()
+    with TestClient(app) as client:
+        response = client.post(
+            "/scoped",
+            json={"project_id": str(uuid.uuid4()), "question": "hola"},
+            headers=_BEARER,
+        )
+
+    assert response.status_code == 200, response.text
+    assert rbac.authorize_scope.call_args.kwargs["scope"] == ConversationScope.general()
+    rbac.authorize.assert_not_called()
+
+
+def test_require_scope_is_not_mistaken_for_require_by_the_guardrail() -> None:
+    """EL FALSO POSITIVO QUE UN PREFIJO DE QUALNAME PRODUCE.
+
+    `_uses_require` matchea el prefijo `"require."`. `require_scope`
+    qualifica como `"require_scope.<locals>._dep"`, que NO empieza con
+    `"require."` — pero es la clase de coincidencia que se rompe sola si
+    alguien cambia el prefijo por un `startswith("require")`. Fijado con un
+    test para que la rotura sea visible en vez de convertir a `require_scope`
+    en un endpoint que el guardrail acusa de no exigir project_id.
+    """
+    from mobeats_kb.api.dependencies.rbac import require, require_scope
+
+    assert require_scope().__qualname__.startswith("require_scope.")
+    assert not require_scope().__qualname__.startswith("require.")
+    assert require().__qualname__.startswith("require.")
+
+
+def test_the_guardrail_accepts_require_scope_as_a_valid_authorization_decision() -> None:
+    """El invariante se GENERALIZA a cuatro; no se debilita.
+
+    Sigue prohibiendo que un endpoint protegido no use NINGUNA de las cuatro.
+    Lo que cambia es el conjunto de las validas, la misma operacion que S3 hizo
+    al agregar `require_org()` y PR2b al agregar `require_admin_subject()`.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    probe = FastAPI()
+
+    @probe.post("/probe")
+    async def _handler(
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, bool]:
+        del authorized
+        return {"ok": True}
+
+    route = next(r for r in probe.routes if isinstance(r, APIRoute) and r.path == "/probe")
+
+    assert _uses_require_scope(route)
+    assert _is_protected(route), (
+        "el guardrail generalizado MUST aceptar require_scope() como decision de "
+        "autorizacion valida; si no, todo endpoint que la use se reporta como sin guarda"
+    )
+    assert not _uses_require(route), (
+        "require_scope() MUST NOT contarse como require(): el guardrail le exigiria "
+        "project_id, que es justamente lo que esta factory no tiene"
     )

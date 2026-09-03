@@ -426,3 +426,93 @@ def test_permission_matrix_is_fully_parametrized(
         f"permission={permission} granted={granted} is_admin={is_admin}: "
         f"esperaba {expected}, dio {result}"
     )
+
+
+# ---------------------------------------------------------------------------
+# PR3c, unidad 3.4/3.5 — el mapa POR AREA que el scope de consulta necesita
+#
+# `collection_ids` plano alcanza para el modo General (es su union exacta), y
+# NO alcanza para una consulta a UN area: el consumidor tendria que decidir
+# que colecciones pertenecen a esa area, y para eso volveria a leer
+# `collections` — una SEGUNDA fuente de la misma verdad, que es exactamente la
+# divergencia que este modulo existe para impedir (docstring "una funcion, dos
+# consumidores"). Por eso el mapa sale del MISMO recorrido.
+# ---------------------------------------------------------------------------
+
+
+def test_area_collection_ids_maps_each_area_to_only_its_own_collections() -> None:
+    """El scope de UN area MUST NOT incluir carpetas de otra area.
+
+    Spec: general-query-scope §general-consulta-el-conjunto-derivado-de-los-grants
+    (escenario "una consulta a un area concreta se limita a las carpetas
+    habilitadas de esa area").
+    """
+    resolved = resolve_access(
+        grants=(
+            AreaSensitivityGrant(area_id=_TEC, sensitivity=P),
+            AreaSensitivityGrant(area_id=_MKT, sensitivity=C),
+        ),
+        collections=_collections(),
+    )
+
+    assert resolved.area_collection_ids[_TEC] == (f"{_TEC}:{P.value}",)
+    assert resolved.area_collection_ids[_MKT] == (f"{_MKT}:{C.value}",)
+
+
+def test_area_collection_ids_union_equals_the_flat_collection_ids() -> None:
+    """LA GUARDA ANTI-DIVERGENCIA, y la razon por la que el mapa no se calcula aparte.
+
+    Las dos formas alimentan consumidores distintos —el mapa, la consulta a un
+    area; la tupla plana, General— asi que si se calcularan por separado una
+    podria conceder lo que la otra filtra, y el sintoma seria un chunk de mas
+    en una respuesta, no un error. Con >1 area y >1 sensibilidad por area: con
+    un area sola la igualdad se cumple incluso si el mapa se armara mal.
+    """
+    resolved = resolve_access(
+        grants=(
+            AreaSensitivityGrant(area_id=_TEC, sensitivity=P),
+            AreaSensitivityGrant(area_id=_TEC, sensitivity=R),
+            AreaSensitivityGrant(area_id=_MKT, sensitivity=C),
+        ),
+        collections=_collections(),
+    )
+
+    # Non-vacuity: una igualdad entre dos conjuntos vacios pasaria sin probar nada.
+    assert len(resolved.collection_ids) == 3
+
+    flat = set(resolved.collection_ids)
+    mapped = {cid for ids in resolved.area_collection_ids.values() for cid in ids}
+    assert mapped == flat
+
+
+def test_an_area_without_any_granted_sensitivity_is_absent_from_the_map() -> None:
+    """Ausencia, NO una entrada vacia (fail-closed, y disperso como el resto del modelo).
+
+    Es la diferencia entre "esta area no te da nada" y "esta area existe en tu
+    scope y hoy esta vacia": el consumidor autoriza con `in`, asi que una
+    entrada vacia convertiria un 403 en un 200 con 0 chunks.
+    """
+    resolved = resolve_access(
+        grants=(AreaSensitivityGrant(area_id=_TEC, sensitivity=P),),
+        collections=_collections(),
+    )
+
+    assert _MKT not in resolved.area_collection_ids
+    assert _TEC in resolved.area_collection_ids
+
+
+def test_area_collection_ids_is_ordered_for_reproducibility() -> None:
+    """Mismo compromiso que `collection_ids`: dos llamadas iguales, salida igual.
+
+    Un conjunto sin orden convierte una asercion de igualdad en una loteria y
+    un plan de consulta en algo no reproducible.
+    """
+    grants = (
+        AreaSensitivityGrant(area_id=_TEC, sensitivity=C),
+        AreaSensitivityGrant(area_id=_TEC, sensitivity=P),
+        AreaSensitivityGrant(area_id=_TEC, sensitivity=R),
+    )
+    resolved = resolve_access(grants=grants, collections=_collections())
+
+    assert resolved.area_collection_ids[_TEC] == tuple(sorted(resolved.area_collection_ids[_TEC]))
+    assert len(resolved.area_collection_ids[_TEC]) == 3

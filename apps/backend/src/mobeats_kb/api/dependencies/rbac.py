@@ -22,11 +22,20 @@ It exists only for the three endpoints none of the 11 keys of the requirement
 covers -- the declared, reversible hole, documented on
 ``RbacService.authorize_admin_subject``.
 
+``require_scope(permission)`` (general-query-scope, PR3c unidad 3.4) is the
+FOURTH form, and the only one that hands the handler a VALUE rather than just
+``Claims``. Its axis is the query SCOPE -- one Area (its enabled folders) or
+General (every Area the subject reaches) -- which is 0..N collections, not the
+scalar one ``require()`` decides on. Like ``require_org()`` it MUST NOT resolve
+or demand a ``project_id`` anywhere in the request::
+
+    authorized: AuthorizedScope = Depends(require_scope())
+
 The generalized invariant this module now enforces: **every protected
-endpoint uses ``require()``, ``require_org()`` or ``require_admin_subject()``**
--- ``tests/unit/test_require_dependency.py`` guards it. Las tres son decisiones
-de autorizacion validas; lo que el guardrail prohibe es que un endpoint
-protegido no use NINGUNA.
+endpoint uses ``require()``, ``require_org()``, ``require_admin_subject()`` or
+``require_scope()``** -- ``tests/unit/test_require_dependency.py`` guards it.
+Las CUATRO son decisiones de autorizacion validas; lo que el guardrail prohibe
+es que un endpoint protegido no use NINGUNA.
 
 Design decisions (design §3, §7 S3):
 - Fail-closed: any failure in auth or RBAC raises a 401/403 exception. NEVER
@@ -71,14 +80,16 @@ Import-linter constraint: this file is in ``api/`` — it may import from
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from functools import lru_cache
 
 from fastapi import Depends, Request
 
 from mobeats_kb.api.middleware.auth import get_current_access_profile, get_current_claims
 from mobeats_kb.application.services.rbac import RbacService
-from mobeats_kb.domain.exceptions import ForbiddenError
+from mobeats_kb.domain.exceptions import ForbiddenError, ValidationError
 from mobeats_kb.domain.value_objects.ids import ProjectId
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.identity_port import AccessProfile
 
@@ -265,6 +276,162 @@ def require(permission: str | None = None) -> Callable[..., Awaitable[Claims]]:
     return _dep
 
 
+@dataclass(frozen=True)
+class AuthorizedScope:
+    """Lo que ``require_scope()`` entrega al handler: la identidad Y el conjunto.
+
+    POR QUE ESTA FACTORY DEVUELVE UN OBJETO Y LAS OTRAS TRES DEVUELVEN ``Claims``
+    -----------------------------------------------------------------------------
+    Las otras tres contestan si/no y el handler ya sabe sobre que coleccion
+    opera: viene en el path. Esta contesta si/no **y con que conjunto**, porque
+    un scope son de 0 a N colecciones que nadie escribio en la URL. Devolver
+    solo ``claims`` obligaria al handler a rearmar ese conjunto desde
+    ``profile.collection_ids``, y el comentario que vivia en
+    ``api/routers/query.py`` ya advertia por que eso es exactamente lo que no
+    hay que hacer: "seria autorizar por alcance en el handler, que es el eje que
+    el design separa a proposito". Con el conjunto viniendo de la misma llamada
+    que lo autorizo, esa divergencia no tiene donde ocurrir.
+
+    Attributes:
+        claims: la identidad verificada, igual que devuelven las otras tres.
+        scope: el scope resuelto — un area concreta, o General.
+        collection_ids: las colecciones que este request puede leer. Vacio
+            significa 0 chunks, NUNCA "sin filtro".
+    """
+
+    claims: Claims
+    scope: ConversationScope
+    collection_ids: tuple[str, ...]
+
+
+async def _resolve_conversation_scope(request: Request) -> ConversationScope:
+    """Resolver el scope de consulta del request. Fail-closed ante lo ilegible.
+
+    Orden de resolucion:
+
+    1. Campo ``scope_kind`` del body JSON (mas ``area_id`` cuando lo nombra).
+       Una forma ilegal —discriminador desconocido, ``area`` sin area,
+       ``general`` reclamando una— se rechaza con ``ForbiddenError``, no con
+       ``ValidationError``: un scope irresoluble es una decision de
+       autorizacion negativa, no un fallo del servidor, y dejar escapar el
+       ``ValidationError`` lo convertiria en un 500.
+
+    2. Sin ``scope_kind`` en el body -> **General**.
+
+    POR QUE EL DEFAULT ES GENERAL Y NO UN RECHAZO, Y POR QUE NO ES EL FAIL-OPEN
+    QUE S3 CERRO
+    ---------------------------------------------------------------------------
+    Los endpoints de conversacion no declaran scope en el request: el scope de
+    una conversacion vive en su FILA (``scope_kind``/``area_id``), no en la URL
+    ni en el body, y a la altura de una dependencia todavia no hay transaccion
+    con la que leerla. La alternativa —rechazar— dejaria sin guarda posible a
+    los cinco endpoints, y la alternativa de leer la fila aca convertiria una
+    dependencia en un consumidor de base de datos.
+
+    General es la eleccion CONSERVADORA, no la permisiva, y es la MISMA que la
+    migracion ``b5c6d7e8f9a0`` tomo para el DEFAULT de la columna, con la razon
+    escrita alli: "una conversacion cuyo scope nadie declaro no deberia
+    reclamar en silencio un area que no tiene". Su conjunto autorizado es
+    ``profile.collection_ids``, o sea EXACTAMENTE lo que el llamante ya tenia
+    resuelto: no concede nada nuevo, y para un sujeto sin grants es vacio.
+
+    Y NO es el fail-open que ``require()`` cerro en S3: alla la rama devolvia
+    ``claims`` sin llamar a ``rbac`` en absoluto. Aca ``authorize_scope``
+    SIEMPRE corre —incluida la puerta del permiso nombrado—; lo unico que el
+    default elige es cual de los dos scopes legales se autoriza.
+
+    LA GUARDA CONTRA EL ABUSO DE ESE DEFAULT vive en el guardrail
+    ``test_require_scope_routes_declare_a_scope_or_are_allowlisted``: una ruta
+    protegida por ``require_scope()`` que no declara scope tiene que estar en
+    una lista razonada, igual que ``_NO_AUTHORIZATION_DECISION``. Asi, poner un
+    endpoint de contenido en esta factory sin declarar su scope es un acto
+    visible y revisable, no una omision silenciosa.
+    """
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 — body ausente o ilegible: no declara scope
+        # Swallow deliberado y ACOTADO: "no hay body" no es "el scope es
+        # invalido". Un body que SI parsea y trae una forma ilegal cae en el
+        # bloque de abajo, que rechaza.
+        return ConversationScope.general()
+
+    if not isinstance(body, dict) or "scope_kind" not in body:
+        return ConversationScope.general()
+
+    try:
+        return ConversationScope.from_wire(kind=body["scope_kind"], area_id=body.get("area_id"))
+    except ValidationError as exc:
+        # Traducido a 403 a proposito. El mensaje generico es el mismo que el de
+        # RbacService: la forma exacta del scope pedido no vuelve al llamante.
+        raise ForbiddenError("Forbidden") from exc
+
+
+def require_scope(permission: str | None = None) -> Callable[..., Awaitable[AuthorizedScope]]:
+    """Dependency factory: autorizar por SCOPE de consulta — la CUARTA forma.
+
+    Uso::
+
+        @router.post("/query")
+        async def query(
+            body: QueryRequest,
+            authorized: AuthorizedScope = Depends(require_scope()),
+        ) -> ...:
+            ...
+
+    EL HERMANO EXPLICITO, Y ``require()`` NO SE RELAJA
+    ---------------------------------------------------
+    ``general-query-scope §la-autorizacion-de-scope-es-explicita-y-fail-closed``
+    lo exige literalmente: *"``require()`` MUST NOT relajarse para aceptar un
+    scope ausente: su fail-closed incondicional y su guardrail
+    ``test_no_protected_endpoint_allows_optional_project_id`` MUST permanecer
+    intactos. Los endpoints con scope de conversacion MUST usar una dependencia
+    hermana explicita, del mismo modo que ``require_org()`` es el precedente
+    para los endpoints sin coleccion en scope."*
+
+    Esta factory es esa hermana. Como ``require_org()``, MUST NOT resolver ni
+    exigir un ``project_id`` en ningun lado del request: su eje es el scope, no
+    la carpeta. Resolverlo volveria a conflar los dos ejes que este cambio
+    separa.
+
+    La dependencia devuelta ``_dep``:
+    1. Rechaza un ``claims.sub`` vacio — la MISMA guarda de borde de D6 que las
+       otras tres tienen, y por la misma razon (documentada largo en
+       ``require()``): una identidad falsy en el SQL produce un 404 sobre una
+       conversacion propia o un 500 de ``WITH CHECK``, y ninguna de las dos
+       respuestas es verdadera.
+    2. Resuelve el scope del request (``_resolve_conversation_scope``).
+    3. Llama ``rbac.authorize_scope(...)`` — 403 si el area no esta en el mapa
+       resuelto del sujeto, o si falta el permiso nombrado. Un scope que
+       resuelve VACIO se acepta y devuelve 0 chunks: scope irresoluble y scope
+       vacio MUST NOT colapsarse.
+    4. Devuelve ``AuthorizedScope`` con el conjunto que se autorizo.
+
+    FAIL-CLOSED, misma postura que las otras tres: ninguna excepcion de la
+    cadena se traga.
+
+    Args:
+        permission: el ``permission_key`` que la operacion exige, o ``None`` si
+            es solo lectura de contenido.
+
+    Returns:
+        Una dependencia async de FastAPI que resuelve a ``AuthorizedScope``.
+    """
+
+    async def _dep(
+        request: Request,
+        claims: Claims = Depends(get_current_claims),
+        profile: AccessProfile = Depends(get_current_access_profile),
+        rbac: RbacService = Depends(get_rbac_service),
+    ) -> AuthorizedScope:
+        if not claims.sub:
+            raise ForbiddenError("Forbidden")
+        scope = await _resolve_conversation_scope(request)
+        collection_ids = rbac.authorize_scope(profile=profile, scope=scope, permission=permission)
+        return AuthorizedScope(claims=claims, scope=scope, collection_ids=collection_ids)
+
+    return _dep
+
+
 def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
     """Dependency factory: coleccion en el conjunto resuelto **y** sujeto ADMIN.
 
@@ -283,8 +450,9 @@ def require_admin_subject() -> Callable[..., Awaitable[Claims]]:
     volveria indistinguibles del resto en una auditoria.
 
     El guardrail generalizado (``tests/unit/test_require_dependency.py``) acepta
-    las tres --``require()``, ``require_org()`` y ``require_admin_subject()``-- y
-    sigue exigiendo que ningun endpoint protegido use NINGUNA.
+    las CUATRO --``require()``, ``require_org()``, ``require_admin_subject()`` y
+    ``require_scope()``-- y sigue prohibiendo que un endpoint protegido no use
+    NINGUNA.
 
     Returns:
         Una dependencia async de FastAPI que resuelve a ``Claims``.
@@ -335,9 +503,9 @@ def require_org(permission: str) -> Callable[..., Awaitable[Claims]]:
     que poder entrar a la pantalla de usuarios.
 
     Todo endpoint protegido de este cambio MUST usar ``require()``,
-    ``require_org()`` o ``require_admin_subject()`` -- nunca ninguna (el
-    guardrail generalizado, ``tests/unit/test_require_dependency.py``, lo
-    asegura).
+    ``require_org()``, ``require_admin_subject()`` o ``require_scope()`` --
+    nunca ninguna (el guardrail generalizado,
+    ``tests/unit/test_require_dependency.py``, lo asegura).
 
     La dependencia devuelta ``_dep``:
     1. Resuelve ``Claims`` via ``get_current_claims`` (401 si el token falta o

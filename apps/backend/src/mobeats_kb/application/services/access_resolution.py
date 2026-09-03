@@ -81,16 +81,41 @@ class ClassifiedCollection:
 
 @dataclass(frozen=True, slots=True)
 class ResolvedAccess:
-    """Lo que el sujeto puede ver, en las DOS formas que los consumidores usan.
+    """Lo que el sujeto puede ver, en las TRES formas que los consumidores usan.
 
     ``area_sensitivities`` es lo que viaja en ``/me``: solo areas con al menos
     una sensibilidad, porque la ausencia es dispersa tambien en el cable.
-    ``collection_ids`` es lo que filtra el retrieval. Las dos salen del MISMO
-    recorrido, asi que no pueden discrepar.
+    ``collection_ids`` es lo que filtra el retrieval en modo General.
+    ``area_collection_ids`` es lo que lo filtra cuando la consulta nombra UN
+    area. Las tres salen del MISMO recorrido, asi que no pueden discrepar.
+
+    POR QUE EL MAPA POR AREA VIVE ACA Y NO EN EL CONSUMIDOR (PR3c, unidad 3.5)
+    ---------------------------------------------------------------------------
+    La tupla plana alcanza para General —es su union exacta— y NO alcanza para
+    una consulta a un area concreta: el consumidor tendria que decidir cuales
+    de esos ids pertenecen al area, y para eso volveria a leer ``collections``.
+    Esa segunda lectura seria una SEGUNDA fuente de la misma verdad, o sea
+    exactamente la divergencia que el docstring del modulo ("una funcion, dos
+    consumidores") existe para impedir: ``/me`` podria mostrar una
+    sensibilidad que el filtro SQL no aplica.
+
+    ``collection_ids`` se DERIVA del mapa —no se calcula en paralelo— asi que
+    la igualdad "union del mapa == tupla plana" no es una convencion que un
+    test verifica a posteriori, es una consecuencia de como se construye.
+
+    UNA ENTRADA VACIA Y UNA CLAVE AUSENTE SIGNIFICAN COSAS DISTINTAS
+    ----------------------------------------------------------------
+    Ausente = el sujeto no tiene NINGUNA sensibilidad concedida en esa area, y
+    el consumidor MUST responder 403. Presente con ``()`` = tiene una
+    concesion pero ninguna coleccion clasificada cae dentro, y entonces MUST
+    responder 200 con 0 chunks (``general-query-scope``
+    §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error). Colapsar las
+    dos convertiria un scope vacio legitimo en un rechazo, o al reves.
     """
 
     area_sensitivities: Mapping[str, frozenset[Sensitivity]]
     collection_ids: tuple[str, ...]
+    area_collection_ids: Mapping[str, tuple[str, ...]]
 
 
 def resolve_access(
@@ -126,15 +151,30 @@ def resolve_access(
         # escribir uno equivaldria a rellenar hacia abajo.
         granted.setdefault(grant.area_id, set()).add(grant.sensitivity)
 
-    collection_ids = sorted(
-        collection.collection_id
-        for collection in collections
-        if collection.sensitivity in granted.get(collection.area_id, frozenset())
-    )
+    # UN SOLO RECORRIDO DE ``collections``, Y NO ES UN DETALLE DE ESTILO:
+    # ``collections`` es un ``Iterable``, asi que un generador agotado en la
+    # primera pasada devolveria vacio en la segunda — el mapa o la tupla plana
+    # quedarian vacios sin ninguna excepcion que lo dijera.
+    #
+    # Las areas del mapa son las de ``granted``, no las de ``collections``: una
+    # area sin ninguna sensibilidad concedida MUST estar AUSENTE (ver el
+    # docstring de ``ResolvedAccess``), y una con concesion pero sin coleccion
+    # clasificada MUST estar presente con ``()``.
+    per_area: dict[str, list[str]] = {area: [] for area in granted}
+    for collection in collections:
+        if collection.sensitivity in granted.get(collection.area_id, frozenset()):
+            per_area[collection.area_id].append(collection.collection_id)
+
+    area_collection_ids = {area: tuple(sorted(ids)) for area, ids in per_area.items()}
+
+    # DERIVADA del mapa, no calculada en paralelo: asi la union del mapa y esta
+    # tupla no PUEDEN discrepar, en vez de coincidir por convencion.
+    collection_ids = tuple(sorted(cid for ids in area_collection_ids.values() for cid in ids))
 
     return ResolvedAccess(
         area_sensitivities={area: frozenset(senses) for area, senses in granted.items()},
-        collection_ids=tuple(collection_ids),
+        collection_ids=collection_ids,
+        area_collection_ids=area_collection_ids,
     )
 
 

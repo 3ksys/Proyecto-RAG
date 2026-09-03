@@ -12,6 +12,7 @@ eight existing routers do not change — this port only decides what goes INTO
 from __future__ import annotations
 
 import abc
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,6 +63,27 @@ class AccessProfile:
     dos salgan del MISMO objeto es la garantia estructural de que ``/me`` no
     puede mostrar una sensibilidad que el filtro SQL no aplique.
 
+    ``area_collection_ids`` ES LA MISMA RESOLUCION EN LA FORMA QUE UN SCOPE DE
+    AREA NECESITA, Y TAMPOCO VIAJA EN ``/me`` (PR3c, unidad 3.5)
+    ---------------------------------------------------------------------------
+    ``collection_ids`` es la union —el conjunto del modo General— y no dice a
+    que area pertenece cada id. Una consulta a UN area necesita justamente esa
+    particion, y derivarla en el consumidor obligaria a leer ``collections``
+    otra vez: una SEGUNDA fuente de la misma verdad, que es la divergencia que
+    este objeto existe para impedir. Los dos campos salen del mismo recorrido
+    de ``resolve_access`` y ``collection_ids`` se DERIVA del mapa, asi que no
+    pueden discrepar.
+
+    Va en el MISMO objeto y NO dentro de ``AreaAccess``, a proposito:
+    ``AreaAccess`` es lo que ``/me`` serializa, y meter ahi los ids de
+    coleccion los pondria en el cable — exactamente lo que D7 prohibe.
+
+    Una clave AUSENTE significa "sin ninguna sensibilidad concedida en esa
+    area" (el consumidor MUST responder 403); una clave presente con ``()``
+    significa "concedida pero sin ninguna coleccion clasificada dentro" (MUST
+    responder 200 con 0 chunks). Colapsar las dos convierte un scope vacio
+    legitimo en un rechazo.
+
     Todos los campos tienen default VACIO, al reves que ``email`` y
     ``display_name``. La razon es que aca el default seguro existe y alla no:
     un perfil vacio es "sin acceso" (fail-closed), mientras que un
@@ -75,6 +97,11 @@ class AccessProfile:
     platform_permissions: tuple[str, ...] = ()
     admin_permissions: tuple[str, ...] = ()
     collection_ids: tuple[str, ...] = ()
+    # `field(default_factory=dict)`, no `= {}`: un default mutable compartido
+    # entre instancias es la forma de que el perfil de un request contamine al
+    # del siguiente. Default VACIO = "sin acceso" (fail-closed), igual que los
+    # otros cinco.
+    area_collection_ids: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
