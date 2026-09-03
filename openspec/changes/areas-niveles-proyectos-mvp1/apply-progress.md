@@ -777,3 +777,241 @@ eso la estimación de 900–1.150 líneas del forecast parece baja.
       `MINIMUM_ADMIN_PERMISSION_KEY` del resolver— **ya funciona** y su docstring
       (`access_resolution.py:164-166`) ya declara la segunda como "la API además rechaza con 400":
       esa afirmación **sigue siendo falsa** y hay que corregirla o implementarla en el mismo commit
+
+---
+
+## PR2b — unidades 2b.1, 2b.4, 2b.5 y 2b.6 (2026-09-03)
+
+**Decisión que desbloqueó 2b.1, tomada por el orquestador CON MEDICIÓN.** Los tres
+endpoints sin permiso nombrado van restringidos al sujeto Admin. No fue criterio: se midió que
+`POST /documents/generate` tiene **cero referencias** en `apps/frontend/` y que de
+`POST /validate/test-case` sólo quedan **definiciones de tipo** (`types/api.ts:147-157`), sin función
+cliente, hook ni e2e. O sea que la respuesta a «¿qué pierde el usuario que hoy tiene?» es **nada que
+pueda hacer desde la aplicación**. Se descartó el 12º `permission_key` porque el documento del
+cliente lista exactamente 5 de plataforma: agregar un sexto sería inventar un requerimiento, y que
+`test_level_exposes_exactly_five_platform_permissions` se pusiera rojo era el síntoma correcto, no
+el problema.
+
+### Commits
+
+| SHA | Unidad | Alcance |
+|---|---|---|
+| `d8f46ce` | 2b.1 | 13 endpoints a sujeto + permiso nombrado; retiro de `Action`; contrato de `POST`/`GET /users`; `/me` sin `project_ids`/`roles`; R11 con `resolve_access` |
+| `d54feea` | 2b.4 | Drop de `role_grants` + enum `Role` + `permission_resolution.py` + `test_realm_roles_consistency.py`, **un commit** |
+| `d5a4af5` | 2b.5 + 2b.6 | `useCan` sin tabla local; retiro del disyunto `hasProjects`; corrección del docstring del mínimo de Admin |
+
+---
+
+### 2b.1 — lo que cambió, y las cuatro cosas que el plan no enumeraba
+
+La matriz `rol × acción` no se renombró: se retiró por su **forma**. Era monótona
+(`org_admin ⊇ project_manager ⊇ analyst/qa ⊇ viewer`), o sea la derivación por jerarquía que §3
+prohíbe. Las dos preguntas que conflaba quedan separadas: **qué contenido** se lee lo decide la
+pertenencia al conjunto resuelto; **qué capacidad** se ejerce lo decide un `permission_key`.
+
+`Action` tampoco sobrevivió como verbo. El delta lo PERMITÍA pero no lo exige, y una vez que los 13
+endpoints nombran su permiso nadie lo lee: sería código muerto con un nombre que sugiere autoridad.
+
+**El orden de las dos puertas es normativo y tiene test propio.** La pertenencia se verifica
+PRIMERO. `test_membership_is_checked_before_the_named_permission` construye el caso donde los dos
+chequeos discrepan (permiso concedido, colección fuera del conjunto) — el único que distingue el
+orden, porque `test_non_member_raises_forbidden` pasa igual con el orden invertido.
+
+| Endpoint (15 protegidos: 13 `require()` + 2 `require_org()`) | Antes | Ahora |
+|---|---|---|
+| 4 rutas de conversación | `require(Action.READ)` | `require()` — sin permiso nombrado |
+| `POST .../conversations/{id}/share` | `require(Action.READ)` | `require("compartir_conversaciones")` — **el único que GANA un gate**: antes alcanzaba con READ |
+| `POST /query` | `require(Action.READ)` | `require()` |
+| 2 lecturas de fuentes | `require(Action.READ)` | `require()` |
+| 2 altas de fuentes | `require(Action.WRITE)` | `require("gestionar_fuentes_propias")` |
+| `DELETE .../sources/{id}` | `require(Action.DELETE)` | `require_admin_subject()` — hueco declarado |
+| `POST /documents/generate` | `require(Action.WRITE)` | `require_admin_subject()` — hueco declarado |
+| `POST /validate/test-case` | `require(Action.WRITE)` | `require_admin_subject()` — hueco declarado |
+| `GET /users`, `POST /users` | `require_org(Action.ADMIN)` | `require_org("crear_editar_desactivar_usuarios")` |
+
+**`require_admin_subject()` es una TERCERA factory y no un flag de `require()`.** Con un booleano,
+los 3 endpoints del hueco quedarían indistinguibles del resto en una auditoría; así,
+`grep require_admin_subject` los devuelve exactos. El guardrail se generalizó a las tres y sigue
+prohibiendo que un endpoint protegido no use NINGUNA.
+
+**Alcance que la fila de la unidad no enumeraba y el diff sí incluye — los cuatro:**
+
+1. **`POST /users` cambió de contrato de API.** Nombre, apellido, email y la disyunción
+   Admin / Área+Sub-área+Nivel (UC-R1), con 4 escenarios nuevos. Y **una verificación que ninguna
+   constraint puede hacer**: `area_levels` y `subareas` apuntan a `areas` por SEPARADO, así que un
+   alta con el Nivel 2 de Tecnología y la Sub-área de Marketing pasa las dos FKs compuestas y deja
+   una fila cuyo sujeto no significa nada. Se rechaza con 422 (no 500: el cuerpo es incoherente, no
+   el servidor; no 404: un 404 sobre `POST /users` diría que el endpoint no existe).
+2. **`GET /users` devuelve el SUJETO.** `role` y `grants[]` salieron. `LEFT JOIN` y no `INNER` en los
+   tres: un usuario **sin sujeto asignado** es el estado normal de un alta self-service, y un INNER
+   lo haría DESAPARECER del listado de gestión — o sea que el Admin no podría verlo para asignarle
+   Área y Nivel, que es exactamente lo que tiene que hacer con él. Ningún contador de filas
+   atraparía eso: la lista sería más corta y nada más.
+3. **`/me` retiró `project_ids` y `roles`** (`design.md:271`).
+4. **`GET /projects` y los payloads de los workers** dejaron de leer `claims.project_ids`.
+
+**Los cuatro últimos NO podían esperar a 2b.4, y la razón es de orden:** cuando `role_grants` se
+dropea, `claims.project_ids` queda en `()` para todos. Ninguno habría **fallado** — habrían devuelto
+listas vacías con 200, que un cliente lee como "esta persona no tiene acceso a nada".
+
+**La traducción de los tests viejos vive en UN lugar y traduce por TRAMO, no por rol.**
+`tests/conftest.py::_legacy_access_profile`: `org_admin` → sujeto Admin; `analyst`/`qa`/
+`project_manager` (tenían WRITE) → Miembro con sus 5 permisos; `viewer`/`none`/ausente → Miembro
+**sin ninguno**. Ese último tramo es el que mantiene verdaderos los tests de "un rol insuficiente
+recibe 403": con el conjunto completo se habrían vuelto 200, verdes por accidente y afirmando lo
+contrario de su nombre. La única pérdida de capacidad de la traducción está dicha:
+`project_manager` pierde el borrado de fuentes.
+
+---
+
+### 2b.4 — el drop, y un guard que encontró un defecto en su primera corrida
+
+**Un solo commit por RESTRICCIÓN DE COLECCIÓN, no por estilo.**
+`test_realm_roles_consistency.py:23` importaba `Role` a nivel de módulo: borrar el enum sin borrar
+ese archivo no da un test rojo, da un **error de recolección** que tumba la suite entera.
+
+Se dropea la TABLA y no sólo su columna `role` —la otra rama que el spec dejaba abierta— porque lo
+que `role_grants` expresaba era `(usuario, alcance) → rol`: un TIER por alcance. El modelo nuevo no
+tiene tiers y su sujeto no es una persona sino un NIVEL, así que **no queda ninguna columna con
+significado**, ni `user_id`.
+
+**El test dirigido NO es el que el plan traía escrito.** `test_role_grants_has_no_role_column` es
+VACUO con la tabla borrada: "la columna no existe" es trivialmente cierto. Lo reemplaza
+`test_role_grants_table_is_gone`, que asevera la ausencia de la TABLA, de su política y de sus tres
+índices — el EFECTO, no la sintaxis del DDL: si alguien cambia el `DROP TABLE` por un `RENAME`, lo
+dice.
+
+**`test_no_production_module_authorizes_on_claims_project_ids` encontró un defecto real en su
+primera corrida.** `Claims.project_ids`/`roles` se conservan como passthrough del token (retirarlas
+del dataclass son ~29 archivos de churn que enterrarían el cambio de autorización), así que se
+escribió un guard de AST que falla si cualquier módulo de `src/` las lee. Encontró
+`tenant_guc.py` seteando `app.current_project_ids` en TODO request — un GUC que el propio
+comentario del archivo ya llamaba decorativo ("ninguna política lo lee") y cuyo valor, tras el drop,
+tampoco significaba nada. Se retiró. **No lo encontró una revisión: lo encontró el guard**, que es
+la razón de escribirlo en vez de confiar en un comentario. El guard tiene su propia no-vacuidad
+(corre el detector contra fuente sintética que reintroduce el patrón) y su control positivo (leer
+el `AccessProfile` no es ofensa).
+
+**Cada test retirado lleva razón y destino, y ninguno se retira por comodidad.** Los que perdieron
+su TABLA se reapuntaron: el aislamiento por org va por `level_area_access`, y el JOIN cross-tenant
+por `users.level_id → area_levels` — **no** por el eje obvio, porque `level_area_access` NO tiene
+`user_id` (su sujeto es un Nivel), tal como el delta lo declaraba. Los que perdieron su SUJETO se
+retiran diciéndolo: no hay alcance `org` en el modelo nuevo, la tabla nueva no tiene
+`collection_id`, y los tres tests del adapter probaban una EXPANSIÓN y un most-specific-wins que el
+modelo nuevo reemplaza por una UNIÓN sin jerarquía —
+`test_sensitivity_grants_are_independent_not_hierarchical` afirma lo CONTRARIO a propósito.
+
+Dos reapuntados ganaron una aserción de **no-vacuidad** que no tenían: el seed de
+`test_rls_multitenancy.py` no escribe filas de `level_area_access` ni asigna Niveles, así que
+`all(...)` sobre una lista vacía es `True` — los dos tests siembran su fila y la revierten.
+
+El bootstrap CLI deja de escribir el grant `('org', NULL, 'org_admin')` (punto N4). Y los 5 roles
+vestigiales del realm de Keycloak salen del JSON: ADR-038 y `config.yaml:13` ya establecían que la
+autorización se resuelve en Postgres, así que eran estructura sin consumidor desde antes. Se editó
+**por texto y no re-serializando el JSON**: el round-trip de `json.dumps` reformateó 25 líneas de
+una sección ajena y dejaba el diff irrevisable.
+
+**Destructivo y declarado**: `downgrade()` recrea la tabla con su forma final exacta pero VACÍA. Los
+datos no tienen representación en el modelo nuevo (un tier no se deriva de una sensibilidad).
+
+---
+
+### 2b.5 — la tabla local, el disyunto muerto, y tres tests invertidos
+
+`useCan` tenía un `ROLE_PERMISSIONS: Record<string, Set<Action>>` copiado a mano del backend. El
+defecto que importa no es que fuera una escalera: es que era una **segunda fuente de verdad**, y su
+divergencia produce un control que la UI dibuja y el endpoint rechaza — o, peor, uno que la UI
+esconde aunque el permiso esté concedido, que se reporta como "no funciona" y nadie encuentra por
+qué.
+
+`test_frontend_has_no_local_permission_table` es un guard de **FUENTE**, y lo es por una razón
+precisa: una tabla recién copiada da las MISMAS respuestas que el conjunto resuelto, así que ningún
+test de comportamiento la distingue. Excluye los comentarios — el docstring CITA la tabla retirada
+para explicarla, y un guard que se dispara con su propia explicación castiga documentar la
+decisión.
+
+`useCan` perdió el `projectId`: el conjunto `collection_ids` NO viaja (design D7), así que la
+pertenencia no es decidible en el frontend y el parámetro sólo podía dar una respuesta inventada. El
+borrado usa `useIsAdminSubject()`, función aparte y no una clave inventada — una clave que el
+catálogo no tiene es una mentira que el typecheck no puede cazar.
+
+**El tercer disyunto del gate murió, y tenía fecha.** Con `role_grants` dropeada, `project_ids` dejó
+de poblarse y de viajar: el disyunto se habría vuelto un eje MUERTO decidiendo el login, y su modo
+de falla no es un error sino un `[]` que el gate lee como "sin acceso" — la misma expulsión total
+que el disyunto se agregó para evitar, esta vez sin que nada lo diga.
+
+**Mutación del gate, las dos rondas.** Backup por `cp` a ruta absoluta, re-tomado antes de cada
+ronda, hash verificado en las dos puntas (`d699b9fa` original, idéntico al volver).
+
+| Ronda | Mutación en `stores/authStore.ts` | md5 mutado | Resultado |
+|---|---|---|---|
+| A | quitar `isAdminSubject` del `||` | `78e8086e…` | **1 test rojo** (`test_set_session_admits_an_admin_without_areas_or_projects`) |
+| B | quitar `hasAreaAccess` del `||` | `617fdc34…` | **17 tests rojos** |
+
+Los dos sujetos tienen matador. La asimetría (1 vs 17) no es un problema: el Admin es un caso
+puntual con su test dedicado, y `hasAreaAccess` es el camino que casi todas las fixtures usan.
+
+**Tres tests se INVIRTIERON, no se aflojaron.** El que admitía un usuario legacy sin `area_access`
+ahora exige que se lo niegue; y los dos de visibilidad de módulos ("cero tarjetas sin un rol
+reconocido") pasan a exigir las dos tarjetas, porque los módulos declaran `requires: null` — leer
+contenido no es una capacidad, es la ausencia de una. La propiedad que T2 protegía (sidebar y
+tarjetas no pueden discrepar) queda intacta. **El empty state del hallazgo C3 sigue vivo** y su test
+se reapunta al único camino que le queda (`claims === null`, la ventana de `resolving`), en vez de
+escribirse con un sujeto pobre que ahora renderiza las dos tarjetas y lo volvería incapaz de fallar.
+
+`roleLabel` deja de ser "tu rol en este proyecto": los dos ejes de esa frase se retiraron (no hay
+rol, y un Nivel es del ÁREA). Pasa a etiquetar el SUJETO, con el alias del Nivel ganando sobre el
+número y un test para el `alias: ""` que la columna acepta y que dejaría el guion colgado.
+
+---
+
+### 2b.6 — se corrigió la afirmación, y se dice por qué no se creó el endpoint
+
+El docstring de `access_resolution.py:164-166` afirmaba que «la API además rechaza con 400 cualquier
+intento de quitarlo». **Es falso**: no existe ningún endpoint que escriba permisos de administración
+—el router de la pantalla de configuración (UC-R2b) no existe— así que no hay nada que pueda
+rechazar un payload que nadie puede mandar. El 4R marcó exactamente esa línea.
+
+Se eligió **corregir la afirmación** y no crear el endpoint: crearlo sería inventar una capability
+que ninguna unidad de PR2b asigna (`admin_permissions.py` figura como "Crear" en la tabla de
+archivos del design, sin PR). El docstring ahora dice qué defensa existe (la constante se agrega al
+conjunto ANTES de filtrar, así que ningún estado de la base produce un Admin sin ella), qué no
+existe, y qué MUST cumplir el endpoint cuando llegue.
+
+---
+
+### TDD Cycle Evidence — 2b.1 / 2b.4 / 2b.5 / 2b.6
+
+| Unidad | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| 2b.1 (decisión pura) | `ImportError: cannot import name 'is_permission_granted'` — el test se escribió antes de la función | `62 passed` en `test_access_resolution.py` | La disyunción de sujetos se escribió UNA vez y la consumen los tres métodos de `RbacService` |
+| 2b.1 (`RbacService`) | `15 failed` con la firma nueva contra la implementación vieja | `1490 passed` unit + `522 passed` integración | `_require_collection_in_set` extraído: escrito dos veces divergiría, y el síntoma sería un 200 sobre contenido ajeno |
+| 2b.4 | `test_role_grants_table_is_gone` rojo antes de la migración (la tabla existía); el guard de `claims` rojo en su primera corrida, con un ofensor REAL | `1483 passed` unit + `511 passed` integración | Se retiró `app.current_project_ids`, que el guard encontró |
+| 2b.5 | `58 failed` en el frontend tras el cambio de contrato; el guard de fuente rojo por su propia prosa (se corrigió el guard, no la fuente) | `1243 passed / 130 archivos`, `tsc` y `lint` limpios | Dos rondas de mutación sobre el gate |
+| 2b.6 | N/A — corrección de documentación; su "RED" es que la afirmación era falsa y verificable por `grep` | `66 passed` en los tests del catálogo y del resolver | — |
+
+### Work Unit Evidence
+
+| Evidencia | Valor |
+|---|---|
+| Comando dirigido y resultado exacto | Backend: `KB_REQUIRE_INTEGRATION=1 uv run pytest tests --no-cov -q -p no:randomly` (partido: todo menos los dos `*_memory_ceiling.py`, y esos aparte). Frontend: `npm run test -- --run` → `1243 passed / 2 skipped / 130 archivos` |
+| Harness runtime y resultado exacto | testcontainer Postgres 16 + `alembic upgrade head` real en cada módulo de integración; `511 passed, 1 skipped` con Docker 28.1.1 y `KB_REQUIRE_INTEGRATION=1`. El único skip es un `pytest.skip` documentado y ajeno (no existe auto-instrumentor de OTel para OpenSearch en PyPI) |
+| Frontera de rollback | Cuatro commits, uno por unidad, revertibles en orden inverso. `d54feea` (el drop) es el único con migración: revertirlo exige `alembic downgrade b5c6d7e8f9a0`, y la tabla vuelve VACÍA |
+
+Guards transversales del frontend, los cinco: `token-ledger`, `token-contrast`,
+`no-light-mode-tokens`, `no-viewport-height-in-app-shell-pages`, `components/text-field` →
+**43 passed / 5 archivos**.
+
+> **Gotcha medido en este lote, y vale registrarlo.** La primera invocación de esos cinco guards usó
+> rutas `tests/unit/lib/design/...` que NO EXISTEN, y vitest reportó `13 passed` sin decir que cuatro
+> de los cinco archivos no habían matcheado nada. Un set dirigido que no matchea se ve igual que uno
+> que corrió. Se verificó con `find` y se re-corrió: 43, no 13.
+
+### Lo que NO se cerró, con destino
+
+| # | Qué | Por qué no acá | Cierra en |
+|---|---|---|---|
+| P1 | **La pantalla de Usuarios habla el vocabulario retirado.** `GET /users` devuelve `subject` desde 2b.1, y `useUsers.ts` sigue mapeando `row.role`; `UsersFilterBar`, `UserTableRow`, `RoleSelectField`, `EditUserModal` y `lib/users/usersFilter.ts` filtran y renderizan por los 5 roles. **Degrada, no crashea** (`ROLE_LABELS[undefined]` → nada), y la pantalla es sólo para administradores | Es una superficie de UI de escala PR6 (7 archivos + sus tests), no un ajuste de 2b.5. Meterla acá habría duplicado un diff que ya es grande, y a medio hacer sería peor que no empezada | Su propia unidad, antes de que la pantalla se considere entregable |
+| P2 | `Claims.project_ids`/`Claims.roles` siguen en el dataclass (backend y frontend), como passthrough del token | Retirarlas son ~29 archivos y ~49 sitios de construcción de puro churn mecánico que enterraría el cambio de autorización. Lo que impide que alguien vuelva a autorizar con ellas NO es un comentario: es `test_no_production_module_authorizes_on_claims_project_ids` | Unidad propia de limpieza |
+| P3 | El endpoint de permisos de Admin (UC-R2b) y su rechazo 400 | Ninguna unidad de PR2b lo asigna; crearlo sería inventar capability. El docstring falso YA está corregido | La unidad que implemente UC-R2b |
+| P4 | Los 3 endpoints del hueco quedan Admin-only, **reversible** | Decisión del orquestador con medición (cero llamadores de producto). Si el cliente los quiere abiertos a Miembros, es un permiso más y un grant | Decisión de producto |

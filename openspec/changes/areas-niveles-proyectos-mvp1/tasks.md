@@ -378,39 +378,60 @@ el síntoma no nombra la causa.** `scripts/bootstrap_admin.py` hace
 `TypeError: argument of type 'NoneType' is not iterable`, apuntando a una aserción que no tenía
 nada que ver. El "✓" que el mismo script ya imprimía sobrevive porque su UTF-8 (`E2 9C 93`) sí
 decodifica en cp1252. Regla: **la salida de un script que un test lee por subprocess va en ASCII.**
-### Fase 3 — PR2b: corte de autorización (unidades 2b.1–2b.6)
+### Fase 3 — PR2b: corte de autorizacion (unidades 2b.1–2b.6) — COMPLETA (2026-09-03)
 
-> **Estado: PARCIAL.** Se cerraron 2b.2 y 2b.3 (el orden interno obligatorio las pone
-> primero). 2b.1 quedo **BLOQUEADA** y con ella 2b.4/2b.5/2b.6 — razon y decision pendiente
-> en `apply-progress.md`, seccion "Por que 2b.1 no se implemento".
+> El orden interno obligatorio se respeto: 2b.2 → 2b.3 → 2b.4. El reapuntado de los 2
+> CRITICAL fue ANTES del drop, asi que en ningun commit intermedio quedaron rojos contra
+> una tabla inexistente.
 
-- [ ] 2b.1 Los 13 endpoints con `require()` al modelo de permiso nombrado — **BLOQUEADA**:
-      3 de los 13 (`DELETE /sources`, `/documents/generate`, `/validate/test-case`) no tienen
-      ningun permiso nombrado al que migrar, y los specs declaran esa falta bloqueante
-      (`rbac-authorization` §Hueco abierto: *"hay que preguntarle al cliente antes de
-      implementar el endpoint"*). Depende de la Decision 0.3, ampliada a `DELETE /sources`
+- [x] 2b.1 Los 15 endpoints protegidos (13 `require()` + 2 `require_org()`) autorizan por
+      SUJETO + PERMISO NOMBRADO (`d8f46ce`). Se retiro tambien `Action`: el delta permitia
+      que sobreviviera como verbo pero no lo exige, y sin lectores seria codigo muerto con
+      un nombre que sugiere autoridad. **El orden de las dos puertas es normativo** y tiene
+      test propio: la pertenencia al conjunto resuelto se verifica ANTES del permiso.
+      Los 3 endpoints sin permiso nombrado van al sujeto Admin (`require_admin_subject()`,
+      TERCERA factory y no un flag, para que `grep` los devuelva exactos), por decision del
+      orquestador tomada CON MEDICION: cero llamadores de producto. **Alcance que la fila no
+      enumeraba y el diff incluye**: contrato de `POST /users`, payload de `GET /users`,
+      `/me` sin `project_ids`/`roles`, `GET /projects` y los payloads de los workers. Los
+      cuatro eran obligatorios ACA: tras 2b.4 habrian devuelto listas vacias con 200
 - [x] 2b.2 **Segundo** reapuntado de los 2 CRITICAL a `level_area_access` (`fc1d66c`), con
-      `REMOVED` de `role-grants-alcance-polimorfico-...` y destino explicito de sus 4
-      escenarios. Los dos negativos cruzan **ejes distintos** (sujeto / objeto) en vez de los
-      dos a la vez: un negativo que viola las dos FKs lo rescata la que quede en pie, o sea que
-      SOBREVIVE la mutacion de la otra. Un eje por test le da matador propio a cada FK
-- [x] 2b.3 Verificado que los 2 CRITICAL siguen probando el aislamiento cross-tenant: control
-      positivo y negativo que difieren en UN campo, asercion sobre el NOMBRE de la constraint, y
-      **dos** rondas de mutacion (una por FK compuesta). Las dos matan a su test con
-      `Failed: DID NOT RAISE` — o sea que sin la FK compuesta Postgres ACEPTA la fila
-      cross-tenant. Backup por `cp` re-tomado antes de cada ronda, hash verificado en las dos
-      puntas (`79ae8a15`)
-- [ ] 2b.4 Drop `role_grants` + enum `Role` + `permission_resolution.py` + borrado de
-      `test_realm_roles_consistency.py` en el MISMO commit — bloqueada por 2b.1. **Su test
-      dirigido cambia**: con la tabla borrada `test_role_grants_has_no_role_column` no puede
-      fallar; va `test_role_grants_table_is_gone`
-- [ ] 2b.5 Frontend `useCan` + `authStore` a `area_access` — el retiro del disyunto
-      `hasProjects` MUST ir DESPUES de 2b.4: hoy `project_ids` sigue poblandose y sacarlo antes
-      reabre el CRITICAL C1 para todo usuario legacy en los commits intermedios
-- [ ] 2b.6 Minimo de Admin + rechazo 400 por API — **no hay router de permisos de Admin**
-      (`admin_permissions.py` figura como "Crear" en el design, sin PR asignado), asi que el
-      400 no tiene donde vivir. Si no se implementa, MUST corregirse el docstring de
-      `access_resolution.py:164-166`, que ya afirma que esa defensa existe
+      `REMOVED` de `role-grants-alcance-polimorfico-...`. Los dos negativos cruzan ejes
+      DISTINTOS: un negativo que viola las dos FKs lo rescata la que quede en pie, o sea que
+      SOBREVIVE la mutacion de la otra
+- [x] 2b.3 Verificado que los 2 CRITICAL siguen probando el aislamiento cross-tenant:
+      control positivo/negativo que difieren en UN campo, asercion sobre el NOMBRE de la
+      constraint, y **dos** rondas de mutacion (una por FK compuesta). Las dos matan a su
+      test con `Failed: DID NOT RAISE` — sin la FK compuesta, Postgres ACEPTA la fila
+      cross-tenant
+- [x] 2b.4 Drop de `role_grants` + enum `Role` + `permission_resolution.py` + borrado de
+      `test_realm_roles_consistency.py`, **un commit** (`d54feea`) por restriccion de
+      COLECCION: ese test importa `Role` a nivel de modulo, asi que un commit intermedio
+      deja la suite irrecolectable. El test dirigido NO fue el del plan:
+      `test_role_grants_has_no_role_column` es VACUO con la tabla borrada, y lo reemplaza
+      `test_role_grants_table_is_gone`. **Un guard nuevo encontro un defecto real en su
+      primera corrida**: `app.current_project_ids` se seteaba en TODO request, ninguna
+      politica lo leia, y su valor ya no significaba nada. Retirado
+- [x] 2b.5 Frontend: `useCan` por permiso nombrado y SIN tabla local (`d5a4af5`), con guard
+      de FUENTE porque una tabla recien copiada da las MISMAS respuestas que el conjunto
+      resuelto. El disyunto `hasProjects` se retiro —su fecha era esta unidad— y se verifico
+      POR MUTACION que los dos que quedan tienen matador (1 y 17 tests rojos). Tres tests
+      se INVIRTIERON, no se aflojaron, y cada uno lo dice
+- [x] 2b.6 Minimo de Admin: la primera defensa (la constante del resolver) ya funcionaba, y
+      se corrigio el docstring que afirmaba en FALSO que existe la segunda (`d5a4af5`). No
+      se creo el endpoint porque ninguna unidad de PR2b lo asigna: crearlo seria inventar
+      capability. El docstring dice ahora que defensa existe, que no, y que MUST cumplir el
+      endpoint cuando llegue
+
+#### Lo que PR2b NO cerro, con destino
+
+| # | Que | Por que no aca | Cierra en |
+|---|---|---|---|
+| P1 | **La pantalla de Usuarios habla el vocabulario retirado.** `GET /users` devuelve `subject` desde 2b.1 y `useUsers.ts` sigue mapeando `row.role`; cinco componentes filtran y renderizan por los 5 roles. Degrada, no crashea, y es solo para administradores | Es una superficie de UI de escala PR6 (7 archivos + tests), no un ajuste de 2b.5. A medio hacer seria peor que no empezada | Su propia unidad, antes de que la pantalla se considere entregable |
+| P2 | `Claims.project_ids`/`roles` siguen en el dataclass, como passthrough del token | ~29 archivos y ~49 sitios de puro churn que enterrarian el cambio de autorizacion. Lo que impide reintroducir la autorizacion por ahi NO es un comentario: es `test_no_production_module_authorizes_on_claims_project_ids` | Unidad propia de limpieza |
+| P3 | El endpoint de permisos de Admin (UC-R2b) y su rechazo 400 | Ninguna unidad lo asigna. El docstring falso YA esta corregido | La unidad que implemente UC-R2b |
+| P4 | Los 3 endpoints del hueco quedan Admin-only, **reversible** | Decision del orquestador con medicion. Abrirlo despues es un permiso y un grant | Decision de producto |
+
 ### Fase 4 — PR3: eje de sensibilidad + General (unidades 3.1–3.6)
 ### Fase 5 — PR4 ∥ PR5 (unidades 4.1–4.4, 5.1–5.4)
 ### Fase 6 — PR6a–6d (una pantalla por slice)
