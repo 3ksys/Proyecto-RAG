@@ -1,8 +1,8 @@
 # Apply Progress: areas-niveles-proyectos-mvp1
 
 **Modo:** Strict TDD · **Carril:** Grande · **Artifact store:** hybrid
-**Rama:** `feat/areas-niveles-proyectos-mvp1-pr1` · **Chain strategy:** stacked a `dev`
-**Estado:** 5/35 unidades. **PR1 (1.1–1.5) COMPLETO.** PR2a no empezado.
+**Rama:** `feat/areas-niveles-proyectos-mvp1-pr2a` (PR1 mergeado abajo) · **Chain strategy:** stacked a `dev`
+**Estado:** 11/35 unidades. **PR1 (1.1–1.5) y PR2a (2a.1–2a.6) COMPLETOS.** PR2b no empezado.
 
 ---
 
@@ -229,3 +229,212 @@ código vivo.
 - Lente sugerida por el plan: **1, mecánica**. Coincido, con una salvedad: el diff toca los 2 tests
   CRITICAL de aislamiento cross-tenant, así que la lente que corresponde es `review-risk` y no
   `review-readability`.
+
+
+---
+
+# Lote #2 — PR2a, unidades 2a.1 a 2a.6 (2026-09-03)
+
+**Rama:** `feat/areas-niveles-proyectos-mvp1-pr2a` · **Estado tras el lote:** 11/35 unidades.
+**PR1 (1.1–1.5) y PR2a (2a.1–2a.6) COMPLETOS.** PR2b no empezado.
+
+## Commits
+
+| SHA | Unidades | Alcance |
+|---|---|---|
+| `fc9b719` | — (hallazgo de PR1) | `seed_tenant.py` insertaba en `projects`, tabla que la Migración 1 renombró |
+| `1d72165` | 2a.1 + 2a.2 | Migración 2 + catálogo de sensibilidades y `permission_key` |
+| `53a26e5` | 2a.3 | `access_resolution.py`: resolver único, puro, unión sin jerarquía |
+| `6998c78` | 2a.4 + 2a.6 | `MeResponse` nuevo **y** cierre del fail-open del self-service |
+| `42da5f1` | 2a.5 | Semilla de la matriz: 85 celdas concedidas, idempotente |
+
+**Por qué 2a.4 y 2a.6 van en UN commit.** Comparten el adapter, el puerto, el middleware y el
+MISMO archivo de tests (`test_identity_provisioning.py`). Separarlas exigiría partir ese archivo
+por hunks entre dos commits, y un test que queda sin su código es exactamente el commit rojo que
+la Decisión 4 existe para evitar.
+
+**Advertencia honesta sobre los commits intermedios.** Cada commit es autónomo por contenido, pero
+la suite se ejecutó contra el **árbol final**, no contra cada commit por separado: verificar cinco
+puntos intermedios cuesta cinco corridas de integración (~6 min cada una) y el valor es un
+`git bisect` limpio, no la corrección del entregable. Se declara en vez de dejarlo implícito.
+
+---
+
+## TDD Cycle Evidence
+
+| Unidad | RED (test primero) | GREEN | REFACTOR |
+|---|---|---|---|
+| 2a.2 | `test_access_catalog.py` → **1 error de colección** (`No module named ...value_objects.access`) | `access.py` → **4 passed** | Se agregó `SENSITIVITY_BY_MATRIX_CODE` al catálogo en vez de dejar la traducción P/R/C dentro de la semilla: el sentido de las abreviaturas es del dominio, no de un script |
+| 2a.1 | `test_mvp1_access_model.py` → **6 failed, 1 passed** (`relation "area_levels" does not exist`). El único que pasaba lo hacía por vacuidad — ver abajo | Migración `b5c6d7e8f9a0` → **7 passed**, luego **10 passed** con los 3 tests agregados | `_harden(table)` recorre la lista de tablas una vez: olvidarle la política a una tabla nueva exige dos omisiones, no una |
+| 2a.3 | `test_access_resolution.py` → **1 error de colección** | `access_resolution.py` → **10 passed**, luego **12** | Se retiró el parámetro `is_admin` de `resolve_platform_permissions`: un parámetro que la función ignora es una invitación a que alguien lo lea mañana |
+| 2a.4 | 3 tests de `/me` → **3 failed** (`KeyError: 'area_access'`) | `AccessProfile` + adapter + router → **3 passed** | `AccessProfile` como UN objeto y no cinco campos sueltos en `ResolvedIdentity`: los cinco se calculan del mismo recorrido |
+| 2a.5 | `test_access_matrix_seed.py` → **1 error de colección** | loader + `seed_statements` → **6 passed** | Los ids se derivan con `uuid5` en vez de aleatorios: es lo que vuelve idempotente la re-ejecución, y tiene su propio test |
+| 2a.6 | 3 tests invertidos → **3 failed** (`assert 'viewer' is None`, `assert <cid> not in (<cid>,)`, `assert 1 == 0`) | INSERT del grant retirado → **41 passed** en el módulo | El bloque de comentario reemplaza a la constante SQL borrada: sin él, un lector futuro no encuentra rastro del default y lo reintroduce como "falta el grant inicial" |
+| bootstrap | 2 tests nuevos → **2 failed** (`assert False is True`) | `UPDATE users SET is_admin` → **4 passed** | El UPDATE va fuera del INSERT: la rama "el usuario ya existía" es donde están todos los entornos ya bootstrapeados |
+
+**Un RED que pasaba por vacuidad, y cómo se detectó.**
+`test_new_mvp1_foreign_keys_are_composite_with_org_id` fue el único test del módulo 2a.1 que pasó
+en el RED. La razón: las FKs viejas de `conversations` ya son compuestas, así que el bucle no
+tenía nada que reprobar. Se agregó `assert set(_NEW_TENANT_TABLES) <= sources` y volvió a rojo.
+Es la misma familia que los tres tests vacuos que este repo ya midió: **la aserción pasaba con la
+implementación correcta Y con la ausente**.
+
+---
+
+## Work Unit Evidence
+
+| Evidencia | Valor |
+|---|---|
+| **Test dirigido** | Unit completa menos los dos `*_memory_ceiling.py`: **1472 passed**, exit 0, 164 s. Integración completa en 2 lotes: **216 passed** (lote 1) + **296 passed, 1 skipped** (lote 2), exit 0 |
+| **Harness runtime** | `alembic upgrade head` sobre testcontainer `pgvector/pgvector:pg16` en cada módulo. Además **ida y vuelta**: `test_mvp1_migration_downgrade_removes_everything_and_upgrade_restores` corre `alembic downgrade a4b5c6d7e8f9` y `upgrade head`, así que el `downgrade()` de esta migración se ejecutó de verdad. `GET /me` contra la app real con el adapter real (sin el resolver passthrough de `conftest`) |
+| **Gates estáticos** | `ruff format --check .` → 355 formateados; `ruff check .` → All checks passed; `uv run mypy src` (verbatim de `.gitlab/ci/lint.yml:21`) → 0 issues en 165 archivos; `uv run lint-imports` → 3 contratos, 0 rotos |
+| **Rollback** | Cinco commits independientes. El más grande —`6998c78`— revierte solo: `role_grants` sigue existiendo y el grant vuelve a escribirse. La migración es un archivo de versión con `downgrade()` ejecutado |
+
+**Docker verificado por daemon, no por puertos**: `docker version --format '{{.Server.Version}}'`
+→ `28.1.1`. Todas las corridas con `KB_REQUIRE_INTEGRATION=1`, así que un salteo habría sido un
+fallo.
+
+**El único `skipped` de la corrida está declarado y es preexistente**:
+`observability/test_e2e_auto_instrumentation.py:495` — *"OpenSearch has no OTel auto-instrumentor
+on PyPI"*. Es un `skip` incondicional por una librería que no existe, no un auto-salteo por falta
+de daemon. No lo introduce este lote.
+
+**Guards transversales del frontend** (`token-ledger`, `text-field`, contraste, `no-light-mode`,
+`no-viewport-height-in-app-shell-pages`): **no corridos, y la razón es que no aplican** — este
+lote no toca un solo archivo de `apps/frontend/`. Se declara en vez de omitirse en silencio.
+
+**Mutación**: no corrida en este lote. La regla del repo la fija **al final, contra el código que
+se embarca**, y las tres fronteras que `7.3` nombra (`ANY(:cids)`, `terms` de OpenSearch, el
+mínimo de Admin en el resolver) todavía no están todas escritas — las dos primeras son PR3. El
+mínimo de Admin sí lo está y es candidato de la ronda de gates de este PR.
+
+---
+
+## Correcciones al DDL del design — traídas, no aplicadas en silencio
+
+### M1 — `users_subject_shape` del design es imposible de satisfacer (ALTA)
+
+`design.md` escribe `CHECK (is_admin <> (level_id IS NOT NULL))`. Ese predicado es **falso** para
+un usuario sin sujeto (`is_admin=false`, `level_id NULL` → `false <> false`), y eso rompe dos
+cosas a la vez:
+
+1. **La migración misma.** `ADD CONSTRAINT` valida contra TODA fila existente de `users`, y todas
+   entran sin sujeto. La migración habría fallado en cualquier base con un usuario.
+2. **El requisito de seguridad de esta misma entrega.** El delta de `identity-provisioning` exige
+   que un usuario auto-aprovisionado quede *"sin Área, sin Nivel y sin marca de administrador"*.
+   Con el CHECK del design ese estado es **inexpresable**, o sea que el fail-open **no se podría
+   cerrar**.
+
+Lo que §3 exige es que los tipos de sujeto sean mutuamente **excluyentes**, no que todo usuario
+tenga uno — y UC-R1 asigna el sujeto DESPUÉS de crear la fila. Implementado:
+`CHECK (NOT (is_admin AND level_id IS NOT NULL))`, con `test_a_user_without_subject_is_allowed_but_admin_with_level_is_not`
+cubriendo las dos direcciones.
+
+### M2 — `DEFAULT 'area'` rompe la creación de conversaciones (ALTA, medida)
+
+Con `scope_kind text NOT NULL DEFAULT 'area'` y `conversations_scope_shape` exigiendo
+`area_id NOT NULL`, **todo INSERT que no nombre las dos columnas nuevas es rechazado**. Ese es el
+único camino de creación que existe hoy, tanto en producción (`conversation_repository.py`) como
+en los tests. **Medido: 56 tests de integración en rojo** con
+`violates check constraint "conversations_scope_shape"`. El código que puebla el scope es la
+unidad **3.5**, en PR3.
+
+`DEFAULT 'general'` además es la dirección segura de forma permanente, no solo transitoria: una
+conversación cuyo scope nadie declaró no debería reclamar en silencio un área que no tiene. En
+General el conjunto puede ser vacío y eso degrada a 0 chunks sin error.
+
+### M3 — `conversations.area_id` sin FK (MEDIA, aditiva)
+
+El design agrega la columna sin clave foránea. Una `area_id` sin FK compuesta puede nombrar un
+área de OTRA organización — el vector cross-tenant exacto que los 2 tests CRITICAL cubren para
+`role_grants`. Se agregó `FOREIGN KEY (area_id, org_id) REFERENCES areas (id, org_id)`. No
+contradice al design, lo completa.
+
+Menores de la misma familia: `subareas` gana `UNIQUE (id, org_id)` porque Postgres lo exige para
+que `users.subarea_id` pueda ser FK compuesta, y esa FK también se agrega.
+
+### M4 — `_TENANT_TABLES` no es un lugar donde dar de alta nada (BAJA)
+
+`design.md` pide "alta en `_TENANT_TABLES` (`20260603_0001:186,198`)". Esa constante es **local a
+la primera migración** y es historia inmutable: no se puede editar retroactivamente. Se siguió el
+precedente vigente (`20260824_0003`), que hace `ENABLE`+`FORCE`+policy+`GRANT` por tabla en su
+propia migración, y el test recorre la lista de las 4 tablas nuevas.
+
+---
+
+## Lo que quedó abierto, con destino
+
+| # | Qué | Por qué no acá | Cierra en |
+|---|---|---|---|
+| **N1** | El rename de `chunks.project_id` / `sources.project_id`. **Sigue bloqueando PR3** | Heredado de PR1, sin cambios | **Decisión antes de PR3** |
+| **N4** | El bootstrap CLI sigue creando el grant `('org', NULL, 'org_admin')`, y su test conserva el nombre viejo en vez del `..._without_area_or_level` que pide el delta | `role_grants` es todavía la autoridad de los 13 endpoints con `require()`. Sacarlo hoy deja al primer administrador sin acceso, a cambio de nada. **El nombre viejo sigue siendo VERDADERO**; renombrarlo ahora sería un nombre que miente en la otra dirección | **PR2b**, con el commit que migra los 13 endpoints |
+| **N5** | Los 5 permisos de plataforma de cada Nivel se siembran en CERO, aunque el spec pide "una configuración default pre-cargada" | La matriz —única fuente que entregó el cliente— no trae ese eje. Elegir cuáles vienen tildados es conceder capacidades que nadie pidió, que es el modo de falla que el resto de este cambio cierra. Cero es fail-closed y reversible | **Decisión del cliente**, junto a la 0.3 |
+| **N6** | `permission_resolution.py` (most-specific-wins) convive con `access_resolution.py` (unión) | El eje viejo sigue vivo hasta PR2b. Las dos suites coexisten a propósito y ninguna contradice a la otra: describen ejes distintos | **PR2b, unidad 2b.4** |
+
+---
+
+## Grep de citas de test (control barato, corrido)
+
+94 citas únicas en los 5 deltas del cambio. **60 resuelven**, 2 son nombres de archivo, y las
+**32** que no resuelven se clasifican así, ninguna es deuda:
+
+- **6 son nombres VIEJOS citados solo como procedencia** (`..._with_self_service_grant`,
+  `test_self_service_viewer_sees_collections_created_after_provisioning`,
+  `test_conversations_activity_index_covers_org_owner_project_updated_at`,
+  `test_project_area_id_cannot_cross_org`, `test_rls_project_roles_filtered_by_org`,
+  `test_rls_projects_filtered_by_org_id`). Que NO resuelvan es la evidencia de que el reapuntado
+  se hizo.
+- **25 pertenecen a PR2b, PR3 o PR4** y están rotuladas "a crear": todas las de
+  `areas-folders-levels` (necesitan los routers `areas.py`/`levels.py`, que el design pone en
+  PR2b), las de administración de `level-access-grants` (necesitan el endpoint de permisos), y
+  `test_unchecking_admin_sensitivity_changes_retrieved_chunks` (necesita el filtro de PR3).
+- **1 es la divergencia N4**, declarada arriba.
+
+**El control tiene un modo de falla que casi me atrapa.** La primera corrida reportó **91 de 94 sin
+resolver** — un número absurdo que, de haberlo escrito en el informe, habría declarado una deuda
+inexistente. La causa: llamé a `grep` por `subprocess` sin shell y el binario no resolvió, así que
+el conjunto "nombres en el código" quedó **vacío** y todo pareció colgado. Un conjunto vacío
+produce un resultado que se ve exactamente igual que un hallazgo. La defensa es una línea:
+`assert len(have) > 500` antes de comparar.
+
+---
+
+## Archivos tocados
+
+| Archivo | Acción | Qué |
+|---|---|---|
+| `.../postgres/versions/20260903_0002_b5c6d7e8f9a0_mvp1_access_model.py` | Crear | Migración 2, con las tres correcciones al DDL documentadas en su docstring |
+| `.../domain/value_objects/access.py` | Crear | Los 3 literales + los 11 `permission_key` + el mínimo de Admin |
+| `.../application/services/access_resolution.py` | Crear | Resolver único, puro |
+| `.../application/services/access_matrix.py` | Crear | Loader puro de la matriz + emisor de sentencias de semilla |
+| `.../ports/identity_port.py` | Modificar | `AccessProfile`/`AreaAccess`/`LevelRef` + `ResolvedIdentity.access` |
+| `.../persistence/postgres/identity_adapter.py` | Modificar | 5 consultas nuevas + `_access_profile`; retiro del INSERT del grant por default |
+| `.../api/middleware/auth.py` | Modificar | `request.state.identity_access` + `get_current_access_profile` |
+| `.../api/routers/identity.py` | Modificar | `MeResponse` con los 5 campos nuevos; los viejos sobreviven hasta PR2b |
+| `scripts/seed_access_matrix.py` | Crear | CLI idempotente de configuración inicial |
+| `scripts/bootstrap_admin.py` | Modificar | Marca `is_admin`; el grant sobrevive hasta PR2b |
+| `scripts/seed_tenant.py` | Modificar | Fix: insertaba en `projects` |
+| `tests/unit/test_access_catalog.py`, `tests/unit/services/test_access_resolution.py` | Crear | 4 + 12 tests |
+| `tests/integration/test_mvp1_access_model.py`, `test_access_matrix_seed.py` | Crear | 10 + 6 tests |
+| `tests/integration/test_identity_provisioning.py` | Modificar | 3 tests de `/me` nuevos, 2 invertidos y renombrados, 2 modificados |
+| `tests/integration/test_bootstrap_admin_cli.py` | Modificar | 2 tests nuevos del sujeto Admin |
+| `tests/integration/test_conversations_migration.py` | Modificar | El guard de columnas declara `scope_kind` y `area_id` con su procedencia |
+| `openspec/changes/.../specs/conversation-persistence/spec.md` | Modificar | 3 escenarios del eje de scope, incluida la razón del default |
+| `openspec/config.yaml` | Modificar | La línea que afirmaba el default `org`/`viewer` |
+| `openspec/changes/.../tasks.md` | Modificar | 2a.1–2a.6 en `[x]`, las 3 correcciones al DDL, N4–N6 y el gotcha de encoding |
+
+## PR boundary
+
+- Modo: **stacked PR slice**, PR2a de 10, target `dev` (rama `feat/...-pr2a`, encima de la de PR1).
+- Empieza en: `0fa3987` (cierre de PR1).
+- Termina en: modelo de acceso completo y **fail-open cerrado**, sin cambio de comportamiento para
+  un usuario que ya tiene grants.
+- Presupuesto de review, **medido** (`git diff --numstat 0fa3987..HEAD`): **3.490 adiciones +
+  85 borrados = 3.575 líneas** sobre 6 commits. De ellas **1.759 son tests** (49%) y **325 son
+  artefactos de `openspec/`** (9%), así que el código de producción a revisar son ~1.490. Muy por
+  encima de las 400, **cubierto por la chain strategy stacked ya acordada**.
+  Nota de honestidad: mi primera estimación fue "~1.900 + ~90" y estaba **corta por 1,9×**. El
+  número de arriba es el medido; la estimación se descarta en vez de conservarse al lado.
+- Lente: el plan pide **4R** por ser frontera de auth. Coincido sin salvedad — este PR retira un
+  grant por default, agrega el CHECK que decide qué sujetos son expresables y cambia la única
+  fuente de permisos del frontend.

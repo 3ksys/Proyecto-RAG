@@ -277,7 +277,71 @@ indistinguible de una que nadie vio.
 delta de `rls-multitenancy` y en el propio archivo de test: su sujeto —el literal `'none'` en el
 CHECK— es irrepresentable en `role_grants`, así que no hay adónde reapuntarlo.
 
-### Fase 2 — PR2a: modelo de acceso (unidades 2a.1–2a.6)
+### Fase 2 — PR2a: modelo de acceso (unidades 2a.1–2a.6) — COMPLETA (2026-09-03)
+
+- [x] 2a.1 Migración 2 (`20260903_0002_b5c6d7e8f9a0`): `collections.sensitivity` + el índice
+      único parcial que hace biyectivo `(area_id, sensitivity)`, las 4 tablas nuevas con
+      `ENABLE`+`FORCE` y FKs compuestas, y las columnas de sujeto/scope en `users` y
+      `conversations`. **Dos correcciones obligatorias al DDL del design** y una adición —
+      ver "Correcciones al DDL de la Migración 2" abajo. `downgrade()` verificado por ejecución.
+- [x] 2a.2 `domain/value_objects/access.py`: los 3 literales de sensibilidad (D9) y los **11**
+      `permission_key` (D10, 5 de plataforma + 6 de administración), con el mínimo no destildable
+      identificado como `configurar_roles_y_permisos`. Un test ata los literales del catálogo a los
+      del CHECK de la migración, que los repite a propósito.
+- [x] 2a.3 `application/services/access_resolution.py`: resolver único, puro, unión sin jerarquía.
+      Los tres tests que el plan pedía, más el de la carpeta sin crear y el del scope de área.
+- [x] 2a.4 `MeResponse` nuevo **sin** `collection_id` en el payload (D7): `is_admin`, `level`,
+      `area_access`, `platform_permissions`, `admin_permissions`. `project_ids`/`roles`
+      **sobreviven** — se retiran en PR2b, con el commit que migra los 13 endpoints.
+- [x] 2a.5 Semilla desde el JSON: **85** filas de Nivel (ninguna `false`), 27 del sujeto Admin y
+      los 6 permisos de administración. Idempotente por ids derivados (`uuid5`).
+      `scripts/seed_access_matrix.py` + el loader puro en `application/services/access_matrix.py`.
+- [x] 2a.6 **Fail-open cerrado**: el aprovisionamiento self-service ya no escribe ningún grant y
+      deja al usuario sin sujeto. El test de expansión se **invirtió**, no se borró. El bootstrap
+      CLI gana `is_admin` (además del grant `org_admin`, que muere en PR2b): con el default
+      retirado, es el único camino de arranque en frío.
+
+#### Correcciones al DDL de la Migración 2 — las tres, con su razón
+
+| # | Design | Implementado | Por qué |
+|---|---|---|---|
+| M1 | `users_subject_shape CHECK (is_admin <> (level_id IS NOT NULL))` | `CHECK (NOT (is_admin AND level_id IS NOT NULL))` | El predicado del design es **falso** para un usuario sin sujeto (`false <> false`). Rompe dos cosas a la vez: la migración valida el CHECK contra toda fila existente de `users` —y todas entran sin sujeto—, y vuelve **inexpresable** el estado que 2a.6 necesita ("sin Área, sin Nivel y sin marca de administrador"). §3 pide que los tipos sean mutuamente EXCLUYENTES, no que todo usuario tenga uno |
+| M2 | `conversations.scope_kind ... DEFAULT 'area'` | `DEFAULT 'general'` | Con `'area'` el CHECK de forma exige `area_id NOT NULL` y rechaza **todo** INSERT que no nombre las dos columnas nuevas: el único camino de creación que existe hasta 3.5. **Medido: 56 tests de integración en rojo.** `'general'` además es la dirección segura de forma permanente — una conversación cuyo scope nadie declaró no debe reclamar un área en silencio |
+| M3 | `conversations.area_id` sin FK | FK compuesta `(area_id, org_id) → areas(id, org_id)` | Una `area_id` sin FK compuesta puede nombrar un área de OTRA organización: el mismo vector cross-tenant que los 2 tests CRITICAL cubren para `role_grants`. Aditivo, no contradice al design |
+
+Menores, en la misma línea: `subareas` gana `UNIQUE (id, org_id)` (Postgres lo exige para que
+`users.subarea_id` pueda ser FK compuesta) y `users.subarea_id` gana esa FK, que el design no
+escribía. El backfill `UPDATE conversations SET scope_kind = 'general'` va **antes** del CHECK.
+
+#### Lo que PR2a NO cerró, con destino
+
+| # | Qué | Por qué no acá | Cierra en |
+|---|---|---|---|
+| N4 | El bootstrap CLI sigue creando el grant `('org', NULL, 'org_admin')`. El delta de `identity-provisioning` declara que se retira, y pide renombrar `test_bootstrap_cli_creates_first_admin_pending_with_org_grant` a `..._without_area_or_level` | `role_grants` es todavía la autoridad de los 13 endpoints con `require()`. Sacarle el grant hoy deja al primer administrador sin acceso a nada, a cambio de nada. El test conserva su nombre viejo porque **sigue siendo verdadero**; renombrarlo ahora sería un nombre que miente en la otra dirección | **PR2b**, con el commit que migra los 13 endpoints |
+| N5 | Los 5 permisos de **plataforma** de cada Nivel se siembran en CERO. El spec pide "una configuración default pre-cargada" | La matriz —única fuente que entregó el cliente— no trae ese eje: solo trae acceso de contenido. Inventar cuáles vienen tildados es conceder capacidades que nadie pidió, que es el modo de falla que el resto de este cambio cierra. Cero es fail-closed y reversible | **Decisión del cliente**, elevada junto a la 0.3 |
+| N6 | `permission_resolution.py` (most-specific-wins) convive con `access_resolution.py` | El eje viejo sigue vivo hasta PR2b. Los dos módulos y sus dos suites coexisten a propósito | **PR2b, unidad 2b.4** |
+
+#### Hallazgos fuera del alcance, arreglados acá por baratos
+
+1. **`scripts/seed_tenant.py:94` insertaba en `projects`**, tabla que la Migración 1 renombró.
+   Rotura viva del sembrado local desde PR1; ninguna suite lo cubre porque es un script de dev.
+   Un `grep "INTO projects"` sobre `scripts/` lo habría atrapado en PR1 — el grep de PR1 se corrió
+   sobre `openspec/specs/` y `apps/`, y `scripts/` está dentro de `apps/backend/`, así que la
+   omisión fue del patrón (`project_roles|ProjectRole`), no del alcance.
+2. **`openspec/config.yaml:14`** afirmaba que el aprovisionamiento self-service "auto-creates its
+   users row with an org-scoped viewer grant". Este PR lo vuelve falso; se corrigió en el mismo
+   commit que cambia la conducta.
+
+#### Gotcha de tooling que costó una hora, y no estaba en la lista
+
+**Un carácter acentuado en el stdout de un script rompe `subprocess.run(text=True)` en Windows y
+el síntoma no nombra la causa.** `scripts/bootstrap_admin.py` hace
+`sys.stdout.reconfigure(encoding="utf-8")`; la "A" con tilde sale como `C3 81`, y el byte `0x81`
+**no existe en cp1252**, que es lo que el padre usa para decodificar. `subprocess` devuelve
+`returncode=0` y **`stdout=None`**, así que el test murió con
+`TypeError: argument of type 'NoneType' is not iterable`, apuntando a una aserción que no tenía
+nada que ver. El "✓" que el mismo script ya imprimía sobrevive porque su UTF-8 (`E2 9C 93`) sí
+decodifica en cp1252. Regla: **la salida de un script que un test lee por subprocess va en ASCII.**
 ### Fase 3 — PR2b: corte de autorización (unidades 2b.1–2b.6)
 ### Fase 4 — PR3: eje de sensibilidad + General (unidades 3.1–3.6)
 ### Fase 5 — PR4 ∥ PR5 (unidades 4.1–4.4, 5.1–5.4)
