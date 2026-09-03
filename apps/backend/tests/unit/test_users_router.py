@@ -45,6 +45,8 @@ _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
 _PROBLEM_CT = "application/problem+json"
 #: El permiso de administracion que los dos endpoints de gestion exigen.
 _MANAGE_USERS = "crear_editar_desactivar_usuarios"
+#: El permiso que gatea la asignacion de sujeto a una fila YA existente.
+_ASSIGN_SUBJECT = "asignar_area_subarea_nivel"
 #: Un sujeto Area+Nivel de prueba, para el alta de un Miembro.
 _AREA_ID = str(uuid.uuid4())
 _SUBAREA_ID = str(uuid.uuid4())
@@ -169,7 +171,10 @@ class _SubjectResolver:
 
 
 def _override(
-    *, sub: str, is_admin: bool, admin_permissions: tuple[str, ...] = (_MANAGE_USERS,)
+    *,
+    sub: str,
+    is_admin: bool,
+    admin_permissions: tuple[str, ...] = (_MANAGE_USERS, _ASSIGN_SUBJECT),
 ) -> None:
     mock_auth = AsyncMock()
     mock_auth.verify_token.return_value = _claims(sub=sub)
@@ -364,16 +369,25 @@ def _member_body(**overrides: Any) -> dict[str, Any]:
     return body
 
 
-def _coherence_row() -> _Row:
-    """La fila de ``_SUBJECT_COHERENCE_SQL`` con Nivel y Sub-area de la MISMA area."""
-    return _Row(
-        level_area_id=_AREA_ID,
-        level_number=2,
-        level_alias="Jefatura",
-        subarea_area_id=_AREA_ID,
-        subarea_name="Plataforma",
-        area_name="Tecnologia",
-    )
+def _coherence_row(**overrides: Any) -> _Row:
+    """La fila de ``_SUBJECT_COHERENCE_SQL`` con Nivel y Sub-area de la MISMA area.
+
+    Mutable campo por campo porque la consulta paso a ``LEFT JOIN subareas``: la
+    MISMA fila con ``subarea_area_id``/``subarea_name`` en ``None`` es lo que
+    Postgres devuelve cuando el cuerpo NO trae Sub-area **y tambien** cuando
+    trae una que no existe. Los dos casos se distinguen por el cuerpo, no por la
+    fila, y cada uno tiene su test.
+    """
+    fields: dict[str, Any] = {
+        "level_area_id": _AREA_ID,
+        "level_number": 2,
+        "level_alias": "Jefatura",
+        "subarea_area_id": _AREA_ID,
+        "subarea_name": "Plataforma",
+        "area_name": "Tecnologia",
+    }
+    fields.update(overrides)
+    return _Row(**fields)
 
 
 def test_post_users_creates_pending_user_with_grant() -> None:
@@ -467,21 +481,200 @@ def test_post_users_admin_rejects_area_and_level() -> None:
         _cleanup()
 
 
-def test_post_users_member_requires_area_subarea_and_level() -> None:
-    """spec §Scenario: crear un Miembro sin alguno de los tres campos -> 422.
+def test_post_users_creates_a_member_without_any_subject() -> None:
+    """El sujeto es OPCIONAL en el alta: ni Area, ni Sub-area, ni Nivel -> 201.
 
-    Los tres se prueban por separado: con un solo caso, una validacion que solo
-    mirara ``level_id`` pasaria igual y los otros dos quedarian sin cubrir.
+    DIVERGENCIA DELIBERADA de UC-R1, declarada como tal en el delta de
+    ``api-endpoints``. El documento del cliente dice que sin la marca de
+    administrador los tres campos son *"obligatorios"*; se cambio a proposito,
+    porque el auto-aprovisionamiento tampoco obliga a asignar Area. Un usuario
+    creado sin sujeto queda en el MISMO estado que uno self-service —existe, sin
+    acceso, esperando asignacion— y ``PATCH /users/{id}`` es la via de
+    asignacion.
+
+    Se asevera que la verificacion de coherencia NO se ejecuta, y no solo que la
+    respuesta es 201: correrla con los tres en ``None`` devolveria cero filas y
+    convertiria toda alta sin sujeto en 422 — que es EXACTAMENTE el modo de
+    falla que tenia la rama de Miembro antes de este cambio (``subareas`` nace
+    vacia, asi que el ``JOIN`` daba 0 filas para cualquier cuerpo).
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[], []])  # pre-check de email vacio + INSERT
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/users",
+            json=_member_body(area_id=None, subarea_id=None, level_id=None),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+        assert resp.json()["subject"] == {
+            "is_admin": False,
+            "area_id": None,
+            "area_name": None,
+            "subarea_id": None,
+            "subarea_name": None,
+            "level_id": None,
+            "level_number": None,
+            "level_alias": None,
+        }
+        assert not [sql for sql, _ in spy.executions if "FROM area_levels" in sql], (
+            "un alta SIN sujeto no tiene nada que verificar: correr la consulta "
+            "de coherencia con tres NULL la volveria un 422 permanente"
+        )
+        _sql, params = next((sql, prm) for sql, prm in spy.executions if "INSERT INTO users" in sql)
+        assert params["is_admin"] is False
+        assert params["level_id"] is None
+        assert params["subarea_id"] is None
+    finally:
+        _cleanup()
+
+
+def test_post_users_rejects_an_area_without_its_level() -> None:
+    """UN eje: viene el Area y falta el Nivel -> 422 nombrando el Nivel.
+
+    Area y Nivel son un PAR: los grants estan keyeados por ``(area, nivel)`` en
+    ``level_area_access``, asi que un usuario con Area y sin Nivel no tiene
+    NINGUN grant posible — "area sola" no significa nada.
+
+    El cuerpo viola UN solo eje (no lleva Sub-area, que es opcional). Con un
+    cuerpo que violara dos, relajar la validacion del par lo rescataria la otra
+    guarda y la mutacion moriria en el lugar equivocado.
     """
     _override(sub=_ADMIN_ID, is_admin=True)
     try:
         client = TestClient(app, raise_server_exceptions=False)
-        for missing in ("area_id", "subarea_id", "level_id"):
-            resp = client.post("/users", json=_member_body(**{missing: None}), headers=_BEARER)
-            assert resp.status_code == 422, (
-                f"un Miembro sin {missing} MUST ser 422; got {resp.status_code}: {resp.text}"
-            )
-            assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        resp = client.post(
+            "/users",
+            json=_member_body(subarea_id=None, level_id=None),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        assert "missing: level_id" in resp.json()["detail"], (
+            "el 422 MUST nombrar el CAMPO que falta, no solo la palabra 'level': "
+            "los dos mensajes del par contienen 'area' y 'level', asi que "
+            "aseverar la palabra no distingue un mensaje intercambiado. got: "
+            f"{resp.json()['detail']!r}"
+        )
+    finally:
+        _cleanup()
+
+
+def test_post_users_rejects_a_level_without_its_area() -> None:
+    """El eje espejo: viene el Nivel y falta el Area -> 422 nombrando el Area.
+
+    Separado del anterior a proposito: una validacion que solo mirara
+    ``level_id is None`` pasaria este caso y dejaria el eje del Area sin cubrir.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/users",
+            json=_member_body(subarea_id=None, area_id=None),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        assert "missing: area_id" in resp.json()["detail"], (
+            "el eje espejo del anterior, aseverado sobre el CAMPO y no sobre la "
+            f"palabra, por la misma razon. got: {resp.json()['detail']!r}"
+        )
+    finally:
+        _cleanup()
+
+
+def test_post_users_creates_a_member_with_the_pair_and_no_subarea() -> None:
+    """La Sub-area es OPCIONAL: el par completo sin Sub-area -> 201.
+
+    El requerimiento la declara informativa y no filtrante (§1), asi que no
+    condiciona ningun acceso. La consulta de coherencia paso a ``LEFT JOIN
+    subareas``: sin Sub-area la fila vuelve con esas dos columnas en ``None`` y
+    el sujeto se resuelve igual.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[_coherence_row(subarea_area_id=None, subarea_name=None)], [], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_member_body(subarea_id=None), headers=_BEARER)
+        assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+        assert resp.json()["subject"] == {
+            "is_admin": False,
+            "area_id": _AREA_ID,
+            "area_name": "Tecnologia",
+            "subarea_id": None,
+            "subarea_name": None,
+            "level_id": _LEVEL_ID,
+            "level_number": 2,
+            "level_alias": "Jefatura",
+        }
+        _sql, params = next((sql, prm) for sql, prm in spy.executions if "INSERT INTO users" in sql)
+        assert params["subarea_id"] is None
+        assert params["level_id"] == _LEVEL_ID
+    finally:
+        _cleanup()
+
+
+def test_post_users_rejects_a_subarea_without_the_area_and_level_pair() -> None:
+    """Sub-area sola, sin el par -> 422.
+
+    "Opcional" significa que se puede OMITIR, no que se pueda mandar sola. Una
+    fila con Sub-area y sin Nivel DERIVA un Area en ``GET /users``
+    (``COALESCE(lv.area_id, sa.area_id)``, ``_LIST_USERS_SQL``), asi que
+    quedaria mostrando el nombre de un Area para alguien que no tiene ni un
+    grant: una etiqueta que promete un acceso inexistente. Y la coherencia
+    cross-area no se podria verificar, porque no hay Area declarada contra la
+    cual comparar.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/users",
+            json=_member_body(area_id=None, level_id=None),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        assert "missing: area_id, level_id" in resp.json()["detail"], (
+            "el 422 MUST nombrar los DOS campos que faltan, porque la Sub-area "
+            f"sola no alcanza para ninguno. got: {resp.json()['detail']!r}"
+        )
+    finally:
+        _cleanup()
+
+
+def test_post_users_rejects_a_subarea_that_does_not_exist_with_422_not_500() -> None:
+    """El cuerpo declara una Sub-area y el ``LEFT JOIN`` no la encuentra -> 422.
+
+    Este es el eje que el ``LEFT JOIN`` podria TAPAR: con ``JOIN``, un
+    ``subarea_id`` inexistente daba 0 filas y caia en la rama de "alguno de los
+    ids no existe"; con ``LEFT JOIN`` la fila VUELVE, con las dos columnas de
+    Sub-area en ``None``. Si el handler no distinguiera "no la pedi" de "la pedi
+    y no existe", aceptaria un id inventado y lo mandaria al INSERT, donde
+    saldria como violacion de FK — un 500 por un cuerpo malo.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[_coherence_row(subarea_area_id=None, subarea_name=None)]])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_member_body(), headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert resp.status_code != 500
+        assert not [sql for sql, _ in spy.executions if "INSERT INTO users" in sql]
     finally:
         _cleanup()
 
@@ -520,8 +713,14 @@ def test_post_users_rejects_a_level_and_subarea_from_different_areas() -> None:
         _cleanup()
 
 
-def test_post_users_rejects_an_unknown_level_or_subarea_with_422_not_500() -> None:
-    """Cero filas de coherencia = alguno de los tres ids no existe -> 422, no 500.
+def test_post_users_rejects_an_unknown_area_or_level_with_422_not_500() -> None:
+    """Cero filas de coherencia = el Area o el Nivel no existen -> 422, no 500.
+
+    RENOMBRADO: antes decia ``level_or_subarea``. Con el ``LEFT JOIN subareas``
+    una Sub-area inexistente YA NO produce cero filas —produce una fila con sus
+    columnas en ``None``— asi que el nombre viejo afirmaba una cobertura que la
+    consulta dejo de tener. Ese eje vive ahora en
+    ``test_post_users_rejects_a_subarea_that_does_not_exist_with_422_not_500``.
 
     422 y no 404: lo que esta mal es el CUERPO. Un 404 sobre ``POST /users``
     diria que el endpoint no existe. Y no 500: sin esta rama, el id inexistente

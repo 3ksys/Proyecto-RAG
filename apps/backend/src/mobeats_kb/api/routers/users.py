@@ -110,16 +110,30 @@ _EXISTING_EMAIL_SQL = text("SELECT id FROM users WHERE email = :email")
 # sujeto no significa nada — el tipo de estado que despues nadie sabe como
 # interpretar.
 #
-# Devuelve una fila con las dos areas resueltas; el handler compara. Un `level_id`
-# o `subarea_id` inexistente da 0 filas, que tambien es 422 (y no 500 por FK).
+# Devuelve una fila con las dos areas resueltas; el handler compara. Un `area_id`
+# o `level_id` inexistente da 0 filas, que tambien es 422 (y no 500 por FK).
+#
+# `LEFT JOIN subareas` Y NO `JOIN`, Y NO ES COSMETICO
+# ----------------------------------------------------
+# La Sub-area es OPCIONAL (informativa y no filtrante, §1). Con `JOIN`, un
+# cuerpo sin Sub-area pasaba `NULL` y la consulta devolvia 0 filas, o sea 422
+# para un cuerpo perfectamente valido. Peor: `subareas` nace vacia y no tiene
+# ningun escritor, asi que con `JOIN` el endpoint respondia 422 a CUALQUIER alta
+# de Miembro en todo despliegue.
+#
+# Lo que el `LEFT JOIN` obliga a distinguir en el handler: la fila vuelve con
+# `subarea_area_id`/`subarea_name` en NULL tanto cuando el cuerpo NO pidio
+# Sub-area como cuando pidio una que no existe. Sin esa distincion, un id
+# inventado llegaria al INSERT y saldria como violacion de FK -- un 500 por un
+# cuerpo malo. Cada uno de los dos casos tiene su test.
 _SUBJECT_COHERENCE_SQL = text(
     """
     SELECT lv.area_id AS level_area_id, lv.level_number, lv.alias AS level_alias,
            sa.area_id AS subarea_area_id, sa.name AS subarea_name,
            ar.name AS area_name
       FROM area_levels lv
-      JOIN subareas sa ON sa.id = :subarea_id
-      JOIN areas    ar ON ar.id = :area_id
+      LEFT JOIN subareas sa ON sa.id = :subarea_id
+      JOIN areas       ar ON ar.id = :area_id
      WHERE lv.id = :level_id
     """
 )
@@ -251,8 +265,9 @@ async def list_users(
             "model": ProblemDetail,
             "description": (
                 "Invalid body: blank name/email, an administrator carrying an "
-                "area/subarea/level, a member missing one of the three, or a "
-                "level and subarea that do not belong to the declared area"
+                "area/subarea/level, an incomplete (area, level) pair, a subarea "
+                "without that pair, or a level/subarea that does not belong to "
+                "the declared area"
             ),
         },
     },
@@ -301,7 +316,22 @@ async def create_user(
             await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
 
             if not body.is_admin:
-                subject = await _verified_member_subject(conn, body)
+                # El sujeto es OPCIONAL: sin Nivel no hay nada que verificar, y
+                # correr la consulta con tres NULL devolveria 0 filas, o sea un
+                # 422 para todo alta sin sujeto. `level_id` es el centinela
+                # correcto y no `area_id`: `_validate_member_subject_shape` ya
+                # garantizo que los dos van juntos, y el Nivel es lo que el
+                # INSERT persiste.
+                subject = (
+                    UserSubjectOut(is_admin=False)
+                    if body.level_id is None
+                    else await _verified_subject(
+                        conn,
+                        area_id=body.area_id,
+                        subarea_id=body.subarea_id,
+                        level_id=body.level_id,
+                    )
+                )
 
             existing = (await conn.execute(_EXISTING_EMAIL_SQL, {"email": body.email})).first()
             if existing is not None:
@@ -334,10 +364,16 @@ async def create_user(
     )
 
 
-async def _verified_member_subject(
-    conn: AsyncConnection, body: CreateUserRequest
+async def _verified_subject(
+    conn: AsyncConnection, *, area_id: str | None, subarea_id: str | None, level_id: str
 ) -> UserSubjectOut:
     """Resolver y VERIFICAR el sujeto de un Miembro contra la base.
+
+    UNA sola funcion para ``POST /users`` y ``PATCH /users/{id}``, y toma los
+    tres ids en vez del modelo del request precisamente para eso: la coherencia
+    cross-area es la MISMA propiedad en el alta y en la asignacion, y dos copias
+    divergirian — la forma de la divergencia seria que la asignacion aceptara
+    una fila que el alta declara imposible.
 
     Lo que las constraints ya cubren y esto NO repite: las FKs compuestas
     ``(level_id, org_id)`` y ``(subarea_id, org_id)`` garantizan que el Nivel y
@@ -345,43 +381,54 @@ async def _verified_member_subject(
 
     Lo que NINGUNA constraint cubre, y por eso existe esta funcion:
     ``area_levels`` y ``subareas`` apuntan a ``areas`` por SEPARADO, asi que un
-    alta con el Nivel 2 de Tecnologia y la Sub-area de Marketing pasa las dos
+    sujeto con el Nivel 2 de Tecnologia y la Sub-area de Marketing pasa las dos
     FKs y queda una fila cuyo sujeto no significa nada. Se rechaza con 422, no
     con 500: el cuerpo es incoherente, no el servidor.
 
+    ``level_id`` es ``str`` y no ``str | None`` a proposito: el llamante decide
+    si hay sujeto que verificar. Con un ``None`` aceptable aca, esta funcion
+    tendria una rama "no verifiques nada" y el 422 permanente de un sujeto vacio
+    volveria a ser expresable.
+
     Devuelve el sujeto YA RESUELTO (con los nombres del area y de la sub-area, y
-    el numero del Nivel) para que la respuesta del alta tenga la misma forma que
-    una fila del listado sin pagar un segundo request. La alternativa —devolver
-    solo los ids que el cliente ya mando— dejaria al cliente adivinando si el
-    servidor entendio lo mismo que el.
+    el numero del Nivel) para que la respuesta tenga la misma forma que una fila
+    del listado sin pagar un segundo request. La alternativa —devolver solo los
+    ids que el cliente ya mando— dejaria al cliente adivinando si el servidor
+    entendio lo mismo que el.
     """
     row = (
         await conn.execute(
             _SUBJECT_COHERENCE_SQL,
-            {
-                "level_id": body.level_id,
-                "subarea_id": body.subarea_id,
-                "area_id": body.area_id,
-            },
+            {"level_id": level_id, "subarea_id": subarea_id, "area_id": area_id},
         )
     ).first()
     if row is None:
-        # 0 filas = alguno de los tres ids no existe (o no es visible bajo RLS,
-        # que para el llamante es lo mismo). 422 y no 404: lo que esta mal es el
-        # cuerpo, y un 404 sobre `POST /users` diria que el endpoint no existe.
-        raise HTTPException(422, detail="unknown area, subarea or level")
-    if str(row.level_area_id) != body.area_id or str(row.subarea_area_id) != body.area_id:
-        raise HTTPException(
-            422,
-            detail="the level and the subarea must both belong to the declared area",
-        )
+        # 0 filas = el Area o el Nivel no existen (o no son visibles bajo RLS,
+        # que para el llamante es lo mismo). La Sub-area ya NO cae aca: entra por
+        # `LEFT JOIN`, asi que su ausencia devuelve fila con columnas en NULL.
+        # 422 y no 404: lo que esta mal es el cuerpo, y un 404 diria que el
+        # endpoint no existe.
+        raise HTTPException(422, detail="unknown area or level")
+    if str(row.level_area_id) != area_id:
+        raise HTTPException(422, detail="the level must belong to the declared area")
+    if subarea_id is not None:
+        if row.subarea_area_id is None:
+            # Pedida y no encontrada. Sin esta rama el id inventado seguiria al
+            # INSERT/UPDATE y saldria como violacion de FK: un 500 por un cuerpo
+            # malo. NO se compara `str(row.subarea_area_id)` contra el area,
+            # porque `str(None)` es `"None"` — una cadena que "casualmente" no
+            # matchea y produce el 422 correcto por la razon equivocada, tapando
+            # este eje.
+            raise HTTPException(422, detail="unknown subarea")
+        if str(row.subarea_area_id) != area_id:
+            raise HTTPException(422, detail="the subarea must belong to the declared area")
     return UserSubjectOut(
         is_admin=False,
-        area_id=body.area_id,
+        area_id=area_id,
         area_name=str(row.area_name),
-        subarea_id=body.subarea_id,
-        subarea_name=str(row.subarea_name),
-        level_id=body.level_id,
+        subarea_id=subarea_id,
+        subarea_name=_as_str(row.subarea_name),
+        level_id=level_id,
         level_number=int(row.level_number),
         level_alias=_as_str(row.level_alias),
     )

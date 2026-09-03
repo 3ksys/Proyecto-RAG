@@ -102,18 +102,93 @@ class ListUsersResponse(BaseModel):
     users: list[UserManagementItem]
 
 
-class CreateUserRequest(BaseModel):
+class SubjectAssignmentMixin(BaseModel):
+    """La forma del sujeto de un Miembro, compartida por el alta y la asignacion.
+
+    Vive en un mixin y no duplicada en los dos modelos porque
+    ``POST /users`` y ``PATCH /users/{id}`` MUST aceptar exactamente la MISMA
+    forma. Dos copias del predicado divergen, y la forma de la divergencia seria
+    la peor posible: un cuerpo que el alta rechaza y la asignacion acepta deja
+    filas que el alta declaro imposibles.
+
+    LAS TRES REGLAS, Y DE DONDE SALE CADA UNA
+    ------------------------------------------
+    1. **Area y Nivel van juntos o no van.** Los grants de contenido estan
+       keyeados por ``(area, nivel)`` en ``level_area_access``, asi que un
+       usuario con Area y sin Nivel no tiene NINGUN grant posible: "Area sola"
+       no denota nada. Son un par OPCIONAL — los dos, o ninguno— y el par
+       incompleto es 422 nombrando el campo que falta.
+    2. **La Sub-area es opcional por si misma**, porque el requerimiento la
+       declara informativa y no filtrante (§1, UC-A3): no condiciona ningun
+       acceso.
+    3. **Pero "opcional" es "se puede omitir", NO "se puede mandar sola".** Una
+       fila con Sub-area y sin Nivel DERIVA un Area en ``GET /users``
+       (``COALESCE(lv.area_id, sa.area_id)``), asi que la pantalla de gestion
+       mostraria el nombre de un Area para alguien que no tiene ni un grant —
+       una etiqueta que promete un acceso inexistente. Y la coherencia
+       cross-area (el Nivel y la Sub-area de la MISMA Area) no se podria
+       verificar, porque no habria Area declarada contra la cual comparar.
+
+    DIVERGENCIA DELIBERADA DE UC-R1 — A VALIDAR CON TEKIIO
+    -------------------------------------------------------
+    UC-R1 dice textualmente: *"Si no tilda: se muestran y son **obligatorios**:
+    Area, Sub-area, Nivel."* Este modelo NO lo cumple, a proposito: el
+    auto-aprovisionamiento no obliga a asignar Area, asi que la creacion
+    tampoco. Un usuario creado sin sujeto queda en el MISMO estado que un
+    auto-aprovisionado —existe, sin acceso, esperando asignacion— y
+    ``PATCH /users/{id}`` es la via de asignacion. Esta declarado como
+    divergencia en el delta de ``api-endpoints``, no reescrito como si el spec
+    siempre hubiera dicho esto.
+    """
+
+    area_id: str | None = None
+    subarea_id: str | None = None
+    level_id: str | None = None
+
+    def _validate_member_subject_shape(self) -> None:
+        """Las tres reglas del docstring, escritas UNA vez.
+
+        Se llama desde el ``model_validator`` de cada modelo concreto en vez de
+        ser ella misma el validator: el alta tiene ademas la rama de
+        administrador (que MUST NOT aceptar ninguno de los tres) y la asignacion
+        no la tiene, asi que el orden de las comprobaciones no es el mismo.
+        """
+        if self.area_id is None and self.level_id is not None:
+            raise ValueError("area and level are a pair; missing: area_id")
+        if self.level_id is None and self.area_id is not None:
+            raise ValueError("area and level are a pair; missing: level_id")
+        if self.level_id is None and self.subarea_id is not None:
+            # Los dos son None acá (la regla 1 ya paso), asi que el mensaje
+            # nombra los dos campos: la Sub-area sola no alcanza para ninguno.
+            raise ValueError(
+                "a subarea requires the area and level pair; missing: area_id, level_id"
+            )
+
+
+class CreateUserRequest(SubjectAssignmentMixin):
     """Body for ``POST /users`` — UC-R1.
 
     La forma la fija `api-endpoints` §post-users-crea-usuario-pending-con-area-y-nivel-o-admin:
-    nombre, apellido y email siempre; y despues una DISYUNCION estricta:
+    nombre, apellido y email siempre; y despues:
 
     - con la marca de administrador, el cuerpo MUST NOT aceptar Area, Sub-area
       ni Nivel;
-    - sin la marca, los tres MUST ser obligatorios.
+    - sin la marca, el sujeto es OPCIONAL, con la forma que fija
+      ``SubjectAssignmentMixin`` (par ``(Area, Nivel)`` completo o ausente,
+      Sub-area opcional pero nunca sola).
 
-    POR QUE "MUST NOT ACEPTAR" Y NO "IGNORA"
-    ------------------------------------------
+    LO QUE CAMBIO, Y POR QUE NO ES UN RENOMBRE
+    --------------------------------------------
+    Antes de este cambio los tres campos eran OBLIGATORIOS sin la marca. Esa
+    rama era **inalcanzable en todo despliegue**: ``subareas`` nace vacia y no
+    tiene ningun escritor —cero ``INSERT INTO subareas`` en ``src/``, en
+    ``scripts/`` y en las 16 versiones de Alembic— asi que el ``JOIN subareas``
+    de la verificacion devolvia 0 filas y el handler respondia 422 para
+    CUALQUIER cuerpo de Miembro. El unico alta que funcionaba era la de
+    administrador.
+
+    POR QUE "MUST NOT ACEPTAR" Y NO "IGNORA" (la rama de administrador)
+    -------------------------------------------------------------------
     Un campo que el servidor recibe y descarta en silencio es la peor de las dos
     opciones: el cliente cree haber configurado algo. Un 422 dice que el cuerpo
     era incoherente, que es la verdad. Es la misma razon por la que
@@ -130,9 +205,6 @@ class CreateUserRequest(BaseModel):
     last_name: str
     email: str
     is_admin: bool = False
-    area_id: str | None = None
-    subarea_id: str | None = None
-    level_id: str | None = None
 
     @field_validator("email", "first_name", "last_name")
     @classmethod
@@ -143,31 +215,30 @@ class CreateUserRequest(BaseModel):
 
     @model_validator(mode="after")
     def _subject_shape(self) -> CreateUserRequest:
-        """La disyuncion Admin / Area+Sub-area+Nivel, en un solo lugar.
+        """La disyuncion Admin / Miembro, en un solo lugar.
 
         El espejo en Pydantic de ``users_subject_shape``. Las dos capas hacen
         falta y no son redundantes: el CHECK cubre `is_admin` + `level_id`
         (lo que la tabla puede expresar), y esto cubre ademas la Sub-area y el
         rechazo del cuerpo incoherente, que la tabla no puede ver.
         """
-        subject_fields = {
-            "area_id": self.area_id,
-            "subarea_id": self.subarea_id,
-            "level_id": self.level_id,
-        }
         if self.is_admin:
-            named = [key for key, value in subject_fields.items() if value is not None]
+            named = [
+                key
+                for key, value in (
+                    ("area_id", self.area_id),
+                    ("subarea_id", self.subarea_id),
+                    ("level_id", self.level_id),
+                )
+                if value is not None
+            ]
             if named:
                 raise ValueError(
                     "an administrator takes no area, subarea or level; "
                     f"remove: {', '.join(sorted(named))}"
                 )
             return self
-        missing = [key for key, value in subject_fields.items() if value is None]
-        if missing:
-            raise ValueError(
-                f"a member requires area, subarea and level; missing: {', '.join(sorted(missing))}"
-            )
+        self._validate_member_subject_shape()
         return self
 
 

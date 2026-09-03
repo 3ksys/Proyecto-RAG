@@ -168,15 +168,52 @@ rol `viewer`.)
 ### Requirement: post-users-crea-usuario-pending-con-area-y-nivel-o-admin
 
 `POST /users` MUST autorizar contra el permiso de administración de creación de usuarios, y
-validar el cuerpo según UC-R1:
+validar el cuerpo así:
 
 - Si el usuario se marca como **administrador**, el cuerpo MUST NOT aceptar Área, Sub-área ni Nivel.
-- Si **no** se marca, Área, Sub-área y Nivel MUST ser **obligatorios**.
+- Si **no** se marca, el sujeto es **opcional**, con esta forma:
+  - Área y Nivel son un **par**: MUST venir los dos o ninguno. El par incompleto MUST responder 422
+    con un mensaje que nombre el campo que falta.
+  - Sub-área es **opcional por sí misma**, pero MUST NOT viajar sola: sin el par, MUST responder 422.
 
-MUST crear la fila con `status='pending'` más el vínculo a su sujeto. Un email ya existente MUST
-responder 409, no 500. El cuerpo MUST NOT aceptar un campo `role` con un valor del enum retirado.
+MUST crear la fila con `status='pending'` más el vínculo a su sujeto cuando el cuerpo lo trae. Un
+email ya existente MUST responder 409, no 500. El cuerpo MUST NOT aceptar un campo `role` con un
+valor del enum retirado.
 (Previously: validaba `{email, role}` y creaba la fila más su grant, con `role: "viewer"` como
 ejemplo del escenario feliz.)
+
+> ### DIVERGENCIA DELIBERADA DEL DOCUMENTO DEL CLIENTE — A VALIDAR CON TEKIIO
+>
+> **UC-R1 dice textualmente:** *"Si no tilda: se muestran y son **obligatorios**: Área, Sub-área,
+> Nivel."* **Este requirement NO lo cumple, y el cambio es a propósito.** Se registra como
+> divergencia y no se redacta como si el spec siempre hubiera dicho esto.
+>
+> **Qué cambió:** los tres campos pasaron de obligatorios a un sujeto opcional (par `(Área, Nivel)`
+> completo o ausente; Sub-área opcional pero nunca sola).
+>
+> **Por qué, tres razones y ninguna es de conveniencia:**
+>
+> 1. **El auto-aprovisionamiento no obliga a asignar Área**, así que la creación tampoco debería.
+>    Un usuario creado sin sujeto queda en el MISMO estado que un auto-aprovisionado —existe, sin
+>    acceso, esperando asignación— y ese estado ya es válido en la base
+>    (`users_subject_shape CHECK (NOT (is_admin AND level_id IS NOT NULL))`, migración
+>    `20260903_0002_b5c6d7e8f9a0`).
+> 2. **La rama obligatoria era inalcanzable en todo despliegue.** `subareas` se LEE en dos lugares
+>    y no se ESCRIBE en ninguno: cero `INSERT INTO subareas` en `src/`, en `scripts/` y en las 16
+>    versiones de Alembic. Con `subarea_id` obligatorio y verificado por `JOIN subareas`, el
+>    endpoint respondía **422 para cualquier cuerpo de Miembro**. Cumplir UC-R1 al pie de la letra
+>    exige antes el CRUD de sub-áreas (permiso `crear_editar_subareas`, previsto y no implementado).
+> 3. **Área y Nivel tienen que ir juntos**, y eso NO sale de UC-R1 sino del modelo: los grants
+>    están keyeados por `(área, nivel)` en `level_area_access`, así que "Área sola" no denota
+>    ningún acceso posible.
+>
+> **Qué NO cambió, y es lo que hay que confirmar con el cliente:** la pantalla de alta puede seguir
+> mostrando los tres campos y pidiéndolos en la UI. Lo que este requirement fija es que el
+> **servidor** los acepta ausentes. Si Tekiio confirma que la obligatoriedad es de producto y no de
+> API, el lugar de esa regla es el formulario, no el endpoint.
+>
+> **Consecuencia de contrato:** ningún cliente se rompe (el cuerpo con los tres campos sigue siendo
+> válido); lo que se agrega es un cuerpo que antes era 422.
 
 #### Scenario: crear un Miembro de área devuelve 201 en pending
 
@@ -185,6 +222,21 @@ ejemplo del escenario feliz.)
 - **THEN** HTTP 201 y la fila queda `status='pending'` vinculada a ese Área y Nivel
 - _Verificación pytest:_ `test_post_users_creates_pending_user_with_grant` — test EXISTENTE, **a reescribir** conservando el nombre
 
+#### Scenario: crear un usuario sin ningún sujeto devuelve 201 en pending
+
+- **GIVEN** un administrador con el permiso concedido y un email sin fila previa
+- **WHEN** `POST /users` con nombre, apellido y email, sin la marca de administrador y sin Área, Sub-área ni Nivel
+- **THEN** HTTP 201, la fila queda `status='pending'` sin sujeto, y el payload devuelve el sujeto vacío (`is_admin: false` y los cinco campos restantes en `null`)
+- **AND** la verificación de coherencia contra la base MUST NOT ejecutarse: correrla con los tres en `NULL` devuelve cero filas, o sea un 422 permanente
+- _Verificación pytest:_ `test_post_users_creates_a_member_without_any_subject` — **a crear**
+
+#### Scenario: crear un Miembro con el par y sin Sub-área devuelve 201
+
+- **GIVEN** un administrador con el permiso concedido
+- **WHEN** `POST /users` sin la marca de administrador, con Área y Nivel, y sin Sub-área
+- **THEN** HTTP 201 y el sujeto devuelto lleva Área y Nivel resueltos con `subarea_id`/`subarea_name` en `null`
+- _Verificación pytest:_ `test_post_users_creates_a_member_with_the_pair_and_no_subarea` — **a crear**
+
 #### Scenario: crear un administrador no acepta Área ni Nivel
 
 - **GIVEN** un administrador con el permiso concedido
@@ -192,12 +244,62 @@ ejemplo del escenario feliz.)
 - **THEN** la respuesta es 422 en `application/problem+json`
 - _Verificación pytest:_ `test_post_users_admin_rejects_area_and_level` — **a crear**
 
-#### Scenario: crear un Miembro sin Área, Sub-área o Nivel es 422
+#### Scenario: un par (Área, Nivel) incompleto es 422 nombrando el campo que falta
+
+> **Un eje por escenario, deliberadamente.** Un negativo que violara los dos ejes a la vez sería
+> rescatado por la otra guarda al relajar una: la mutación moriría en el lugar equivocado y dejaría
+> creer que se probó lo que se mutó. Ya pasó en este ciclo con las dos FKs compuestas de
+> `level_area_access`.
 
 - **GIVEN** un administrador con el permiso concedido
-- **WHEN** `POST /users` sin la marca de administrador y sin alguno de los tres campos
-- **THEN** la respuesta es 422 en `application/problem+json`
-- _Verificación pytest:_ `test_post_users_member_requires_area_subarea_and_level` — **a crear**
+- **WHEN** `POST /users` sin la marca de administrador, con Área, sin Nivel y sin Sub-área
+- **THEN** 422 en `application/problem+json` y el detalle nombra `level_id`
+- _Verificación pytest:_ `test_post_users_rejects_an_area_without_its_level` — **a crear**
+
+#### Scenario: un Nivel sin su Área es 422 nombrando el campo que falta
+
+- **GIVEN** un administrador con el permiso concedido
+- **WHEN** `POST /users` sin la marca de administrador, con Nivel, sin Área y sin Sub-área
+- **THEN** 422 en `application/problem+json` y el detalle nombra `area_id`
+- _Verificación pytest:_ `test_post_users_rejects_a_level_without_its_area` — **a crear**
+
+#### Scenario: una Sub-área sin el par (Área, Nivel) es 422
+
+- **GIVEN** un administrador con el permiso concedido
+- **WHEN** `POST /users` sin la marca de administrador, con Sub-área y sin Área ni Nivel
+- **THEN** 422 en `application/problem+json` y el detalle nombra `area_id` y `level_id`
+- _Verificación pytest:_ `test_post_users_rejects_a_subarea_without_the_area_and_level_pair` — **a crear**
+
+#### Scenario: una Sub-área declarada que no existe es 422, no 500
+
+> Este eje sería INVISIBLE sin su propio escenario. Con `JOIN subareas`, un `subarea_id`
+> inexistente daba cero filas y caía en "alguno de los ids no existe". Al pasar a `LEFT JOIN` —lo
+> que la Sub-área opcional exige— la fila **vuelve**, con las columnas de Sub-área en `NULL`, que
+> es exactamente lo que también devuelve un cuerpo que NO pidió Sub-área. Los dos casos se
+> distinguen por el cuerpo, no por la fila.
+
+- **GIVEN** un administrador con el permiso concedido
+- **WHEN** `POST /users` con Área, Nivel y un `subarea_id` que no existe
+- **THEN** 422, nunca 500, y no se escribe ninguna fila
+- _Verificación pytest:_ `test_post_users_rejects_a_subarea_that_does_not_exist_with_422_not_500` — **a crear**
+
+#### Scenario: un Área o un Nivel desconocidos son 422, no 500
+
+- **GIVEN** un administrador con el permiso concedido
+- **WHEN** `POST /users` con un `area_id` o un `level_id` que no existen
+- **THEN** 422, nunca 500, y no se escribe ninguna fila
+- _Verificación pytest:_ `test_post_users_rejects_an_unknown_area_or_level_with_422_not_500` — test EXISTENTE, **a renombrar** desde test_post_users_rejects_an_unknown_level_or_subarea_with_422_not_500 (sin backticks a proposito: es un nombre RETIRADO, no una cita pendiente, y el control de citas contra el codigo lo contaria como MUST colgado. El nombre viejo afirmaba cubrir la Sub-área, eje que el `LEFT JOIN` le sacó)
+
+#### Scenario: el Nivel y la Sub-área MUST pertenecer al Área declarada
+
+> `area_levels` y `subareas` apuntan a `areas` por **separado**, así que un Nivel de Tecnología con
+> una Sub-área de Marketing pasa las dos FKs compuestas y deja una fila cuyo sujeto no significa
+> nada. Ninguna constraint cubre esto.
+
+- **GIVEN** un administrador con el permiso concedido
+- **WHEN** `POST /users` con un Nivel y una Sub-área de áreas distintas
+- **THEN** 422 y no se escribe ninguna fila
+- _Verificación pytest:_ `test_post_users_rejects_a_level_and_subarea_from_different_areas` — test EXISTENTE, sin cambios
 
 #### Scenario: crear usuario con email ya existente responde 409
 
