@@ -78,7 +78,7 @@ async def test_query_analyzer_emits_rag_query_analyzer_span_with_intent(
 
     state: dict[str, Any] = {
         "question": "¿Cuál es la política de reembolso?",
-        "project_id": "proj-1",
+        "collection_ids": ("proj-1",),
         "org_id": "org-1",
     }
     await node(state)  # type: ignore[arg-type]
@@ -102,7 +102,7 @@ async def test_query_analyzer_works_without_tracer_provider() -> None:
 
     state: dict[str, Any] = {
         "question": "¿Cuál es la política de reembolso?",
-        "project_id": "proj-1",
+        "collection_ids": ("proj-1",),
         "org_id": "org-1",
     }
     result = await node(state)  # type: ignore[arg-type]
@@ -129,7 +129,7 @@ async def test_retriever_emits_rag_retriever_span_with_hit_counts(
             "source_url": "",
             "chunk_index": i,
             "org_id": "o",
-            "project_id": "p",
+            "collection_ids": ("p",),
         }
         for i in range(3)
     ]
@@ -141,7 +141,7 @@ async def test_retriever_emits_rag_retriever_span_with_hit_counts(
 
     state: dict[str, Any] = {
         "question": "¿Cómo configuro el SSO?",
-        "project_id": "proj-1",
+        "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 10,
     }
@@ -168,7 +168,7 @@ async def test_retriever_works_without_tracer_provider() -> None:
 
     state: dict[str, Any] = {
         "question": "q",
-        "project_id": "p",
+        "collection_ids": ("p",),
         "org_id": "o",
         "top_k": 5,
     }
@@ -201,7 +201,7 @@ async def test_reranker_emits_rag_reranker_span_with_rrf_and_confidence(
             "source_url": "",
             "chunk_index": i,
             "org_id": "o",
-            "project_id": "p",
+            "collection_ids": ("p",),
         }
         for i in range(2, 5)  # ids c2, c3, c4 — c2 y c3 solapan con sem
     ]

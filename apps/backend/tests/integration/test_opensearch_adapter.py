@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from mobeats_kb.infrastructure.adapters.search.opensearch_adapter import (
+    COLLECTION_FILTER_FIELD,
     OpenSearchSearchAdapter,
 )
 from mobeats_kb.ports.search_port import SearchPort
@@ -31,7 +32,7 @@ _INDEX = "mobeats-kb-chunks-test"
 _FULL_DOC: dict[str, Any] = {
     "text": "inteligencia artificial para todos",
     "org_id": "uuid-org-A",
-    "project_id": "uuid-proj-1",
+    COLLECTION_FILTER_FIELD: "uuid-proj-1",
     "source_id": "uuid-src-1",
     "chunk_index": 0,
     "language": "es",
@@ -117,8 +118,17 @@ async def test_index_creates_mapping_with_bm25_text_and_tenant_metadata(
     # text field must be analysed (type=text, not keyword)
     assert props["text"]["type"] == "text"
     # tenant metadata fields must be keywords (exact filter, not analysed)
-    for field in ("org_id", "project_id", "source_id", "language"):
+    for field in ("org_id", COLLECTION_FILTER_FIELD, "source_id", "language"):
         assert props[field]["type"] == "keyword", f"{field} must be keyword"
+    # PR3: the field the retrieval filter names MUST exist in the mapping. A
+    # `terms` clause on an unmapped field matches NOTHING, so the mismatch would
+    # be fail-closed and MUTE — every lexical search returning 0 hits with no
+    # error. `ensure_index` now verifies this too; the assertion is repeated here
+    # because a guard and its own test failing together is how a stale mapping
+    # gets waved through.
+    assert COLLECTION_FILTER_FIELD in props, (
+        f"{COLLECTION_FILTER_FIELD!r} missing from the mapping; got {sorted(props)!r}"
+    )
     assert props["chunk_index"]["type"] == "integer"
 
 
@@ -157,7 +167,7 @@ async def test_indexed_document_preserves_all_tenant_metadata(
     doc = {
         "text": "hello world",
         "org_id": "uuid-org-A",
-        "project_id": "uuid-proj-1",
+        COLLECTION_FILTER_FIELD: "uuid-proj-1",
         "source_id": "uuid-src-99",
         "chunk_index": 3,
         "language": "en",
@@ -268,7 +278,13 @@ async def test_lexical_search_method_exists_and_is_not_stub(
     index_name = f"{_INDEX}-lex-stub-check"
     await adapter.ensure_index(index_name)
 
-    results = await adapter.lexical_search(index_name, "anything")
+    # Un filtro de coleccion es OBLIGATORIO desde PR3. Esta llamada pasaba SIN
+    # filtros hasta ahora, o sea que recorria el indice compartido completo — el
+    # test que documentaba "no es un stub" era tambien el que demostraba que la
+    # guarda hacia falta.
+    results = await adapter.lexical_search(
+        index_name, "anything", filters={COLLECTION_FILTER_FIELD: ["uuid-proj-1"]}
+    )
     assert isinstance(results, list)
 
 
@@ -330,7 +346,12 @@ async def test_lexical_search_includes_chunk_id_in_hits(
     await adapter.index(index_name, doc2_id, doc2)
     await adapter._client.indices.refresh(index=index_name)
 
-    hits = await adapter.lexical_search(index_name, "neural networks", size=2)
+    hits = await adapter.lexical_search(
+        index_name,
+        "neural networks",
+        size=2,
+        filters={COLLECTION_FILTER_FIELD: ["uuid-proj-1"]},
+    )
 
     assert len(hits) >= 1, "Expected at least 1 hit for 'neural networks'"
     for hit in hits:
@@ -342,7 +363,7 @@ async def test_lexical_search_includes_chunk_id_in_hits(
         # _source fields must still be present (additive change, not destructive)
         assert "text" in hit
         assert "org_id" in hit
-        assert "project_id" in hit
+        assert COLLECTION_FILTER_FIELD in hit
         # B5 F3: source_url must round-trip so the reranker can cite lexical-only hits.
         assert hit["source_url"] == "https://example.com/docs/ia.pdf"
 
@@ -370,5 +391,6 @@ async def test_lexical_search_returns_empty_list_on_no_results(
         index_name,
         "zxqwerty1234nonexistentterm",
         size=10,
+        filters={COLLECTION_FILTER_FIELD: ["uuid-proj-1"]},
     )
     assert results == []

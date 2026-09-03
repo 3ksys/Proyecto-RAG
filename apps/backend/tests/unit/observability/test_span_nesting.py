@@ -166,7 +166,7 @@ async def test_rag_pipeline_span_nesting_all_spans_share_trace_id(
             await graph.ainvoke(
                 {
                     "question": "¿Qué es el anidamiento de spans?",
-                    "project_id": "proj-nesting",
+                    "collection_ids": ("proj-nesting",),
                     "org_id": "org-nesting",
                     "top_k": 5,
                 }

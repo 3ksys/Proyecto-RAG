@@ -9,6 +9,7 @@ or any vendor SDK (anthropic, etc.).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from mobeats_kb.application.services.pricing import estimate_generation_cost_usd
@@ -77,17 +78,23 @@ class QueryKnowledgeUseCase:
         self,
         *,
         question: str,
-        project_id: str,
+        collection_ids: Sequence[str],
         org_id: str,
         top_k: int = 10,
     ) -> dict[str, Any]:
         """Execute a RAG query.
 
         Args:
-            question:   Natural language question.
-            project_id: Project to search within.
-            org_id:     Organization identifier (multi-tenant isolation).
-            top_k:      Number of chunks to retrieve and rerank.
+            question:       Natural language question.
+            collection_ids: The caller's RESOLVED scope — the set of collections
+                            BOTH retrieval branches filter by. Keyword-only and
+                            REQUIRED on purpose: a default would let a caller
+                            build a query with no scope, and the safe default
+                            (empty) silently returns nothing while the unsafe
+                            one returns everything. Neither belongs in a
+                            signature.
+            org_id:         Organization identifier (multi-tenant isolation).
+            top_k:          Number of chunks to retrieve and rerank.
 
         Returns:
             Dict with keys: answer (str|None), sources (list[dict]), confidence (float|None).
@@ -105,7 +112,7 @@ class QueryKnowledgeUseCase:
         result = await graph.ainvoke(
             {
                 "question": question,
-                "project_id": project_id,
+                "collection_ids": tuple(collection_ids),
                 "org_id": org_id,
                 "top_k": top_k,
             }

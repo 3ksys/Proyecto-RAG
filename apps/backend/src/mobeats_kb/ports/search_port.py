@@ -19,6 +19,18 @@ from typing import Any
 # purged content retrievable via BM25 — RISK-001's own failure family).
 DEFAULT_INDEX = "mobeats-kb-chunks"
 
+# areas-niveles-proyectos-mvp1 PR3, design D2: the indexed field that carries a
+# chunk's collection (folder). Lives HERE for exactly the reason DEFAULT_INDEX
+# does — the ingestion pipeline and the backfill use case build the document
+# from application/, which import-linter forbids from importing infrastructure,
+# while the adapter builds the mapping and the query. One name, three consumers.
+#
+# A divergence here does NOT raise: a `terms` filter on a field the mapping does
+# not carry matches NOTHING, so the lexical branch would return 0 hits and the
+# retriever would degrade to semantic-only in silence. That is why the name is
+# a shared constant rather than a literal repeated in four files.
+COLLECTION_FILTER_FIELD = "collection_id"
+
 
 class SearchPort(abc.ABC):
     """Abstract interface for document indexing and retrieval."""

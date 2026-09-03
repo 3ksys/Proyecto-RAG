@@ -110,9 +110,13 @@ async def validate_test_case(
                     retrieval=retrieval,
                     fast_llm=fast_llm,
                 )
+                # Conjunto de un elemento: `require_admin_subject()` ya
+                # verifico que la coleccion esta en el conjunto resuelto del
+                # llamante, asi que `{body.project_id}` ES el alcance
+                # autorizado. Misma nota que en `query.py` sobre la unidad 3.5.
                 result = await uc.execute(
                     test_case=body.test_case,
-                    project_id=body.project_id,
+                    collection_ids=(body.project_id,),
                     org_id=claims.org_id,
                 )
         span.set_attribute("rag.retrieval_latency_ms", (time.perf_counter() - t0) * 1000)

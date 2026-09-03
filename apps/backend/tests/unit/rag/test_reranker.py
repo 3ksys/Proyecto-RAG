@@ -46,7 +46,7 @@ def _lex_hit(chunk_id: str, chunk_index: int = 0) -> dict[str, Any]:
         "id": chunk_id,
         "text": f"text for {chunk_id}",
         "org_id": "org-1",
-        "project_id": "proj-1",
+        "collection_ids": ("proj-1",),
         "source_id": "src-1",
         "chunk_index": chunk_index,
         "language": "en",
@@ -171,7 +171,7 @@ async def test_reranker_node_orders_chunks_by_rrf_score() -> None:
 
     state: dict[str, Any] = {
         "question": "test query",
-        "project_id": "proj-1",
+        "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 3,
         "semantic_hits": [chunk_a, chunk_b],
@@ -213,7 +213,7 @@ async def test_reranker_confidence_is_one_when_top1_in_both_lists() -> None:
 
     state: dict[str, Any] = {
         "question": "q",
-        "project_id": "p",
+        "collection_ids": ("p",),
         "org_id": "o",
         "top_k": 1,
         "semantic_hits": [chunk_a],
@@ -231,7 +231,7 @@ async def test_reranker_confidence_zero_when_no_hits() -> None:
     """Confidence == 0.0 and reranked_chunks == [] when both lists are empty."""
     state: dict[str, Any] = {
         "question": "q",
-        "project_id": "p",
+        "collection_ids": ("p",),
         "org_id": "o",
         "top_k": 10,
         "semantic_hits": [],
@@ -256,7 +256,7 @@ async def test_reranker_confidence_half_when_top1_in_single_list() -> None:
 
     state: dict[str, Any] = {
         "question": "q",
-        "project_id": "p",
+        "collection_ids": ("p",),
         "org_id": "o",
         "top_k": 1,
         "semantic_hits": [chunk_a],
@@ -281,12 +281,12 @@ async def test_reranker_builds_chunk_from_lexical_only_hit() -> None:
         "source_url": "https://example.com/doc",
         "chunk_index": 3,
         "org_id": "org-x",
-        "project_id": "proj-x",
+        "collection_ids": ("proj-x",),
     }
 
     state: dict[str, Any] = {
         "question": "q",
-        "project_id": "proj-x",
+        "collection_ids": ("proj-x",),
         "org_id": "org-x",
         "top_k": 1,
         "semantic_hits": [],
@@ -318,7 +318,7 @@ async def test_reranker_carries_source_id_from_lexical_only_hit() -> None:
 
     state: dict[str, Any] = {
         "question": "q",
-        "project_id": "proj-1",
+        "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 1,
         "semantic_hits": [],
@@ -344,7 +344,7 @@ async def test_reranker_lexical_only_hit_without_source_id_does_not_crash() -> N
 
     state: dict[str, Any] = {
         "question": "q",
-        "project_id": "proj-1",
+        "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 1,
         "semantic_hits": [],
@@ -371,7 +371,7 @@ async def test_reranker_lexical_only_hit_without_source_url_does_not_crash() -> 
         "id": "chunk-legacy",
         "text": "legacy text without source_url",
         "org_id": "org-x",
-        "project_id": "proj-x",
+        "collection_ids": ("proj-x",),
         "source_id": "src-x",
         "chunk_index": 0,
         "language": "en",
@@ -380,7 +380,7 @@ async def test_reranker_lexical_only_hit_without_source_url_does_not_crash() -> 
 
     state: dict[str, Any] = {
         "question": "q",
-        "project_id": "proj-x",
+        "collection_ids": ("proj-x",),
         "org_id": "org-x",
         "top_k": 1,
         "semantic_hits": [],

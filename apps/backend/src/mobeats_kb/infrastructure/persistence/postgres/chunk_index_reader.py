@@ -84,7 +84,7 @@ class SQLAChunkIndexReader(ChunkIndexReaderPort):
             IndexableChunk(
                 id=str(row.id),
                 org_id=str(row.org_id),
-                project_id=str(row.collection_id),
+                collection_id=str(row.collection_id),
                 source_id=str(row.source_id),
                 text=row.text,
                 source_url=row.source_url,

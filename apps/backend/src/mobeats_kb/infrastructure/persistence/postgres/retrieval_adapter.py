@@ -12,7 +12,7 @@ SQL:
            1 - (embedding <=> CAST(:qvec AS vector)) AS score
     FROM chunks
     WHERE deleted_at IS NULL
-      AND project_id = :pid
+      AND collection_id = ANY(CAST(:cids AS uuid[]))
       AND embedding IS NOT NULL
     ORDER BY embedding <=> CAST(:qvec AS vector)
     LIMIT :k
@@ -22,7 +22,29 @@ SQL:
   - ORDER BY distance ASC is equivalent to ORDER BY similarity DESC
   - :qvec formatted as pgvector literal '[v1,v2,...,vN]' (same pattern as persist_chunks/B4)
   - RLS policy tenant_isolation_chunks filters by org_id via GUC app.current_org_id
-  - project_id filtered explicitly (RLS only isolates by org, not by project)
+  - collection_id filtered explicitly (RLS only isolates by org, not by folder)
+
+THE SCOPE CLAUSE (areas-niveles-proyectos-mvp1 PR3, design D2)
+---------------------------------------------------------------
+``= ANY(CAST(:cids AS uuid[]))`` and NOT an ``IN (...)`` list: ``ANY`` takes ONE
+bound parameter, so the SQL text stays fixed and reviewable whatever the size of
+the scope. An ``IN`` list would have to be interpolated per request — an
+injection surface and a different query plan per distinct scope size.
+
+AND THERE IS NO ``if not collection_ids`` BRANCH, ON PURPOSE. ``= ANY('{}')`` is
+FALSE for every row, so an empty scope returns 0 rows all by itself — which is
+exactly what §5.3 asks for (0 chunks and a 200, never a 500). A Python branch
+that skipped the clause for the empty case is precisely how a fail-closed filter
+becomes fail-open, and there is no branch here to get wrong.
+
+The ids are parsed into ``uuid.UUID`` objects before binding (see
+``_uuid_scope``) rather than passed through as strings. Two reasons, and the
+first one is not about safety: asyncpg infers the parameter type from
+``CAST($n AS uuid[])`` and REJECTS anything that is not a sized iterable, so a
+hand-built ``'{a,b}'`` array literal — the shape this file uses for pgvector —
+raises ``DataError`` here. Measured, not assumed. The second is that parsing
+turns a malformed id into a failure AT THE BOUNDARY instead of a driver-level
+500 that echoes the offending value.
 
 Hexagonal rule: sqlalchemy ONLY in infrastructure. rag/ nodes and use cases depend
 on RetrievalPort (the abstract interface), never on this class directly.
@@ -30,6 +52,7 @@ on RetrievalPort (the abstract interface), never on this class directly.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
@@ -46,11 +69,31 @@ _SQL_SEMANTIC_SEARCH = sa.text(
     "1 - (embedding <=> CAST(:qvec AS vector)) AS score "
     "FROM chunks "
     "WHERE deleted_at IS NULL "
-    "AND project_id = :pid "
+    "AND collection_id = ANY(CAST(:cids AS uuid[])) "
     "AND embedding IS NOT NULL "
     "ORDER BY embedding <=> CAST(:qvec AS vector) "
     "LIMIT :k"
 )
+
+
+def _uuid_scope(collection_ids: Sequence[str]) -> list[uuid.UUID]:
+    """Parse the resolved scope into the ``uuid[]`` array the driver binds.
+
+    NOT a string literal, and that is a measured constraint rather than a
+    preference: asyncpg reads the expected type off ``CAST($n AS uuid[])`` and
+    raises ``DataError: a sized iterable container expected (got type 'str')``
+    for a ``'{a,b}'`` literal. The pgvector literal two lines below looks like
+    the same pattern and is not — ``vector`` is a text-input type, ``uuid[]`` is
+    not.
+
+    Every id goes through ``uuid.UUID`` so a malformed value fails HERE, at the
+    boundary, instead of surfacing as a driver error that echoes it back.
+
+    The empty scope produces ``[]``, and ``= ANY(ARRAY[]::uuid[])`` is FALSE for
+    every row. That is the whole implementation of "empty set means zero rows":
+    no branch, nothing to forget.
+    """
+    return [uuid.UUID(str(cid)) for cid in collection_ids]
 
 
 class PgVectorRetrievalAdapter(RetrievalPort):
@@ -71,21 +114,25 @@ class PgVectorRetrievalAdapter(RetrievalPort):
     async def semantic_search(
         self,
         query_vector: Sequence[float],
-        project_id: str,
+        collection_ids: Sequence[str],
         top_k: int = 10,
     ) -> list[RetrievedChunk]:
         """Execute cosine similarity search and return top-k chunks ordered by score DESC.
 
         Args:
-            query_vector: The query embedding (1024-dim for bge-m3).
-                          Formatted as pgvector literal '[v1,...,vN]' before passing
-                          to the driver (same pattern as persist_chunks in B4).
-            project_id:   UUID string of the project to filter by (explicit WHERE).
-            top_k:        Maximum number of results to return.
+            query_vector:   The query embedding (1024-dim for bge-m3).
+                            Formatted as pgvector literal '[v1,...,vN]' before
+                            passing to the driver (same pattern as persist_chunks
+                            in B4).
+            collection_ids: The caller's RESOLVED set of collections (explicit
+                            ``WHERE ... = ANY``). An empty set returns ``[]`` —
+                            see the module docstring for why there is no branch.
+            top_k:          Maximum number of results to return.
 
         Returns:
             list[RetrievedChunk] ordered by cosine similarity DESC.
-            Empty list if no matching chunks, or if GUC is not set (fail-closed by RLS).
+            Empty list if no matching chunks, if the scope is empty, or if the
+            GUC is not set (fail-closed by RLS).
         """
         # Format query_vector as pgvector literal: '[v1,v2,...,vN]'
         # Same serialization pattern as chunk_repository.py persist_chunks (B4).
@@ -95,7 +142,11 @@ class PgVectorRetrievalAdapter(RetrievalPort):
         rows = (
             await self._conn.execute(
                 _SQL_SEMANTIC_SEARCH,
-                {"qvec": qvec_literal, "pid": project_id, "k": top_k},
+                {
+                    "qvec": qvec_literal,
+                    "cids": _uuid_scope(collection_ids),
+                    "k": top_k,
+                },
             )
         ).fetchall()
 

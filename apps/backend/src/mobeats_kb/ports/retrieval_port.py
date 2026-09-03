@@ -5,9 +5,9 @@ can depend on it WITHOUT importing anything from infrastructure. The concrete
 implementation (PgVectorRetrievalAdapter) lives in infrastructure/persistence/postgres/
 and is injected by the composition root (api/routers/query.py).
 
-Design §3 (B5.3 semantic-retrieval):
+Design §3 (B5.3 semantic-retrieval) + D2 (areas-niveles-proyectos-mvp1 PR3):
   - RetrievedChunk: frozen dataclass with cosine similarity score ∈ [0,1]
-  - RetrievalPort: ABC with async semantic_search(query_vector, project_id, top_k)
+  - RetrievalPort: ABC with async semantic_search(query_vector, collection_ids, top_k)
   - Decision D-retrieval: ChunkRepositoryPort stays pure-write (ISP)
   - RLS: caller (router or test fixture) MUST call set_tenant_guc BEFORE semantic_search;
     the adapter MUST NOT call it internally.
@@ -64,17 +64,37 @@ class RetrievalPort(abc.ABC):
     async def semantic_search(
         self,
         query_vector: Sequence[float],
-        project_id: str,
+        collection_ids: Sequence[str],
         top_k: int = 10,
     ) -> list[RetrievedChunk]:
         """Search for the top-k chunks most similar to query_vector.
 
+        THE SCOPE IS A SET, NOT A SCALAR (design D2)
+        ---------------------------------------------
+        ``collection_ids`` is the caller's RESOLVED set of collections. It went
+        from ``project_id: str`` to a sequence because the sensitivity axis is a
+        property of the COLLECTION, not of the chunk: the 3 fixed folders of an
+        Area ARE 3 collections, so "which sensitivities may this subject read in
+        this Area" is already expressed by WHICH collections are in the set. One
+        clause, not two.
+
+        THE EMPTY SET MEANS ZERO ROWS, NEVER "NO FILTER"
+        -------------------------------------------------
+        An empty sequence MUST return ``[]`` without raising. That is how
+        §5.3 degrades: a Member whose Level has no enabled folder in any Area
+        gets 0 chunks and a 200, not a 403 and not a 500. Implementations MUST
+        NOT drop the clause when the set is empty — dropping it would return the
+        whole organization's index, which is the fail-OPEN this port exists to
+        prevent.
+
         Args:
-            query_vector: The embedding of the query (1024 floats for bge-m3).
-            project_id:   UUID string of the project to search within.
-                          Applied as an explicit WHERE filter (RLS only isolates by org).
-            top_k:        Maximum number of chunks to return. Defaults to 10.
-                          The actual count may be less if fewer chunks match.
+            query_vector:   The embedding of the query (1024 floats for bge-m3).
+            collection_ids: The resolved set of collections to search within,
+                            applied as an explicit WHERE filter. RLS only
+                            isolates by org, so this is the only thing standing
+                            between a caller and another folder of their own org.
+            top_k:          Maximum number of chunks to return. Defaults to 10.
+                            The actual count may be less if fewer chunks match.
 
         Returns:
             List of RetrievedChunk ordered by cosine similarity DESC

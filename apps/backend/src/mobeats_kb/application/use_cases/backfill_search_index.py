@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from mobeats_kb.ports.chunk_index_reader_port import ChunkIndexReaderPort, IndexableChunk
+from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD
 
 #: Mismo índice que usa la ingesta (ingest_document.py).
 DEFAULT_INDEX = "mobeats-kb-chunks"
@@ -75,7 +76,7 @@ def _to_document(chunk: IndexableChunk) -> dict[str, Any]:
     return {
         "text": chunk.text,
         "org_id": chunk.org_id,
-        "project_id": chunk.project_id,
+        COLLECTION_FILTER_FIELD: chunk.collection_id,
         "source_id": chunk.source_id,
         "source_url": chunk.source_url,
         "chunk_index": chunk.chunk_index,

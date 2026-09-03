@@ -4,8 +4,9 @@ Strict TDD RED cycle: written BEFORE retriever.py exists.
 
 Coverage:
   - Both searches called in parallel (embed once, semantic_search once, lexical_search once).
-  - Multitenant filters: semantic_search receives project_id + top_k;
-    lexical_search receives filters={"org_id": ..., "project_id": ...} (no extra keys).
+  - Multitenant scope: semantic_search receives the collection SET + top_k;
+    lexical_search receives filters={"org_id": ..., "collection_id": [...]}
+    (no extra keys) — and it MUST be the SAME set on both branches.
   - Partial state update: returned dict has ONLY semantic_hits & lexical_hits.
   - Structural lint: retriever.py source MUST NOT import mobeats_kb.infrastructure.
 """
@@ -21,6 +22,7 @@ import pytest
 
 from mobeats_kb.domain.value_objects.embedding import Embedding
 from mobeats_kb.ports.retrieval_port import RetrievedChunk
+from mobeats_kb.ports.search_port import COLLECTION_FILTER_FIELD
 from mobeats_kb.rag.nodes.retriever import make_retriever
 
 # ---------------------------------------------------------------------------
@@ -44,7 +46,7 @@ _LEX_HIT_X: dict[str, Any] = {
     "source_url": "https://example.com/x",
     "chunk_index": 1,
     "org_id": "org-1",
-    "project_id": "proj-1",
+    "collection_id": "proj-1",
 }
 
 
@@ -101,7 +103,7 @@ async def test_retriever_calls_both_searches_in_parallel() -> None:
 
     state: dict[str, Any] = {
         "question": "What is AI?",
-        "project_id": "proj-1",
+        "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 5,
     }
@@ -125,14 +127,14 @@ async def test_retriever_calls_both_searches_in_parallel() -> None:
 
 @pytest.mark.asyncio
 async def test_retriever_passes_multitenant_filters_to_both_searches() -> None:
-    """semantic_search gets (vector, project_id, top_k);
-    lexical_search gets filters={"org_id": ..., "project_id": ...} with NO extra keys.
+    """semantic_search gets (vector, collection_ids, top_k);
+    lexical_search gets filters={"org_id": ..., "collection_id": [...]} with NO extras.
     """
     embedding, retrieval, search = _make_ports()
 
     state: dict[str, Any] = {
         "question": "machine learning basics",
-        "project_id": "proj-abc",
+        "collection_ids": ("proj-abc",),
         "org_id": "org-xyz",
         "top_k": 7,
     }
@@ -159,15 +161,19 @@ async def test_retriever_passes_multitenant_filters_to_both_searches() -> None:
     called_vector = positional[0] if positional else keyword.get("query_vector")
     assert list(called_vector) == pytest.approx(list(_QUERY_VECTOR), rel=1e-6)
 
-    # project_id
-    called_project = positional[1] if len(positional) > 1 else keyword.get("project_id")
-    assert called_project == "proj-abc"
+    # the collection SET, not a scalar
+    called_scope = positional[1] if len(positional) > 1 else keyword.get("collection_ids")
+    assert tuple(called_scope) == ("proj-abc",)
+    assert not isinstance(called_scope, str), (
+        "el scope llego como str. Un str es iterable, asi que `ANY(:cids)` "
+        "recibiria sus caracteres y el retrieval devolveria 0 chunks en silencio."
+    )
 
     # top_k
     called_top_k = positional[2] if len(positional) > 2 else keyword.get("top_k")
     assert called_top_k == 7
 
-    # lexical_search filters must contain EXACTLY org_id and project_id (no extras)
+    # lexical_search filters must contain EXACTLY org_id + the collection field
     lex_call_args = search.lexical_search.call_args
     assert lex_call_args is not None
     lex_kwargs = lex_call_args[1]
@@ -175,11 +181,60 @@ async def test_retriever_passes_multitenant_filters_to_both_searches() -> None:
         lex_call_args[0][3] if len(lex_call_args[0]) > 3 else None
     )
     assert filters is not None
-    assert set(filters.keys()) == {"org_id", "project_id"}, (
-        f"filters must have exactly {{org_id, project_id}}, got {set(filters.keys())}"
+    assert set(filters.keys()) == {"org_id", COLLECTION_FILTER_FIELD}, (
+        f"filters must have exactly {{org_id, {COLLECTION_FILTER_FIELD}}}, "
+        f"got {set(filters.keys())}"
     )
     assert filters["org_id"] == "org-xyz"
-    assert filters["project_id"] == "proj-abc"
+    assert list(filters[COLLECTION_FILTER_FIELD]) == ["proj-abc"]
+
+
+@pytest.mark.asyncio
+async def test_retriever_passes_the_same_scope_to_both_searches() -> None:
+    """LA asercion central de esta unidad: las DOS ramas reciben el MISMO scope.
+
+    Spec: hybrid-search-fusion / semantic-retrieval (PR3 unidad 3.3).
+    Design D2: *"la misma funcion alimenta los dos consumidores"*.
+
+    POR QUE ESTO ES SU PROPIO TEST Y NO UNA ASERCION MAS DEL DE ARRIBA
+    -------------------------------------------------------------------
+    El de arriba verifica cada rama contra un valor ESPERADO escrito en el test.
+    Los dos podrian pasar con el codigo leyendo el scope de dos lugares
+    distintos, porque en un test de un solo elemento los dos lugares coinciden.
+    Este compara las dos ramas ENTRE SI con un scope de VARIOS elementos, que es
+    donde una divergencia aparece.
+
+    Y la divergencia importa aca mas que en cualquier otro lado: Postgres tiene
+    RLS conteniendo la rama semantica, OpenSearch no tiene nada. Filtrar bien la
+    semantica y mal la lexica produce un resultado fusionado que filtra lo que
+    BM25 haya matcheado, con la mitad semantica perfectamente correcta al lado
+    para que parezca cubierto.
+    """
+    embedding, retrieval, search = _make_ports()
+    scope = ("col-1", "col-2", "col-3")
+
+    state: dict[str, Any] = {
+        "question": "q",
+        "collection_ids": scope,
+        "org_id": "org-1",
+        "top_k": 5,
+    }
+
+    retriever = make_retriever(embedding, retrieval, search)
+    await retriever(state)  # type: ignore[arg-type]
+
+    sem_args = retrieval.semantic_search.call_args
+    semantic_scope = sem_args[0][1] if len(sem_args[0]) > 1 else sem_args[1].get("collection_ids")
+    lex_filters = search.lexical_search.call_args[1]["filters"]
+    lexical_scope = lex_filters[COLLECTION_FILTER_FIELD]
+
+    assert tuple(semantic_scope) == scope, f"la rama semantica got {semantic_scope!r}"
+    assert tuple(lexical_scope) == scope, f"la rama lexica got {lexical_scope!r}"
+    assert tuple(semantic_scope) == tuple(lexical_scope), (
+        "las dos ramas recibieron scopes DISTINTOS. OpenSearch no tiene RLS, asi "
+        "que la rama lexica es la que fuga y la semantica correcta al lado hace "
+        f"que parezca cubierto. semantica={semantic_scope!r} lexica={lexical_scope!r}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -194,7 +249,7 @@ async def test_retriever_returns_partial_state_update() -> None:
 
     state: dict[str, Any] = {
         "question": "q",
-        "project_id": "p",
+        "collection_ids": ("p",),
         "org_id": "o",
         "top_k": 3,
         "intent": "query",  # pre-existing key — must NOT appear in returned dict
@@ -230,7 +285,7 @@ async def test_retriever_degrades_to_semantic_only_when_lexical_fails() -> None:
 
     state: dict[str, Any] = {
         "question": "q",
-        "project_id": "proj-1",
+        "collection_ids": ("proj-1",),
         "org_id": "org-1",
         "top_k": 5,
     }

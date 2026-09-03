@@ -343,9 +343,25 @@ async def query_knowledge_base(
 
                 # --- 6: generation. The except does NOT re-raise here. -------- #
                 try:
+                    # EL SCOPE DE RECUPERACION, HOY UN CONJUNTO DE UN ELEMENTO
+                    # ----------------------------------------------------------
+                    # `require()` ya verifico que `body.project_id` pertenece al
+                    # conjunto resuelto del llamante (`AccessProfile.collection_ids`,
+                    # que PR2a construyo filtrando por la sensibilidad concedida).
+                    # Asi que el conjunto autorizado para esta consulta es
+                    # exactamente `{body.project_id}` y pasarlo como tupla de un
+                    # elemento no relaja nada.
+                    #
+                    # LA UNIDAD 3.5 REEMPLAZA ESTA LINEA, NO LA GENERALIZA A MANO.
+                    # El conjunto de mas de un elemento --consultar un AREA (sus 3
+                    # carpetas) o el modo General-- necesita `require_scope()` y el
+                    # scope persistido de la conversacion. Construirlo aca desde
+                    # `profile.collection_ids` sin esa dependencia seria autorizar
+                    # por alcance en el handler, que es el eje que el design separa
+                    # a proposito.
                     result = await uc.execute(
                         question=body.question,
-                        project_id=body.project_id,
+                        collection_ids=(body.project_id,),
                         org_id=claims.org_id,
                         top_k=body.top_k,
                     )

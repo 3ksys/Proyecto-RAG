@@ -64,7 +64,7 @@ async def test_query_knowledge_use_case_returns_answer_sources_and_confidence():
         )
         result = await uc.execute(
             question="what is X?",
-            project_id="proj-1",
+            collection_ids=("proj-1",),
             org_id="org-1",
             top_k=10,
         )
@@ -97,7 +97,7 @@ async def test_query_knowledge_use_case_propagates_none_confidence():
         )
         result = await uc.execute(
             question="something",
-            project_id="proj-1",
+            collection_ids=("proj-1",),
             org_id="org-1",
         )
 
@@ -106,7 +106,7 @@ async def test_query_knowledge_use_case_propagates_none_confidence():
 
 @pytest.mark.asyncio
 async def test_execute_builds_rag_state_with_correct_fields():
-    """The state dict passed to ainvoke MUST have question/project_id/org_id/top_k."""
+    """The state dict passed to ainvoke MUST have question/collection_ids/org_id/top_k."""
     from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
 
     captured_state: dict = {}
@@ -130,13 +130,17 @@ async def test_execute_builds_rag_state_with_correct_fields():
         )
         await uc.execute(
             question="my question",
-            project_id="p-123",
+            collection_ids=("p-123",),
             org_id="o-456",
             top_k=7,
         )
 
     assert captured_state["question"] == "my question"
-    assert captured_state["project_id"] == "p-123"
+    assert tuple(captured_state["collection_ids"]) == ("p-123",)
+    assert "project_id" not in captured_state, (
+        "el scope escalar salio de RAGState (PR3). Si vuelve a aparecer, hay DOS "
+        "ortografias del scope en el estado y la que nadie filtra es la vieja."
+    )
     assert captured_state["org_id"] == "o-456"
     assert captured_state["top_k"] == 7
 
@@ -177,7 +181,7 @@ async def test_query_knowledge_use_case_propagates_usage_with_cost():
         )
         result = await uc.execute(
             question="test usage",
-            project_id="proj-1",
+            collection_ids=("proj-1",),
             org_id="org-1",
         )
 
@@ -245,7 +249,7 @@ async def test_query_knowledge_passes_fast_llm_to_analyzer_and_generator():
             retrieval=MagicMock(),
             fast_llm=fast,
         )
-        await uc.execute(question="q", project_id="p", org_id="o")
+        await uc.execute(question="q", collection_ids=("p",), org_id="o")
 
     assert captured["llm"] is llm
     assert captured["query_analyzer_llm"] is fast
@@ -278,7 +282,7 @@ async def test_query_knowledge_usage_cost_uses_haiku_rates():
         uc = QueryKnowledgeUseCase(
             embedding=MagicMock(), search=MagicMock(), llm=MagicMock(), retrieval=MagicMock()
         )
-        result = await uc.execute(question="q", project_id="p", org_id="o")
+        result = await uc.execute(question="q", collection_ids=("p",), org_id="o")
 
     assert result["usage"]["model"] == "us.anthropic.claude-haiku-4-5"
     assert result["usage"]["total_tokens"] == 150
@@ -365,7 +369,7 @@ async def test_execute_passes_source_format_reader_and_flag_to_build_graph():
             source_format_reader=reader,
             aggregate_guard_enabled=False,
         )
-        await uc.execute(question="q", project_id="p", org_id="o")
+        await uc.execute(question="q", collection_ids=("p",), org_id="o")
 
     assert captured["source_format_reader"] is reader
     assert captured["aggregate_guard_enabled"] is False

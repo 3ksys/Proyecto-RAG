@@ -98,7 +98,7 @@ async def test_query_intent_produces_generator_span_not_validator(
     await graph.ainvoke(
         {
             "question": "¿Qué es SSO?",
-            "project_id": "proj-1",
+            "collection_ids": ("proj-1",),
             "org_id": "org-1",
             "top_k": 5,
         }
@@ -139,7 +139,7 @@ async def test_validate_intent_produces_validator_span_not_generator(
         {
             "question": "valida este caso de prueba",
             "test_case": {"title": "TC-1", "steps": []},
-            "project_id": "proj-1",
+            "collection_ids": ("proj-1",),
             "org_id": "org-1",
             "top_k": 5,
         }

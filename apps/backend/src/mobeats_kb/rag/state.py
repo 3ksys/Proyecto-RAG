@@ -24,7 +24,22 @@ class RAGState(TypedDict, total=False):
 
     F3 keys (retriever + reranker):
         question:       Raw user question string.
-        project_id:     UUID string of the project to search within.
+        collection_ids: The caller's RESOLVED scope — the tuple of collections
+                        both retrieval branches filter by (design D2). MUST be
+                        declared here: langgraph silently DROPS any key a node
+                        returns that this TypedDict does not declare, and a
+                        dropped scope key would make the retriever read `[]`,
+                        i.e. return 0 chunks for everyone. (That exact class of
+                        bug already happened once here with `guard_degraded`.)
+
+                        REPLACES the old `project_id: str` key, which is GONE
+                        rather than kept alongside. Once the retriever started
+                        reading the set, NOTHING read the scalar — a grep for
+                        `state["project_id"]` across `src/` returns nothing — so
+                        keeping it would have left a second, UNFILTERED spelling
+                        of the scope in the state for the next reader to pick
+                        up. A dead axis next to a live one is how the two
+                        diverge.
         org_id:         UUID string of the tenant (RLS / lexical filter).
         top_k:          Maximum number of results to retrieve/rerank.
         intent:         Query intent classification result (F4 query-analyzer).
@@ -61,7 +76,7 @@ class RAGState(TypedDict, total=False):
     """
 
     question: str
-    project_id: str
+    collection_ids: tuple[str, ...]
     org_id: str
     top_k: int
     intent: str
