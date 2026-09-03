@@ -385,7 +385,7 @@ describe("handleCallback — tells the failure reasons apart", () => {
     expect(push).toHaveBeenCalledWith("/login?error=callback_failed");
   });
 
-  it("redirects with no_project_access when GET /me resolves zero project_ids", async () => {
+  it("redirects with no_project_access when GET /me resolves no grant on any axis", async () => {
     // The token is OURS and valid here, so this is an access-level denial that only
     // GET /me can see — the backend cannot, because zero grants is not a login failure.
     await seedCallback("?code=abc");

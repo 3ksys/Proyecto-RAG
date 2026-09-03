@@ -87,7 +87,101 @@ final (403), el frontend oculta los controles por UX.
 
 ---
 
+### Requirement: el-gate-de-acceso-del-frontend-define-acceso-por-tipo-de-sujeto
+
+`authStore.setSession` MUST decidir si la identidad resuelta por `GET /me` puede usar la
+aplicacion mirando **el eje de Areas y el sujeto Admin**, no unicamente `project_ids`.
+
+La cuenta MUST estar `active` en todos los casos. Con la cuenta activa, MUST considerarse **con
+acceso** cualquiera de estos tres sujetos:
+
+1. **Admin** (`is_admin` verdadero). Siempre. El Admin no tiene Area ni Nivel por definicion, y en
+   el arranque en frio existe ANTES de que exista cualquier configuracion de accesos: exigirle
+   `area_access` no vacio dejaria afuera a la unica persona que puede otorgarselo a los demas.
+2. **Sujeto Area+Nivel**: `area_access` no vacio.
+3. **Sujeto del eje viejo**: `project_ids` no vacio. Este disyunto sobrevive SOLO mientras
+   `role_grants` siga siendo la autoridad de los endpoints con `require()`, y MUST retirarse en el
+   mismo cambio que los migra (unidad 2b.5).
+
+MUST NOT exigir `project_ids` no vacio como condicion unica. Ese gate, combinado con el retiro del
+grant por default del aprovisionamiento self-service, deja a **todo** usuario auto-aprovisionado
+con `project_ids: []`: la sesion se borra y rebota a `/login` de forma permanente, y el remedio que
+el modelo nuevo ofrece —un Admin le asigna Area y Nivel— no lo desbloquea porque el gate no mira
+ese eje. El gate no es una decision de autorizacion (el backend sigue siendo la autoridad final por
+endpoint) sino la respuesta a "esta persona puede usar la aplicacion".
+
+La causa de `no_access` para "sin grant en ningun eje" MUST llamarse `no_access_grants`.
+`empty_project_ids` MUST considerarse retirada: nombraba un solo eje y describia un remedio
+(`role_grants`) que el modelo nuevo no puebla.
+
+#### Scenario: un Admin sin areas ni colecciones entra igual
+
+- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: true`, `area_access: []` y `project_ids: []`
+- **WHEN** `authStore.setSession(jwt)`
+- **THEN** resuelve `{ ok: true }` y `status` es `'authed'`
+- _Verificacion vitest:_ `test_set_session_admits_an_admin_without_areas_or_projects`
+
+#### Scenario: asignar Area y Nivel desbloquea a un usuario sin colecciones
+
+- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: false`, `project_ids: []` y `area_access` con al menos un area
+- **WHEN** `authStore.setSession(jwt)`
+- **THEN** resuelve `{ ok: true }` y `status` es `'authed'`
+- _Verificacion vitest:_ `test_set_session_admits_a_level_subject_with_area_access_and_no_projects`
+
+#### Scenario: un usuario del eje viejo no pierde el login
+
+- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: false`, `area_access: []` y `project_ids` no vacio
+- **WHEN** `authStore.setSession(jwt)`
+- **THEN** resuelve `{ ok: true }`
+- _Verificacion vitest:_ `test_set_session_still_admits_a_legacy_role_grants_user_without_area_access`
+
+#### Scenario: sin grant en ningun eje sigue siendo sin acceso
+
+- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: false`, `area_access: []` y `project_ids: []`
+- **WHEN** `authStore.setSession(jwt)`
+- **THEN** resuelve `{ ok: false, reason: 'no_access', cause: 'no_access_grants' }` y `status` es `'anon'`
+- _Verificacion vitest:_ `test_set_session_no_access_when_no_axis_grants_anything`
+
+#### Scenario: `is_admin` no pasa por encima del ciclo de vida de la cuenta
+
+- **GIVEN** `GET /me` que responde `status: 'inactive'` con `is_admin: true`
+- **WHEN** `authStore.setSession(jwt)`
+- **THEN** resuelve `{ ok: false, reason: 'no_access', cause: 'inactive_status' }`
+- _Verificacion vitest:_ `test_set_session_denies_an_inactive_admin`
+
+---
+
 ## MODIFIED Requirements
+
+### Requirement: copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1
+
+La clausula de los tres mensajes de "sin acceso" se conserva entera. Cambia SOLO la segunda
+vinieta: `errorNoProjectAccess` MUST corresponder a la causa `no_access_grants` (antes
+`empty_project_ids`) y MUST nombrar la accion del operador del modelo NUEVO —**asignar un Area y
+un Nivel**—, no "otorgar acceso a una coleccion".
+
+(Previously: la vinieta decia *"`errorNoProjectAccess` — causa `empty_project_ids`. MUST nombrar la
+accion del operador (otorgar acceso a una coleccion)"*.)
+
+Otorgar acceso a una coleccion es una fila de `role_grants`, o sea el eje que el modelo de Areas y
+Niveles **no puebla**: la copy le indicaba al operador una accion que no desbloquea al usuario. Un
+mensaje que nombra el remedio equivocado es peor que uno generico, porque manda a hacer trabajo que
+no arregla nada.
+
+El identificador del codigo de error (`no_project_access`) se CONSERVA: renombrarlo arrastraria las
+claves de mensaje y los dos locales sin ningun cambio de conducta. Lo que estaba mal era la accion
+que nombraba, no la etiqueta.
+
+#### Scenario: cada causa distinguible nombra la accion del operador
+
+- **GIVEN** los dos locales
+- **WHEN** se leen `errorInactiveAccount` y `errorNoProjectAccess`
+- **THEN** el primero nombra reactivar y el segundo nombra **asignar** (Area y Nivel)
+- **AND** ninguno de los dos afirma que se asigna "una organizacion"
+- _Verificacion vitest:_ `names the operator action for each distinguishable cause`,
+  `test_error_no_access_copy_reflects_post_s1_access_model`
+
+---
 
 ### Requirement: tipos-ts-espejan-contrato-backend-frozen
 

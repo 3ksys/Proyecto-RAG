@@ -29,12 +29,20 @@ import { authorizationUrl, beginFlow, consumeFlow } from "@/lib/auth/pkce";
  * Codes carried to /login?error=<code>. The login page maps each one to a message,
  * so adding a code here without a message is a TYPE ERROR, not a blank screen.
  *
- * D6 has THREE ways to deny access (no `users` row for the email, `inactive`, zero
- * `project_ids`), but the frontend can only tell TWO of them apart:
+ * D6 has THREE ways to deny access (no `users` row for the email, `inactive`, no
+ * grant on any axis), but the frontend can only tell TWO of them apart:
  * - `inactive_account`   : GET /me succeeded and says `status !== 'active'`. Operator
  *                          action: reactivate the user.
- * - `no_project_access`  : GET /me succeeded, `status === 'active'`, `project_ids` is
- *                          empty. Operator action: grant a `role_grants` row.
+ * - `no_project_access`  : GET /me succeeded, `status === 'active'`, and the identity
+ *                          holds NO grant on either axis — `area_access` empty,
+ *                          `project_ids` empty, and not an Admin. Operator action:
+ *                          assign the user an Area and a Level.
+ *                          (The code name still says "project"; it predates the
+ *                          Area/Level model and renaming it would churn the message
+ *                          keys and both locales for no behavioural gain. What was
+ *                          actually WRONG was the remedy it named — `role_grants`,
+ *                          the axis the new model never populates — and that is
+ *                          fixed here and in the copy.)
  * - `access_check_failed`: GET /me itself FAILED (network, 5xx, timeout, OR a 401
  *                          because no `users` row exists for this email at all — the
  *                          third D6 cause). These are indistinguishable from here: a
@@ -114,7 +122,7 @@ function reportRejectedToken(failure: SetSessionFailure, origin: string): LoginE
   } else if (failure.reason === "no_access") {
     detail =
       `GET /me resolved no usable access for this identity (cause: ${failure.cause}). ` +
-      "An admin must create/activate the user row and grant a role.";
+      "An admin must reactivate the account, or assign the user an Area and a Level.";
   } else if (failure.reason === "me_request_failed") {
     detail =
       "GET /me failed (network/HTTP error, or no `users` row exists for this " +

@@ -191,12 +191,105 @@ describe("setSession — GET /me resolves no_access", () => {
     expect(store.getState().accessToken).toBeNull();
   });
 
-  it("test_set_session_no_access_when_project_ids_is_empty", async () => {
-    mockMe({ org_id: "org-1", status: "active", project_ids: [], roles: {} });
+  it("test_set_session_no_access_when_no_axis_grants_anything", async () => {
+    // Ni el eje viejo (`project_ids`, `role_grants`) ni el nuevo (`area_access`),
+    // y no es Admin. Es el unico estado que sigue siendo "sin acceso".
+    mockMe({ org_id: "org-1", status: "active", project_ids: [], roles: {}, area_access: [] });
 
     const result = await store.getState().setSession(VALID_JWT);
 
-    expect(result).toEqual({ ok: false, reason: "no_access", cause: "empty_project_ids" });
+    expect(result).toEqual({ ok: false, reason: "no_access", cause: "no_access_grants" });
+    expect(store.getState().status).toBe("anon");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// El gate de acceso mira los DOS ejes y el sujeto Admin (RISK-001 / C1).
+//
+// El PR que vacio el grant por default del self-service dejo a todo usuario
+// auto-aprovisionado con `project_ids: []`. Con un gate que solo miraba ese eje,
+// asignarle Area y Nivel —el UNICO remedio que el modelo nuevo ofrece— no lo
+// desbloqueaba: el frontend borraba la sesion y rebotaba a
+// `/login?error=no_project_access` para siempre.
+// ---------------------------------------------------------------------------
+
+describe("setSession — que significa 'tiene acceso' para cada tipo de sujeto", () => {
+  it("test_set_session_admits_an_admin_without_areas_or_projects", async () => {
+    // El arranque en frio: `bootstrap_admin` marca `is_admin` y el Admin existe
+    // ANTES de que exista cualquier configuracion de accesos. Exigirle
+    // `area_access` no vacio dejaria afuera a la unica persona que puede
+    // otorgarselo a los demas.
+    mockMe({
+      org_id: "org-1",
+      status: "active",
+      project_ids: [],
+      roles: {},
+      is_admin: true,
+      level: null,
+      area_access: [],
+    });
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: true });
+    expect(store.getState().status).toBe("authed");
+  });
+
+  it("test_set_session_admits_a_level_subject_with_area_access_and_no_projects", async () => {
+    // El remedio que el modelo nuevo SI ofrece: un Admin le asigna Area y Nivel.
+    // Sin esta rama el remedio no existe y el usuario queda fuera para siempre.
+    mockMe({
+      org_id: "org-1",
+      status: "active",
+      project_ids: [],
+      roles: {},
+      is_admin: false,
+      level: { area_id: "a-1", area_name: "Marketing", level_number: 2, alias: null },
+      area_access: [{ area_id: "a-1", area_name: "Marketing", sensitivities: ["restringido"] }],
+    });
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: true });
+    expect(store.getState().status).toBe("authed");
+  });
+
+  it("test_set_session_still_admits_a_legacy_role_grants_user_without_area_access", async () => {
+    // El eje VIEJO sobrevive hasta PR2b: `role_grants` es todavia la autoridad de
+    // los 13 endpoints con `require()`. Un usuario que hoy entra no puede perder
+    // el login por este PR.
+    mockMe({
+      org_id: "org-1",
+      status: "active",
+      project_ids: ["p-1"],
+      roles: { "p-1": "analyst" },
+      is_admin: false,
+      level: null,
+      area_access: [],
+    });
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: true });
+    expect(store.getState().status).toBe("authed");
+  });
+
+  it("test_set_session_denies_an_inactive_admin", async () => {
+    // `is_admin` no es un pase libre sobre el ciclo de vida de la cuenta: una
+    // cuenta desactivada esta desactivada aunque el sujeto sea Admin.
+    mockMe({
+      org_id: "org-1",
+      status: "inactive",
+      project_ids: [],
+      roles: {},
+      is_admin: true,
+      level: null,
+      area_access: [],
+    });
+
+    const result = await store.getState().setSession(VALID_JWT);
+
+    expect(result).toEqual({ ok: false, reason: "no_access", cause: "inactive_status" });
     expect(store.getState().status).toBe("anon");
   });
 });

@@ -79,8 +79,11 @@ export type AuthStatus = "anon" | "authenticating" | "resolving" | "authed";
  * - no_access: GET /me resolved successfully but the backend says this identity
  *   has no usable access — TWO distinct causes are carried in `cause` rather than
  *   collapsed into one, because they call for different operator action: an
- *   inactive user needs reactivating, an active user with zero project_ids needs a
- *   role_grants row.
+ *   inactive user needs reactivating; an active user with no grant on EITHER axis
+ *   (`area_access` empty, `project_ids` empty, and not an Admin) needs an Admin to
+ *   assign them an Area and a Level. The old wording named `role_grants` — the
+ *   axis the new model does not populate, so it described a remedy that could not
+ *   work (RISK-001).
  * - me_request_failed: GET /me itself failed (network, 401, 403, 5xx, timeout).
  *   Deliberately fail-CLOSED — see setSession for the reasoning — rather than
  *   leaving the user 'authed' with empty permissions (fail-open, silently).
@@ -90,7 +93,7 @@ export type SetSessionResult =
   | { ok: false; reason: "malformed_token" }
   | { ok: false; reason: "missing_claims"; missing: string[] }
   | { ok: false; reason: "expired" }
-  | { ok: false; reason: "no_access"; cause: "inactive_status" | "empty_project_ids" }
+  | { ok: false; reason: "no_access"; cause: "inactive_status" | "no_access_grants" }
   | { ok: false; reason: "me_request_failed" };
 
 export interface AuthStore {
@@ -244,18 +247,50 @@ export function createAuthStore() {
 
       const projectIds = Array.isArray(me.project_ids) ? me.project_ids : [];
       const isActive = me.status === "active";
-      const hasProjects = !isClaimAbsent(projectIds);
 
-      if (!isActive || !hasProjects) {
+      // QUE SIGNIFICA "TIENE ACCESO", POR TIPO DE SUJETO (RISK-001)
+      // -----------------------------------------------------------
+      // Este gate miraba SOLO `project_ids`, y el PR que vacio el grant por
+      // default del aprovisionamiento self-service lo convirtio en un cierre
+      // total: todo usuario auto-aprovisionado nace con `project_ids: []`, asi
+      // que la sesion se borraba y rebotaba a `/login` para siempre. Peor: el
+      // unico remedio que el modelo nuevo ofrece —un Admin le asigna Area y
+      // Nivel— NO desbloqueaba nada, porque el gate no miraba ese eje.
+      //
+      // Hay TRES sujetos y cada uno tiene acceso por una razon distinta:
+      //
+      // 1. Admin (`is_admin`). Tiene acceso SIEMPRE (mientras la cuenta este
+      //    activa). No tiene Area ni Nivel por definicion, y en el arranque en
+      //    frio existe ANTES que cualquier configuracion de accesos: exigirle
+      //    `area_access` no vacio dejaria afuera a la unica persona que puede
+      //    otorgarselo a los demas.
+      // 2. Sujeto Area+Nivel. Tiene acceso cuando `area_access` no esta vacio
+      //    — el eje NUEVO, que es lo que la asignacion de un Admin puebla.
+      // 3. Sujeto del eje VIEJO. Tiene acceso cuando `project_ids` no esta
+      //    vacio. Sobrevive a proposito: hasta PR2b `role_grants` es todavia la
+      //    autoridad de los 13 endpoints con `require()`, asi que un usuario
+      //    que hoy entra no puede perder el login al mergearse este PR. Este
+      //    disyunto MUERE en PR2b, con el commit que retira `role_grants`.
+      //
+      // La union tampoco es un agujero: este gate no es una decision de
+      // autorizacion —el backend sigue siendo la autoridad final por endpoint—
+      // sino la respuesta a "esta persona puede usar la aplicacion".
+      const isAdminSubject = me.is_admin === true;
+      const hasAreaAccess = Array.isArray(me.area_access) && me.area_access.length > 0;
+      const hasProjects = !isClaimAbsent(projectIds);
+      const hasAnyAccess = isAdminSubject || hasAreaAccess || hasProjects;
+
+      if (!isActive || !hasAnyAccess) {
         get().clear();
         return {
           ok: false,
           reason: "no_access",
           // Two distinct causes on purpose (design note in the apply brief): an
-          // inactive user needs reactivating; an active user with zero project_ids
-          // needs a role_grants row. Collapsing them into one reason would hide
-          // which operator action actually fixes it.
-          cause: !isActive ? "inactive_status" : "empty_project_ids",
+          // inactive user needs reactivating; an active user with NO grant on
+          // either axis needs an Admin to assign them an Area and a Level.
+          // Collapsing them into one reason would hide which operator action
+          // actually fixes it.
+          cause: !isActive ? "inactive_status" : "no_access_grants",
         };
       }
 

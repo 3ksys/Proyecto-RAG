@@ -329,6 +329,63 @@ export interface MeResponse {
    * corrected and this copy was missed.)
    */
   display_name?: string;
+
+  // -------------------------------------------------------------------------
+  // areas-niveles-proyectos-mvp1 (PR2a) — el EJE NUEVO de acceso.
+  //
+  // Convive con `project_ids`/`roles` a proposito, igual que en el backend
+  // (`api/routers/identity.py`'s `MeResponse`): `role_grants` es todavia la
+  // autoridad de los 13 endpoints con `require()` hasta PR2b. El eje viejo se
+  // retira en el mismo commit que migra esos endpoints.
+  //
+  // TODOS OPCIONALES, por la misma asimetria deliberada que `email` y
+  // `display_name`: esto es un tipo de cable y un despliegue rodante puede
+  // poner un frontend nuevo contra una api que precede a estos campos.
+  // Estrictos en lo que emitimos, tolerantes en lo que consumimos.
+  // -------------------------------------------------------------------------
+
+  /**
+   * Si el sujeto es Admin. El Admin NO tiene Area ni Nivel: es un sujeto
+   * distinto de la misma tabla de grants, y el resolver le concede el permiso
+   * minimo aunque no exista ninguna fila (design D5).
+   */
+  is_admin?: boolean;
+  /** El sujeto Area+Nivel. `null` mientras nadie se lo asigno — estado normal. */
+  level?: LevelRef | null;
+  /**
+   * DISPERSO: solo las areas con al menos una sensibilidad concedida. Los
+   * `collection_id` NO viajan (D7).
+   */
+  area_access?: AreaAccessEntry[];
+  /** Los permisos de plataforma ya RESUELTOS por el backend. */
+  platform_permissions?: string[];
+  /** Los permisos de administracion ya RESUELTOS por el backend. */
+  admin_permissions?: string[];
+}
+
+/**
+ * El sujeto Area+Nivel del usuario. Espeja `LevelRefResponse` del backend.
+ */
+export interface LevelRef {
+  area_id: string;
+  area_name: string;
+  level_number: number;
+  alias?: string | null;
+}
+
+/**
+ * Un area alcanzable con las sensibilidades concretas que el sujeto tiene.
+ * Espeja `AreaAccessResponse` del backend.
+ *
+ * `sensitivities` es `string[]` y no una union de literales A PROPOSITO: el
+ * catalogo de sensibilidades es del backend (el CHECK del DDL y el enum de
+ * dominio son su fuente), y un espejo local de literales es exactamente la
+ * clase de tabla duplicada que el delta de `frontend-auth` retira.
+ */
+export interface AreaAccessEntry {
+  area_id: string;
+  area_name: string;
+  sensitivities: string[];
 }
 
 // ---------------------------------------------------------------------------
