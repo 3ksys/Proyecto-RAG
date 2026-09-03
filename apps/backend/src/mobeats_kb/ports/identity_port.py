@@ -6,7 +6,7 @@ the exact point where the old custom-claims Claims used to be built
 (``api/middleware/auth.py``, between ``verify_token`` and
 ``request.state.claims = claims``). ``set_tenant_guc``/``RbacService``/the
 eight existing routers do not change — this port only decides what goes INTO
-``Claims.org_id``/``project_ids``/``roles`` before they reach those.
+``Claims.org_id`` and the caller's ``AccessProfile`` before they reach those.
 """
 
 from __future__ import annotations
@@ -87,16 +87,28 @@ class ResolvedIdentity:
     "field with one reader" smell as ``app.current_project_ids``); callers
     that need it read it from the same resolution result, not from ``Claims``.
 
-    ``org_role`` (identity-authz-and-areas, S3) is DIFFERENT from ``status``:
-    it has a real reader, ``require_org()``, on every org-scoped admin
-    endpoint added in S3. ``resolve_effective_grants`` EXPANDS every grant
-    into ``{collection_id: role}``, which destroys the scope a grant came
-    from — an org grant and a collection grant that happens to cover the
-    same single collection are indistinguishable in that expanded map. This
-    field is sourced from the RAW ``role_grants`` row with ``scope_type =
-    'org'`` (at most one per user — ``role_grants_org_uq``), never inferred
-    from the expanded ``roles``/``project_ids``. ``None`` means the caller
-    holds no org-scoped grant at all (only collection-scoped ones, or none).
+    ``project_ids``, ``roles`` Y ``org_role`` SE RETIRARON (PR2b, unidad 2b.4)
+    ---------------------------------------------------------------------------
+    Los tres salian de ``role_grants``, la tabla que esta unidad dropea, y los
+    tres eran el eje de autorizacion VIEJO. Ya no tienen productor ni lector:
+    ``require()``/``require_org()``/``require_admin_subject()`` deciden contra
+    ``access`` (abajo), que se resuelve en la misma transaccion.
+
+    ``org_role`` merece su parrafo porque su razon de existir era buena y ya no
+    aplica: guardaba el rol del grant de alcance ``org`` en CRUDO, porque la
+    expansion a ``{collection_id: role}`` destruia el alcance del que venia cada
+    grant. El modelo nuevo no expande nada —un grant nombra
+    ``(area, sensibilidad)`` y la coleccion se identifica por esa pareja— asi
+    que no hay informacion que rescatar del crudo.
+
+    ``Claims.project_ids``/``Claims.roles`` SIGUEN EXISTIENDO, y es deuda con
+    destino declarado. Ya no salen de la base (nada las resuelve) sino del TOKEN
+    tal como el adapter lo parseo, y NINGUN modulo de produccion las lee para
+    autorizar — lo asevera
+    ``test_no_production_module_authorizes_on_claims_project_ids``. Retirarlas
+    del dataclass es un barrido mecanico de 29 archivos y ~49 sitios de
+    construccion que enterraria el cambio de autorizacion en churn; va en su
+    propia unidad.
 
     ``email`` is DISPLAY data with exactly one reader, ``GET /me`` — the same
     shape as ``status``, and it lives here for the same reason: on ``Claims`` it
@@ -127,14 +139,13 @@ class ResolvedIdentity:
     user_id: str
     org_id: str
     status: str
-    project_ids: tuple[str, ...]
-    roles: dict[str, str]
     email: str
     display_name: str
-    org_role: str | None = None
-    # areas-niveles-proyectos-mvp1 (PR2a): el modelo de acceso nuevo. ADITIVO
-    # — `project_ids`/`roles` siguen siendo la autoridad de los 13 endpoints
-    # hasta PR2b, asi que conviven a proposito y ninguno se retira aca.
+    # areas-niveles-proyectos-mvp1: el UNICO eje de autorizacion desde PR2b.
+    # PR2a lo agrego de forma aditiva —convivia con `project_ids`/`roles`
+    # mientras `role_grants` seguia siendo la autoridad de los 13 endpoints— y
+    # 2b.4 retiro el otro. El default vacio es fail-closed a proposito: un
+    # resolver que se olvide de poblarlo DENIEGA, no filtra.
     access: AccessProfile = field(default_factory=AccessProfile)
 
 

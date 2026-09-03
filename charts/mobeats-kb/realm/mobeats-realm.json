@@ -10,28 +10,7 @@
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
   "roles": {
-    "realm": [
-      {
-        "name": "org_admin",
-        "description": "Organization administrator — full access across all projects of the org."
-      },
-      {
-        "name": "project_manager",
-        "description": "Project manager — manage a project, no org-level admin."
-      },
-      {
-        "name": "analyst",
-        "description": "Analyst — read and write within assigned projects."
-      },
-      {
-        "name": "qa",
-        "description": "QA — review/validate within assigned projects."
-      },
-      {
-        "name": "viewer",
-        "description": "Viewer — read-only within assigned projects."
-      }
-    ]
+    "realm": []
   },
   "clients": [
     {

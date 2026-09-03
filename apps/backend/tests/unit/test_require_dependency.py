@@ -981,8 +981,6 @@ def _app_with_require_org(
                 user_id="user-1",
                 org_id=c.org_id,
                 status="active",
-                project_ids=(),
-                roles={},
                 email="org-role@test.invalid",
                 display_name="Org Role Test",
                 access=AccessProfile(
@@ -1103,8 +1101,14 @@ class _StatementSpyConnection:
 async def test_set_tenant_guc_sets_current_user_id_as_set_local() -> None:
     """spec conversation-persistence §guc-app-current-user-id-aterriza-con-politica-que-lo-consume.
 
-    `set_tenant_guc` MUST execute THREE statements, and the third MUST set
-    `app.current_user_id` from `claims.sub`:
+    `set_tenant_guc` MUST execute DOS statements, y la SEGUNDA MUST setear
+    `app.current_user_id` desde `claims.sub`.
+
+    (Eran TRES hasta PR2b. `app.current_project_ids` se retiro en la unidad
+    2b.4: se seteaba en TODO request, NINGUNA politica lo leia, y su valor salia
+    de `claims.project_ids`, que dejo de ser un eje de autorizacion. Lo encontro
+    `test_no_production_module_authorizes_on_claims_project_ids`, no una
+    revision de codigo.)
 
     - via `set_config(..., true)` — the function form of SET LOCAL, so the value
       dies with the transaction. A session-global `SET` is the R7 vector the
@@ -1130,34 +1134,46 @@ async def test_set_tenant_guc_sets_current_user_id_as_set_local() -> None:
 
     await set_tenant_guc(spy, claims)  # type: ignore[arg-type]
 
-    assert len(spy.calls) == 3, (
-        f"set_tenant_guc MUST execute THREE statements (org_id, project_ids, user_sub); "
+    assert len(spy.calls) == 2, (
+        f"set_tenant_guc MUST execute DOS statements (org_id, user_sub); "
         f"got {len(spy.calls)}: {[sql for sql, _ in spy.calls]!r}"
+    )
+    # Y NINGUNA de las dos puede ser el GUC retirado. Sin esta asercion, un
+    # `== 2` se satisface tambien si alguien saca el de usuario y deja el de
+    # project_ids: el conteo seria el mismo y el test verde, con las politicas
+    # de conversaciones leyendo cero filas.
+    assert not [sql for sql, _ in spy.calls if "app.current_project_ids" in sql], (
+        "`app.current_project_ids` se retiro en PR2b y NO debe volver: "
+        f"{[sql for sql, _ in spy.calls]!r}"
     )
 
     user_sub_idxs = [i for i, (sql, _) in enumerate(spy.calls) if "app.current_user_id" in sql]
-    assert user_sub_idxs == [2], (
-        f"exactly ONE statement must name app.current_user_id, and it must be the third; "
+    assert user_sub_idxs == [1], (
+        f"exactly ONE statement must name app.current_user_id, and it must be the second; "
         f"found it at {user_sub_idxs!r} of {[sql for sql, _ in spy.calls]!r}"
     )
 
-    third_sql, third_params = spy.calls[2]
-    assert "set_config(" in third_sql, (
-        f"the user_sub GUC MUST be set with set_config(..., true) — the SET LOCAL form. Got: {third_sql!r}"
+    # `spy.calls[1]`, no `[2]`: `app.current_project_ids` era la segunda de
+    # tres y se retiro en PR2b, asi que el GUC de usuario paso a ser la
+    # ULTIMA de dos. El indice se DERIVA de `user_sub_idxs` de arriba en vez
+    # de repetirse a mano, para que las dos aserciones no puedan discrepar.
+    user_guc_sql, user_guc_params = spy.calls[user_sub_idxs[0]]
+    assert "set_config(" in user_guc_sql, (
+        f"the user_sub GUC MUST be set with set_config(..., true) — the SET LOCAL form. Got: {user_guc_sql!r}"
     )
-    assert ", true)" in third_sql, (
+    assert ", true)" in user_guc_sql, (
         f"set_config's third argument MUST be true (SET LOCAL semantics). A global SET leaks the "
-        f"caller's identity onto the next transaction of a pooled connection (R7). Got: {third_sql!r}"
+        f"caller's identity onto the next transaction of a pooled connection (R7). Got: {user_guc_sql!r}"
     )
-    assert not third_sql.strip().upper().startswith("SET "), (
-        f"MUST NOT be a session-global SET statement. Got: {third_sql!r}"
+    assert not user_guc_sql.strip().upper().startswith("SET "), (
+        f"MUST NOT be a session-global SET statement. Got: {user_guc_sql!r}"
     )
-    assert third_params == {"sub": sub}, (
-        f"claims.sub MUST travel as a bound parameter named 'sub'. Got: {third_params!r}"
+    assert user_guc_params == {"sub": sub}, (
+        f"claims.sub MUST travel as a bound parameter named 'sub'. Got: {user_guc_params!r}"
     )
-    assert sub not in third_sql, (
+    assert sub not in user_guc_sql, (
         f"the sub literal MUST NOT appear in the statement text (that would be string "
-        f"interpolation, not binding). Statement: {third_sql!r}"
+        f"interpolation, not binding). Statement: {user_guc_sql!r}"
     )
 
 

@@ -455,8 +455,6 @@ class _PassthroughIdentityResolver:
             user_id=claims.sub,
             org_id=claims.org_id,
             status="active",
-            project_ids=claims.project_ids,
-            roles=claims.roles,
             # Echo the token's own email when it has one (this double exists to pass
             # the token straight through), otherwise a marker. `.invalid` is RFC 2606
             # reserved, so it is unmistakable if it ever reaches an assertion.
@@ -503,8 +501,6 @@ class _LegacyTokenIdentityResolver:
             user_id=sub,
             org_id=str(payload.get("org_id", "")),
             status="active",
-            project_ids=tuple(str(p) for p in raw_project_ids),
-            roles={str(k): str(v) for k, v in roles.items()},
             # This double reads everything from the token, so the email it was
             # called with is the right answer here too.
             email=email or "legacy@test.invalid",

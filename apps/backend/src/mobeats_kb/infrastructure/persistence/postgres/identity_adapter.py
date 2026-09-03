@@ -26,10 +26,6 @@ from mobeats_kb.application.services.access_resolution import (
     resolve_admin_permissions,
     resolve_platform_permissions,
 )
-from mobeats_kb.application.services.permission_resolution import (
-    Grant,
-    resolve_effective_grants,
-)
 from mobeats_kb.domain.value_objects.access import Sensitivity
 from mobeats_kb.ports.identity_port import (
     AccessProfile,
@@ -106,19 +102,14 @@ _ACTIVATE_PENDING_SQL = sa.text(
 
 _REREAD_STATUS_SQL = sa.text("SELECT status, idp_subject FROM users WHERE id = :id")
 
-_GRANTS_SQL = sa.text(
-    "SELECT scope_type, collection_id, area_id, role FROM role_grants WHERE user_id = :id"
-)
-
-# design.md §6, Paso 1: ONE query answers both expansions. An `org` grant
-# expands to every collection in the org; an `area` grant to that area's
-# subset. Both live in the same `projects` rows, so reading `area_id`
-# alongside `id` costs nothing over reading `id` alone — and this runs on
-# identity resolution, which is the path EVERY protected request takes, so a
-# second round trip here is a second round trip on every request.
+# PR2b (2b.4): SALIERON `_GRANTS_SQL` y `_ORG_COLLECTIONS_SQL`.
 #
-# Read under the org GUC already set (ordinary RLS, role `mobeats_app`).
-_ORG_COLLECTIONS_SQL = sa.text("SELECT id, area_id FROM collections WHERE org_id = :org")
+# La primera leia `role_grants`, la tabla que esta unidad dropea. La segunda
+# existia solo para EXPANDIR un grant de alcance `org` o `area` al conjunto
+# de colecciones, y esa expansion no tiene lugar en el modelo nuevo: un
+# grant ya nombra `(area, sensibilidad)` y la coleccion se identifica por esa
+# MISMA pareja (`collections_area_sensitivity_uq` la vuelve biyectiva). Son
+# dos consultas menos en el camino que TODO request protegido recorre.
 
 # ---------------------------------------------------------------------------
 # areas-niveles-proyectos-mvp1 (PR2a) — el modelo de acceso NUEVO.
@@ -392,16 +383,12 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             if status == "pending":
                 status = await self._activate_pending(connection, user_id, sub)
 
-            effective, org_role, access = await self._effective_permissions(
-                connection, user_id, org_id
-            )
+            access = await self._access_profile(connection, user_id, org_id)
 
         return ResolvedIdentity(
             user_id=user_id,
             org_id=org_id,
             status=status,
-            project_ids=tuple(effective.keys()),
-            roles=effective,
             # The IdP-verified email this resolution keyed on — the same value the
             # `users` row holds, since the lookup found the row BY it.
             email=email,
@@ -410,7 +397,6 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # admin-set display name would be silently overwritten on every login.
             # Only `_provision` below writes this column from the token.
             display_name=display_name,
-            org_role=org_role,
             access=access,
         )
 
@@ -477,9 +463,7 @@ class PostgresIdentityAdapter(IdentityResolverPort):
                 # second transaction here would be a second implementation of
                 # "what can this person see", the exact divergence
                 # `_effective_permissions` exists to prevent.
-                effective, org_role, access = await self._effective_permissions(
-                    connection, user_id, org_id
-                )
+                access = await self._access_profile(connection, user_id, org_id)
         except IntegrityError as exc:
             # ONLY a UNIQUE violation is the race. This used to catch every
             # `IntegrityError`, and the cost was concrete rather than
@@ -531,11 +515,8 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             user_id=user_id,
             org_id=org_id,
             status="active",
-            project_ids=tuple(effective.keys()),
-            roles=effective,
             email=email,
             display_name=display_name,
-            org_role=org_role,
             access=access,
         )
 
@@ -573,22 +554,17 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             # The GUC is transaction-local (`set_config(..., true)`), so this needs a
             # transaction even though nothing is written.
             await connection.execute(_SET_ORG_GUC_SQL, {"org": org_id})
-            effective, org_role, access = await self._effective_permissions(
-                connection, user_id, org_id
-            )
+            access = await self._access_profile(connection, user_id, org_id)
 
         return ResolvedIdentity(
             user_id=user_id,
             org_id=org_id,
             status=status,
-            project_ids=tuple(effective.keys()),
-            roles=effective,
             # From the `users` row, NOT from the token: the session token carries no
             # `email` at all (design D4). This is the only source on this path.
             email=email,
             # Same source, same reason as `email` just above.
             display_name=display_name,
-            org_role=org_role,
             access=access,
         )
 
@@ -619,32 +595,6 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             raise IdentityResolutionError("token has no iat to check against tokens_valid_from")
         if iat < int(tokens_valid_from.timestamp()):
             raise IdentityResolutionError("token issued before tokens_valid_from")
-
-    async def _effective_permissions(
-        self, connection: AsyncConnection, user_id: str, org_id: str
-    ) -> tuple[dict[str, str], str | None, AccessProfile]:
-        """Effective grants + org role. ONE implementation, used by both resolutions.
-
-        Extracted rather than duplicated because the spec requires the two paths to
-        agree (`identity-provisioning` §resolucion-de-identidad-por-id-de-usuario). Two
-        independent copies of "what can this person see" are free to drift, and the
-        symptom of that drift is somebody reaching a collection that is not theirs.
-        """
-        grants = await self._fetch_grants(connection, user_id)
-        all_collection_ids, areas = await self._fetch_org_collections(connection, org_id)
-        effective = resolve_effective_grants(
-            grants=grants, areas=areas, all_collection_ids=all_collection_ids
-        )
-        # org_role comes from the RAW grant row, never from `effective` (design
-        # §7 S3 — see ResolvedIdentity.org_role docstring for why the expanded
-        # map cannot answer "does this user hold an ORG grant"). At most one
-        # `scope_type == 'org'` row exists per user (role_grants_org_uq).
-        org_role = next((g.role for g in grants if g.scope_type == "org"), None)
-        # El eje NUEVO, en la MISMA transaccion y el MISMO metodo. Dos
-        # implementaciones de "que puede ver esta persona" divergen; dos EJES
-        # resueltos por una sola implementacion, no.
-        access = await self._access_profile(connection, user_id, org_id)
-        return effective, org_role, access
 
     async def _access_profile(
         self, connection: AsyncConnection, user_id: str, org_id: str
@@ -916,48 +866,3 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         if reread.status == "active":
             raise IdentityResolutionError("subject does not match the activated user")
         raise IdentityResolutionError(f"user is {reread.status!r} after activation race")
-
-    async def _fetch_grants(self, connection: AsyncConnection, user_id: str) -> tuple[Grant, ...]:
-        rows = (await connection.execute(_GRANTS_SQL, {"id": user_id})).all()
-        grants = []
-        for scope_type, collection_id, area_id, role in rows:
-            # Exactly one of collection_id/area_id is non-NULL per row — the
-            # role_grants_scope_shape CHECK (design §1.2) is what guarantees
-            # that, so picking "whichever one is set" never has to guess.
-            scope_id = collection_id if collection_id is not None else area_id
-            grants.append(
-                Grant(
-                    scope_type=str(scope_type),
-                    scope_id=str(scope_id) if scope_id is not None else None,
-                    role=str(role),
-                )
-            )
-        return tuple(grants)
-
-    async def _fetch_org_collections(
-        self, connection: AsyncConnection, org_id: str
-    ) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]]:
-        """Read the org's collections once, as both shapes the resolution needs.
-
-        Returns ``(all_collection_ids, area_id -> (collection_id, ...))`` —
-        what an ``org`` grant expands to, and what an ``area`` grant expands
-        to. One query, because both answers come from the same rows.
-
-        An area with zero collections never appears as a key in the mapping.
-        That is deliberate: ``resolve_effective_grants`` treats a missing key
-        as the empty set (task 6.1), so an area nobody has filled yet grants
-        access to nothing rather than raising.
-        """
-        rows = (await connection.execute(_ORG_COLLECTIONS_SQL, {"org": org_id})).all()
-
-        all_collection_ids: list[str] = []
-        areas: dict[str, list[str]] = {}
-        for project_id, area_id in rows:
-            all_collection_ids.append(str(project_id))
-            if area_id is not None:
-                areas.setdefault(str(area_id), []).append(str(project_id))
-
-        return (
-            tuple(all_collection_ids),
-            {area_id: tuple(project_ids) for area_id, project_ids in areas.items()},
-        )

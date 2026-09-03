@@ -848,12 +848,38 @@ async def _seed_active_user_with_a_grant(
         sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": project_id, "org": org, "n": f"Project for {email}"},
     )
+    # PR2b (2b.4): el acceso se concede por el modelo nuevo. `role_grants` se
+    # dropeo, y su reemplazo no es una fila sino tres hechos atados: el Nivel del
+    # usuario, la concesion de ese Nivel sobre una `(area, sensibilidad)`, y la
+    # clasificacion de la coleccion en esa MISMA pareja. Los tres tienen que
+    # nombrar la misma area o el conjunto resuelto sale vacio.
+    area_id = str(uuid.uuid4())
+    level_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": area_id, "org": org, "n": f"Area for {email}"},
+    )
     await owner_conn.execute(
         sa.text(
-            "INSERT INTO role_grants (id, org_id, user_id, scope_type, collection_id, role) "
-            "VALUES (:id, :org, :uid, 'collection', :pid, 'analyst')"
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :org, :a, 1)"
         ),
-        {"id": str(uuid.uuid4()), "org": org, "uid": user_id, "pid": project_id},
+        {"id": level_id, "org": org, "a": area_id},
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE collections SET area_id = :a, sensitivity = 'restringido' WHERE id = :id"),
+        {"a": area_id, "id": project_id},
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
+        {"lvl": level_id, "uid": user_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :org, 'level', :lvl, :a, 'restringido')"
+        ),
+        {"id": str(uuid.uuid4()), "org": org, "lvl": level_id, "a": area_id},
     )
     await owner_conn.commit()
     return user_id
@@ -877,13 +903,27 @@ async def test_resolve_by_user_id_matches_resolve_by_email(
     assert by_id.user_id == by_email.user_id
     assert by_id.org_id == by_email.org_id
     assert by_id.status == by_email.status
-    assert by_id.project_ids == by_email.project_ids
-    assert by_id.roles == by_email.roles
-    assert by_id.org_role == by_email.org_role
     assert by_id.email == by_email.email
     assert by_id.display_name == by_email.display_name
-    # Not an empty-vs-empty comparison — the seed grants one collection.
-    assert by_id.roles, "the seeded grant should produce at least one effective role"
+    # PR2b (2b.4): `project_ids`/`roles`/`org_role` salieron de
+    # `ResolvedIdentity` con `role_grants`. Los dos caminos se comparan ahora por
+    # el eje que SI resuelven: el `AccessProfile` completo.
+    #
+    # La comparacion del objeto ENTERO y no campo por campo es a proposito: un
+    # campo nuevo en `AccessProfile` queda cubierto automaticamente, y la razon
+    # por la que este test existe —que los dos caminos de resolucion no
+    # divergan— se debilita cada vez que alguien agrega un campo y se olvida de
+    # aserverarlo aca. `AccessProfile` es un dataclass frozen, asi que la
+    # igualdad es estructural.
+    assert by_id.access == by_email.access
+    # NO es una comparacion de vacio contra vacio — la semilla concede una
+    # coleccion, asi que el perfil tiene contenido. Sin esta mitad, la igualdad
+    # de arriba pasaria igual con los dos perfiles vacios.
+    assert by_id.access.collection_ids, (
+        "la semilla concede una coleccion, asi que el conjunto resuelto NO puede estar "
+        "vacio; con los dos lados vacios la igualdad de arriba no prueba nada"
+    )
+    assert by_id.access.level is not None, "la semilla asigna un Nivel al usuario"
     # Same non-vacuity reasoning applied to `email`, and it is not decorative: the
     # equality assertion above passes just as happily with BOTH sides empty. `email`
     # is the display source for GET /me and this by-id path is the one production
@@ -1202,14 +1242,11 @@ async def test_login_unknown_email_provisions_active_user_without_any_grant(
     assert identity.status == "active"
     assert identity.email == email
     assert identity.display_name == "Ada Lovelace"
-    # Sin fila de grant no hay rol de org. `None` no es "no se pudo leer": es
-    # la representacion explicita de "no tiene ningun alcance concedido".
-    assert identity.org_role is None
     assert identity.org_id == org
-    assert identity.project_ids == ()
-    assert identity.roles == {}
-    # El eje NUEVO tambien arranca vacio: sin sujeto asignado no hay area, ni
-    # nivel, ni permisos nombrados.
+    # PR2b (2b.4): las aserciones sobre `org_role`/`project_ids`/`roles` salieron
+    # con los campos. Lo que las reemplaza —y es mas fuerte, porque el eje viejo
+    # ya no decidia nada— es que el UNICO eje que queda arranque vacio: sin
+    # sujeto asignado no hay area, ni nivel, ni permisos nombrados.
     assert identity.access.is_admin is False
     assert identity.access.level is None
     assert identity.access.area_access == ()
@@ -1229,15 +1266,10 @@ async def test_login_unknown_email_provisions_active_user_without_any_grant(
     assert row.display_name == "Ada Lovelace"
     assert str(row.org_id) == org
 
-    # CERO filas de grant, en LOS DOS ejes. El viejo (`role_grants`) porque el
-    # default se retira; el nuevo (`level_area_access`) porque un usuario sin
-    # sujeto no puede tener ninguna.
-    assert (
-        await owner_conn.execute(
-            sa.text("SELECT count(*) FROM role_grants WHERE user_id = :uid"),
-            {"uid": identity.user_id},
-        )
-    ).scalar_one() == 0
+    # CERO filas de grant. El eje viejo (`role_grants`) ya no existe —2b.4 lo
+    # dropeo— asi que la asercion queda sobre el unico eje que hay: un usuario
+    # sin sujeto no puede tener ninguna fila de `level_area_access`, porque esa
+    # tabla se indexa por NIVEL y este usuario no tiene ninguno.
 
     # Y sin sujeto asignado en la propia fila de `users`: ni Area, ni Nivel, ni
     # marca de administrador. La friccion es deliberada — alguien tiene que
@@ -1306,7 +1338,7 @@ async def test_self_service_user_does_not_see_collections_created_after_provisio
     identity = await adapter.resolve(
         email=email, sub="sub-no-new-collections", iat=_FRESH_IAT, raw={"name": "New Person"}
     )
-    assert identity.project_ids == (), "un usuario auto-aprovisionado arranca sin nada"
+    assert identity.access.collection_ids == (), "un usuario auto-aprovisionado arranca sin nada"
 
     area_id = str(uuid.uuid4())
     collection_id = str(uuid.uuid4())
@@ -1328,7 +1360,8 @@ async def test_self_service_user_does_not_see_collections_created_after_provisio
 
     resolved_again = await adapter.resolve_by_user_id(user_id=identity.user_id, iat=_FRESH_IAT)
 
-    assert collection_id not in resolved_again.project_ids
+    # PR2b: la asercion sobre el eje viejo (`project_ids`) salio con el campo.
+    # Queda la del unico eje que resuelve algo, que es la que importaba.
     assert collection_id not in resolved_again.access.collection_ids
     assert resolved_again.access.area_access == ()
     # Y la consulta en modo General le devuelve 0 chunks sin error: el conjunto
@@ -1512,15 +1545,17 @@ async def test_concurrent_first_logins_for_the_same_new_email_create_exactly_one
     assert row is not None
     assert row.n == 1
 
-    # La asercion sobre `role_grants` se RETIRA con el delta: el
-    # aprovisionamiento ya no escribe ninguna fila de grant, asi que exigir
-    # exactamente una probaria lo contrario del comportamiento vigente. Lo que
-    # queda —CERO filas— sigue siendo una asercion util: si la recuperacion de
-    # la carrera empezara a escribir un grant, esto lo detecta.
+    # La asercion sobre grants se REAPUNTA al unico eje que queda (2b.4 dropeo
+    # `role_grants`). Sigue siendo util por la misma razon que antes: si la
+    # recuperacion de la carrera empezara a escribir un grant, esto lo detecta.
+    # Y sigue siendo CERO, no una: el aprovisionamiento self-service no concede
+    # nada (2a.6), asi que exigir exactamente una probaria lo contrario del
+    # comportamiento vigente.
     assert (
         await owner_conn.execute(
             sa.text(
-                "SELECT count(*) FROM role_grants rg JOIN users u ON u.id = rg.user_id "
+                "SELECT count(*) FROM level_area_access laa "
+                "JOIN users u ON u.level_id = laa.subject_level_id "
                 "WHERE u.email = :e"
             ),
             {"e": email},

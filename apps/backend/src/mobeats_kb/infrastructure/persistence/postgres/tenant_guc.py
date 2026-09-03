@@ -35,7 +35,22 @@ if TYPE_CHECKING:
 # is_local=true → SET LOCAL semantics: the value lives only inside the current
 # transaction and is discarded at COMMIT/ROLLBACK. This is the whole point.
 _SET_ORG = text("SELECT set_config('app.current_org_id', :org, true)")
-_SET_PROJECT_IDS = text("SELECT set_config('app.current_project_ids', :pids, true)")
+
+# PR2b (2b.4): SALIO `app.current_project_ids`, Y LO ENCONTRO UN GUARD.
+#
+# El comentario de mas abajo ya lo llamaba DECORATIVO por su nombre: "se setea
+# en TODO request y NINGUNA politica lo lee". Era estructura inerte, tolerada.
+#
+# Con el drop de `role_grants` dejo de ser solo inerte y paso a ser MENTIROSA:
+# su valor salia de `claims.project_ids`, que ya no es un eje de autorizacion.
+# Un GUC que se setea en cada request, que nadie lee, y cuyo contenido ya no
+# significa nada, es la peor de las tres cosas juntas — el dia que alguien
+# escriba una politica que lo lea, va a filtrar o cerrar por un dato del token.
+#
+# No lo encontro una revision de codigo: lo encontro
+# `test_no_production_module_authorizes_on_claims_project_ids`, en su PRIMERA
+# corrida. Es exactamente el modo de falla que ese guard existe para atrapar, y
+# valida la decision de escribirlo en vez de confiar en un comentario.
 
 # THE THIRD AXIS: WHO, not just WHICH TENANT (conversation-domain-backend, D5).
 #
@@ -44,12 +59,13 @@ _SET_PROJECT_IDS = text("SELECT set_config('app.current_project_ids', :pids, tru
 # every colleague inside one organization could read every other colleague's
 # conversations, which is the whole point of the capability.
 #
-# IT SHIPS WITH A POLICY THAT CONSUMES IT, AND THAT IS DELIBERATE. There is a
-# cautionary precedent right above: `app.current_project_ids` is set on EVERY
-# request and NO policy anywhere reads it — it is decorative. The migration that
-# adds `owner_user_id` carries the policy that compares against this GUC in the same
-# revision, and a negative RLS test fails if that policy is dropped, so this one
-# cannot quietly become decorative too.
+# IT SHIPS WITH A POLICY THAT CONSUMES IT, AND THAT IS DELIBERATE. El precedente
+# que esta regla existia para no repetir era `app.current_project_ids`: se seteaba
+# en TODO request y ninguna politica lo leia. PR2b lo retiro (ver arriba), asi que
+# el precedente ya no es una advertencia sino un caso CERRADO. La migracion que
+# agrega `owner_user_id` trae la politica que compara contra ESTE GUC en la misma
+# revision, y un test negativo de RLS falla si esa politica se cae — asi que este
+# no puede volverse decorativo en silencio.
 #
 # DECLARED CONSEQUENCE: this helper has ONE caller shape, so the ingest worker's
 # transactions now set `app.current_user_id = 'worker'`
@@ -72,8 +88,10 @@ async def set_tenant_guc(connection: AsyncConnection, claims: Claims) -> None:
         connection: the live async connection/session bound to the request's
             transaction. The caller owns the transaction lifecycle; the
             ``SET LOCAL`` resets when that transaction commits or rolls back.
-        claims: verified JWT claims carrying ``org_id``, ``project_ids`` and
-            ``sub``. The signature is UNCHANGED by the third GUC: ``Claims.sub``
+        claims: verified JWT claims carrying ``org_id`` and ``sub``.
+            (``project_ids`` figuraba aca hasta PR2b, cuando su GUC decorativo
+            se retiro — ver el comentario sobre ``app.current_project_ids``
+            arriba.) The signature is UNCHANGED by the third GUC: ``Claims.sub``
             already existed (``ports/auth_port.py``) and already reaches every
             caller, so no router and no worker had to be edited to arm the new
             axis. A ``set_user_guc(...)`` helper alongside this one, or an
@@ -83,12 +101,9 @@ async def set_tenant_guc(connection: AsyncConnection, claims: Claims) -> None:
             this helper exists.
 
     Note:
-        All three statements use ``is_local=true`` (SET LOCAL). Using a global
-        ``SET`` here would reintroduce R7 on pooled connections.
+        Both statements use ``is_local=true`` (SET LOCAL). Using a global ``SET``
+        here would reintroduce R7 on pooled connections. (Eran TRES hasta PR2b:
+        el tercero, ``app.current_project_ids``, se retiro por decorativo.)
     """
     await connection.execute(_SET_ORG, {"org": claims.org_id})
-    await connection.execute(
-        _SET_PROJECT_IDS,
-        {"pids": ",".join(claims.project_ids)},
-    )
     await connection.execute(_SET_USER_ID, {"sub": claims.sub})

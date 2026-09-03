@@ -69,16 +69,13 @@ _BACKEND_DIR = Path(__file__).resolve().parents[2]  # apps/backend/
 ORG_A = str(uuid.uuid4())
 ORG_B = str(uuid.uuid4())
 
-# The collection-scoped grant, written ONCE. ``role_grants`` is where the
-# cross-tenant integrity vector lives after ``project_roles`` is retired: it
-# carries the SAME composite FKs — ``(user_id, org_id) -> users(id, org_id)``
-# and ``(collection_id, org_id) -> collections(id, org_id)`` — so the property
-# under test is the composite FK's, not the old table's. ``granted_via`` has a
-# DEFAULT and is deliberately not named here.
-_INSERT_COLLECTION_GRANT_SQL = (
-    "INSERT INTO role_grants (id, org_id, user_id, scope_type, collection_id, role) "
-    "VALUES (:id, :org, :u, 'collection', :c, :role)"
-)
+# PR2b (2b.4): SALIO `_INSERT_COLLECTION_GRANT_SQL`.
+#
+# El seed escribia un grant de coleccion en `role_grants`, la tabla que esta
+# unidad dropea. El vector de integridad cross-tenant que vivia ahi ya se mudo
+# a `level_area_access` en la unidad 2b.2 —los dos tests CRITICAL de mas
+# abajo— y el seed gana en su lugar un area y su Nivel 1 por organizacion
+# (`_seed_area_with_level`), que es el sujeto que el modelo nuevo usa.
 
 # The SECOND repointing of the two CRITICAL cross-tenant vectors (Decision 4 of
 # `openspec/changes/areas-niveles-proyectos-mvp1/tasks.md`). PR1 moved them from
@@ -248,16 +245,6 @@ async def seeded(owner_engine_url: str) -> dict[str, list[str]]:
                 sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
                 {"id": cid, "org": ORG_A, "n": "Collection A"},
             )
-        await conn.execute(
-            sa.text(_INSERT_COLLECTION_GRANT_SQL),
-            {
-                "id": str(uuid.uuid4()),
-                "u": created["users_a"][0],
-                "c": created["coll_a"][0],
-                "org": ORG_A,
-                "role": "analyst",
-            },
-        )
 
     async with engine.begin() as conn:
         await _insert_org(conn, ORG_B, "Org B")
@@ -277,16 +264,6 @@ async def seeded(owner_engine_url: str) -> dict[str, list[str]]:
         await conn.execute(
             sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": cid, "org": ORG_B, "n": "Collection B"},
-        )
-        await conn.execute(
-            sa.text(_INSERT_COLLECTION_GRANT_SQL),
-            {
-                "id": str(uuid.uuid4()),
-                "u": created["users_b"][0],
-                "c": created["coll_b"][0],
-                "org": ORG_B,
-                "role": "qa",
-            },
         )
     await engine.dispose()
     return created
@@ -351,6 +328,51 @@ async def test_legacy_project_tables_are_gone(app_conn: AsyncConnection) -> None
     assert count == 0
 
 
+async def test_role_grants_table_is_gone(app_conn: AsyncConnection) -> None:
+    """PR2b (2b.4): la tabla `role_grants` MUST NOT existir tras las migraciones.
+
+    ESTE TEST REEMPLAZA A `test_role_grants_has_no_role_column`, QUE EL PLAN
+    TRAIA ESCRITO Y ERA VACUO. Con la TABLA borrada, "la columna `role` no
+    existe" es trivialmente cierto: ese test no podia fallar, y un test que no
+    puede fallar es la clase de defecto que este ciclo ya midio tres veces.
+    Aseverar la ausencia de la TABLA si puede fallar — de hecho falla si alguien
+    revierte la migracion.
+
+    Se asevera ademas que NINGUN objeto del modelo viejo sobrevivio: ni la
+    politica, ni los tres indices unicos parciales. Un `DROP TABLE` los arrastra
+    a todos, asi que la asercion es sobre el EFECTO y no sobre la sintaxis del
+    DDL: si manana alguien cambia el `DROP TABLE` por un `RENAME`, este test lo
+    dice en vez de quedar verde porque la palabra "drop" sigue en el archivo.
+    """
+    tables = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT count(*) FROM pg_tables WHERE schemaname='public' "
+                "AND tablename = 'role_grants'"
+            )
+        )
+    ).scalar_one()
+    assert tables == 0, "`role_grants` sigue existiendo despues de la migracion de 2b.4"
+
+    policies = (
+        await app_conn.execute(
+            sa.text("SELECT count(*) FROM pg_policies WHERE tablename = 'role_grants'")
+        )
+    ).scalar_one()
+    assert policies == 0, "quedo una politica huerfana de `role_grants`"
+
+    indexes = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT count(*) FROM pg_indexes WHERE schemaname='public' "
+                "AND indexname IN "
+                "('role_grants_org_uq','role_grants_collection_uq','role_grants_area_uq')"
+            )
+        )
+    ).scalar_one()
+    assert indexes == 0, "quedo un indice huerfano de `role_grants`"
+
+
 async def test_users_table_schema(app_conn: AsyncConnection) -> None:
     """users has id/org_id (uuid) + email/display_name (text) + created_at (tz)."""
     rows = (
@@ -394,7 +416,7 @@ async def test_collections_table_schema(app_conn: AsyncConnection) -> None:
     assert cols["area_id"] == "YES", "collections.area_id stays nullable"
 
     # UNIQUE (id, org_id) — the tuple the composite FKs of chunks / sources /
-    # conversations / role_grants target.
+    # conversations target. (`role_grants` estaba en esta lista hasta PR2b.)
     uniques = (
         await app_conn.execute(
             sa.text(
@@ -433,7 +455,11 @@ _COMPOSITE_FKS_TO_COLLECTIONS: tuple[tuple[str, str], ...] = (
     ("chunks", "project_id"),
     ("sources", "project_id"),
     ("conversations", "collection_id"),
-    ("role_grants", "collection_id"),
+    # `("role_grants", "collection_id")` salio con la tabla en PR2b (2b.4). Su
+    # propiedad —toda FK hacia una tabla de tenant es COMPUESTA con `org_id`— la
+    # cubre ahora `test_new_mvp1_foreign_keys_are_composite_with_org_id`
+    # (`test_mvp1_access_model.py`) sobre `level_area_access` y las otras tres
+    # tablas nuevas.
 )
 
 
@@ -545,12 +571,17 @@ async def test_composite_fks_survive_rename(app_conn: AsyncConnection) -> None:
 
 
 async def test_rls_enabled_on_tenant_tables(app_conn: AsyncConnection) -> None:
-    """rowsecurity = t on orgs/users/collections/role_grants (orgs IS a tenant table)."""
+    """rowsecurity = t on orgs/users/collections/level_area_access.
+
+    (`orgs` IS a tenant table. PR2b cambio el cuarto elemento: `role_grants` se
+    dropeo y `level_area_access` es la tabla de grants que la reemplaza, asi que
+    el conjunto sigue cubriendo las cuatro tablas que este modulo vigila.)
+    """
     rows = (
         await app_conn.execute(
             sa.text(
                 "SELECT tablename, rowsecurity FROM pg_tables "
-                "WHERE tablename IN ('orgs','users','collections','role_grants')"
+                "WHERE tablename IN ('orgs','users','collections','level_area_access')"
             )
         )
     ).fetchall()
@@ -558,7 +589,7 @@ async def test_rls_enabled_on_tenant_tables(app_conn: AsyncConnection) -> None:
     assert flags["orgs"] is True
     assert flags["users"] is True
     assert flags["collections"] is True
-    assert flags["role_grants"] is True
+    assert flags["level_area_access"] is True
 
 
 async def test_force_rls_active_on_tenant_tables(app_conn: AsyncConnection) -> None:
@@ -567,7 +598,7 @@ async def test_force_rls_active_on_tenant_tables(app_conn: AsyncConnection) -> N
         await app_conn.execute(
             sa.text(
                 "SELECT relname, relforcerowsecurity FROM pg_class "
-                "WHERE relname IN ('orgs','users','collections','role_grants')"
+                "WHERE relname IN ('orgs','users','collections','level_area_access')"
             )
         )
     ).fetchall()
@@ -575,7 +606,7 @@ async def test_force_rls_active_on_tenant_tables(app_conn: AsyncConnection) -> N
     assert forced["orgs"] is True
     assert forced["users"] is True
     assert forced["collections"] is True
-    assert forced["role_grants"] is True
+    assert forced["level_area_access"] is True
 
 
 async def test_app_role_has_no_bypassrls(app_conn: AsyncConnection) -> None:
@@ -608,11 +639,11 @@ async def test_table_owner_is_not_app_role(app_conn: AsyncConnection) -> None:
         await app_conn.execute(
             sa.text(
                 "SELECT tablename, tableowner FROM pg_tables "
-                "WHERE tablename IN ('orgs','users','collections','role_grants')"
+                "WHERE tablename IN ('orgs','users','collections','level_area_access')"
             )
         )
     ).fetchall()
-    assert {r[0] for r in rows} == {"orgs", "users", "collections", "role_grants"}
+    assert {r[0] for r in rows} == {"orgs", "users", "collections", "level_area_access"}
     for _name, owner in rows:
         assert owner != _APP_USER
 
@@ -657,15 +688,37 @@ async def test_rls_collections_filtered_by_org_id(
     assert all(str(r[0]) == ORG_A for r in rows)
 
 
-async def test_rls_role_grants_filtered_by_org(
+async def test_rls_level_area_access_filtered_by_org(
     app_conn: AsyncConnection,
     seeded: dict[str, list[str]],
 ) -> None:
-    """GUC=org A → role_grants only for org A's collections."""
-    async with app_conn.begin():
+    """GUC=org A → solo las filas de `level_area_access` de org A.
+
+    Reapuntado de `test_rls_role_grants_filtered_by_org` con el drop de
+    `role_grants` (2b.4). La propiedad es la misma —la politica por `org_id`
+    filtra la tabla de grants— y el sujeto cambio de tabla.
+
+    NO-VACUIDAD: el seed de este modulo no escribe filas de `level_area_access`
+    (los dos tests CRITICAL las insertan y REVIERTEN), asi que este test siembra
+    la suya y la revierte igual. Sin eso, `rows` seria vacio y `all(...)` sobre
+    una lista vacia es `True`: el test pasaria sin haber filtrado nada, que es
+    exactamente la forma de un test que no puede fallar.
+    """
+    async with app_conn.begin() as trans:
         await _set_org(app_conn, ORG_A)
-        rows = (await app_conn.execute(sa.text("SELECT org_id FROM role_grants"))).fetchall()
-    assert rows, "expected org A role_grants"
+        await app_conn.execute(
+            sa.text(_INSERT_LEVEL_AREA_ACCESS_SQL),
+            {
+                "id": str(uuid.uuid4()),
+                "org": ORG_A,
+                "lvl": seeded["level_a"][0],
+                "area": seeded["area_a"][0],
+                "sens": "publico_interno",
+            },
+        )
+        rows = (await app_conn.execute(sa.text("SELECT org_id FROM level_area_access"))).fetchall()
+        await trans.rollback()
+    assert rows, "se esperaba al menos la fila de org A que este test acaba de sembrar"
     assert all(str(r[0]) == ORG_A for r in rows)
 
 
@@ -695,15 +748,36 @@ async def test_cross_tenant_join_isolation(
     app_conn: AsyncConnection,
     seeded: dict[str, list[str]],
 ) -> None:
-    """JOIN users x role_grants with GUC=org A returns no org B rows."""
-    async with app_conn.begin():
+    """Un JOIN entre dos tablas de tenant con GUC=org A no devuelve filas de org B.
+
+    Reapuntado en 2b.4, y NO al eje obvio. El JOIN era
+    `users JOIN role_grants ON users.id = role_grants.user_id`, y
+    `level_area_access` **no tiene `user_id`**: su sujeto es un NIVEL o la marca
+    Admin, no una persona. O sea que el JOIN viejo no es expresable sobre la
+    tabla nueva, tal como el delta de `rls-multitenancy` lo declaro.
+
+    Lo que SI es expresable —y es la misma propiedad— es el JOIN por el eje que
+    el modelo nuevo si tiene: `users.level_id -> area_levels.id`. Dos tablas de
+    tenant, dos politicas independientes, y ninguna fila de la otra org.
+
+    NO-VACUIDAD: el seed de este modulo crea usuarios SIN Nivel, asi que sin
+    asignarle uno el JOIN devolveria cero filas y `all(...)` seria `True` sobre
+    la lista vacia. Este test asigna el Nivel de org A a un usuario de org A y
+    revierte.
+    """
+    async with app_conn.begin() as trans:
         await _set_org(app_conn, ORG_A)
+        await app_conn.execute(
+            sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
+            {"lvl": seeded["level_a"][0], "uid": seeded["users_a"][0]},
+        )
         rows = (
             await app_conn.execute(
-                sa.text("SELECT u.org_id FROM users u JOIN role_grants g ON u.id = g.user_id")
+                sa.text("SELECT u.org_id FROM users u JOIN area_levels al ON al.id = u.level_id")
             )
         ).fetchall()
-    assert rows, "expected at least one org A grant for the JOIN to be non-vacuous"
+        await trans.rollback()
+    assert rows, "se esperaba al menos un usuario de org A con Nivel para que el JOIN no sea vacuo"
     assert all(str(r[0]) == ORG_A for r in rows)
 
 

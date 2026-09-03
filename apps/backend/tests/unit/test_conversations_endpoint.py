@@ -148,7 +148,7 @@ class _SpyConnection:
         transaction-local `set_config('lock_timeout', ...)` to bound the delete
         gate's row-lock wait (RESI-001). That statement IS a `set_config`, but it
         is not a tenant GUC: it configures statement behaviour, not identity, and
-        counting it here made the "exactly THREE tenant GUCs" assertion fail for a
+        counting it here made the "exactly N tenant GUCs" assertion fail for a
         change that never touched tenancy. Narrowing the classifier keeps the
         assertion meaningful; loosening the count to four would have destroyed it.
         """
@@ -694,10 +694,15 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
     assertion is over the real ORDER of what was executed, not over a call to a
     mock.
 
-    All THREE GUC statements are required before the first business statement,
-    not just the org one: the conversation policies compare against
-    ``app.current_user_id``, so a business statement issued after the org GUC
-    but before the user GUC would read ZERO rows and look like an empty list.
+    LOS DOS GUCs son requeridos antes de la primera sentencia de negocio, no
+    solo el de org: las politicas de conversaciones comparan contra
+    ``app.current_user_id``, asi que una sentencia de negocio emitida despues del
+    GUC de org pero antes del de usuario leeria CERO filas y se veria como una
+    lista vacia.
+
+    (Eran TRES hasta PR2b: ``app.current_project_ids`` se retiro en 2b.4 por
+    decorativo — ninguna politica lo leia — y porque su valor dejo de significar
+    algo con el drop de ``role_grants``.)
     """
     cases = (
         ("list", _LIST_PATH, "get", [[_SUMMARY_ROW]]),
@@ -716,8 +721,11 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
         finally:
             _cleanup()
 
-        assert len(spy.guc_statements) == 3, (
-            f"{name}: expected all THREE tenant GUCs to be armed, got {spy.guc_statements!r}"
+        assert len(spy.guc_statements) == 2, (
+            f"{name}: expected BOTH tenant GUCs to be armed, got {spy.guc_statements!r}"
+        )
+        assert not [s for s in spy.guc_statements if "app.current_project_ids" in s], (
+            f"{name}: `app.current_project_ids` se retiro en PR2b y NO debe volver"
         )
         assert spy.business_statements, (
             f"{name}: no business statement was captured — the spy did not hook and the ordering "
@@ -749,8 +757,11 @@ def test_conversation_handlers_set_guc_before_any_conversation_sql() -> None:
     finally:
         _cleanup()
 
-    assert len(spy.guc_statements) == 3, (
-        f"delete: expected all THREE tenant GUCs to be armed, got {spy.guc_statements!r}"
+    assert len(spy.guc_statements) == 2, (
+        f"delete: expected BOTH tenant GUCs to be armed, got {spy.guc_statements!r}"
+    )
+    assert not [s for s in spy.guc_statements if "app.current_project_ids" in s], (
+        "delete: `app.current_project_ids` se retiro en PR2b y NO debe volver"
     )
     assert spy.business_statements, (
         f"delete: no business statement was captured — the spy did not hook and the ordering "

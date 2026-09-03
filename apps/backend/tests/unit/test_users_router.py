@@ -159,8 +159,6 @@ class _SubjectResolver:
             user_id=self._user_id,
             org_id=_ORG_ID,
             status="active",
-            project_ids=(),
-            roles={},
             email="users-router@test.invalid",
             display_name="Users Router Test",
             access=AccessProfile(

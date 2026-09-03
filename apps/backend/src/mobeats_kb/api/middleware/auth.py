@@ -135,20 +135,40 @@ async def get_current_claims(
     claims = Claims(
         sub=identity.user_id,
         org_id=identity.org_id,
-        project_ids=identity.project_ids,
-        roles=identity.roles,
+        # PR2b (2b.4): ESTOS DOS YA NO SON ENTRADA DE AUTORIZACION, Y VUELVEN A
+        # SALIR DEL TOKEN.
+        #
+        # Salian de `identity.project_ids`/`identity.roles`, resueltos de
+        # `role_grants` — la tabla que 2b.4 dropea. Lo que autoriza ahora es el
+        # `AccessProfile` (`request.state.identity_access`, mas abajo), resuelto
+        # en Postgres por request: ADR-038 sigue en pie y de hecho se endurece,
+        # porque el eje que el token cargaba dejo de tener cualquier efecto.
+        #
+        # Se conservan como PASSTHROUGH del token en vez de vaciarse a `()`/`{}`
+        # por dos razones. La primera es honesta: `()` seria una AFIRMACION
+        # ("esta persona no es miembro de nada") y el passthrough no afirma nada
+        # mas que "esto decia el token". La segunda es de alcance: varios tests
+        # de AUTENTICACION —que es lo que sigue existiendo— asertan que los
+        # custom claims cruzan el borde intactos, y retirar los campos del
+        # dataclass es un barrido de 29 archivos que enterraria este cambio.
+        #
+        # Lo que impide que alguien vuelva a autorizar con ellos NO es este
+        # comentario: es `test_no_production_module_authorizes_on_claims_project_ids`,
+        # que falla si cualquier modulo de `src/` los lee.
+        project_ids=token_claims.project_ids,
+        roles=token_claims.roles,
         jti=token_claims.jti,
         exp=token_claims.exp,
         raw=token_claims.raw,
     )
     request.state.claims = claims
     request.state.identity_status = identity.status
-    # identity-authz-and-areas (design §7 S3): the ORG-scoped role, read by
-    # require_org() on every org-scoped admin endpoint — see
-    # ResolvedIdentity.org_role for why this cannot be derived from
-    # claims.roles/project_ids. Same request.state precedent as
-    # identity_status just above (a real reader, not a decorative field).
-    request.state.identity_org_role = identity.org_role
+    # PR2b (2b.4): SALIO `request.state.identity_org_role`.
+    #
+    # Su unico lector era `require_org()`, que ahora autoriza contra un
+    # `permission_key` de administracion del `AccessProfile`. El estado se
+    # retira junto con `get_current_org_role`: un campo de `request.state` sin
+    # lector es peor que uno inexistente, porque parece disponible.
     # google-idp-and-backend-session: DISPLAY data for GET /me, read by
     # get_current_identity_email below. Same request.state precedent as
     # identity_status, and deliberately NOT a field on Claims — Claims is
@@ -281,30 +301,3 @@ def get_current_identity_display_name(
             headers=_WWW_AUTHENTICATE,
         )
     return str(display_name_value)
-
-
-def get_current_org_role(
-    request: Request,
-    claims: Claims = Depends(get_current_claims),
-) -> str | None:
-    """Read the caller's ORG-scoped role, resolved by ``get_current_claims``.
-
-    Used by ``require_org()`` (``api/dependencies/rbac.py``, design §7 S3).
-    Same explicit-dependency-edge pattern as ``get_current_identity_status``
-    right above: declaring ``claims: Claims = Depends(get_current_claims)``
-    here — even though the value is unused — is what makes FastAPI resolve
-    ``get_current_claims`` (and therefore populate
-    ``request.state.identity_org_role``) BEFORE this function runs. Two
-    independent ``Depends()`` parameters on the same endpoint have no
-    guaranteed ordering against each other; only an explicit dependency edge
-    does.
-
-    Returns ``None`` when the caller holds no org-scoped grant at all — a
-    legitimate state (e.g. a person with only collection-scoped grants), not
-    an error. ``require_org()`` maps that to ``Role.NONE`` (empty
-    permissions), not to a 401 — the caller IS authenticated, they simply
-    hold no org-scoped authority.
-    """
-    del claims
-    org_role = getattr(request.state, "identity_org_role", None)
-    return str(org_role) if org_role is not None else None
