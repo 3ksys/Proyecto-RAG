@@ -452,6 +452,32 @@ async def _seed_conversation(conn: AsyncConnection, *, owner_user_id: str) -> st
     return conversation_id
 
 
+async def _seed_general_conversation(conn: AsyncConnection, *, owner_user_id: str) -> str:
+    """Seed a GENERAL conversation: ``collection_id IS NULL``, ``scope_kind = 'general'``.
+
+    Unit 3.5 is what will make the product create these rows; until then this
+    fixture is the only writer, on purpose. The identity-axis move has to be
+    verifiable BEFORE the feature that depends on it exists, or it ships blind —
+    and measured, that is exactly what nearly happened: six of the seven
+    identity predicates had zero coverage of the collection axis.
+    """
+    conversation_id = str(uuid.uuid4())
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    await conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO conversations "
+            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+            "VALUES (:id, :org, NULL, :sub, :title, 'general', NULL)"
+        ),
+        {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "title": "General, seeded"},
+    )
+    await conn.commit()
+    return conversation_id
+
+
 async def _count_rows(conn: AsyncConnection, table: str, owner_user_id: str) -> int:
     """Count a given owner's rows, read as the OWNER so RLS cannot hide the answer.
 
@@ -1279,7 +1305,7 @@ async def _run_delete_own(
             sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
         )
         repo = PostgresConversationRepository(conn)
-        return await repo.delete_own(conversation_id, _PROJECT_ID)
+        return await repo.delete_own(conversation_id)
 
 
 async def _run_query_turn(
@@ -1307,7 +1333,7 @@ async def _run_query_turn(
             sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
         )
         repo = PostgresConversationRepository(conn)
-        existing = await repo.find_own(conversation_id, _PROJECT_ID)
+        existing = await repo.find_own(conversation_id)
         assert existing is not None, "setup: the conversation must be visible to its own owner"
         inserted = await repo.insert_message(
             ConversationMessage(
@@ -1364,7 +1390,7 @@ async def test_query_persistence_raises_conversation_vanished_when_deleted_durin
             )
             repo_a = PostgresConversationRepository(conn_a)
 
-            existing = await repo_a.find_own(conversation_id, _PROJECT_ID)
+            existing = await repo_a.find_own(conversation_id)
             assert existing is not None, (
                 "setup: the probe must see the conversation before the race"
             )
@@ -1494,4 +1520,63 @@ async def test_delete_blocks_until_inflight_query_turn_commits_then_returns_204(
     remaining_turns = await _count_rows(app_conn, "conversation_messages", owner)
     assert remaining_turns == 0, (
         f"the delete must leave zero turns once it finally proceeds; found {remaining_turns}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_post_query_appends_a_turn_to_a_general_conversation_with_null_collection(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """A General conversation stays continuable: ``find_own`` and ``touch`` match on ``id`` alone.
+
+    These are two of the SIX identity predicates measured to have ZERO coverage
+    of the collection axis, and they are the two ``/query`` owns. Under the
+    ``(id, collection_id)`` pair neither could ever match a row whose
+    ``collection_id`` is NULL — ``collection_id = :cid`` against NULL is NULL,
+    never true — so a General conversation answered 404 to its own owner on the
+    very next question, after having been created successfully.
+
+    The ``updated_at`` assertion is not decoration: ``touch`` is a SEPARATE
+    statement with its own copy of the predicate, and an INSERT into the child
+    does not fire the parent's trigger. Without it, a ``touch`` that silently
+    matched nothing would leave this test green while the activity ordering
+    quietly stopped working for every General conversation.
+    """
+    owner = f"auth0|general-continue-{uuid.uuid4()}"
+    conversation_id = await _seed_general_conversation(app_conn, owner_user_id=owner)
+
+    async def _updated_at() -> Any:
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
+        )
+        return (
+            await app_conn.execute(
+                sa.text("SELECT updated_at FROM conversations WHERE id = :id"),
+                {"id": conversation_id},
+            )
+        ).scalar_one()
+
+    before = await _updated_at()
+
+    client = client_factory(_claims(sub=owner))
+    resp = _post_query(client, conversation_id=conversation_id)
+
+    assert resp.status_code == 200, (
+        "a General conversation MUST stay continuable by its own owner; "
+        f"got {resp.status_code}: {resp.text}"
+    )
+    assert resp.json()["conversation_id"] == conversation_id, (
+        "the turn MUST land on the SAME conversation, not on a freshly created one"
+    )
+
+    turns = await _count_rows(app_conn, "conversation_messages", owner)
+    assert turns == 1, f"exactly one turn MUST have been stored; found {turns}"
+
+    after = await _updated_at()
+    assert after > before, (
+        "the activity touch MUST have matched the General row too — an INSERT into the "
+        f"child does not fire the parent trigger; before={before} after={after}"
     )

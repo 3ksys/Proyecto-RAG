@@ -72,8 +72,9 @@ _ALL_PROJECTIONS = (
     ConversationDetail,
 )
 
-#: The nine methods: Decision 8's seven, plus `delete_own` (conversation-hard-delete),
-#: plus `share_as_copy` (identity-authz-and-areas, design §7 S3b / D10).
+#: The ten methods: Decision 8's seven, plus `delete_own` (conversation-hard-delete),
+#: plus `share_as_copy` (identity-authz-and-areas, design §7 S3b / D10), plus
+#: `find_own_for_share` (PR3c).
 _EXPECTED_METHODS = frozenset(
     {
         "find_own",
@@ -91,6 +92,13 @@ _EXPECTED_METHODS = frozenset(
         # contract-in-the-name discipline: a name asserting "eight" while the
         # body asserts nine is exactly the defect this test exists to prevent.
         "share_as_copy",
+        # Added by PR3c. NOT a convenience split of `find_own`: the recipient's
+        # authorization decision sits BETWEEN this read and the copy, and it
+        # needs this read's `collection_id` — the source row's, never the
+        # request path's — to decide. Reading the row once and threading the
+        # value through both halves is what makes "checked against X, copied
+        # into Y" structurally impossible.
+        "find_own_for_share",
     }
 )
 
@@ -115,20 +123,20 @@ def _import_lines(path: pathlib.Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_conversation_repository_port_is_abstract_with_nine_methods() -> None:
-    """Decision 8 plus `conversation-hard-delete` plus S3b's `share_as_copy`:
-    exactly nine abstract async methods, no more, no fewer.
+def test_conversation_repository_port_is_abstract_with_ten_methods() -> None:
+    """Decision 8, plus `delete_own`, `share_as_copy` and `find_own_for_share`:
+    exactly ten abstract async methods, no more, no fewer.
 
-    Renamed from ``..._with_eight_methods`` (which was itself renamed from
-    ``..._with_seven_methods``): no live requirement pins either older name
-    (the only references are ARCHIVED apply-progress records of past runs),
-    and leaving a factual count in the name that the body contradicts is the
-    defect this test exists to prevent.
+    Renamed from ``..._with_nine_methods`` (itself renamed from eight, and
+    before that seven): no live requirement pins any older name — the only
+    references are ARCHIVED apply-progress records of past runs — and leaving a
+    factual count in the name that the body contradicts is the defect this test
+    exists to prevent.
     """
     assert inspect.isabstract(ConversationRepositoryPort)
     assert set(ConversationRepositoryPort.__abstractmethods__) == _EXPECTED_METHODS, (
-        "the port must declare exactly the eight methods of Decision 8, the "
-        "hard-delete addition, and S3b's share_as_copy; got "
+        "the port must declare exactly the seven methods of Decision 8, the "
+        "hard-delete addition, S3b's share_as_copy and PR3c's find_own_for_share; got "
         f"{sorted(ConversationRepositoryPort.__abstractmethods__)}"
     )
     for name in sorted(_EXPECTED_METHODS):
@@ -465,14 +473,14 @@ async def _exercise_every_method(conn: _RecordingConnection) -> None:
     )
 
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
-    await repo.find_own(_CONVERSATION, _PROJECT)
+    await repo.find_own(_CONVERSATION)
     await repo.insert_conversation(_a_conversation())  # type: ignore[arg-type]
     await repo.insert_message(_a_message())  # type: ignore[arg-type]
-    await repo.touch(_CONVERSATION, _PROJECT)
+    await repo.touch(_CONVERSATION)
     await repo.list_own(_PROJECT, 20)
-    await repo.get_own_detail(_CONVERSATION, _PROJECT, 50, None)
-    await repo.rename(_CONVERSATION, _PROJECT, "New title")
-    await repo.delete_own(_CONVERSATION, _PROJECT)
+    await repo.get_own_detail(_CONVERSATION, 50, None)
+    await repo.rename(_CONVERSATION, "New title")
+    await repo.delete_own(_CONVERSATION)
 
 
 def _canned_results() -> list[list[tuple[object, ...]]]:
@@ -720,7 +728,7 @@ async def test_get_own_detail_binds_before_as_a_parameter_on_both_shapes() -> No
     for cursor in (7, None):
         conn = _RecordingConnection([list(header), list(turns)])
         repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
-        await repo.get_own_detail(_CONVERSATION, _PROJECT, 5, cursor)
+        await repo.get_own_detail(_CONVERSATION, 5, cursor)
 
         page_params = conn.params[-1]
         assert isinstance(page_params, dict), f"expected a parameter mapping, got {page_params!r}"
@@ -758,7 +766,7 @@ async def test_get_own_detail_returns_turns_in_ascending_order() -> None:
     conn = _RecordingConnection([header, turns_desc])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    detail = await repo.get_own_detail(_CONVERSATION, _PROJECT, 3, None)
+    detail = await repo.get_own_detail(_CONVERSATION, 3, None)
 
     assert detail is not None
     assert [t.turn_index for t in detail.turns] == [0, 1, 2], (
@@ -783,7 +791,7 @@ async def test_get_own_detail_returns_none_when_no_visible_conversation() -> Non
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    detail = await repo.get_own_detail(_CONVERSATION, _PROJECT, 50, None)
+    detail = await repo.get_own_detail(_CONVERSATION, 50, None)
 
     assert detail is None
     assert len(conn.statements) == 1, (
@@ -926,7 +934,7 @@ async def test_find_own_returns_none_when_the_row_is_not_visible() -> None:
     conn = _RecordingConnection([[]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    ref = await repo.find_own(_CONVERSATION, _PROJECT)
+    ref = await repo.find_own(_CONVERSATION)
 
     assert ref is None, (
         f"an invisible conversation MUST be reported as None, not as an empty projection; got "
@@ -953,7 +961,7 @@ async def test_find_own_returns_the_canonical_id_from_the_row() -> None:
     conn = _RecordingConnection([[("canonical-id-from-row",)]])
     repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
 
-    ref = await repo.find_own(_CONVERSATION, _PROJECT)
+    ref = await repo.find_own(_CONVERSATION)
 
     assert ref is not None
     assert ref.id == "canonical-id-from-row", (

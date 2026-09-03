@@ -109,6 +109,41 @@ class ConversationRef:
 
 
 @dataclass(frozen=True)
+class ConversationShareSource:
+    """The SOURCE row of a share: its id, its title, and THE COLLECTION IT LIVES IN.
+
+    WHY ``collection_id`` IS ON THIS OBJECT AND NOT READ FROM THE PATH
+    ------------------------------------------------------------------
+    It is a SECURITY boundary, and it only became one when the identity axis
+    moved to ``id`` alone (PR3c). While the read matched the pair
+    ``(id, collection_id)``, the URL's collection was FORCED to equal the row's,
+    so using the path was safe by accident. Without that coupling a sharer
+    holding both a restricted collection and a permissive one could address a
+    conversation that lives in the restricted one through the permissive one's
+    path: the read would match by id, the recipient would be checked against the
+    PERMISSIVE collection, and the copy would land there carrying the RESTRICTED
+    collection's content. A sensitivity downgrade, invisible to every existing
+    share test because they all use a path that happens to equal the row's
+    collection.
+
+    So the endpoint MUST use THIS value for BOTH halves — the recipient's access
+    check and the copy's destination. Reading it once, here, is what makes a
+    disagreement between the two halves impossible rather than merely unlikely.
+
+    ``collection_id`` is ``None`` for a GENERAL conversation, which has no
+    collection at all. That is not a missing value to fall back from: a General
+    share is governed by ``conversation-sharing-area-level`` (area + level must
+    match exactly), and substituting the path for the absent collection is
+    precisely the downgrade described above. Until that capability exists the
+    caller MUST refuse, never guess.
+    """
+
+    id: str
+    title: str
+    collection_id: str | None
+
+
+@dataclass(frozen=True)
 class InsertedMessageRef:
     """What a successful ``insert_message()`` reports back.
 
@@ -283,7 +318,7 @@ class ConversationRepositoryPort(abc.ABC):
     """
 
     @abc.abstractmethod
-    async def find_own(self, conversation_id: str, project_id: str) -> ConversationRef | None:
+    async def find_own(self, conversation_id: str) -> ConversationRef | None:
         """Return the caller's own conversation, or ``None`` if there is no such row.
 
         Runs inside an already-open transaction with the tenant GUCs already
@@ -293,7 +328,14 @@ class ConversationRepositoryPort(abc.ABC):
         constraint), and taking a row lock would hold it for the whole 5-30 s
         generation that follows.
 
-        ``project_id`` is in the WHERE clause as defense in depth alongside RLS.
+        THE ROW IS IDENTIFIED BY ``id`` ALONE (PR3c). There is no collection in
+        the WHERE clause: a General conversation has ``collection_id IS NULL``,
+        and ``collection_id = :cid`` against NULL is NULL — never true — so the
+        pair made a General conversation unreadable, uncontinuable and
+        undeletable for its own owner. What closes the read is the policy
+        (``org_id`` AND ``owner_user_id``), which is the guard that was always
+        primary; the collection clause was defense in depth and its cost turned
+        out to be a whole product mode.
 
         Returns ``None`` both for "does not exist" and for "belongs to somebody
         else" — the two are indistinguishable through RLS, and the caller MUST
@@ -346,7 +388,7 @@ class ConversationRepositoryPort(abc.ABC):
         """
 
     @abc.abstractmethod
-    async def touch(self, conversation_id: str, project_id: str) -> bool:
+    async def touch(self, conversation_id: str) -> bool:
         """Bump the parent's ``updated_at`` so the activity list re-orders.
 
         Runs inside an already-open transaction with the tenant GUCs already
@@ -388,7 +430,7 @@ class ConversationRepositoryPort(abc.ABC):
 
     @abc.abstractmethod
     async def get_own_detail(
-        self, conversation_id: str, project_id: str, limit: int, before: int | None
+        self, conversation_id: str, limit: int, before: int | None
     ) -> ConversationDetail | None:
         """Return one page of the caller's own conversation, turns in ASC order.
 
@@ -404,9 +446,7 @@ class ConversationRepositoryPort(abc.ABC):
         """
 
     @abc.abstractmethod
-    async def rename(
-        self, conversation_id: str, project_id: str, title: str
-    ) -> ConversationSummary | None:
+    async def rename(self, conversation_id: str, title: str) -> ConversationSummary | None:
         """Rename the caller's own conversation and return its refreshed summary.
 
         Runs inside an already-open transaction with the tenant GUCs already
@@ -423,14 +463,39 @@ class ConversationRepositoryPort(abc.ABC):
         """
 
     @abc.abstractmethod
+    async def find_own_for_share(self, conversation_id: str) -> ConversationShareSource | None:
+        """Resolve the caller's own conversation for a share, WITH the collection it lives in.
+
+        Runs inside an already-open transaction with the tenant GUCs already
+        set; the caller owns the transaction lifecycle.
+
+        SEPARATE FROM ``find_own`` BECAUSE THE SHARE PATH NEEDS TWO MORE FIELDS,
+        AND ONE OF THEM IS A SECURITY DECISION. ``find_own`` deliberately
+        projects only ``id`` — the hot path has no use for anything else, and a
+        projection without a field cannot filter on it wrongly. The share path
+        needs the ``title`` (copied verbatim) and the ``collection_id``, which
+        governs BOTH the recipient's access check and the copy's destination.
+        See ``ConversationShareSource`` for why the path MUST NOT be used for
+        either.
+
+        SEPARATE FROM ``share_as_copy`` BECAUSE THE AUTHORIZATION DECISION SITS
+        BETWEEN THEM. The recipient check is a composition-root concern and it
+        MUST run — and reject — before anything is written. It cannot run inside
+        the adapter, and it cannot run before this read, because the value it
+        needs comes out of this row.
+
+        Returns ``None`` for unknown and for somebody else's, indistinguishably;
+        the caller answers 404 for both, never 403.
+        """
+
+    @abc.abstractmethod
     async def share_as_copy(
         self,
-        conversation_id: str,
-        project_id: str,
+        source: ConversationShareSource,
         org_id: str,
         sharer_user_id: str,
         recipient_user_id: str,
-    ) -> ConversationRef | None:
+    ) -> ConversationRef:
         """Copy the caller's own conversation into a new one owned by ``recipient_user_id``.
 
         Runs inside an already-open transaction whose tenant GUCs the CALLER
@@ -460,9 +525,12 @@ class ConversationRepositoryPort(abc.ABC):
         recipient (requires the recipient's GUC) in ONE statement — no single
         GUC value satisfies both halves. This method therefore:
 
-        1. READS the header and every existing turn under the GUC the CALLER
-           already set (the sharer's) — an ordinary read of the caller's own
-           data, already permitted by the existing policy.
+        1. READS every existing turn under the GUC the CALLER already set
+           (the sharer's) — an ordinary read of the caller's own data, already
+           permitted by the existing policy. The HEADER is NOT re-read here: it
+           arrives in ``source``, already resolved by ``find_own_for_share``, so
+           the collection the copy lands in and the collection the recipient was
+           checked against are the SAME value and cannot drift apart.
         2. Re-issues ``set_config('app.current_user_id', recipient_user_id,
            true)`` — transaction-LOCAL (``is_local=true``, the same discipline
            ``set_tenant_guc`` uses), so it resets automatically at
@@ -492,10 +560,12 @@ class ConversationRepositoryPort(abc.ABC):
         422 the server itself would have caused.
 
         Args:
-            conversation_id: the SHARER's conversation id (already
-                canonicalized by the caller).
-            project_id: defense in depth alongside RLS, same as every other
-                method here — the new copy is created in this SAME project.
+            source: the SHARER's conversation as resolved by
+                ``find_own_for_share`` — its canonical id, its title, and the
+                collection THE ROW lives in. The copy is created in
+                ``source.collection_id``, never in the collection named by the
+                request path; see ``ConversationShareSource`` for the
+                sensitivity downgrade that substitution opens.
             org_id: the organization both sharer and recipient belong to.
                 Passed explicitly (never read back from the GUC), same
                 convention as ``insert_conversation``.
@@ -505,39 +575,43 @@ class ConversationRepositoryPort(abc.ABC):
                 transaction.
 
         Returns:
-            ``None`` when the SHARER's conversation is not visible under
-            their own policy — unknown or belonging to somebody else. The
-            caller maps this to 404, never 403, for the same existence-oracle
-            reason every other read on this port does. Otherwise, a
-            ``ConversationRef`` carrying only the NEW copy's id.
+            A ``ConversationRef`` carrying only the NEW copy's id. There is no
+            ``None`` branch any more: visibility was decided by
+            ``find_own_for_share`` before the authorization check, and this
+            method is only reached once that read matched inside this same
+            still-open transaction.
         """
 
     @abc.abstractmethod
-    async def delete_own(
-        self, conversation_id: str, project_id: str
-    ) -> DeletedConversationRef | None:
+    async def delete_own(self, conversation_id: str) -> DeletedConversationRef | None:
         """Hard-delete the caller's own conversation and every one of its turns.
 
         Runs inside an already-open transaction with the tenant GUCs already
         set; the caller owns the transaction lifecycle.
 
         THREE ORDERED STATEMENTS, GATED (design D1/D2): a ``SELECT ... FOR
-        UPDATE`` on ``conversations`` closing ALL THREE axes (``id``,
-        ``project_id``, and identity via the existing policy) MUST run and
-        MUST match BEFORE either delete. ``conversation_messages`` carries no
-        ``project_id`` column, so a delete of its rows filtered only by
-        ``conversation_id`` cannot be scoped by project on its own — the gate
-        is what closes that axis before anything destructive runs. Never
-        ``ON DELETE CASCADE``: the child FK is ``NO ACTION`` on purpose, so a
-        parent delete that skipped the child statement fails loudly (23503)
-        instead of orphaning turns silently.
+        UPDATE`` on ``conversations`` identifying the row by ``id``, bounded by
+        the policy's two axes (``org_id`` and ``owner_user_id``), MUST run and
+        MUST match BEFORE either delete. Never ``ON DELETE CASCADE``: the child
+        FK is ``NO ACTION`` on purpose, so a parent delete that skipped the
+        child statement fails loudly (23503) instead of orphaning turns
+        silently.
+
+        THE TWO HALVES MUST CARRY THE SAME IDENTITY PREDICATE, and that symmetry
+        is the property that REPLACES the retired collection axis (PR3c). The
+        data-loss bug this gate exists to prevent was never "the gate lacks an
+        axis" — it was the MISMATCH. ``conversation_messages`` has no collection
+        column and cannot acquire one, so a gate that filtered by collection sat
+        above a child delete that could not: with a wrong collection the turns
+        were destroyed, the parent matched nothing, the destruction committed,
+        and the caller was told 404. Removing the axis from BOTH halves
+        eliminates the mismatch instead of reintroducing it.
 
         Returns ``None`` when the gate matches no row — unknown, already
-        deleted, belonging to somebody else, or the RIGHT ``conversation_id``
-        with the WRONG ``project_id`` — and in every one of those cases NO
-        delete statement is issued. The caller maps ``None`` to 404, never
-        403, for the same existence-oracle reason every other read on this
-        port does.
+        deleted, or belonging to somebody else — and in every one of those cases
+        NO delete statement is issued. The caller maps ``None`` to 404, never
+        403, for the same existence-oracle reason every other read on this port
+        does.
 
         Raises:
             ConversationVanishedError: SQLSTATE 23503 on the composite FK

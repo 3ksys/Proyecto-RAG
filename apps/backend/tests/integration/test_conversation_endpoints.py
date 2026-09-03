@@ -250,6 +250,40 @@ async def _seed_conversation(
     return conversation_id
 
 
+async def _seed_general_conversation(
+    conn: AsyncConnection,
+    *,
+    owner_user_id: str,
+    title: str = "General conversation",
+) -> str:
+    """Seed a conversation in GENERAL mode: ``collection_id IS NULL``.
+
+    Raw SQL and not ``_seed_conversation(project_id=None)``: the two rows differ
+    in ``scope_kind`` too, and the CHECK added by ``b5c6d7e8f9a0`` ties the pair
+    (``general`` requires ``area_id IS NULL``). Writing it out here keeps the
+    shape of a General row explicit at the seed, so a test reading NULL never
+    has to wonder whether the fixture merely forgot the collection.
+
+    Unit 3.5 is what will make the PRODUCT create these rows. Until then this
+    fixture is the only writer, and that is on purpose: the axis move must be
+    verifiable BEFORE the feature that depends on it exists, or it ships blind.
+    """
+    conversation_id = str(uuid.uuid4())
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    await conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO conversations "
+            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+            "VALUES (:id, :org, NULL, :sub, :title, 'general', NULL)"
+        ),
+        {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "title": title},
+    )
+    return conversation_id
+
+
 async def _seed_turn(
     conn: AsyncConnection,
     *,
@@ -1385,71 +1419,192 @@ async def test_other_owner_conversation_delete_returns_404_and_leaves_it_intact(
     )
 
 
-async def test_delete_with_wrong_project_id_destroys_nothing_and_returns_404(
+async def test_delete_own_conversation_from_another_collection_path_returns_204_and_destroys_only_that_row(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: un project_id equivocado no destruye NADA.
+    """spec §Scenario: borrar la propia conversación desde el path de otra colección devuelve 204.
 
-    THIS is the scenario that would have caught the data-loss bug design D2
-    exists to prevent: without the three-axis gate, "children then parent"
-    with a WRONG ``project_id`` (one the caller is still a MEMBER of, per
-    ``_claims``'s default ``project_ids``) destroys every turn (the child
-    delete cannot filter by a column ``conversation_messages`` does not
-    have), matches zero parents, commits, and answers 404 — turns destroyed,
-    caller told nothing happened. Mutation M3 targets exactly this.
+    REPOINTED, not deleted, from
+    ``test_delete_with_wrong_project_id_destroys_nothing_and_returns_404``. It
+    was the ONLY killer the collection axis ever had (measured: mutating the
+    axis out of the other six identity predicates left the suite green), so
+    deleting it would have retired the axis and its only coverage in one move.
 
-    Positive control: the SAME delete, this time against the RIGHT
-    ``project_id`` (``_PROJECT_ID``), returns 204 and leaves zero turns —
-    without it, "nothing destroyed" above could pass merely because the
-    fixture never seeded anything reachable at all.
+    Under the identity axis the delete is no longer a miss: the owner may delete
+    THEIR OWN conversation from the path of any collection they are a member of,
+    and the delta declares that cost explicitly — it is the only way a General
+    conversation, which has no collection at all, is deletable. What still
+    closes the delete is the policy (``org_id`` AND ``owner_user_id``), covered
+    by ``test_other_owner_conversation_delete_returns_404_and_leaves_it_intact``.
+
+    The assertion that carries the weight is the SECOND conversation: a delete
+    that matched by ``id`` alone MUST destroy exactly the row named in the URL
+    and nothing else. Without it, "204 and the turns are gone" would also pass
+    for a statement that deleted more than it was asked to.
     """
     async with app_conn.begin():
-        conversation_id = await _seed_conversation(
+        in_col_1 = await _seed_conversation(
             app_conn, owner_user_id=_OWNER_A, project_id=_PROJECT_ID, title="in proj-1"
         )
         for index in range(3):
             await _seed_turn(
                 app_conn,
                 owner_user_id=_OWNER_A,
-                conversation_id=conversation_id,
+                conversation_id=in_col_1,
                 turn_index=index,
                 question=f"q{index}",
             )
+        in_col_2 = await _seed_conversation(
+            app_conn, owner_user_id=_OWNER_A, project_id=_OTHER_PROJECT_ID, title="in proj-2"
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            conversation_id=in_col_2,
+            turn_index=0,
+            question="untouched",
+        )
 
-    # The caller is a member of BOTH projects (`_claims`'s default
-    # `project_ids`), so RBAC authorizes a DELETE against `_OTHER_PROJECT_ID`
-    # even though the conversation itself lives in `_PROJECT_ID`.
+    # The caller is a member of BOTH collections (`_claims`'s default
+    # `project_ids`), so RBAC authorizes the route; the conversation itself
+    # lives in `_PROJECT_ID` and is addressed through `_OTHER_PROJECT_ID`.
     client = client_factory(_claims(sub=_OWNER_A))
-    wrong_project_resp = client.delete(
-        _detail_path(conversation_id, project_id=_OTHER_PROJECT_ID), headers=_BEARER
-    )
-    _assert_problem_json(wrong_project_resp, 404)
+    resp = client.delete(_detail_path(in_col_1, project_id=_OTHER_PROJECT_ID), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
+    assert resp.content == b"", f"204 MUST have no body; got {resp.content!r}"
 
     async with app_conn.begin():
-        parent_still_there = await _conversation_row_exists(
-            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
+        target_still_there = await _conversation_row_exists(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=in_col_1
         )
-        remaining_turns = await _turn_count(
-            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
+        target_turns = await _turn_count(app_conn, owner_user_id=_OWNER_A, conversation_id=in_col_1)
+        bystander_still_there = await _conversation_row_exists(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=in_col_2
         )
-    assert parent_still_there, "a wrong project_id MUST NOT remove the conversation row"
-    assert remaining_turns == 3, (
-        f"a wrong project_id MUST destroy NOTHING — this is the data-loss bug design D2 exists "
-        f"to prevent; found {remaining_turns} of 3 turns remaining"
-    )
+        bystander_turns = await _turn_count(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=in_col_2
+        )
 
-    # Positive control: the SAME delete against the RIGHT project succeeds and
-    # really does remove everything.
-    right_project_resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
-    assert right_project_resp.status_code == 204, right_project_resp.text
+    assert not target_still_there, "the addressed conversation MUST be gone"
+    assert target_turns == 0, f"its three turns MUST be gone; found {target_turns}"
+    assert bystander_still_there, (
+        "the caller's OTHER conversation MUST survive — a delete matching by id alone "
+        "MUST destroy exactly the row the URL named"
+    )
+    assert bystander_turns == 1, f"the bystander's turn MUST survive; found {bystander_turns} of 1"
+
+
+async def test_delete_a_general_conversation_with_null_collection_returns_204(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: una conversación General sin colección es borrable por su dueño.
+
+    THE reason the axis moves. Under the ``(id, collection_id)`` pair no row
+    with ``collection_id IS NULL`` can ever match — ``collection_id = :cid``
+    against NULL is NULL, never true — so the gate returned ``None`` and the
+    owner got a 404 on their own conversation. That is the "lying structure" in
+    its worst form, because creation would have passed.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(app_conn, owner_user_id=_OWNER_A)
+        for index in range(2):
+            await _seed_turn(
+                app_conn,
+                owner_user_id=_OWNER_A,
+                conversation_id=conversation_id,
+                turn_index=index,
+                question=f"general q{index}",
+            )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    resp = client.delete(_detail_path(conversation_id), headers=_BEARER)
+    assert resp.status_code == 204, resp.text
 
     async with app_conn.begin():
-        remaining_after_right = await _turn_count(
+        still_there = await _conversation_row_exists(
             app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
         )
-    assert remaining_after_right == 0, (
-        f"the positive control MUST leave zero turns; found {remaining_after_right}"
+        remaining = await _turn_count(
+            app_conn, owner_user_id=_OWNER_A, conversation_id=conversation_id
+        )
+    assert not still_there, "a General conversation MUST be deletable by its own owner"
+    assert remaining == 0, f"its two turns MUST be gone; found {remaining}"
+
+
+async def test_read_and_rename_a_general_conversation_with_null_collection_succeed(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """The same NULL-collection trap, on the detail read and the rename.
+
+    Not named by a scenario, and written anyway: ``_GET_CONVERSATION_SQL`` and
+    ``_RENAME_CONVERSATION_SQL`` are two of the SIX identity predicates measured
+    to have ZERO coverage of the collection axis. Without this test the axis
+    could come back to either of them and every suite would stay green while a
+    General conversation became unreadable and unrenamable for its own owner —
+    the exact failure the delta is retiring, in two of its five shapes.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_general_conversation(
+            app_conn, owner_user_id=_OWNER_A, title="General, unnamed"
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="what is general mode?",
+        )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+
+    detail = client.get(_detail_path(conversation_id), headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["id"] == conversation_id
+    assert len(detail.json()["turns"]) == 1
+
+    renamed = client.patch(
+        _detail_path(conversation_id), json={"title": "General, renamed"}, headers=_BEARER
     )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["title"] == "General, renamed"
+
+
+async def test_read_and_rename_own_conversation_from_another_collection_path_succeed(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """The path's collection stops being an identity axis for the read and the rename too.
+
+    Companion to the NULL-collection test above and to the 204-from-another-path
+    delete: together they pin BOTH halves of the move for
+    ``_GET_CONVERSATION_SQL`` and ``_RENAME_CONVERSATION_SQL`` — a NULL
+    collection matches, and a DIFFERENT collection in the path does not block.
+    A single one of the two would leave half the axis unpinned.
+    """
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            project_id=_PROJECT_ID,
+            title="addressed from elsewhere",
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=_OWNER_A,
+            conversation_id=conversation_id,
+            turn_index=0,
+            question="q0",
+        )
+
+    client = client_factory(_claims(sub=_OWNER_A))
+    other_path = _detail_path(conversation_id, project_id=_OTHER_PROJECT_ID)
+
+    detail = client.get(other_path, headers=_BEARER)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["id"] == conversation_id
+
+    renamed = client.patch(other_path, json={"title": "renamed elsewhere"}, headers=_BEARER)
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["title"] == "renamed elsewhere"
 
 
 # ---------------------------------------------------------------------------

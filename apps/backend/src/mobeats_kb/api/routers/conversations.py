@@ -82,6 +82,24 @@ outside ``claims.project_ids`` is resolved before touching the database, and
 answering 404 there would leak whether projects of other organizations exist.
 Two different resources, two different answers, both deliberate.
 
+THE PATH'S COLLECTION AUTHORIZES THE ROUTE; IT DOES NOT IDENTIFY THE ROW (PR3c)
+-------------------------------------------------------------------------------
+Read the two paragraphs above together and the boundary is exact. The
+``project_id`` segment is still a real gate — membership in the caller's
+resolved set, 403 before any SQL — but it is NOT part of the WHERE clause that
+finds the conversation. Since PR3c the adapter identifies a conversation by
+``id`` alone, under the policy's ``org_id`` + ``owner_user_id``.
+
+Consequence, declared rather than discovered later: the owner may read, rename,
+continue and delete THEIR OWN conversation through the path of ANY collection
+they belong to. Accepted, because the resource is the caller's own and because a
+conversation in General mode has ``collection_id IS NULL`` — under the old pair
+it was unreachable by its own owner in every one of those five operations while
+creation kept working. The one place where the row's collection still decides
+something is ``POST .../share``, and there it is read from the SOURCE ROW and
+never from the path: see ``share_conversation`` for the sensitivity downgrade
+that substitution would open.
+
 A MALFORMED ``conversation_id`` IS 404 TOO — NEVER 500 AND NEVER 422
 -------------------------------------------------------------------
 Both path routes parse the id with ``uuid.UUID`` before touching the database and
@@ -353,7 +371,7 @@ async def get_conversation(
         conn = await session.connection()
         await set_tenant_guc(conn, claims)
         repo = PostgresConversationRepository(conn)
-        detail = await repo.get_own_detail(canonical_id, project_id, limit, before)
+        detail = await repo.get_own_detail(canonical_id, limit, before)
 
     if detail is None:
         raise HTTPException(404, detail=_NOT_FOUND)
@@ -409,7 +427,7 @@ async def rename_conversation(
         conn = await session.connection()
         await set_tenant_guc(conn, claims)
         repo = PostgresConversationRepository(conn)
-        summary = await repo.rename(canonical_id, project_id, body.title)
+        summary = await repo.rename(canonical_id, body.title)
 
     if summary is None:
         raise HTTPException(404, detail=_NOT_FOUND)
@@ -457,18 +475,28 @@ async def delete_conversation(
     ``PostgresConversationRepository.delete_own`` and its module docstring for
     the full reasoning:
 
-    1. ``SELECT ... FOR UPDATE`` on ``conversations``, filtered on ``id`` AND
-       ``project_id`` — the GATE. MUST match before anything destructive runs.
-       ``None`` here means unknown, already deleted, somebody else's, OR a
-       real ``conversation_id`` with the WRONG ``project_id``: that last case
-       is the data-loss bug this gate exists to make impossible, because
-       ``conversation_messages`` has no ``project_id`` column of its own to
-       filter a child delete by.
+    1. ``SELECT ... FOR UPDATE`` on ``conversations``, identifying the row by
+       ``id`` under the policy's two axes — the GATE. MUST match before
+       anything destructive runs. ``None`` means unknown, already deleted, or
+       somebody else's.
     2. Child delete on ``conversation_messages``, filtered by
-       ``conversation_id``.
-    3. Parent delete on ``conversations``, filtered on the same ``(id,
-       project_id)`` pair as the gate, ``RETURNING id::text`` — read back for
-       the reported id, never echoed from the caller's raw string (RISK-001).
+       ``conversation_id`` — the only column it has.
+    3. Parent delete on ``conversations``, carrying EXACTLY the gate's
+       predicate, ``RETURNING id::text`` — read back for the reported id, never
+       echoed from the caller's raw string (RISK-001).
+
+    THE ``project_id`` OF THE PATH IS NOT AN AXIS OF THIS DELETE (PR3c), and
+    that is declared, not overlooked. It still authorizes the ROUTE — a
+    collection outside ``claims.project_ids`` is a 403 resolved before any SQL
+    runs — but it does not participate in identifying the row, so the owner may
+    delete their own conversation through the path of any collection they belong
+    to. Accepted because the resource is the caller's own, and because it is the
+    only way a General conversation (``collection_id IS NULL``) is deletable at
+    all. What the gate really guarantees is that the two destructive statements
+    identify the SAME row: see
+    ``compuerta-de-identidad-con-for-update-antes-de-cualquier-statement-destructivo``
+    and the adapter's module docstring for why that symmetry — not a third axis
+    — is what prevents the D2 data loss.
 
     THE 404 IS RAISED **INSIDE** ``session.begin()`` — A DECLARED DEVIATION
     FROM THE OTHER THREE HANDLERS ABOVE, AND ONLY THIS ONE (design D5). The
@@ -516,7 +544,7 @@ async def delete_conversation(
         await set_tenant_guc(conn, claims)
         repo = PostgresConversationRepository(conn)
         try:
-            ref = await repo.delete_own(canonical_id, project_id)
+            ref = await repo.delete_own(canonical_id)
         except ConversationLockTimeoutError as exc:
             # RESI-001: the gate's row-lock wait is BOUNDED, so a delete queued
             # behind a slow holder fails fast instead of hanging on a pooled
@@ -559,6 +587,12 @@ async def _recipient_has_project_access(
     conn: AsyncConnection, *, org_id: str, project_id: str, recipient_user_id: str
 ) -> bool:
     """R11 (design §7 S3b): does ``recipient_user_id``'s EFFECTIVE grant set include ``project_id``?
+
+    ``project_id`` here is THE SOURCE ROW's ``collection_id``, resolved by
+    ``find_own_for_share`` — never the request path's. The caller enforces that;
+    this function only answers the question it is asked. See
+    ``share_conversation``'s docstring for the sensitivity downgrade that
+    passing the path would open.
 
     This is an AUTHORIZATION decision, not a form check — the FK
     ``(project_id, org_id)`` on ``conversations`` is satisfied by ANY project
@@ -683,12 +717,26 @@ async def share_conversation(
        preserved verbatim). See the port method's docstring for the full
        mechanism.
 
-    ``copy_ref is None`` after step 3 is expected UNREACHABLE: step 1 just
-    confirmed visibility inside this SAME open transaction, and no COMMIT has
-    happened since — nothing could have removed the row. Mapped to 404
-    anyway rather than a 500, for the same reason ``delete_own`` translates
-    an unreachable FK violation instead of letting it surface as a paged
-    error.
+    THE COLLECTION THAT GOVERNS BOTH STEPS 2 AND 3 IS THE SOURCE ROW'S, NEVER
+    THE PATH'S (PR3c), AND IT IS A SENSITIVITY BOUNDARY. While step 1 matched
+    the pair ``(id, collection_id)`` the path was FORCED to equal the row's
+    collection, so using ``project_id`` here was safe by accident. With identity
+    on ``id`` alone that coupling is gone: a sharer holding ``HIGH`` and ``LOW``
+    could ``POST /projects/LOW/conversations/{id-in-HIGH}/share`` to a recipient
+    who only holds ``LOW``, the check would pass against ``LOW``, and the copy
+    would land in ``LOW`` carrying ``HIGH``'s content — content from a
+    collection the recipient was never granted. Fixing only the DESTINATION
+    leaves the same hole with the opposite shape (recipient validated against
+    ``LOW``, copy created in ``HIGH``), so BOTH halves read
+    ``source.collection_id``, which is read exactly once.
+
+    A GENERAL CONVERSATION (``collection_id IS NULL``) IS REFUSED HERE, not
+    resolved by falling back to the path — that fallback IS the downgrade
+    above. Sharing a General conversation is governed by
+    ``conversation-sharing-area-level`` (area AND level must match exactly),
+    which is a capability this unit does not implement. Fail closed with the
+    same 403 as any other unverifiable recipient: a share whose authorization
+    cannot be evaluated MUST NOT be performed.
     """
     canonical_id = _canonical_conversation_id(conversation_id)
     async with sm() as session, session.begin():
@@ -696,26 +744,28 @@ async def share_conversation(
         await set_tenant_guc(conn, claims)  # the SHARER's GUC — phase 1 of the copy
         repo = PostgresConversationRepository(conn)
 
-        owns = await repo.find_own(canonical_id, project_id)
-        if owns is None:
+        source = await repo.find_own_for_share(canonical_id)
+        if source is None:
             raise HTTPException(404, detail=_NOT_FOUND)
+
+        if source.collection_id is None:
+            # General: no collection to verify the recipient against, and the
+            # path MUST NOT stand in for one. See the docstring above.
+            raise HTTPException(403, detail=_RECIPIENT_LACKS_ACCESS)
 
         if not await _recipient_has_project_access(
             conn,
             org_id=claims.org_id,
-            project_id=project_id,
+            project_id=source.collection_id,
             recipient_user_id=body.recipient_user_id,
         ):
             raise HTTPException(403, detail=_RECIPIENT_LACKS_ACCESS)
 
         copy_ref = await repo.share_as_copy(
-            conversation_id=canonical_id,
-            project_id=project_id,
+            source=source,
             org_id=claims.org_id,
             sharer_user_id=claims.sub,
             recipient_user_id=body.recipient_user_id,
         )
 
-    if copy_ref is None:
-        raise HTTPException(404, detail=_NOT_FOUND)
     return ShareConversationResponse(id=copy_ref.id)

@@ -121,9 +121,9 @@ class _RecordingRepo:
         self._insert_message_error = insert_message_error
         self.inserted_conversations: list[Any] = []
         self.inserted_messages: list[Any] = []
-        self.touched: list[tuple[str, str]] = []
+        self.touched: list[str] = []
 
-    async def find_own(self, conversation_id: str, project_id: str) -> ConversationRef | None:
+    async def find_own(self, conversation_id: str) -> ConversationRef | None:
         self.calls.append(_FIND_OWN)
         return self._find_own_result
 
@@ -139,9 +139,9 @@ class _RecordingRepo:
             raise self._insert_message_error
         return InsertedMessageRef(id=_DB_MESSAGE_ID, turn_index=7)
 
-    async def touch(self, conversation_id: str, project_id: str) -> bool:
+    async def touch(self, conversation_id: str) -> bool:
         self.calls.append(_TOUCH)
-        self.touched.append((conversation_id, project_id))
+        self.touched.append(conversation_id)
         return True
 
 
@@ -396,7 +396,11 @@ async def test_existing_conversation_resolves_first_and_touches_last() -> None:
         _TXN_EXIT_CLEAN,
     ], f"unexpected sequence: {calls}"
     assert _INSERT_CONVERSATION not in calls, "the conversation already existed"
-    assert repo.touched == [(_DB_CONVERSATION_ID, _PROJECT)]
+    # PR3c: `touch` identifies the row by id alone. Asserting the id it was
+    # given still matters — it MUST be the id the DATABASE returned, never the
+    # one the request carried (RISK-001), which is what `_DB_CONVERSATION_ID`
+    # differing from the request's id makes observable here.
+    assert repo.touched == [_DB_CONVERSATION_ID]
 
 
 @pytest.mark.asyncio

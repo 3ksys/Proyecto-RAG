@@ -375,7 +375,7 @@ async def test_owner_a_cannot_read_owner_b_conversation_or_messages_same_org(
             )
         ).fetchall()
         via_adapter = await PostgresConversationRepository(app_conn).get_own_detail(
-            conversation_id, PROJECT_A1, 50, None
+            conversation_id, 50, None
         )
 
     assert parent_rows == [], (
@@ -786,7 +786,7 @@ async def test_conversation_update_advances_updated_at_via_trigger(
     async with app_conn.begin():
         await set_tenant_guc(app_conn, _claims(ORG_A, OWNER_A, PROJECT_A1))
         summary = await PostgresConversationRepository(app_conn).rename(
-            conversation_id, PROJECT_A1, "after rename"
+            conversation_id, "after rename"
         )
 
     assert summary is not None
@@ -876,7 +876,7 @@ async def test_list_orders_by_activity_after_new_turn_on_older_conversation(
         await set_tenant_guc(app_conn, claims)
         repo = PostgresConversationRepository(app_conn)
         await repo.insert_message(_a_message(ORG_A, OWNER_A, conv_a))
-        touched = await repo.touch(conv_a, project)
+        touched = await repo.touch(conv_a)
     assert touched is True, "touch() must have matched the parent row"
 
     async with app_conn.begin():
@@ -927,7 +927,7 @@ async def test_persisted_turn_keeps_confidence_and_retrieval_agreement(
                 usage={"total_tokens": 42},
             )
         )
-        detail = await repo.get_own_detail(conversation_id, PROJECT_A1, 50, None)
+        detail = await repo.get_own_detail(conversation_id, 50, None)
 
     assert detail is not None
     assert len(detail.turns) == 1
@@ -966,7 +966,7 @@ async def test_persist_turn_with_null_answer_succeeds_and_is_readable(
                 retrieval_agreement=None,
             )
         )
-        detail = await repo.get_own_detail(conversation_id, PROJECT_A1, 50, None)
+        detail = await repo.get_own_detail(conversation_id, 50, None)
 
     assert inserted.turn_index == 0
     assert detail is not None

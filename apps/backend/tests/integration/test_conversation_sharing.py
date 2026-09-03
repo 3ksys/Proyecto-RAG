@@ -790,3 +790,253 @@ async def test_recipient_can_continue_shared_copy_without_affecting_original(
         "the recipient's follow-up MUST NOT add a turn to the original conversation — "
         f"expected 1 (the original's own seeded turn), got {original_message_count}"
     )
+
+
+async def _grant_on_a_private_level(
+    owner_conn: AsyncConnection, *, user_id: str, project_id: str, level_number: int = 2
+) -> None:
+    """Grant ``project_id`` on a Nivel created for THIS user alone.
+
+    ``_insert_collection_grant`` puts everybody it touches on the collection's
+    OWN Nivel 1, and a Nivel is shared: widening one person with
+    ``_grant_extra_collection`` then silently widens every other person on the
+    same Nivel. Measured the hard way — the first version of
+    ``test_share_from_a_lower_collection_path_does_not_downgrade_the_copy``
+    returned 201 because the recipient, who was supposed to hold only ``LOW``,
+    had inherited ``HIGH`` through the Nivel the sharer had been widened on. The
+    test would have reported a leak that the fixture, not the code, had created.
+
+    So when a test needs two people with DIFFERENT access, at least one of them
+    has to sit on their own Nivel. That is what this does.
+    """
+    area_id, _ = _PROJECT_SUBJECTS[project_id]
+    private_level_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :org, :a, :n)"
+        ),
+        {"id": private_level_id, "org": _ORG_ID, "a": area_id, "n": level_number},
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
+        {"lvl": private_level_id, "uid": user_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :org, 'level', :lvl, :area, :s) "
+            "ON CONFLICT DO NOTHING"
+        ),
+        {
+            "id": str(uuid.uuid4()),
+            "org": _ORG_ID,
+            "lvl": private_level_id,
+            "area": area_id,
+            "s": _SENSITIVITY,
+        },
+    )
+    await owner_conn.commit()
+
+
+async def _grant_extra_collection(
+    owner_conn: AsyncConnection, *, user_id: str, project_id: str
+) -> None:
+    """Add a SECOND collection to a user who already has one, without moving their Nivel.
+
+    ``_insert_collection_grant`` sets ``users.level_id``, so calling it twice
+    does not grant two collections — it MOVES the person to the second
+    collection's Nivel and silently drops the first. That would make a test
+    named "A has access to HIGH and to LOW" assert something else entirely.
+
+    A Nivel can hold access to several areas, so the honest way to widen a
+    subject is to add a ``level_area_access`` row for the EXTRA area onto the
+    Nivel the person already belongs to. That is what this does.
+    """
+    area_id, _ = _PROJECT_SUBJECTS[project_id]
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    level_id = (
+        await owner_conn.execute(
+            sa.text("SELECT level_id::text FROM users WHERE id = :uid"), {"uid": user_id}
+        )
+    ).scalar_one()
+    assert level_id is not None, (
+        f"user {user_id} has no Nivel yet; call _insert_collection_grant first"
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :org, 'level', :lvl, :area, :s) "
+            "ON CONFLICT DO NOTHING"
+        ),
+        {
+            "id": str(uuid.uuid4()),
+            "org": _ORG_ID,
+            "lvl": level_id,
+            "area": area_id,
+            "s": _SENSITIVITY,
+        },
+    )
+    await owner_conn.commit()
+
+
+async def _read_collection_id(
+    app_conn: AsyncConnection, *, owner_user_id: str, conversation_id: str
+) -> str | None:
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+        )
+        row = (
+            await app_conn.execute(
+                sa.text("SELECT collection_id::text FROM conversations WHERE id = :id"),
+                {"id": conversation_id},
+            )
+        ).first()
+    assert row is not None, f"expected a conversation row for id={conversation_id!r}"
+    return row[0]
+
+
+# ---------------------------------------------------------------------------
+# PR3c — the collection that governs a share comes from the SOURCE ROW
+# (spec §compartir-conversacion-copia-verificando-acceso-del-destinatario-a-la-collection)
+# ---------------------------------------------------------------------------
+
+
+async def test_share_from_a_lower_collection_path_does_not_downgrade_the_copy(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: compartir desde el path de una colección más baja no degrada la sensibilidad.
+
+    THE sensitivity boundary the identity-axis move opens, and the reason the
+    fix is TWO-sided. While the conversation was read by the pair
+    ``(id, collection_id)``, the path was FORCED to equal the row's collection,
+    so validating the recipient against the path was safe by accident. With
+    identity on ``id`` alone that coupling is gone: A holds ``HIGH`` and
+    ``LOW``, B holds only ``LOW``, and
+    ``POST /projects/LOW/conversations/{id-in-HIGH}/share`` would match by id,
+    check B against ``LOW``, and land HIGH's content in LOW. Content from a
+    collection B was never granted.
+
+    Writing only the DESTINATION from the source row does not close it: the
+    recipient would still be validated against ``LOW`` and the copy would be
+    created in ``HIGH``, which is the same leak with the opposite shape (B now
+    owning a HIGH row). Both halves MUST read the source row's collection, and
+    this test is red for either half alone.
+
+    Invisible to the whole suite before this test: the two pre-existing share
+    scenarios use a path that equals the row's collection, so they pass with the
+    correct implementation AND with the broken one.
+    """
+    high = await _insert_project(owner_conn, name="High sensitivity")
+    low = await _insert_project(owner_conn, name="Low sensitivity")
+    sharer = await _insert_user(owner_conn, email="sharer-downgrade@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-downgrade@example.com")
+
+    # A holds LOW (which authorizes the route) and HIGH; B holds LOW only.
+    # A sits on a Nivel of their OWN: widening a SHARED Nivel would widen B too,
+    # and the test would then be measuring its own fixture (it did, once — see
+    # `_grant_on_a_private_level`).
+    await _grant_on_a_private_level(owner_conn, user_id=sharer, project_id=low)
+    await _grant_extra_collection(owner_conn, user_id=sharer, project_id=high)
+    await _insert_collection_grant(owner_conn, user_id=recipient, project_id=low)
+
+    conversation_id = await _seed_conversation(
+        owner_conn, owner_user_id=sharer, project_id=high, title="Lives in HIGH"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="a HIGH question",
+    )
+
+    before_conversations = await _conversation_count_for_owner(app_conn, owner_user_id=recipient)
+    before_messages = await _message_count_for_owner(app_conn, owner_user_id=recipient)
+
+    client = client_factory(_claims(sub=sharer, project_ids=(low, high)))
+    resp = client.post(
+        _share_path(low, conversation_id),
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 403, (
+        "the recipient's access MUST be evaluated against the SOURCE ROW's collection "
+        f"(HIGH), not against the path (LOW); got {resp.status_code}: {resp.text}"
+    )
+
+    after_conversations = await _conversation_count_for_owner(app_conn, owner_user_id=recipient)
+    after_messages = await _message_count_for_owner(app_conn, owner_user_id=recipient)
+    assert after_conversations == before_conversations == 0, (
+        "a rejected share MUST NOT insert any conversation row for the recipient — "
+        f"before={before_conversations}, after={after_conversations}"
+    )
+    assert after_messages == before_messages == 0, (
+        "a rejected share MUST NOT insert any turn for the recipient — "
+        f"before={before_messages}, after={after_messages}"
+    )
+
+
+async def test_share_copy_takes_collection_id_from_the_source_row_not_the_path(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el collection_id de la copia sale de la fila origen, no del path.
+
+    The POSITIVE CONTROL of the downgrade test above, and it is not optional:
+    without it an implementation that answers 403 to every cross-path share
+    passes the negative case perfectly. Here the recipient DOES hold the source
+    row's collection, so the correct answer is 201 — and the assertion that
+    carries the weight is where the copy landed.
+    """
+    col_1 = await _insert_project(owner_conn, name="Source collection")
+    col_2 = await _insert_project(owner_conn, name="Path collection")
+    sharer = await _insert_user(owner_conn, email="sharer-source-row@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-source-row@example.com")
+
+    # Both hold col-1 and col-2, on SEPARATE Niveles. Identical access, granted
+    # independently: sharing one Nivel would make "B has access to col-1" true by
+    # accident of A's grant rather than by B's own.
+    await _grant_on_a_private_level(owner_conn, user_id=sharer, project_id=col_1)
+    await _grant_extra_collection(owner_conn, user_id=sharer, project_id=col_2)
+    await _insert_collection_grant(owner_conn, user_id=recipient, project_id=col_1)
+    await _grant_extra_collection(owner_conn, user_id=recipient, project_id=col_2)
+
+    conversation_id = await _seed_conversation(
+        owner_conn, owner_user_id=sharer, project_id=col_1, title="Lives in col-1"
+    )
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="q0",
+    )
+
+    client = client_factory(_claims(sub=sharer, project_ids=(col_1, col_2)))
+    resp = client.post(
+        _share_path(col_2, conversation_id),
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 201, resp.text
+    copy_id = resp.json()["id"]
+
+    copy_collection = await _read_collection_id(
+        app_conn, owner_user_id=recipient, conversation_id=copy_id
+    )
+    assert copy_collection == col_1, (
+        "the copy MUST be created in the SOURCE ROW's collection, never in the path's — "
+        f"expected {col_1}, got {copy_collection}"
+    )

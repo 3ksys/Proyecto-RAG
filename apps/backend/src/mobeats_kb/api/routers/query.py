@@ -316,7 +316,7 @@ async def query_knowledge_base(
                     conversation_id = str(new_conversation.id)
                     conversation_created = True
                 else:
-                    existing = await conversations.find_own(body.conversation_id, body.project_id)
+                    existing = await conversations.find_own(body.conversation_id)
                     if existing is None:
                         # 404, NEVER 403: "does not exist" and "belongs to somebody
                         # else" are indistinguishable through RLS, and a 403 would
@@ -427,7 +427,7 @@ async def query_knowledge_base(
                     # activity list never re-orders. A brand-new conversation was
                     # just inserted with `updated_at = now()`, so touching it would
                     # rewrite an identical value and leave nothing but a dead tuple.
-                    await conversations.touch(conversation_id, body.project_id)
+                    await conversations.touch(conversation_id)
             # --- 7: leaving session.begin() commits. ------------------------- #
 
         span.set_attribute("rag.retrieval_latency_ms", (time.perf_counter() - t0) * 1000)
