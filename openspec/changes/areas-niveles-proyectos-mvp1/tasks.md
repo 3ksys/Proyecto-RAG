@@ -669,3 +669,83 @@ de arranque, con la firma de funcionar.
       Re-tomar el backup por hash antes de cada ronda y verificar por hash tras revertir.
 - [ ] 7.4 Grep de cada nombre de test citado en los specs tocados contra el código, clasificando
       archivos y fixtures antes de reportar un número.
+
+### Fase 4c — PR3c, el eje de identidad de `conversations`
+
+**Estado: A y C BLOQUEADAS por un requirement normativo. 3.4 cerrada salvo su test de aceptación.**
+
+#### Lo que se midió, y por qué cambia la decisión
+
+Siete —no ocho— sentencias de `conversation_repository.py` llevan `collection_id` en el **predicado
+de identidad**: `_FIND_OWN_CONVERSATION_SQL`, `_TOUCH_CONVERSATION_SQL`, `_GET_CONVERSATION_SQL`,
+`_RENAME_CONVERSATION_SQL`, `_DELETE_GATE_SQL`, `_DELETE_CONVERSATION_SQL` y
+`_FIND_OWN_FOR_SHARE_SQL`. Las otras tres apariciones NO son identidad:
+`_INSERT_CONVERSATION_SQL` y `_INSERT_SHARED_CONVERSATION_SQL` **escriben** la columna de
+pertenencia, y `_LIST_CONVERSATIONS_SQL` la usa como **filtro del listado**, que es su propósito.
+
+**Mutación, un eje por mutante, revert verificado por hash en las siete rondas** (baseline
+`136 passed`, rc=0):
+
+| Sentencia | rc | tests rojos |
+|---|---|---|
+| `_FIND_OWN_CONVERSATION_SQL` | 0 | 0 — **sobrevive** |
+| `_TOUCH_CONVERSATION_SQL` | 0 | 0 — **sobrevive** |
+| `_GET_CONVERSATION_SQL` | 0 | 0 — **sobrevive** |
+| `_RENAME_CONVERSATION_SQL` | 0 | 0 — **sobrevive** |
+| `_DELETE_GATE_SQL` | 1 | 1 — `test_delete_with_wrong_project_id_destroys_nothing_and_returns_404` |
+| `_DELETE_CONVERSATION_SQL` | 0 | 0 — **sobrevive** (la compuerta de arriba lo rescata) |
+| `_FIND_OWN_FOR_SHARE_SQL` | 0 | 0 — **sobrevive** |
+
+**Seis de siete no tienen ninguna cobertura del eje de colección.** Mover el eje se embarcaría casi
+entero sin que nada se pusiera rojo. Y el único mutante que muere lo mata el test que verifica un
+MUST vivo.
+
+#### El bloqueo: tres MUSTs normativos, y uno lo MODIFICÓ este mismo cambio
+
+`design.md` Addendum 1 decide mover el eje de `(id, collection_id)` a `(id)`. Ningún delta autoriza
+esa decisión, y tres requirements vigentes la contradicen:
+
+1. `openspec/specs/conversation-endpoints/spec.md` §`compuerta-de-tres-ejes-con-for-update-antes-de-cualquier-statement-destructivo`
+   — la compuerta MUST filtrar `id`, `project_id` **y** los dos GUC. Su escenario
+   *"compuerta con project_id errado no destruye nada y responde 404"* es exactamente el mutante que
+   muere.
+2. El mismo archivo, §`borrado-duro-de-conversacion-propia-devuelve-204-y-elimina-sus-turnos` — el
+   borrado MUST ser *"acotado por compuerta de tres ejes"*.
+3. `specs/conversation-persistence/spec.md` §`el-eje-de-coleccion-no-lo-cubre-rls-y-la-tabla-hija-no-lo-tiene`
+   — **MODIFIED por ESTE cambio**, y dice literalmente: *"El eje de colección se cierra en la
+   compuerta del borrado, no en la política."*
+
+El razonamiento técnico del addendum es correcto —verificado: con el eje en `(id)` la compuerta
+igual matchea, los dos DELETE corren y el 204 es verdadero, así que el data-loss de D2 (destruir y
+contestar 404) **no reaparece**— pero corregir el código antes que el spec deja un MUST colgado, y
+ya van seis instancias de esa clase en este repo. **El desbloqueo es un delta de spec, que es fase
+`sdd-spec`, no `apply`.**
+
+#### Un defecto que introduce la prescripción del brief, y que ningún test vería
+
+El brief indica que `share_as_copy` "sigue escribiendo `collection_id`" — o sea el `project_id` del
+**path**. Bajo el eje viejo eso era seguro porque `find_own` forzaba path == colección de la fila.
+Sin ese acople:
+
+- el sharer tiene acceso a `HIGH` (donde vive la conversación) y a `LOW`;
+- el recipient solo a `LOW`;
+- `POST /projects/LOW/conversations/{id-en-HIGH}/share` → `find_own` matchea por `id`,
+  `_recipient_has_project_access` valida al recipient contra `LOW`, y la copia se crea en `LOW`
+  **con el contenido de `HIGH`**.
+
+Es una **degradación de sensibilidad**: contenido de una colección que el recipient nunca tuvo
+concedida. Cuando se implemente, el `collection_id` de la copia MUST leerse de la fila origen
+(agregando `collection_id` a la proyección de `_FIND_OWN_FOR_SHARE_SQL`), NUNCA del path.
+
+#### 3.4 — lo que quedó cerrado y lo que falta
+
+El guardrail D6 ya estaba generalizado a **cuatro** en el checkpoint `6b7f53b` (`_is_protected`
+incluye `_uses_require_scope`, con `test_require_scope_is_not_mistaken_for_require_by_the_guardrail`
+y `test_the_guardrail_accepts_require_scope_as_a_valid_authorization_decision`), y el docstring ya
+decía "las CUATRO". Lo que faltaba era una **cita colgada**: `rbac.py` afirmaba que el abuso del
+default General lo cubre `test_require_scope_routes_declare_a_scope_or_are_allowlisted`, y ese test
+**no existe**. Séptima instancia de la clase MUST/test-colgado.
+
+No se escribió porque no puede fallar: `require_scope()` tiene cero call sites hasta 3.5, así que
+recorrería un conjunto vacío. Se corrigió la prosa para que diga eso, y **la unidad 3.5 debe
+escribir el guardrail en el mismo commit que le dé a la factory su primer endpoint.**

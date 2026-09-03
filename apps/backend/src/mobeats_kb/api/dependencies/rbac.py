@@ -340,12 +340,22 @@ async def _resolve_conversation_scope(request: Request) -> ConversationScope:
     SIEMPRE corre —incluida la puerta del permiso nombrado—; lo unico que el
     default elige es cual de los dos scopes legales se autoriza.
 
-    LA GUARDA CONTRA EL ABUSO DE ESE DEFAULT vive en el guardrail
+    LA GUARDA CONTRA EL ABUSO DE ESE DEFAULT TODAVIA NO EXISTE, Y ESTE PARRAFO
+    LO DICE EN VEZ DE CITAR UN TEST QUE NO ESTA ESCRITO
+    ---------------------------------------------------------------------------
+    Lo que corresponde es un guardrail
     ``test_require_scope_routes_declare_a_scope_or_are_allowlisted``: una ruta
-    protegida por ``require_scope()`` que no declara scope tiene que estar en
-    una lista razonada, igual que ``_NO_AUTHORIZATION_DECISION``. Asi, poner un
-    endpoint de contenido en esta factory sin declarar su scope es un acto
-    visible y revisable, no una omision silenciosa.
+    protegida por ``require_scope()`` que no declara scope tendria que estar en
+    una lista razonada, igual que ``_NO_AUTHORIZATION_DECISION``, de modo que
+    poner un endpoint de contenido en esta factory sin declarar su scope sea un
+    acto visible y revisable en vez de una omision silenciosa.
+
+    NO se puede escribir hoy, y escribirlo igual seria peor que no tenerlo:
+    ``require_scope()`` tiene CERO call sites hasta la unidad 3.5, asi que el
+    test recorreria un conjunto vacio y pasaria sin poder fallar. Un guardrail
+    verde por vacuidad no protege nada y ademas afirma que si — la misma clase
+    de test que este repo ya midio tres veces. Lo DEBE escribir la unidad 3.5,
+    en el mismo commit que le da a esta factory su primer endpoint.
     """
     try:
         body = await request.json()
