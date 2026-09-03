@@ -123,6 +123,11 @@ _PROJECT_ACTIVITY_INDEX = "ix_conversations_project_activity"
 #: ``collection_id`` AND added a NEW, unrelated ``project_id`` — the personal
 #: grouper of the MVP1. Both names appear below on purpose: the old one is not
 #: a leftover, it is a different axis that happens to reuse the freed word.
+#: ``b5c6d7e8f9a0`` (PR2a) added ``scope_kind`` + ``area_id``: el eje de scope
+#: de la consulta (Area o General). ``scope_kind`` entra con DEFAULT 'general'
+#: y NO 'area' — con 'area' el CHECK ``conversations_scope_shape`` exige
+#: ``area_id NOT NULL`` y rechaza todo INSERT que no nombre las dos columnas,
+#: o sea el unico camino de creacion que existe hasta la unidad 3.5.
 _EXPECTED_COLUMNS = {
     "conversations": frozenset(
         {
@@ -135,6 +140,8 @@ _EXPECTED_COLUMNS = {
             "created_at",
             "updated_at",
             "shared_by_user_id",
+            "scope_kind",
+            "area_id",
         }
     ),
     "conversation_messages": frozenset(

@@ -1,6 +1,7 @@
 # Delta: conversation-persistence
 
-> **Cambio:** `areas-niveles-proyectos-mvp1`, PR1. **Este delta no estaba en el plan y es
+> **Cambio:** `areas-niveles-proyectos-mvp1`, PR1 **y PR2a** (la Migración 2 agrega el eje de
+> scope; ver los tres escenarios del final). **Este delta no estaba en el plan y es
 > obligatorio**: sin él, la Migración 1 deja un MUST vivo que es verificablemente falso, que sería
 > la **séptima** instancia de la clase MUST-colgado que `CLAUDE.md` lleva contando.
 >
@@ -203,3 +204,48 @@ todas las filas. Ningún camino de escritura MUST poblarla antes de que exista s
 - **THEN** el conjunto incluye **ambos** `collection_id` y `project_id`, y ninguna columna de
   borrado lógico
 - _Verificación pytest:_ `test_conversation_tables_have_no_soft_delete_column` — test EXISTENTE, **modificado** (su conjunto exacto declara los dos nombres)
+
+
+#### Scenario: el eje de scope de la consulta entra con default General
+
+Agregado en **PR2a** (Migración 2), no en PR1.
+
+- **GIVEN** las migraciones aplicadas
+- **WHEN** se enumeran las columnas de `conversations`
+- **THEN** el conjunto incluye también `scope_kind` y `area_id`
+- **AND** `scope_kind` tiene `DEFAULT 'general'` y un CHECK `IN ('area','general')`
+- **AND** `conversations_scope_shape` exige `area_id NOT NULL` cuando `scope_kind = 'area'`, y
+  `area_id IS NULL` cuando es `'general'`
+- **AND** `area_id` lleva FK **compuesta** `(area_id, org_id) → areas(id, org_id)`
+- _Verificación pytest:_ `test_conversation_tables_have_no_soft_delete_column` (conjunto exacto de
+  columnas, test EXISTENTE modificado) y `test_conversations_scope_shape_ties_area_id_to_scope_kind`
+  — **creado** en `tests/integration/test_mvp1_access_model.py`
+
+#### Scenario: una conversación creada sin declarar scope nace General
+
+El default es `'general'` y **no** `'area'` como escribe `design.md`. Con `'area'`, el CHECK de
+forma exige `area_id NOT NULL` y rechaza todo INSERT que no nombre las dos columnas nuevas — o sea
+el único camino de creación que existe hasta la unidad 3.5, tanto en producción
+(`conversation_repository.py`) como en 56 tests de integración. Medido: esa versión de la migración
+los puso a los 56 en rojo.
+
+`'general'` es además la dirección segura de forma permanente: una conversación cuyo scope nadie
+declaró MUST NOT reclamar en silencio un área que no tiene. En General el conjunto puede ser vacío
+y eso degrada a 0 chunks sin error, que es lo que `general-query-scope` fija.
+
+- **GIVEN** las migraciones aplicadas
+- **WHEN** se inserta una conversación sin nombrar `scope_kind` ni `area_id`
+- **THEN** la fila queda con `scope_kind = 'general'` y `area_id IS NULL`
+- **AND** el INSERT no es rechazado
+- _Verificación pytest:_ `test_a_conversation_created_without_declaring_a_scope_defaults_to_general`
+  — **creado**
+
+#### Scenario: las conversaciones anteriores al cambio quedan General, no Área
+
+- **GIVEN** conversaciones existentes antes de la Migración 2
+- **WHEN** se aplica la migración
+- **THEN** todas quedan con `scope_kind = 'general'`
+- **AND** la migración no falla por el CHECK de forma
+- _Verificación pytest:_ `test_mvp1_migration_downgrade_removes_everything_and_upgrade_restores`
+  ejercita el par `downgrade`/`upgrade head` sobre una base con datos; el backfill corre en el
+  `upgrade`. **A crear** un escenario propio con filas preexistentes si PR3 no lo cubre antes.
