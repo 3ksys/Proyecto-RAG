@@ -2,25 +2,53 @@
  * UsersTable.test.tsx — Strict TDD (RED first).
  *
  * Figma migration ledger D.1 ("usuarios - page", frame 943:23503). Wraps the
- * Figma table header (Nombre/Email/Rol/Estado — verified column mapping, see
+ * Figma table header (Nombre/Email/Acceso/Estado — verified column mapping, see
  * UserTableRow.tsx) around one `UserTableRow` per user, using the
  * `components/ui/table` primitive (reused unchanged from ledger batch C).
  *
  * CORRECTION (identity-authz-and-areas, task 5.9): `name` -> `display_name`,
  * `responsible` dropped (see UserTableRow.test.tsx for why).
+ *
+ * PR3b: la columna "Rol" es ahora "Acceso" — el SUJETO. El enum se retiro y
+ * `UserManagementItem` dejo de emitir `role`, asi que el encabezado nombraba una
+ * columna cuyo contenido era `undefined` (celda vacia).
  */
 
 import { describe, it, expect } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import { UsersTable } from "@/components/molecules/UsersTable";
 import type { UserRecord } from "@/types/users";
+import type { UserSubject } from "@/types/api";
+
+const EMPTY_SUBJECT: UserSubject = {
+  is_admin: false,
+  area_id: null,
+  area_name: null,
+  subarea_id: null,
+  subarea_name: null,
+  level_id: null,
+  level_number: null,
+  level_alias: null,
+};
+
+const ADMIN_SUBJECT: UserSubject = { ...EMPTY_SUBJECT, is_admin: true };
+
+function memberSubject(areaId: string, areaName: string): UserSubject {
+  return {
+    ...EMPTY_SUBJECT,
+    area_id: areaId,
+    area_name: areaName,
+    level_id: `${areaId}-level-2`,
+    level_number: 2,
+  };
+}
 
 function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
   return {
     id: "user-1",
     display_name: "Sofía Ramírez",
     email: "sofia.ramirez@tekiio.com",
-    role: "org_admin",
+    subject: ADMIN_SUBJECT,
     status: "active",
     ...overrides,
   };
@@ -35,7 +63,7 @@ describe("UsersTable — header (verified Figma column mapping)", () => {
       .getAllByRole("columnheader")
       .map((cell) => cell.textContent);
 
-    expect(headers).toEqual(["Nombre", "Email", "Rol", "Estado", "Acciones"]);
+    expect(headers).toEqual(["Nombre", "Email", "Acceso", "Estado", "Acciones"]);
   });
 });
 

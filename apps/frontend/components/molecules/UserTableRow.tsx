@@ -14,17 +14,29 @@
  *   ------------------  -------------------------------------------
  *   Nombre (flex-1)     user name
  *   Email  (flex-1)     user email
- *   Rol    (flex-1)     PLAIN TEXT — no chip wrapper (verified: the row's
- *                        role cell is a bare `<p>`, unlike Sincronización's
+ *   Acceso (flex-1)     PLAIN TEXT — no chip wrapper (verified: the row's
+ *                        third cell is a bare `<p>`, unlike Sincronización's
  *                        two `Badge`-wrapped chips on the sources table)
  *   Estado (w-300)      UserStatusPill (ledger D.2)
  *   (blank, w-64)       Icon button — arrow_forward
  *
- * "Rol" — uses the 5-role IMPLEMENTED vocabulary (`ROLE_LABELS`,
- * `lib/auth/roleLabel.ts`, additive-exported for this exact reuse), NOT the
- * design's 7 role names — see `types/users.ts`'s module docstring for why:
- * rendering a role the authorization layer cannot represent would be a UI
- * promise the system cannot keep.
+ * PR3b — LA COLUMNA "ROL" MUERE Y LA REEMPLAZA EL SUJETO
+ * -------------------------------------------------------
+ * Renderizaba `ROLE_LABELS[user.role]`, y `role` es un campo que
+ * `UserManagementItem` dejó de emitir en PR2b: la expresión era
+ * `ROLE_LABELS[undefined]` → `undefined`, que React dibuja como **celda
+ * vacía**. Degradaba en silencio, y el silencio ES el defecto: un usuario sin
+ * sujeto es el estado normal de un alta self-service, así que la celda en
+ * blanco era exactamente el caso que había que ver.
+ *
+ * Tres señales para ese estado y ninguna redundante: el TEXTO ("Sin asignar",
+ * nunca una cadena vacía), el ESTADO estructural (`data-subject-state`, que no
+ * depende de la copia y es lo que un test puede aseverar sin acoplarse al
+ * texto) y el MOTIVO (`title`, qué le falta y para qué).
+ *
+ * El encabezado dice "Acceso" y no "Sujeto": "sujeto" es vocabulario del
+ * modelo, y lo que la columna responde para las tres formas —Administrador,
+ * Área+Nivel, o nada todavía— es a qué tiene acceso esta persona.
  *
  * arrow_forward action — ALWAYS disabled. No user-detail screen exists in
  * this section's Figma frames (verified: only "usuarios - page" and the two
@@ -40,7 +52,11 @@
  */
 
 import { ArrowRight } from "lucide-react";
-import { ROLE_LABELS } from "@/lib/auth/roleLabel";
+import {
+  UNASSIGNED_SUBJECT_HINT,
+  subjectLabel,
+  subjectState,
+} from "@/lib/users/userSubject";
 import { UserStatusPill } from "@/components/molecules/UserStatusPill";
 import type { UserRecord } from "@/types/users";
 
@@ -54,6 +70,9 @@ export interface UserTableRowProps {
  * mapping and the arrow_forward action's always-disabled contract.
  */
 export function UserTableRow({ user }: UserTableRowProps) {
+  const state = subjectState(user.subject);
+  const unassigned = state === "unassigned";
+
   return (
     <tr data-testid="user-table-row" data-user-id={user.id}>
       {/* Nombre */}
@@ -66,12 +85,18 @@ export function UserTableRow({ user }: UserTableRowProps) {
         {user.email}
       </td>
 
-      {/* Rol — plain text, no chip (see module docstring's column mapping). */}
+      {/* Acceso — el SUJETO, texto plano sin chip (ver el mapeo de columnas). */}
       <td
-        className="border-b border-muted p-4 align-top text-sm text-foreground"
-        data-testid="user-table-row-role"
+        className={
+          unassigned
+            ? "border-b border-muted p-4 align-top text-sm italic text-muted-foreground"
+            : "border-b border-muted p-4 align-top text-sm text-foreground"
+        }
+        data-testid="user-table-row-subject"
+        data-subject-state={state}
+        title={unassigned ? UNASSIGNED_SUBJECT_HINT : undefined}
       >
-        {ROLE_LABELS[user.role]}
+        {subjectLabel(user.subject)}
       </td>
 
       {/* Estado — UserStatusPill (ledger D.2). */}

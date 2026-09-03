@@ -7,7 +7,9 @@ import { Spinner } from "@/components/atoms/Spinner";
 import { UsersFilterBar } from "@/components/molecules/UsersFilterBar";
 import { NewUserModal } from "@/components/organisms/NewUserModal";
 import { UsersTableSection } from "@/components/molecules/UsersTableSection";
-import type { CreateUserFormInput, UserRole } from "@/types/users";
+import { subjectFilterOptions } from "@/lib/users/userSubject";
+import type { SubjectFilterValue } from "@/lib/users/userSubject";
+import type { CreateUserFormInput } from "@/types/users";
 
 /**
  * Users management page — Figma migration ledger D.1 ("usuarios - page",
@@ -78,13 +80,20 @@ export default function UsersPage() {
   const { data: users, isLoading, isError, error } = useUsers();
   const createUserMutation = useCreateUser();
 
-  const [roleFilter, setRoleFilter] = useState<UserRole | "all">("all");
+  const [subjectFilter, setSubjectFilter] = useState<SubjectFilterValue>("all");
   const [page, setPage] = useState(1);
   const [newUserOpen, setNewUserOpen] = useState(false);
   const [pageSize, setPageSize] = useState(10);
 
-  function handleRoleFilterChange(value: UserRole | "all") {
-    setRoleFilter(value);
+  // Las opciones se DERIVAN de las filas cargadas, y para filtrar es correcto:
+  // solo se puede filtrar lo que se cargo. Las opciones ASIGNABLES del alta NO
+  // pueden derivarse igual —salen de `GET /areas`—: derivadas de la lista, la
+  // primera persona de un Area no seria creable nunca y un Area nueva seria
+  // invisible. Las dos derivaciones se ven iguales y solo una es valida.
+  const subjectOptions = subjectFilterOptions(users ?? []);
+
+  function handleSubjectFilterChange(value: SubjectFilterValue) {
+    setSubjectFilter(value);
     setPage(1);
   }
 
@@ -131,8 +140,9 @@ export default function UsersPage() {
       </div>
 
       <UsersFilterBar
-        roleFilter={roleFilter}
-        onRoleFilterChange={handleRoleFilterChange}
+        subjectFilter={subjectFilter}
+        subjectOptions={subjectOptions}
+        onSubjectFilterChange={handleSubjectFilterChange}
         onNewUser={() => setNewUserOpen(true)}
       />
 
@@ -154,7 +164,7 @@ export default function UsersPage() {
       {!isLoading && !isError && (
         <UsersTableSection
           users={users ?? []}
-          roleFilter={roleFilter}
+          subjectFilter={subjectFilter}
           page={page}
           pageSize={pageSize}
           onPageChange={setPage}

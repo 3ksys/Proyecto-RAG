@@ -1,7 +1,7 @@
 /**
  * UsersTableSection.test.tsx — Strict TDD (RED first).
  *
- * Figma migration ledger D.1. Pure molecule: applies the "Rol" filter
+ * Figma migration ledger D.1. Pure molecule: applies the "Acceso" filter
  * (`lib/users/usersFilter.ts`) and client-side pagination (`lib/pagination.ts`,
  * reused unchanged from ledger batch C) to the RAW `users` list the real
  * `useUsers()` hook supplies, then renders `UsersTable` + `TablePagination`
@@ -17,6 +17,30 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UsersTableSection } from "@/components/molecules/UsersTableSection";
 import type { UserRecord } from "@/types/users";
+import type { UserSubject } from "@/types/api";
+
+const EMPTY_SUBJECT: UserSubject = {
+  is_admin: false,
+  area_id: null,
+  area_name: null,
+  subarea_id: null,
+  subarea_name: null,
+  level_id: null,
+  level_number: null,
+  level_alias: null,
+};
+
+const ADMIN_SUBJECT: UserSubject = { ...EMPTY_SUBJECT, is_admin: true };
+
+function memberSubject(areaId: string, areaName: string): UserSubject {
+  return {
+    ...EMPTY_SUBJECT,
+    area_id: areaId,
+    area_name: areaName,
+    level_id: `${areaId}-level-2`,
+    level_number: 2,
+  };
+}
 
 function buildUsers(
   count: number,
@@ -26,7 +50,7 @@ function buildUsers(
     id: `user-${i + 1}`,
     display_name: `Usuario ${i + 1}`,
     email: `usuario${i + 1}@tekiio.com`,
-    role: "viewer",
+    subject: memberSubject("a-tech", "Tecnología"),
     status: "active",
     ...overrides(i),
   }));
@@ -35,7 +59,7 @@ function buildUsers(
 function renderSection(overrides: Partial<Parameters<typeof UsersTableSection>[0]> = {}) {
   const props = {
     users: buildUsers(10),
-    roleFilter: "all" as const,
+    subjectFilter: "all" as const,
     page: 1,
     pageSize: 4,
     onPageChange: vi.fn(),
@@ -92,10 +116,12 @@ describe("UsersTableSection — pagination over the raw list", () => {
   });
 });
 
-describe("UsersTableSection — filtering (Rol) applied before pagination", () => {
-  it("test_users_table_section_filters_by_role_then_paginates_the_filtered_set", () => {
-    const users = buildUsers(10, (i) => (i === 6 ? { role: "qa" } : { role: "viewer" }));
-    renderSection({ users, roleFilter: "qa", page: 1, pageSize: 4 });
+describe("UsersTableSection — filtering (Acceso) applied before pagination", () => {
+  it("test_users_table_section_filters_by_subject_then_paginates_the_filtered_set", () => {
+    const users = buildUsers(10, (i) =>
+      i === 6 ? { subject: memberSubject("a-mkt", "Marketing") } : {}
+    );
+    renderSection({ users, subjectFilter: "area:a-mkt", page: 1, pageSize: 4 });
 
     expect(screen.getAllByTestId("user-table-row")).toHaveLength(1);
     expect(screen.getByText("Usuario 7")).toBeInTheDocument();
@@ -103,16 +129,23 @@ describe("UsersTableSection — filtering (Rol) applied before pagination", () =
   });
 
   it("test_users_table_section_empty_variant_when_the_filter_matches_nothing", () => {
-    const users = buildUsers(10, () => ({ role: "viewer" }));
-    renderSection({ users, roleFilter: "org_admin" });
+    renderSection({ users: buildUsers(10), subjectFilter: "area:a-mkt" });
 
     expect(screen.getByTestId("users-table-empty-row")).toBeInTheDocument();
     expect(screen.getByText("0 - 0 de 0")).toBeInTheDocument();
   });
 
+  it("test_users_table_section_filters_the_users_without_a_subject: la lista de trabajo del administrador", () => {
+    const users = buildUsers(10, (i) => (i < 3 ? { subject: EMPTY_SUBJECT } : {}));
+    renderSection({ users, subjectFilter: "unassigned", page: 1, pageSize: 4 });
+
+    expect(screen.getAllByTestId("user-table-row")).toHaveLength(3);
+    expect(screen.getByText("1 - 3 de 3")).toBeInTheDocument();
+  });
+
   it("test_users_table_section_clamps_the_page_when_a_filter_shrinks_the_total_below_the_current_page: page 3 of an unfiltered 10 becomes page 1 once only 2 rows match", () => {
-    const users = buildUsers(10, (i) => (i < 2 ? { role: "qa" } : { role: "viewer" }));
-    renderSection({ users, roleFilter: "qa", page: 3, pageSize: 4 });
+    const users = buildUsers(10, (i) => (i < 2 ? { subject: ADMIN_SUBJECT } : {}));
+    renderSection({ users, subjectFilter: "admin", page: 3, pageSize: 4 });
 
     expect(screen.getAllByTestId("user-table-row")).toHaveLength(2);
     expect(screen.getByText("1 - 2 de 2")).toBeInTheDocument();

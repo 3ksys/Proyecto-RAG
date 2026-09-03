@@ -28,7 +28,31 @@ vi.mock("@/lib/api/useCreateUser", () => ({ useCreateUser: vi.fn() }));
 import UsersPage from "@/app/(app)/users/page";
 import { useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
+import type { UserSubject } from "@/types/api";
 import type { UserRecord } from "@/types/users";
+
+const EMPTY_SUBJECT: UserSubject = {
+  is_admin: false,
+  area_id: null,
+  area_name: null,
+  subarea_id: null,
+  subarea_name: null,
+  level_id: null,
+  level_number: null,
+  level_alias: null,
+};
+
+const ADMIN_SUBJECT: UserSubject = { ...EMPTY_SUBJECT, is_admin: true };
+
+function memberSubject(areaId: string, areaName: string): UserSubject {
+  return {
+    ...EMPTY_SUBJECT,
+    area_id: areaId,
+    area_name: areaName,
+    level_id: `${areaId}-level-2`,
+    level_number: 2,
+  };
+}
 
 const mockUseUsers = vi.mocked(useUsers);
 const mockUseCreateUser = vi.mocked(useCreateUser);
@@ -39,28 +63,30 @@ function buildUsers(): UserRecord[] {
       id: "user-1",
       display_name: "Sofía Ramírez",
       email: "sofia.ramirez@tekiio.com",
-      role: "org_admin",
+      subject: ADMIN_SUBJECT,
       status: "active",
     },
     {
       id: "user-2",
       display_name: "Martín Gómez",
       email: "martin.gomez@tekiio.com",
-      role: "project_manager",
+      subject: memberSubject("a-tech", "Tecnología"),
       status: "active",
     },
     {
       id: "user-3",
       display_name: "Lucía Fernández",
       email: "lucia.fernandez@tekiio.com",
-      role: "analyst",
+      subject: memberSubject("a-mkt", "Marketing"),
       status: "inactive",
     },
     {
+      // Sin sujeto: el estado NORMAL de un alta self-service, y el que la
+      // pantalla dibujaba en blanco antes de PR3b.
       id: "user-4",
       display_name: "Camila Sosa",
       email: "camila.sosa@tekiio.com",
-      role: "qa",
+      subject: EMPTY_SUBJECT,
       status: "pending",
     },
   ];
@@ -100,7 +126,10 @@ describe("UsersPage — composition", () => {
   it("test_users_page_renders_the_filter_bar_and_an_enabled_nuevo_usuario_button", async () => {
     render(<UsersPage />);
 
-    expect(screen.getByLabelText("Rol")).toBeInTheDocument();
+    expect(screen.getByLabelText("Acceso")).toBeInTheDocument();
+    // El enum se retiro: un filtro "Rol" sobre `UserRecord.role` devolvia cero
+    // filas en cada una de sus cinco opciones.
+    expect(screen.queryByLabelText("Rol")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Responsable")).not.toBeInTheDocument();
 
     const button = screen.getByRole("button", { name: "Nuevo usuario" });
@@ -122,16 +151,62 @@ describe("UsersPage — composition", () => {
     }
   });
 
-  it("test_users_page_filtering_by_role_narrows_the_table", async () => {
+  it("test_users_page_filtering_by_subject_narrows_the_table", async () => {
     const user = userEvent.setup();
     const users = buildUsers();
     setupMocks({ users });
     render(<UsersPage />);
 
-    await user.selectOptions(screen.getByLabelText("Rol"), "org_admin");
+    await user.selectOptions(screen.getByLabelText("Acceso"), "area:a-tech");
 
-    const expectedCount = users.filter((u) => u.role === "org_admin").length;
+    const expectedCount = users.filter((u) => u.subject.area_id === "a-tech").length;
     expect(screen.getAllByTestId("user-table-row")).toHaveLength(expectedCount);
+  });
+
+  it("test_users_page_offers_only_the_options_the_loaded_rows_support", async () => {
+    // Las opciones se DERIVAN de las filas cargadas. Ofrecer un Área que
+    // ninguna fila tiene sería un filtro que no puede devolver nada, y se
+    // leería como "no hay nadie ahí" en vez de "eso no cargó".
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    const options = Array.from(
+      screen.getByLabelText("Acceso").querySelectorAll("option")
+    ).map((o) => o.textContent);
+    expect(options).toEqual([
+      "Todos",
+      "Administrador",
+      "Sin asignar",
+      "Marketing",
+      "Tecnología",
+    ]);
+  });
+
+  it("test_users_page_filtering_by_sin_asignar_lists_the_users_without_access", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    await user.selectOptions(screen.getByLabelText("Acceso"), "unassigned");
+
+    const rows = screen.getAllByTestId("user-table-row");
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toHaveAttribute("data-user-id", "user-4");
+  });
+
+  it("test_users_page_never_renders_an_empty_access_cell: el defecto exacto de PR2b", () => {
+    // La fila `user-4` no tiene sujeto. Antes de PR3b su celda de "Rol" era
+    // `ROLE_LABELS[undefined]`, o sea vacía, y nadie podía saber que a esa
+    // persona le faltaba acceso.
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    const cells = screen.getAllByTestId("user-table-row-subject");
+    expect(cells).toHaveLength(4);
+    for (const cell of cells) {
+      expect(cell.textContent?.trim()).not.toBe("");
+      expect(cell.textContent).not.toContain("undefined");
+    }
   });
 
   it("test_users_page_renders_every_status_variant_present_in_the_fetched_data", () => {

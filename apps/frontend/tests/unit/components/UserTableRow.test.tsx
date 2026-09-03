@@ -1,31 +1,60 @@
 /**
  * UserTableRow.test.tsx — Strict TDD (RED first).
  *
- * Figma migration ledger D.1 ("usuarios - page", frame 943:23503). Renders one
- * row of the "Usuarios" table: Nombre / Email / Rol (plain text, NOT a chip —
- * verified against the Figma row markup) / Estado (UserStatusPill) / an
- * always-disabled arrow_forward action (no user-detail route exists in this
- * section's frames — see module docstring for why disabled was chosen over a
- * no-op).
+ * Una fila de la tabla "Usuarios": Nombre / Email / **Acceso** (el SUJETO, texto
+ * plano sin chip — verificado contra el markup de la fila de Figma) / Estado
+ * (`UserStatusPill`) / la acción de la última columna.
  *
- * CORRECTION (identity-authz-and-areas, task 5.9): `name` -> `display_name`
- * (matches the real `GET /users` field exactly, `UserManagementRow`), and
- * `responsible` is dropped (no such field exists on the backend).
+ * PR3b: LA COLUMNA DE ROL MURIÓ Y LA REEMPLAZA EL SUJETO
+ * -------------------------------------------------------
+ * La versión anterior renderizaba `ROLE_LABELS[user.role]`, y `role` es un campo
+ * que `UserManagementItem` dejó de emitir en PR2b: la expresión era
+ * `ROLE_LABELS[undefined]` → `undefined`, que React dibuja como **celda vacía**.
+ * Degradaba en silencio, y el silencio es el defecto: un usuario sin sujeto es
+ * el estado normal de un alta self-service, así que la celda en blanco era
+ * exactamente el caso que había que ver.
+ *
+ * "Acceso" y no "Sujeto" como encabezado: "sujeto" es vocabulario del modelo, y
+ * lo que la columna responde para las tres formas —Administrador, Área+Nivel, o
+ * nada todavía— es a qué tiene acceso esta persona.
  */
 
 import { describe, it, expect } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UserTableRow } from "@/components/molecules/UserTableRow";
+import type { UserSubject } from "@/types/api";
 import type { UserRecord } from "@/types/users";
+
+const EMPTY_SUBJECT: UserSubject = {
+  is_admin: false,
+  area_id: null,
+  area_name: null,
+  subarea_id: null,
+  subarea_name: null,
+  level_id: null,
+  level_number: null,
+  level_alias: null,
+};
+
+function memberSubject(overrides: Partial<UserSubject> = {}): UserSubject {
+  return {
+    ...EMPTY_SUBJECT,
+    area_id: "area-tech",
+    area_name: "Tecnología",
+    level_id: "level-2",
+    level_number: 2,
+    ...overrides,
+  };
+}
 
 function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
   return {
     id: "user-1",
     display_name: "Sofía Ramírez",
     email: "sofia.ramirez@tekiio.com",
-    role: "org_admin",
     status: "active",
+    subject: EMPTY_SUBJECT,
     ...overrides,
   };
 }
@@ -51,27 +80,68 @@ describe("UserTableRow", () => {
     expect(screen.getByText("lucia.fernandez@tekiio.com")).toBeInTheDocument();
   });
 
-  it("test_user_table_row_renders_the_role_as_plain_text_not_a_badge: verified against the Figma row markup, the role cell has no chip wrapper", () => {
-    renderRow(buildUser({ role: "qa" }));
+  it("test_user_table_row_renders_the_subject_as_plain_text_not_a_badge: verified against the Figma row markup", () => {
+    renderRow(buildUser({ subject: memberSubject({ level_alias: "Jefatura" }) }));
 
-    const roleCell = screen.getByTestId("user-table-row-role");
-    expect(roleCell).toHaveTextContent("QA");
-    expect(roleCell.querySelector('[data-testid^="status-badge"]')).toBeNull();
+    const cell = screen.getByTestId("user-table-row-subject");
+    expect(cell).toHaveTextContent("Tecnología — Jefatura");
+    expect(cell.querySelector('[data-testid^="status-badge"]')).toBeNull();
   });
 
-  // Scenario: cada uno de los 5 roles implementados se etiqueta correctamente, mas el
-  // caso real "sin rol org" que GET /users puede devolver (task 5.9).
-  // _Verificación vitest:_ test_user_table_row_renders_every_implemented_role_label
-  it.each<[UserRecord["role"], string]>([
-    ["org_admin", "Administrador"],
-    ["project_manager", "Gerente de proyecto"],
-    ["analyst", "Analista"],
-    ["qa", "QA"],
-    ["viewer", "Lector"],
-    ["none", "Sin rol"],
-  ])("test_user_table_row_renders_every_implemented_role_label: %s -> %s", (role, label) => {
-    renderRow(buildUser({ role }));
-    expect(screen.getByTestId("user-table-row-role")).toHaveTextContent(label);
+  it("test_user_table_row_labels_an_administrator_as_administrador", () => {
+    renderRow(buildUser({ subject: { ...EMPTY_SUBJECT, is_admin: true } }));
+
+    const cell = screen.getByTestId("user-table-row-subject");
+    expect(cell).toHaveTextContent("Administrador");
+    expect(cell).toHaveAttribute("data-subject-state", "admin");
+  });
+
+  it("test_user_table_row_falls_back_to_the_level_number_without_an_alias", () => {
+    renderRow(buildUser({ subject: memberSubject({ level_number: 3, level_alias: null }) }));
+    expect(screen.getByTestId("user-table-row-subject")).toHaveTextContent(
+      "Tecnología — Nivel 3"
+    );
+  });
+
+  // ---------------------------------------------------------------------------
+  // El caso que la celda vacía escondía. Tres aserciones distintas y ninguna
+  // redundante: el TEXTO (nadie ve un `undefined`), el ESTADO estructural (una
+  // señal que no depende de la copia) y el MOTIVO (por qué le falta acceso).
+  // ---------------------------------------------------------------------------
+
+  it("test_user_table_row_shows_an_explicit_signal_for_a_user_without_a_subject", () => {
+    renderRow(buildUser({ subject: EMPTY_SUBJECT }));
+
+    const cell = screen.getByTestId("user-table-row-subject");
+    expect(cell).toHaveTextContent("Sin asignar");
+    expect(cell).toHaveAttribute("data-subject-state", "unassigned");
+  });
+
+  it("test_user_table_row_never_renders_an_empty_subject_cell: el defecto exacto de PR2b", () => {
+    // La aserción es sobre el TEXTO RENDERIZADO, no sobre el dato: la versión
+    // anterior tenía el dato (un `undefined`) y renderizaba nada. Un `textContent`
+    // vacío es lo único que distingue los dos casos.
+    renderRow(buildUser({ subject: EMPTY_SUBJECT }));
+    const cell = screen.getByTestId("user-table-row-subject");
+    expect(cell.textContent?.trim()).not.toBe("");
+    expect(cell.textContent).not.toContain("undefined");
+  });
+
+  it("test_user_table_row_explains_why_a_user_without_a_subject_has_no_access", () => {
+    renderRow(buildUser({ subject: EMPTY_SUBJECT }));
+    expect(screen.getByTestId("user-table-row-subject")).toHaveAccessibleDescription(
+      /sin acceso/i
+    );
+  });
+
+  it("test_user_table_row_marks_an_assigned_member_as_such: la señal distingue, no decora", () => {
+    // Sin este control, `data-subject-state="unassigned"` constante haría verde
+    // al test de arriba sin distinguir nada.
+    renderRow(buildUser({ subject: memberSubject() }));
+    expect(screen.getByTestId("user-table-row-subject")).toHaveAttribute(
+      "data-subject-state",
+      "member"
+    );
   });
 
   it("test_user_table_row_renders_the_status_pill_for_every_variant", () => {
@@ -93,8 +163,8 @@ describe("UserTableRow", () => {
   });
 
   // ---------------------------------------------------------------------------
-  // Scenario: la accion arrow_forward no tiene destino y se renderiza deshabilitada
-  // _Verificación vitest:_ test_user_table_row_detail_action_is_always_disabled
+  // La acción de la última columna sigue sin destino en esta unidad: la
+  // asignación se cablea en 3b.4, con `PATCH /users/{id}`.
   // ---------------------------------------------------------------------------
 
   it("test_user_table_row_detail_action_is_always_disabled: no user-detail route exists in this section's frames", () => {

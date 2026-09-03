@@ -3,7 +3,7 @@
  *
  * Figma migration ledger D.1 ("usuarios - page"). The glue between "every
  * fetched user" (what `useUsers()` supplies) and "the current page of
- * filtered rows" a real `<table>` renders: applies `filterUsersByRole`
+ * filtered rows" a real `<table>` renders: applies `filterUsersBySubject`
  * (`lib/users/usersFilter.ts`) then `paginate`/`getPageCount`/`clampPage`
  * (`lib/pagination.ts`, reused UNCHANGED from ledger batch C) to the RAW
  * `users` prop, and renders `UsersTable` + `TablePagination` for the result.
@@ -20,16 +20,17 @@
  * PURE: no hooks, no store reads, no HTTP calls.
  */
 
-import { filterUsersByRole } from "@/lib/users/usersFilter";
+import { filterUsersBySubject } from "@/lib/users/usersFilter";
 import { getPageCount, clampPage, paginate } from "@/lib/pagination";
 import { UsersTable } from "@/components/molecules/UsersTable";
 import { TablePagination } from "@/components/molecules/TablePagination";
-import type { UserRecord, UserRole } from "@/types/users";
+import type { SubjectFilterValue } from "@/lib/users/userSubject";
+import type { UserRecord } from "@/types/users";
 
 export interface UsersTableSectionProps {
   /** RAW, unfiltered/unpaginated — the full list the real `useUsers()` hook supplies. */
   users: UserRecord[];
-  roleFilter: UserRole | "all";
+  subjectFilter: SubjectFilterValue;
   page: number;
   pageSize: number;
   onPageChange: (page: number) => void;
@@ -38,13 +39,13 @@ export interface UsersTableSectionProps {
 
 export function UsersTableSection({
   users,
-  roleFilter,
+  subjectFilter,
   page,
   pageSize,
   onPageChange,
   onPageSizeChange,
 }: UsersTableSectionProps) {
-  const filtered = filterUsersByRole(users, roleFilter);
+  const filtered = filterUsersBySubject(users, subjectFilter);
   const pageCount = getPageCount(filtered.length, pageSize);
   const currentPage = clampPage(page, pageCount);
   const pageItems = paginate(filtered, currentPage, pageSize);

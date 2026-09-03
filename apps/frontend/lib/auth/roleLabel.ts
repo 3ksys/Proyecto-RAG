@@ -9,12 +9,14 @@
  * ÁREA. La etiqueta ahora es el SUJETO: "Administrador", o
  * "<Área> — <alias o Nivel N>".
  *
- * `ROLE_LABELS` SOBREVIVE, y no es un olvido. Sigue consumido por la pantalla
- * de Usuarios (`UsersFilterBar`, `UserTableRow`, `RoleSelectField`,
- * `EditUserModal`, `lib/users/usersFilter.ts`), que todavía habla el vocabulario
- * viejo porque `GET /users` cambió de contrato en PR2b y esa pantalla es una
- * unidad aparte. Mientras eso no se rehaga, borrar el mapa rompería la
- * compilación de seis archivos sin arreglar ninguno.
+ * `ROLE_LABELS` — PR3b, unidad 3b.2: QUEDA UN CONSUMIDOR, Y TIENE FECHA
+ * ----------------------------------------------------------------------
+ * Su docstring anterior decía que sobrevivía porque borrarlo "rompería la
+ * compilación de seis archivos sin arreglar ninguno". De esos seis, `UsersFilterBar`,
+ * `UserTableRow` y `lib/users/usersFilter.ts` ya pasaron al SUJETO en esta unidad;
+ * quedan `RoleSelectField` y `EditUserModal`, que mueren con 3b.3/3b.4. Se conserva
+ * una unidad más, no "hasta que se pueda": un argumento de conveniencia sin fecha es
+ * cómo este mapa sobrevivió a dos cambios de contrato.
  *
  * --- documentación anterior, conservada por su razonamiento sobre el display ---
  * Spanish display label for the user's RBAC role.
@@ -51,6 +53,7 @@
  * up before).
  */
 
+import { ADMIN_SUBJECT_LABEL, levelDisplayName } from "@/lib/users/userSubject";
 import type { Claims } from "@/types/api";
 
 /**
@@ -61,13 +64,6 @@ import type { Claims } from "@/types/api";
  * for `getStatusConfig`. Zero behavior change for `roleLabel()` below, which
  * reads the same const it always did.
  */
-/**
- * La etiqueta del sujeto Admin. Constante y no `ROLE_LABELS.org_admin`: el
- * sujeto Admin del modelo nuevo NO es el rol `org_admin` del enum retirado, y
- * hacerlos coincidir por reutilizar la clave sugeriría que sí.
- */
-export const ADMIN_SUBJECT_LABEL = "Administrador";
-
 export const ROLE_LABELS: Record<string, string> = {
   org_admin: "Administrador",
   project_manager: "Gerente de proyecto",
@@ -110,6 +106,10 @@ export function roleLabel(claims: Claims | null, activeProjectId: string | null)
   // organización le puso al Nivel, y `areas-folders-levels` lo declara sin
   // efecto funcional pero visible. Sin alias, el número — nunca ninguno de los
   // dos inventado.
-  const levelName = level.alias || `Nivel ${level.level_number}`;
-  return `${level.area_name} — ${levelName}`;
+  //
+  // PR3b: la composición se DELEGA a `levelDisplayName` en vez de repetirse.
+  // La celda de la tabla y esta etiqueta describen a la misma persona, y dos
+  // composiciones a mano divergen — la forma de la divergencia sería que la
+  // barra superior y la fila digan cosas distintas del mismo Nivel.
+  return `${level.area_name} — ${levelDisplayName(level.level_number, level.alias)}`;
 }

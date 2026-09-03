@@ -25,7 +25,18 @@
  * `UserRole`/`ALL_USER_ROLES`/`UserStatus` stay here (not `types/api.ts`): they
  * are UI vocabulary — the 5 grantable roles `RoleSelectField` renders as options,
  * and the display-only status literal — not a response body shape.
+ *
+ * PR3b, unidad 3b.2 (LECTURA): `UserRecord.role` se retiró y lo reemplazó
+ * `UserRecord.subject`. `UserRole`/`ALL_USER_ROLES` **siguen acá por una unidad
+ * más**, consumidos únicamente por los dos modales (`RoleSelectField`,
+ * `NewUserModal`, `EditUserModal`), que se rehacen en 3b.3 y 3b.4. Retirarlos en
+ * esta unidad rompería la compilación de esos tres archivos sin arreglar
+ * ninguno — que es exactamente el argumento con el que `lib/auth/roleLabel.ts`
+ * conservó `ROLE_LABELS` demasiado tiempo, así que acá va con fecha: mueren con
+ * 3b.3/3b.4, no "cuando se pueda".
  */
+
+import type { UserSubject } from "@/types/api";
 
 /**
  * Mirrors ONLY the 5 keys `ROLE_LABELS` (`lib/auth/roleLabel.ts`) actually declares
@@ -88,15 +99,23 @@ export type UserStatus = "active" | "inactive" | "pending";
  * `name` -> `display_name`, matching the backend's own field name exactly, since this
  * type now maps a real response instead of standing in for one.
  *
- * `role` widens to `UserRole | "none"`: `_role_for_grants` (`api/routers/users.py`)
- * returns `"none"` for a user with no org-scoped grant at all — a real, reachable
- * value the mock model never had to represent.
+ * PR3b: `role` MUERE Y LO REEMPLAZA `subject`, Y NO ES UN RENOMBRE
+ * -----------------------------------------------------------------
+ * `_role_for_grants` resumía los grants de un usuario en un valor del enum; ese
+ * resumen no tiene traducción, porque el modelo nuevo no tiene un escalar que
+ * responda "qué es esta persona": tiene un sujeto con FORMA —Administrador, o
+ * Área (+ Sub-área) + Nivel, o todavía ninguno—.
+ *
+ * `subject` es el objeto del cable TAL CUAL (`UserSubject`, `types/api.ts`) y no
+ * una etiqueta ya compuesta: la etiqueta la produce `subjectLabel`
+ * (`lib/users/userSubject.ts`) en UN solo lugar, y guardarla acá obligaría a
+ * cada consumidor a decidir si confía en la etiqueta o en los ids.
  */
 export interface UserRecord {
   id: string;
   display_name: string;
   email: string;
-  role: UserRole | "none";
+  subject: UserSubject;
   status: UserStatus;
 }
 

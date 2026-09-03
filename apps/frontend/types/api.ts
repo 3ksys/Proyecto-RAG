@@ -591,26 +591,54 @@ export interface DuplicateSourceNameProblem extends ProblemDetail {
 // omission of role/status/idp_subject.
 // ---------------------------------------------------------------------------
 
-/** One row of `role_grants`, projected. Mirrors `RoleGrantOut`. */
-export interface RoleGrant {
-  scope_type: string;
-  scope_id: string | null;
-  role: string;
+/**
+ * El SUJETO de un usuario. Mirrors `UserSubjectOut`.
+ *
+ * PR3b — REEMPLAZA A `role` Y `grants`, Y NO ES UN RENOMBRE. `RoleGrant` y
+ * `UserManagementRow.role`/`.grants` se leían de `role_grants`, tabla que PR2b
+ * dropeó junto con el enum `Role`. **Este archivo era la raíz del 422**: el
+ * contrato de cable había cambiado y el frontend seguía mandando y leyendo el
+ * anterior.
+ *
+ * Los TRES estados son reales y distinguibles, y el tercero es el que importa:
+ *   - `is_admin: true` y los otros siete en `null` — el sujeto Admin.
+ *   - `is_admin: false` con `level_id` poblado — un Miembro de área.
+ *   - `is_admin: false` y todo en `null` — **sin sujeto asignado todavía**, que
+ *     es el estado NORMAL de un alta self-service. NO es un error, y la UI
+ *     tiene que poder dibujarlo (ver `lib/users/userSubject.ts`).
+ *
+ * Un objeto anidado y no ocho campos planos, por la misma razón que
+ * `AccessProfile`: los ocho se resuelven juntos, del mismo JOIN, y aplanarlos
+ * abre la puerta a que uno quede desactualizado respecto de los otros.
+ */
+export interface UserSubject {
+  is_admin: boolean;
+  area_id: string | null;
+  area_name: string | null;
+  subarea_id: string | null;
+  subarea_name: string | null;
+  level_id: string | null;
+  level_number: number | null;
+  level_alias: string | null;
 }
 
 /**
- * One row of the `GET /users` admin listing. Mirrors `UserManagementItem`.
- * `role` is the caller-facing ORG-scoped role summary, or `"none"` when the
- * user holds no org-scoped grant at all — never `idp_subject` (privacy-barred
- * on every projection in `api/schemas/users.py`).
+ * One row of the `GET /users` admin listing. Mirrors `UserManagementItem` —
+ * never `idp_subject` (privacy-barred on every projection in
+ * `api/schemas/users.py`), y desde PR2b tampoco `role` ni `grants`.
+ *
+ * La correspondencia campo a campo con el modelo Pydantic la verifica
+ * `tests/unit/lib/usersWireContract.test.ts` contra el archivo REAL del
+ * backend. Hace falta porque este archivo se mantiene a mano: un fixture
+ * tipado contra estas interfaces no caduca cuando el contrato cambia si las
+ * interfaces quedaron rancias con él.
  */
 export interface UserManagementRow {
   id: string;
   email: string;
   display_name: string;
   status: string;
-  role: string;
-  grants: RoleGrant[];
+  subject: UserSubject;
 }
 
 export interface ListUsersResponse {
@@ -629,13 +657,20 @@ export interface CreateUserRequest {
   role: string;
 }
 
-/** Response for `POST /users` — the freshly created `pending` row. */
+/**
+ * Response for `POST /users` — the freshly created `pending` row.
+ *
+ * Lleva el SUJETO con la MISMA forma que una fila de `GET /users`, no los
+ * campos planos del request: quien acaba de crear un usuario y quien lista
+ * usuarios leen la misma estructura, así que no hay dos formas del mismo hecho
+ * que puedan divergir.
+ */
 export interface CreateUserResponse {
   id: string;
   email: string;
   display_name: string;
   status: string;
-  role: string;
+  subject: UserSubject;
 }
 
 /**

@@ -559,7 +559,7 @@ la nota puesta en el call site.
       1-a-N sobre la misma Área, así que un JOIN devolvería su producto cartesiano y el defecto es
       invisible mientras haya 0 o 1 Sub-área, que es el estado de todo despliegue hoy.
       Requirement nuevo: `api-endpoints` §get-areas-catalogo-asignable-con-niveles-y-subareas.
-- [ ] 3b.2 **La mitad de LECTURA de la pantalla**: `types/api.ts` al contrato real del sujeto,
+- [x] 3b.2 **La mitad de LECTURA de la pantalla**: `types/api.ts` al contrato real del sujeto,
       `useUsers` mapea `subject`, columna de sujeto con señal explícita de "sin asignar", filtro por
       sujeto con opciones **derivadas de las filas cargadas**, y retiro de `ROLE_LABELS`/`UserRole`.
 - [ ] 3b.3 **El alta**: nombre + apellido + email + marca de administrador, y los tres campos de

@@ -3,7 +3,7 @@
  *
  * Figma migration ledger D.1 ("usuarios - page", frame 943:23503,
  * openspec/metrics/figma-migration-ledger.json batch D). Wraps the Figma
- * table's header row (Nombre/Email/Rol/Estado — verified column mapping,
+ * table's header row (Nombre/Email/Acceso/Estado — verified column mapping,
  * see `UserTableRow.tsx`) around one `UserTableRow` per user, reusing the
  * `components/ui/table` primitive unchanged from ledger batch C.
  *
@@ -44,7 +44,7 @@ export function UsersTable({ users }: UsersTableProps) {
               Email
             </TableHead>
             <TableHead scope="col" className="border-b border-border px-4 py-[18px] text-left text-sm">
-              Rol
+              Acceso
             </TableHead>
             <TableHead
               scope="col"
