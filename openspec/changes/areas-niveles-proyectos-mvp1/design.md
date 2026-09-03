@@ -423,3 +423,51 @@ escribir su predicado de autorización contra algo que todavía no existe.
 siendo por colección. **El índice y el endpoint ya se contradicen**, y no lo introdujo este cambio.
 Mover el eje de identidad los reconcilia como efecto secundario, pero conviene decirlo: la
 reconciliación es un beneficio, no el objetivo.
+
+---
+
+## Addendum 2 (2026-09-03) — `conversations.collection_id` queda LEGADO
+
+> **Este addendum existe porque la decisión vivía SOLO en la conversación del orquestador**, y una
+> decisión que vive solo en una conversación es exactamente cómo nace un MUST colgado. Este ciclo ya
+> lleva ocho instancias de esa clase.
+
+### La decisión, tomada por el usuario
+
+**Una conversación en modo Área lleva `collection_id IS NULL`, igual que una General.** Solo existen
+dos scope kinds (`area`, `general`). Un área abarca N carpetas —sus 3 niveles de sensibilidad— y
+elegir UNA para guardarla en la fila es la **fila mentirosa** que el ADR-040 rechazó. El scope
+honesto es el par `(scope_kind, area_id)`, y es el que la unidad 3.5 persiste.
+
+**Consecuencia directa: `conversations.collection_id` queda LEGADO.** Poblado en las filas
+históricas —las creadas antes de PR3c—, y **NULL en toda fila nueva**. No se dropea la columna en
+este cambio: las filas viejas la tienen poblada y su valor sigue siendo el único scope que
+declararon.
+
+Dónde deja de ser el eje, ya embarcado por la unidad A (`0725721`):
+
+- **Identidad**: los siete predicados de `conversation_repository.py` identifican por `id` solo.
+- **Listado**: la unidad 3.5 lo convierte en un **filtro opcional**, no en la partición
+  (`conversation-endpoints §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad`).
+- **Escritura**: `_INSERT_CONVERSATION_SQL` deja de recibir un valor desde `/query`; la columna
+  queda NULL y el scope va en `scope_kind`/`area_id`.
+
+### El predicado de compartir de PR5 pasa a ser Área+Nivel, NO colección
+
+Y esto reencuadra un fix que la unidad A **acaba de embarcar**. `_FIND_OWN_FOR_SHARE_SQL:419`
+proyecta el `collection_id` de la fila origen, y `share_as_copy` verifica al destinatario contra ÉSE
+y no contra el path — el cierre del downgrade de sensibilidad que la unidad A encontró.
+
+**Ese fix es TRANSICIONAL, y las dos mitades de la frase importan:**
+
+1. **Protege las filas viejas.** Una conversación creada antes de PR3c tiene `collection_id`
+   poblado, y ese valor sigue siendo el único scope que la fila declaró. Sin el fix, compartirla
+   desde el path de una colección de sensibilidad menor degradaba la copia.
+2. **Queda superado para las filas nuevas.** Una fila nueva tiene `collection_id IS NULL`, así que
+   no hay colección origen contra la que verificar: el predicado que PR5 tiene que construir se
+   apoya en `(scope_kind, area_id)` más el Nivel del destinatario.
+
+**NO se toca en este cambio.** Retirarlo ahora dejaría a las filas históricas sin la única guarda
+que tienen, y construir ya el predicado Área+Nivel es el trabajo de PR5, no de PR3c. Lo que queda
+escrito es que es transicional, para que PR5 no lo lea como el eje definitivo ni lo borre sin
+reemplazo.
