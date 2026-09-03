@@ -31,7 +31,7 @@ from fastapi import Depends, HTTPException, Request, status
 from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.ports.auth_port import AuthPort, Claims
-from mobeats_kb.ports.identity_port import IdentityResolverPort
+from mobeats_kb.ports.identity_port import AccessProfile, IdentityResolverPort
 
 # Every 401 from the auth layer advertises the Bearer scheme (RFC 6750).
 _WWW_AUTHENTICATE = {"WWW-Authenticate": "Bearer"}
@@ -157,7 +157,49 @@ async def get_current_claims(
     # self-service-tekiio-provisioning Phase 2: same shape and same reason as
     # identity_email just above. Read by get_current_identity_display_name below.
     request.state.identity_display_name = identity.display_name
+    # areas-niveles-proyectos-mvp1 (PR2a): el perfil de acceso del modelo nuevo,
+    # leido por get_current_access_profile mas abajo. UN objeto y no cinco
+    # campos de estado, porque los cinco se resuelven juntos: separarlos abriria
+    # la posibilidad de que uno quede desactualizado respecto de los otros.
+    request.state.identity_access = identity.access
     return claims
+
+
+def get_current_access_profile(
+    request: Request,
+    claims: Claims = Depends(get_current_claims),
+) -> AccessProfile:
+    """Leer el ``AccessProfile`` que resolvio ``get_current_claims``, para ``GET /me``.
+
+    Misma forma y misma razon que ``get_current_identity_status``, incluido el
+    parametro ``claims`` deliberadamente sin usar: es el borde de dependencia
+    explicito que fuerza a ``get_current_claims`` a correr —y por lo tanto a
+    poblar ``request.state.identity_access``— ANTES que esta funcion. Dos
+    ``Depends()`` independientes sobre el MISMO endpoint no tienen orden
+    garantizado entre si; solo un borde explicito lo tiene.
+
+    Estado ausente es 401, NO un perfil vacio. Las dos respuestas se parecen
+    —ninguna concede acceso— pero significan cosas distintas: un perfil vacio
+    dice "esta persona todavia no tiene sujeto asignado", que es un estado
+    normal y esperado, y devolverlo aca convertiria "no estas autenticado" en
+    "estas autenticado y no tenes nada", que es indistinguible de una cuenta
+    recien creada.
+    """
+    del claims
+    profile = getattr(request.state, "identity_access", None)
+    # `isinstance` y no `is None`: `request.state` es un bolso sin tipar, asi que
+    # mypy no puede probar que lo guardado sea un AccessProfile. Estrechar aca
+    # convierte "el estado tiene algo raro" en el mismo 401 que "no hay estado",
+    # en vez de dejar que un objeto de otro tipo llegue al serializador y
+    # explote como 500 en la ruta de auth — donde el error sale por encima del
+    # middleware de CORS y el browser lo reporta como un opaco "CORS error".
+    if not isinstance(profile, AccessProfile):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Not authenticated",
+            headers=_WWW_AUTHENTICATE,
+        )
+    return profile
 
 
 def get_current_identity_status(

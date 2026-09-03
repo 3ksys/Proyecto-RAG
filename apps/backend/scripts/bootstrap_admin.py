@@ -1,4 +1,11 @@
-"""Bootstrap the first org_admin user — local/dev, idempotent CLI.
+"""Bootstrap the first administrator — local/dev, idempotent CLI.
+
+DOS EJES A LA VEZ, MIENTRAS DURE LA CADENA
+-------------------------------------------
+Marca `users.is_admin` (el sujeto del modelo MVP1, PR2a) **y** crea el grant
+`('org', NULL, 'org_admin')` (el eje viejo, que sigue siendo la autoridad de los
+13 endpoints con `require()` hasta PR2b). Los dos, no uno: retirar el grant
+antes de que esos endpoints migren dejaria al primer administrador sin acceso.
 
 WHY THIS EXISTS (design.md §7 "El bootstrap del primer admin")
 ------------------------------------------------------------------
@@ -98,6 +105,44 @@ async def bootstrap(email: str, org_id: str, display_name: str) -> None:
                     display_name,
                 )
                 print(f"✓ usuario creado: id={user_id} email={email!r} status=pending")
+
+            # LA MARCA DE SUJETO ADMIN — areas-niveles-proyectos-mvp1, PR2a.
+            #
+            # Va en un UPDATE incondicional y no dentro del INSERT de arriba a
+            # proposito: la rama "el usuario ya existía" NO pasa por el INSERT,
+            # asi que marcarlo solo ahi dejaria sin marca a toda fila creada
+            # antes de este cambio — o sea a todo entorno ya bootstrapeado, que
+            # es justamente donde hace falta.
+            #
+            # `level_id`/`subarea_id` quedan NULL: §3 declara los tipos de
+            # sujeto mutuamente excluyentes, y `users_subject_shape` lo hace
+            # imposible de todos modos.
+            #
+            # POR QUE ADEMAS DEL GRANT `org_admin` Y NO EN SU LUGAR: en PR2a
+            # `role_grants` sigue siendo la autoridad de los 13 endpoints con
+            # `require()`. Sacarle el grant hoy dejaria al primer administrador
+            # sin acceso a nada a cambio de nada. El grant se retira en PR2b,
+            # con el mismo commit que migra esos endpoints al modelo nuevo.
+            #
+            # Este script gana importancia con el cambio: como el
+            # aprovisionamiento self-service ya no concede nada (unidad 2a.6),
+            # es el UNICO camino para que exista el primer sujeto con capacidad
+            # de asignar sujetos. Antes era una conveniencia; ahora es el
+            # arranque en frio.
+            await conn.execute(
+                "UPDATE users SET is_admin = true WHERE id = $1 AND is_admin IS DISTINCT FROM true",
+                user_id,
+            )
+            # SIN ACENTOS, y no es descuido. `test_bootstrap_admin_cli.py` lee
+            # este stdout con `subprocess.run(text=True)`, que decodifica con la
+            # codificacion local: en Windows es cp1252, donde el byte 0x81 NO
+            # existe. La "A" con tilde se codifica en UTF-8 como C3 81, asi que
+            # la decodificacion falla y subprocess devuelve `stdout=None` — con
+            # `returncode=0`. Medido: el test murio con
+            # `TypeError: argument of type 'NoneType' is not iterable`, que no
+            # nombra la causa por ningun lado. El "OK" en vez del tilde de
+            # verificacion sigue la misma regla.
+            print("OK marcado como sujeto Admin (is_admin=true, sin Area ni Nivel)")
 
             grant_existing = await conn.fetchrow(
                 "SELECT id FROM role_grants WHERE user_id = $1 AND scope_type = 'org'",

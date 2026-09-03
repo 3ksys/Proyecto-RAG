@@ -12,8 +12,69 @@ eight existing routers do not change — this port only decides what goes INTO
 from __future__ import annotations
 
 import abc
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
+
+
+@dataclass(frozen=True)
+class LevelRef:
+    """El sujeto Area+Nivel del usuario, ya resuelto a datos legibles.
+
+    ``level_number`` (1/2/3) es la IDENTIDAD estable del Nivel; el nombre se
+    deriva del numero y es de solo lectura (§3). ``alias`` es opcional, editable
+    y SIN efecto funcional: es dato de apoyo para el selector del alta de
+    usuario, y nada lo lee para decidir acceso.
+    """
+
+    area_id: str
+    area_name: str
+    level_number: int
+    alias: str | None
+
+
+@dataclass(frozen=True)
+class AreaAccess:
+    """Un area a la que el sujeto llega, con las sensibilidades que tiene.
+
+    DISPERSO tambien en el cable: solo aparecen las areas con al menos una
+    sensibilidad. Con ~100 areas, mandar las 300 celdas serian 300 booleanos de
+    los cuales ~88% dirian "no" — la misma redundancia que el modelo de datos
+    rechaza al no materializar filas ``false``.
+    """
+
+    area_id: str
+    area_name: str
+    sensitivities: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class AccessProfile:
+    """Todo lo que el modelo MVP1 resuelve para un sujeto, en un solo objeto.
+
+    UN objeto y no cinco campos sueltos en ``ResolvedIdentity``: los cinco se
+    calculan juntos, del mismo recorrido, y separarlos abre la puerta a que uno
+    quede desactualizado respecto de los otros — que es exactamente la
+    divergencia que ``_effective_permissions`` existe para impedir en el eje
+    viejo.
+
+    ``collection_ids`` VIVE aca y NO viaja en el payload de ``/me`` (D7). Es el
+    otro consumidor de la misma resolucion: lo que filtra el retrieval. Que los
+    dos salgan del MISMO objeto es la garantia estructural de que ``/me`` no
+    puede mostrar una sensibilidad que el filtro SQL no aplique.
+
+    Todos los campos tienen default VACIO, al reves que ``email`` y
+    ``display_name``. La razon es que aca el default seguro existe y alla no:
+    un perfil vacio es "sin acceso" (fail-closed), mientras que un
+    ``display_name`` vacio es la UI saludando a una persona con un UUID. Un
+    resolver que se olvide de poblarlo deniega, no filtra.
+    """
+
+    is_admin: bool = False
+    level: LevelRef | None = None
+    area_access: tuple[AreaAccess, ...] = ()
+    platform_permissions: tuple[str, ...] = ()
+    admin_permissions: tuple[str, ...] = ()
+    collection_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -71,6 +132,10 @@ class ResolvedIdentity:
     email: str
     display_name: str
     org_role: str | None = None
+    # areas-niveles-proyectos-mvp1 (PR2a): el modelo de acceso nuevo. ADITIVO
+    # — `project_ids`/`roles` siguen siendo la autoridad de los 13 endpoints
+    # hasta PR2b, asi que conviven a proposito y ninguno se retira aca.
+    access: AccessProfile = field(default_factory=AccessProfile)
 
 
 class IdentityResolutionError(Exception):
@@ -145,11 +210,16 @@ class IdentityResolverPort(abc.ABC):
                 only WHETHER a row must already exist changed, not that.
 
         May PROVISION. When the implementation's self-service gate is configured,
-        "no row for ``email``" creates the ``users`` row and its default
-        ``role_grants`` entry instead of rejecting (self-service-tekiio-
-        provisioning D1-D3). Every OTHER rejection below stays a rejection:
-        provisioning is reachable only through the "no row" branch, never through
-        one that already found a row.
+        "no row for ``email``" creates the ``users`` row instead of rejecting
+        (self-service-tekiio-provisioning D1-D3). Every OTHER rejection below
+        stays a rejection: provisioning is reachable only through the "no row"
+        branch, never through one that already found a row.
+
+        The row is created with NO grant and NO subject (areas-niveles-
+        proyectos-mvp1, unidad 2a.6). The previous default —an ``org``-scoped
+        ``viewer`` grant— expanded dynamically to every collection in the org,
+        including ones created later; that stopped being safe the moment
+        ``collections.sensitivity`` existed, which is this same change.
 
         Raises:
             IdentityResolutionError: ``email`` is blank (there is nothing to key
@@ -178,8 +248,8 @@ class IdentityResolverPort(abc.ABC):
 
         MUST NOT WRITE. ``resolve`` writes on TWO paths — it UPDATEs a ``pending``
         row to ``active``, and (with the self-service gate configured) INSERTs a
-        new ``users`` row plus its ``role_grants`` entry. Both need an
-        ``idp_subject`` this token does not carry, so both belong to the login.
+        new ``users`` row. Both need an ``idp_subject`` this token does not
+        carry, so both belong to the login.
         Keeping the per-request path read-only also removes a write that could
         previously fire on any request from any user.
 

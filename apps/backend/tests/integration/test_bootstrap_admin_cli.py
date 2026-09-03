@@ -187,3 +187,122 @@ async def test_bootstrap_cli_rerun_on_existing_email_is_idempotent(
         ).all()
         assert len(grant_rows) == 1, "re-running the bootstrap MUST NOT create a duplicate grant"
     await engine.dispose()
+
+
+async def test_bootstrap_cli_marks_the_first_admin_as_an_admin_subject_without_area_or_level(
+    pg_container: PostgresEndpoint,
+) -> None:
+    """Spec (MODIFIED, areas-niveles-proyectos-mvp1): el bootstrap crea el sujeto Admin.
+
+    POR QUE ESTE TEST APARECE EN PR2a Y NO DESPUES
+    -----------------------------------------------
+    La unidad 2a.6 retira el grant por default del aprovisionamiento
+    self-service. Con eso, el bootstrap CLI pasa a ser el UNICO camino para que
+    exista el primer sujeto con capacidad de asignar sujetos: antes era una
+    conveniencia, ahora es el arranque en frio. Si el bootstrap no marcara
+    ``is_admin``, el modelo nuevo quedaria sin ningun sujeto Admin posible y la
+    pantalla de configuracion seria inalcanzable para siempre.
+
+    ``is_admin`` ADEMAS del grant ``org_admin``, no en su lugar. En PR2a
+    ``role_grants`` sigue siendo la autoridad de los 13 endpoints con
+    ``require()``; sacarle el grant hoy dejaria al primer administrador sin
+    acceso a nada, a cambio de nada. El grant se retira en PR2b, con el mismo
+    commit que migra esos endpoints — la razon esta escrita en el propio
+    script.
+
+    Ni Area ni Sub-area ni Nivel (§3: los tipos de sujeto son mutuamente
+    excluyentes). El CHECK ``users_subject_shape`` lo hace imposible de todos
+    modos; esto verifica que el script no intente lo contrario y falle en
+    tiempo de ejecucion.
+    """
+    org_id = str(uuid.uuid4())
+    owner_url = pg_container.owner_url()
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+            {"id": org_id, "n": "Bootstrap Subject Org"},
+        )
+    await engine.dispose()
+
+    email = "first-admin-subject@example.com"
+    result = _run_bootstrap(owner_url, email, org_id)
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        row = (
+            await conn.execute(
+                sa.text(
+                    "SELECT is_admin, level_id, subarea_id, status FROM users WHERE email = :e"
+                ),
+                {"e": email},
+            )
+        ).first()
+    await engine.dispose()
+
+    assert row is not None
+    assert row.is_admin is True, "sin esta marca el modelo nuevo no tiene ningun sujeto Admin"
+    assert row.level_id is None
+    assert row.subarea_id is None
+    # `pending` sigue siendo lo correcto y NO cambia con este delta: el
+    # bootstrap crea la fila ANTES de que la persona pruebe su identidad ante
+    # el IdP, que es exactamente lo que `pending` codifica.
+    assert row.status == "pending"
+
+
+async def test_bootstrap_cli_rerun_keeps_the_admin_subject_mark(
+    pg_container: PostgresEndpoint,
+) -> None:
+    """La marca de Admin es idempotente igual que el resto del script.
+
+    La segunda corrida entra por la rama "el usuario ya existia", que NO pasa
+    por el INSERT. Un ``is_admin`` puesto solo en el INSERT dejaria sin marcar
+    a cualquier fila creada antes de este cambio — que es el caso real de todo
+    entorno ya bootstrapeado.
+    """
+    org_id = str(uuid.uuid4())
+    owner_url = pg_container.owner_url()
+    email = "rerun-admin-subject@example.com"
+
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        await conn.execute(
+            sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n) ON CONFLICT (id) DO NOTHING"),
+            {"id": org_id, "n": "Bootstrap Rerun Org"},
+        )
+        # Una fila creada ANTES de este cambio: existe, es 'pending' y NO tiene
+        # la marca. Es el estado de todo entorno ya bootstrapeado.
+        await conn.execute(
+            sa.text(
+                "INSERT INTO users (id, org_id, email, display_name, status) "
+                "VALUES (:id, :o, :e, 'Legacy Admin', 'pending')"
+            ),
+            {"id": str(uuid.uuid4()), "o": org_id, "e": email},
+        )
+    await engine.dispose()
+
+    result = _run_bootstrap(owner_url, email, org_id)
+    assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
+
+    engine = create_async_engine(owner_url, poolclass=sa.pool.NullPool)
+    async with engine.begin() as conn:
+        await conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+        )
+        rows = (
+            await conn.execute(sa.text("SELECT is_admin FROM users WHERE email = :e"), {"e": email})
+        ).fetchall()
+    await engine.dispose()
+
+    assert len(rows) == 1, "el rerun no debe duplicar la fila"
+    assert rows[0].is_admin is True
