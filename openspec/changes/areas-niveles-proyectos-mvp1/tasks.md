@@ -672,9 +672,23 @@ de arranque, con la firma de funcionar.
 
 ### Fase 4c — PR3c, el eje de identidad de `conversations`
 
-**Estado: A CERRADA y embarcada (`0725721`, `46d07aa`). B y C siguen BLOQUEADAS, y el bloqueo NO es
-el mismo de la pasada anterior: es un segundo requirement normativo, en otra capability, que ningún
-delta de este cambio toca.**
+**Estado: A CERRADA y embarcada (`0725721`, `46d07aa`). B y C siguen BLOQUEADAS por TERCERA vez, y
+otra vez por un bloqueo DISTINTO: dos requirements normativos VIVOS, en dos capabilities más, que
+ningún delta de este cambio toca. `8fa2c41` cerró el de `query-answering` y no grepeó las otras dos
+capabilities que describen el mismo endpoint.**
+
+**La implementación de B y C está ESCRITA, verde en unit y en los cuatro gates, y guardada en
+`git stash` (`stash@{0}`) en vez de commiteada.** No se commitea porque commitearla embarca las
+instancias novena y décima de la clase MUST-colgado, y porque ponerla en verde exige editar dos
+tests que requirements VIVOS citan por nombre con la aserción que ellos mismos dictan — exactamente
+lo que las dos pasadas anteriores se negaron a hacer, con razón. Detalle abajo, en «El tercer
+bloqueo».
+
+**Y una decisión del usuario que hasta ahora vivía SOLO en la conversación del orquestador quedó
+escrita**: `conversations.collection_id` es LEGADO y el predicado de compartir de PR5 pasa a ser
+Área+Nivel. Está en `design.md` Addendum 2 (`8a331bc`), con la consecuencia explícita de que el fix
+del downgrade que embarcó la unidad A (`_FIND_OWN_FOR_SHARE_SQL`) protege las filas viejas, queda
+superado para las nuevas, y es transicional — no se toca en PR3c.
 
 #### A — el eje de identidad: CERRADO
 
@@ -740,54 +754,95 @@ la distinción se embarcaba sin cubrir.
 **M12 no es parte del movimiento del eje**: se corrió para probar que el cambio no retiró en
 silencio al único matador del interlock. No lo retiró.
 
-#### B (3.4) y C (3.5) — BLOQUEADAS por un requirement normativo NUEVO
+#### B (3.4) y C (3.5) — BLOQUEADAS por DOS requirements normativos más
 
-El bloqueo de la pasada anterior se levantó con `d142a7c`. **Aparece otro, y es de la misma clase.**
+Los dos bloqueos anteriores se levantaron: el eje de identidad con `d142a7c`, y
+`query-answering` + el listado por persona con `8fa2c41`. **Aparecen dos más, de la misma clase, y
+esta vez en capabilities que el delta de `8fa2c41` no grepeó.**
 
-`design.md` y `tasks.md` (N2) asignan a la unidad **3.5** dos cosas que contradicen literalmente un
-requirement VIVO que **ningún delta de este cambio modifica**:
-`openspec/specs/query-answering/spec.md` §`router-composition-root-set-tenant-guc-antes-de-retrieval`.
+`8fa2c41` cerró `query-answering §router-composition-root-set-tenant-guc-antes-de-retrieval`. Pero
+`/query` está descripto normativamente en **tres** capabilities, no en una, y las otras dos siguen
+vivas y sin delta en este cambio. Verificado por ejecución:
+`ls openspec/changes/areas-niveles-proyectos-mvp1/specs/` tiene 17 entradas y **no** incluye
+`custom-spans-llm-rag`; y `grep -c post-query` sobre el delta de `api-endpoints` devuelve **0**.
 
-1. **Paso 1 dice**: *"Autorizar con `require(Action.READ)`"*. La unidad 3.5 le da a `/query` su
-   primer `require_scope()` — o sea reemplaza exactamente ese paso.
-2. **Paso 6 dice**: *"Verificar que `project_id` (del body) existe como fila real en `projects`…
-   `SELECT 1 FROM projects WHERE id = :project_id AND org_id = :org_id`… Ausente ⇒ 403"*. La unidad
-   3.5 **borra ese paso entero** (`design.md`: sale el `SELECT 1` de `query.py:283-287`). Tiene
-   escenario vivo con test vivo y verde: `test_phantom_project_id_rejected_before_retrieval_and_llm`.
+**Bloqueo 1 — `openspec/specs/api-endpoints/spec.md` §`post-query`, VIVO y sin delta.**
+La unidad 3.5 falsifica **cinco** de sus cláusulas:
 
-Verificado: `openspec/changes/areas-niveles-proyectos-mvp1/specs/` NO contiene `query-answering`.
-Las 16 capabilities con delta son otras. Así que 3.5 tal como está especificada deja **dos** MUSTs
-colgados y borra el test de uno de ellos: sería la **octava** instancia de la clase.
+1. *"MUST validar el payload (`question`, `project_id`, `top_k`, …)"* — `project_id` sale del body.
+2. *"autorizar con `Action.READ`"* — pasa a `require_scope()` sin permiso nombrado.
+3. *"un `project_id` fuera de `claims.project_ids` sigue respondiendo 403 …, sin cambio"* — ya no
+   hay `project_id` en el body sobre el cual decidir.
+4. *"Un `project_id` … AUSENTE como fila real en `projects` MUST responder también 403 … ANTES de
+   invocar retrieval o generación (fix de W8; ver … `query-answering`, **paso 6**)"* — el párrafo
+   cita el paso 6 **por número**, que es exactamente el que `8fa2c41` retiró. Tiene **escenario
+   propio** (*"POST /query con project_id fantasma en projects responde 403 y no escribe nada"*) con
+   test **vivo y verde**: `test_post_query_with_phantom_project_id_returns_403_and_writes_nothing`
+   (`tests/integration/test_query_persists_turn.py:754`). Es un escenario DISTINTO del que
+   `8fa2c41` reapuntó, en otra capability.
+5. *"El endpoint conserva `Action.READ` aunque ahora escriba (D3)"* — misma cláusula 2.
 
-Peor: `general-query-scope` es una capability NUEVA de este mismo cambio y dice
-*"El endpoint de consulta MUST autorizar por **scope**, no por identificador de colección escalar"*.
-Al archivar, las dos quedan vivas y **se contradicen entre sí** — el mismo estado en que quedó
-`frontend-auth` con `silentRenew`, que `CLAUDE.md` ya registra como un spec que no se puede usar de
-línea base. El desbloqueo es un delta `MODIFIED` de `query-answering`, y N2 ya lo había previsto
-("PR3 tendría que volver a modificar el mismo bloque"); simplemente nunca se escribió. Es fase
-`sdd-spec`, no `apply`.
+**Bloqueo 2 — `openspec/specs/custom-spans-llm-rag/spec.md`
+§`span-raiz-rag-pipeline-en-query-router`, VIVO y sin delta.**
 
-- [ ] **B (3.4)** `test_query_on_unauthorized_area_is_forbidden`. **BLOQUEADA por transitividad**:
-      su escenario es *"envía una consulta scopeada explícitamente a Marketing"*, y no hay forma de
-      scopear un `/query` sin 3.5. Lo demás de 3.4 ya estaba cerrado en `6b7f53b`/`78d2105`.
+6. *"`project.id` — string, **de `body.project_id`** (NEVER del token/claims para este campo —
+   invariante del contrato)"*. No hay `body.project_id`. Escenario propio con test vivo y verde:
+   `test_query_router_emits_rag_pipeline_span_with_project_and_org`, que asevera literalmente
+   `span.attributes['project.id'] == 'proj-abc'`.
+7. *"MUST NOT cambiar el contrato del endpoint `/query` (schema de request/response congelado — B7
+   es aditivo)"*. Esta séptima es **la más débil de las siete y se declara como tal**: leída en
+   contexto restringe a B7 —"esta capacidad de observabilidad no debe tocar el contrato"— y no
+   congela `/query` para siempre. La 6 no admite esa lectura.
+
+**Por qué esto frena `apply` en vez de resolverse acá.** Ponerlo en verde exige editar la aserción
+de dos tests que requirements vivos citan por nombre y cuyo contenido esos mismos requirements
+dictan. Es el movimiento que las dos pasadas anteriores se negaron a hacer. El desbloqueo son dos
+deltas `MODIFIED` —uno de `api-endpoints §post-query`, uno de `custom-spans-llm-rag
+§span-raiz-…`—, del mismo tamaño y forma que el que `8fa2c41` ya escribió. Es `sdd-spec`.
+
+**Lección de proceso, para que el cuarto bloqueo no exista:** *"un delta por capability es UNO"* no
+alcanza cuando **N capabilities describen el mismo endpoint**. Antes de escribir el delta de un
+endpoint, grepear el nombre de la ruta (`POST /query`) en `openspec/specs/**` y tratar CADA
+capability que la nombre normativamente como candidata a delta. Acá eran tres y se escribió una.
+
+#### Lo que SÍ está hecho, y dónde está
+
+**En `git stash@{0}`, no commiteado**: la implementación completa de C y B. 12 archivos,
++1272/−193, **verde**: `1561 passed` en la suite unit completa salvo los 7 rojos que SON los dos
+MUSTs de arriba, y los cuatro gates limpios (`ruff check`, `ruff format --check`, `mypy src`
+—re-corrido DESPUÉS del formateo—, `lint-imports` 3 kept / 0 broken). Contiene:
+
+- El scope PERSISTIDO: `Conversation.scope: ConversationScope` (requerido) y
+  `project_id: ProjectId | None`; `_INSERT_CONVERSATION_SQL` nombra `scope_kind`/`area_id` aunque la
+  columna tenga DEFAULT —omitirlos haría aterrizar un scope de Área como General, que es MÁS ancho,
+  en silencio—; `collection_id` se liga desde la entidad y `/query` liga `None`.
+- `/query` con `require_scope()`, sin el `SELECT 1`, filtrando por `authorized.collection_ids`
+  literal y persistiendo `authorized.scope` sin re-derivarlo.
+- El listado POR PERSONA: `GET /conversations` con `require_scope()`,
+  `list_own(*, collection_id: str | None, limit)` keyword-only, y
+  `WHERE (:collection_id IS NULL OR c.collection_id = …)`. Las dos rutas son **la misma función**
+  (`_list_conversations`), no dos implementaciones.
+- El guardrail `test_require_scope_routes_declare_a_scope_or_are_allowlisted` **con su aserción de
+  no-vacuidad** y **con un control positivo** que construye la ruta ofensora y verifica que el
+  predicado la rechaza. Ese control positivo se ganó el lugar: falló primero, y por una razón real
+  —con `from __future__ import annotations`, un modelo Pydantic definido DENTRO del test no se
+  resuelve y `body_field` sale `None`, así que el predicado contestaba `False` para las dos
+  fixtures y el guard habría sido verde por un motivo falso—.
+
+**Commiteado (`8a331bc`)**: `design.md` Addendum 2 — `collection_id` legado, PR5 comparte por
+Área+Nivel, y el fix del downgrade de la unidad A declarado transicional.
+
+**NO hecho, y no se empezó**: los tests de integración (el fantasma reapuntado, el control positivo
+del conjunto vacío, el scope irresoluble, el scope persistido, el listado por persona end-to-end,
+`test_query_on_unauthorized_area_is_forbidden`), las tres citas del slug viejo, y **la ronda de
+mutación**. La mutación se corre al final contra el código que se embarca, y no hay código
+embarcado.
+
+- [ ] **B (3.4)** `test_query_on_unauthorized_area_is_forbidden` + el guardrail. El guardrail YA se
+      puede escribir y está escrito (en el stash): `POST /query` es su primer call site, así que
+      dejó de ser verde por vacuidad. Queda bloqueado con C.
 - [ ] **C (3.5)** Modo General persistido. **BLOQUEADA** por los dos MUSTs de arriba.
-- [ ] **B.1** El guardrail `test_require_scope_routes_declare_a_scope_or_are_allowlisted` sigue sin
-      escribirse, y sigue siendo correcto no escribirlo: `require_scope()` sigue con **cero** call
-      sites, así que recorrería un conjunto vacío y pasaría sin poder fallar. Lo debe escribir 3.5
-      **en el mismo commit** que le dé a la factory su primer endpoint. La deuda está documentada en
-      el docstring de `rbac.py` y ya no cita ningún test inexistente.
-
-#### El listado de conversaciones General: confirmado inusable, y NO se improvisó
-
-El delta lo dejó fuera de alcance a propósito y la medición lo confirma:
-`_LIST_CONVERSATIONS_SQL` filtra `WHERE c.collection_id = :collection_id`, así que una fila con
-`collection_id IS NULL` **no aparece en ningún listado de ninguna colección**. Después de PR3c una
-conversación General es legible, continuable, renombrable y borrable **si ya se tiene su id** —
-pero no hay ninguna pantalla desde la cual obtenerlo.
-
-Consecuencia práctica, dicha y no resuelta acá: **3.5 entregada tal cual crearía conversaciones que
-el usuario pierde en cuanto recarga la página.** El índice `ix_conversations_owner_activity` está
-keyeado por persona desde PR1, o sea que el dato para listarlas ya existe; lo que falta es decidir
-la REPRESENTACIÓN de General en el listado (¿un listado por persona? ¿una pestaña "General" fuera
-de toda colección?), y eso es producto, no implementación. Especificar 3.5 sin esa decisión es
-escribir contra algo que no existe.
+- [ ] **C.1** El listado por persona: escrito y verde a nivel unit; **falta la verificación
+      end-to-end** contra Postgres, que es la única que prueba que una fila con
+      `collection_id IS NULL` efectivamente aparece. A nivel repositorio está resuelto; a nivel
+      producto todavía no está probado.
