@@ -379,6 +379,38 @@ el síntoma no nombra la causa.** `scripts/bootstrap_admin.py` hace
 nada que ver. El "✓" que el mismo script ya imprimía sobrevive porque su UTF-8 (`E2 9C 93`) sí
 decodifica en cp1252. Regla: **la salida de un script que un test lee por subprocess va en ASCII.**
 ### Fase 3 — PR2b: corte de autorización (unidades 2b.1–2b.6)
+
+> **Estado: PARCIAL.** Se cerraron 2b.2 y 2b.3 (el orden interno obligatorio las pone
+> primero). 2b.1 quedo **BLOQUEADA** y con ella 2b.4/2b.5/2b.6 — razon y decision pendiente
+> en `apply-progress.md`, seccion "Por que 2b.1 no se implemento".
+
+- [ ] 2b.1 Los 13 endpoints con `require()` al modelo de permiso nombrado — **BLOQUEADA**:
+      3 de los 13 (`DELETE /sources`, `/documents/generate`, `/validate/test-case`) no tienen
+      ningun permiso nombrado al que migrar, y los specs declaran esa falta bloqueante
+      (`rbac-authorization` §Hueco abierto: *"hay que preguntarle al cliente antes de
+      implementar el endpoint"*). Depende de la Decision 0.3, ampliada a `DELETE /sources`
+- [x] 2b.2 **Segundo** reapuntado de los 2 CRITICAL a `level_area_access` (`fc1d66c`), con
+      `REMOVED` de `role-grants-alcance-polimorfico-...` y destino explicito de sus 4
+      escenarios. Los dos negativos cruzan **ejes distintos** (sujeto / objeto) en vez de los
+      dos a la vez: un negativo que viola las dos FKs lo rescata la que quede en pie, o sea que
+      SOBREVIVE la mutacion de la otra. Un eje por test le da matador propio a cada FK
+- [x] 2b.3 Verificado que los 2 CRITICAL siguen probando el aislamiento cross-tenant: control
+      positivo y negativo que difieren en UN campo, asercion sobre el NOMBRE de la constraint, y
+      **dos** rondas de mutacion (una por FK compuesta). Las dos matan a su test con
+      `Failed: DID NOT RAISE` — o sea que sin la FK compuesta Postgres ACEPTA la fila
+      cross-tenant. Backup por `cp` re-tomado antes de cada ronda, hash verificado en las dos
+      puntas (`79ae8a15`)
+- [ ] 2b.4 Drop `role_grants` + enum `Role` + `permission_resolution.py` + borrado de
+      `test_realm_roles_consistency.py` en el MISMO commit — bloqueada por 2b.1. **Su test
+      dirigido cambia**: con la tabla borrada `test_role_grants_has_no_role_column` no puede
+      fallar; va `test_role_grants_table_is_gone`
+- [ ] 2b.5 Frontend `useCan` + `authStore` a `area_access` — el retiro del disyunto
+      `hasProjects` MUST ir DESPUES de 2b.4: hoy `project_ids` sigue poblandose y sacarlo antes
+      reabre el CRITICAL C1 para todo usuario legacy en los commits intermedios
+- [ ] 2b.6 Minimo de Admin + rechazo 400 por API — **no hay router de permisos de Admin**
+      (`admin_permissions.py` figura como "Crear" en el design, sin PR asignado), asi que el
+      400 no tiene donde vivir. Si no se implementa, MUST corregirse el docstring de
+      `access_resolution.py:164-166`, que ya afirma que esa defensa existe
 ### Fase 4 — PR3: eje de sensibilidad + General (unidades 3.1–3.6)
 ### Fase 5 — PR4 ∥ PR5 (unidades 4.1–4.4, 5.1–5.4)
 ### Fase 6 — PR6a–6d (una pantalla por slice)

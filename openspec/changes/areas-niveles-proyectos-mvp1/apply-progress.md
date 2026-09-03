@@ -574,3 +574,206 @@ Frontend: `tsc --noEmit` limpio, `next lint` limpio sobre los tres archivos toca
 | `apps/backend/tests/integration/test_identity_provisioning.py` | Modificar | 1 test del sujeto Admin + 4 de cero-acceso, sin `caplog` |
 | `openspec/changes/.../specs/frontend-auth/spec.md` | Modificar | Requirement nuevo del gate + MODIFIED de la copy |
 | `openspec/changes/.../specs/level-access-grants/spec.md` | Modificar | Escenario de contenido de la semilla, del sujeto Admin, y requirement nuevo de los logs de cero-acceso |
+
+---
+
+## PR2b — corte de autorización: unidades 2b.2 y 2b.3 (2026-09-03)
+
+**Lote PARCIAL, y el motivo es un bloqueo del propio plan, no falta de tiempo.** Se entregan las
+dos unidades que el orden interno obligatorio pone primero (2b.2 → 2b.3); **2b.1 quedó bloqueada**
+por una decisión de producto que los specs declaran bloqueante, y 2b.4, 2b.5 y 2b.6 cuelgan de ella.
+El detalle está en "Por qué 2b.1 no se implementó" más abajo.
+
+Docker 28.1.1 arriba, todo corrido con `KB_REQUIRE_INTEGRATION=1`. **Cero salteos** en las tres
+corridas (2 / 26 / 36 tests): ningún resultado de este lote viene de un test auto-salteado.
+
+### Commits
+
+| SHA | Unidad | Alcance |
+|---|---|---|
+| `fc1d66c` | 2b.2 | Segundo reapuntado de los 2 CRITICAL a `level_area_access` + `REMOVED` del requirement de `role_grants` |
+| (este) | 2b.3 | Evidencia de verificación: control positivo/negativo, nombre de constraint y las dos rondas de mutación |
+
+### 2b.2 — el reapuntado, y una desviación del brief con su razón
+
+El brief pedía que **una** mutación —relajar la FK compuesta a una simple sobre `area_id`— pusiera
+**rojos los dos** tests. **Eso no es alcanzable, y la razón es estructural, no de implementación.**
+
+`level_area_access` tiene DOS FKs compuestas, no una:
+
+- `(subject_level_id, org_id) → area_levels (id, org_id)` — el eje del **sujeto**
+- `(area_id, org_id) → areas (id, org_id)` — el eje del **objeto**
+
+Si los dos negativos cruzaran los dos ejes a la vez (que es la forma que traía el par sobre
+`role_grants`: "sujeto y objeto de la otra org bajo un `org_id` forjado"), al relajar la FK de
+`area_id` **la FK del nivel sigue rechazando la fila**. El test queda verde, la mutación
+**sobrevive**, y el reporte diría "la guarda está cubierta" sin haber probado nada sobre el eje que
+se mutó. Es el mismo modo de falla que la nota de 2b.3 existe para cerrar, un nivel más arriba: no
+un test que pasa por otra razón, sino una **mutación que muere por otra guarda**.
+
+Lo implementado, entonces: **un eje por test**, cada negativo difiere de su control positivo en
+**exactamente un campo**.
+
+| Test | Negativo cruza | Constraint aseverada |
+|---|---|---|
+| `test_level_area_access_cross_org_subject_level_rejected` | solo `subject_level_id` (Nivel de org B, área propia) | `level_area_access_subject_level_id_org_id_fkey` |
+| `test_level_area_access_cross_org_area_rejected` | solo `area_id` (Nivel propio, área de org B) | `level_area_access_area_id_org_id_fkey` |
+
+Con esa forma, **cada FK compuesta tiene matador propio y exclusivo**, que es una afirmación más
+fuerte que la del brief: no solo "algún test se pone rojo", sino "esta guarda concreta, si se
+relaja, deja este test concreto rojo". Verificado en las dos direcciones abajo.
+
+El `seeded` del módulo gana un `areas` + su Nivel 1 por organización (`_seed_area_with_level`). Es
+el mínimo que permite un negativo que difiera del positivo en un solo campo; sin él el positivo
+falla también y el rechazo ya no prueba nada sobre el cruce de org.
+
+### 2b.3 — las tres comprobaciones, las tres corridas
+
+**1. Control positivo y negativo que difieren en UN campo.** `_insert_level_area_access_rolled_back`
+inserta la fila válida (misma forma, mismo `subject_kind='level'`, misma `sensitivity`) y **revierte
+la transacción**, para que las cuentas de filas del seed module-scoped no se muevan. Los dos tests
+lo llaman antes de su negativo. Si el positivo fallara, el rechazo del negativo lo estaría causando
+la forma de la fila y no el cruce de organización.
+
+**2. Aserción sobre el NOMBRE de la constraint.** No `pytest.raises(Exception)` a secas.
+`level_area_access` tiene cinco maneras de rechazar un `INSERT` mal armado sin tocar nunca el eje de
+organización: `level_area_access_subject_shape`, el CHECK de `subject_kind`, el CHECK de
+`sensitivity`, y los dos índices únicos parciales (`_level_uq`, `_admin_uq`). Cada test asevera el
+nombre EXACTO de su FK compuesta, y con un solo eje cruzado por test ese nombre es **determinístico**
+(una fila que viola las dos FKs deja a Postgres elegir cuál reporta).
+
+**3. Mutación, contra el código que se embarca, en DOS rondas.** Backup por `cp` a ruta absoluta,
+re-tomado inmediatamente antes de cada ronda, con hash antes y después. Nunca `git checkout --`.
+
+| Ronda | Mutación en `20260903_0002_..._mvp1_access_model.py` | md5 mutado | Resultado |
+|---|---|---|---|
+| A | `FOREIGN KEY (area_id, org_id) REFERENCES areas (id, org_id)` → `FOREIGN KEY (area_id) REFERENCES areas (id)` | `40742e5c…` | **`test_level_area_access_cross_org_area_rejected` FALLA** con `Failed: DID NOT RAISE`. El otro test pasa (no toca esa FK) |
+| B | `FOREIGN KEY (subject_level_id, org_id) REFERENCES area_levels (id, org_id)` → `FOREIGN KEY (subject_level_id) REFERENCES area_levels (id)` | `4d97ef7c…` | **`test_level_area_access_cross_org_subject_level_rejected` FALLA** con `Failed: DID NOT RAISE`. El otro pasa |
+
+`DID NOT RAISE` es la evidencia fuerte, no un `AssertionError` sobre el nombre: con la FK relajada
+Postgres **acepta** la fila cross-tenant. O sea que el test no está aseverando el nombre de una
+constraint que rechazaría igual por otro motivo — está probando que sin esa FK compuesta **el vector
+se abre**.
+
+Hash del archivo original `79ae8a15…`, verificado idéntico después de los dos `cp` de vuelta.
+`git status` limpio tras revertir (salvo `.claude/settings.local.json`, ajeno y preexistente).
+
+**El script de mutación cuenta OK/MISS con `assert`, y hacía falta.** El patrón de la FK de área
+matchea **1 vez en todo el archivo**, pero el de la FK de nivel matchea **2** (la otra está en
+`platform_permission_grants`): un `.replace()` global habría mutado dos tablas y la ronda B habría
+medido otra cosa. El reemplazo se acota al bloque `CREATE TABLE level_area_access` y asevera
+`== 1` dentro del bloque.
+
+### El `REMOVED` de 2b.2, y un test vacuo planificado que corrige
+
+`role-grants-alcance-polimorfico-org-area-collection-con-rls` pasa de `MODIFIED` a `REMOVED` en el
+delta de `rls-multitenancy`. Estaba escrito para una `role_grants` que **sobrevivía** sin la columna
+`role`; PR2b la dropea, así que un `MODIFIED` que describe su DDL mientras la migración la borra es
+una contradicción interna del propio delta. Los 4 escenarios llevan destino explícito.
+
+**Uno de esos destinos corrige un test vacuo que el plan traía escrito.** La unidad 2b.4 nombra
+`test_role_grants_has_no_role_column` como su test dirigido. Con la **tabla** borrada, "la columna
+`role` no existe" es trivialmente cierto: el test **no puede fallar**, que es exactamente la clase
+de defecto que este ciclo ya midió tres veces. Queda declarado que 2b.4 debe aseverar la ausencia de
+la TABLA (`test_role_grants_table_is_gone`).
+
+**Un tercer escenario no se puede reapuntar y se dice por qué.** `test_cross_tenant_join_isolation`
+hace `users JOIN role_grants ON users.id = role_grants.user_id`. `level_area_access` **no tiene
+`user_id`** —su sujeto es un Nivel o la marca Admin— así que ese JOIN no es expresable sobre ella.
+Su destino queda en 2b.4, con el drop, no acá.
+
+### TDD Cycle Evidence — 2b.2 / 2b.3
+
+| Unidad | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| 2b.2 | **RED diferido a propósito, y declarado.** Es un reapuntado: no agrega código de producción, así que no existe un estado "implementación ausente" que ponga el test rojo. Los tests pasaron en su primera corrida contra el DDL que PR2a ya embarcó. El RED real de esta unidad son las dos rondas de mutación de 2b.3, que es lo que prueba que estos tests **pueden** fallar | `2 passed` dirigido; `26 passed, 0 skipped` el módulo completo | Sin refactor: el helper del control positivo se reescribió para la tabla nueva en el mismo paso |
+| 2b.3 | Ronda A: 1 failed / 1 passed. Ronda B: 1 failed / 1 passed | Tras revertir: `36 passed` (`test_rls_multitenancy.py` + `test_mvp1_access_model.py`) | N/A — unidad de verificación, sin código propio |
+
+**Por qué el RED diferido no es una excusa.** Un reapuntado con RED inventado (borrar la FK, ver
+rojo, restaurarla) es exactamente la ronda de mutación, sólo que corrida antes y sin registrar el
+hash. Se corrió después, contra el código que se embarca, que es donde la regla de este repo dice
+que la evidencia de mutación vale.
+
+### Work Unit Evidence — 2b.2 / 2b.3
+
+| Evidencia | 2b.2 | 2b.3 |
+|---|---|---|
+| Comando dirigido y resultado exacto | `KB_REQUIRE_INTEGRATION=1 uv run pytest tests/integration/test_rls_multitenancy.py --no-cov -q -p no:randomly` → `26 passed` (exit 0) | el mismo con `-k "level_area_access_cross_org"` → `2 passed` (exit 0) |
+| Harness runtime y resultado exacto | testcontainer Postgres 16 + `alembic upgrade head` real, 21,30 s. Las dos rondas de mutación reconstruyen el schema desde cero (14,59 s y 14,14 s) | ídem, más `36 passed` en 29,40 s tras revertir |
+| Frontera de rollback | Sólo `tests/integration/test_rls_multitenancy.py` y el delta `specs/rls-multitenancy/spec.md`. Cero código de producción tocado: revertir `fc1d66c` deja el árbol exactamente como PR2a lo dejó | Sólo este bloque de `apply-progress.md` |
+
+Guards transversales del frontend: **N/A en este lote** — no toca ningún archivo de
+`apps/frontend`. Se corren en 2b.5, que es la unidad que sí lo hace.
+
+### Por qué 2b.1 no se implementó, y qué decisión la desbloquea
+
+**3 de los 13 endpoints con `require()` no tienen ningún permiso nombrado al que migrar, y los
+specs declaran esa falta BLOQUEANTE de forma explícita**, no como una nota:
+
+> «**Bloquea a `sdd-tasks`**: si el design no lo resuelve, hay que preguntarle al cliente antes de
+> implementar el endpoint.» — `specs/rbac-authorization/spec.md`, §Hueco abierto
+>
+> «Van tres endpoints sin permiso asignado en el modelo nuevo; el conteo pertenece a la decisión de
+> producto que `rbac-authorization` deja abierta, **no a apply**.» — `specs/api-endpoints/spec.md`
+
+Verifiqué si el design lo resolvió: **no**. `design.md:350` deja §5.4 abierto y ninguna fila de la
+tabla de reconciliación (D1–D12) asigna un permiso a estos tres. Y la Fase 0 de `tasks.md` sigue con
+`- [ ] 0.3 Elevar al cliente la Decisión 2 (/documents/generate, /validate/test-case)` **sin
+cerrar**.
+
+| Endpoint | Hoy | Ninguno de los 11 permisos lo nombra porque |
+|---|---|---|
+| `DELETE /projects/{id}/sources/{id}` | `require(Action.DELETE)` — `org_admin` y `project_manager` | Los 5 de plataforma llegan a "agregar/desactivar fuentes **propias**"; "desactivar" no es "borrar" y "propias" no es "ajenas". Los 6 de administración no mencionan fuentes |
+| `POST /documents/generate` | `require(Action.WRITE)` — 4 roles | Ningún permiso del requerimiento nombra generación de documentos |
+| `POST /validate/test-case` | `require(Action.WRITE)` — 4 roles | ídem |
+
+**Por qué no elegí yo la opción fail-closed y seguí.** Restringirlos al sujeto Admin es la dirección
+segura y reversible, y para `DELETE` el propio spec la prescribe. Pero para los otros dos **es una
+pérdida de capacidad medible**: hoy cuatro roles generan documentos y validan casos de prueba, y
+mañana nadie salvo un administrador. Ésa es literalmente la primera de las tres preguntas de
+`CLAUDE.md` («¿qué pierde el usuario que hoy tiene?»), un `git blame` no la contestaría, y ningún
+gate la haría fallar: la suite quedaría verde con la capacidad apagada. Elegirla en silencio dentro
+de un commit que dice "migrar 13 endpoints" es cómo se pierde una capacidad sin que nadie lo decida.
+
+**La decisión que desbloquea:** ¿los tres endpoints quedan restringidos al sujeto Admin
+(fail-closed, reversible, y lo que el spec pide para `DELETE`), o `/documents/generate` y
+`/validate/test-case` reciben un permiso de plataforma nuevo —un 12º `permission_key`— que hay que
+sembrar? La segunda opción NO es gratis: `test_level_exposes_exactly_five_platform_permissions`
+(unidad 2a.2) fija el catálogo en 5 y se pondría rojo, así que el spec de `level-access-grants`
+necesitaría su propio delta.
+
+### Alcance escondido que 2b.1 arrastra, encontrado al leer el código
+
+Tres cosas que la descripción de la unidad ("los 13 endpoints con `require()` migran a permiso
+nombrado") no dice y que el diff sí va a incluir:
+
+1. **`POST /users` cambia de contrato de API**, no de guard. El delta de `api-endpoints` lo renombra
+   (`...-con-rol` → `...-con-area-y-nivel-o-admin`) y exige body con nombre, apellido, email y
+   Área/Sub-área/Nivel obligatorios salvo marca de administrador, con **4 escenarios nuevos** (dos
+   422 nuevos). Hoy el handler valida `{email, role}` y escribe un `role_grants`.
+2. **`GET /users` deja de poder responder lo que responde.** Su payload lleva `role` y `grants[]`
+   leídos de `role_grants` (`_GRANTS_FOR_USERS_SQL`, `RoleGrantOut`, `_role_for_grants`). Con la
+   tabla dropeada tiene que devolver el **sujeto** (Área/Sub-área/Nivel o la marca), que es un JOIN
+   nuevo contra `users`/`subareas`/`area_levels`.
+3. **`conversations.py` resuelve grants por su cuenta.** `_has_effective_grant` llama a
+   `resolve_effective_grants` de `permission_resolution.py`, el módulo que 2b.4 borra. Y el
+   bootstrap CLI sigue creando el grant `('org', NULL, 'org_admin')` (N4), que muere con la tabla.
+
+Nada de esto contradice el plan: es alcance real de PR2b que la fila de la unidad no enumera, y por
+eso la estimación de 900–1.150 líneas del forecast parece baja.
+
+### Unidades de PR2b restantes
+
+- [x] 2b.2 — segundo reapuntado de los 2 CRITICAL + `REMOVED`
+- [x] 2b.3 — verificación de los 2 CRITICAL (positivo/negativo, nombre de constraint, 2 mutaciones)
+- [ ] 2b.1 — **BLOQUEADA** por la Decisión 0.3 ampliada a `DELETE /sources` (3 de 13 endpoints)
+- [ ] 2b.4 — bloqueada por 2b.1 (los 13 endpoints todavía leen `role_grants`)
+- [ ] 2b.5 — el retiro del disyunto `hasProjects` MUST ir DESPUÉS de 2b.4: hoy `project_ids` sigue
+      poblándose, y sacarlo antes reabre el CRITICAL C1 para todo usuario legacy durante los commits
+      intermedios
+- [ ] 2b.6 — necesita un endpoint que **no existe**: no hay router de permisos de Admin
+      (`admin_permissions.py` figura como "Crear" en la tabla de archivos del design, sin PR
+      asignado). El rechazo 400 no tiene dónde vivir todavía. La primera defensa —la constante
+      `MINIMUM_ADMIN_PERMISSION_KEY` del resolver— **ya funciona** y su docstring
+      (`access_resolution.py:164-166`) ya declara la segunda como "la API además rechaza con 400":
+      esa afirmación **sigue siendo falsa** y hay que corregirla o implementarla en el mismo commit
