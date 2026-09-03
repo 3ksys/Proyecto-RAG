@@ -1040,3 +1040,97 @@ async def test_share_copy_takes_collection_id_from_the_source_row_not_the_path(
         "the copy MUST be created in the SOURCE ROW's collection, never in the path's — "
         f"expected {col_1}, got {copy_collection}"
     )
+
+
+async def _seed_general_conversation(
+    owner_conn: AsyncConnection, *, owner_user_id: str, title: str = "General, seeded"
+) -> str:
+    """Seed a GENERAL conversation: ``collection_id IS NULL``, ``scope_kind = 'general'``."""
+    conversation_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+    )
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO conversations "
+            "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+            "VALUES (:id, :org, NULL, :sub, :title, 'general', NULL)"
+        ),
+        {"id": conversation_id, "org": _ORG_ID, "sub": owner_user_id, "title": title},
+    )
+    await owner_conn.commit()
+    return conversation_id
+
+
+async def test_share_a_general_conversation_is_refused_with_403_not_404(
+    owner_conn: AsyncConnection, app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """A General conversation has no collection to verify against, so the share is REFUSED.
+
+    Written because a mutant asked for it and nothing answered. Appending
+    ``AND collection_id IS NOT NULL`` to ``_FIND_OWN_FOR_SHARE_SQL`` SURVIVED the
+    whole behavioural harness (rc=0, 64 passed): with the collection axis back in
+    that read, a General conversation resolves to ``None`` and the endpoint
+    answers 404 instead of 403 — and no test had an opinion about which.
+
+    The distinction is not cosmetic. 404 here asserts "there is no such
+    conversation", to the person who OWNS it, which is false; it is the same
+    class of lying structure the identity-axis move exists to retire, only
+    pointed at the response code. 403 says the true thing: the conversation is
+    yours and visible, and this OPERATION cannot be authorized — sharing a
+    General conversation is governed by ``conversation-sharing-area-level``
+    (area AND level must match exactly), a capability this unit does not
+    implement. Falling back to the path's collection instead would be the
+    sensitivity downgrade that
+    ``test_share_from_a_lower_collection_path_does_not_downgrade_the_copy``
+    forbids.
+
+    The zero-rows assertion is the other half: a refusal that still wrote
+    something would be worse than either status code.
+    """
+    project_id = await _insert_project(owner_conn, name="General share path")
+    sharer = await _insert_user(owner_conn, email="sharer-general@example.com")
+    recipient = await _insert_user(owner_conn, email="recipient-general@example.com")
+    # The recipient DOES hold the path's collection: without that, a 403 could be
+    # explained by the ordinary R11 rejection and this test would prove nothing
+    # about the General branch at all.
+    await _insert_collection_grant(owner_conn, user_id=sharer, project_id=project_id)
+    await _grant_on_a_private_level(owner_conn, user_id=recipient, project_id=project_id)
+
+    conversation_id = await _seed_general_conversation(owner_conn, owner_user_id=sharer)
+    await _seed_turn(
+        owner_conn,
+        owner_user_id=sharer,
+        conversation_id=conversation_id,
+        turn_index=0,
+        question="a general question",
+    )
+
+    before_conversations = await _conversation_count_for_owner(app_conn, owner_user_id=recipient)
+    before_messages = await _message_count_for_owner(app_conn, owner_user_id=recipient)
+
+    client = client_factory(_claims(sub=sharer, project_ids=(project_id,)))
+    resp = client.post(
+        _share_path(project_id, conversation_id),
+        json={"recipient_user_id": recipient},
+        headers=_BEARER,
+    )
+
+    assert resp.status_code == 403, (
+        "a General conversation is VISIBLE to its owner, so the refusal MUST be 403 "
+        f"(operation not authorizable), never 404 (no such row); got {resp.status_code}: "
+        f"{resp.text}"
+    )
+
+    after_conversations = await _conversation_count_for_owner(app_conn, owner_user_id=recipient)
+    after_messages = await _message_count_for_owner(app_conn, owner_user_id=recipient)
+    assert after_conversations == before_conversations == 0, (
+        "the refused General share MUST NOT insert any conversation row — "
+        f"before={before_conversations}, after={after_conversations}"
+    )
+    assert after_messages == before_messages == 0, (
+        f"…nor any turn — before={before_messages}, after={after_messages}"
+    )
