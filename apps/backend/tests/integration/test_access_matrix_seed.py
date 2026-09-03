@@ -231,6 +231,133 @@ async def test_seed_loads_only_granted_cells_from_matrix_json(
     assert folders == _EXPECTED_AREAS * len(Sensitivity)
 
 
+#: La traduccion abreviatura -> literal del DDL, escrita A MANO en el test.
+#:
+#: NO se importa ``SENSITIVITY_BY_MATRIX_CODE``: si el test leyera el mismo mapa
+#: que la semilla, intercambiar ``"R"`` y ``"C"`` ahi cambiaria las DOS puntas a
+#: la vez y el test seguiria verde. Un oraculo que comparte la funcion bajo
+#: prueba no es un oraculo.
+_SENSITIVITY_BY_CODE_IN_THE_DOCUMENT = {
+    "P": "publico_interno",
+    "R": "restringido",
+    "C": "confidencial",
+}
+
+#: ``"Nivel 2"`` -> ``2``, tambien a mano y por la misma razon: ``_level_number``
+#: es una de las dos funciones que este test existe para vigilar.
+_LEVEL_NUMBER_IN_THE_DOCUMENT = {"Nivel 1": 1, "Nivel 2": 2, "Nivel 3": 3}
+
+
+def _expected_triples(payload: dict[str, object]) -> set[tuple[str, int, str, str]]:
+    """Las 85 celdas concedidas como ``(area sujeto, nivel, area destino, sensibilidad)``.
+
+    Recorre el JSON CRUDO y traduce con los mapas locales de arriba. Es el lado
+    "verdad" de la comparacion; el otro lado sale de la base.
+    """
+    triples: set[tuple[str, int, str, str]] = set()
+    for entry in payload["grants"]:  # type: ignore[union-attr]
+        subject_area = str(entry["area"])
+        level_number = _LEVEL_NUMBER_IN_THE_DOCUMENT[str(entry["level"])]
+        for target_area, cell in entry["access"].items():
+            for code, sensitivity in _SENSITIVITY_BY_CODE_IN_THE_DOCUMENT.items():
+                if cell[code]:
+                    triples.add((subject_area, level_number, str(target_area), sensitivity))
+    return triples
+
+
+async def _actual_triples(conn: AsyncConnection, org_id: str) -> set[tuple[str, int, str, str]]:
+    """Las filas de Nivel REALMENTE sembradas, resueltas a nombres y numeros.
+
+    Los joins son lo que convierte esta asercion en una sobre CONTENIDO: sin
+    ellos habria UUID opacos, y comparar UUID contra UUID no dice si el grant
+    aterrizo en el Nivel correcto.
+    """
+    rows = (
+        await conn.execute(
+            sa.text(
+                "SELECT sa.name AS subject_area, al.level_number AS level_number, "
+                "       ta.name AS target_area, laa.sensitivity AS sensitivity "
+                "FROM level_area_access laa "
+                "JOIN area_levels al ON al.id = laa.subject_level_id "
+                "JOIN areas sa ON sa.id = al.area_id "
+                "JOIN areas ta ON ta.id = laa.area_id "
+                "WHERE laa.org_id = :o AND laa.subject_kind = 'level'"
+            ),
+            {"o": org_id},
+        )
+    ).fetchall()
+    return {
+        (str(r.subject_area), int(r.level_number), str(r.target_area), str(r.sensitivity))
+        for r in rows
+    }
+
+
+async def test_seed_writes_the_exact_triples_the_matrix_declares(
+    owner_conn: AsyncConnection, matrix_payload: dict[str, object]
+) -> None:
+    """Spec: cada fila sembrada es la celda del documento, no una celda cualquiera.
+
+    EL CONTEO NO ALCANZA, Y ESTO ES LO QUE FALTABA
+    -----------------------------------------------
+    ``count(*) == 85`` no distingue "85 correctas" de "85 cualesquiera". Dos
+    bugs REALES son biyecciones que no mueven el conteo ni colisionan con
+    ningun indice unico:
+
+    * invertir ``_level_number`` (``return 4 - number``), con lo que los de
+      Nivel 1 reciben el acceso de Nivel 3;
+    * intercambiar ``"R"`` y ``"C"`` en ``SENSITIVITY_BY_MATRIX_CODE``, con lo
+      que el material Confidencial viaja a quien solo tenia Restringido.
+
+    Los dos sobrevivian a la suite entera. La igualdad de CONJUNTOS los mata a
+    los dos, y ademas nombra en el diff exactamente que tripla se movio.
+    """
+    org_id = await _seed(owner_conn, matrix_payload)
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+
+    expected = _expected_triples(matrix_payload)
+    assert len(expected) == _EXPECTED_GRANTED_CELLS
+
+    assert await _actual_triples(owner_conn, org_id) == expected
+
+
+async def test_seed_places_concrete_matrix_triples_on_the_right_level_and_sensitivity(
+    owner_conn: AsyncConnection, matrix_payload: dict[str, object]
+) -> None:
+    """Las mismas dos mutaciones, ancladas en literales del documento.
+
+    El test de arriba deriva su expectativa del JSON; este la escribe A MANO.
+    Los dos son necesarios: el derivado atrapa cualquier celda movida pero
+    depende de que mi lectura del documento sea correcta, y el literal fija esa
+    lectura contra el documento tal como se firmo.
+
+    Cada anclaje viene con su ESPEJO AUSENTE, que es la mitad que discrimina:
+    afirmar solo la presencia deja pasar una semilla que escriba de mas.
+    """
+    org_id = await _seed(owner_conn, matrix_payload)
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    actual = await _actual_triples(owner_conn, org_id)
+
+    # ARCOR Nivel 1 alcanza ARCOR en Confidencial; ARCOR Nivel 3 NO. Un
+    # `_level_number` invertido (4 - n) manda esta fila al Nivel 3.
+    assert ("ARCOR", 1, "ARCOR", "confidencial") in actual
+    assert ("ARCOR", 3, "ARCOR", "confidencial") not in actual
+
+    # Y en la direccion contraria, para que la inversion no pueda "compensarse":
+    # Service Delivery Management Nivel 3 alcanza Tecnologia en Confidencial,
+    # su Nivel 1 no.
+    assert ("Service Delivery Management", 3, "Tecnología", "confidencial") in actual
+    assert ("Service Delivery Management", 1, "Tecnología", "confidencial") not in actual
+
+    # Tecnologia Nivel 1 alcanza Service Delivery Management en RESTRINGIDO y no
+    # en Confidencial. Intercambiar "R" y "C" invierte exactamente este par.
+    assert ("Tecnología", 1, "Service Delivery Management", "restringido") in actual
+    assert ("Tecnología", 1, "Service Delivery Management", "confidencial") not in actual
+
+
 async def test_seed_gives_the_admin_every_area_in_the_three_sensitivities(
     owner_conn: AsyncConnection, matrix_payload: dict[str, object]
 ) -> None:

@@ -59,6 +59,23 @@ jerarquía ni "rellenar hacia abajo": `R` MUST NOT implicar `P`, y `C` MUST NOT 
 - **AND** ninguna fila corresponde a una celda `false` del JSON
 - _Verificación pytest:_ `test_seed_loads_only_granted_cells_from_matrix_json` — **a crear**
 
+#### Scenario: cada fila sembrada es la celda concreta que el documento declara
+
+- **GIVEN** las 85 celdas concedidas del JSON de la matriz
+- **WHEN** se ejecuta la semilla y se leen las filas de `subject_kind = 'level'` resueltas a
+  nombre de área sujeto, número de Nivel, nombre de área destino y sensibilidad
+- **THEN** el conjunto leído de la base es EXACTAMENTE el conjunto declarado por el documento
+- **AND** triplas concretas verificadas contra literales fijan la lectura del documento
+- _Verificación pytest:_ `test_seed_writes_the_exact_triples_the_matrix_declares`,
+  `test_seed_places_concrete_matrix_triples_on_the_right_level_and_sensitivity`
+
+> El conteo de 85 NO alcanza y esto no es exceso de celo: "85 correctas" y "85 cualesquiera" son
+> indistinguibles para `count(*)`. Dos defectos reales son biyecciones que dejan el conteo intacto
+> y no colisionan con ningún índice único — invertir la traducción de `"Nivel N"` a número, e
+> intercambiar las abreviaturas `R` y `C`—, y los dos sobrevivían a la suite entera. El oráculo del
+> escenario MUST NOT importar la traducción que la semilla usa: compartir el mapa con la función
+> bajo prueba deja el intercambio invisible en las dos puntas a la vez.
+
 ---
 
 ### Requirement: el-admin-es-un-sujeto-de-la-misma-tabla-de-grants
