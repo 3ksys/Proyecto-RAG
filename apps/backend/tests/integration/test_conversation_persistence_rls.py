@@ -180,7 +180,7 @@ async def tenancy(owner_engine_url: str) -> dict[str, str]:
                 sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
             )
             await conn.execute(
-                sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+                sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
                 {"id": project_id, "org": org_id, "n": name},
             )
     await engine.dispose()
@@ -319,7 +319,7 @@ async def test_conversations_rls_isolates_orgs(app_conn: AsyncConnection) -> Non
         await _seed_conversation(app_conn, ORG_A, PROJECT_A1, OWNER_A, "org A thread")
         visible_to_a = (
             await app_conn.execute(
-                sa.text("SELECT count(*) FROM conversations WHERE project_id = :p"),
+                sa.text("SELECT count(*) FROM conversations WHERE collection_id = :p"),
                 {"p": PROJECT_A1},
             )
         ).scalar_one()
@@ -329,7 +329,7 @@ async def test_conversations_rls_isolates_orgs(app_conn: AsyncConnection) -> Non
         await set_tenant_guc(app_conn, _claims(ORG_B, OWNER_ORG_B, PROJECT_B1))
         visible_to_b = (
             await app_conn.execute(
-                sa.text("SELECT count(*) FROM conversations WHERE project_id = :p"),
+                sa.text("SELECT count(*) FROM conversations WHERE collection_id = :p"),
                 {"p": PROJECT_A1},
             )
         ).scalar_one()
@@ -1136,12 +1136,14 @@ async def test_list_conversations_plan_scans_activity_index_without_aggregate_no
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
         )
         await owner_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, 'Plan project')"),
+            sa.text(
+                "INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'Plan project')"
+            ),
             {"id": project, "org": ORG_A},
         )
         await owner_conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title, updated_at) "
+                "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title, updated_at) "
                 "SELECT gen_random_uuid(), :org, :proj, :sub, 'plan row ' || g, "
                 "now() - (g || ' minutes')::interval "
                 "FROM generate_series(1, :n) AS g"
@@ -1156,14 +1158,14 @@ async def test_list_conversations_plan_scans_activity_index_without_aggregate_no
         await app_conn.execute(sa.text("SET LOCAL enable_seqscan = off"))
         seeded = (
             await app_conn.execute(
-                sa.text("SELECT count(*) FROM conversations WHERE project_id = :p"),
+                sa.text("SELECT count(*) FROM conversations WHERE collection_id = :p"),
                 {"p": project},
             )
         ).scalar_one()
         raw_plan = (
             await app_conn.execute(
                 sa.text("EXPLAIN (FORMAT JSON) " + str(_LIST_CONVERSATIONS_SQL)),
-                {"project_id": project, "limit": 20},
+                {"collection_id": project, "limit": 20},
             )
         ).scalar_one()
 

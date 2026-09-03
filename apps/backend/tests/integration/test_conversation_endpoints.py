@@ -118,7 +118,7 @@ async def _seed_tenancy(owner_url: str) -> None:
             (_FOREIGN_PROJECT_ID, "Endpoints Foreign Project"),
         ):
             await conn.execute(
-                sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+                sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
                 {"id": project_id, "org": _ORG_ID, "n": name},
             )
     await engine.dispose()
@@ -220,7 +220,7 @@ async def _seed_conversation(
     if updated_at is None:
         await conn.execute(
             sa.text(
-                "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
+                "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
                 "VALUES (:id, :org, :proj, :sub, :title)"
             ),
             {
@@ -235,7 +235,7 @@ async def _seed_conversation(
         await conn.execute(
             sa.text(
                 "INSERT INTO conversations "
-                "(id, org_id, project_id, owner_user_id, title, created_at, updated_at) "
+                "(id, org_id, collection_id, owner_user_id, title, created_at, updated_at) "
                 "VALUES (:id, :org, :proj, :sub, :title, :ts, :ts)"
             ),
             {
@@ -337,7 +337,7 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await app_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, 'Ordered')"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'Ordered')"),
             {"id": project, "org": _ORG_ID},
         )
         oldest = await _seed_conversation(
@@ -439,7 +439,7 @@ async def test_list_conversations_excludes_other_owners_same_org(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await app_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, 'Two owners')"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'Two owners')"),
             {"id": project, "org": _ORG_ID},
         )
         a_conversation = await _seed_conversation(
@@ -816,7 +816,7 @@ async def test_rename_lifts_conversation_to_top_of_activity_order(
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
         )
         await app_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, 'Rename lift')"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'Rename lift')"),
             {"id": project, "org": _ORG_ID},
         )
         conv_a = await _seed_conversation(

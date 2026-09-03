@@ -12,7 +12,7 @@ from mobeats_kb.domain.value_objects.ids import OrgId, UserId
 class User:
     """A user belongs to an organization.
 
-    Project-level roles are stored in ProjectRole, not here.
+    Authorization lives in ``role_grants``, not on this entity.
     """
 
     id: UserId

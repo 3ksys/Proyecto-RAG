@@ -623,7 +623,7 @@ async def test_get_me_reflects_database_grants_not_token_claims(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": project_id, "org": org, "n": "Me Test Project"},
     )
     await owner_conn.execute(
@@ -794,7 +794,7 @@ async def _seed_active_user_with_a_grant(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": project_id, "org": org, "n": f"Project for {email}"},
     )
     await owner_conn.execute(
@@ -1218,7 +1218,7 @@ async def test_self_service_viewer_sees_collections_created_after_provisioning(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": project_id, "org": org, "n": "Created After Provisioning"},
     )
     await owner_conn.commit()

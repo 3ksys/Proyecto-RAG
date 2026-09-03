@@ -135,7 +135,7 @@ async def _seed_base_tenants(owner_url: str) -> None:
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
                 {"id": _PROJECT_1, "org": _ORG_A, "n": "B4 Project 1"},

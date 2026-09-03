@@ -177,7 +177,9 @@ async def _insert_project(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name, area_id) VALUES (:id, :org, :n, :area)"),
+        sa.text(
+            "INSERT INTO collections (id, org_id, name, area_id) VALUES (:id, :org, :n, :area)"
+        ),
         {"id": project_id, "org": org_id, "n": name, "area": area_id},
     )
     await owner_conn.commit()
@@ -391,7 +393,7 @@ async def test_project_area_id_cannot_cross_org(
     )
     with pytest.raises(IntegrityError):
         await owner_conn.execute(
-            sa.text("UPDATE projects SET area_id = :area WHERE id = :pid"),
+            sa.text("UPDATE collections SET area_id = :area WHERE id = :pid"),
             {"area": area_of_a, "pid": project_of_b},
         )
         await owner_conn.commit()

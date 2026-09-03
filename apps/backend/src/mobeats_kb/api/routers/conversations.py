@@ -137,13 +137,13 @@ _RECIPIENT_LACKS_ACCESS = "The recipient does not have access to this collection
 # directly to the database for its own small queries already (module
 # docstring, same posture as ``api/routers/users.py``), and the private
 # leading-underscore methods on a DIFFERENT adapter are not this router's to
-# call. ``role_grants`` and ``projects`` are isolated by ORG ONLY (not by
+# call. ``role_grants`` and ``collections`` are isolated by ORG ONLY (not by
 # person), so both read fine under the SHARER's already-set GUC — no GUC
 # switch needed for this check.
 _RECIPIENT_GRANTS_SQL = text(
     "SELECT scope_type, collection_id, area_id, role FROM role_grants WHERE user_id = :user_id"
 )
-_ORG_COLLECTIONS_FOR_SHARE_SQL = text("SELECT id, area_id FROM projects WHERE org_id = :org_id")
+_ORG_COLLECTIONS_FOR_SHARE_SQL = text("SELECT id, area_id FROM collections WHERE org_id = :org_id")
 
 _AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     401: {"model": ProblemDetail, "description": "Not authenticated"},
@@ -533,7 +533,7 @@ async def _recipient_has_project_access(
     Reuses ``resolve_effective_grants`` — the exact same pure resolution rule
     identity resolution runs on every request — rather than re-deriving "does
     this grant cover this collection" by hand. Read under the SHARER's
-    already-set GUC: ``role_grants`` and ``projects`` are isolated by ORG
+    already-set GUC: ``role_grants`` and ``collections`` are isolated by ORG
     ONLY, not by person, so this is an ordinary read of the sharer's own
     organization's rows and needs no GUC switch.
     """

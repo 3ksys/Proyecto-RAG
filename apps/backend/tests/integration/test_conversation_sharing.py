@@ -186,7 +186,7 @@ async def _insert_project(owner_conn: AsyncConnection, *, name: str) -> str:
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": project_id, "org": _ORG_ID, "n": name},
     )
     await owner_conn.commit()
@@ -243,7 +243,7 @@ async def _seed_conversation(
     )
     await owner_conn.execute(
         sa.text(
-            "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
+            "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
             "VALUES (:id, :org, :proj, :sub, :title)"
         ),
         {

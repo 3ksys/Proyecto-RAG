@@ -145,7 +145,7 @@ async def seeded(pg_container: PostgresEndpoint) -> AsyncIterator[dict[str, str]
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :o, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:id, :o, :n) "
                     "ON CONFLICT DO NOTHING"
                 ),
                 {"id": proj, "o": org, "n": f"proj-{proj[:8]}"},

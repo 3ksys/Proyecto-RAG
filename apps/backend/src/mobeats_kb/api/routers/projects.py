@@ -41,7 +41,7 @@ async def list_projects(
             conn = await session.connection()
             await set_tenant_guc(conn, claims)
             result = await conn.execute(
-                text("SELECT id, name FROM projects WHERE id = ANY(:ids)"),
+                text("SELECT id, name FROM collections WHERE id = ANY(:ids)"),
                 {"ids": ids},
             )
             rows = result.fetchall()

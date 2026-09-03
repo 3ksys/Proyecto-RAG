@@ -611,8 +611,8 @@ def test_list_conversations_sql_counts_with_correlated_subquery_not_group_by() -
     What differs is the PLAN. Grouping has to aggregate EVERY conversation the
     owner has in the project before ``ORDER BY updated_at DESC LIMIT`` can be
     applied, discarding the ordering
-    ``ix_conversations_owner_activity (org_id, owner_user_id, project_id,
-    updated_at DESC)`` already provides. With the subquery the planner can walk
+    ``ix_conversations_owner_activity (org_id, owner_user_id, updated_at DESC)``
+    already provides. With the subquery the planner can walk
     the index in order, cut at LIMIT, and count only the surviving rows.
 
     This test therefore asserts the SQL TEXT. It is mutation-provable (rewrite

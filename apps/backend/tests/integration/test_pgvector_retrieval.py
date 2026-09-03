@@ -120,7 +120,7 @@ async def _insert_base_data(
         {"id": org_id, "n": org_name},
     )
     await conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": proj_id, "org": org_id, "n": f"Project of {org_name}"},
     )
     await conn.execute(
@@ -421,7 +421,7 @@ async def test_semantic_search_returns_all_when_top_k_exceeds_count(
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_A)
         await owner_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": proj_id_isolated, "org": ORG_A, "n": "Isolated project top-k"},
         )
         await owner_conn.execute(
@@ -606,7 +606,7 @@ async def test_semantic_search_filters_by_project_id(
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_A)
         await owner_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": proj_y, "org": ORG_A, "n": "Project Y (filter test)"},
         )
         await owner_conn.execute(
@@ -673,7 +673,7 @@ async def test_semantic_search_returns_empty_for_project_without_chunks(
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_A)
         await owner_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": proj_empty, "org": ORG_A, "n": "Empty project"},
         )
 
@@ -832,7 +832,7 @@ async def test_semantic_search_returns_empty_when_all_chunks_deleted(
     async with owner_conn.begin():
         await _set_org(owner_conn, ORG_A)
         await owner_conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": proj_all_deleted, "org": ORG_A, "n": "All deleted project"},
         )
         await owner_conn.execute(

@@ -107,7 +107,7 @@ _GRANTS_SQL = sa.text(
 # second round trip here is a second round trip on every request.
 #
 # Read under the org GUC already set (ordinary RLS, role `mobeats_app`).
-_ORG_COLLECTIONS_SQL = sa.text("SELECT id, area_id FROM projects WHERE org_id = :org")
+_ORG_COLLECTIONS_SQL = sa.text("SELECT id, area_id FROM collections WHERE org_id = :org")
 
 # Self-service auto-provisioning (design D1-D3). `status='active'` directly, never
 # `pending`: the subject was already verified by the crypto layer BEFORE this row

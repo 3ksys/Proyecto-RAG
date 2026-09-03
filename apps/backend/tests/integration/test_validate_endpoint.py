@@ -105,7 +105,7 @@ async def _insert_base_data(
         {"id": org_id, "n": org_name},
     )
     await conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": proj_id, "org": org_id, "n": f"Project of {org_name}"},
     )
     await conn.execute(

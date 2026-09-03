@@ -114,7 +114,7 @@ async def _insert_base_data(
         {"id": org_id, "n": org_name},
     )
     await conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": proj_id, "org": org_id, "n": f"Project of {org_name}"},
     )
     await conn.execute(
@@ -153,7 +153,7 @@ async def _insert_source_with_content_type(
         {"id": org_id, "n": org_name},
     )
     await conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": proj_id, "org": org_id, "n": f"Project of {org_name}"},
     )
     await conn.execute(
@@ -457,7 +457,7 @@ async def seeded_query(owner_engine_url_query: str) -> dict[str, Any]:
             sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_A}
         )
         await conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": empty_proj_a, "org": _ORG_A, "n": "Org A project with no chunks"},
         )
         ids["empty_proj_a"] = empty_proj_a

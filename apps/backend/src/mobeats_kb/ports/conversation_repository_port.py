@@ -380,7 +380,7 @@ class ConversationRepositoryPort(abc.ABC):
         set; the caller owns the transaction lifecycle.
 
         Ordered by ``updated_at DESC`` — the tuple the
-        ``(org_id, owner_user_id, project_id, updated_at DESC)`` index exists for.
+        ``(org_id, owner_user_id, updated_at DESC)`` index exists for.
         Never returns entities, and never a row of another person or another
         organization: that is enforced by the policy, not by the WHERE clause
         alone.

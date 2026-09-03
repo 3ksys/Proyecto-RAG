@@ -31,9 +31,12 @@ class Conversation:
     Isolation runs on TWO axes, organization AND person, so both ``org_id`` and
     ``owner_user_id`` are first-class fields — they are what the row-level-security
     policy compares against ``app.current_org_id`` and ``app.current_user_id``.
-    ``project_id`` is the third scope: two projects mean two lists for the same
-    person, which is what fixes the listing index on
-    ``(org_id, owner_user_id, project_id, updated_at DESC)``.
+    ``project_id`` here is the CONTENT grouper, persisted as
+    ``conversations.collection_id`` since migration ``a4b5c6d7e8f9`` (the field
+    keeps its name until PR4 renames the route and the port together). It is the
+    third scope, but it is NOT in the listing index any more: the MVP1 history is
+    per PERSON, so ``ix_conversations_owner_activity`` is
+    ``(org_id, owner_user_id, updated_at DESC)``.
 
     ``owner_user_id`` IS A BARE ``str``, AND THAT IS DELIBERATE (design Decision 7).
     It is an OIDC subject: an opaque, issuer-scoped string this system never

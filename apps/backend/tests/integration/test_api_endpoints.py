@@ -901,7 +901,7 @@ async def _seed_dup_tenant(owner_url: str) -> None:
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n) "
+                    "INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
                 {"id": _DUP_PROJECT_ID, "org": _DUP_ORG_ID, "n": "Project Dup"},

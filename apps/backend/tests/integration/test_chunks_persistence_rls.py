@@ -110,7 +110,7 @@ async def _insert_org(conn: AsyncConnection, org_id: str, name: str) -> None:
 async def _insert_project(conn: AsyncConnection, project_id: str, org_id: str, name: str) -> None:
     """Insert a project under the given org (GUC must already be set)."""
     await conn.execute(
-        sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
         {"id": project_id, "org": org_id, "n": name},
     )
 

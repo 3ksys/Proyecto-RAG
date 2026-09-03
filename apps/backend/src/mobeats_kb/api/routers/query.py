@@ -13,7 +13,7 @@ THE ORDER, AND WHY IT IS THIS ONE (design Decision 1)
   2.   conn = await session.connection()
   3.   await set_tenant_guc(conn, claims)      <- RLS armed before ANY business SQL
   4.   per-request adapters on that connection
-  4b.  VERIFY the project_id (body) exists as a real row in `projects`, same
+  4b.  VERIFY the project_id (body) exists as a real row in `collections`, same
        org_id as claims; absent -> 403, before conversation resolution and
        before a single token of generation is paid for (W8 fix)
   4c.  RESOLVE the conversation, READ ONLY: a SELECT with NO `FOR UPDATE`;
@@ -266,7 +266,7 @@ async def query_knowledge_base(
                 # claims, never the body, same invariant as everywhere else here.
                 #
                 # `AND org_id` is DEFENSE IN DEPTH, not the primary guard, and is
-                # currently REDUNDANT with RLS: `projects` is in `_TENANT_TABLES`
+                # currently REDUNDANT with RLS: `collections` is in `_TENANT_TABLES`
                 # with ENABLE + FORCE ROW LEVEL SECURITY, `mobeats_app` is
                 # NOBYPASSRLS, and `set_tenant_guc` (step 3) has already set
                 # `app.current_org_id`, so Postgres re-adds the same restriction
@@ -278,15 +278,15 @@ async def query_knowledge_base(
                 # clause -- dropping it leaves every HTTP response identical,
                 # because RLS filters the row anyway. Do not read a green suite
                 # as evidence that removing it is safe; it would only be safe for
-                # as long as the RLS policy on `projects` stays exactly as it is.
+                # as long as the RLS policy on `collections` stays exactly as it is.
                 # Keep both, and keep them independent.
                 project_exists = await conn.execute(
-                    text("SELECT 1 FROM projects WHERE id = :project_id AND org_id = :org_id"),
+                    text("SELECT 1 FROM collections WHERE id = :project_id AND org_id = :org_id"),
                     {"project_id": body.project_id, "org_id": claims.org_id},
                 )
                 if project_exists.first() is None:
                     # 403, not 404: a distinguishable "does not exist" response
-                    # would make this endpoint an existence oracle over projects,
+                    # would make this endpoint an existence oracle over collections,
                     # exactly the reasoning `proyecto-invisible-retorna-403`
                     # already applies to RBAC's own membership check. Raising
                     # here leaves the block with an exception, so the whole

@@ -302,7 +302,7 @@ async def _seed_tenancy(owner_url: str) -> None:
             {"id": _ORG_ID, "n": "Query Persistence Org"},
         )
         await conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {"id": _PROJECT_ID, "org": _ORG_ID, "n": "Query Persistence Project"},
         )
     await engine.dispose()
@@ -331,7 +331,7 @@ async def _seed_foreign_org_project(owner_url: str) -> None:
             {"id": _FOREIGN_ORG_ID, "n": "RELI-001 Foreign Org"},
         )
         await conn.execute(
-            sa.text("INSERT INTO projects (id, org_id, name) VALUES (:id, :org, :n)"),
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
             {
                 "id": _FOREIGN_ORG_PROJECT_ID,
                 "org": _FOREIGN_ORG_ID,
@@ -437,7 +437,7 @@ async def _seed_conversation(conn: AsyncConnection, *, owner_user_id: str) -> st
     )
     await conn.execute(
         sa.text(
-            "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
+            "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
             "VALUES (:id, :org, :proj, :sub, :title)"
         ),
         {
@@ -875,7 +875,7 @@ async def test_post_query_with_project_id_from_a_different_org_returns_403_and_w
 
     ``_PHANTOM_PROJECT_ID`` (the two tests above) is NEVER inserted under ANY
     org, so both of them only drive the "row absent entirely" branch of step
-    4b's predicate — ``SELECT 1 FROM projects WHERE id = :project_id AND
+    4b's predicate — ``SELECT 1 FROM collections WHERE id = :project_id AND
     org_id = :org_id``. This test is the only one where the row GENUINELY
     EXISTS and is still refused.
 

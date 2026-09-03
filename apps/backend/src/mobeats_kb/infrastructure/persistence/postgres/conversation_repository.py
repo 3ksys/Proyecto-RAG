@@ -39,30 +39,51 @@ all-turns read, the GUC-switch statement, and the two copy INSERTs — see
 ``share_as_copy``'s own docstring and the port's for the two-GUC-phase
 reasoning.
 
-THE DELETE GATE CLOSES THE PROJECT AXIS THAT ``conversation_messages`` CANNOT
+THE COLUMN IS ``collection_id``; THE PYTHON PARAMETER IS STILL ``project_id``
 ------------------------------------------------------------------------------
-``conversation_messages`` has NO ``project_id`` column (see the next section),
+Deliberate, scoped and temporary. Migration ``a4b5c6d7e8f9`` renamed the content
+grouper ``projects`` to ``collections`` and, with it,
+``conversations.project_id`` to ``conversations.collection_id`` — so every
+statement below names ``collection_id``, because that is what the database
+calls the column.
+
+The Python parameter kept the name ``project_id`` because it is the value of the
+HTTP path segment ``/projects/{project_id}``, and whether that route is renamed
+to ``/collections/...`` is an open product decision (tasks.md, Decisión 5) that
+this migration deliberately does not pre-empt. The mapping happens once, in the
+bind dictionaries: ``{"collection_id": project_id}``.
+
+This IS a name that no longer describes what it holds, and the repo rule is to
+fix that in the revision that changes the meaning. The exception is bounded on
+purpose: PR4 introduces a REAL ``projects`` table (the personal grouper), and
+that is the change that has to rename the parameter, the port and the route
+TOGETHER. Renaming half of it here would leave two live meanings of
+``project_id`` inside one module, which is worse than one stale one.
+
+THE DELETE GATE CLOSES THE COLLECTION AXIS ``conversation_messages`` CANNOT
+------------------------------------------------------------------------------
+``conversation_messages`` has NO ``collection_id`` column (see the next section),
 so a ``DELETE ... WHERE conversation_id = :conversation_id`` on that table
-cannot be bounded by project on its own. Without a prior gate, "children then
-parent" with a real ``conversation_id`` and a WRONG ``project_id`` (any
-project the caller is a member of) destroys every turn, matches zero parents,
+cannot be bounded by collection on its own. Without a prior gate, "children then
+parent" with a real ``conversation_id`` and a WRONG ``collection_id`` (any
+collection the caller is a member of) destroys every turn, matches zero parents,
 and answers 404 — turns destroyed, caller told nothing happened. The gate
 (``SELECT ... FOR UPDATE`` on ``conversations``, filtered on BOTH ``id`` and
-``project_id``) MUST run and MUST match before either delete statement; see
+``collection_id``) MUST run and MUST match before either delete statement; see
 ``delete_own()`` below and design D2.
 
-WHY ``project_id`` IS IN THE WHERE CLAUSE WHEN RLS ALREADY FILTERS
+WHY ``collection_id`` IS IN THE WHERE CLAUSE WHEN RLS ALREADY FILTERS
 -----------------------------------------------------------------
 Defense in depth, and the same choice ``soft_delete`` makes. RLS scopes by
-organization and by person; ``project_id`` is the third scope, and the listing
-index has it INSIDE the key. Two projects mean two disjoint lists for the same
-person, and that is a product requirement, not an optimization.
+organization and by person; ``collection_id`` is the third scope. Two
+collections mean two disjoint lists for the same person, and that is a product
+requirement, not an optimization.
 
-``conversation_messages`` has NO ``project_id`` column — it inherits the project
-through its parent, and the three-column foreign key
+``conversation_messages`` has NO ``collection_id`` column — it inherits the
+collection through its parent, and the three-column foreign key
 ``(conversation_id, org_id, owner_user_id)`` is what closes both isolation axes at
 once (foreign-key validation is NOT subject to RLS). The turn page is therefore
-reached only AFTER the parent header read, which does filter ``project_id``,
+reached only AFTER the parent header read, which does filter ``collection_id``,
 returned a row.
 
 EVERY PARAMETER IN THE ``INSERT ... SELECT`` CARRIES AN EXPLICIT CAST
@@ -140,7 +161,7 @@ _FK_VIOLATION_SQLSTATE = "23503"
 _FIND_OWN_CONVERSATION_SQL = sa.text(
     "SELECT id::text AS id "
     "FROM conversations "
-    "WHERE id = :conversation_id AND project_id = :project_id"
+    "WHERE id = :conversation_id AND collection_id = :collection_id"
 )
 
 # ``created_at``/``updated_at`` are deliberately NOT named: both are
@@ -153,8 +174,8 @@ _FIND_OWN_CONVERSATION_SQL = sa.text(
 # whose ``org_id`` or ``owner_user_id`` disagrees with the GUCs is refused by
 # PostgreSQL rather than by a convention in this file.
 _INSERT_CONVERSATION_SQL = sa.text(
-    "INSERT INTO conversations (id, org_id, project_id, owner_user_id, title) "
-    "VALUES (:id, :org_id, :project_id, :owner_user_id, :title) "
+    "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
+    "VALUES (:id, :org_id, :collection_id, :owner_user_id, :title) "
     "RETURNING id::text"
 )
 
@@ -209,7 +230,7 @@ _INSERT_MESSAGE_SQL = sa.text(
 # would rewrite an identical value and produce nothing but a dead tuple.
 _TOUCH_CONVERSATION_SQL = sa.text(
     "UPDATE conversations SET updated_at = now() "
-    "WHERE id = :conversation_id AND project_id = :project_id "
+    "WHERE id = :conversation_id AND collection_id = :collection_id "
     "RETURNING id::text"
 )
 
@@ -221,8 +242,8 @@ _TOUCH_CONVERSATION_SQL = sa.text(
 # ship unnoticed. Grouping has to aggregate EVERY conversation this owner has in
 # this project before ``ORDER BY updated_at DESC LIMIT`` can be applied,
 # throwing away the ordering
-# ``ix_conversations_owner_activity (org_id, owner_user_id, project_id, updated_at
-# DESC)`` already provides. With the subquery the planner keeps the option of
+# ``ix_conversations_owner_activity (org_id, owner_user_id, updated_at DESC)``
+# already provides. With the subquery the planner keeps the option of
 # walking that index in order, cutting at LIMIT, and counting only the surviving
 # rows — at most ``limit`` of them, each through
 # ``UNIQUE (conversation_id, turn_index)``.
@@ -239,7 +260,7 @@ _LIST_CONVERSATIONS_SQL = sa.text(
     "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = c.id) "
     "AS message_count "
     "FROM conversations c "
-    "WHERE c.project_id = :project_id "
+    "WHERE c.collection_id = :collection_id "
     "ORDER BY c.updated_at DESC "
     "LIMIT :limit"
 )
@@ -250,7 +271,7 @@ _LIST_CONVERSATIONS_SQL = sa.text(
 _GET_CONVERSATION_SQL = sa.text(
     "SELECT id::text AS id, title, updated_at "
     "FROM conversations "
-    "WHERE id = :conversation_id AND project_id = :project_id"
+    "WHERE id = :conversation_id AND collection_id = :collection_id"
 )
 
 # THE PAGE IS READ ``DESC`` AND REVERSED IN PYTHON, AND THAT IS THE WHOLE POINT.
@@ -288,7 +309,7 @@ _LIST_TURNS_SQL = sa.text(
 _RENAME_CONVERSATION_SQL = sa.text(
     "WITH renamed AS ( "
     "UPDATE conversations SET title = :title "
-    "WHERE id = :conversation_id AND project_id = :project_id "
+    "WHERE id = :conversation_id AND collection_id = :collection_id "
     "RETURNING id, title, updated_at "
     ") "
     "SELECT r.id::text AS id, r.title, r.updated_at, "
@@ -313,7 +334,7 @@ _RENAME_CONVERSATION_SQL = sa.text(
 _DELETE_GATE_SQL = sa.text(
     "SELECT id::text AS id "
     "FROM conversations "
-    "WHERE id = :conversation_id AND project_id = :project_id "
+    "WHERE id = :conversation_id AND collection_id = :collection_id "
     "FOR UPDATE"
 )
 
@@ -322,7 +343,7 @@ _DELETE_GATE_SQL = sa.text(
 # docstring), so the project axis is closed by the gate above, not by this
 # WHERE clause. RLS still applies (``org_id`` + ``owner_user_id``), but by the
 # time this statement runs the gate has already proven this exact
-# ``(id, project_id)`` pair is the caller's own, so it is scoped in practice
+# ``(id, collection_id)`` pair is the caller's own, so it is scoped in practice
 # to exactly the turns of the one conversation the gate just locked.
 #
 # NO ``RETURNING``: the caller reads ``rowcount`` instead (``turns_deleted``),
@@ -342,7 +363,7 @@ _DELETE_CONVERSATION_MESSAGES_SQL = sa.text(
 # other ``id::text`` in this module.
 _DELETE_CONVERSATION_SQL = sa.text(
     "DELETE FROM conversations "
-    "WHERE id = :conversation_id AND project_id = :project_id "
+    "WHERE id = :conversation_id AND collection_id = :collection_id "
     "RETURNING id::text"
 )
 
@@ -355,7 +376,7 @@ _DELETE_CONVERSATION_SQL = sa.text(
 _FIND_OWN_FOR_SHARE_SQL = sa.text(
     "SELECT id::text AS id, title "
     "FROM conversations "
-    "WHERE id = :conversation_id AND project_id = :project_id"
+    "WHERE id = :conversation_id AND collection_id = :collection_id"
 )
 
 # Deliberately UNBOUNDED — no LIMIT. A share is a snapshot of EVERY turn that
@@ -396,8 +417,8 @@ _SWITCH_GUC_TO_RECIPIENT_SQL = sa.text(
 # the now-recipient GUC.
 _INSERT_SHARED_CONVERSATION_SQL = sa.text(
     "INSERT INTO conversations "
-    "(id, org_id, project_id, owner_user_id, shared_by_user_id, title) "
-    "VALUES (:id, :org_id, :project_id, :owner_user_id, :shared_by_user_id, :title) "
+    "(id, org_id, collection_id, owner_user_id, shared_by_user_id, title) "
+    "VALUES (:id, :org_id, :collection_id, :owner_user_id, :shared_by_user_id, :title) "
     "RETURNING id::text"
 )
 
@@ -463,7 +484,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """
         result = await self._conn.execute(
             _FIND_OWN_CONVERSATION_SQL,
-            {"conversation_id": conversation_id, "project_id": project_id},
+            {"conversation_id": conversation_id, "collection_id": project_id},
         )
         row = result.fetchone()
         if row is None:
@@ -481,7 +502,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             {
                 "id": str(conversation.id),
                 "org_id": str(conversation.org_id),
-                "project_id": str(conversation.project_id),
+                "collection_id": str(conversation.project_id),
                 "owner_user_id": conversation.owner_user_id,
                 "title": conversation.title,
             },
@@ -571,7 +592,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """
         result = await self._conn.execute(
             _TOUCH_CONVERSATION_SQL,
-            {"conversation_id": conversation_id, "project_id": project_id},
+            {"conversation_id": conversation_id, "collection_id": project_id},
         )
         return result.fetchone() is not None
 
@@ -584,7 +605,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """
         result = await self._conn.execute(
             _LIST_CONVERSATIONS_SQL,
-            {"project_id": project_id, "limit": limit},
+            {"collection_id": project_id, "limit": limit},
         )
         return tuple(
             ConversationSummary(
@@ -612,7 +633,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         header = (
             await self._conn.execute(
                 _GET_CONVERSATION_SQL,
-                {"conversation_id": conversation_id, "project_id": project_id},
+                {"conversation_id": conversation_id, "collection_id": project_id},
             )
         ).fetchone()
         if header is None:
@@ -656,7 +677,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """
         result = await self._conn.execute(
             _RENAME_CONVERSATION_SQL,
-            {"conversation_id": conversation_id, "project_id": project_id, "title": title},
+            {"conversation_id": conversation_id, "collection_id": project_id, "title": title},
         )
         row = result.fetchone()
         if row is None:
@@ -700,7 +721,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         try:
             gate = await self._conn.execute(
                 _DELETE_GATE_SQL,
-                {"conversation_id": conversation_id, "project_id": project_id},
+                {"conversation_id": conversation_id, "collection_id": project_id},
             )
         except sa_exc.DBAPIError as exc:
             if _is_lock_timeout(exc):
@@ -721,7 +742,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         try:
             result = await self._conn.execute(
                 _DELETE_CONVERSATION_SQL,
-                {"conversation_id": conversation_id, "project_id": project_id},
+                {"conversation_id": conversation_id, "collection_id": project_id},
             )
         except sa_exc.DBAPIError as exc:
             if _is_fk_violation(exc):
@@ -733,7 +754,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         row = result.fetchone()
         if row is None:
             # Unreachable by construction: the gate above just matched this
-            # EXACT (id, project_id) pair under a FOR UPDATE lock held on THIS
+            # EXACT (id, collection_id) pair under a FOR UPDATE lock held on THIS
             # SAME connection's transaction, so nothing could have removed or
             # changed it since. If this ever fires, an invariant is broken and
             # it must fail loudly rather than return a silently wrong count.
@@ -762,7 +783,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         header = (
             await self._conn.execute(
                 _FIND_OWN_FOR_SHARE_SQL,
-                {"conversation_id": conversation_id, "project_id": project_id},
+                {"conversation_id": conversation_id, "collection_id": project_id},
             )
         ).fetchone()
         if header is None:
@@ -790,7 +811,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 {
                     "id": new_conversation_id,
                     "org_id": org_id,
-                    "project_id": project_id,
+                    "collection_id": project_id,
                     "owner_user_id": recipient_user_id,
                     "shared_by_user_id": sharer_user_id,
                     "title": title,
