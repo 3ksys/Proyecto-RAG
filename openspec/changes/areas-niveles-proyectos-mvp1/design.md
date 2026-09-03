@@ -355,3 +355,71 @@ hace irrevisable justamente el cambio de frontera de seguridad.
       los enumera en prosa (§3) y cierra con "etc.". `sdd-spec` debería fijarlos como enum.
 - [ ] ¿La conversación en curso re-resuelve el conjunto en cada turno? Este diseño dice **sí**
       (el snapshot es solo al compartir); confirmar que no contradice el spec.
+---
+
+## Addendum 1 (2026-09-03) — el eje de identidad de `conversations`
+
+> **Este addendum existe porque el diseño original subestimó un costo.** La unidad 3.5 (persistir el
+> modo General) se declaró implementable con `scope_kind`/`area_id` y `collection_id` nullable. No lo
+> es sin mover el eje de identidad, y eso se descubrió en `apply`, no acá.
+
+### El problema, probado por ejecución
+
+**Ocho sentencias de `conversation_repository.py` identifican la conversación por el par
+`(id, collection_id)`**: `find_own:163`, `insert:176`, `touch`, `list_own:262`, `get_turns`, el
+`PATCH` de título, el `DELETE` y `share`.
+
+Una conversación en modo General tiene `collection_id IS NULL` — no pertenece a una carpeta, cruza
+todas las áreas a las que el Nivel tiene acceso. Una sonda contra Postgres devolvió:
+
+```
+PAIRED_PREDICATE=0   BY_ID_ALONE=1
+```
+
+O sea que una conversación General **se crearía y quedaría ilegible, incontinuable, inrenombrable,
+imborrable e incompartible: un 404 a su propio dueño**, con los tests de creación en verde. El
+síntoma no sería un error al escribir, sería la ausencia al leer.
+
+### Decisión
+
+**El eje de identidad de `conversations` pasa de `(id, collection_id)` a `(id)`, bajo la RLS de
+`owner_user_id` que ya existe.**
+
+El fundamento no es la conveniencia: `id` es UUID PK, y **el propio docstring del módulo
+(`conversation_repository.py:74-85`) llama a la cláusula de colección *defense-in-depth*, no
+identidad**. Quitarla no debilita la identificación — quita una segunda capa que la RLS de
+propietario ya cubre para el eje de pertenencia.
+
+La política vigente (`tenant_owner_isolation_conversations`) filtra por `org_id` **y**
+`owner_user_id`, así que una conversación sigue siendo inalcanzable para otro tenant y para otro
+usuario sin el par de colección.
+
+### Alternativa descartada
+
+**Un centinela en `collection_id`** para que el par siga cerrando. Es exactamente la **fila
+mentirosa** que el ADR-040 rechazó al descartar `subareas` como nombre: una fila que existe solo
+para que un predicado pase, sin significar nada. Y el costo se paga después, cuando alguien lea esa
+colección y trate de averiguar qué contiene.
+
+### Radio de impacto
+
+| Superficie | Detalle |
+|---|---|
+| Sentencias SQL | 8 en `conversation_repository.py` |
+| Firmas de puerto | 6 en `ports/conversation_repository_port.py` |
+| Endpoints | los 5 de conversación. Su `require()` resuelve el `project_id` del **path**, así que su guard cambia |
+| Compartir | el camino de `share_as_copy` |
+| Frontend | los hooks de conversación |
+
+### Consecuencia de orden
+
+**Esto va antes de PR5.** Compartir exige coincidencia exacta de Área **y** Nivel, y una
+conversación General no tiene una sola área. Construir PR5 antes de fijar esta representación sería
+escribir su predicado de autorización contra algo que todavía no existe.
+
+### Una contradicción preexistente que este addendum NO resuelve
+
+`ix_conversations_owner_activity` está keyeado por persona desde PR1, mientras el listado sigue
+siendo por colección. **El índice y el endpoint ya se contradicen**, y no lo introdujo este cambio.
+Mover el eje de identidad los reconcilia como efecto secundario, pero conviene decirlo: la
+reconciliación es un beneficio, no el objetivo.
