@@ -542,6 +542,86 @@ resuelto es `{project_id}` —una tupla de un elemento que `require()` ya autori
 sensibilidad-resuelto—, así que nada se relaja y el frontend sigue funcionando sin tocarlo (cero
 archivos de `apps/frontend/` en este PR). La unidad 3.5 reemplaza **una línea** en cada router, con
 la nota puesta en el call site.
+### Fase 4b — PR3b: la mitad frontend de 2b.1 (unidad 2b.1-fe) — BLOQUEADA, cero código (2026-09-03)
+
+> **No se escribió ninguna línea de producción, y el motivo NO es presupuesto.** El brief pedía
+> rehacer la pantalla de Usuarios sobre el sujeto (Área + Nivel o Admin). La mitad de LECTURA es
+> implementable hoy; la mitad de ALTA de un Miembro de área **no puede funcionar en ningún
+> despliegue**, por una razón medida contra el código y no deducida. Está abajo.
+
+- [ ] 2b.1-fe **Pantalla de Usuarios al vocabulario del sujeto** — BLOQUEADA en su mitad de alta.
+      Cierra la deuda P1 de PR2b. Ver el diagnóstico y el corte propuesto abajo.
+
+#### El bloqueo, verificado por lectura del código (no deducido)
+
+`subareas` se **LEE en dos lugares y no se ESCRIBE en ninguno**: cero `INSERT INTO subareas` en
+`src/`, en `scripts/` y en las 16 versiones de Alembic. La tabla nace vacía en
+`20260903_0002_b5c6d7e8f9a0` y nada la puebla.
+
+Y `POST /users` hace `subarea_id` **obligatorio** para un Miembro
+(`CreateUserRequest._subject_shape`: *"a member requires area, subarea and level"*), y después lo
+verifica contra la base con `JOIN subareas sa ON sa.id = :subarea_id`
+(`_SUBJECT_COHERENCE_SQL`, `api/routers/users.py:120-122`). Con la tabla vacía ese JOIN devuelve 0
+filas y el handler responde **422 `unknown area, subarea or level`** — para **cualquier** cuerpo.
+
+Consecuencia: **el alta de un Miembro de área es inalcanzable en todo despliegue**, y ninguna
+cantidad de trabajo de frontend lo cambia. Construir los tres selectores produciría un formulario
+que **siempre** da 422, lo cual es peor que la rotura actual: se vería correcto.
+
+`areas` y `area_levels` **sí** tienen fuente de datos (`scripts/seed_access_matrix.py` los siembra,
+con 3 niveles y 3 colecciones por área), así que para esos dos lo único que falta es el endpoint de
+lectura. `subareas` no tiene ninguna. El permiso `crear_editar_subareas` existe en
+`domain/value_objects/access.py:73`, o sea que el CRUD está **previsto y no implementado**: es
+trabajo de PR6, no de esta unidad.
+
+#### Lo que además refuta la premisa de urgencia del brief
+
+El brief afirma que tras PR2b *"no hay ningún camino en la interfaz para darle acceso a nadie, ni
+para desbloquear a un usuario auto-aprovisionado"*, y que esta pantalla es ese camino. Lo primero
+es **cierto**; lo segundo **no**, por dos razones independientes:
+
+1. **No existe `PATCH /users/{id}`.** `api/routers/users.py` declara TRES rutas (`GET /users`,
+   `POST /users`, `GET /users/directory`) — verificado por grep de `@router.`. Asignarle sujeto a
+   una fila que YA existe no tiene endpoint, así que **desbloquear a un usuario auto-aprovisionado
+   es imposible por API**, con pantalla o sin ella. `EditUserModal` y `DeactivateUserModal` no se
+   pueden cablear por el mismo motivo — es la misma razón por la que ya estaban sin cablear.
+2. `POST /users` solo crea filas **nuevas** en `pending`, y de las dos ramas de la disyunción solo
+   la de **Admin** es alcanzable (ver el bloqueo de arriba). O sea que el único acceso que esta
+   pantalla puede otorgar hoy es *crear otro Admin* — que es exactamente lo que
+   `scripts/bootstrap_admin.py` ya hace por CLI.
+
+**PR2b no es deployable, pero lo que falta no es esta pantalla: es `PATCH /users/{id}` y el CRUD de
+áreas/sub-áreas.** Los dos son backend y ninguna unidad de `tasks.md` los asigna.
+
+#### El defecto que SÍ se puede cerrar acá, y su evidencia
+
+1. **La tabla renderiza una columna Rol vacía.** `useUsers.ts` mapea `row.role`, campo que
+   `UserManagementItem` ya no emite; `UserTableRow` renderiza `ROLE_LABELS[user.role]`, o sea
+   `ROLE_LABELS[undefined]` → `undefined`, que React dibuja como celda vacía. Degrada en silencio.
+2. **Y el test que cubría ese mapeo es verde contra un payload que no existe.**
+   `tests/unit/lib/api/useUsers.test.ts:56-57` construye a mano el fixture
+   `{ role: "org_admin", grants: [{...}] }` — la forma de cable de ANTES de 2b.1. El test prueba
+   que el mapper copia `role`; en producción su entrada nunca trae `role`. Es otra instancia de la
+   clase **"un test que pasa por una razón distinta a su nombre"** de este repo, y la primera que
+   aparece en el frontend.
+3. `types/api.ts` sigue declarando `UserManagementRow.role`/`.grants`, `RoleGrant` y
+   `CreateUserRequest = {email, role}` — el contrato de cable de PR2b nunca se espejó al frontend.
+
+#### Corte propuesto para desbloquear (decisión del usuario, no del agente)
+
+| Slice | Contenido | Alcanzable hoy |
+|---|---|---|
+| **3b-i** | Lectura: `types/api.ts` al contrato del sujeto, `useUsers` mapea `subject`, `UserTableRow` con etiqueta de sujeto y señal explícita de "sin asignar", filtro por sujeto con opciones DERIVADAS de las filas cargadas, retiro de `ROLE_LABELS`/`UserRole`/`RoleSelectField` | **Sí, entero** |
+| **3b-ii** | Alta de Admin: nombre + apellido + email + marca de administrador, y los tres campos de Miembro **no se muestran** cuando está tildada (UC-R1) | **Sí** — no necesita catálogo |
+| **3b-iii** | Alta de Miembro: los tres selectores | **No** — necesita `GET /areas` (+ niveles) y una fuente de `subareas` |
+| **3b-iv** | Editar / desactivar usuario | **No** — necesita `PATCH /users/{id}` |
+
+Las opciones del **filtro** se derivan de la lista ya cargada y eso es correcto: solo se puede
+filtrar lo que se cargó. Las opciones **asignables** del alta NO se pueden derivar igual — la
+primera persona de un área nunca sería creable y un área nueva sería invisible. Es la misma trampa
+de arranque, con la firma de funcionar.
+
+
 ### Fase 5 — PR4 ∥ PR5 (unidades 4.1–4.4, 5.1–5.4)
 ### Fase 6 — PR6a–6d (una pantalla por slice)
 

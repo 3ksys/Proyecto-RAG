@@ -1178,3 +1178,131 @@ router, y la nota con el razonamiento completo ya esta puesta en los dos call si
 > cambio). Es la misma alerta que dejo PR2b: **MUST commitearse aparte o guardarse antes de
 > `review-start`**, porque la mitad trackeada del target se llena con cualquier archivo modificado
 > y el manifest solo cubre los untracked.
+
+---
+
+## PR3b — la mitad frontend de 2b.1 (unidad 2b.1-fe) — BLOQUEADA, cero código (2026-09-03)
+
+**Rama**: `feat/areas-niveles-proyectos-mvp1-pr3b-users-screen`. **Sin commits de código.** Los
+únicos archivos tocados son este par de artefactos (`tasks.md` + `apply-progress.md`).
+
+### Por qué no se implementó
+
+El brief pedía rehacer la pantalla de Usuarios sobre el sujeto (Área + Nivel o Admin), con la
+disyunción de UC-R1 como núcleo: la marca de administrador, o los tres campos de Miembro de área.
+**La rama de Miembro no puede funcionar en ningún despliegue**, y eso la hace no implementable, no
+cara.
+
+`subareas` se **LEE en dos lugares y no se ESCRIBE en ninguno**. Verificado por grep sobre
+`apps/backend`: cero `INSERT INTO subareas` en `src/`, en `scripts/` y en las 16 versiones de
+Alembic. La tabla la crea `20260903_0002_b5c6d7e8f9a0` y nada la puebla — ni migración, ni semilla,
+ni endpoint, ni CLI.
+
+Y `POST /users` la hace obligatoria: `CreateUserRequest._subject_shape` exige los tres ids para un
+Miembro (*"a member requires area, subarea and level"*), y `_verified_member_subject` los verifica
+contra la base con `JOIN subareas sa ON sa.id = :subarea_id` (`_SUBJECT_COHERENCE_SQL`,
+`api/routers/users.py:120-122`). Con la tabla vacía ese JOIN devuelve 0 filas y el handler responde
+**422 `unknown area, subarea or level`** — para cualquier cuerpo.
+
+Construir los tres selectores habría producido un formulario que **siempre** da 422. Es peor que la
+rotura actual porque se ve correcto, y es exactamente lo que la fila P1 de PR2b ya advertía sobre
+esta pantalla: *"a medio hacer seria peor que no empezada"*.
+
+Asimetría que importa para el desbloqueo: `areas` y `area_levels` **sí** tienen fuente de datos —
+`scripts/seed_access_matrix.py` los siembra con 3 niveles y 3 colecciones por área—, así que para
+esos dos lo único que falta es el endpoint de lectura. `subareas` no tiene ninguna fuente. El
+permiso `crear_editar_subareas` existe en `domain/value_objects/access.py:73`: el CRUD está
+**previsto y no implementado**, y es trabajo de PR6.
+
+### Refutación de la premisa de urgencia del brief
+
+El brief afirma que tras PR2b *"no hay ningún camino en la interfaz para darle acceso a nadie, ni
+para desbloquear a un usuario auto-aprovisionado"*, y que esta pantalla es ese camino. Lo primero
+es **cierto**. Lo segundo **no**, por dos razones independientes:
+
+1. **No existe `PATCH /users/{id}`.** `api/routers/users.py` declara TRES rutas — `GET /users`,
+   `POST /users`, `GET /users/directory` (grep de `@router.`: líneas 196, 241, 390). Asignarle
+   sujeto a una fila que YA existe no tiene endpoint, así que **desbloquear a un usuario
+   auto-aprovisionado es imposible por API**, con pantalla o sin ella. Por eso `EditUserModal` y
+   `DeactivateUserModal` siguen sin poder cablearse — la misma razón por la que ya estaban sin
+   cablear desde su batch original.
+2. `POST /users` solo crea filas **nuevas** en `pending`, y de las dos ramas de la disyunción solo
+   la de **Admin** es alcanzable. El único acceso que esta pantalla puede otorgar hoy es *crear
+   otro Admin*, que es lo que `scripts/bootstrap_admin.py` ya hace por CLI.
+
+**PR2b no es deployable, y en eso el brief tiene razón. Pero lo que falta no es esta pantalla: es
+`PATCH /users/{id}` y el CRUD de áreas/sub-áreas.** Los dos son backend y ninguna unidad de
+`tasks.md` los asigna.
+
+### Los defectos que SÍ existen y sí se pueden cerrar acá
+
+1. **La columna Rol se renderiza vacía.** `useUsers.ts` mapea `row.role`, campo que
+   `UserManagementItem` ya no emite desde 2b.1; `UserTableRow` renderiza `ROLE_LABELS[user.role]`,
+   o sea `ROLE_LABELS[undefined]` → `undefined`, que React dibuja como celda vacía. El brief lo
+   describía como "cadena vacía": el valor real es `undefined`, y el efecto visible es idéntico —
+   una fila que se ve normal y no dice nada.
+2. **El test que cubría ese mapeo es verde contra un payload que no existe.**
+   `tests/unit/lib/api/useUsers.test.ts:56-57` construye a mano el fixture
+   `{ role: "org_admin", grants: [{ scope_type: "org", scope_id: null, role: "org_admin" }] }` — la
+   forma de cable de ANTES de 2b.1. El test se llama
+   `test_use_users_fetches_get_users_and_maps_to_user_record` y prueba que el mapper copia `role`;
+   en producción su entrada nunca trae `role`. Es otra instancia de la clase **"un test que pasa
+   por una razón distinta a su nombre"** que este repo ya midió cinco veces, y la primera que
+   aparece en el frontend. Un fixture escrito a mano no caduca cuando el contrato cambia.
+3. `types/api.ts` sigue declarando `UserManagementRow.role`/`.grants`, `RoleGrant` y
+   `CreateUserRequest = {email, role}`. El contrato de cable de PR2b nunca se espejó al frontend, y
+   `types/api.ts` **no estaba en la lista de 17 archivos del brief** aunque es la raíz del 422.
+
+### El 422 del alta, confirmado
+
+La cadena del brief se verifica entera: `NewUserModal` arma `{email, role}` (`CreateUserFormInput`,
+`types/users.ts`), `page.tsx:handleCreateUser` lo pasa tal cual a `useCreateUser`, y
+`CreateUserRequest` del backend exige `first_name`, `last_name`, `email` más la disyunción. Todo
+alta desde la UI da 422 hoy. Lo que el brief no decía es que **arreglar el cuerpo no alcanza para
+la rama de Miembro**.
+
+### Corte propuesto para desbloquear — decisión del usuario
+
+| Slice | Contenido | Alcanzable hoy |
+|---|---|---|
+| **3b-i** | Lectura: `types/api.ts` al contrato del sujeto, `useUsers` mapea `subject`, `UserTableRow` con etiqueta de sujeto y señal explícita de "sin asignar", filtro por sujeto con opciones derivadas de las filas cargadas, retiro de `ROLE_LABELS`/`UserRole`/`RoleSelectField` | **Sí, entero** |
+| **3b-ii** | Alta de Admin: nombre + apellido + email + marca de administrador, y los tres campos de Miembro **no se muestran** cuando está tildada (UC-R1) | **Sí** — no necesita catálogo |
+| **3b-iii** | Alta de Miembro: los tres selectores | **No** — necesita `GET /areas` (+ niveles) y una fuente de `subareas` |
+| **3b-iv** | Editar / desactivar usuario | **No** — necesita `PATCH /users/{id}` |
+
+Nota de método sobre el filtro, porque las dos derivaciones se parecen y solo una es válida: las
+opciones del **filtro** se derivan de la lista ya cargada, y eso es correcto — solo se puede
+filtrar lo que se cargó. Las opciones **asignables** del alta NO se pueden derivar igual: la
+primera persona de un área nunca sería creable y un área nueva sería invisible. Misma trampa de
+arranque, con la firma de funcionar.
+
+### TDD Cycle Evidence
+
+| Unidad | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| 2b.1-fe | **N/A — no se escribió código** | N/A | N/A |
+
+Strict TDD está activo (`openspec/config.yaml: strict_tdd: true`) y no se violó: no hay
+implementación sin test porque no hay implementación. Un test RED escrito contra la rama de Miembro
+habría quedado rojo permanentemente por el bloqueo de `subareas`, no por falta de código.
+
+### Work Unit Evidence
+
+| Evidencia | Valor |
+|---|---|
+| Test dirigido y resultado exacto | **No corrido** — cero cambios de código. `docker version` = 28.1.1 (daemon arriba, verificado), pero ninguna unidad de integración aplica |
+| Harness de runtime | **N/A** — no hay código nuevo que ejercitar. El hallazgo se obtuvo por lectura de `api/routers/users.py`, `api/schemas/users.py`, las 16 versiones de Alembic y `scripts/` |
+| Frontera de rollback | Un solo revert del commit de documentación. Ningún archivo de `apps/` quedó modificado |
+
+### Alcance verificado del brief — dos correcciones de ruta
+
+1. **Las 14 rutas del brief no existen tal como estaban escritas.** Venían con prefijo `src/`
+   (`src/lib/api/useUsers.ts`, ...) y `apps/frontend` no tiene `src/`: los directorios reales son
+   `lib/`, `components/`, `types/`, `app/`, `tests/`. Un `ls` de las 14 falló 14 veces. Es la misma
+   defensa que este ciclo ya pagó una vez —vitest reportando `13 passed` con 4 de 5 rutas
+   inexistentes— y por eso se corrió antes de escribir nada.
+2. **El alcance real son 4 archivos más de los enumerados**, todos de la misma pantalla y todos
+   acoplados al enum retirado: `lib/api/useCreateUser.ts`, `lib/users/userEditDirtyCheck.ts`
+   (compara `role`), `components/molecules/UserIdentityBlock.tsx`, `types/api.ts` (la raíz del 422).
+   Y `lib/auth/roleLabel.ts` ya avisaba en su propio docstring que `ROLE_LABELS` sobrevive solo
+   porque borrarlo *"rompería la compilación de seis archivos sin arreglar ninguno"*.
