@@ -80,6 +80,23 @@ _INSERT_COLLECTION_GRANT_SQL = (
     "VALUES (:id, :org, :u, 'collection', :c, :role)"
 )
 
+# The SECOND repointing of the two CRITICAL cross-tenant vectors (Decision 4 of
+# `openspec/changes/areas-niveles-proyectos-mvp1/tasks.md`). PR1 moved them from
+# `project_roles` to `role_grants`; PR2b moves them to `level_area_access`,
+# whose two COMPOSITE FKs — `(subject_level_id, org_id) -> area_levels(id, org_id)`
+# and `(area_id, org_id) -> areas(id, org_id)` — carry the SAME property. The
+# property under test was never the table's: it is the composite FK's.
+#
+# `id` is named explicitly (no DEFAULT on the column); `granted_at` has one and is
+# deliberately not named. `subject_kind='level'` is the shape the negative case
+# needs: an `admin` row has `subject_level_id IS NULL`, so it could not exercise
+# the level axis at all.
+_INSERT_LEVEL_AREA_ACCESS_SQL = (
+    "INSERT INTO level_area_access "
+    "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+    "VALUES (:id, :org, 'level', :lvl, :area, :sens)"
+)
+
 
 def _async_url(host: str, port: int, user: str, password: str) -> str:
     return f"postgresql+asyncpg://{user}:{password}@{host}:{port}/{_DB_NAME}"
@@ -164,6 +181,31 @@ async def _insert_org(conn: AsyncConnection, org_id: str, name: str) -> None:
     )
 
 
+async def _seed_area_with_level(
+    conn: AsyncConnection, *, org_id: str, created: dict[str, list[str]], suffix: str
+) -> None:
+    """Seed one ``areas`` row plus its Nivel 1 for ``org_id`` (PR2b).
+
+    The GUC is already set to ``org_id`` by ``_insert_org`` — both tables are
+    FORCE RLS, so even the owner needs it. ``level_number=1`` is arbitrary and
+    functionally irrelevant here: nothing in these tests reads the number, only
+    the composite FK target ``(id, org_id)``.
+    """
+    area_id, level_id = str(uuid.uuid4()), str(uuid.uuid4())
+    created[f"area_{suffix}"].append(area_id)
+    created[f"level_{suffix}"].append(level_id)
+    await conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": area_id, "org": org_id, "n": f"Area {suffix.upper()}"},
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :org, :a, 1)"
+        ),
+        {"id": level_id, "org": org_id, "a": area_id},
+    )
+
+
 @pytest.fixture(scope="module")
 async def seeded(owner_engine_url: str) -> dict[str, list[str]]:
     """Seed org A (3 users, 2 collections) and org B (2 users, 1 collection) ONCE.
@@ -173,9 +215,22 @@ async def seeded(owner_engine_url: str) -> dict[str, list[str]]:
     across the read-only isolation tests; mutating tests use their OWN org ids.
     """
     engine = create_async_engine(owner_engine_url)
-    created: dict[str, list[str]] = {"users_a": [], "users_b": [], "coll_a": [], "coll_b": []}
+    created: dict[str, list[str]] = {
+        "users_a": [],
+        "users_b": [],
+        "coll_a": [],
+        "coll_b": [],
+        # PR2b: the subject/object axis the two repointed CRITICAL vectors need.
+        # One area and its Nivel 1 per org — the MINIMUM that lets a negative case
+        # differ from its positive control in exactly one field.
+        "area_a": [],
+        "area_b": [],
+        "level_a": [],
+        "level_b": [],
+    }
     async with engine.begin() as conn:
         await _insert_org(conn, ORG_A, "Org A")
+        await _seed_area_with_level(conn, org_id=ORG_A, created=created, suffix="a")
         for _ in range(3):
             uid = str(uuid.uuid4())
             created["users_a"].append(uid)
@@ -206,6 +261,7 @@ async def seeded(owner_engine_url: str) -> dict[str, list[str]]:
 
     async with engine.begin() as conn:
         await _insert_org(conn, ORG_B, "Org B")
+        await _seed_area_with_level(conn, org_id=ORG_B, created=created, suffix="b")
         for _ in range(2):
             uid = str(uuid.uuid4())
             created["users_b"].append(uid)
@@ -697,119 +753,139 @@ async def test_update_moving_row_to_other_org_rejected_by_with_check(
     assert "policy" in msg or "row-level security" in msg or "row level security" in msg
 
 
-async def _insert_grant_rolled_back(
-    app_conn: AsyncConnection, *, org_id: str, user_id: str, collection_id: str
+async def _insert_level_area_access_rolled_back(
+    app_conn: AsyncConnection, *, org_id: str, level_id: str, area_id: str
 ) -> None:
     """POSITIVE CONTROL: the same row shape, all inside one org, MUST insert.
 
     Without this, "the INSERT was rejected" proves nothing about the ORG axis.
-    ``role_grants`` has a scope-shape CHECK, a scope_type CHECK, a role CHECK and
-    two partial unique indexes, so a badly built row has at least four ways to be
-    refused while never touching the tenant boundary — this repo has already
-    measured five tests that passed for a reason other than their name. The
-    transaction is rolled back so the module-scoped seed keeps its row counts.
+    ``level_area_access`` is unusually fertile ground for that failure: it carries
+    ``level_area_access_subject_shape``, a ``subject_kind`` CHECK, a ``sensitivity``
+    NOT NULL with its own CHECK and TWO partial unique indexes, so a badly built
+    row has at least five ways to be refused while never touching the tenant
+    boundary. This repo has already measured five tests that passed for a reason
+    other than their name. The transaction is rolled back so the module-scoped
+    seed keeps its row counts.
     """
     async with app_conn.begin() as trans:
         await _set_org(app_conn, org_id)
         await app_conn.execute(
-            sa.text(_INSERT_COLLECTION_GRANT_SQL),
+            sa.text(_INSERT_LEVEL_AREA_ACCESS_SQL),
             {
                 "id": str(uuid.uuid4()),
                 "org": org_id,
-                "u": user_id,
-                "c": collection_id,
-                "role": "analyst",
+                "lvl": level_id,
+                "area": area_id,
+                "sens": "restringido",
             },
         )
         await trans.rollback()
 
 
-async def test_role_grants_cross_tenant_collection_id_rejected(
+async def test_level_area_access_cross_org_subject_level_rejected(
     app_conn: AsyncConnection,
     seeded: dict[str, list[str]],
 ) -> None:
-    """CRITICAL integrity vector: a role_grants row whose org_id matches the GUC but
-    whose collection_id/user_id belong to ANOTHER org MUST be rejected.
+    """CRITICAL integrity vector: a ``level_area_access`` row whose ``org_id`` matches
+    the GUC but whose ``subject_level_id`` belongs to ANOTHER org MUST be rejected.
 
-    Repointed from ``test_project_roles_cross_tenant_project_id_rejected`` (ADR-040
-    Enmienda 1 pto. 2: the test moves, it is not deleted). The property under test
-    never belonged to ``project_roles``: it belongs to the COMPOSITE FKs
-    ``(user_id, org_id)`` and ``(collection_id, org_id)``, which ``role_grants``
-    carries identically.
+    SECOND repointing (Decision 4 of the change's ``tasks.md``). The vector started on
+    ``project_roles``, moved to ``role_grants`` in PR1, and lands here in PR2b because
+    ``role_grants`` is dropped by unit 2b.4. ADR-040 Enmienda 1 pto. 2: the test MOVES,
+    it is not deleted. The property under test never belonged to any of the three
+    tables — it belongs to the COMPOSITE FK
+    ``(subject_level_id, org_id) -> area_levels (id, org_id)``.
 
-    The naive policy only checked ``org_id = GUC``. An attacker authenticated as org A
-    (GUC=org A) could INSERT a grant with ``org_id = org A`` (passes the org check)
-    but ``collection_id`` / ``user_id`` pointing at org B's rows — FK validation runs
-    as the constraint owner and is NOT subject to collections/users RLS, so org B's
-    rows are visible to the FK. The result would be a cross-tenant grant.
+    The vector: an attacker authenticated as org A (GUC = org A) INSERTs a grant with
+    ``org_id = org A`` (passes any naive ``org_id = GUC`` check) whose SUBJECT is org
+    B's Nivel. FK validation runs as the constraint owner and is NOT subject to
+    ``area_levels`` RLS, so org B's rows are visible to the FK. Without the ``org_id``
+    half of that FK the row would be accepted, and org B's Nivel would hold access to
+    org A's content.
+
+    Positive and negative differ in EXACTLY ONE field — ``subject_level_id`` — so a
+    green negative can only be explained by that composite FK.
     """
-    # 1. Positive control: identical shape, single org → accepted.
-    await _insert_grant_rolled_back(
+    # 1. Positive control: identical shape, single org -> accepted.
+    await _insert_level_area_access_rolled_back(
         app_conn,
         org_id=ORG_A,
-        user_id=seeded["users_a"][1],
-        collection_id=seeded["coll_a"][1],
+        level_id=seeded["level_a"][0],
+        area_id=seeded["area_a"][0],
     )
 
-    # 2. Negative: same shape, subject and object of org B under a forged org A.
-    with pytest.raises(Exception) as excinfo:  # FK or policy violation — both are deny
+    # 2. Negative: ONLY the subject Nivel changes, to org B's.
+    with pytest.raises(Exception) as excinfo:  # FK or policy violation - both are deny
         async with app_conn.begin():
             await _set_org(app_conn, ORG_A)
             await app_conn.execute(
-                sa.text(_INSERT_COLLECTION_GRANT_SQL),
+                sa.text(_INSERT_LEVEL_AREA_ACCESS_SQL),
                 {
-                    # users_b[1] has NO seeded grant, and the id is fresh, so neither
-                    # partial unique index nor the PK can be what refuses this row.
+                    # A fresh id, and no seeded row for this tuple, so neither the PK
+                    # nor `level_area_access_level_uq` can be what refuses this row.
                     "id": str(uuid.uuid4()),
-                    "u": seeded["users_b"][1],  # user of org B
-                    "c": seeded["coll_b"][0],  # collection of org B
-                    "org": ORG_A,  # forged org_id matches the GUC → passes naive check
-                    "role": "analyst",
+                    "org": ORG_A,  # forged org_id matches the GUC -> naive check passes
+                    "lvl": seeded["level_b"][0],  # Nivel of org B
+                    "area": seeded["area_a"][0],  # own area - only ONE field crosses
+                    "sens": "restringido",
                 },
             )
     msg = str(excinfo.value).lower()
     # Assert the NAME of the offended constraint, not merely "something raised":
     # only a composite FK that carries org_id proves the org axis is what refused.
-    assert (
-        "role_grants_user_id_org_id_fkey" in msg or "role_grants_collection_id_org_id_fkey" in msg
-    ), f"expected a composite-FK cross-tenant rejection naming org_id, got: {msg}"
+    # `subject_shape`, the `subject_kind`/`sensitivity` CHECKs and the two partial
+    # unique indexes would each satisfy a bare `pytest.raises` while proving nothing.
+    assert "level_area_access_subject_level_id_org_id_fkey" in msg, (
+        "the rejection must come from the composite (subject_level_id, org_id) FK - any "
+        f"other constraint would mean the test stopped covering the org axis: {msg}"
+    )
 
 
-async def test_role_grants_org_a_user_cross_org_collection_rejected(
+async def test_level_area_access_cross_org_area_rejected(
     app_conn: AsyncConnection,
     seeded: dict[str, list[str]],
 ) -> None:
-    """Variant: own user (org A) granted on ANOTHER org's collection must be rejected.
+    """Variant: own Nivel (org A) granted access to ANOTHER org's area must be rejected.
 
-    Repointed from ``test_project_roles_org_a_user_cross_org_project_rejected``.
-    Positive and negative differ in EXACTLY ONE field — the ``collection_id`` — so a
-    green negative can only be explained by the ``(collection_id, org_id)`` FK.
+    Second repointing of the other CRITICAL vector, whose ``role_grants`` incarnation
+    asserted the ``(collection_id, org_id)`` FK. Here it covers the OTHER composite FK
+    of the same table, ``(area_id, org_id) -> areas (id, org_id)`` — the OBJECT axis
+    rather than the subject axis.
+
+    Two FKs, two tests, one killer each: relaxing either FK to a simple one leaves
+    exactly one of these two red. That is what makes unit 2b.3's mutation round
+    informative instead of decorative, and it is why the two negatives cross on
+    DIFFERENT axes instead of both crossing on everything (a negative that violates
+    both FKs at once is rescued by whichever one is left standing, so it survives the
+    mutation of the other and reports nothing).
+
+    Positive and negative differ in EXACTLY ONE field — the ``area_id``.
     """
-    # 1. Positive control: same user, same org, an org-A collection → accepted.
-    await _insert_grant_rolled_back(
+    # 1. Positive control: same Nivel, same org, an org-A area -> accepted.
+    await _insert_level_area_access_rolled_back(
         app_conn,
         org_id=ORG_A,
-        user_id=seeded["users_a"][1],
-        collection_id=seeded["coll_a"][1],
+        level_id=seeded["level_a"][0],
+        area_id=seeded["area_a"][0],
     )
 
-    # 2. Negative: ONLY the collection changes, to one of org B.
-    with pytest.raises(Exception) as excinfo:  # FK or policy violation — both are deny
+    # 2. Negative: ONLY the area changes, to one of org B.
+    with pytest.raises(Exception) as excinfo:  # FK or policy violation - both are deny
         async with app_conn.begin():
             await _set_org(app_conn, ORG_A)
             await app_conn.execute(
-                sa.text(_INSERT_COLLECTION_GRANT_SQL),
+                sa.text(_INSERT_LEVEL_AREA_ACCESS_SQL),
                 {
                     "id": str(uuid.uuid4()),
-                    "u": seeded["users_a"][1],  # user of org A
-                    "c": seeded["coll_b"][0],  # collection of org B
                     "org": ORG_A,
-                    "role": "analyst",
+                    "lvl": seeded["level_a"][0],  # own Nivel
+                    "area": seeded["area_b"][0],  # area of org B
+                    "sens": "restringido",
                 },
             )
     msg = str(excinfo.value).lower()
-    assert "role_grants_collection_id_org_id_fkey" in msg, (
-        "the rejection must come from the composite (collection_id, org_id) FK — any "
+    assert "level_area_access_area_id_org_id_fkey" in msg, (
+        "the rejection must come from the composite (area_id, org_id) FK - any "
         f"other constraint would mean the test stopped covering the org axis: {msg}"
     )
 
