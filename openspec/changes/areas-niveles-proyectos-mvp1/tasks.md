@@ -542,15 +542,38 @@ resuelto es `{project_id}` —una tupla de un elemento que `require()` ya autori
 sensibilidad-resuelto—, así que nada se relaja y el frontend sigue funcionando sin tocarlo (cero
 archivos de `apps/frontend/` en este PR). La unidad 3.5 reemplaza **una línea** en cada router, con
 la nota puesta en el call site.
-### Fase 4b — PR3b: la mitad frontend de 2b.1 (unidad 2b.1-fe) — BLOQUEADA, cero código (2026-09-03)
+### Fase 4b — PR3b: `GET /areas` + la pantalla de Usuarios (unidades 3b.1–3b.4)
 
-> **No se escribió ninguna línea de producción, y el motivo NO es presupuesto.** El brief pedía
-> rehacer la pantalla de Usuarios sobre el sujeto (Área + Nivel o Admin). La mitad de LECTURA es
-> implementable hoy; la mitad de ALTA de un Miembro de área **no puede funcionar en ningún
-> despliegue**, por una razón medida contra el código y no deducida. Está abajo.
+> **El bloqueo de la primera pasada quedó cerrado, y no por el frontend.** El diagnóstico de
+> 2026-09-03 (conservado abajo, y sigue siendo la razón por la que no se escribió código entonces)
+> decía que el alta de un Miembro era inalcanzable en todo despliegue porque `subarea_id` era
+> obligatorio contra una tabla sin escritor, y que faltaba `PATCH /users/{id}`. Los dos ejes los
+> cerró el backend en `9c7fd67` y `a44e764`: el sujeto del alta pasó a **opcional** con el par
+> `(Área, Nivel)` atómico y la Sub-área opcional pero nunca sola, y el `PATCH` existe, gateado con
+> `asignar_area_subarea_nivel`. Lo único que seguía faltando era **de dónde traer las opciones**.
 
-- [ ] 2b.1-fe **Pantalla de Usuarios al vocabulario del sujeto** — BLOQUEADA en su mitad de alta.
-      Cierra la deuda P1 de PR2b. Ver el diagnóstico y el corte propuesto abajo.
+- [x] 3b.1 **`GET /areas` — el catálogo asignable** (backend). Devuelve las Áreas de la organización
+      con sus Niveles y sus Sub-áreas, gateado con `asignar_area_subarea_nivel` (el piso lo fija un
+      test: el permiso MUST NOT ser más restrictivo que ése, porque quien asigna sujeto necesita ver
+      las Áreas). Tres consultas y no un JOIN — `area_levels` y `subareas` son **dos** relaciones
+      1-a-N sobre la misma Área, así que un JOIN devolvería su producto cartesiano y el defecto es
+      invisible mientras haya 0 o 1 Sub-área, que es el estado de todo despliegue hoy.
+      Requirement nuevo: `api-endpoints` §get-areas-catalogo-asignable-con-niveles-y-subareas.
+- [ ] 3b.2 **La mitad de LECTURA de la pantalla**: `types/api.ts` al contrato real del sujeto,
+      `useUsers` mapea `subject`, columna de sujeto con señal explícita de "sin asignar", filtro por
+      sujeto con opciones **derivadas de las filas cargadas**, y retiro de `ROLE_LABELS`/`UserRole`.
+- [ ] 3b.3 **El alta**: nombre + apellido + email + marca de administrador, y los tres campos de
+      Miembro **no se muestran** cuando está tildada (UC-R1). Las opciones asignables salen de
+      `GET /areas`, **nunca derivadas de la lista** — la primera persona de un Área no sería creable
+      y un Área nueva sería invisible.
+- [ ] 3b.4 **La asignación**: el `PATCH` cableado para asignar, cambiar o **limpiar** el sujeto de
+      una fila que ya existe — el único camino para desbloquear a un usuario auto-aprovisionado.
+
+#### Diagnóstico de la primera pasada (2026-09-03) — SUPERADO por `9c7fd67`/`a44e764`
+
+> Se conserva porque explica por qué no se escribió código entonces, y porque su lección de método
+> —las dos derivaciones que se ven iguales y sólo una es válida— sigue vigente. Lo que ya **no**
+> aplica: la obligatoriedad de `subarea_id` y la ausencia de `PATCH /users/{id}`.
 
 #### El bloqueo, verificado por lectura del código (no deducido)
 

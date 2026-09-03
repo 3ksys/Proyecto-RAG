@@ -453,6 +453,126 @@ la pantalla que asigna y la que lista no lean dos formas del mismo hecho.
 - _Verificación pytest:_ `test_post_users_without_a_subject_persists_and_stays_visible_in_the_listing` — **a crear** (integración)
 - _Verificación pytest:_ `test_get_users_management_shows_a_user_without_a_subject_instead_of_hiding_it` — test EXISTENTE, sin cambios
 
+### Requirement: get-areas-catalogo-asignable-con-niveles-y-subareas
+
+`GET /areas` MUST existir, y MUST devolver las Áreas de la organización del llamante, cada una con
+**sus Niveles y sus Sub-áreas**.
+
+**Por qué es un requirement y no un detalle de implementación:** `POST /users` acepta el par
+`(Área, Nivel)` y `PATCH /users/{user_id}` lo asigna a una fila existente, pero **ninguno de los dos
+tenía de dónde sacar las opciones**. Sin este endpoint la pantalla de gestión puede crear usuarios y
+**no puede darles acceso**, que es exactamente el defecto que la pantalla existe para arreglar.
+
+**Y las opciones asignables MUST NOT derivarse del listado de usuarios.** Es una trampa de arranque
+con la firma de funcionar, y las dos derivaciones se ven iguales: las opciones de **filtro** SÍ
+pueden derivarse de las filas cargadas —sólo se puede filtrar lo que se cargó—, pero derivar las
+**asignables** de la misma lista dejaría a la **primera persona de un Área sin poder ser creada
+nunca**, y a un Área nueva **invisible**.
+
+MUST autorizar contra `asignar_area_subarea_nivel`. El permiso **MUST NOT ser más restrictivo que
+ése**: quien asigna el sujeto de un usuario es precisamente quien necesita ver las Áreas, así que
+gatearlo con `crear_editar_eliminar_areas` —el permiso de *administrar* el catálogo— dejaría sin
+opciones al caso de uso central. Tampoco MUST quedar solamente autenticado: la lista de Áreas y
+Sub-áreas de una organización es su organigrama.
+
+> **Asimetría conocida y declarada, no resuelta acá.** `POST /users` acepta el par gateado con
+> `crear_editar_desactivar_usuarios`, una clave **distinta**. Un administrador con la gestión de
+> usuarios y sin la de asignación puede **mandar** un sujeto en el alta y no puede **leer** el
+> catálogo para elegirlo: en la práctica el alta con sujeto exige las dos claves. Resolverlo exigiría
+> una autorización "una de dos" (`require_org` toma UNA clave) o cambiar el permiso de un endpoint ya
+> especificado; las dos son decisiones con su propio delta. Mientras eso no se decida, el frontend
+> MUST **degradar explícitamente** ante un 403 de `/areas` —decir que falta el permiso— y MUST NOT
+> mostrar tres selectores vacíos.
+
+Cada Área MUST llevar el `id` de cada Nivel, porque es lo que el cuerpo del alta y de la asignación
+persisten (`users.level_id`). Los Niveles MUST ser **los que existen en la base**, nunca tres
+sintetizados a partir del número: el modelo los declara fijos —3 por Área, creados con el Área— así
+que fabricarlos **parece** seguro y produciría un `level_id` inexistente que el alta rechaza con 422.
+
+`levels` y `subareas` MUST ser listas, y las dos pueden venir **vacías** —nunca ausentes ni `null`—.
+`subareas: []` es el estado **normal de todo despliegue hoy**: la tabla nace vacía y no tiene ningún
+escritor (su CRUD es trabajo de PR6, su permiso `crear_editar_subareas` ya está en el catálogo).
+
+El payload MUST NOT llevar colecciones, sensibilidades ni conteos de usuarios: este endpoint responde
+una sola pregunta —qué se puede **asignar** como sujeto—, y el acceso a contenido es el eje de
+`level_area_access` y de la pantalla 2b.6.
+
+#### Scenario: sin el permiso de asignación, la respuesta es 403
+
+- **GIVEN** un token de un administrador que tiene la gestión de usuarios pero **no**
+  `asignar_area_subarea_nivel`
+- **WHEN** `GET /areas`
+- **THEN** HTTP 403 en `application/problem+json`
+- _Verificación pytest:_ `test_get_areas_without_the_assignment_permission_returns_403` — **a crear**
+
+> El llamante **es** Admin y **sí** tiene la gestión de usuarios: el único eje que falla es la clave
+> de asignación. Con un llamante que no fuera Admin, el 403 llegaría por la disyunción de sujetos y
+> el test sería verde sin probar el permiso que dice probar.
+
+#### Scenario: el permiso no es el de gestión de usuarios
+
+- **GIVEN** un administrador que tiene **sólo** `asignar_area_subarea_nivel`
+- **WHEN** `GET /areas`
+- **THEN** HTTP 200
+- _Verificación pytest:_ `test_get_areas_is_not_gated_by_the_user_management_permission` — **a crear**
+
+> Este escenario es lo que **fija** la elección del permiso. Sin él, gatear con
+> `crear_editar_desactivar_usuarios` pasaría el resto de la suite.
+
+#### Scenario: cada Área viaja con sus Niveles y sus Sub-áreas
+
+- **GIVEN** un administrador con el permiso, y dos Áreas con Niveles y Sub-áreas
+- **WHEN** `GET /areas`
+- **THEN** HTTP 200, cada Área lleva `id`/`name`, sus Niveles con `id`/`level_number`/`alias` y sus
+  Sub-áreas con `id`/`name`, y ninguna fila hija cuelga del Área equivocada
+- _Verificación pytest:_ `test_get_areas_returns_each_area_with_its_levels_and_subareas` — **a crear**
+- _Verificación pytest:_ `test_get_areas_groups_the_two_one_to_many_relations_without_duplicating` — **a crear** (integración, Postgres real)
+
+> **El caso de integración es el que no puede ser un doble.** `area_levels` y `subareas` son **dos**
+> relaciones 1-a-N sobre la misma Área, así que una única consulta con los dos JOIN devuelve su
+> **producto cartesiano**: con 3 Niveles y 2 Sub-áreas, 6 filas por Área. Contra un doble esa
+> consulta pasa —el spy devuelve las filas que el test le puso—, y el defecto es **invisible**
+> mientras haya 0 o 1 Sub-área, que es el estado de todo despliegue hoy. La semilla escribe **dos**
+> Sub-áreas exactamente para que sea visible.
+
+#### Scenario: un Área sin Sub-áreas devuelve una lista vacía
+
+- **GIVEN** un administrador con el permiso y un Área sin ninguna Sub-área
+- **WHEN** `GET /areas`
+- **THEN** `subareas` es `[]` —presente y vacío, nunca ausente ni `null`—
+- _Verificación pytest:_ `test_get_areas_returns_an_area_without_subareas_as_an_empty_list` — **a crear**
+
+#### Scenario: los Niveles son los que hay, no tres sintetizados
+
+- **GIVEN** un Área con dos Niveles en la base
+- **WHEN** `GET /areas`
+- **THEN** el payload devuelve **dos**, con sus `level_number` reales
+- _Verificación pytest:_ `test_get_areas_does_not_fabricate_the_three_fixed_levels` — **a crear**
+
+#### Scenario: una fila hija sin su Área no inventa un Área
+
+- **GIVEN** un Nivel o una Sub-área cuyo `area_id` no está entre las Áreas devueltas
+- **WHEN** `GET /areas`
+- **THEN** no aparece ninguna Área extra, y ese hijo simplemente no viaja
+- _Verificación pytest:_ `test_get_areas_drops_orphan_children_instead_of_inventing_an_area` — **a crear**
+
+> Es el modo de falla de agrupar con un `defaultdict` y recorrer **las claves del grupo** en vez de
+> las Áreas: una fila hija de un `area_id` ausente fabricaría un Área con `name: null`. Mejor un
+> hijo de menos que un Área inventada.
+
+#### Scenario: RLS oculta las Áreas y los Niveles de otra organización
+
+- **GIVEN** dos organizaciones, cada una con sus Áreas y Niveles
+- **WHEN** `GET /areas` con el token de una
+- **THEN** el catálogo trae sólo las Áreas de esa organización, y ningún Nivel ajeno
+- _Verificación pytest:_ `test_get_areas_rls_hides_another_organizations_area_and_levels` — **a crear** (integración)
+
+> Las **tres** tablas tienen su propia política de aislamiento. Si a una le faltara, el catálogo
+> ofrecería como asignable un `level_id` de otra organización —que la FK compuesta rechazaría, pero
+> recién después de haberlo mostrado como opción válida—. Un unit test no puede verlo: el doble no
+> aplica RLS.
+
+
 ---
 
 ## Menciones de fixture (NO normativo — inventario, no se pierden)

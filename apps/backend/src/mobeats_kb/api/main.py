@@ -167,6 +167,7 @@ register_exception_handlers(app)
 # Business routers (B3.2 — Fase 3)
 # ---------------------------------------------------------------------------
 from mobeats_kb.api.routers import (  # noqa: E402
+    areas,
     auth,
     conversations,
     generate,
@@ -228,6 +229,16 @@ app.include_router(
 app.include_router(
     users.router,
     tags=["users"],
+)
+# areas-niveles-proyectos-mvp1, PR3b: GET /areas — el catalogo ASIGNABLE de
+# Areas con sus Niveles y sus Sub-areas. Gateado con
+# require_org("asignar_area_subarea_nivel") y NO con la clave de gestion de
+# usuarios: quien asigna sujeto es justamente quien necesita ver las Areas
+# (ver el docstring del router para la asimetria declarada con POST /users).
+# Org-scoped — no anidado bajo /projects/{project_id}, misma razon que /users.
+app.include_router(
+    areas.router,
+    tags=["areas"],
 )
 
 
