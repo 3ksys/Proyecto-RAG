@@ -162,8 +162,26 @@ def resolve_admin_permissions(*, granted_keys: Iterable[str], is_admin: bool) ->
     una CONSTANTE del resolver y no una fila destildable. Razon: el invariante
     del modelo es "ausencia de fila = sin acceso", y una fila que puede existir
     puede faltar; si falta justo esa, el Admin se queda sin ningun camino de
-    vuelta desde la UI. La API ademas rechaza con 400 cualquier intento de
-    quitarlo, pero esa es la segunda defensa, no la primera.
+    vuelta desde la UI.
+
+    LA SEGUNDA DEFENSA TODAVIA NO EXISTE, Y ESTE DOCSTRING LO DECIA AL REVES
+    ————————————————————————————————————-
+    Aca decia: "La API ademas rechaza con 400 cualquier intento de quitarlo,
+    pero esa es la segunda defensa, no la primera". Es FALSO: no hay ningun
+    endpoint que escriba permisos de administracion —el router de la pantalla
+    de configuracion (UC-R2b) no existe todavia— asi que no hay nada que pueda
+    rechazar un payload que nadie puede mandar.
+
+    Corregido en PR2b (unidad 2b.6). Una afirmacion de defensa inexistente es
+    PEOR que la ausencia de la defensa: quien lea esto asume dos capas, y la
+    unica que hay es esta constante. El 4R marco exactamente esta linea.
+
+    Cuando el endpoint exista, MUST rechazar con 400 todo payload que intente
+    quitar `MINIMUM_ADMIN_PERMISSION_KEY`, y este parrafo se reescribe
+    afirmandolo —con su test, `test_minimum_admin_permission_cannot_be_disabled_via_api`.
+    Hasta entonces la defensa que SI existe es esta: la constante se agrega al
+    conjunto ANTES de filtrar, asi que no hay estado de la base que pueda
+    producir un Admin sin ella.
 
     Un NO-admin devuelve la tupla vacia aunque tenga filas sembradas: sin esta
     mitad, la constante del minimo seria una escalada de privilegios.

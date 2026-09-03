@@ -30,7 +30,14 @@ vi.mock("@/lib/auth/useAuth", () => ({ useAuth: vi.fn() }));
 vi.mock("@/lib/api/useProjects", () => ({ useProjects: vi.fn() }));
 vi.mock("@/lib/api/useSources", () => ({ useSources: vi.fn() }));
 vi.mock("@/lib/api/useDeleteSource", () => ({ useDeleteSource: vi.fn() }));
-vi.mock("@/lib/auth/useCan", () => ({ useCan: vi.fn() }));
+vi.mock("@/lib/auth/useCan", () => ({
+  useCan: vi.fn(),
+  // PR2b: `SourcesPanel` (montado por esta pagina) lee
+  // `useIsAdminSubject` para el borrado. Sin exportarlo, vitest falla al
+  // resolver el modulo y los 16 tests de la pagina mueren por el mock, no
+  // por la pagina.
+  useIsAdminSubject: vi.fn(),
+}));
 vi.mock("@/lib/api/useCreateSource", () => ({ useCreateSource: vi.fn() }));
 vi.mock("@/lib/api/useUploadSource", () => ({ useUploadSource: vi.fn() }));
 vi.mock("@/lib/api/useSupportedFormats", () => ({ useSupportedFormats: vi.fn() }));
@@ -47,7 +54,7 @@ import { useActiveProjectId } from "@/stores/projectStore";
 import { useProjects } from "@/lib/api/useProjects";
 import { useSources } from "@/lib/api/useSources";
 import { useDeleteSource } from "@/lib/api/useDeleteSource";
-import { useCan } from "@/lib/auth/useCan";
+import { useCan, useIsAdminSubject } from "@/lib/auth/useCan";
 import { useCreateSource } from "@/lib/api/useCreateSource";
 import { useUploadSource } from "@/lib/api/useUploadSource";
 import { useSupportedFormats } from "@/lib/api/useSupportedFormats";
@@ -59,6 +66,7 @@ const mockUseProjects = vi.mocked(useProjects);
 const mockUseSources = vi.mocked(useSources);
 const mockUseDeleteSource = vi.mocked(useDeleteSource);
 const mockUseCan = vi.mocked(useCan);
+const mockUseIsAdminSubject = vi.mocked(useIsAdminSubject);
 const mockUseCreateSource = vi.mocked(useCreateSource);
 const mockUseUploadSource = vi.mocked(useUploadSource);
 const mockUseSupportedFormats = vi.mocked(useSupportedFormats);
@@ -83,8 +91,6 @@ function setupMocks(overrides?: {
     claims: {
       sub: "u-1",
       org_id: "org-1",
-      project_ids: ["proj-1", "proj-2"],
-      roles: { "proj-1": "org_admin" },
       jti: "jti-1",
       exp: 9999999999,
     },
@@ -112,9 +118,13 @@ function setupMocks(overrides?: {
     isSuccess: true,
     isError: false,
   } as unknown as ReturnType<typeof useSources>);
-  mockUseCan.mockImplementation(
-    (action: string) => (action === "DELETE" ? overrides?.canDelete ?? true : true)
-  );
+  // PR2b: el borrado ya no es un `action` de `useCan` — lo gatea el SUJETO
+  // Admin, en su propio hook. `useCan` queda para los permisos NOMBRADOS (el
+  // alta de fuentes), y por eso los dos mocks se configuran por separado: un
+  // solo mock gobernando las dos decisiones fue lo que el modelo viejo tenia, y
+  // es justo lo que dejo de ser cierto.
+  mockUseCan.mockReturnValue(true);
+  mockUseIsAdminSubject.mockReturnValue(overrides?.canDelete ?? true);
   mockUseDeleteSource.mockReturnValue({
     mutate: vi.fn(),
     reset: vi.fn(),

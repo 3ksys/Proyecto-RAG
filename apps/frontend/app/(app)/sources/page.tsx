@@ -2,7 +2,6 @@
 
 import { useRef, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useAuth } from "@/lib/auth/useAuth";
 import { projectStore, useActiveProjectId } from "@/stores/projectStore";
 import { useProjects } from "@/lib/api/useProjects";
 import { SourcesFilterBar } from "@/components/molecules/SourcesFilterBar";
@@ -81,11 +80,15 @@ export default function SourcesPage() {
 }
 
 function SourcesPageContent() {
-  const { claims } = useAuth();
   const activeProjectId = useActiveProjectId();
   const { data: projects } = useProjects();
 
-  const projectIds = claims?.project_ids ?? [];
+  // PR2b: los ids salen de `GET /projects` —el conjunto RESUELTO en
+  // Postgres— y no de `claims.project_ids`, que se retiro con
+  // `role_grants`. Es la misma fuente de la que ya salian los NOMBRES en
+  // este mismo componente, asi que desaparece la posibilidad de que la
+  // lista de ids y la de nombres discrepen.
+  const projectIds = (projects ?? []).map((project) => project.id);
   const projectNames: Record<string, string> = {};
   for (const project of projects ?? []) {
     projectNames[project.id] = project.name;

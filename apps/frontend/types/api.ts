@@ -251,21 +251,50 @@ export interface CreateSourceResponse {
  *   `stores/authStore.ts`. The session token the backend signs carries neither
  *   claim at all (design D4), so "decodes straight from the JWT" would describe
  *   a source that is empty in the deployed mode.
- * - `org_id`, `project_ids`, `roles` are resolved from `GET /me` (see `MeResponse`
- *   below) — the JWT's custom claims for these are ignored even though the backend
- *   may still emit them during the S1→S2 transition.
+ * - `org_id` y el eje de autorización (`is_admin`/`platform_permissions`/
+ *   `admin_permissions`) se resuelven desde `GET /me` (ver `MeResponse` abajo) —
+ *   los custom claims del JWT se ignoran como fuente de permisos (ADR-038).
  *
- * Note: project_ids is string[] here (not tuple) — JSON does not have tuples.
- * roles: Record<string, string> — project_id → role name.
+ * PR2b: `project_ids`/`roles` SALIERON de esta interfaz. `/me` ya no los
+ * devuelve, así que dejarlos habría sido un campo que siempre llega vacío — y
+ * un `[]` no dice "este campo se retiró", dice "esta persona no es miembro de
+ * nada", que es peor que la ausencia.
  */
 export interface Claims {
   sub: string;
   org_id: string;
-  project_ids: string[];
-  /** Map of project_id → role (e.g. "analyst", "viewer", "org_admin"). */
-  roles: Record<string, string>;
   jti: string;
   exp: number;
+  /**
+   * PR2b — EL EJE DE AUTORIZACIÓN DEL FRONTEND, resuelto en `GET /me`.
+   *
+   * Reemplaza a `project_ids: string[]` + `roles: Record<string, string>`, que
+   * se retiraron con `role_grants`. No es un renombre: los dos viejos expresaban
+   * "en qué colecciones sos miembro y con qué TIER"; estos tres expresan "qué
+   * tipo de sujeto sos y qué capacidades nombradas tenés", que es un modelo
+   * distinto (sin orden entre permisos, y con los dos ejes disjuntos).
+   *
+   * `collection_ids` NO está acá, y es deliberado (design D7): el conjunto de
+   * colecciones accesibles existe en el backend —es lo que filtra el
+   * retrieval— y NO viaja al frontend. Por eso `useCan` no puede decidir sobre
+   * una colección concreta.
+   *
+   * Opcionales para que un frontend nuevo contra una api vieja no rompa la
+   * validación de la sesión; `canDo` los trata como vacíos, que es fail-closed.
+   */
+  is_admin?: boolean;
+  platform_permissions?: string[];
+  admin_permissions?: string[];
+  /**
+   * El Nivel del sujeto, para DISPLAY (la etiqueta del menú de usuario).
+   *
+   * Es la otra mitad de "qué es esta persona": `is_admin` responde por el
+   * sujeto Admin, esto por el sujeto Área+Nivel. NO es una fuente de permisos —
+   * `canDo` no lo lee— y por eso vive acá y no en un store aparte: sale del
+   * MISMO `GET /me` que el resto del sujeto, así que no puede quedar
+   * desactualizado respecto de él.
+   */
+  level?: LevelRef | null;
   /**
    * OIDC ID token claims — present when the IdP includes 'email profile' scope.
    * Optional: must NOT fail validation when absent (required fields: sub, jti, exp).
@@ -280,10 +309,13 @@ export interface Claims {
 
 /**
  * Response body for GET /me. Mirrors `MeResponse` in
- * `api/routers/identity.py`. `org_id`/`project_ids`/`roles` are resolved from
- * the database (`role_grants`), NOT from the JWT's custom claims — those are
- * now ignored as a source of permissions (frontend-auth delta, requirement
- * jwt-decodificado-a-claims). `status` reflects the `users` row's lifecycle
+ * `api/routers/identity.py`. Todo se resuelve desde la base, NUNCA desde los
+ * custom claims del JWT — ignorados como fuente de permisos (frontend-auth
+ * delta, requirement jwt-decodificado-a-claims; ADR-038).
+ *
+ * PR2b: `project_ids`/`roles` SALIERON del payload junto con `role_grants`
+ * (`design.md:271`). Es un cambio de contrato de API, no una omisión.
+ * `status` reflects the `users` row's lifecycle
  * (design D6: pending/active/inactive) — `pending` never reaches this
  * response (the backend auto-activates on first successful token use), so in
  * practice this is `"active"` or `"inactive"`.
@@ -291,8 +323,6 @@ export interface Claims {
 export interface MeResponse {
   org_id: string;
   status: string;
-  project_ids: string[];
-  roles: Record<string, string>;
   /**
    * The caller's own email, from their `users` row — the DISPLAY source for the
    * greeting and the user menu (google-idp-and-backend-session).
@@ -333,8 +363,8 @@ export interface MeResponse {
   // -------------------------------------------------------------------------
   // areas-niveles-proyectos-mvp1 (PR2a) — el EJE NUEVO de acceso.
   //
-  // Convive con `project_ids`/`roles` a proposito, igual que en el backend
-  // (`api/routers/identity.py`'s `MeResponse`): `role_grants` es todavia la
+  // PR2b: ES EL UNICO EJE. Convivia con `project_ids`/`roles` mientras
+  // (`api/routers/identity.py`'s `MeResponse`): `role_grants` era todavia la
   // autoridad de los 13 endpoints con `require()` hasta PR2b. El eje viejo se
   // retira en el mismo commit que migra esos endpoints.
   //

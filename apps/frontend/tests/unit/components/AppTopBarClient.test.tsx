@@ -84,23 +84,33 @@ function authenticate(claims: Claims): void {
 // _Verificacion vitest:_ test_navbar_renders_existing_role_literal
 describe("AppTopBarClient", () => {
   it("test_navbar_renders_existing_role_literal", () => {
+    // Conserva el NOMBRE porque conserva la propiedad —la etiqueta sale de la
+    // sesion real y nunca se inventa— y cambia el literal, que es lo que PR2b
+    // reemplazo: la etiqueta ya no es un rol del enum sino el SUJETO
+    // (`<Area> — <alias o Nivel N>`, o "Administrador").
     authenticate({
       sub: "u-1",
       org_id: "org-1",
-      project_ids: ["p-1"],
-      roles: { "p-1": "analyst" },
       name: "Ana García",
       jti: "jti-xyz",
       exp: 9999999999,
+      is_admin: false,
+      level: {
+        area_id: "a-1",
+        area_name: "Tecnología",
+        level_number: 2,
+        alias: "Jefatura",
+      },
     });
     projectStore.getState().setActiveProjectId("p-1");
 
     render(<AppTopBarClient />);
 
-    // The real role ("analyst" -> "Analista"), never an invented one
-    // (e.g. Figma's mock "Soporte técnico" copy).
-    expect(screen.getByText(/Rol: Analista/)).toBeInTheDocument();
+    // El sujeto REAL, nunca uno inventado (el "Soporte técnico" del Figma era
+    // copy de mock y sigue sin poder renderizarse).
+    expect(screen.getByText(/Rol: Tecnología — Jefatura/)).toBeInTheDocument();
     expect(screen.queryByText(/Soporte técnico/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Analista/i)).not.toBeInTheDocument();
     expect(screen.getByText("Ana García")).toBeInTheDocument();
   });
 
@@ -108,8 +118,6 @@ describe("AppTopBarClient", () => {
     authenticate({
       sub: "u-1",
       org_id: "org-1",
-      project_ids: ["p-1", "p-2"],
-      roles: { "p-1": "analyst", "p-2": "viewer" },
       name: "Zeus",
       jti: "jti-xyz",
       exp: 9999999999,

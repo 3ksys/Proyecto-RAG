@@ -16,8 +16,8 @@
 
 import type { LucideIcon } from "lucide-react";
 import { Headset, FileText } from "lucide-react";
-import { canDoAnywhere } from "@/lib/auth/useCan";
-import type { Action } from "@/lib/auth/useCan";
+import { canDo } from "@/lib/auth/useCan";
+import type { PermissionKey } from "@/lib/auth/useCan";
 import type { Claims } from "@/types/api";
 
 // ---------------------------------------------------------------------------
@@ -43,7 +43,16 @@ export interface AppModule {
    */
   href: string;
   icon: LucideIcon;
-  requires: Action;
+  /**
+   * El `permission_key` que el módulo exige, o `null` si sólo exige poder LEER
+   * contenido.
+   *
+   * PR2b: era `Action` (un tier de la escalera retirada) y los dos módulos
+   * pedían `"READ"`. `null` dice lo mismo en el vocabulario nuevo y dice algo
+   * más honesto: la lectura de contenido no es una capacidad, es la ausencia de
+   * una. El tipo se conserva para los módulos futuros que SÍ exijan una.
+   */
+  requires: PermissionKey | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -57,7 +66,7 @@ export const MODULE_REGISTRY: AppModule[] = [
     description: "Consultá la documentación oficial de NetSuite",
     href: "/chat",
     icon: Headset,
-    requires: "READ",
+    requires: null,
   },
   {
     id: "project-assistant",
@@ -65,7 +74,7 @@ export const MODULE_REGISTRY: AppModule[] = [
     description: "Consultá la información específica de proyectos",
     href: "/project-assistant",
     icon: FileText,
-    requires: "READ",
+    requires: null,
   },
 ];
 
@@ -74,14 +83,23 @@ export const MODULE_REGISTRY: AppModule[] = [
 // ---------------------------------------------------------------------------
 
 /**
- * Filters `registry` to the modules the user can access in AT LEAST one of their
- * projects. Fails closed: no claims, no memberships, or no recognized role in any
- * project all resolve to an empty list — never "visible by default".
+ * Filtra `registry` a los módulos que el usuario puede usar. Fail-closed: sin
+ * claims, lista vacía — nunca "visible por default".
  *
- * Uses `canDoAnywhere` rather than `useCan(action, activeProjectId)`: `inicio` has no
- * active project selected yet, and `useCan` would deny everything in that state,
- * making every card disappear (design.md Decision 4, alternativas rechazadas).
+ * PR2b: usaba `canDoAnywhere(action, claims)`, que recorría `claims.project_ids`
+ * preguntando por cada colección. Ese barrido existía para el problema que
+ * `inicio` tenía —no hay proyecto activo, así que `useCan(action, activeProjectId)`
+ * negaba todo y las tarjetas desaparecían— y el problema DESAPARECIO con su
+ * causa: el permiso nombrado no es por colección, así que no hay ningún
+ * proyecto que recorrer.
+ *
+ * `requires: null` significa "sólo hay que poder leer contenido", y eso lo
+ * garantiza el gate de sesión (`authStore`): si el usuario llegó acá, tiene
+ * acceso por alguno de los dos sujetos. Se exige `claims !== null` igual, para
+ * que la lista siga siendo vacía en estado anónimo en vez de mostrarse por
+ * default.
  */
 export function visibleModules(registry: AppModule[], claims: Claims | null): AppModule[] {
-  return registry.filter((mod) => canDoAnywhere(mod.requires, claims));
+  if (!claims) return [];
+  return registry.filter((mod) => (mod.requires === null ? true : canDo(mod.requires, claims)));
 }

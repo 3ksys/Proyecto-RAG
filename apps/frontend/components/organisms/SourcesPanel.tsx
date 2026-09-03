@@ -14,8 +14,8 @@
  *   - data               → <SourceList /> (R-DP-01)
  *
  * Delete affordance (web-source-upload-and-delete, MF-10): gated by
- * `useCan("DELETE", projectId ?? "")` — `canDo` fails closed without a real
- * projectId, mirroring CreateSourceForm's `useCan("WRITE", activeProjectId ?? "")`.
+ * `useIsAdminSubject()` — el borrado exige el sujeto Admin (hueco declarado de
+ * PR2b); ver `RbacService.authorize_admin_subject`.
  * The control is ABSENT (not disabled) for every role without the DELETE
  * tier (org_admin/project_manager only) — create and delete are
  * intentionally asymmetric (an analyst can create a source they cannot
@@ -28,7 +28,7 @@
  * invalidated on error, which went stale the moment the timeout
  * invalidation was added to useDeleteSource.)
  *
- * ORGANISM: reads useSources/useDeleteSource/useCan. SourceList and
+ * ORGANISM: reads useSources/useDeleteSource/useIsAdminSubject. SourceList and
  * DeleteConfirmDialog stay pure molecules.
  */
 
@@ -37,7 +37,7 @@
 import { useState } from "react";
 import { useSources } from "@/lib/api/useSources";
 import { useDeleteSource } from "@/lib/api/useDeleteSource";
-import { useCan } from "@/lib/auth/useCan";
+import { useIsAdminSubject } from "@/lib/auth/useCan";
 import { SourceList } from "@/components/molecules/SourceList";
 import { DeleteConfirmDialog } from "@/components/molecules/DeleteConfirmDialog";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -81,7 +81,11 @@ interface SourcesPanelProps {
  */
 export function SourcesPanel({ projectId, renderList }: SourcesPanelProps) {
   const { data, isLoading, isError, isSuccess } = useSources(projectId);
-  const canDelete = useCan("DELETE", projectId ?? "");
+  // PR2b: el borrado de una fuente ajena no lo cubre NINGUNO de los 11
+  // `permission_key` del requerimiento, asi que el backend lo gatea con
+  // `require_admin_subject()` — el hueco declarado y reversible. El gate del
+  // frontend espeja eso: sujeto Admin, no un permiso que no existe.
+  const canDelete = useIsAdminSubject();
   const deleteMutation = useDeleteSource();
 
   // RISK-001 + READABILITY-005: SNAPSHOT {id, name} when the dialog opens

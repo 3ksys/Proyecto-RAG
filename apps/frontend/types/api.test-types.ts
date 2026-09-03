@@ -283,13 +283,12 @@ const createSourceResp: CreateSourceResponse = {
 const claims: Claims = {
   sub: "user-uuid-123",
   org_id: "org-456",
-  project_ids: ["proj-1", "proj-2"],
-  roles: {
-    "proj-1": "analyst",
-    "proj-2": "viewer",
-  },
   jti: "jti-abc-123",
   exp: 1717000000,
+  // PR2b: el eje de autorizacion del sujeto reemplaza a `project_ids`/`roles`.
+  is_admin: false,
+  platform_permissions: ["gestionar_fuentes_propias"],
+  admin_permissions: [],
 };
 
 // ---------------------------------------------------------------------------

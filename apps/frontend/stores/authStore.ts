@@ -245,7 +245,6 @@ export function createAuthStore() {
         return { ok: false, reason: "me_request_failed" };
       }
 
-      const projectIds = Array.isArray(me.project_ids) ? me.project_ids : [];
       const isActive = me.status === "active";
 
       // QUE SIGNIFICA "TIENE ACCESO", POR TIPO DE SUJETO (RISK-001)
@@ -266,19 +265,27 @@ export function createAuthStore() {
       //    otorgarselo a los demas.
       // 2. Sujeto Area+Nivel. Tiene acceso cuando `area_access` no esta vacio
       //    — el eje NUEVO, que es lo que la asignacion de un Admin puebla.
-      // 3. Sujeto del eje VIEJO. Tiene acceso cuando `project_ids` no esta
-      //    vacio. Sobrevive a proposito: hasta PR2b `role_grants` es todavia la
-      //    autoridad de los 13 endpoints con `require()`, asi que un usuario
-      //    que hoy entra no puede perder el login al mergearse este PR. Este
-      //    disyunto MUERE en PR2b, con el commit que retira `role_grants`.
+      // EL TERCER DISYUNTO SE RETIRO EN PR2b (unidad 2b.5), Y TENIA FECHA
+      // --------------------------------------------------------------------
+      // Habia un tercero: "sujeto del eje VIEJO, tiene acceso cuando
+      // `project_ids` no esta vacio". Sobrevivio a proposito mientras
+      // `role_grants` era la autoridad de los 13 endpoints, para que ningun
+      // usuario que ya entraba perdiera el login al mergearse PR2a.
       //
-      // La union tampoco es un agujero: este gate no es una decision de
-      // autorizacion —el backend sigue siendo la autoridad final por endpoint—
-      // sino la respuesta a "esta persona puede usar la aplicacion".
+      // Esa fecha es esta unidad. Con `role_grants` dropeada (2b.4),
+      // `project_ids` dejo de poblarse y `/me` dejo de devolverlo: el disyunto
+      // se habria vuelto un EJE MUERTO decidiendo el login. Y su modo de falla
+      // no es un error — es un `[]` que el gate lee como "sin acceso", o sea la
+      // misma expulsion total que el disyunto se agrego para evitar, esta vez
+      // sin que nada lo diga.
+      //
+      // La union de los dos que quedan no es un agujero: este gate no es una
+      // decision de autorizacion —el backend sigue siendo la autoridad final
+      // por endpoint— sino la respuesta a "esta persona puede usar la
+      // aplicacion".
       const isAdminSubject = me.is_admin === true;
       const hasAreaAccess = Array.isArray(me.area_access) && me.area_access.length > 0;
-      const hasProjects = !isClaimAbsent(projectIds);
-      const hasAnyAccess = isAdminSubject || hasAreaAccess || hasProjects;
+      const hasAnyAccess = isAdminSubject || hasAreaAccess;
 
       if (!isActive || !hasAnyAccess) {
         get().clear();
@@ -336,10 +343,19 @@ export function createAuthStore() {
       const claims: Claims = {
         sub: decoded.sub as string,
         org_id: me.org_id,
-        project_ids: projectIds,
-        roles: { ...me.roles },
         jti: decoded.jti as string,
         exp: decoded.exp as number,
+        // PR2b: el eje de autorizacion del frontend. `useCan` lee EXACTAMENTE
+        // estos tres campos y ninguna tabla local — ver `lib/auth/useCan.ts`.
+        is_admin: me.is_admin === true,
+        platform_permissions: Array.isArray(me.platform_permissions)
+          ? me.platform_permissions
+          : [],
+        admin_permissions: Array.isArray(me.admin_permissions) ? me.admin_permissions : [],
+        // DISPLAY, no permiso: la etiqueta del menu de usuario. Sale del
+        // MISMO `/me` que el resto del sujeto, asi que no puede quedar
+        // desactualizada respecto de `is_admin`.
+        level: me.level ?? null,
         ...(displayEmail ? { email: displayEmail } : {}),
         ...(displayName ? { name: displayName } : {}),
       };

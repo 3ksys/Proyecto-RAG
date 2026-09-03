@@ -78,8 +78,6 @@ function mockAuth() {
     claims: {
       sub: "user-1",
       org_id: "org-1",
-      project_ids: ["proj-test"],
-      roles: { "proj-test": "viewer" },
       jti: "jti-1",
       exp: 9999999999,
     },

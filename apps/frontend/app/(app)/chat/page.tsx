@@ -44,7 +44,6 @@
 
 import { useRouter, useSearchParams } from "next/navigation";
 import { useQueryClient } from "@tanstack/react-query";
-import { useAuth } from "@/lib/auth/useAuth";
 import { projectStore, useActiveProjectId } from "@/stores/projectStore";
 import { ProjectSelector } from "@/components/molecules/ProjectSelector";
 import { ChatPanel } from "@/components/organisms/ChatPanel";
@@ -62,7 +61,6 @@ export default function ChatPage() {
 }
 
 function ChatPageContent() {
-  const { claims } = useAuth();
   const activeProjectId = useActiveProjectId();
   const { data: projects } = useProjects();
   const searchParams = useSearchParams();
@@ -73,7 +71,12 @@ function ChatPageContent() {
   const queryClient = useQueryClient();
   const isDetachedNewChat = searchParams.get("new") === "1";
 
-  const projectIds = claims?.project_ids ?? [];
+  // PR2b: los ids salen de `GET /projects` —el conjunto RESUELTO en
+  // Postgres— y no de `claims.project_ids`, que se retiro con
+  // `role_grants`. Es la misma fuente de la que ya salian los NOMBRES en
+  // este mismo componente, asi que desaparece la posibilidad de que la
+  // lista de ids y la de nombres discrepen.
+  const projectIds = (projects ?? []).map((project) => project.id);
 
   const projectNames: Record<string, string> = {};
   for (const p of projects ?? []) {

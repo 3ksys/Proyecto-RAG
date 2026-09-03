@@ -109,13 +109,19 @@ describe("types/api.ts — fixture runtime checks (task 0.4)", () => {
     expect(createSourceResp.status).toBe("queued");
   });
 
-  it("Claims has sub, org_id, project_ids array, roles record, jti, exp", () => {
+  it("Claims has sub, org_id, jti, exp y el eje de autorizacion del sujeto", () => {
     expect(claims.sub).toBeTruthy();
     expect(claims.org_id).toBeTruthy();
-    expect(Array.isArray(claims.project_ids)).toBe(true);
-    expect(typeof claims.roles).toBe("object");
     expect(claims.jti).toBeTruthy();
     expect(claims.exp).toBeGreaterThan(0);
+    // PR2b: `project_ids`/`roles` salieron de `Claims`. La asercion se reapunta
+    // al eje que SI decide algo, y se hace sobre las claves AUSENTES tambien:
+    // un `Claims` que siguiera declarandolas transportaria el contrato viejo.
+    expect("project_ids" in claims).toBe(false);
+    expect("roles" in claims).toBe(false);
+    expect(typeof claims.is_admin).toBe("boolean");
+    expect(Array.isArray(claims.platform_permissions)).toBe(true);
+    expect(Array.isArray(claims.admin_permissions)).toBe(true);
   });
 
   it("ProblemDetail has RFC 7807 shape", () => {

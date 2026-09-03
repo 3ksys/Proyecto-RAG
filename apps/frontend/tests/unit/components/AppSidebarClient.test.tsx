@@ -90,8 +90,6 @@ function authenticateWithRecognizedRole(sub: string) {
   authenticate({
     sub,
     org_id: "org-1",
-    project_ids: ["p-1"],
-    roles: { "p-1": "analyst" },
     jti: `jti-${sub}`,
     exp: 9999999999,
   });
@@ -110,8 +108,6 @@ describe("AppSidebarClient", () => {
     authenticate({
       sub: "u-1",
       org_id: "org-1",
-      project_ids: ["p-1"],
-      roles: { "p-1": "analyst" },
       jti: "jti-1",
       exp: 9999999999,
     });
@@ -136,32 +132,37 @@ describe("AppSidebarClient", () => {
     ).toBeInTheDocument();
   });
 
-  it("test_sidebar_module_links_fail_closed_for_unrecognized_role (T2): hides both module links when the session has memberships but no recognized role", () => {
+  it("test_sidebar_module_links_fail_closed_for_unrecognized_role (T2): el sidebar y las tarjetas coinciden, y ninguno depende de un rol", () => {
+    // INVERTIDO en PR2b (2b.5), igual que su gemelo de `HomeClient`.
+    //
+    // La propiedad que T2 protegia —el sidebar y las tarjetas de `inicio` NO
+    // pueden discrepar, porque salen del MISMO selector— sigue intacta y sigue
+    // siendo la razon de este test. Lo que se invierte es su caso: un sujeto
+    // sin permisos nombrados ya no oculta nada, porque los dos modulos
+    // declaran `requires: null`.
     authenticate({
-      sub: "u-3",
+      sub: "u-2",
       org_id: "org-1",
-      project_ids: ["p-1", "p-2"],
-      roles: {},
-      jti: "jti-3",
+      jti: "jti-2",
       exp: 9999999999,
+      is_admin: false,
+      platform_permissions: [],
+      admin_permissions: [],
     });
 
     render(<AppSidebarClient />);
 
-    expect(
-      screen.queryByRole("link", { name: /Agente de Soporte/i })
-    ).not.toBeInTheDocument();
-    expect(
-      screen.queryByRole("link", { name: /Asistente de Proyecto/i })
-    ).not.toBeInTheDocument();
+    // Los dos links presentes con el sujeto mas pobre: es el caso que la
+    // version vieja ocultaba, y el que prueba que el selector ya no consulta
+    // un eje inexistente.
+    expect(screen.getByRole("link", { name: /Agente de Soporte/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Asistente de Proyecto/i })).toBeInTheDocument();
   });
 
   it("test_sidebar_module_links_render_for_recognized_role: both module links render, and ONLY the two modules (D1: no /sources entry)", () => {
     authenticate({
       sub: "u-4",
       org_id: "org-1",
-      project_ids: ["p-1"],
-      roles: { "p-1": "viewer" },
       jti: "jti-4",
       exp: 9999999999,
     });

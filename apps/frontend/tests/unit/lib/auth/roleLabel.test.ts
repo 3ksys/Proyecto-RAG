@@ -1,17 +1,21 @@
 /**
- * roleLabel.test.ts — WU-4 (Fase 4), project-scoped semantics added in the 4R
- * follow-up correction (finding F1).
+ * roleLabel.test.ts — la etiqueta de lo que ES el usuario.
  *
- * Maps the five RBAC roles delivered by the backend (enums.py / PRD §3.1) to Spanish
- * display labels. Figma's `Rol: Soporte técnico` is mock copy, not a sixth role — this
- * module renders the REAL role from claims, never an invented one (design.md Decision 4,
- * open question "Rol: Soporte técnico").
+ * REESCRITO en PR2b (unidad 2b.5). El archivo anterior probaba dos cosas que
+ * dejaron de existir a la vez:
  *
- * Project-scoped semantics (product decision now made): "Rol: X" is the user's role IN
- * THE PROJECT THEY ARE CURRENTLY VIEWING. `activeProjectId` set -> a membership-checked
- * role lookup for that project only, NEVER a fallback to another project's role.
- * `activeProjectId` null (e.g. `inicio`) -> the user's single verified membership,
- * membership-checked the same way. Omitted (null) otherwise.
+ * 1. el mapeo de los 5 valores del enum `Role` a español — el enum se retiró;
+ * 2. la semántica PROJECT-SCOPED ("tu rol en el proyecto que estás viendo"),
+ *    con su chequeo de membresía espejando a `canDo`.
+ *
+ * La segunda es la que no tiene traducción, y vale decir por qué: un Nivel es
+ * del ÁREA, no de la colección. "Tu rol en este proyecto" no es una frase
+ * expresable en el modelo nuevo, así que no hay nada que reapuntar — hay que
+ * cambiar la pregunta. La etiqueta pasa a ser el SUJETO.
+ *
+ * Lo que SÍ sobrevive del archivo viejo, y se conserva a propósito: la
+ * propiedad de que la etiqueta NUNCA se inventa. El "Rol: Soporte técnico" del
+ * Figma era copy de mock y sigue sin poder renderizarse.
  */
 
 import { describe, it, expect } from "vitest";
@@ -22,75 +26,78 @@ function makeClaims(overrides: Partial<Claims> = {}): Claims {
   return {
     sub: "u-1",
     org_id: "org-1",
-    project_ids: [],
-    roles: {},
     jti: "jti-xyz",
     exp: 9999999999,
     ...overrides,
   };
 }
 
-describe("roleLabel", () => {
-  it("test_role_label_maps_all_five_prd_roles_to_spanish_display", () => {
-    const cases: Array<[string, string]> = [
-      ["org_admin", "Administrador"],
-      ["project_manager", "Gerente de proyecto"],
-      ["analyst", "Analista"],
-      ["qa", "QA"],
-      ["viewer", "Lector"],
-    ];
-
-    for (const [role, expected] of cases) {
-      const claims = makeClaims({ project_ids: ["p-1"], roles: { "p-1": role } });
-      expect(roleLabel(claims, "p-1")).toBe(expected);
-    }
+describe("roleLabel — el sujeto ADMIN", () => {
+  it("etiqueta al Admin como 'Administrador', SIN mirar su Nivel", () => {
+    // `users_subject_shape` garantiza que un Admin no tiene Nivel, asi que
+    // derivar su etiqueta del Nivel la haria desaparecer justo para la persona
+    // que mas necesita saber que es. El chequeo de `is_admin` va PRIMERO.
+    const claims = makeClaims({ is_admin: true, level: null });
+    expect(roleLabel(claims, null)).toBe("Administrador");
   });
 
-  it("falls back to the user's single membership when no active project is selected", () => {
-    const claims = makeClaims({ project_ids: ["p-1"], roles: { "p-1": "analyst" } });
-    expect(roleLabel(claims, null)).toBe("Analista");
+  it("la etiqueta del Admin no depende de la colección activa", () => {
+    // La semantica project-scoped murio con el enum: un Nivel es del AREA. Se
+    // pasan dos valores distintos de `activeProjectId` y la etiqueta no cambia.
+    const claims = makeClaims({ is_admin: true });
+    expect(roleLabel(claims, "p-1")).toBe("Administrador");
+    expect(roleLabel(claims, "p-9")).toBe("Administrador");
   });
+});
 
-  it("never falls back to another project's role when the active project has no role entry (project-scoped)", () => {
-    // Active project is p-9; the user's only role is in p-1. Under project-scoped
-    // semantics, "Rol: QA" would be a lie about the project actually being viewed.
-    const claims = makeClaims({ project_ids: ["p-1"], roles: { "p-1": "qa" } });
-    expect(roleLabel(claims, "p-9")).toBeNull();
-  });
-
-  it("returns null when the active project's role exists in the JWT but the user is not a member of it (RBAC parity with useCan/canDo)", () => {
-    // Mirrors useCan.ts's canDo: a JWT can carry roles[pid] for a project the user is
-    // not a member of; the backend denies that with 403 (AD-B6-4), so this must too.
+describe("roleLabel — el sujeto Área+Nivel", () => {
+  it("etiqueta con el ALIAS del Nivel cuando existe", () => {
+    // El alias es el nombre que la organizacion le puso al Nivel
+    // (`areas-folders-levels`: sin efecto funcional, pero visible). Gana sobre
+    // el numero porque es el vocabulario de la gente, no del schema.
     const claims = makeClaims({
-      project_ids: ["p-1"],
-      roles: { "p-1": "qa", "p-9": "org_admin" },
+      is_admin: false,
+      level: { area_id: "a-1", area_name: "Tecnología", level_number: 2, alias: "Jefatura" },
     });
-    expect(roleLabel(claims, "p-9")).toBeNull();
+    expect(roleLabel(claims, null)).toBe("Tecnología — Jefatura");
   });
 
-  it("omits the label (null) when the user has more than one membership and no active-project match", () => {
+  it("cae al NÚMERO del Nivel cuando no hay alias", () => {
     const claims = makeClaims({
-      project_ids: ["p-1", "p-2"],
-      roles: { "p-1": "analyst", "p-2": "viewer" },
+      is_admin: false,
+      level: { area_id: "a-1", area_name: "Tecnología", level_number: 3, alias: null },
     });
-    expect(roleLabel(claims, null)).toBeNull();
-    expect(roleLabel(claims, "p-9")).toBeNull();
+    expect(roleLabel(claims, null)).toBe("Tecnología — Nivel 3");
   });
 
-  it("returns null when claims is null", () => {
+  it("un alias vacío NO se renderiza como etiqueta vacía", () => {
+    // El modo de falla que cierra: `alias: ""` es un valor que la base acepta
+    // (la columna es `text NULL`, no `NOT NULL` con CHECK de no-vacio), y
+    // `alias || fallback` lo trata como ausente. Sin esto, la etiqueta seria
+    // "Tecnología — " con el guion colgado.
+    const claims = makeClaims({
+      is_admin: false,
+      level: { area_id: "a-1", area_name: "Tecnología", level_number: 1, alias: "" },
+    });
+    expect(roleLabel(claims, null)).toBe("Tecnología — Nivel 1");
+  });
+});
+
+describe("roleLabel — se OMITE en vez de inventarse", () => {
+  it("devuelve null sin claims", () => {
     expect(roleLabel(null, "p-1")).toBeNull();
   });
 
-  it("omits the label when the sole role entry belongs to a project the user is not a member of and no active project is selected", () => {
-    // Same membership check as above, but on the no-active-project fallback path: a
-    // single role entry is not the same as a single VERIFIED membership.
-    const claims = makeClaims({ project_ids: ["p-1"], roles: { "p-9": "org_admin" } });
+  it("devuelve null para un usuario SIN sujeto asignado todavía", () => {
+    // Es el estado normal de un alta self-service: existe, esta activo, y un
+    // Admin todavia no le asigno Area ni Nivel. La etiqueta se omite; NO se
+    // inventa un "Sin rol", que sonaria a un estado configurado.
+    const claims = makeClaims({ is_admin: false, level: null });
     expect(roleLabel(claims, null)).toBeNull();
   });
 
-  it("returns null for an unrecognized role instead of inventing a sixth role (fail closed)", () => {
-    // Figma's "Rol: Soporte técnico" is mock copy — an unknown role string MUST NOT render.
-    const claims = makeClaims({ project_ids: ["p-1"], roles: { "p-1": "soporte_tecnico" } });
+  it("devuelve null cuando el Nivel no viaja (api vieja)", () => {
+    const claims = makeClaims({ is_admin: false });
     expect(roleLabel(claims, "p-1")).toBeNull();
   });
 });

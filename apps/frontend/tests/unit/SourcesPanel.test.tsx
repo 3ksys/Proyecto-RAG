@@ -22,7 +22,7 @@
  *   test_delete_controls_visible_and_confirm_calls_useDeleteSource_with_row_id
  *   test_delete_error_keeps_dialog_open_with_distinct_409_copy
  *   test_delete_error_without_http_status_still_shows_generic_message
- *   test_use_can_is_called_with_delete_tier_and_the_active_project_id
+ *   test_the_delete_gate_asks_for_the_admin_subject_not_a_permission
  *   test_delete_dialog_keeps_source_name_snapshot_after_row_leaves_list
  *   test_cancel_closes_dialog_without_calling_delete_mutation
  *   test_delete_success_closes_dialog
@@ -44,12 +44,19 @@ vi.mock("@/lib/api/useDeleteSource", () => ({
 }));
 vi.mock("@/lib/auth/useCan", () => ({
   useCan: vi.fn(),
+  // PR2b: el borrado de una fuente ajena lo gatea el SUJETO Admin
+  // (`require_admin_subject()` en el backend), no un permiso nombrado —
+  // ninguno de los 11 cubre esa operacion. `SourcesPanel` paso a leer este
+  // hook, asi que el mock del modulo tiene que exportarlo o vitest falla al
+  // resolverlo (y el sintoma no nombra la causa: 16 tests con el mismo error de
+  // mock).
+  useIsAdminSubject: vi.fn(),
 }));
 
 // Import after mock declaration
 import { useSources } from "@/lib/api/useSources";
 import { useDeleteSource } from "@/lib/api/useDeleteSource";
-import { useCan } from "@/lib/auth/useCan";
+import { useCan, useIsAdminSubject } from "@/lib/auth/useCan";
 
 // Import will fail (RED) until SourcesPanel is implemented in T2-11
 import { SourcesPanel } from "@/components/organisms/SourcesPanel";
@@ -62,6 +69,7 @@ type UseSourcesReturn = ReturnType<typeof useSources>;
 type UseDeleteSourceReturn = ReturnType<typeof useDeleteSource>;
 
 const mockUseCan = vi.mocked(useCan);
+const mockUseIsAdminSubject = vi.mocked(useIsAdminSubject);
 const mockDeleteMutate = vi.fn();
 
 function mockHook(overrides: Partial<UseSourcesReturn>) {
@@ -112,7 +120,8 @@ describe("SourcesPanel — organism", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockDeleteHook();
-    mockUseCan.mockReturnValue(false); // default: no DELETE tier (analyst/qa/viewer)
+    mockUseCan.mockReturnValue(false);
+mockUseIsAdminSubject.mockReturnValue(false); // default: no DELETE tier (analyst/qa/viewer)
   });
 
   // R-DP-05 — loading state
@@ -192,6 +201,7 @@ describe("SourcesPanel — organism", () => {
   // DELETE) must see NO delete or re-ingest controls at all — absent, not disabled.
   it("test_no_delete_controls_in_success_state", () => {
     mockUseCan.mockReturnValue(false);
+mockUseIsAdminSubject.mockReturnValue(false);
     mockHook({
       isLoading: false,
       isPending: false,
@@ -210,6 +220,7 @@ describe("SourcesPanel — organism", () => {
   it("test_delete_controls_visible_and_confirm_calls_useDeleteSource_with_row_id", async () => {
     const user = userEvent.setup();
     mockUseCan.mockReturnValue(true);
+mockUseIsAdminSubject.mockReturnValue(true);
     mockHook({
       isLoading: false,
       isPending: false,
@@ -246,6 +257,7 @@ describe("SourcesPanel — organism", () => {
   it("test_delete_error_keeps_dialog_open_with_distinct_409_copy", async () => {
     const user = userEvent.setup();
     mockUseCan.mockReturnValue(true);
+mockUseIsAdminSubject.mockReturnValue(true);
     mockHook({
       isLoading: false,
       isPending: false,
@@ -282,6 +294,7 @@ describe("SourcesPanel — organism", () => {
   it("test_delete_error_without_http_status_still_shows_generic_message", async () => {
     const user = userEvent.setup();
     mockUseCan.mockReturnValue(true);
+mockUseIsAdminSubject.mockReturnValue(true);
     mockDeleteHook({ isError: true, error: new TypeError("Failed to fetch") });
     mockHook({
       isLoading: false,
@@ -308,6 +321,7 @@ describe("SourcesPanel — organism", () => {
   it("test_delete_timeout_renders_timeout_copy_and_dialog_is_dismissible_afterward", async () => {
     const user = userEvent.setup();
     mockUseCan.mockReturnValue(true);
+mockUseIsAdminSubject.mockReturnValue(true);
     mockHook({
       isLoading: false,
       isPending: false,
@@ -342,8 +356,9 @@ describe("SourcesPanel — organism", () => {
   // must be asserted, not merely mocked with `mockReturnValue` (which
   // ignores arguments and would keep passing even if the gate switched to
   // useCan("WRITE", projectId)).
-  it("test_use_can_is_called_with_delete_tier_and_the_active_project_id", () => {
+  it("test_the_delete_gate_asks_for_the_admin_subject_not_a_permission", () => {
     mockUseCan.mockReturnValue(true);
+mockUseIsAdminSubject.mockReturnValue(true);
     mockHook({
       isLoading: false,
       isPending: false,
@@ -351,7 +366,13 @@ describe("SourcesPanel — organism", () => {
       data: MOCK_SOURCES,
     });
     render(<SourcesPanel projectId="proj-1" />);
-    expect(mockUseCan).toHaveBeenCalledWith("DELETE", "proj-1");
+    // PR2b: el borrado de una fuente AJENA no lo cubre ninguno de los 11
+    // `permission_key`, asi que el backend lo gatea con el SUJETO Admin
+    // (`require_admin_subject()`) y el frontend espeja eso. Se asevera que se
+    // llamo SIN argumentos: un `useCan(<clave>)` aca seria pedir un permiso
+    // que no existe, y devolveria `false` para siempre — escondiendo el
+    // control sin que ningun test falle.
+    expect(mockUseIsAdminSubject).toHaveBeenCalledWith();
   });
 
   // RISK-001 + READABILITY-005: the dialog must SNAPSHOT the source name
@@ -362,6 +383,7 @@ describe("SourcesPanel — organism", () => {
   it("test_delete_dialog_keeps_source_name_snapshot_after_row_leaves_list", async () => {
     const user = userEvent.setup();
     mockUseCan.mockReturnValue(true);
+mockUseIsAdminSubject.mockReturnValue(true);
     mockHook({
       isLoading: false,
       isPending: false,
@@ -400,6 +422,7 @@ describe("SourcesPanel — organism", () => {
   it("test_cancel_closes_dialog_without_calling_delete_mutation", async () => {
     const user = userEvent.setup();
     mockUseCan.mockReturnValue(true);
+mockUseIsAdminSubject.mockReturnValue(true);
     mockHook({
       isLoading: false,
       isPending: false,
@@ -422,6 +445,7 @@ describe("SourcesPanel — organism", () => {
   it("test_delete_success_closes_dialog", async () => {
     const user = userEvent.setup();
     mockUseCan.mockReturnValue(true);
+mockUseIsAdminSubject.mockReturnValue(true);
     mockDeleteMutate.mockImplementation(
       (_vars: unknown, options?: { onSuccess?: () => void }) => {
         options?.onSuccess?.();

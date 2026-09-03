@@ -8,7 +8,7 @@
  * instead (design.md D5/D11 — manual is upload-only; the JSON manual path is a
  * knowingly retained, separate failing path this change does not touch).
  * DOES NOT poll /jobs.
- * Hidden entirely when useCan('WRITE') returns false (viewer RBAC).
+ * Hidden entirely when useCan('gestionar_fuentes_propias') returns false.
  *
  * Design §5, §0 (AD-B6-4, AD-B6-5); web-source-upload-and-delete D5/D10/D11
  * Spec requirements: create-source-form-*, rbac-viewer-no-ve-el-form,
@@ -264,7 +264,12 @@ export function CreateSourceForm({
   renderActions,
 }: CreateSourceFormProps = {}) {
   const activeProjectId = useActiveProjectId();
-  const canWrite = useCan("WRITE", activeProjectId ?? "");
+  // PR2b: el permiso NOMBRADO que el backend exige en
+  // `POST /projects/{id}/sources` (`require("gestionar_fuentes_propias")`).
+  // Ya no lleva `projectId`: la pertenencia de la coleccion al conjunto del
+  // sujeto no es decidible en el frontend (el conjunto no viaja, design D7),
+  // asi que el backend la decide y este gate solo mira la CAPACIDAD.
+  const canWrite = useCan("gestionar_fuentes_propias");
   const { mutate, isPending, isSuccess, isError, error, data, reset } = useCreateSource();
   const {
     mutate: uploadMutate,
