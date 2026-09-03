@@ -253,7 +253,7 @@ async def _insert_role_grant(
 # Task 2.2 (S1b — org/collection scope) shipped `role_grants`, its composite
 # FKs, and its two partial unique indexes without any test of its own; only
 # the LATER `area` extension (below) ever got equivalents. Modeled 1:1 on
-# `test_project_area_id_cannot_cross_org` / `test_areas_isolated_by_org_guc` /
+# `test_collection_area_id_cannot_cross_org` / `test_areas_isolated_by_org_guc` /
 # `test_second_area_scope_grant_for_the_same_area_is_rejected`, reusing the
 # same fixtures and `_insert_*` helpers.
 # ---------------------------------------------------------------------------
@@ -380,13 +380,15 @@ async def test_areas_isolated_by_org_guc(
     )
 
 
-async def test_project_area_id_cannot_cross_org(
+async def test_collection_area_id_cannot_cross_org(
     owner_conn: AsyncConnection, orgs: tuple[str, str]
 ) -> None:
     """Un área no puede referenciarse desde otra organización (FK compuesta)."""
     org_a, org_b = orgs
     area_of_a = await _insert_area(owner_conn, org_id=org_a, name="Area cross-org guard")
-    project_of_b = await _insert_project(owner_conn, org_id=org_b, name="Project B for FK test")
+    collection_of_b = await _insert_project(
+        owner_conn, org_id=org_b, name="Collection B for FK test"
+    )
 
     await owner_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_b}
@@ -394,7 +396,7 @@ async def test_project_area_id_cannot_cross_org(
     with pytest.raises(IntegrityError):
         await owner_conn.execute(
             sa.text("UPDATE collections SET area_id = :area WHERE id = :pid"),
-            {"area": area_of_a, "pid": project_of_b},
+            {"area": area_of_a, "pid": collection_of_b},
         )
         await owner_conn.commit()
 

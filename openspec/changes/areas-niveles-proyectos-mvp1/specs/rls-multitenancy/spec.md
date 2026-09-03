@@ -6,6 +6,13 @@
 > retorne **exactamente 3 filas**; con `projects → collections` retorna 1 y el requirement queda
 > falso de forma verificable (ADR-040 Enmienda 1).
 > **Secciones NO normativas de este delta:** `Notas de migración de tests`.
+>
+> **Para quien archive este delta:** la tabla de cabecera del spec vivo
+> (`openspec/specs/rls-multitenancy/spec.md:19`) nombra `projects` y `project_roles` en su fila
+> "Archivos afectados". No es un requirement, así que ningún bloque `MODIFIED` la alcanza, y por eso
+> se deja dicho acá: al mergear, esa fila pasa a `tablas users`, `collections`, `role_grants`. Un
+> encabezado que nombra dos tablas inexistentes es la misma clase de defecto que este delta arregla,
+> sólo que fuera del alcance del mecanismo.
 
 ## RENAMED Requirements
 
@@ -171,13 +178,21 @@ tabla. Los tests CRITICAL MUST NOT borrarse sin reemplazo equivalente.
 - **GIVEN** un usuario de `org-1` y una collection de `org-2`
 - **WHEN** se intenta `INSERT INTO role_grants (user_id, org_id, scope_type, collection_id)` con el usuario de `org-1`, `org_id='org-1'` y la collection de `org-2`
 - **THEN** PostgreSQL rechaza por violación de la FK compuesta `(collection_id, org_id)`
+- **AND** el mensaje de error MUST nombrar la constraint compuesta (`role_grants_user_id_org_id_fkey`
+  o `role_grants_collection_id_org_id_fkey`), no "hubo una excepción": `role_grants` tiene un CHECK
+  de forma, un CHECK de `scope_type`, un CHECK de `role` y dos índices únicos parciales, así que un
+  INSERT mal armado tiene al menos cinco maneras de ser rechazado sin tocar el eje de organización
+- **AND** un control POSITIVO con la misma forma de fila dentro de UNA sola org MUST insertar bien
+  (y se revierte), o el rechazo no prueba nada sobre el cruce de organización
 - _Verificación pytest:_ `test_role_grants_cross_tenant_collection_id_rejected` — **a crear**, reapuntado desde `test_project_roles_cross_tenant_project_id_rejected` (`test_rls_multitenancy.py:516`, rotulado CRITICAL integrity vector)
 
 #### Scenario: un usuario de org-A no puede recibir un grant en el org de otra collection (vector CRITICAL)
 
 - **GIVEN** un usuario de `org-A` y una collection de `org-B`
 - **WHEN** se intenta insertar el grant con `org_id = 'org-B'`
-- **THEN** PostgreSQL rechaza por violación de la FK compuesta `(user_id, org_id)`
+- **THEN** PostgreSQL rechaza por violación de la FK compuesta `(collection_id, org_id)`
+- **AND** el control positivo y el negativo MUST diferir en **exactamente un campo** —el
+  `collection_id`— y el mensaje MUST nombrar `role_grants_collection_id_org_id_fkey`
 - _Verificación pytest:_ `test_role_grants_org_a_user_cross_org_collection_rejected` — **a crear**, reapuntado desde `test_project_roles_org_a_user_cross_org_project_rejected` (`test_rls_multitenancy.py:564`, CRITICAL)
 
 ---
@@ -323,3 +338,21 @@ no se borran** (ADR-040 Enmienda 1, punto 2):
 | `test_project_roles_org_a_user_cross_org_project_rejected` (**CRITICAL**) | `:564` | `test_role_grants_org_a_user_cross_org_collection_rejected` |
 | `test_cross_tenant_join_isolation` | `:459-464` | mismo nombre, JOIN sobre `role_grants` |
 | Aserciones de conjunto de tablas | `:246`, `:322`, `:339`, `:376` | actualizar la lista de nombres |
+| `test_project_area_id_cannot_cross_org` (`test_areas_provisioning.py:381`) | — | `test_collection_area_id_cannot_cross_org`, mismo cuerpo sobre `collections` |
+
+**Un séptimo test se RETIRA, y no es un reapuntado disfrazado.**
+`test_persisted_role_none_grants_no_access` (`test_rls_multitenancy.py:792`) aseveraba que el CHECK
+de `project_roles.role` **acepta** el literal `'none'` — la mitad de persistencia del sexto miembro
+del value object `Role`. Esa propiedad es **irrepresentable** en `role_grants`: su CHECK es
+`role IN ('org_admin','project_manager','analyst','qa','viewer')` y nunca admitió `'none'`
+(`20260824_0002:226-227`). No hay fila a la que moverlo: lo que desaparece es el sujeto de la
+aserción, no sólo su tabla. Ningún requirement vivo lo citaba (verificado por grep sobre
+`openspec/specs/`), así que no deja ningún MUST colgado. La mitad de autorización de la misma
+afirmación —que un grant sin permiso es indistinguible de la ausencia de grant— la reemplaza el
+modelo de permiso nombrado en PR2b.
+
+**Un octavo control no está en esta tabla porque no es de esta capability.** La Migración 1 también
+falsifica `conversation-persistence:220-229` (el índice de actividad pierde el eje de contenido de
+su clave). Ese MUST tiene su propio delta en
+`openspec/changes/areas-niveles-proyectos-mvp1/specs/conversation-persistence/spec.md`; se anota acá
+porque el control que lo encontró es el de esta unidad.

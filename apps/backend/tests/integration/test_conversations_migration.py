@@ -1180,8 +1180,15 @@ async def test_conversation_messages_still_has_no_project_id_column(
         )
     ).fetchall()
     names = {row[0] for row in columns}
+    # BOTH names, since a4b5c6d7e8f9: `collection_id` is the content grouper the
+    # child inherits through its parent, and `project_id` is the NEW personal
+    # grouper. Asserting only one of them would leave the other free to appear.
     assert "project_id" not in names, (
         f"conversation_messages must NOT gain a project_id column; found columns: {sorted(names)!r}"
+    )
+    assert "collection_id" not in names, (
+        f"conversation_messages must NOT gain a collection_id column either; it inherits the "
+        f"collection through its parent. Found columns: {sorted(names)!r}"
     )
 
     fk_rows = (

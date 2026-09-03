@@ -114,11 +114,11 @@ barata — grepear el nombre de la columna sobre TODO el directorio de versiones
 | Chained PRs recommended | Yes |
 | Suggested split | PR1 → PR2a → PR2b → PR3 → {PR4 ∥ PR5} → {PR6a ∥ PR6b ∥ PR6c ∥ PR6d} |
 | Delivery strategy | ask-on-risk |
-| Chain strategy | pending (recomendado: stacked, cada PR mergea a `dev` en orden) |
+| Chain strategy | **stacked a `dev`** (decidida 2026-09-03): cada PR es rama propia y mergea a `dev` en orden, como `self-service-tekiio-provisioning-pr1/2/3` |
 
 Decision needed before apply: Yes
 Chained PRs recommended: Yes
-Chain strategy: pending
+Chain strategy: stacked-to-dev
 400-line budget risk: High
 
 **El corte del design son 7; propongo 10, y la diferencia es una sola fila.** "PR6+ — las 4
@@ -237,10 +237,46 @@ PR1 ─> PR2a ─> PR2b ─> PR3 ─┬─> PR4 ──┐
       el 2026-09-03**: doble reapuntado. PR1 ya no está bloqueado.
 - [ ] 0.2 Confirmar la Decisión 5 (renombre de la ruta `/projects/{id}/sources`) — bloquea PR4
 - [ ] 0.3 Elevar al cliente la Decisión 2 (`/documents/generate`, `/validate/test-case`)
-- [ ] 0.4 Elegir chain strategy (recomendado: stacked a `dev`)
+- [x] 0.4 ~~Elegir chain strategy~~ — **CERRADA el 2026-09-03**: stacked a `dev`, una rama por PR.
 - [ ] 0.5 Verificar por ejecución que no hay datos productivos (`openspec/config.yaml:14`, no verificado)
 
-### Fase 1 — PR1: rename (unidades 1.1–1.5)
+### Fase 1 — PR1: rename (unidades 1.1–1.5) — COMPLETA (2026-09-03)
+
+- [x] 1.1 Migración 1: `projects → collections`, `conversations.project_id → collection_id`
+      nullable, `conversations.project_id` nuevo, y los **dos** índices de actividad en forma final
+      (`20260903_0001_a4b5c6d7e8f9`). Verificada por ejecución sobre testcontainer, ida y vuelta:
+      el test de reversibilidad de `conversation-persistence` ejercita `downgrade` + `upgrade head`.
+- [x] 1.2 Renombre de identificadores **de base de datos** en el backend (4 sentencias que nombran
+      la tabla, todas las de `conversation_repository.py` que nombran la columna) + borrado de
+      `ProjectRole`. El identificador **Python** `project_id` sobrevive a propósito y con fecha de
+      vencimiento — ver "Deuda de nombres" abajo.
+- [x] 1.3 Los 6 tests RLS reapuntados a `role_grants` (+1 séptimo, `test_project_area_id_cannot_cross_org`
+      → `test_collection_area_id_cannot_cross_org`, que el delta pedía y la tabla de unidades no
+      listaba). Los 2 CRITICAL ganaron control positivo y aserción sobre el **nombre** de la
+      constraint ofendida.
+- [x] 1.4 `test_composite_fks_survive_rename`: la propiedad del motor que `design.md:139-146`
+      declaraba NO verificada por ejecución, ahora verificada. Dos mutantes la matan (degradar la FK
+      de `chunks` a simple; saltear los renames de constraint).
+- [x] 1.5 Delta de `rls-multitenancy` completado + **delta nuevo de `conversation-persistence`**
+      (MUST que la Migración 1 falsifica y que el plan no contemplaba) + grep de las 44 citas de
+      test de los dos deltas: 0 colgadas para PR1.
+
+### Deuda de nombres detectada en PR1 — con destino asignado, no abierta
+
+Tres hallazgos de la unidad 1.5 que NO se arreglan en PR1, cada uno con la razón y el PR que lo
+cierra. Se anotan acá porque una deuda que solo vive en la cabeza del que la encontró es
+indistinguible de una que nadie vio.
+
+| # | Qué queda diciendo el nombre viejo | Por qué no en PR1 | Cierra en |
+|---|---|---|---|
+| N1 | `chunks.project_id` y `sources.project_id` siguen llamándose así, aunque su FK ya apunta a `collections`. El texto del design lo da por renombrado (`design.md:15-18`) pero **su DDL de Migración 1 no lo incluye** (`:127-135`) | La tabla de unidades y la tabla de archivos del design ponen `retrieval_adapter.py` en **PR3**; renombrar la columna en PR1 obliga a tocarlo dos veces. **Pero la unidad 3.1 escribe `collection_id = ANY(:cids)` contra `chunks`, así que sin este rename PR3 no compila.** Es una decisión, no un olvido: hay que tomarla antes de PR3 | **PR3** (o PR1 si el orquestador prefiere pagarlo ahora) |
+| N2 | `query-answering:240-241` fija literalmente `SELECT 1 FROM projects WHERE id = :project_id AND org_id = :org_id`. El código ya dice `collections` | La unidad **3.5 borra ese paso entero** (`design.md`: sale el `SELECT 1` de `query.py:283-287`). Un `MODIFIED` en PR1 duplicaría ~60 líneas de MUST para cambiar un identificador, y PR3 tendría que volver a modificar el mismo bloque: dos deltas compitiendo sobre el mismo requirement es como se produce un delta parcial | **PR3, unidad 3.5** |
+| N3 | `api-endpoints:211,234,327` y `guc-runtime-wiring:20` nombran la tabla `projects` en prosa | La **propiedad** que asevera cada escenario no cambió y sus tests siguen verdes; lo stale es el identificador. `api-endpoints` ya tiene delta en este ciclo | **PR2b**, dentro del delta de `api-endpoints` que ya existe |
+
+`test_persisted_role_none_grants_no_access` se retiró sin reemplazo, con la razón escrita en el
+delta de `rls-multitenancy` y en el propio archivo de test: su sujeto —el literal `'none'` en el
+CHECK— es irrepresentable en `role_grants`, así que no hay adónde reapuntarlo.
+
 ### Fase 2 — PR2a: modelo de acceso (unidades 2a.1–2a.6)
 ### Fase 3 — PR2b: corte de autorización (unidades 2b.1–2b.6)
 ### Fase 4 — PR3: eje de sensibilidad + General (unidades 3.1–3.6)

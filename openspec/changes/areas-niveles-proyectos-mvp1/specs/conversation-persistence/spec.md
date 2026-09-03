@@ -1,0 +1,205 @@
+# Delta: conversation-persistence
+
+> **Cambio:** `areas-niveles-proyectos-mvp1`, PR1. **Este delta no estaba en el plan y es
+> obligatorio**: sin él, la Migración 1 deja un MUST vivo que es verificablemente falso, que sería
+> la **séptima** instancia de la clase MUST-colgado que `CLAUDE.md` lleva contando.
+>
+> Lo detectó el control de la unidad 1.5 —grepear lo que un requirement afirma contra lo que el
+> código hace— y NO lo habría detectado el otro control de la misma unidad, el grep de nombres de
+> test citados: `test_conversations_activity_index_covers_org_owner_project_updated_at` seguía
+> existiendo mientras su aserción pasaba a ser otra. **Un nombre de test que resuelve no dice nada
+> sobre lo que el test asevera.**
+>
+> **Secciones NO normativas de este delta:** `Nota de detección`.
+
+## Nota de detección (NO normativo)
+
+`openspec/specs/conversation-persistence/spec.md:220-229` exige el índice
+`(org_id, owner_user_id, project_id, updated_at DESC)`. La Migración 1 lo recrea como
+`(org_id, owner_user_id, updated_at DESC)` — no por el rename (Postgres reescribe un índice solo
+cuando se renombra la columna), sino porque su **clave** cambia: el historial del MVP1 es por
+PERSONA. El requirement queda falso de forma verificable, exactamente como el escenario de
+`rls-multitenancy:46` que contaba 3 filas en `pg_tables`.
+
+---
+
+## RENAMED Requirements
+
+### Requirement: el-eje-de-proyecto-no-lo-cubre-rls-y-la-tabla-hija-no-lo-tiene → el-eje-de-coleccion-no-lo-cubre-rls-y-la-tabla-hija-no-lo-tiene
+
+(Reason: la palabra "proyecto" cambia de referente. El eje que este requirement describe —el
+agrupador de contenido que la compuerta del borrado cierra— se llama ahora **colección**. Dejar el
+nombre viejo sería peor que en los otros renombres de este ciclo, porque `conversations` **recupera**
+una columna `project_id` que significa otra cosa: el agrupador personal. Dos ejes con el mismo
+nombre en el mismo requirement es el defecto, no el nombre stale.)
+(Migration: bloque completo reescrito en `## MODIFIED Requirements` bajo el nombre nuevo.)
+
+---
+
+## MODIFIED Requirements
+
+### Requirement: dos-tablas-con-rls-de-dos-ejes-en-la-misma-migracion
+
+La migración de S1 MUST renombrar `conversations.owner_sub` a `owner_user_id` y las dos políticas
+MUST comparar contra `app.current_user_id` en vez de `app.current_user_sub`, con el mismo `NULLIF`.
+`conversation_messages` MUST llevar `owner_user_id text NOT NULL` desnormalizado.
+`conversations` MUST llevar `CHECK (owner_user_id <> '')`.
+
+La cláusula del índice se retira de este requirement y pasa a
+`indices-de-actividad-en-forma-final-por-persona-y-por-proyecto-personal`, porque la clave del
+índice dejó de ser una consecuencia de esta migración: la fija el modelo de historial del MVP1.
+
+(Previously: el requirement cerraba exigiendo el índice
+`(org_id, owner_user_id, project_id, updated_at DESC)`. Esa tupla es falsa desde la migración
+`a4b5c6d7e8f9`.)
+
+#### Scenario: RLS habilitada y forzada en las dos tablas
+
+- **GIVEN** un PostgreSQL con la migración de S1 aplicada
+- **WHEN** se consulta `pg_class` por `conversations` y `conversation_messages`
+- **THEN** las dos tienen `relrowsecurity` y `relforcerowsecurity` en `true`
+- _Verificación pytest:_ `test_rls_enabled_and_forced_on_conversation_tables` — test EXISTENTE, sin cambios
+
+#### Scenario: las dos políticas nombran los dos GUC con NULLIF, con el nombre renombrado
+
+- **GIVEN** las definiciones de política en `pg_policies` para las dos tablas
+- **WHEN** se inspecciona `qual` y `with_check`
+- **THEN** las cuatro expresiones referencian `app.current_org_id` y `app.current_user_id`
+  (no `app.current_user_sub`), cada una envuelta en `NULLIF(..., '')`
+- _Verificación pytest:_ `test_conversation_policies_reference_both_gucs_with_nullif` — test EXISTENTE, sin cambios
+
+#### Scenario: la política de la tabla hija incluye el término owner_user_id
+
+- **GIVEN** la política de `conversation_messages` en `pg_policies`
+- **WHEN** se inspeccionan `qual` y `with_check`
+- **THEN** las dos contienen el término sobre `owner_user_id`
+- _Verificación pytest:_ `test_conversation_messages_policy_includes_owner_user_id_term` — test EXISTENTE, sin cambios
+
+#### Scenario: el grant compuesto de las dos tablas incluye DELETE
+
+- **GIVEN** las migraciones aplicadas
+- **WHEN** se consulta `has_table_privilege('mobeats_app', <tabla>, <privilegio>)` para `SELECT`,
+  `INSERT`, `UPDATE`, `DELETE`
+- **THEN** los cuatro son `true` en las dos tablas
+- _Verificación pytest:_ `test_conversation_select_insert_update_are_granted` — test EXISTENTE, sin cambios
+
+---
+
+### Requirement: el-eje-de-coleccion-no-lo-cubre-rls-y-la-tabla-hija-no-lo-tiene
+
+`conversation_messages` MUST NOT tener columna `collection_id` **ni** columna `project_id`. El
+aislamiento por colección no es un problema que RLS deba resolver: el eje de colección no es un
+atributo de la fila hija (cada turno pertenece a UNA conversación, y esa conversación pertenece a a
+lo sumo UNA colección), así que no hay proyección de
+(`org_id`, `owner_user_id`, `collection_id`) en la tabla hija. **El eje de colección se cierra en la
+compuerta del borrado, no en la política.** Un `DELETE` de turnos por sólo `conversation_id` nunca
+puede aplicar el filtro de colección: si un `collection_id` errado llega a un `DELETE` sin compuerta
+previa, los turnos desaparecen aunque la FK no matchee ninguna colección.
+
+La prohibición MUST cubrir los **dos** nombres. Desde `a4b5c6d7e8f9` la palabra `project_id`
+designa el agrupador **personal** —un eje distinto, opcional y no compartible— así que una guarda
+que sólo nombre uno de los dos deja al otro libre de aparecer sin que nada lo diga.
+(Previously: el requirement hablaba del "eje de proyecto" cuando ese nombre designaba el agrupador
+de contenido, y su escenario prohibía únicamente la columna `project_id`.)
+
+#### Scenario: un turno sin eje de colección es imposible por la FK compuesta
+
+- **GIVEN** la definición de FK en `conversation_messages`
+- **WHEN** se inspeccionan sus columnas
+- **THEN** son exactamente `(conversation_id, org_id, owner_user_id)` — **no incluye `collection_id` ni `project_id`**
+- _Verificación pytest:_ `test_conversation_messages_still_has_no_project_id_column` — test EXISTENTE, **modificado**: ahora asevera la ausencia de los dos nombres
+
+#### Scenario: borrado de turnos por conversation_id errada no es acotado por RLS
+
+- **GIVEN** una conversación en `col-1` con un turno
+- **AND** otra conversación en `col-2` con el mismo `conversation_id` en otro ciclo de UUID
+  (imposible bajo UUID v4 + guarded, pero conceptualmente: "¿qué pasa si...?")
+- **AND** una conexión intentando borrar por `conversation_id` solo
+- **WHEN** se ejecuta un `DELETE FROM conversation_messages WHERE conversation_id = :id` bajo los
+  GUC de `col-2`
+- **THEN** puede afectar filas de ambas colecciones si no hay una compuerta
+- **AND** un **ROLLBACK explícito** cierra la transacción
+- **Precisión:** es una caracterización de la arquitectura bajo el supuesto de que `UUID v4` genera
+  IDs únicos globales con probabilidad ~1, así que nunca se manifiesta en vivo. Persiste como MUST
+  porque la ausencia del eje en la hija es deliberada.
+- _Verificación pytest:_ `test_child_delete_by_conversation_id_is_not_project_scoped` — test EXISTENTE, sin cambios
+
+---
+
+## ADDED Requirements
+
+### Requirement: indices-de-actividad-en-forma-final-por-persona-y-por-proyecto-personal
+
+`conversations` MUST llevar **dos** índices de actividad, y MUST crearse en su forma final en la
+misma migración que renombra la tabla:
+
+1. `ix_conversations_owner_activity` sobre `(org_id, owner_user_id, updated_at DESC)`. La clave
+   MUST NOT incluir ningún eje de agrupamiento: el historial del MVP1 es por **persona** y abarca
+   todas las áreas y el modo General, así que un índice keyeado por colección no puede servirlo.
+2. `ix_conversations_project_activity` sobre
+   `(org_id, owner_user_id, project_id, updated_at DESC)`, **parcial** con
+   `WHERE project_id IS NOT NULL`. Sirve el detalle de un Proyecto personal, que es una consulta
+   distinta.
+
+El predicado parcial es normativo, no una optimización: sin él el índice cubriría **todas** las
+conversaciones —hoy la totalidad, porque ninguna fila lleva proyecto hasta PR4— y dejaría de
+distinguir el conjunto que dice cubrir.
+
+Los dos MUST crearse en la migración del rename y MUST NOT recrearse en PR4: recrear dos veces el
+mismo índice sobre la misma tabla es precisamente lo que la restricción de "forma final, una sola
+vez" existe para evitar.
+
+#### Scenario: el índice de actividad es por persona, sin eje de agrupamiento
+
+- **GIVEN** los índices de `conversations` tras `alembic upgrade head`
+- **WHEN** se inspecciona la definición de `ix_conversations_owner_activity`
+- **THEN** cubre `(org_id, owner_user_id, updated_at DESC)` en ese orden, y **no** nombra
+  `collection_id` ni `project_id`
+- _Verificación pytest:_ `test_conversations_activity_index_covers_org_owner_updated_at` — **reapuntado** desde `test_conversations_activity_index_covers_org_owner_project_updated_at`
+
+#### Scenario: el índice del proyecto personal existe y es parcial
+
+- **GIVEN** los índices de `conversations`
+- **WHEN** se inspecciona la definición de `ix_conversations_project_activity`
+- **THEN** cubre `(org_id, owner_user_id, project_id, updated_at DESC)` en ese orden
+- **AND** su definición incluye `WHERE (project_id IS NOT NULL)`
+- _Verificación pytest:_ `test_conversations_project_activity_index_is_partial_on_project_id` — **a crear**
+
+#### Scenario: el listado sigue leyéndose caminando el índice, sin nodo de agregación
+
+- **GIVEN** al menos 200 conversaciones sembradas de una misma persona y `ANALYZE` corrido
+- **AND** `SET LOCAL enable_seqscan = off`
+- **WHEN** se pide el `EXPLAIN (FORMAT JSON)` de la consulta de listado
+- **THEN** la cadena externa del plan es `Limit → … → Index Scan` sobre
+  `ix_conversations_owner_activity`, sin ningún nodo `Aggregate`/`HashAggregate` en el medio
+- _Verificación pytest:_ `test_list_conversations_plan_scans_activity_index_without_aggregate_node` — test EXISTENTE, sin cambios
+
+---
+
+### Requirement: conversations-admite-conversacion-sin-coleccion-y-agrupador-personal-opcional
+
+Tras la Migración 1, `conversations.collection_id` MUST ser **nullable** —una conversación en modo
+General (PR3) no pertenece a ninguna colección— y `conversations` MUST llevar
+`project_id uuid NULL` sin clave foránea hasta que exista la tabla `projects` del agrupador
+personal (PR4), momento en el que la FK compuesta `(project_id, org_id)` MUST agregarse.
+
+La ausencia de FK en PR1 es deliberada y acotada: la columna existe únicamente para que
+`ix_conversations_project_activity` pueda crearse en forma final, y hasta PR4 MUST ser `NULL` en
+todas las filas. Ningún camino de escritura MUST poblarla antes de que exista su tabla destino.
+
+#### Scenario: collection_id acepta NULL
+
+- **GIVEN** las migraciones aplicadas
+- **WHEN** se inspecciona `information_schema.columns` para `conversations.collection_id`
+- **THEN** `is_nullable` es `YES`
+- _Verificación pytest:_ `test_conversation_tables_have_no_soft_delete_column` cubre el conjunto de
+  columnas; la nulabilidad se verifica en `test_collections_table_schema` para el lado de
+  `collections`. **A crear** un escenario propio si PR3 no lo cubre antes.
+
+#### Scenario: el conjunto de columnas de conversations declara los dos ejes
+
+- **GIVEN** las migraciones aplicadas
+- **WHEN** se enumeran las columnas de `conversations`
+- **THEN** el conjunto incluye **ambos** `collection_id` y `project_id`, y ninguna columna de
+  borrado lógico
+- _Verificación pytest:_ `test_conversation_tables_have_no_soft_delete_column` — test EXISTENTE, **modificado** (su conjunto exacto declara los dos nombres)
