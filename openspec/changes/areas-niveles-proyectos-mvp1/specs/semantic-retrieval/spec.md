@@ -10,21 +10,45 @@
 > del backend (grep de `sensitivity|confidential` sobre `apps/backend/src`: 2 coincidencias, ambas
 > ajenas — `xlsx_parser.py` y `settings.py`). Cualquier usuario con acceso a una colección lee
 > **todos** sus chunks, incluidos los Confidenciales.
-> **Supuesto explícito** (la decisión técnica es de `sdd-design`, que corre en paralelo): este delta
-> asume que `chunks` gana una columna de sensibilidad con dominio `{P, R, C}` y que el scope de
-> consulta viaja como un conjunto de colecciones más un conjunto de sensibilidades permitidas. Si
-> `sdd-design` elige otra representación, lo normativo es la **propiedad** verificable de cada
-> escenario, no el nombre de la columna ni el parámetro.
+> **El supuesto quedó RESUELTO, y no en la dirección que este delta asumía** (PR3, unidad 3.6).
+> Este delta se escribió asumiendo que `chunks` ganaba una columna de sensibilidad y que el scope
+> viajaba como el **par** `(conjunto de colecciones, conjunto de sensibilidades)`. `sdd-design`
+> decidió lo contrario y `tasks.md` lo reconcilió en las filas **D1** y **D2**: la sensibilidad es
+> una propiedad de `collections`, `(area_id, sensitivity)` es **biyectivo** con una colección, y
+> por lo tanto **las 3 carpetas fijas de un área SON 3 colecciones**.
+>
+> Consecuencia, y es la que obliga a reescribir en vez de reinterpretar: el par **colapsa en un
+> solo conjunto**. Preguntar "qué sensibilidades puede leer este sujeto en esta área" ya está
+> contestado por **cuáles** colecciones están en el conjunto. El filtro pasa de escalar a conjunto,
+> no de una cláusula a dos:
+>
+> ```
+> antes:    WHERE project_id = :pid
+> después:  WHERE collection_id = ANY(:cids)
+> ```
+>
+> Lo normativo sigue siendo **la propiedad verificable de cada escenario**, tal como este mismo
+> párrafo cedía. Tres escenarios se reescriben abajo porque su propiedad, tal como estaba redactada,
+> es **inconstruible** con este modelo — y un escenario inconstruible no se puede "adaptar": o se
+> reescribe o queda como un MUST que ningún test puede satisfacer.
+>
+> **Cero columnas nuevas en `chunks`, cero GUC nueva.** La única migración de PR3 es un rename
+> (`chunks.project_id`/`sources.project_id` → `collection_id`, decisión N1): la FK ya apuntaba a
+> `collections` desde PR1, así que el nombre viejo afirmaba una tabla inexistente.
 
 ## RENAMED Requirements
 
-### Requirement: filtra-project-id-explicito → filtra-colecciones-y-sensibilidad-explicito
+### Requirement: filtra-project-id-explicito → filtra-conjunto-de-colecciones-explicito
 
-(Reason: el filtro deja de ser un escalar `project_id` y pasa a ser el par
-`(conjunto de colecciones, conjunto de sensibilidades)`. El nombre viejo describe un filtro que ya
-no existe.)
+(Reason: el filtro deja de ser un escalar `project_id` y pasa a ser el **conjunto** de colecciones
+resueltas. El nombre viejo describe un filtro que ya no existe.)
 (Migration: bloque completo reescrito en `## MODIFIED Requirements`. El test
-`test_semantic_search_filters_by_project_id` se reapunta, no se borra.)
+`test_semantic_search_filters_by_project_id` se reapunta a
+`test_semantic_search_filters_by_collection_set`, no se borra.)
+(Nota de nombre: la primera redacción de este delta lo llamaba
+`filtra-colecciones-y-sensibilidad-explicito`, con la sensibilidad como segundo eje. Ese nombre
+prometía dos cláusulas y sólo existe una — un requirement cuyo nombre promete una cláusula
+inexistente es la misma clase de defecto que el nombre viejo, en la otra dirección.)
 
 ---
 
@@ -34,8 +58,16 @@ no existe.)
 
 `RetrievalPort` MUST ser un ABC con un metodo abstracto `semantic_search` que reciba el vector de
 la query, el **scope de recuperación** y `top_k`, y retorne `list[RetrievedChunk]`. El scope MUST
-expresar un **conjunto** de colecciones y el **conjunto de sensibilidades permitidas**; MUST NOT
-ser un identificador escalar de colección.
+expresar un **conjunto de colecciones** y MUST NOT ser un identificador escalar de colección.
+
+El scope MUST NOT llevar un segundo eje de sensibilidad: la sensibilidad es una propiedad de la
+colección, así que ya está codificada en **cuáles** colecciones integran el conjunto (D1/D2).
+
+El parámetro de scope MUST estar anotado como una **secuencia de identificadores**, y MUST NOT
+aceptar un `str`. La razón no es de estilo: un `str` es iterable, así que un scope escalar que se
+colara viajaría al SQL como la lista de sus **caracteres**, no matchearía ninguna fila, y el
+retrieval devolvería 0 chunks para todo el mundo **sin lanzar ninguna excepción**. Es fail-closed y
+mudo, que es el modo de falla más caro de encontrar.
 `RetrievedChunk` MUST ser un `dataclass(frozen=True)` con los campos
 `chunk_id: str`, `text: str`, `source_url: str`, `chunk_index: int`, `score: float`
 (cosine similarity ∈ [0,1]). `RetrievedChunk` MUST NOT exponer la sensibilidad del chunk, porque
@@ -50,7 +82,7 @@ modulo de `infrastructure` ni de `application` (capas `api > rag > application >
 `ChunkRepositoryPort` MUST NOT ser modificado: queda puro de escritura (ISP — Decision
 D-retrieval). `SearchPort` MUST NOT ganar un metodo cosine (ISP — Decision D-retrieval).
 (Previously: la firma era `semantic_search(query_vector, project_id: str, top_k=10)`, con un
-`project_id` escalar y sin eje de sensibilidad.)
+`project_id` escalar.)
 
 #### Scenario: RetrievalPort es un ABC con semantic_search abstracto
 
@@ -63,10 +95,13 @@ D-retrieval). `SearchPort` MUST NOT ganar un metodo cosine (ISP — Decision D-r
 #### Scenario: la firma del puerto ya no acepta una colección escalar
 
 - **GIVEN** la firma de `RetrievalPort.semantic_search` obtenida con `inspect.signature`
-- **WHEN** se enumeran sus parámetros
+- **WHEN** se enumeran sus parámetros y se resuelven sus anotaciones
 - **THEN** no existe un parámetro llamado `project_id`
-- **AND** el parámetro de scope acepta un conjunto de colecciones y un conjunto de sensibilidades
-- _Verificacion pytest:_ `test_retrieval_port_scope_is_not_a_scalar_collection_id` — **a crear**
+- **AND** el parámetro de scope (`collection_ids`) está anotado como una **secuencia**
+- **AND** su anotación **NO** es `str`
+- _Verificacion pytest:_ `test_retrieval_port_scope_is_not_a_scalar_collection_id` — **a crear**.
+  Las dos últimas aserciones no son redundantes: renombrar el parámetro y seguir pasando un `str`
+  satisface la primera y deja el defecto mudo descrito arriba.
 
 #### Scenario: RetrievedChunk es un frozen dataclass con los campos correctos
 
@@ -98,27 +133,38 @@ seteado por el caller). El adaptador MUST NOT abrir ni cerrar la conexion intern
 `semantic_search` MUST ejecutar el siguiente SQL (o equivalente funcional):
 
 ```sql
-SELECT id, text, source_url, chunk_index,
+SELECT id, text, source_url, chunk_index, source_id,
        1 - (embedding <=> CAST(:qvec AS vector)) AS score
 FROM chunks
 WHERE deleted_at IS NULL
   AND collection_id = ANY(:cids)
-  AND sensitivity = ANY(:sens)
   AND embedding IS NOT NULL
 ORDER BY embedding <=> CAST(:qvec AS vector)
 LIMIT :k
 ```
 
-Las dos cláusulas de scope MUST estar **ambas** presentes. Un conjunto vacío en cualquiera de las
-dos MUST producir 0 filas sin error (degradación fail-closed), MUST NOT interpretarse como
-"sin filtro".
+La cláusula de scope es **UNA**, y MUST ser una cláusula de **conjunto**. MUST NOT existir una
+cláusula de sensibilidad: `chunks` MUST NOT ganar una columna de sensibilidad (D1), porque la
+sensibilidad de un chunk **es** la de su colección y denormalizarla crearía una segunda fuente de
+verdad que habría que rebackfillear cada vez que un documento cambia de carpeta.
+
+Un conjunto vacío MUST producir 0 filas sin error (degradación fail-closed) y MUST NOT
+interpretarse como "sin filtro". La implementación MUST NOT ramificar sobre el conjunto vacío para
+lograrlo: `= ANY` sobre un array vacío ya es falso para toda fila. Una rama `if not collection_ids`
+que saltee la cláusula es exactamente cómo un filtro fail-closed se convierte en fail-open, y la
+forma de no equivocarse es que no exista la rama.
+
+El scope MUST viajar como **un solo parámetro ligado** (un array), no como una lista interpolada en
+el texto del SQL: interpolar abre una superficie de inyección y produce un plan de consulta
+distinto por cada tamaño de scope.
 
 El parametro `:qvec` MUST formatearse como literal pgvector `'[v1,v2,...,vN]'` antes de
 pasarlo al driver (mismo patron que `persist_chunks` de B4). El resultado MUST construirse
 como `list[RetrievedChunk]` con `score = 1 - distance`, ordenado de mayor a menor score
 (cosine similarity desc — ORDER BY distance ASC equivale a similarity DESC).
-(Previously: el SQL exigido era `AND project_id = :pid`, sin eje de sensibilidad y con un solo
-identificador de colección.)
+(Previously: el SQL exigido era `AND project_id = :pid`, con un solo identificador de colección.
+La primera redacción de este delta exigía **dos** cláusulas, `collection_id = ANY(:cids)` **y**
+`sensitivity = ANY(:sens)`; la segunda no puede existir — ver D1.)
 
 #### Scenario: PgVectorRetrievalAdapter satisface el contrato del puerto
 
@@ -127,34 +173,43 @@ identificador de colección.)
 - **THEN** retorna `True` sin lanzar excepcion
 - _Verificacion pytest:_ `test_pgvector_adapter_is_subclass_of_retrieval_port` — test EXISTENTE, sin cambios
 
-#### Scenario: el SQL contiene las dos cláusulas de scope
+#### Scenario: el SQL filtra por el conjunto de colecciones y no nombra `project_id`
 
-- **GIVEN** el SQL compilado que el adaptador ejecuta
+- **GIVEN** el SQL que el adaptador ejecuta
 - **WHEN** se inspecciona su texto
-- **THEN** contiene una cláusula de conjunto sobre la colección **y** una cláusula de conjunto sobre la sensibilidad
+- **THEN** contiene una cláusula de **conjunto** sobre `collection_id`
 - **AND** no contiene `project_id`
-- _Verificacion pytest:_ `test_semantic_search_sql_filters_collection_set_and_sensitivity_set` — **a crear**
+- **AND** no contiene ninguna cláusula sobre una columna de sensibilidad de `chunks`
+- _Verificacion pytest:_ `test_semantic_search_filters_by_collection_set` (integración) cubre la
+  propiedad **observable**; la ausencia de `project_id` en el esquema la cubre
+  `test_chunks_and_sources_name_the_collection_axis_collection_id`.
+  (El escenario anterior pedía
+  `test_semantic_search_sql_filters_collection_set_and_sensitivity_set`, que aseveraba **dos**
+  cláusulas: **ese test no se crea**, porque la segunda cláusula no existe y un test que la exija
+  no puede pasar. Se retira nombrado, no en silencio.)
 
 ---
 
 ### Requirement: semantic-search-retorna-chunks-ordenados-por-cosine-similarity-desc
 
 `semantic_search` MUST retornar los chunks cuyo `embedding IS NOT NULL` y
-`deleted_at IS NULL`, que pertenezcan a alguna de las colecciones del scope **y** cuya
-sensibilidad esté en el conjunto permitido, ordenados por cosine similarity descendente
+`deleted_at IS NULL` y que pertenezcan a alguna de las colecciones del scope, ordenados por
+cosine similarity descendente
 (el chunk mas cercano al query vector primero). El campo `score` de cada `RetrievedChunk`
 MUST ser `1 - cosine_distance` y estar en el rango [0,1]. El metodo MUST respetar el
 parametro `top_k` y retornar como maximo `top_k` resultados.
-(Previously: la condición de pertenencia era `project_id = :pid`.)
+(Previously: la condición de pertenencia era `project_id = :pid`. La primera redacción de este
+delta agregaba *"y cuya sensibilidad esté en el conjunto permitido"*; esa conjunción es redundante
+con la pertenencia a la colección, no adicional a ella.)
 
 #### Scenario: semantic_search retorna chunks ordenados por cosine similarity desc
 
 - **GIVEN** un testcontainer Postgres con pgvector habilitado
 - **AND** la tabla `chunks` con columna `embedding vector(1024)` e indice HNSW cosine
-- **AND** tres chunks de la misma colección, la misma sensibilidad y el mismo `org_id`, con embeddings conocidos:
+- **AND** tres chunks de la misma colección y el mismo `org_id`, con embeddings conocidos:
   `chunk_A` muy cercano al query vector, `chunk_B` moderadamente cercano, `chunk_C` lejano
 - **AND** GUC `app.current_org_id` seteado al `org_id` de los chunks via `set_tenant_guc`
-- **WHEN** se invoca `semantic_search` con el scope que incluye esa colección y esa sensibilidad, `top_k=3`
+- **WHEN** se invoca `semantic_search` con un scope que contiene esa colección, `top_k=3`
 - **THEN** retorna lista de 3 `RetrievedChunk`
 - **AND** el orden es `[chunk_A, chunk_B, chunk_C]` (similarity desc)
 - **AND** `result[0].score >= result[1].score >= result[2].score`
@@ -163,7 +218,7 @@ parametro `top_k` y retornar como maximo `top_k` resultados.
 
 #### Scenario: semantic_search respeta el parametro top_k
 
-- **GIVEN** el mismo testcontainer con 5 chunks de la misma colección y sensibilidad, con embeddings validos
+- **GIVEN** el mismo testcontainer con 5 chunks de la misma colección, con embeddings validos
 - **AND** GUC seteado correctamente
 - **WHEN** se invoca `semantic_search` con `top_k=2`
 - **THEN** retorna exactamente 2 `RetrievedChunk`
@@ -197,6 +252,7 @@ El caller (router o test) MUST llamar `set_tenant_guc(conn, org_id)` antes de in
 - **GIVEN** el testcontainer con chunks de org-A y chunks de org-B, todos con embeddings validos
 - **AND** GUC `app.current_org_id` seteado al `org_id` de org-A via `set_tenant_guc`
 - **WHEN** se invoca `semantic_search` con un scope que nombra colecciones de ambas orgs
+  (el conjunto es un dato de entrada; nada impide construir uno que cruce orgs, y de eso se trata)
 - **THEN** retorna SOLO chunks cuyo `org_id == org-A`
 - **AND** ningun chunk de org-B aparece en el resultado
 - _Verificacion pytest:_ `test_rls_isolates_org_a_from_org_b` — test EXISTENTE, **a modificar**
@@ -213,54 +269,129 @@ El caller (router o test) MUST llamar `set_tenant_guc(conn, org_id)` antes de in
 
 ---
 
-### Requirement: filtra-colecciones-y-sensibilidad-explicito
+### Requirement: filtra-conjunto-de-colecciones-explicito
 
 Ademas de RLS por `org_id`, `semantic_search` MUST filtrar por el **conjunto de colecciones** del
-scope **y** por el **conjunto de sensibilidades permitidas**. Los dos filtros son independientes y
-los dos MUST aplicarse: un chunk de una colección autorizada cuya sensibilidad NO está en el
-conjunto permitido MUST NOT aparecer en el resultado, y viceversa. El filtro de sensibilidad MUST
-NOT derivarse por jerarquía: `R` no implica `P` y `C` no implica `R` (§5.2 del requerimiento; la
-matriz tiene 25 celdas que otorgan `R`/`C` sin `P`).
-(Previously: el único filtro explícito era `WHERE project_id = :pid`.)
+scope. Un chunk que pertenece a una colección que NO está en el conjunto MUST NOT aparecer en el
+resultado, sin importar qué permisos nombrados tenga el sujeto.
+
+**El eje de sensibilidad se aplica por construcción del conjunto, no por una segunda cláusula.** El
+conjunto se resuelve desde los grants `(sujeto, área, sensibilidad)` y contiene únicamente las
+colecciones cuya sensibilidad el sujeto tiene concedida en esa área. Destildar una sensibilidad
+saca su colección del conjunto, y por lo tanto sus chunks del resultado.
+
+La resolución del conjunto MUST NOT derivar sensibilidades por jerarquía: `R` no implica `P` y `C`
+no implica `R` (§5.2 del requerimiento; la matriz tiene 25 celdas que otorgan `R`/`C` sin `P`).
+
+**La misma función MUST resolver el conjunto para las dos ramas del retrieval y para el payload de
+`/me`.** Es la garantía estructural contra el riesgo R1: con dos fuentes, `/me` podría mostrar una
+sensibilidad que el filtro SQL no aplica, y las dos estarían verdes.
+(Previously: el único filtro explícito era `WHERE project_id = :pid`. La primera redacción de este
+delta exigía **dos** filtros independientes; colapsan en uno — ver D1/D2.)
 
 #### Scenario: el filtro de colección excluye chunks de otra colección de la misma org
 
 - **GIVEN** el testcontainer con dos colecciones (`col-X` y `col-Y`) bajo la misma org, cada una con chunks de embeddings validos
 - **AND** GUC seteado al `org_id` de esa org
-- **WHEN** se invoca `semantic_search` con el scope `{colecciones: [col-X], sensibilidades: [P,R,C]}`
+- **WHEN** se invoca `semantic_search` con el scope `[col-X]`
 - **THEN** retorna SOLO chunks de `col-X`
 - **AND** ningun chunk de `col-Y` aparece en el resultado
 - _Verificacion pytest:_ `test_semantic_search_filters_by_collection_set` — **a crear**, reapuntado desde `test_semantic_search_filters_by_project_id`
 
 #### Scenario: destildar una sensibilidad cambia el conjunto de chunks devuelto
 
-- **GIVEN** una colección con 2 chunks `P`, 2 chunks `R` y 2 chunks `C`
+> **REESCRITO (PR3, unidad 3.6).** La redacción anterior pedía *"una colección con 2 chunks `P`,
+> 2 `R` y 2 `C`"*. Con la sensibilidad viviendo en `collections`, **una colección tiene
+> exactamente UNA sensibilidad**, así que esa siembra no se puede construir: no es un escenario
+> difícil, es un escenario **imposible**. Se reescribe con las **3 colecciones de una misma área**,
+> que es lo que las 3 carpetas fijas de un área son. La propiedad verificada es la misma y sigue
+> siendo el criterio de éxito nº 1 de la propuesta.
+
+- **GIVEN** un área con sus 3 colecciones —una `P`, una `R`, una `C`— y un chunk en cada una
+- **AND** las tres comparten `org_id`, área y embedding, y difieren **únicamente** en `sensitivity`
 - **AND** GUC seteado correctamente
-- **WHEN** se invoca `semantic_search` con `{colecciones: [col-X], sensibilidades: [P]}` y luego con `{colecciones: [col-X], sensibilidades: [P, C]}`
-- **THEN** la primera llamada retorna solo los 2 chunks `P`
-- **AND** la segunda retorna los 2 `P` y los 2 `C`, y ninguno `R`
-- _Verificacion pytest:_ `test_semantic_search_sensitivity_set_changes_returned_chunks` — **a crear**. Es el criterio de éxito nº 1 de la propuesta: prueba que el checkbox llega al SQL, no solo al payload de `/me`.
+- **WHEN** el sujeto tiene concedida sólo `P` en esa área, se resuelve su conjunto de colecciones y
+  se invoca `semantic_search` con él
+- **THEN** el resultado es exactamente el chunk de la colección `P`
+- **WHEN** un Admin le concede además `C` y se vuelve a resolver el conjunto
+- **THEN** el resultado son los chunks de `P` y `C`, y **ninguno** de `R`
+- _Verificacion pytest:_ `test_semantic_search_sensitivity_set_changes_returned_chunks` — **a crear**.
+  MUST arrancar en los **grants** y pasar por el resolver, no recibir el conjunto ya armado: lo que
+  el riesgo R1 nombra es que el checkbox llegue al payload de `/me` y **no** al filtro SQL, y un
+  test que empieza en el conjunto ya resuelto no puede ver ese eslabón.
+- _Nota de un solo eje:_ las 3 colecciones difieren en un único campo. Si el negativo cruzara dos
+  ejes a la vez, relajar uno lo rescataría el otro y el test quedaría verde probando otra cosa.
 
 #### Scenario: la sensibilidad no se resuelve por jerarquía
 
-- **GIVEN** una colección con chunks `P`, `R` y `C`
-- **WHEN** se invoca `semantic_search` con `{sensibilidades: [C]}` únicamente
-- **THEN** retorna solo los chunks `C`
-- **AND** NO retorna los `P` ni los `R` (no hay relleno hacia abajo)
-- _Verificacion pytest:_ `test_semantic_search_sensitivity_is_not_hierarchical` — **a crear**
+- **GIVEN** la misma área con sus 3 colecciones `P`/`R`/`C`, un chunk en cada una
+- **WHEN** el sujeto tiene concedida **sólo** `C` y se resuelve su conjunto
+- **THEN** el conjunto contiene únicamente la colección `C`
+- **AND** el resultado contiene sólo el chunk `C`, y NO los de `P` ni `R` (no hay relleno hacia
+  abajo, ni hacia arriba)
+- _Verificacion pytest:_ `test_semantic_search_sensitivity_is_not_hierarchical` — **a crear**, o
+  cubierto por la segunda mitad del escenario anterior (la aserción de que `R` no aparece con
+  `{P, C}` concedidos es la misma propiedad: si hubiera jerarquía, `C` habría arrastrado `R`).
 
 #### Scenario: scope vacío retorna lista vacia sin error
 
-- **GIVEN** el testcontainer con chunks y GUC seteado correctamente
-- **WHEN** se invoca `semantic_search` con `{colecciones: [], sensibilidades: []}`
+- **GIVEN** el testcontainer con chunks **visibles bajo el GUC activo** y GUC seteado correctamente
+- **AND** un control que confirma que ese scope no-vacío SÍ devuelve resultados
+- **WHEN** se invoca `semantic_search` con el conjunto vacío `[]`
 - **THEN** retorna `[]` sin lanzar excepcion ni producir un 500
-- _Verificacion pytest:_ `test_semantic_search_returns_empty_for_empty_scope` — **a crear**, reapuntado desde `test_semantic_search_returns_empty_for_project_without_chunks`
+- **AND** los chunks del control **NO** aparecen
+- _Verificacion pytest:_ `test_semantic_search_returns_empty_for_empty_scope` — **a crear**.
+- _Por qué el control es normativo y no una comodidad:_ el modo de falla que este escenario existe
+  para atrapar **no** es "lanza una excepción", es que el conjunto vacío se interprete como
+  **ausencia de filtro** y la consulta devuelva el índice entero de la organización. Sobre una base
+  vacía, este escenario pasa con el filtro roto.
+
+#### Scenario: una colección sin chunks retorna lista vacia
+
+- **GIVEN** una colección real de la org, sin ningún chunk
+- **WHEN** se invoca `semantic_search` con el scope `[esa colección]`
+- **THEN** retorna `[]`
+- _Verificacion pytest:_ `test_semantic_search_returns_empty_for_collection_without_chunks` —
+  reapuntado desde `test_semantic_search_returns_empty_for_project_without_chunks`.
+- _Por qué es un escenario aparte del anterior:_ **scope vacío** y **contenido vacío** dan el mismo
+  `[]` por razones distintas, y MUST NOT colapsarse en un solo test. Colapsados, el que sobrevive
+  deja de cubrir al otro.
 
 ---
 
 ## Nota de mutación (NO normativo)
 
-El riesgo R1 de la propuesta (checkbox que no llega al filtro SQL) MUST cubrirse con mutación sobre
-la cláusula de sensibilidad de `retrieval_adapter.py`: quitarla debe matar al menos
-`test_semantic_search_sensitivity_set_changes_returned_chunks`. Un test que sobrevive a esa
-mutación no verifica el eje de sensibilidad, sin importar cómo se llame.
+> **REESCRITA (PR3, unidad 3.6).** La versión anterior mandaba mutar *"la cláusula de sensibilidad
+> de `retrieval_adapter.py`"*. Esa cláusula **no existe y no va a existir** (D1), así que esa
+> mutación no habría cubierto nada: mutar código inexistente no mata ningún test, y el informe
+> habría dicho "mutación aplicada, tests verdes" — indistinguible de cobertura real. Es la misma
+> familia que un reemplazo de string que matchea cero y reporta éxito.
+
+El riesgo R1 de la propuesta (checkbox que no llega al filtro SQL) MUST cubrirse con **dos**
+mutaciones, una por rama, porque las dos ramas fallan distinto:
+
+1. **Rama semántica** — quitar `AND collection_id = ANY(:cids)` de `_SQL_SEMANTIC_SEARCH`. MUST
+   matar al menos `test_semantic_search_filters_by_collection_set` y
+   `test_semantic_search_sensitivity_set_changes_returned_chunks`.
+2. **Rama léxica** — quitar el rechazo del filtro de colección ausente en
+   `opensearch_adapter.lexical_search`. MUST matar al menos
+   `test_opensearch_rejects_missing_collection_filter`, y con un fallo **distinto** del de la rama
+   semántica.
+
+**Las dos son obligatorias y ninguna sustituye a la otra.** OpenSearch no tiene RLS: si sólo se
+cubre la rama semántica, la léxica queda sin filtrar y el sistema **parece** cubierto porque la
+mitad correcta está al lado. Un mecanismo que cubre la mitad es peor que ninguno.
+
+**Un eje por test.** Si un negativo cruza dos ejes a la vez, relajar uno lo rescata el otro: la
+mutación **sobrevive muriendo en otra guarda** y el informe reclama cobertura del eje que mutó sin
+haberlo probado. Esta clase de falla ya se midió en este mismo ciclo, en PR2b.
+
+**Evidencia fuerte vs. débil.** Un `DID NOT RAISE`, o un chunk que aparece cuando no debería, prueba
+que el mecanismo no está. Un `AssertionError` sobre un texto de mensaje sólo prueba que cambió un
+mensaje.
+
+**Al final, contra el código que se embarca**, y revirtiendo con `cp` desde un backup **re-tomado
+inmediatamente antes** de cada ronda, verificando por hash en las dos puntas. Nunca con
+`git checkout --`: en un árbol sin commitear, destruye el trabajo no commiteado junto con la
+mutación. Y un backup tomado antes de ediciones intermedias al mismo archivo las borra en silencio
+al revertir.
