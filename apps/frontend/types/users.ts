@@ -22,54 +22,18 @@
  * of scope for a frontend task and exactly the "mock next to real, indistinguishable"
  * failure mode this file's own history already warns about.
  *
- * `UserRole`/`ALL_USER_ROLES`/`UserStatus` stay here (not `types/api.ts`): they
- * are UI vocabulary — the 5 grantable roles `RoleSelectField` renders as options,
- * and the display-only status literal — not a response body shape.
+ * `UserStatus` stays here (not `types/api.ts`): es vocabulario de UI —el literal
+ * display-only—, no la forma de un body.
  *
- * PR3b, unidad 3b.2 (LECTURA): `UserRecord.role` se retiró y lo reemplazó
- * `UserRecord.subject`. `UserRole`/`ALL_USER_ROLES` **siguen acá por una unidad
- * más**, consumidos únicamente por los dos modales (`RoleSelectField`,
- * `NewUserModal`, `EditUserModal`), que se rehacen en 3b.3 y 3b.4. Retirarlos en
- * esta unidad rompería la compilación de esos tres archivos sin arreglar
- * ninguno — que es exactamente el argumento con el que `lib/auth/roleLabel.ts`
- * conservó `ROLE_LABELS` demasiado tiempo, así que acá va con fecha: mueren con
- * 3b.3/3b.4, no "cuando se pueda".
+ * PR3b, unidad 3b.4: `UserRole`/`ALL_USER_ROLES` SE RETIRAN. Su docstring
+ * anterior avisaba que sobrevivían sólo porque borrarlos "rompería la
+ * compilación de tres archivos sin arreglar ninguno" — con `RoleSelectField`
+ * retirado (reemplazado por `MemberSubjectFields` en el alta, y por los mismos
+ * tres selectores en `EditUserModal`), ya no queda ningún consumidor.
  */
 
 import type { MemberSubjectDraft } from "@/lib/users/memberSubjectDraft";
 import type { UserSubject } from "@/types/api";
-
-/**
- * Mirrors ONLY the 5 keys `ROLE_LABELS` (`lib/auth/roleLabel.ts`) actually declares
- * — the same 5 roles RBAC / the RLS migration's `_ROLE_CHECK` constrain the DB to.
- *
- * The Figma frame for this screen (943:23503) shows 7 DIFFERENT role names (Admin,
- * Líder de área Loc, Líder de área Producto, Asesor comercial, Consultor, Líder
- * proyecto, PM) that have no counterpart in the implemented model at all — two of
- * them ("Líder de área Loc"/"Líder de área Producto") name a concept the system does
- * not have. Rendering one of those would be a UI promise the authorization layer
- * cannot keep, so the mock data below uses the IMPLEMENTED vocabulary instead. This
- * is a product decision (reconciling the two vocabularies belongs with the unbuilt
- * users backend), not a copy/rename of the design's labels.
- */
-export type UserRole = "org_admin" | "project_manager" | "analyst" | "qa" | "viewer";
-
-/**
- * All five implemented roles, in the same fixed order `ROLE_LABELS` declares them.
- * Exported (ledger D-ii, D.3/D.4/D.5) so both the "Nuevo usuario" and "Editar usuario"
- * modals' `RoleSelectField` share ONE declaration of the option list, instead of each
- * re-typing the same five-element array. `UsersFilterBar.tsx` (ledger D.1) keeps its
- * own pre-existing local `ALL_ROLES` — left untouched rather than refactored onto this
- * constant, since touching a working D-i file for a cosmetic dedupe was not part of
- * this sub-batch's assigned scope (D.3/D.4/D.5 only).
- */
-export const ALL_USER_ROLES: UserRole[] = [
-  "org_admin",
-  "project_manager",
-  "analyst",
-  "qa",
-  "viewer",
-];
 
 /**
  * "status usuario backoffice" (ledger D.2, frame 943:23536) — three variants
@@ -157,36 +121,24 @@ export interface CreateUserFormInput {
 }
 
 /**
- * Editable fields for the "Editar usuario" modal (ledger D.4 pristine / D.5 dirty,
- * frames 943:23559 / 943:23575). `active` is modeled as a PLAIN BOOLEAN — the same
- * shape the "Nuevo usuario" switch already uses (ledger D.3) — deliberately DECOUPLED
- * from `UserRecord.status`'s three-way model ("active"|"inactive"|"pending"). Neither
- * the two Figma frames nor this sub-batch's brief specifies how a "pending" user's
- * status should map onto this boolean switch, and inventing that mapping here would be
- * a guess, not a verified decision (the same reasoning ledger D.1 already applied to
- * the role vocabulary). The caller supplies `active` explicitly; reconciling it with
- * `UserRecord.status` is deferred to whoever wires this modal to a real table row.
+ * Target user for "Asignar acceso" — PR3b, unidad 3b.4. Reemplaza a
+ * `EditableUserFields`: el modal ya no edita `name`/`role`/`active` (ninguno de
+ * los tres tiene endpoint — `PATCH /users/{id}` acepta SÓLO Área, Sub-área y
+ * Nivel), así que lo único que necesita del usuario es su identidad EN
+ * LECTURA (`display_name`/`email`, deshabilitados) y el `subject` ACTUAL, del
+ * que `draftFromSubject` (`lib/users/memberSubjectDraft.ts`) deriva los
+ * valores originales del formulario.
  */
-export interface EditableUserFields {
+export interface AssignSubjectTarget {
   id: string;
-  name: string;
+  display_name: string;
   email: string;
-  role: UserRole;
-  active: boolean;
+  subject: UserSubject;
 }
-
-/**
- * Fields the "Editar usuario" modal may actually change — excludes `id` (identifies,
- * never changes) and `email` (rendered disabled in edit mode, see `EditUserModal.tsx`'s
- * module docstring: an existing user's email cannot be changed, a deliberate design
- * decision, not a rendering accident).
- */
-export type EditUserChanges = Pick<EditableUserFields, "name" | "role" | "active">;
 
 /**
  * Target user for the "Desactivar usuario" modal (ledger D.6, frame 943:23591). Only
  * `id` (the mock deactivate call's argument) and `email` (interpolated into the
- * confirmation copy, "Al desactivar al usuario {email} ...") are needed — unlike
- * `EditableUserFields`, this modal shows or changes nothing else about the user.
+ * confirmation copy, "Al desactivar al usuario {email} ...") are needed.
  */
 export type DeactivateUserTarget = Pick<UserRecord, "id" | "email">;

@@ -9,14 +9,14 @@
  * ÁREA. La etiqueta ahora es el SUJETO: "Administrador", o
  * "<Área> — <alias o Nivel N>".
  *
- * `ROLE_LABELS` — PR3b, unidad 3b.2: QUEDA UN CONSUMIDOR, Y TIENE FECHA
- * ----------------------------------------------------------------------
+ * `ROLE_LABELS` — RETIRADO en PR3b, unidad 3b.4
+ * ------------------------------------------------
  * Su docstring anterior decía que sobrevivía porque borrarlo "rompería la
- * compilación de seis archivos sin arreglar ninguno". De esos seis, `UsersFilterBar`,
- * `UserTableRow` y `lib/users/usersFilter.ts` ya pasaron al SUJETO en esta unidad;
- * quedan `RoleSelectField` y `EditUserModal`, que mueren con 3b.3/3b.4. Se conserva
- * una unidad más, no "hasta que se pueda": un argumento de conveniencia sin fecha es
- * cómo este mapa sobrevivió a dos cambios de contrato.
+ * compilación de seis archivos sin arreglar ninguno". Los seis ya pasaron al
+ * SUJETO: `UsersFilterBar`, `UserTableRow` y `lib/users/usersFilter.ts` en
+ * 3b.2, `NewUserModal` en 3b.3 (vía `MemberSubjectFields`, que reemplazó a
+ * `RoleSelectField`), y `EditUserModal` en esta unidad. `RoleSelectField.tsx`
+ * queda sin consumidores y se retira con él.
  *
  * --- documentación anterior, conservada por su razonamiento sobre el display ---
  * Spanish display label for the user's RBAC role.
@@ -55,23 +55,6 @@
 
 import { ADMIN_SUBJECT_LABEL, levelDisplayName } from "@/lib/users/userSubject";
 import type { Claims } from "@/types/api";
-
-/**
- * Exported (additive — was module-private) so the "Usuarios" mock module
- * (ledger batch D, `lib/users/mockUsers.ts`) can reuse the EXACT SAME role-key
- * -> Spanish-label mapping instead of re-declaring a second copy that could
- * drift — the same additive-export idiom `SourceList.tsx` already established
- * for `getStatusConfig`. Zero behavior change for `roleLabel()` below, which
- * reads the same const it always did.
- */
-export const ROLE_LABELS: Record<string, string> = {
-  org_admin: "Administrador",
-  project_manager: "Gerente de proyecto",
-  analyst: "Analista",
-  qa: "QA",
-  viewer: "Lector",
-  none: "Sin rol",
-};
 
 /**
  * Resolve the Spanish display label for the user's role in the project they are

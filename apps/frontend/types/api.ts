@@ -692,6 +692,26 @@ export interface CreateUserResponse {
 }
 
 /**
+ * Body for `PATCH /users/{user_id}`. Mirrors `AssignUserSubjectRequest` /
+ * `SubjectAssignmentMixin` (`api/schemas/users.py`) — SIN `is_admin`, y no es
+ * un olvido: el endpoint declara `extra="forbid"`, así que el CHECK
+ * `users_subject_shape` rechazaría un cuerpo que trajera el tipo de sujeto en
+ * vez de sólo escribirlo. Admin y Miembro son mutuamente excluyentes y cambiar
+ * de tipo necesita su propio requirement, todavía sin backend.
+ *
+ * El par `(area_id, level_id)` va completo o ausente — el mismo predicado que
+ * `CreateUserRequest`, escrito una vez en `lib/users/memberSubjectDraft.ts`
+ * (`SubjectPayload`, que esta interfaz espeja campo a campo). Los tres en
+ * `null` RETIRA el sujeto: es la rama "o ninguno" del par, y sin ella una
+ * asignación equivocada no se revierte por API.
+ */
+export interface AssignUserSubjectRequest {
+  area_id: string | null;
+  subarea_id: string | null;
+  level_id: string | null;
+}
+
+/**
  * One row of `GET /users/directory` — the recipient picker (R10). ONLY these
  * three fields, by construction — mirrors `UserDirectoryItem`.
  */

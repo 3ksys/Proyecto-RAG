@@ -1,24 +1,90 @@
 /**
  * EditUserModal.test.tsx — Strict TDD (RED first).
  *
- * Figma migration ledger D.4 (pristine, frame 943:23559) + D.5 (dirty, frame
- * 943:23575) — "Editar usuario". See components/organisms/EditUserModal.tsx for the
- * documented pristine/dirty contract and the frame-name correction.
+ * PR3b: EL MODAL PASA A SER "ASIGNAR ACCESO", Y LOS TRES CONTROLES ANTERIORES
+ * NO TENÍAN ENDPOINT
+ * ---------------------------------------------------------------------------
+ * Tenía "Nombre", "Rol" y un switch "Activo". `PATCH /users/{id}` —el único
+ * endpoint que escribe una fila existente— acepta **sólo** Área, Sub-área y
+ * Nivel:
+ *
+ * - `display_name` no viaja en el cuerpo.
+ * - `role` no existe: el enum se retiró.
+ * - `status` tampoco: activar es del primer login, y el `UPDATE` nombra
+ *   exactamente las dos columnas del sujeto de Miembro, así que el tipo de
+ *   sujeto y la activación no pueden cambiar por esta vía ni por accidente.
+ *
+ * O sea que los tres controles eran editables en pantalla y **cero de ellos era
+ * persistible**. Se reemplazan por lo único que se puede asignar.
+ *
+ * EL CONTRATO D.4/D.5 SOBREVIVE
+ * ------------------------------
+ * "Guardar cambios" se habilita cuando algo cambió respecto del sujeto
+ * ORIGINAL, y el botón cambia de gris a verde. Lo que cambió es QUÉ se compara.
+ *
+ * UN OBJETIVO ADMINISTRADOR NO SE PUEDE ASIGNAR
+ * ----------------------------------------------
+ * El backend responde 422 si el objetivo es administrador: Admin y Miembro son
+ * tipos mutuamente excluyentes y el CHECK haría de la escritura un 500. El modal
+ * lo DICE en vez de ofrecer tres selectores que garantizan un 422.
  */
 
 import { describe, it, expect, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, within, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EditUserModal } from "@/components/organisms/EditUserModal";
-import type { EditableUserFields } from "@/types/users";
+import type { Area, UserSubject } from "@/types/api";
+import type { AssignSubjectTarget } from "@/types/users";
 
-const USER: EditableUserFields = {
-  id: "user-1",
-  name: "Sofía Ramírez",
-  email: "sofia.ramirez@tekiio.com",
-  role: "org_admin",
-  active: true,
+const AREAS: Area[] = [
+  {
+    id: "a-mkt",
+    name: "Marketing",
+    levels: [{ id: "l-mkt-1", level_number: 1, alias: null }],
+    subareas: [],
+  },
+  {
+    id: "a-tech",
+    name: "Tecnología",
+    levels: [
+      { id: "l-tech-1", level_number: 1, alias: null },
+      { id: "l-tech-2", level_number: 2, alias: "Jefatura" },
+    ],
+    subareas: [{ id: "s-plataforma", name: "Plataforma" }],
+  },
+];
+
+const EMPTY_SUBJECT: UserSubject = {
+  is_admin: false,
+  area_id: null,
+  area_name: null,
+  subarea_id: null,
+  subarea_name: null,
+  level_id: null,
+  level_number: null,
+  level_alias: null,
 };
+
+const ASSIGNED_SUBJECT: UserSubject = {
+  is_admin: false,
+  area_id: "a-tech",
+  area_name: "Tecnología",
+  subarea_id: "s-plataforma",
+  subarea_name: "Plataforma",
+  level_id: "l-tech-2",
+  level_number: 2,
+  level_alias: "Jefatura",
+};
+
+function target(overrides: Partial<AssignSubjectTarget> = {}): AssignSubjectTarget {
+  return {
+    id: "user-1",
+    display_name: "Sofía Ramírez",
+    email: "sofia.ramirez@tekiio.com",
+    subject: ASSIGNED_SUBJECT,
+    ...overrides,
+  };
+}
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -30,94 +96,162 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+function renderModal(overrides: Partial<Parameters<typeof EditUserModal>[0]> = {}) {
+  const props = {
+    open: true,
+    onOpenChange: vi.fn(),
+    user: target(),
+    areas: AREAS,
+    ...overrides,
+  };
+  return { ...render(<EditUserModal {...props} />), props };
+}
+
 describe("EditUserModal — visibility", () => {
   it("test_edit_user_modal_renders_nothing_when_closed", () => {
-    render(<EditUserModal open={false} onOpenChange={vi.fn()} initialValues={USER} />);
+    renderModal({ open: false });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("test_edit_user_modal_renders_the_verified_title_not_the_stale_frame_name", () => {
-    render(<EditUserModal open onOpenChange={vi.fn()} initialValues={USER} />);
+  it("test_edit_user_modal_renders_the_assign_access_title", () => {
+    renderModal();
     const dialog = screen.getByRole("dialog");
-    expect(within(dialog).getByText("Editar usuario")).toBeInTheDocument();
+    expect(within(dialog).getByText("Asignar acceso")).toBeInTheDocument();
   });
 });
 
-describe("EditUserModal — pristine state (ledger D.4)", () => {
-  it("test_edit_user_modal_pristine_prefills_nombre_rol_and_switch", () => {
-    render(<EditUserModal open onOpenChange={vi.fn()} initialValues={USER} />);
-
-    expect(screen.getByLabelText("Nombre")).toHaveValue("Sofía Ramírez");
-    expect(screen.getByRole("combobox", { name: "Rol" })).toHaveValue("org_admin");
-    expect(screen.getByRole("switch", { name: "Activo" })).toHaveAttribute(
-      "aria-checked",
-      "true"
-    );
+describe("EditUserModal — identidad, en lectura", () => {
+  it("test_edit_user_modal_shows_who_is_being_assigned", () => {
+    renderModal();
+    expect(screen.getByText("Sofía Ramírez")).toBeInTheDocument();
+    expect(screen.getByText("sofia.ramirez@tekiio.com")).toBeInTheDocument();
   });
 
-  it("test_edit_user_modal_email_is_disabled_and_shows_the_real_value_not_a_placeholder", () => {
-    render(<EditUserModal open onOpenChange={vi.fn()} initialValues={USER} />);
+  it("test_edit_user_modal_no_longer_renders_editable_identity_controls", () => {
+    // Los tres controles anteriores. Ninguno tiene endpoint: mantenerlos sería
+    // ofrecer ediciones que se descartan en silencio.
+    renderModal();
+    expect(screen.queryByLabelText("Nombre")).not.toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Rol" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: "Activo" })).not.toBeInTheDocument();
+  });
+});
 
-    const email = screen.getByLabelText("Email");
-    expect(email).toBeDisabled();
-    expect(email).toHaveValue("sofia.ramirez@tekiio.com");
+describe("EditUserModal — pristine (ledger D.4)", () => {
+  it("test_edit_user_modal_prefills_the_three_fields_from_the_current_subject", () => {
+    renderModal();
+    expect(screen.getByLabelText("Área")).toHaveValue("a-tech");
+    expect(screen.getByLabelText("Nivel")).toHaveValue("l-tech-2");
+    expect(screen.getByLabelText("Sub-área")).toHaveValue("s-plataforma");
+  });
+
+  it("test_edit_user_modal_prefills_empty_for_a_user_without_a_subject", () => {
+    // El caso central: es el estado normal de un auto-aprovisionado, y este
+    // modal es el ÚNICO camino para sacarlo de ahí.
+    renderModal({ user: target({ subject: EMPTY_SUBJECT }) });
+    expect(screen.getByLabelText("Área")).toHaveValue("");
   });
 
   it("test_edit_user_modal_pristine_guardar_cambios_is_disabled_and_grey_not_green", () => {
-    render(<EditUserModal open onOpenChange={vi.fn()} initialValues={USER} />);
-
-    const saveBtn = screen.getByTestId("edit-user-modal-submit-btn");
-    expect(saveBtn).toBeDisabled();
-    expect(saveBtn.className).toContain("bg-muted");
-    expect(saveBtn.className).not.toContain("bg-success");
+    renderModal();
+    const button = screen.getByTestId("edit-user-modal-submit-btn");
+    expect(button).toBeDisabled();
+    expect(button.className).toContain("bg-muted");
+    expect(button.className).not.toContain("bg-success");
   });
 });
 
-describe("EditUserModal — dirty state (ledger D.5)", () => {
-  it("test_edit_user_modal_toggling_the_switch_enables_guardar_cambios_and_turns_it_green", async () => {
+describe("EditUserModal — dirty (ledger D.5)", () => {
+  it("test_edit_user_modal_changing_the_level_enables_guardar_cambios_and_turns_it_green", async () => {
     const user = userEvent.setup();
-    render(<EditUserModal open onOpenChange={vi.fn()} initialValues={USER} />);
+    renderModal();
 
-    await user.click(screen.getByRole("switch", { name: "Activo" }));
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
 
-    expect(screen.getByRole("switch", { name: "Activo" })).toHaveAttribute(
-      "aria-checked",
-      "false"
-    );
-    const saveBtn = screen.getByTestId("edit-user-modal-submit-btn");
-    expect(saveBtn).not.toBeDisabled();
-    expect(saveBtn.className).toContain("bg-success");
-    expect(saveBtn.className).not.toContain("bg-muted");
+    const button = screen.getByTestId("edit-user-modal-submit-btn");
+    expect(button).toBeEnabled();
+    expect(button.className).toContain("bg-success");
   });
 
-  it("test_edit_user_modal_toggling_back_to_the_original_value_re_disables_guardar_cambios", async () => {
+  it("test_edit_user_modal_going_back_to_the_original_value_re_disables_guardar_cambios", async () => {
     const user = userEvent.setup();
-    render(<EditUserModal open onOpenChange={vi.fn()} initialValues={USER} />);
+    renderModal();
 
-    const switchControl = screen.getByRole("switch", { name: "Activo" });
-    await user.click(switchControl); // OFF -> dirty
-    await user.click(switchControl); // back ON -> pristine again
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-2");
 
     expect(screen.getByTestId("edit-user-modal-submit-btn")).toBeDisabled();
   });
 
-  it("test_edit_user_modal_changing_nombre_enables_guardar_cambios", async () => {
+  it("test_edit_user_modal_changing_the_area_is_dirty_but_blocked_until_a_level_is_chosen", async () => {
     const user = userEvent.setup();
-    render(<EditUserModal open onOpenChange={vi.fn()} initialValues={USER} />);
+    renderModal();
 
-    await user.clear(screen.getByLabelText("Nombre"));
-    await user.type(screen.getByLabelText("Nombre"), "Otro Nombre");
+    await user.selectOptions(screen.getByLabelText("Área"), "a-mkt");
 
-    expect(screen.getByTestId("edit-user-modal-submit-btn")).not.toBeDisabled();
+    // Cambiar de Área limpia el Nivel (`withArea`), así que el borrador queda
+    // con el par incompleto — 422 en el servidor. Sucio pero no enviable.
+    expect(screen.getByLabelText("Nivel")).toHaveValue("");
+    expect(screen.getByTestId("edit-user-modal-submit-btn")).toBeDisabled();
+
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-mkt-1");
+    expect(screen.getByTestId("edit-user-modal-submit-btn")).toBeEnabled();
+  });
+});
+
+describe("EditUserModal — retirar el sujeto", () => {
+  it("test_edit_user_modal_clearing_the_area_enables_submit_and_sends_three_nulls", async () => {
+    const user = userEvent.setup();
+    const onAssignSubject = vi.fn().mockResolvedValue(undefined);
+    renderModal({ onAssignSubject });
+
+    await user.selectOptions(screen.getByLabelText("Área"), "");
+    expect(screen.getByTestId("edit-user-modal-submit-btn")).toBeEnabled();
+
+    await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
+
+    // La rama "o ninguno" del par. Sin ella, una asignación equivocada no se
+    // revierte por API.
+    await waitFor(() =>
+      expect(onAssignSubject).toHaveBeenCalledWith("user-1", {
+        area_id: null,
+        subarea_id: null,
+        level_id: null,
+      })
+    );
+  });
+});
+
+describe("EditUserModal — un administrador no se puede asignar", () => {
+  it("test_edit_user_modal_explains_why_instead_of_offering_the_three_fields", () => {
+    renderModal({
+      user: target({ subject: { ...EMPTY_SUBJECT, is_admin: true } }),
+    });
+
+    expect(screen.queryByLabelText("Área")).not.toBeInTheDocument();
+    expect(screen.getByText(/administrador/i)).toBeInTheDocument();
   });
 
-  it("test_edit_user_modal_changing_rol_enables_guardar_cambios", async () => {
-    const user = userEvent.setup();
-    render(<EditUserModal open onOpenChange={vi.fn()} initialValues={USER} />);
+  it("test_edit_user_modal_has_no_submit_for_an_administrator_target", () => {
+    // Ofrecer el botón garantizaría un 422: el handler rechaza el objetivo
+    // administrador ANTES de tocar la base, porque el `UPDATE` violaría
+    // `users_subject_shape`.
+    renderModal({
+      user: target({ subject: { ...EMPTY_SUBJECT, is_admin: true } }),
+    });
+    expect(screen.queryByTestId("edit-user-modal-submit-btn")).not.toBeInTheDocument();
+  });
+});
 
-    await user.selectOptions(screen.getByRole("combobox", { name: "Rol" }), "qa");
+describe("EditUserModal — el catálogo puede no estar disponible", () => {
+  it("test_edit_user_modal_says_why_the_fields_are_missing", () => {
+    renderModal({ areas: [], areasNotice: "No tenés permiso para asignar Área y Nivel." });
 
-    expect(screen.getByTestId("edit-user-modal-submit-btn")).not.toBeDisabled();
+    expect(screen.queryByLabelText("Área")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("No tenés permiso para asignar Área y Nivel.")
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("edit-user-modal-submit-btn")).not.toBeInTheDocument();
   });
 });
 
@@ -125,39 +259,39 @@ describe("EditUserModal — submitting state", () => {
   it("test_edit_user_modal_submit_shows_pending_ui_and_disables_cancelar", async () => {
     const user = userEvent.setup();
     const { promise, resolve } = deferred<void>();
-    const onSaveUser = vi.fn().mockReturnValue(promise);
-    render(
-      <EditUserModal open onOpenChange={vi.fn()} initialValues={USER} onSaveUser={onSaveUser} />
-    );
+    const onAssignSubject = vi.fn().mockReturnValue(promise);
+    renderModal({ onAssignSubject });
 
-    await user.click(screen.getByRole("switch", { name: "Activo" }));
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
     await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
 
-    const saveBtn = screen.getByTestId("edit-user-modal-submit-btn");
-    expect(saveBtn).toBeDisabled();
-    expect(saveBtn).toHaveAttribute("aria-busy", "true");
-    expect(saveBtn).toHaveTextContent("Guardando...");
+    const button = screen.getByTestId("edit-user-modal-submit-btn");
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute("aria-busy", "true");
+    expect(button).toHaveTextContent("Guardando...");
     expect(screen.getByRole("button", { name: /cancelar/i })).toBeDisabled();
 
     resolve();
-    await waitFor(() => expect(saveBtn).not.toBeDisabled());
+    await waitFor(() => expect(screen.getByRole("button", { name: /cancelar/i })).toBeEnabled());
   });
 
-  it("test_edit_user_modal_submit_calls_on_save_user_with_the_user_id_and_changed_fields", async () => {
+  it("test_edit_user_modal_submit_calls_on_assign_subject_with_the_user_id_and_the_wire_body", async () => {
     const user = userEvent.setup();
-    const onSaveUser = vi.fn().mockResolvedValue(undefined);
-    render(
-      <EditUserModal open onOpenChange={vi.fn()} initialValues={USER} onSaveUser={onSaveUser} />
-    );
+    const onAssignSubject = vi.fn().mockResolvedValue(undefined);
+    renderModal({ onAssignSubject });
 
-    await user.click(screen.getByRole("switch", { name: "Activo" }));
+    await user.selectOptions(screen.getByLabelText("Área"), "a-mkt");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-mkt-1");
     await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
 
+    // La Sub-área quedó limpia al cambiar de Área y viaja como `null`, nunca
+    // como el id de la Sub-área de la Área anterior — que satisfaría las dos
+    // FKs compuestas y sólo lo rechazaría el handler.
     await waitFor(() =>
-      expect(onSaveUser).toHaveBeenCalledWith("user-1", {
-        name: "Sofía Ramírez",
-        role: "org_admin",
-        active: false,
+      expect(onAssignSubject).toHaveBeenCalledWith("user-1", {
+        area_id: "a-mkt",
+        subarea_id: null,
+        level_id: "l-mkt-1",
       })
     );
   });
@@ -167,17 +301,10 @@ describe("EditUserModal — success closes the modal", () => {
   it("test_edit_user_modal_resolved_submit_calls_on_open_change_false", async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
-    const onSaveUser = vi.fn().mockResolvedValue(undefined);
-    render(
-      <EditUserModal
-        open
-        onOpenChange={onOpenChange}
-        initialValues={USER}
-        onSaveUser={onSaveUser}
-      />
-    );
+    const onAssignSubject = vi.fn().mockResolvedValue(undefined);
+    renderModal({ onOpenChange, onAssignSubject });
 
-    await user.click(screen.getByRole("switch", { name: "Activo" }));
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
     await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
@@ -189,38 +316,29 @@ describe("EditUserModal — error state", () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
     const { promise, reject } = deferred<void>();
-    const onSaveUser = vi.fn().mockReturnValue(promise);
-    render(
-      <EditUserModal
-        open
-        onOpenChange={onOpenChange}
-        initialValues={USER}
-        onSaveUser={onSaveUser}
-      />
-    );
+    const onAssignSubject = vi.fn().mockReturnValue(promise);
+    renderModal({ onOpenChange, onAssignSubject });
 
-    await user.click(screen.getByRole("switch", { name: "Activo" }));
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
     await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
-    reject(new Error("No se pudieron guardar los cambios custom"));
+    reject(new Error("No tenés permisos para asignar acceso."));
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("No se pudieron guardar los cambios custom");
+    expect(alert).toHaveTextContent("No tenés permisos para asignar acceso.");
     expect(onOpenChange).not.toHaveBeenCalledWith(false);
-    expect(screen.getByTestId("edit-user-modal-submit-btn")).not.toBeDisabled();
+    expect(screen.getByRole("button", { name: /cancelar/i })).toBeEnabled();
   });
 
   it("test_edit_user_modal_rejection_without_an_error_instance_falls_back_to_a_generic_message", async () => {
     const user = userEvent.setup();
-    const onSaveUser = vi.fn().mockRejectedValue("network down");
-    render(
-      <EditUserModal open onOpenChange={vi.fn()} initialValues={USER} onSaveUser={onSaveUser} />
-    );
+    const onAssignSubject = vi.fn().mockRejectedValue("network down");
+    renderModal({ onAssignSubject });
 
-    await user.click(screen.getByRole("switch", { name: "Activo" }));
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
     await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
 
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("No se pudieron guardar los cambios. Intentá de nuevo.");
+    expect(alert).toHaveTextContent("No se pudo asignar el acceso. Intentá de nuevo.");
   });
 });
 
@@ -228,47 +346,63 @@ describe("EditUserModal — Cancelar", () => {
   it("test_edit_user_modal_cancelar_calls_on_open_change_false_without_saving", async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
-    const onSaveUser = vi.fn();
-    render(
-      <EditUserModal
-        open
-        onOpenChange={onOpenChange}
-        initialValues={USER}
-        onSaveUser={onSaveUser}
-      />
-    );
+    const onAssignSubject = vi.fn();
+    renderModal({ onOpenChange, onAssignSubject });
 
     await user.click(screen.getByRole("button", { name: /cancelar/i }));
 
     expect(onOpenChange).toHaveBeenCalledWith(false);
-    expect(onSaveUser).not.toHaveBeenCalled();
-  });
-
-  it("test_edit_user_modal_submit_handler_itself_guards_pristine_even_if_the_disabled_button_is_forced_clickable", async () => {
-    const onSaveUser = vi.fn();
-    render(
-      <EditUserModal open onOpenChange={vi.fn()} initialValues={USER} onSaveUser={onSaveUser} />
-    );
-
-    // The button is disabled while pristine, so a normal click cannot reach it. This
-    // forces the DOM attribute off to prove handleSubmit's OWN `if (!dirty) return`
-    // guard is load-bearing — not just the button's `disabled` attribute.
-    const saveBtn = screen.getByTestId("edit-user-modal-submit-btn");
-    saveBtn.removeAttribute("disabled");
-    const user = userEvent.setup();
-    await user.click(saveBtn);
-
-    expect(onSaveUser).not.toHaveBeenCalled();
+    expect(onAssignSubject).not.toHaveBeenCalled();
   });
 });
 
-describe("EditUserModal — default onSaveUser (runtime harness, no injected mock)", () => {
-  it("test_edit_user_modal_default_on_save_user_resolves_and_closes_the_modal", async () => {
+describe("EditUserModal — reopening re-syncs to the current subject", () => {
+  it("test_edit_user_modal_reopen_discards_an_unsaved_change_and_a_previous_error", async () => {
+    const user = userEvent.setup();
+    const onAssignSubject = vi.fn().mockRejectedValue(new Error("boom"));
+    const props = {
+      onOpenChange: vi.fn(),
+      user: target(),
+      areas: AREAS,
+      onAssignSubject,
+    };
+    const { rerender } = render(<EditUserModal open {...props} />);
+
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
+    await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
+    await screen.findByRole("alert");
+
+    rerender(<EditUserModal open={false} {...props} />);
+    rerender(<EditUserModal open {...props} />);
+
+    expect(screen.getByLabelText("Nivel")).toHaveValue("l-tech-2");
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("test_edit_user_modal_reusing_the_instance_for_another_user_re_syncs_the_fields", async () => {
+    // Un modal reutilizado para otra persona con el borrador de la anterior
+    // asignaría el sujeto equivocado — y el 200 diría que salió bien.
+    const props = { open: true, onOpenChange: vi.fn(), areas: AREAS };
+    const { rerender } = render(<EditUserModal {...props} user={target()} />);
+    expect(screen.getByLabelText("Área")).toHaveValue("a-tech");
+
+    rerender(
+      <EditUserModal
+        {...props}
+        user={target({ id: "user-2", subject: EMPTY_SUBJECT })}
+      />
+    );
+    expect(screen.getByLabelText("Área")).toHaveValue("");
+  });
+});
+
+describe("EditUserModal — default onAssignSubject (runtime harness, no injected mock)", () => {
+  it("test_edit_user_modal_default_on_assign_subject_resolves_and_closes_the_modal", async () => {
     const user = userEvent.setup();
     const onOpenChange = vi.fn();
-    render(<EditUserModal open onOpenChange={onOpenChange} initialValues={USER} />);
+    renderModal({ onOpenChange });
 
-    await user.click(screen.getByRole("switch", { name: "Activo" }));
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
     await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));

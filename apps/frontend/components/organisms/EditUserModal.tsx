@@ -1,49 +1,51 @@
 /**
- * EditUserModal.tsx — Organism: the "Editar usuario" modal, both its pristine (ledger
- * D.4, frame 943:23559) and dirty (ledger D.5, frame 943:23575) states.
+ * EditUserModal.tsx — Organism: el modal "Asignar acceso" (ledger D.4 pristine
+ * / D.5 dirty, frames 943:23559 / 943:23575).
  *
- * CORRECTION (verified by screenshot, both frames): frame 943:23559 is NAMED
- * "nuevo usuario - modal" in Figma but its CONTENT reads "Editar usuario" — a
- * designer copy-paste that was never renamed. This component (and its docstring)
- * follow the verified CONTENT, not the stale frame name.
+ * PR3b, unidad 3b.4 — EL MODAL PASA A SER "ASIGNAR ACCESO"
+ * -----------------------------------------------------------
+ * Tenía "Nombre", "Rol" y un switch "Activo". `PATCH /users/{id}` —el único
+ * endpoint que escribe una fila existente— acepta **sólo** Área, Sub-área y
+ * Nivel:
  *
- * D.4 and D.5 are NOT two independent variants — they are the pristine and dirty
- * states of ONE modal, diffed:
+ * - `display_name` no viaja en el cuerpo: se muestra en LECTURA, igual que el
+ *   email.
+ * - `role` no existe: el enum se retiró.
+ * - `status` tampoco: activar es del primer login, y el `UPDATE` nombra
+ *   exactamente las dos columnas del sujeto de Miembro, así que el tipo de
+ *   sujeto y la activación no pueden cambiar por esta vía ni por accidente.
  *
- *   |                 | D.4 pristine         | D.5 dirty        |
- *   |-----------------|-----------------------|-------------------|
- *   | Email           | disabled, prefilled  | same              |
- *   | Switch          | ON                    | OFF (toggled)     |
- *   | Guardar cambios | DISABLED (grey)       | ENABLED (green)   |
+ * O sea que los tres controles anteriores eran editables en pantalla y CERO de
+ * ellos era persistible. Se reemplazan por los mismos tres selectores del alta
+ * (`MemberSubjectFields`) — mismas reglas, mismo catálogo, un solo lugar que
+ * las declara.
  *
- * The real contract: "Guardar cambios" enables ONLY once something actually changed
- * relative to the user's ORIGINAL values — see `lib/users/userEditDirtyCheck.ts`'s
- * `hasUnsavedChanges`, the exact function this modal calls to decide it. Neither frame
- * alone shows that; it is only visible by diffing the pair, which is why this component
- * models it as a live comparison instead of two hardcoded variants. The button's FILL
- * COLOR itself changes (grey vs. green), not merely its opacity — matching what was
- * actually verified, rather than the more common "same color, faded when disabled"
- * treatment `CreateSourceModal.tsx`'s submit button uses (that one has no grey/green
- * distinction to honor).
+ * EL CONTRATO D.4/D.5 SOBREVIVE
+ * ------------------------------
+ * "Guardar cambios" se habilita cuando algo cambió respecto del sujeto
+ * ORIGINAL — `hasUnsavedChanges` (`lib/users/userEditDirtyCheck.ts`) sigue
+ * siendo la función exacta que lo decide, ahora sobre `MemberSubjectDraft` en
+ * vez de `name`/`role`/`active`.
  *
- * Email is DISABLED deliberately — a real design decision (an existing user's email
- * cannot be changed), not a rendering accident. It always shows the REAL email from
- * `initialValues`, never the Figma frame's own filler placeholder text.
+ * UN OBJETIVO ADMINISTRADOR NO SE PUEDE ASIGNAR
+ * ----------------------------------------------
+ * El backend responde 422 si el objetivo es administrador (`users_subject_shape`
+ * haría del `UPDATE` un 500 si se lo dejara intentar). El modal lo DICE en vez
+ * de ofrecer tres selectores que garantizan un error.
  *
- * `active` is modeled as a plain boolean, decoupled from `UserRecord.status`'s 3-way
- * model — see `types/users.ts`'s `EditableUserFields` docstring for why that mapping is
- * deliberately NOT resolved here.
+ * EL PAR INCOMPLETO NO SE PUEDE MANDAR
+ * --------------------------------------
+ * `memberSubjectDraftProblem` es la MISMA regla que valida el alta: el par
+ * `(Área, Nivel)` va completo o ausente. El botón queda deshabilitado mientras
+ * el borrador esté sucio pero incompleto — evita un 422 seguro, no inventa una
+ * regla más estricta que la del servidor.
  *
- * No icon on "Guardar cambios": the brief's D.3 description gives "Crear y enviar
- * invitación" an explicit 20×20 check icon, but says nothing of the kind for D.4/D.5 —
- * only the grey/green fill is verified for this button, so no icon is added here
- * without evidence for it.
- *
- * MOCK-ONLY (no `users.py` backend router exists — see `types/users.ts`): `onSaveUser`
- * defaults to a no-op that resolves immediately. Explicit states: pristine (D.4) / dirty
- * (D.5) / submitting (Guardar cambios in flight — both controls disabled, same
- * unmounted-component-write rationale as `NewUserModal.tsx`) / error (rejected promise —
- * inline `role="alert"`, modal stays open).
+ * `onAssignSubject` INYECTABLE, MISMO IDIOMA QUE `NewUserModal`
+ * -----------------------------------------------------------------
+ * El default resuelve inmediatamente sin llamar a la API — un caller real
+ * (`UsersPage`) inyecta el suyo respaldado por `useAssignUserSubject` (`PATCH
+ * /users/{id}`), igual que `NewUserModal.onCreateUser` se respalda con
+ * `useCreateUser`.
  */
 
 "use client";
@@ -52,123 +54,128 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { Check } from "lucide-react";
 import { FormModalShell } from "@/components/organisms/FormModalShell";
-import { TextField } from "@/components/ui/text-field";
-import { RoleSelectField } from "@/components/molecules/RoleSelectField";
-import { Switch } from "@/components/ui/switch";
+import { MemberSubjectFields } from "@/components/molecules/MemberSubjectFields";
 import { cn } from "@/lib/utils";
 import { hasUnsavedChanges } from "@/lib/users/userEditDirtyCheck";
-import type { EditableUserFields, EditUserChanges, UserRole } from "@/types/users";
+import {
+  draftFromSubject,
+  isMemberSubjectDraftComplete,
+  toSubjectPayload,
+} from "@/lib/users/memberSubjectDraft";
+import type { MemberSubjectDraft, SubjectPayload } from "@/lib/users/memberSubjectDraft";
+import type { Area } from "@/types/api";
+import type { AssignSubjectTarget } from "@/types/users";
 
-// No parameters: a true no-op never reads them, and a 0-arg function is assignable
-// wherever a 2-arg `(userId, changes) => Promise<void>` is expected (callers may
-// always pass more arguments than a function declares).
-async function defaultSaveUser(): Promise<void> {
-  // Mock-only: no users backend exists yet (figma-migration-ledger.json batch D,
-  // "backend" note). Resolves immediately; a caller that needs to exercise the
-  // submitting/error states injects its own `onSaveUser` promise instead.
-}
-
-function fieldsFrom(user: EditableUserFields): EditUserChanges {
-  return { name: user.name, role: user.role, active: user.active };
+// No parameters: a true no-op never reads them, and a 0-arg function is
+// assignable wherever a 2-arg `(userId, subject) => Promise<void>` is expected
+// (callers may always pass more arguments than a function declares).
+async function defaultAssignSubject(): Promise<void> {
+  // Mock-only default. `UsersPage` supplies a real handler backed by
+  // `useAssignUserSubject` (`PATCH /users/{id}`); a caller/test that needs the
+  // submitting/error states injects its own promise instead.
 }
 
 export interface EditUserModalProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  /** The user being edited — supplies both the disabled Email display and the
-   * ORIGINAL values `hasUnsavedChanges` compares against. */
-  initialValues: EditableUserFields;
+  /** El usuario al que se le asigna acceso — identidad EN LECTURA + el sujeto
+   * ACTUAL, del que se derivan los valores ORIGINALES del formulario. */
+  user: AssignSubjectTarget;
+  /** El catálogo real de `GET /areas` (`useAreas`) — nunca derivado de la lista. */
+  areas: Area[];
+  /**
+   * Por qué el catálogo no está disponible, cuando no está. `GET /areas` está
+   * gateado con `asignar_area_subarea_nivel`, distinto del permiso de gestión
+   * de usuarios, así que un 403 del catálogo es un caso REAL. Con esto puesto,
+   * los tres campos no se dibujan: tres selectores vacíos se leerían como "no
+   * hay Áreas".
+   */
+  areasNotice?: string | null;
   /** Injectable for tests/callers; defaults to a mock that resolves immediately. */
-  onSaveUser?: (userId: string, changes: EditUserChanges) => Promise<void>;
+  onAssignSubject?: (userId: string, subject: SubjectPayload) => Promise<void>;
 }
 
 export function EditUserModal({
   open,
   onOpenChange,
-  initialValues,
-  onSaveUser = defaultSaveUser,
+  user,
+  areas,
+  areasNotice = null,
+  onAssignSubject = defaultAssignSubject,
 }: EditUserModalProps) {
-  const [current, setCurrent] = useState<EditUserChanges>(() => fieldsFrom(initialValues));
+  const original = draftFromSubject(user.subject);
+  const [current, setCurrent] = useState<MemberSubjectDraft>(original);
   const [status, setStatus] = useState<"idle" | "pending" | "error">("idle");
   const [error, setError] = useState<string | null>(null);
 
-  // Re-sync to the user's ORIGINAL values every time the modal (re)opens — mirrors
-  // NewUserModal's own re-arm-on-open rationale. Keyed on `initialValues.id` (not the
-  // whole object) so an unrelated parent re-render mid-edit never clobbers in-progress
-  // changes for the SAME user.
+  // Re-sync al sujeto ACTUAL cada vez que el modal (re)abre — mirrors
+  // NewUserModal's own re-arm-on-open rationale. Keyed on `user.id` (no en el
+  // objeto entero) para que un re-render del padre ajeno a esta edición nunca
+  // pise un cambio en curso para el MISMO usuario.
   useEffect(() => {
     if (open) {
-      setCurrent(fieldsFrom(initialValues));
+      setCurrent(draftFromSubject(user.subject));
       setStatus("idle");
       setError(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, initialValues.id]);
+  }, [open, user.id]);
 
-  const original = fieldsFrom(initialValues);
+  const isAdmin = user.subject.is_admin;
+  const catalogUnavailable = areasNotice !== null;
   const dirty = hasUnsavedChanges(original, current);
+  const complete = isMemberSubjectDraftComplete(current);
   const isPending = status === "pending";
-  const saveDisabled = isPending || !dirty;
+  // Ofrecer el botón para un objetivo Administrador o sin catálogo garantizaría
+  // un envío imposible: el primero es 422 por `users_subject_shape`, el
+  // segundo no tiene de dónde salir un id válido.
+  const canSubmit = !isAdmin && !catalogUnavailable && dirty && complete;
 
   async function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    // Defense in depth: the button is already `disabled` while pristine, but a native
-    // form can still be submitted (e.g. Enter in a text field) — this guard is the
-    // reason that path is not dead code.
-    if (!dirty) return;
+    // Defense in depth: the button is already `disabled` while it cannot
+    // submit, but a native form can still be submitted (e.g. Enter in a field).
+    if (!canSubmit) return;
     setStatus("pending");
     setError(null);
     try {
-      await onSaveUser(initialValues.id, current);
+      await onAssignSubject(user.id, toSubjectPayload(current));
       setStatus("idle");
       onOpenChange(false);
     } catch (err) {
       setStatus("error");
       setError(
-        err instanceof Error
-          ? err.message
-          : "No se pudieron guardar los cambios. Intentá de nuevo."
+        err instanceof Error ? err.message : "No se pudo asignar el acceso. Intentá de nuevo."
       );
     }
   }
 
   return (
-    <FormModalShell open={open} onOpenChange={onOpenChange} title="Editar usuario">
+    <FormModalShell open={open} onOpenChange={onOpenChange} title="Asignar acceso">
       <form onSubmit={handleSubmit}>
         <div className="flex flex-col gap-5">
-          <TextField
-            label="Nombre"
-            value={current.name}
-            onChange={(e) => setCurrent((f) => ({ ...f, name: e.target.value }))}
-            disabled={isPending}
-          />
-
-          <TextField
-            label="Email"
-            type="email"
-            value={initialValues.email}
-            disabled
-            readOnly
-            supportingText="El email no se puede modificar en un usuario existente."
-            className="disabled:cursor-not-allowed disabled:opacity-60"
-          />
-
-          <RoleSelectField
-            value={current.role}
-            onChange={(role: UserRole) => setCurrent((f) => ({ ...f, role }))}
-            disabled={isPending}
-          />
-
-          <div className="flex items-center gap-3">
-            <Switch
-              checked={current.active}
-              onCheckedChange={(active) => setCurrent((f) => ({ ...f, active }))}
-              disabled={isPending}
-              aria-label="Activo"
-              data-testid="edit-user-modal-active-switch"
-            />
-            <span className="text-base font-medium leading-6 text-foreground">Activo</span>
+          <div className="flex flex-col gap-1">
+            <span className="text-base font-medium leading-6 text-foreground">
+              {user.display_name}
+            </span>
+            <span className="text-sm text-muted-foreground">{user.email}</span>
           </div>
+
+          {isAdmin ? (
+            <p className="text-xs text-muted-foreground">
+              Este usuario es administrador de la organización: no se le puede asignar Área,
+              Sub-área ni Nivel. Cambiar de tipo de sujeto no está disponible todavía.
+            </p>
+          ) : catalogUnavailable ? (
+            <p className="text-xs text-muted-foreground">{areasNotice}</p>
+          ) : (
+            <MemberSubjectFields
+              value={current}
+              areas={areas}
+              onChange={setCurrent}
+              disabled={isPending}
+            />
+          )}
         </div>
 
         {status === "error" && (
@@ -186,22 +193,24 @@ export function EditUserModal({
           >
             Cancelar
           </button>
-          <button
-            type="submit"
-            disabled={saveDisabled}
-            aria-busy={isPending}
-            data-testid="edit-user-modal-submit-btn"
-            className={cn(
-              "flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed",
-              dirty
-                ? "bg-success text-success-foreground hover:bg-success/90"
-                : "bg-muted text-muted-foreground",
-              isPending && "opacity-60"
-            )}
-          >
-            <Check className="h-5 w-5" aria-hidden="true" />
-            {isPending ? "Guardando..." : "Guardar cambios"}
-          </button>
+          {!isAdmin && !catalogUnavailable && (
+            <button
+              type="submit"
+              disabled={!canSubmit || isPending}
+              aria-busy={isPending}
+              data-testid="edit-user-modal-submit-btn"
+              className={cn(
+                "flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-ring disabled:cursor-not-allowed",
+                dirty && complete
+                  ? "bg-success text-success-foreground hover:bg-success/90"
+                  : "bg-muted text-muted-foreground",
+                isPending && "opacity-60"
+              )}
+            >
+              <Check className="h-5 w-5" aria-hidden="true" />
+              {isPending ? "Guardando..." : "Guardar cambios"}
+            </button>
+          )}
         </div>
       </form>
     </FormModalShell>

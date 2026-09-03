@@ -107,3 +107,25 @@ export function withArea(draft: MemberSubjectDraft, areaId: string): MemberSubje
   if (areaId === draft.areaId) return draft;
   return { areaId, levelId: "", subareaId: "" };
 }
+
+/**
+ * El sentido inverso de `toSubjectPayload`: el `UserSubject` del cable (PR3b,
+ * `types/api.ts`) al borrador que los tres `<select>` pueden editar.
+ *
+ * Usado por `EditUserModal` para prellenar el formulario desde el sujeto
+ * ACTUAL de la fila. `null` se vuelve `""` — el valor del `<option>` placeholder
+ * — y no al revés: la conversión sólo viaja en la dirección "leer un sujeto
+ * existente", nunca "construir uno para mandar" (eso lo sigue haciendo
+ * `toSubjectPayload`).
+ */
+export function draftFromSubject(subject: {
+  area_id: string | null;
+  subarea_id: string | null;
+  level_id: string | null;
+}): MemberSubjectDraft {
+  return {
+    areaId: subject.area_id ?? "",
+    subareaId: subject.subarea_id ?? "",
+    levelId: subject.level_id ?? "",
+  };
+}

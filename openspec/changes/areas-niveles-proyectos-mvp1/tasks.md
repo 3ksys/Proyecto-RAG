@@ -566,7 +566,7 @@ la nota puesta en el call site.
       Miembro **no se muestran** cuando está tildada (UC-R1). Las opciones asignables salen de
       `GET /areas`, **nunca derivadas de la lista** — la primera persona de un Área no sería creable
       y un Área nueva sería invisible.
-- [ ] 3b.4 **La asignación**: el `PATCH` cableado para asignar, cambiar o **limpiar** el sujeto de
+- [x] 3b.4 **La asignación**: el `PATCH` cableado para asignar, cambiar o **limpiar** el sujeto de
       una fila que ya existe — el único camino para desbloquear a un usuario auto-aprovisionado.
 
 #### Diagnóstico de la primera pasada (2026-09-03) — SUPERADO por `9c7fd67`/`a44e764`
