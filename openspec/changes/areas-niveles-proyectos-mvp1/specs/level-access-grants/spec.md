@@ -1,0 +1,253 @@
+# Spec: level-access-grants
+
+> **Capability nueva.** Spec completo, no delta. Trazabilidad:
+> `docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md` §3 (modelo de permisos,
+> gating transversal), §5.2 (P/R/C independientes), §5.7 (permisos de Admin globales al rol),
+> §6.3.1 (almacenamiento disperso), §6.4 y §7.2 (Admin como sujeto).
+> Semilla: `docs/requirements/matriz-roles-permisos-por-area-tekiio-v1.0.0.json`.
+
+## Purpose
+
+Resuelve **qué puede ver y qué puede hacer** cada sujeto. Un sujeto es una combinación
+**Área + Nivel**, o el **rol Admin** (único y global). El acceso de contenido se expresa como
+booleanos independientes por `(sujeto, área destino, sensibilidad)`, y las capacidades se expresan
+como permisos de plataforma (Miembro) y de administración (Admin).
+
+## Requirements
+
+### Requirement: grants-de-contenido-dispersos-por-sujeto-area-sensibilidad
+
+El acceso de contenido MUST modelarse como una matriz **dispersa**: MUST persistirse **solo** el
+acceso otorgado, y la **ausencia de fila MUST significar "sin acceso"** (fail-closed). La clave
+MUST ser `(sujeto, área destino, sensibilidad)`. El sujeto MUST poder ser una combinación
+Área+Nivel **o** el rol Admin (§7.2). MUST NOT materializarse filas en `false`: la matriz provista
+tiene **85 accesos sobre 729 celdas**, así que un modelo denso escribiría ~88% de filas inertes.
+
+`P`, `R` y `C` MUST tratarse como booleanos **independientes**. La resolución MUST NOT derivar por
+jerarquía ni "rellenar hacia abajo": `R` MUST NOT implicar `P`, y `C` MUST NOT implicar `R` ni `P`
+(§5.2 — 25 celdas de la matriz otorgan `R`/`C` sin `P`).
+
+#### Scenario: la ausencia de fila es "sin acceso"
+
+- **GIVEN** un Nivel sin ninguna fila de grant para el área `Marketing`
+- **WHEN** se resuelven sus accesos
+- **THEN** el conjunto resuelto no contiene ninguna sensibilidad de `Marketing`
+- **AND** una consulta scopeada a `Marketing` devuelve 0 chunks
+- _Verificación pytest:_ `test_missing_grant_row_means_no_access` — **a crear**
+
+#### Scenario: otorgar C sin P no otorga P
+
+- **GIVEN** un Nivel con acceso `C` a su propia área y sin `P` ni `R`
+- **WHEN** se resuelven sus accesos
+- **THEN** el conjunto de sensibilidades para esa área es exactamente `{C}`
+- **AND** una consulta sobre esa área NO devuelve chunks `P`
+- _Verificación pytest:_ `test_sensitivity_grants_are_independent_not_hierarchical` — **a crear**
+
+#### Scenario: revocar el último acceso borra la fila, no la deja en false
+
+- **GIVEN** un Nivel con una única fila de grant `(Marketing, R)`
+- **WHEN** un Admin destilda `R` para `Marketing`
+- **THEN** no queda ninguna fila de grant para ese par
+- **AND** la resolución devuelve "sin acceso" para `Marketing`
+- _Verificación pytest:_ `test_revoking_grant_deletes_the_row` — **a crear**
+
+#### Scenario: la semilla se toma del JSON de la matriz y solo carga los accesos otorgados
+
+- **GIVEN** `docs/requirements/matriz-roles-permisos-por-area-tekiio-v1.0.0.json`
+- **WHEN** se ejecuta la semilla de configuración inicial
+- **THEN** se insertan exactamente 85 filas de grant de contenido
+- **AND** ninguna fila corresponde a una celda `false` del JSON
+- _Verificación pytest:_ `test_seed_loads_only_granted_cells_from_matrix_json` — **a crear**
+
+---
+
+### Requirement: el-admin-es-un-sujeto-de-la-misma-tabla-de-grants
+
+El acceso total del Admin MUST implementarse como **filas de grant** sembradas en `true`, no como
+un atajo en código (`if es_admin: ver_todo`). Los checkboxes de la pantalla de Admin MUST tener
+consumidor real desde el día uno. Como Admin es un rol único y global (§3), MUST existir **un**
+conjunto de accesos para todos los administradores, no uno por usuario: destildar un acceso MUST
+afectar a todos los administradores a la vez.
+
+Por default el Admin MUST tener acceso a todas las áreas en las 3 sensibilidades (§6.5.6,
+resolución 1).
+
+#### Scenario: destildar una sensibilidad al Admin cambia lo que el Admin recupera
+
+- **GIVEN** un Admin con acceso por default a todas las áreas × `P`/`R`/`C`
+- **AND** chunks `C` en el área `Tecnología`
+- **WHEN** un Admin destilda `C` para `Tecnología` en la pantalla de configuración de Admin
+- **AND** un administrador consulta sobre `Tecnología`
+- **THEN** el conjunto de chunks devuelto NO contiene ningún chunk `C`
+- _Verificación pytest:_ `test_unchecking_admin_sensitivity_changes_retrieved_chunks` — **a crear**. Es la prueba de que los checkboxes de Admin no son decorativos (riesgo R2).
+
+#### Scenario: no existe un atajo que ignore los grants del Admin
+
+- **GIVEN** un Admin al que se le borraron todas las filas de grant de contenido
+- **WHEN** consulta sobre cualquier área
+- **THEN** obtiene 0 chunks
+- **AND** NO obtiene acceso total por su condición de administrador
+- _Verificación pytest:_ `test_admin_without_grants_retrieves_nothing` — **a crear**
+
+#### Scenario: el cambio afecta a todos los administradores
+
+- **GIVEN** dos usuarios administradores
+- **WHEN** uno destilda un acceso de contenido del rol Admin
+- **THEN** la resolución de accesos del otro administrador refleja el mismo cambio
+- _Verificación pytest:_ `test_admin_grants_are_global_to_the_role` — **a crear**
+
+---
+
+### Requirement: cinco-permisos-de-plataforma-por-area-mas-nivel
+
+Por cada combinación Área+Nivel MUST configurarse **5** permisos de plataforma, independientes
+entre sí y completamente editables (§6.2, contradicción 2 — el Figma muestra 4 y falta
+`agregar/desactivar fuentes propias`):
+
+| Permiso | Qué habilita |
+|---|---|
+| `crear_proyectos` | Crear proyectos personales (UC-P1) |
+| `compartir_conversaciones` | Compartir con Área+Nivel exactos (UC-R3) |
+| `gestionar_fuentes_propias` | Agregar o desactivar fuentes propias |
+| `marcar_no_relevante` | Marcar respuestas o fuentes como no relevantes |
+| `ver_consumo` | Ver información de consumo (tokens/costo) |
+
+Los permisos MUST venir con una configuración default pre-cargada y MUST ser editables para
+cualquier Nivel de cualquier Área. Los 6 permisos de **administración** MUST NOT aparecer en la
+pantalla de Área+Nivel (§6.4, resuelto): otorgarlos a un Nivel sería una escalada de privilegios.
+
+#### Scenario: la configuración de un Nivel expone exactamente 5 permisos de plataforma
+
+- **GIVEN** un Nivel cualquiera
+- **WHEN** se consulta su configuración de permisos de plataforma
+- **THEN** el conjunto de claves es exactamente los 5 de la tabla
+- **AND** no aparece ningún permiso de administración
+- _Verificación pytest:_ `test_level_exposes_exactly_five_platform_permissions` — **a crear**
+
+#### Scenario: otorgar un permiso de administración a un Nivel es rechazado
+
+- **GIVEN** un Nivel de Miembro de área
+- **WHEN** se intenta otorgarle el permiso `configurar_roles_y_permisos` vía API
+- **THEN** la operación es rechazada con un error explícito
+- _Verificación pytest:_ `test_admin_permission_cannot_be_granted_to_a_level` — **a crear**
+
+---
+
+### Requirement: seis-permisos-de-administracion-con-minimo-no-destildable
+
+MUST existir **6** permisos de administración, exclusivos del rol Admin (§6.4):
+crear/editar/eliminar áreas; vincular o cambiar carpetas de Drive; crear y editar sub-áreas;
+configurar roles y permisos de cualquier área; crear/editar/desactivar usuarios; asignar
+área/sub-área/nivel a cada usuario. Por default MUST venir todos activados.
+
+**MUST existir un permiso mínimo no destildable**: el acceso a la pantalla de configuración de
+permisos de Admin MUST NOT poder desactivarse, ni desde la UI ni por API. Sin esa garantía, un
+Admin puede dejar el sistema sin forma de volver atrás (§5.7 + §6.4, que lo señala como el único
+camino de bloqueo total).
+
+#### Scenario: destildar un permiso de administración lo desactiva para todos los admins
+
+- **GIVEN** los 6 permisos de administración activados
+- **WHEN** un Admin destilda `crear_editar_eliminar_areas`
+- **AND** otro administrador intenta crear un área
+- **THEN** la operación es rechazada con 403
+- _Verificación pytest:_ `test_disabled_admin_permission_blocks_the_action_for_all_admins` — **a crear**
+
+#### Scenario: el permiso mínimo no se puede destildar por API
+
+- **GIVEN** el permiso mínimo de acceso a la pantalla de configuración de Admin, activado
+- **WHEN** se envía por API directa una actualización que lo pone en `false`
+- **THEN** la respuesta es un error explícito
+- **AND** el permiso sigue activado
+- _Verificación pytest:_ `test_minimum_admin_permission_cannot_be_disabled_via_api` — **a crear**
+
+#### Scenario: el permiso mínimo no se dibuja como checkbox editable
+
+- **GIVEN** la pantalla de configuración de Admin
+- **WHEN** se renderiza la lista de permisos de administración
+- **THEN** el control del permiso mínimo está deshabilitado o no es un checkbox
+- _Verificación vitest:_ `the minimum admin permission is not togglable` — **a crear**
+
+#### Scenario: aun con todo lo demás destildado, se puede volver a la pantalla de configuración
+
+- **GIVEN** un Admin con los otros 5 permisos de administración destildados
+- **WHEN** navega a la configuración de permisos de Admin
+- **THEN** la pantalla carga y permite volver a activar permisos
+- _Verificación pytest:_ `test_admin_config_screen_reachable_with_all_other_permissions_off` — **a crear**
+
+---
+
+### Requirement: gating-transversal-permiso-apagado-accion-ausente
+
+Ninguna acción de un Miembro de área MUST estar disponible si su Nivel no la tiene tildada (§3,
+regla transversal; glosario "Gating por permiso"). El gating MUST aplicarse en **dos** capas:
+
+1. **UI**: con el permiso apagado, el control de la acción MUST NOT renderizarse. MUST NOT
+   renderizarse deshabilitado ni oculto por CSS: la exigencia del requerimiento es *"no debe estar
+   disponible en la UI"* (UC-P1, UC-R5).
+2. **API**: el endpoint correspondiente MUST rechazar con 403 aunque la UI se saltee. El gating de
+   UI MUST NOT ser la única defensa.
+
+#### Scenario: permiso de crear proyectos apagado → el control no se renderiza
+
+- **GIVEN** un usuario cuyo Nivel tiene `crear_proyectos` en `false`
+- **WHEN** se renderiza la pantalla de Proyectos
+- **THEN** el botón "Nuevo proyecto" NO está en el árbol renderizado
+- _Verificación vitest:_ `hides the new-project control when the permission is off` — **a crear**
+
+#### Scenario: permiso de crear proyectos apagado → el endpoint responde 403
+
+- **GIVEN** el mismo usuario
+- **WHEN** hace `POST` al endpoint de creación de proyectos vía API directa
+- **THEN** la respuesta es 403
+- **AND** no queda ningún proyecto creado
+- _Verificación pytest:_ `test_create_project_forbidden_when_permission_is_off` — **a crear**
+
+#### Scenario: permiso de compartir apagado → la acción no está en ninguna conversación
+
+- **GIVEN** un usuario cuyo Nivel tiene `compartir_conversaciones` en `false`
+- **AND** tres conversaciones propias
+- **WHEN** se renderiza cada una
+- **THEN** ninguna expone la acción de compartir (UC-R5)
+- _Verificación vitest:_ `hides the share action in every conversation when the permission is off` — **a crear**
+
+#### Scenario: permiso de ver consumo apagado → el dato no viaja en la respuesta
+
+- **GIVEN** un usuario cuyo Nivel tiene `ver_consumo` en `false`
+- **WHEN** consulta una conversación
+- **THEN** la respuesta de la API NO contiene los campos de tokens ni de costo
+- _Verificación pytest:_ `test_usage_fields_absent_when_permission_is_off` — **a crear**. Ocultar el dato solo en el front dejaría la información disponible en el payload.
+
+#### Scenario: cada uno de los 5 permisos tiene su caso negativo cubierto
+
+- **GIVEN** la matriz de los 5 permisos de plataforma
+- **WHEN** se recorre parametrizando cada permiso en `false`
+- **THEN** para cada uno existe una aserción de acción ausente en UI y una de 403 en API
+- _Verificación pytest:_ `test_every_platform_permission_has_a_negative_case` — **a crear** (parametrizado sobre los 5)
+
+---
+
+### Requirement: la-resolucion-de-accesos-viaja-en-la-respuesta-de-identidad
+
+La respuesta de identidad (`MeResponse`) MUST ser la única fuente de permisos del frontend y MUST
+llevar: el conjunto de colecciones accesibles, el conjunto de accesos por `(área, sensibilidad)`,
+y los permisos de plataforma o de administración vigentes del usuario. El payload MUST tolerar del
+orden de 100 áreas × 3 sensibilidades (§6.3.1: 300 booleanos, que no es un problema de escala).
+
+El frontend MUST NOT inferir permisos de ningún otro origen (por ejemplo, de la forma de la UI o
+de un rol embebido en el token).
+
+#### Scenario: el payload de identidad refleja el grant recién otorgado
+
+- **GIVEN** un usuario sin acceso a `Marketing`
+- **WHEN** un Admin le otorga `R` en `Marketing` y el usuario recarga su identidad
+- **THEN** la respuesta contiene `(Marketing, R)` en su conjunto de accesos
+- **AND** NO contiene `(Marketing, P)` ni `(Marketing, C)`
+- _Verificación pytest:_ `test_me_response_reflects_area_sensitivity_grants` — **a crear**
+
+#### Scenario: un usuario sin ningún acceso recibe conjuntos vacíos, no un error
+
+- **GIVEN** un Miembro de área cuyo Nivel no tiene ninguna carpeta habilitada en ninguna área (§5.3)
+- **WHEN** consulta su identidad
+- **THEN** la respuesta es exitosa con los conjuntos de accesos y de colecciones vacíos
+- _Verificación pytest:_ `test_me_response_empty_sets_for_user_without_grants` — **a crear**

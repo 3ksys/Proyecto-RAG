@@ -1,0 +1,262 @@
+# Tasks: areas-niveles-proyectos-mvp1
+
+Excede el presupuesto de 530 palabras del skill, deliberadamente: `sdd-spec` y `sdd-design`
+corrieron en paralelo y la reconciliación de sus supuestos es la primera entrega de esta fase, no
+un preámbulo. Sin la tabla de divergencias, apply elige en silencio.
+
+---
+
+## Reconciliación spec ↔ design
+
+Regla aplicada: gana el design donde decidió explícitamente. Cada fila dice **qué texto de spec hay
+que editar y en qué PR**, porque una divergencia resuelta solo en la cabeza del orquestador es un
+MUST colgado esperando (sería la 7ª instancia — riesgo R3 de la propuesta).
+
+| # | Spec dice | Design dice | Resolución | Editar en |
+|---|---|---|---|---|
+| D1 | `chunks` gana columna de sensibilidad `{P,R,C}`; el SQL lleva **dos** cláusulas (`semantic-retrieval:105-114`) | La sensibilidad es propiedad de `collections`; `(area_id, sensitivity)` es biyectivo con una colección; **cero columnas nuevas en `chunks`** (`design.md:15-20, 31-41`) | **Design.** El propio spec cede: *"lo normativo es la propiedad verificable de cada escenario, no el nombre de la columna"* (`semantic-retrieval:13-17`) | PR3 |
+| D2 | El scope viaja como **par** de conjuntos (colecciones, sensibilidades) | `QueryScope(kind, area_id, collection_ids)` — **un** conjunto (`design.md:71-73`) | **Design.** El par colapsa porque la colección ya codifica la sensibilidad | PR3 |
+| D3 | Tablas `area_subareas`, `area_folders`, `level_access_grants`, `admin_permissions`, `project_conversations`, `conversation_shares` (`rls-multitenancy:281-283`) | `subareas`, `area_levels`, `level_area_access`, `platform_permission_grants` (`design.md:161-202`) | **Design.** El spec cede los nombres (`:285-287`). **`area_folders` no existe como tabla**: las carpetas *son* filas de `collections` | PR2a |
+| D4 | `Action` puede sobrevivir como verbo; la decisión NO se resuelve contra un orden (`rbac-authorization:32-36`) | No lo contradice; `require_org(action)` sigue tomando un verbo (`rbac.py:269,301-302`) | **Compatible.** `Action` sobrevive como nombre de operación; la decisión resuelve contra permiso nombrado | — |
+| D5 | `gestionar_fuentes_propias` gatea el alta de fuente (`sources-management:39-42`) | No lo contradice | **Confirmado** | — |
+| D6 | Todo endpoint protegido usa `require()` **o** `require_org()` — dos (`api-endpoints:80-82`) | Tres: `require` / `require_org` / `require_scope` (`design.md:80-82`) | **Design.** El guardrail se generaliza a tres | PR3 |
+| D7 | `MeResponse` MUST llevar *"el conjunto de colecciones accesibles"* (`level-access-grants:232-235`) | Los `collection_id` **NO** viajan al frontend (`design.md:274-277`) | **Design en el cable, spec en el resolver.** El conjunto existe (`QueryScope.collection_ids`) y es lo que asertan los tests de `identity-provisioning:75,95`; lo que se retira es el campo del **payload** | PR2a |
+| D8 | `role_grants` **sobrevive** sin la columna `role`, con RLS y FKs compuestas, y recibe los 2 tests CRITICAL reapuntados (`rls-multitenancy:217-270, 169-181`) | PR2b **dropea `role_grants`** (`design.md:223-224`) | **Design, vía doble reapuntado — RESUELTA (Decisión 4).** PR1 mueve los 2 CRITICAL a `role_grants`; PR2b los mueve a `level_area_access` y agrega un `REMOVED` para el requirement | PR1 **y** PR2b |
+| D9 | Sensibilidad como `P`/`R`/`C` (abreviatura) | `('publico_interno','restringido','confidencial')` (`design.md:157`) | **Design.** Los tres literales se fijan una sola vez y el frontend consume esos | PR2a |
+| D10 | Fija los **5** `permission_key` de plataforma (`level-access-grants:105-113`); los **6** de administración quedan en prosa (`:138-141`) | Pide que el spec los fije (`design.md:354-355`) | **Hueco vivo**: solo 2 de los 6 aparecen como literal. Se fijan en PR2a antes de sembrar | PR2a |
+| D11 | Propuesta: PR1 incluye frontend (`proposal.md:128`) | La fila de PR1 no lo menciona (`design.md:335`) | **Design.** `MeResponse.project_ids` se retira en PR2b, no en PR1 → el frontend no tiene nada que renombrar en PR1 | — |
+| D12 | `DELETE /projects/{project_id}/sources/{source_id}` normativo (`api-endpoints:28`) | No lo menciona | **Decisión abierta 5.** Tras PR4 la ruta `/projects/...` nombra colecciones mientras existe un recurso `projects` real que es otra cosa | — |
+
+### Consecuencia de D1 que apply NO debe inferir sola
+
+Con un solo filtro, tres escenarios del spec quedan **imposibles o vacuos** y hay que reescribirlos,
+no reinterpretarlos:
+
+- `semantic-retrieval:237` — *"una colección con 2 chunks `P`, 2 `R` y 2 `C`"*: imposible; una
+  colección tiene exactamente una sensibilidad. Se reescribe con 3 colecciones de la misma área.
+- `semantic-retrieval:221` — *"los dos filtros son independientes y los dos MUST aplicarse"*: falso;
+  colapsan en uno. Y `test_semantic_search_sql_filters_collection_set_and_sensitivity_set` asevera
+  dos cláusulas que nunca existirán.
+- `semantic-retrieval:261-266` — la nota de mutación apunta a *"la cláusula de sensibilidad"*, que
+  no existe. La mutación va sobre `ANY(:cids)` (`design.md:312`), o **no cubre nada**.
+
+### Nota de método — verificar un nombre de columna es leer la ÚLTIMA migración, no la primera
+
+Esta fase produjo un falso positivo y vale registrarlo, porque su dirección era la peligrosa.
+Afirmé que `conversations.owner_user_id` no existía y que el design tenía un error de DDL. Leí
+`20260820_0001:127` —la migración de **creación**, donde la columna es `owner_sub`— y nunca busqué
+si algo la renombraba después. Sí lo hacía:
+`20260824_0001_b9c0d1e2f3a4_rename_owner_sub_to_owner_user_id.py:103-104` ejecuta
+`ALTER TABLE conversations RENAME COLUMN owner_sub TO owner_user_id`, está en la cadena viva
+(`revision = "b9c0d1e2f3a4"`, y `20260824_0002:111` la tiene como `down_revision`) y su propia
+policy nueva (`:82`) ya constriñe `owner_user_id` contra el GUC `app.current_user_id`.
+
+**El design y la propuesta estaban bien; la "corrección" era lo que habría roto la migración.** Un
+esquema no se lee en la migración que crea la tabla: se lee en la última que toca esa columna, o
+—más barato— en el código de producción vigente, donde 12 archivos usan `owner_user_id` contra 5
+menciones históricas de `owner_sub`, una de ellas un docstring que dice literalmente *"a column
+`b9c0d1e2f3a4` renamed away"* (`identity_preflight.py:13`).
+
+Es la misma familia que el `REMOVED` que no matchea ningún requirement: **una lectura parcial se ve
+exactamente igual que una completa**, y produce una afirmación con la misma confianza. La defensa es
+barata — grepear el nombre de la columna sobre TODO el directorio de versiones, no sobre un archivo.
+
+---
+
+## Decisiones a cerrar ANTES de apply
+
+1. **`DELETE /sources` → fail-closed (solo Admin): CONFIRMADO.** Es destructivo e irreversible
+   (purga OpenSearch y S3, `api-endpoints:30-33`); abrir después es barato, cerrar después es fuga.
+2. **`/documents/generate` y `/validate/test-case` → PREGUNTA AL CLIENTE, no confirmado.** No son
+   destructivos y hoy los alcanza `Action.WRITE`, o sea `analyst` y `qa` (`api-endpoints:230-233`).
+   Restringirlos a Admin es una **pérdida de capacidad vigente**, que es exactamente lo que la
+   primera pregunta de `CLAUDE.md` existe para atrapar. Se embarcan fail-closed como default
+   reversible, pero la pregunta se hace.
+3. **Orden de merge forzado (no negociable).** El fail-open del aprovisionamiento self-service
+   (`scope_type='org', role='viewer'`, expande a collections futuras) vive en `role_grants`, y su
+   cierre necesita el sujeto nuevo (`users.is_admin/level_id`), que llega en Migración 2.
+   → **El delta de `identity-provisioning` va DENTRO de PR2a, el mismo PR que agrega
+   `collections.sensitivity`.** PR3 (eje de sensibilidad) MUST ir después. Tras PR1 el fail-open
+   sigue vivo y es tolerable: todavía no existe ninguna columna de sensibilidad que clasificar.
+4. **RESUELTA (2026-09-03) — `role_grants` muere, con doble reapuntado** (D8).
+   **Resolución**: PR1 mueve los 2 tests CRITICAL cross-tenant a `role_grants` (única tabla con esa
+   forma en ese momento); PR2b los mueve a `level_area_access`, que tiene las mismas FKs compuestas
+   (`design.md:181-182`), y agrega un bloque `REMOVED` para
+   `role-grants-alcance-polimorfico-org-area-collection-con-rls`.
+
+   **Razón, y no es una excepción a ADR-040 Enmienda 1 pto. 2 — es aplicarla dos veces**, porque la
+   tabla destino del primer reapuntado también muere. La alternativa —que PR1 no los toque y esperen
+   a PR2b— deja los dos CRITICAL **rotos en el medio de la cadena** durante varios PRs, y ese es
+   exactamente el estado en el que alguien los borra "porque ya estaban rojos". **Un test CRITICAL
+   rojo por diseño transitorio es indistinguible de uno roto de verdad**, igual que un test salteado
+   es indistinguible de uno que pasa. El trabajo repetido en PR1 es el precio de que la suite quede
+   verde en **cada** commit, que es la única propiedad que hace utilizable un `git bisect`.
+
+   **Consecuencia de contenido**: PR1 no cambia (la unidad 1.3 ya contemplaba el primer reapuntado);
+   PR2b gana la unidad de verificación **2b.3**, porque reapuntar no es verificar, y el drop de
+   `role_grants` baja a 2b.4 para no dejar los CRITICAL rojos entre dos commits.
+5. **`/projects/{id}/sources` (D12).** Recomendación: renombrar la ruta a `/collections/...` en PR1,
+   que es el momento más barato. Si no, PR4 introduce un recurso `projects` real que colisiona
+   semánticamente con una ruta que significa otra cosa. Decisión antes de PR4.
+6. **`keycloak-realm` — restricción de commit, no de PR.** `test_realm_roles_consistency.py:23`
+   **importa** `Role` a nivel de módulo: borrar el enum da **error de colección**, no un test rojo.
+   El borrado del archivo y el del enum van en el **mismo commit** de PR2b; cualquier commit
+   intermedio deja la suite entera irrecolectable.
+
+---
+
+## Review Workload Forecast
+
+| Field | Value |
+|-------|-------|
+| Estimated changed lines | ~5.100–7.150 (`additions + deletions`), autoradas |
+| 400-line budget risk | High |
+| Chained PRs recommended | Yes |
+| Suggested split | PR1 → PR2a → PR2b → PR3 → {PR4 ∥ PR5} → {PR6a ∥ PR6b ∥ PR6c ∥ PR6d} |
+| Delivery strategy | ask-on-risk |
+| Chain strategy | pending (recomendado: stacked, cada PR mergea a `dev` en orden) |
+
+Decision needed before apply: Yes
+Chained PRs recommended: Yes
+Chain strategy: pending
+400-line budget risk: High
+
+**El corte del design son 7; propongo 10, y la diferencia es una sola fila.** "PR6+ — las 4
+pantallas" (`design.md:341`) no es un PR: son 4 pantallas net-new (§6.1), independientes entre sí,
+de ~300-500 líneas cada una. Contarlas como una entrada subestima la cola en 3 PRs y esconde que
+son el único tramo verdaderamente paralelizable. Los otros 6 cortes del design se aceptan sin
+cambios.
+
+| PR | Contenido | Líneas est. | Lentes |
+|---|---|---|---|
+| 1 | Migración 1 (rename + índices finales) + retiro `project_roles` + 6 tests RLS reapuntados | 700–1.100 | 1 (mecánico) |
+| 2a | Migración 2 + resolver + `MeResponse` + semilla + **delta `identity-provisioning`** | 900–1.200 | **4R** (frontera de auth) |
+| 2b | 13 endpoints al modelo nuevo + drop `role_grants`/`Role`/`permission_resolution` + frontend `useCan` + 2º reapuntado de los CRITICAL con su verificación (Decisión 4) | 900–1.150 | **4R** |
+| 3 | Eje de sensibilidad (2 ramas) + `require_scope` + modo General | 500–700 | **4R** |
+| 4 | Proyectos personales + pin | 400–600 | 1 |
+| 5 | Compartir por Área+Nivel | 400–500 | 1 |
+| 6a–6d | 1 pantalla por PR | 300–500 c/u | 1 c/u |
+
+**Riesgo de cronograma**: la pantalla "Acceso a otras áreas" (6c) está **bloqueada por diseño** —
+no existe en el Figma V2 y el spec fija solo propiedades funcionales, prohibiendo asumir layout
+(`areas-folders-levels:161-164`). No puede arrancar con las otras tres.
+
+### Suggested Work Units
+
+Piso de lote: **≥4 unidades por agente de apply** (batchear mide 2,14× más barato por unidad).
+Cada lote de abajo cumple el piso. Estándar transversal, aplica a **toda** fila: el set dirigido
+MUST incluir siempre los guards que cruzan archivos (`token-ledger`, `text-field`, contraste,
+`no-light-mode`, `no-viewport-height-in-app-shell-pages`), y toda unidad de integración exige
+`docker version` OK antes de correr — sin daemon los tests se auto-saltean y la suite miente.
+
+| Unit | Objetivo | PR | Test dirigido (RED primero) | Harness runtime | Rollback |
+|---|---|---|---|---|---|
+| 1.1 | Migración 1: rename + `project_id` nullable + los **dos** índices en forma final. La clave de actividad usa `owner_user_id`, tal como el design la escribe | 1 | `test_tables_exist_after_migration`, `test_legacy_project_tables_are_gone` (integración) | `uv run alembic upgrade head` sobre testcontainer | Un archivo de versión Alembic |
+| 1.2 | Renombre de identificadores en backend + borrado de `ProjectRole`/`project_roles` | 1 | `test_collections_table_schema` (integración) | Import de la app + `uv run lint-imports` | Revert del commit; sin cambio de comportamiento |
+| 1.3 | 6 tests RLS reapuntados a `role_grants`, incl. los 2 CRITICAL. **Primero de dos movimientos** (Decisión 4): la tabla destino muere en PR2b | 1 | `test_role_grants_cross_tenant_collection_id_rejected`, `test_role_grants_org_a_user_cross_org_collection_rejected` (integración) | testcontainer Postgres | Solo `test_rls_multitenancy.py` |
+| 1.4 | Verificar por ejecución que `RENAME` preserva FKs/índices (`design.md:139-146`, no verificado) | 1 | `test_composite_fks_survive_rename` (integración, a crear) | testcontainer | Test aislado |
+| 1.5 | Delta `rls-multitenancy` aplicado al spec + grep de cada nombre de test citado | 1 | `grep -r "project_roles\|ProjectRole" openspec/specs/ apps/` sin MUSTs vivos | N/A — verificación estática | Solo archivos de spec |
+| 2a.1 | Migración 2: 4 tablas nuevas + `collections.sensitivity` + alters, con RLS `ENABLE`+`FORCE` y FKs compuestas | 2a | `test_new_mvp1_tables_have_rls_enabled_and_forced`, `test_new_mvp1_tables_fail_closed_without_guc` (integración) | `alembic upgrade head` sobre testcontainer | Un archivo de versión |
+| 2a.2 | Fijar los 3 literales de sensibilidad (D9) y los 11 `permission_key` (D10) en un módulo único | 2a | `test_level_exposes_exactly_five_platform_permissions` (unit) | N/A — constantes puras | Un módulo |
+| 2a.3 | `access_resolution.py`: resolver único, lógica pura, sin I/O, unión sin jerarquía | 2a | `test_sensitivity_grants_are_independent_not_hierarchical`, `test_overlapping_grants_are_unioned_not_ranked`, `test_permission_resolution_is_pure_without_io` (unit) | N/A — función pura | Un módulo nuevo |
+| 2a.4 | `MeResponse` nuevo **sin** `collection_id` en el payload (D7) | 2a | `test_me_response_reflects_area_sensitivity_grants`, `test_me_response_empty_sets_for_user_without_grants` (integración) | `GET /me` contra la app | `identity.py` |
+| 2a.5 | Semilla desde el JSON de la matriz: exactamente 85 filas, ninguna `false` | 2a | `test_seed_loads_only_granted_cells_from_matrix_json` (integración) | Script de semilla contra testcontainer | Script + fixture |
+| 2a.6 | **Delta `identity-provisioning`**: default vacío + invertir el test de no-expansión | 2a | `test_self_service_user_does_not_see_collections_created_after_provisioning` (integración) — **MUST NOT borrarse** | Login self-service contra testcontainer | `identity` service |
+| 2b.1 | Los 13 endpoints con `require()` migran a permiso nombrado | 2b | `test_subject_without_grant_row_is_forbidden`, `test_collection_in_set_without_permission_is_forbidden` (unit) | Suite de routers | Revert del commit |
+| 2b.2 | **Segundo** reapuntado de los 2 CRITICAL a `level_area_access` + `REMOVED` de `role-grants-alcance-polimorfico-...` (Decisión 4). **MUST ir antes de 2b.4** | 2b | Los 2 tests CRITICAL, sobre la tabla nueva (integración) | testcontainer | `test_rls_multitenancy.py` |
+| 2b.3 | **Verificar que los 2 CRITICAL siguen probando el aislamiento cross-tenant**, no otra cosa — ver nota de abajo | 2b | Control positivo + negativo por test, aserción sobre el **nombre** de la constraint, y ronda de mutación sobre la FK compuesta (integración) | testcontainer | Aserciones dentro de `test_rls_multitenancy.py` |
+| 2b.4 | Drop `role_grants` + enum `Role` + `permission_resolution.py` + **borrado de `test_realm_roles_consistency.py` en el MISMO commit** (Decisión 6) | 2b | `test_role_grants_has_no_role_column` (integración) + recolección limpia de la suite | `uv run pytest --collect-only` | Un commit atómico |
+| 2b.5 | Frontend: `useCan` por permiso nombrado, sin tabla local; `authStore` de `project_ids` a `area_access` | 2b | `test_use_can_does_not_infer_permissions`, `test_frontend_has_no_local_permission_table` (vitest) | `npm run typecheck` + `npm run test` | `useCan.ts` + `authStore.ts` |
+| 2b.6 | Permiso mínimo de Admin como constante del resolver, rechazo 400 por API | 2b | `test_minimum_admin_permission_cannot_be_disabled_via_api` (integración), `the minimum admin permission is not togglable` (vitest) | `PATCH` de permisos contra la app | Resolver + router |
+
+> **Orden interno de PR2b, no negociable.** 2b.2 y 2b.3 van **antes** de 2b.4. Si el drop de
+> `role_grants` se ejecuta primero, los 2 CRITICAL quedan rojos contra una tabla inexistente entre
+> dos commits — el mismo estado transitorio que la Decisión 4 existe para evitar. `level_area_access`
+> ya existe desde PR2a, así que el reapuntado no tiene por qué esperar al drop.
+| 3.1 | `retrieval_adapter.py:49`: `project_id = :pid` → `collection_id = ANY(:cids)` | 3 | `test_semantic_search_filters_by_collection_set`, `test_semantic_search_returns_empty_for_empty_scope` (integración) | testcontainer pgvector | Una constante SQL |
+| 3.2 | `opensearch_adapter.py:385-387`: aprender `terms` para listas **y rechazar** filtro de colección ausente o `None` | 3 | `test_opensearch_rejects_missing_collection_filter` (unit, **RED primero**) | OpenSearch de test | Un método |
+| 3.3 | `retriever.py:7,80-83`: el invariante "EXACTLY {org_id, project_id}" pasa a conjunto; **mismo** scope a las dos ramas | 3 | `test_retriever_passes_same_scope_to_both_searches` (unit) | Grafo RAG con mocks | Un nodo |
+| 3.4 | `require_scope()` + guardrail generalizado a **tres** (D6) + edición del docstring `rbac.py:284-286` | 3 | `test_no_protected_endpoint_allows_optional_project_id` (existente, **no se relaja**) + `test_query_on_unauthorized_area_is_forbidden` | Suite de routers | `rbac.py` |
+| 3.5 | Modo General: `scope_kind`/`area_id` persistidos; sale el `SELECT 1` de `query.py:283-287` | 3 | `test_general_scope_applies_per_area_sensitivity`, `test_general_with_empty_scope_returns_zero_chunks_not_500` (integración) | `POST /query` en General | `query.py` |
+| 3.6 | Reescritura de los 3 escenarios imposibles de `semantic-retrieval` (consecuencia de D1) | 3 | `test_semantic_search_sensitivity_set_changes_returned_chunks` reescrito sobre 3 colecciones | N/A — spec | Archivos de spec |
+| 4.1–4.4 | Proyectos personales: CRUD, pin, orden en el payload, gating por `crear_proyectos` | 4 | `test_deleting_project_preserves_its_conversations`, `test_project_list_exposes_the_ordering_field`, `test_create_project_forbidden_when_permission_is_off`, `sidebar lists only pinned projects` | `POST/DELETE /projects` | Router + tabla |
+| 5.1–5.4 | Compartir: coincidencia exacta, buscador server-side, snapshot, gating | 5 | `test_share_rejected_for_same_area_different_level`, `test_share_recipient_search_filters_server_side`, `test_snapshot_does_not_grant_new_retrieval_access`, `test_share_forbidden_when_permission_is_off` | `POST /conversations/{id}/share` | Router + tabla |
+| 6a–6d | Una pantalla por PR (6c bloqueada por diseño) | 6a–6d | Los escenarios vitest de cada capability | `npm run test` en `apps/frontend` | Un árbol de componentes |
+
+### Nota para 2b.3 — cómo se comprueba que un test reapuntado sigue probando lo mismo
+
+Los 2 CRITICAL prueban que Postgres **rechaza** un `INSERT` que cruza de organización. Un test así
+tiene un modo de falla propio y silencioso: después de reapuntarlo, el `INSERT` puede ser rechazado
+por **otro** motivo y el test queda verde probando otra cosa. `level_area_access` es fértil para eso
+—tiene `level_area_access_subject_shape`, `sensitivity NOT NULL` con su `CHECK`, dos índices únicos
+parciales y **dos** FKs compuestas (`design.md:174-189`)— así que hay al menos cinco maneras de que
+un `INSERT` mal armado falle sin tocar nunca el eje de organización. Este repo ya midió **cinco
+tests que pasaban por una razón distinta a su nombre**; "no lanza" y "lanza por lo que yo creo" son
+afirmaciones diferentes.
+
+Tres comprobaciones, y las tres son necesarias:
+
+1. **Control positivo y negativo que difieren en UN solo campo.** La fila válida —misma forma, mismo
+   `subject_kind`, misma `sensitivity`— con un `area_id` de la **misma** org MUST insertar bien; la
+   idéntica con un `area_id` de **otra** org MUST ser rechazada. Si el positivo también falla, el
+   rechazo no lo causa el cruce de org: lo causa la forma de la fila, y el test no prueba nada.
+2. **Aserción sobre el NOMBRE de la constraint, no sobre "hubo excepción".** El error de Postgres
+   expone el `constraint_name`; el test MUST aseverar que es la FK compuesta
+   `(area_id, org_id) → areas(id, org_id)`, y no `level_area_access_subject_shape` ni un único
+   parcial. Sin esto, la comprobación 1 se puede satisfacer por casualidad.
+3. **Mutación, al final y contra el código que se embarca**: relajar la FK compuesta a una FK simple
+   sobre `area_id` en la migración. **Los dos tests MUST ponerse rojos.** Si sobreviven, el
+   reapuntado perdió la propiedad y el `REMOVED` de 2b.2 borró una guarda sin reemplazo real —
+   exactamente lo que ADR-040 Enmienda 1 pto. 2 prohíbe. Revertir la mutación con `cp` desde un
+   backup **re-tomado inmediatamente antes** de esta ronda, verificando por hash antes y después.
+
+---
+
+## Paralelización
+
+```
+PR1 ─> PR2a ─> PR2b ─> PR3 ─┬─> PR4 ──┐
+                            └─> PR5 ──┼─> PR6a ∥ PR6b ∥ PR6d
+                                      └─> PR6c (BLOQUEADA: sin diseño)
+```
+
+- **Un solo escritor de PR1 a PR3.** El eje de sensibilidad y el modo General convergen en las
+  mismas líneas (`retrieval_adapter.py:49`, `retriever.py:80-83`, `rbac.py:248-261`): son un
+  escritor, no dos (`proposal.md:81-83`). Partirlos produce conflictos en las líneas críticas.
+- **PR4 y PR5 sí son paralelos entre sí**: dependen del contrato de PR2a, no uno del otro. Ninguno
+  necesita PR3 — pueden arrancar apenas PR2b mergea.
+- **PR6a/b/d paralelos**; 6c espera diseño.
+
+---
+
+## Fases de ejecución
+
+### Fase 0 — Decisiones (sin código)
+
+- [x] 0.1 ~~Confirmar la Decisión 4 (D8: destino de `role_grants` y de los 2 CRITICAL)~~ — **CERRADA
+      el 2026-09-03**: doble reapuntado. PR1 ya no está bloqueado.
+- [ ] 0.2 Confirmar la Decisión 5 (renombre de la ruta `/projects/{id}/sources`) — bloquea PR4
+- [ ] 0.3 Elevar al cliente la Decisión 2 (`/documents/generate`, `/validate/test-case`)
+- [ ] 0.4 Elegir chain strategy (recomendado: stacked a `dev`)
+- [ ] 0.5 Verificar por ejecución que no hay datos productivos (`openspec/config.yaml:14`, no verificado)
+
+### Fase 1 — PR1: rename (unidades 1.1–1.5)
+### Fase 2 — PR2a: modelo de acceso (unidades 2a.1–2a.6)
+### Fase 3 — PR2b: corte de autorización (unidades 2b.1–2b.6)
+### Fase 4 — PR3: eje de sensibilidad + General (unidades 3.1–3.6)
+### Fase 5 — PR4 ∥ PR5 (unidades 4.1–4.4, 5.1–5.4)
+### Fase 6 — PR6a–6d (una pantalla por slice)
+
+### Fase 7 — Gates, por PR
+
+- [ ] 7.1 Suite completa **una vez** por PR, con `--no-cov` en local (el coverage cuesta 2,4× y no
+      es gate; el número lo produce CI). Backend partido por lista ordenada de archivos: los dos
+      `*_memory_ceiling.py` se corren aparte.
+- [ ] 7.2 Gates estáticos verbatim del CI: `ruff check`, `ruff format --check`, mypy,
+      `lint-imports`, lint del frontend. Ninguno se saltea.
+- [ ] 7.3 **Mutación al final, contra el código que se embarca**, en las tres fronteras de
+      seguridad: `ANY(:cids)` en `retrieval_adapter.py` (quitarlo debe matar un test); `terms` →
+      `term` del primer id en `opensearch_adapter.py`; el mínimo de Admin en el resolver.
+      Re-tomar el backup por hash antes de cada ronda y verificar por hash tras revertir.
+- [ ] 7.4 Grep de cada nombre de test citado en los specs tocados contra el código, clasificando
+      archivos y fixtures antes de reportar un número.
