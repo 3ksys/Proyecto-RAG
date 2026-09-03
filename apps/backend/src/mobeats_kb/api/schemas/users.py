@@ -55,7 +55,7 @@ la fila sin un segundo request.
 
 from __future__ import annotations
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 
 class UserSubjectOut(BaseModel):
@@ -238,6 +238,50 @@ class CreateUserRequest(SubjectAssignmentMixin):
                     f"remove: {', '.join(sorted(named))}"
                 )
             return self
+        self._validate_member_subject_shape()
+        return self
+
+
+class AssignUserSubjectRequest(SubjectAssignmentMixin):
+    """Body for ``PATCH /users/{user_id}`` — asignar sujeto a una fila existente.
+
+    Hereda la forma del sujeto del mixin, asi que la regla del par y la de la
+    Sub-area son LITERALMENTE las mismas que las del alta. No es una comodidad:
+    los dos endpoints producen el MISMO estado en la MISMA tabla, y dos copias
+    del predicado divergirian — la forma de la divergencia seria que la
+    asignacion aceptara una fila que el alta declara imposible.
+
+    ``extra="forbid"`` Y NO EL DEFAULT DE PYDANTIC
+    -----------------------------------------------
+    El default DESCARTA los campos desconocidos en silencio. Aca eso significa
+    que un cuerpo con ``is_admin: true`` recibiria 200 y el servidor no habria
+    convertido a nadie en administrador: el cliente cree haber cambiado el tipo
+    de sujeto y no cambio nada. Con ``forbid`` es 422, que es la verdad. Misma
+    razon por la que la rama de administrador del alta RECHAZA Area/Nivel en vez
+    de ignorarlos.
+
+    POR QUE NO HAY UN CAMPO ``is_admin`` NI UN CAMPO ``status``
+    -----------------------------------------------------------
+    Admin y Miembro son tipos de sujeto MUTUAMENTE EXCLUYENTES (§3), y el CHECK
+    ``NOT (is_admin AND level_id IS NOT NULL)`` lo sostiene en la base. Ofrecer
+    el cambio de tipo por esta via obligaria a limpiar el eje que sale
+    (``level_id``/``subarea_id`` al volverse Admin) y ese "limpiar" es
+    exactamente el tipo de escritura correlacionada que se olvida. Este endpoint
+    hace UNA cosa: el sujeto de Miembro. El cambio de tipo, si hace falta,
+    necesita su propia decision y su propio requirement.
+
+    ``status`` tampoco: activar es del primer login (D6, la constraint
+    ``users_active_requires_idp_subject``), no de la pantalla de gestion.
+
+    TODOS LOS CAMPOS SON OPCIONALES Y EL CUERPO VACIO ES SIGNIFICATIVO: ``{}``
+    RETIRA el sujeto. Es la rama "o ninguno" del par, y hace falta — sin ella
+    una asignacion equivocada no se revierte por API.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    @model_validator(mode="after")
+    def _subject_shape(self) -> AssignUserSubjectRequest:
         self._validate_member_subject_shape()
         return self
 

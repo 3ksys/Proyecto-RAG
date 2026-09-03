@@ -806,6 +806,307 @@ def test_post_users_duplicate_email_returns_409_not_500() -> None:
 
 
 # ---------------------------------------------------------------------------
+# PATCH /users/{user_id} — asignar sujeto a una fila que YA existe
+#
+# POR QUE ESTE ENDPOINT ES LO QUE DESBLOQUEA LA PANTALLA DE USUARIOS
+# -------------------------------------------------------------------
+# `POST /users` solo crea filas NUEVAS. Un usuario auto-aprovisionado —el estado
+# normal del alta self-service, y ahora tambien el del alta sin sujeto— existe
+# sin acceso y NO tenia ninguna via de asignacion: el router declaraba tres
+# rutas y ninguna escribia el sujeto de una fila existente. Sin esto, "sin
+# sujeto" es un estado del que no se sale por API, con pantalla o sin ella.
+# ---------------------------------------------------------------------------
+
+
+def _target_user_row(**overrides: Any) -> _Row:
+    """La fila de ``_SELECT_USER_SQL``: identidad + tipo de sujeto del objetivo."""
+    fields: dict[str, Any] = {
+        "id": _USER_A_ID,
+        "email": "existing.person@example.com",
+        "display_name": "Existing Person",
+        "status": "active",
+        "is_admin": False,
+    }
+    fields.update(overrides)
+    return _Row(**fields)
+
+
+def _assignment_body(**overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "area_id": _AREA_ID,
+        "subarea_id": _SUBAREA_ID,
+        "level_id": _LEVEL_ID,
+    }
+    body.update(overrides)
+    return body
+
+
+def test_patch_users_without_the_assignment_permission_returns_403() -> None:
+    """El permiso que gatea la asignacion es ``asignar_area_subarea_nivel``.
+
+    El sujeto del llamante ES Admin y SI tiene la gestion de usuarios: el unico
+    eje que falla es la clave de asignacion. Con un llamante que no fuera Admin,
+    el 403 llegaria por la disyuncion de sujetos y este test seria verde sin
+    probar el permiso que dice probar.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True, admin_permissions=(_MANAGE_USERS,))
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.patch(f"/users/{_USER_A_ID}", json=_assignment_body(), headers=_BEARER)
+        assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    finally:
+        _cleanup()
+
+
+def test_patch_users_assigns_the_area_and_level_pair_to_an_existing_user() -> None:
+    """El caso que desbloquea a un usuario sin sujeto -> 200 con el sujeto resuelto.
+
+    La respuesta tiene la MISMA forma que una fila de ``GET /users``
+    (``UserManagementItem``): un cliente que acaba de asignar y otro que lista
+    leen la misma estructura, asi que la pantalla no necesita un segundo
+    request ni una segunda forma que pueda divergir.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        # 1) el SELECT del objetivo, 2) la coherencia del sujeto, 3) el UPDATE.
+        spy = _SpyConnection([[_target_user_row()], [_coherence_row()], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.patch(f"/users/{_USER_A_ID}", json=_assignment_body(), headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        body = resp.json()
+        assert body["id"] == _USER_A_ID
+        assert body["email"] == "existing.person@example.com"
+        assert body["status"] == "active", (
+            "la asignacion de sujeto MUST NOT tocar el `status`: activar es del "
+            "primer login (D6), no de esta via"
+        )
+        assert body["subject"] == {
+            "is_admin": False,
+            "area_id": _AREA_ID,
+            "area_name": "Tecnologia",
+            "subarea_id": _SUBAREA_ID,
+            "subarea_name": "Plataforma",
+            "level_id": _LEVEL_ID,
+            "level_number": 2,
+            "level_alias": "Jefatura",
+        }
+
+        update_sql, params = next(
+            (sql, prm) for sql, prm in spy.executions if "UPDATE users" in sql
+        )
+        assert params["level_id"] == _LEVEL_ID
+        assert params["subarea_id"] == _SUBAREA_ID
+        assert params["id"] == _USER_A_ID
+        assert "is_admin" not in update_sql, (
+            "el tipo de sujeto MUST NOT cambiar por esta via: Admin y Miembro son "
+            "mutuamente excluyentes (`NOT (is_admin AND level_id IS NOT NULL)`), y "
+            f"la exclusion se sostiene por CONSTRUCCION -- got: {update_sql!r}"
+        )
+        assert "status" not in update_sql
+    finally:
+        _cleanup()
+
+
+def test_patch_users_clears_the_subject_when_the_body_carries_no_ids() -> None:
+    """El cuerpo vacio RETIRA el sujeto -> 200 con el sujeto vacio.
+
+    Es la rama "o ninguno" del par, y hace falta: sin ella, una asignacion
+    equivocada no se puede revertir por API. Se asevera que la verificacion de
+    coherencia NO corre —no hay nada que verificar— y que el UPDATE manda los
+    dos ids en ``None`` en vez de saltearse.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[_target_user_row()], []])  # SELECT + UPDATE
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.patch(f"/users/{_USER_A_ID}", json={}, headers=_BEARER)
+        assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
+        assert resp.json()["subject"] == {
+            "is_admin": False,
+            "area_id": None,
+            "area_name": None,
+            "subarea_id": None,
+            "subarea_name": None,
+            "level_id": None,
+            "level_number": None,
+            "level_alias": None,
+        }
+        assert not [sql for sql, _ in spy.executions if "FROM area_levels" in sql]
+        _sql, params = next((sql, prm) for sql, prm in spy.executions if "UPDATE users" in sql)
+        assert params["level_id"] is None
+        assert params["subarea_id"] is None
+    finally:
+        _cleanup()
+
+
+def test_patch_users_unknown_user_returns_404_without_writing() -> None:
+    """El objetivo no existe (o no es visible bajo RLS) -> 404 y ningun UPDATE.
+
+    404 y no 422: aca lo que no existe es el RECURSO de la URL, no el cuerpo.
+    Y "no visible bajo RLS" cae en el mismo 404 a proposito: distinguirlo seria
+    un oraculo de existencia cross-tenant.
+
+    LA ASERCION DE NO-VACUIDAD NO ES DECORATIVA. Este test PASABA con la ruta
+    todavia inexistente: Starlette responde 404 cuando NINGUNA ruta matchea, asi
+    que "404" es indistinguible de "el endpoint no existe" -- otra instancia de
+    la clase "un test que pasa por una razon distinta a su nombre". Aseverar que
+    el SELECT del objetivo SI se ejecuto es lo que ata el 404 al handler.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[]])  # el SELECT del objetivo no devuelve nada
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.patch(f"/users/{_USER_B_ID}", json=_assignment_body(), headers=_BEARER)
+        assert resp.status_code == 404, f"Expected 404, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+        assert [sql for sql, _ in spy.executions if "FROM users" in sql], (
+            "el 404 MUST venir del handler y no de la ausencia de la ruta: sin "
+            "esta asercion el test es verde con el endpoint sin implementar"
+        )
+        assert not [sql for sql, _ in spy.executions if "UPDATE users" in sql]
+    finally:
+        _cleanup()
+
+
+def test_patch_users_rejects_an_area_without_its_level() -> None:
+    """La MISMA coherencia del alta, en la asignacion: par incompleto -> 422.
+
+    UN eje (no lleva Sub-area, que es opcional). Si el alta y la asignacion no
+    compartieran el predicado, la divergencia seria que la asignacion aceptara
+    una fila que el alta declara imposible.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.patch(
+            f"/users/{_USER_A_ID}",
+            json=_assignment_body(subarea_id=None, level_id=None),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert "missing: level_id" in resp.json()["detail"], (
+            f"el 422 MUST nombrar el campo que falta, got: {resp.json()['detail']!r}"
+        )
+    finally:
+        _cleanup()
+
+
+def test_patch_users_rejects_a_level_without_its_area() -> None:
+    """El eje espejo del anterior, por la misma razon que en el alta."""
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.patch(
+            f"/users/{_USER_A_ID}",
+            json=_assignment_body(subarea_id=None, area_id=None),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert "missing: area_id" in resp.json()["detail"], (
+            f"el 422 MUST nombrar el campo que falta, got: {resp.json()['detail']!r}"
+        )
+    finally:
+        _cleanup()
+
+
+def test_patch_users_rejects_a_subarea_from_another_area() -> None:
+    """La coherencia cross-area que NINGUNA constraint cubre, tambien en el PATCH.
+
+    ``area_levels`` y ``subareas`` apuntan a ``areas`` por SEPARADO, asi que un
+    Nivel de Tecnologia con una Sub-area de Marketing pasa las dos FKs
+    compuestas. PR2b puso esta verificacion en el alta; la asignacion la
+    necesita IGUAL, porque el estado que produce es identico.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        foreign_area = str(uuid.uuid4())
+        spy = _SpyConnection(
+            [
+                [_target_user_row()],
+                [_coherence_row(subarea_area_id=foreign_area, subarea_name="Otra")],
+            ]
+        )
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.patch(f"/users/{_USER_A_ID}", json=_assignment_body(), headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert not [sql for sql, _ in spy.executions if "UPDATE users" in sql], (
+            "la verificacion corre ANTES del UPDATE: no se escribe nada"
+        )
+    finally:
+        _cleanup()
+
+
+def test_patch_users_refuses_to_assign_a_subject_to_an_administrator() -> None:
+    """El objetivo es un Admin -> 422 y ningun UPDATE.
+
+    Admin y Miembro son tipos de sujeto MUTUAMENTE EXCLUYENTES, y el CHECK
+    ``NOT (is_admin AND level_id IS NOT NULL)`` esta en la base: asignarle un
+    Nivel a un Admin seria una violacion de constraint, o sea un 500 por algo
+    que se puede ver antes. Se responde 422 con la causa, y el cambio de TIPO no
+    se ofrece por esta via -- el cuerpo no tiene un campo para pedirlo.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[_target_user_row(is_admin=True)]])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.patch(f"/users/{_USER_A_ID}", json=_assignment_body(), headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert not [sql for sql, _ in spy.executions if "UPDATE users" in sql]
+    finally:
+        _cleanup()
+
+
+def test_patch_users_rejects_a_body_that_tries_to_change_the_subject_type() -> None:
+    """Un cuerpo con ``is_admin`` -> 422, no ignorado en silencio.
+
+    El modelo de la asignacion declara ``extra="forbid"`` justamente para esto.
+    El default de Pydantic es DESCARTAR el campo desconocido, y descartarlo
+    dejaria al cliente creyendo que convirtio a alguien en administrador cuando
+    el servidor no hizo nada: la peor de las dos respuestas. Es la misma razon
+    por la que la rama de administrador del alta rechaza Area/Nivel en vez de
+    ignorarlos.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[_target_user_row()], []])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.patch(
+            f"/users/{_USER_A_ID}",
+            json={**_assignment_body(), "is_admin": True},
+            headers=_BEARER,
+        )
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert not [sql for sql, _ in spy.executions if "UPDATE users" in sql]
+    finally:
+        _cleanup()
+
+
+# ---------------------------------------------------------------------------
 # GET /users/directory — recipient picker, authenticated only (R10)
 # ---------------------------------------------------------------------------
 

@@ -1,8 +1,18 @@
-"""Router for the three ``/users`` routes (design §7 S3/S3b, spec api-endpoints).
+"""Router for the four ``/users`` routes (design §7 S3/S3b, spec api-endpoints).
 
-    GET  /users            — admin management listing (require_org(ADMIN))
-    POST /users             — create a pending user + grant (require_org(ADMIN))
-    GET  /users/directory   — recipient picker (authenticated only, R10)
+    GET   /users              — admin management listing (require_org)
+    POST  /users              — create a pending user with its subject (require_org)
+    PATCH /users/{user_id}    — assign/clear the subject of an existing row (require_org)
+    GET   /users/directory    — recipient picker (authenticated only, R10)
+
+``PATCH`` GATEA CON OTRO PERMISO QUE ``POST``, Y NO ES UN DESCUIDO
+------------------------------------------------------------------
+``POST``/``GET`` exigen ``crear_editar_desactivar_usuarios``; ``PATCH`` exige
+``asignar_area_subarea_nivel``. Son dos de los 6 permisos de administracion del
+catalogo (``domain/value_objects/access.py``) y el requerimiento los enumera por
+separado: dar de alta a alguien y decidir a que Area y Nivel accede son dos
+decisiones distintas, y colapsarlas en un permiso volveria imposible conceder
+una sin la otra.
 
 TWO SURFACES, TWO AUTHORIZATION LEVELS — MECHANICAL SEPARATION, NOT A SHARED
 PARAMETER (design §7 S3b)
@@ -48,6 +58,7 @@ from mobeats_kb.api.dependencies.rbac import require_org
 from mobeats_kb.api.middleware.auth import get_current_claims
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.users import (
+    AssignUserSubjectRequest,
     CreateUserRequest,
     CreateUserResponse,
     ListUsersDirectoryResponse,
@@ -156,6 +167,29 @@ _INSERT_USER_SQL = text(
 # es fragil de una manera silenciosa"). Sigue siendo correcto y sigue aplicando
 # a `level_area_access.granted_by`, pero esa columna la escribe la semilla y la
 # pantalla de configuracion de accesos (2b.6 / UC-R2), no este endpoint.
+# El objetivo del PATCH: identidad + TIPO de sujeto.
+#
+# `is_admin` viaja aunque el endpoint no lo escriba nunca, porque es lo que
+# decide si el cuerpo es aplicable: asignarle un Nivel a un Admin viola
+# `users_subject_shape` en la base, o sea un 500 por algo que se puede ver
+# antes. Los otros tres campos son para poder devolver la fila completa con la
+# MISMA forma que `GET /users` sin un segundo request.
+#
+# RLS hace el trabajo del `WHERE org_id`: sin la GUC del tenant la consulta
+# devuelve 0 filas, que es el mismo 404 que un id inexistente — y eso es
+# deliberado, porque distinguirlos seria un oraculo de existencia cross-tenant.
+_SELECT_USER_SQL = text(
+    "SELECT id, email, display_name, status, is_admin FROM users WHERE id = :id"
+)
+# La escritura nombra EXACTAMENTE las dos columnas del sujeto de Miembro.
+#
+# NO nombra `is_admin` ni `status`, y esa ausencia es la garantia: el tipo de
+# sujeto no puede cambiar por esta via ni por accidente, porque no hay ninguna
+# ruta de codigo que lo escriba. Un `UPDATE ... SET is_admin = :is_admin` con un
+# default hubiera sido un cambio de tipo silencioso a un `None` de distancia.
+_UPDATE_USER_SUBJECT_SQL = text(
+    "UPDATE users SET level_id = :level_id, subarea_id = :subarea_id WHERE id = :id"
+)
 _DIRECTORY_SQL = text(
     "SELECT id, display_name, email FROM users WHERE status = 'active' ORDER BY display_name"
 )
@@ -412,14 +446,6 @@ async def _verified_subject(
     if str(row.level_area_id) != area_id:
         raise HTTPException(422, detail="the level must belong to the declared area")
     if subarea_id is not None:
-        if row.subarea_area_id is None:
-            # Pedida y no encontrada. Sin esta rama el id inventado seguiria al
-            # INSERT/UPDATE y saldria como violacion de FK: un 500 por un cuerpo
-            # malo. NO se compara `str(row.subarea_area_id)` contra el area,
-            # porque `str(None)` es `"None"` — una cadena que "casualmente" no
-            # matchea y produce el 422 correcto por la razon equivocada, tapando
-            # este eje.
-            raise HTTPException(422, detail="unknown subarea")
         if str(row.subarea_area_id) != area_id:
             raise HTTPException(422, detail="the subarea must belong to the declared area")
     return UserSubjectOut(
@@ -431,6 +457,105 @@ async def _verified_subject(
         level_id=level_id,
         level_number=int(row.level_number),
         level_alias=_as_str(row.level_alias),
+    )
+
+
+@router.patch(
+    "/users/{user_id}",
+    response_model=UserManagementItem,
+    summary="Assign or clear the Area+Level (and optional Subarea) of an existing user",
+    tags=["users"],
+    responses={
+        **_AUTH_RESPONSES,
+        404: {"model": ProblemDetail, "description": "No such user for this organization"},
+        422: {
+            "model": ProblemDetail,
+            "description": (
+                "Invalid body: an incomplete (area, level) pair, a subarea without "
+                "that pair, a level/subarea that does not belong to the declared "
+                "area, an unknown id, or a target that is an administrator"
+            ),
+        },
+    },
+)
+async def assign_user_subject(
+    user_id: str,
+    body: AssignUserSubjectRequest,
+    claims: Claims = Depends(require_org("asignar_area_subarea_nivel")),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> UserManagementItem:
+    """spec api-endpoints §patch-users-asigna-el-sujeto-de-un-usuario-existente.
+
+    LO QUE ESTE ENDPOINT DESBLOQUEA
+    --------------------------------
+    ``POST /users`` solo crea filas NUEVAS. Un usuario auto-aprovisionado queda
+    sin Area, sin Nivel y sin marca de administrador (PR2a cerro su fail-open),
+    y desde que el sujeto del alta es OPCIONAL ese estado es tambien el de un
+    usuario creado a mano. Sin esta ruta, "sin sujeto" es un estado del que NO
+    SE SALE por API: la fila existe, no tiene ningun acceso, y ninguna pantalla
+    podia cambiarlo porque no habia endpoint que escribiera el sujeto de una
+    fila existente.
+
+    EL ORDEN DE LAS TRES VERIFICACIONES, Y POR QUE ES ESE
+    ------------------------------------------------------
+    1. **Existe el objetivo?** 404 primero: un PATCH a un usuario que no existe
+       es 404 sea el cuerpo valido o no. Lo que falta es el recurso de la URL.
+    2. **Es un Admin?** 422 antes de tocar la base: Admin y Miembro son tipos
+       mutuamente excluyentes, y el UPDATE violaria ``users_subject_shape``
+       — un 500 por algo visible de antemano.
+    3. **Es coherente el sujeto?** La MISMA funcion que el alta
+       (``_verified_subject``), porque es la misma propiedad: el Nivel y la
+       Sub-area tienen que ser de la Area declarada, y ninguna constraint lo
+       cubre (``area_levels`` y ``subareas`` apuntan a ``areas`` por separado).
+
+    La forma del cuerpo —par completo o ninguno, Sub-area opcional pero nunca
+    sola— la valida ``AssignUserSubjectRequest``, que hereda el predicado del
+    alta en vez de repetirlo.
+
+    Devuelve ``UserManagementItem``, la MISMA forma que una fila de
+    ``GET /users``: la pantalla que acaba de asignar y la que lista leen la
+    misma estructura, asi que no hay dos formas del mismo hecho que puedan
+    divergir.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+
+        target = (await conn.execute(_SELECT_USER_SQL, {"id": user_id})).first()
+        if target is None:
+            # Inexistente o invisible bajo RLS: el mismo 404 a proposito.
+            raise HTTPException(404, detail="No such user.")
+        if bool(target.is_admin):
+            raise HTTPException(
+                422,
+                detail=(
+                    "this user is an administrator; an administrator takes no "
+                    "area, subarea or level"
+                ),
+            )
+
+        subject = (
+            UserSubjectOut(is_admin=False)
+            if body.level_id is None
+            else await _verified_subject(
+                conn,
+                area_id=body.area_id,
+                subarea_id=body.subarea_id,
+                level_id=body.level_id,
+            )
+        )
+
+        await conn.execute(
+            _UPDATE_USER_SUBJECT_SQL,
+            {"id": user_id, "level_id": body.level_id, "subarea_id": body.subarea_id},
+        )
+
+    return UserManagementItem(
+        id=str(target.id),
+        email=str(target.email),
+        display_name=str(target.display_name),
+        status=str(target.status),
+        subject=subject,
     )
 
 
