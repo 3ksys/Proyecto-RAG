@@ -1015,3 +1015,166 @@ Guards transversales del frontend, los cinco: `token-ledger`, `token-contrast`,
 | P2 | `Claims.project_ids`/`Claims.roles` siguen en el dataclass (backend y frontend), como passthrough del token | Retirarlas son ~29 archivos y ~49 sitios de construcción de puro churn mecánico que enterraría el cambio de autorización. Lo que impide que alguien vuelva a autorizar con ellas NO es un comentario: es `test_no_production_module_authorizes_on_claims_project_ids` | Unidad propia de limpieza |
 | P3 | El endpoint de permisos de Admin (UC-R2b) y su rechazo 400 | Ninguna unidad de PR2b lo asigna; crearlo sería inventar capability. El docstring falso YA está corregido | La unidad que implemente UC-R2b |
 | P4 | Los 3 endpoints del hueco quedan Admin-only, **reversible** | Decisión del orquestador con medición (cero llamadores de producto). Si el cliente los quiere abiertos a Miembros, es un permiso más y un grant | Decisión de producto |
+
+---
+
+## PR3 — eje de sensibilidad en el retrieval (unidades N1, 3.1, 3.2, 3.3, 3.6) — PARCIAL
+
+Rama `feat/areas-niveles-proyectos-mvp1-pr3`. Cuatro unidades del brief cerradas mas la decision
+N1; **3.4 y 3.5 quedan BLOQUEADAS** con la razon probada por ejecucion.
+
+Commits: `b765e9a` (N1, el rename del eje de contenido), `c33cd4e` (3.1+3.2+3.3, el scope pasa a
+conjunto en las dos ramas), `daec498` (3.6, los escenarios imposibles), `1089c7b` (tasks + dos
+MUSTs colgados preexistentes).
+
+### La premisa del brief no se sostiene, y cambia la urgencia (no el trabajo)
+
+El brief decia que hoy *"cualquier rol lee todos los chunks de la coleccion"* y que los grants
+P/R/C *"no llegan a ninguna consulta"*. **Verificado contra el codigo: es falso desde PR2b.**
+`rbac.authorize` rechaza si la coleccion pedida no esta en `AccessProfile.collection_ids`
+(`rbac.py:205`, `_require_collection_in_set`), y ese conjunto lo construye `resolve_access`
+quedandose **solo** con las colecciones cuya sensibilidad el sujeto tiene concedida en esa area
+(`access_resolution.py:129-133`). Una coleccion **es** una carpeta de sensibilidad, asi que leer
+todos los chunks de una coleccion autorizada es exactamente lo correcto bajo este modelo.
+
+La redaccion venia del lado del **spec** de D1, donde la sensibilidad era una columna de `chunks`;
+con esa representacion si habria fuga. Con la del **design**, no. Entonces PR3 es un corte de
+**capacidad y endurecimiento**: habilita el conjunto de mas de un elemento (un area = 3 carpetas, y
+General) y cierra el fail-open de la rama lexica, que hoy no esta explotado porque `filters`
+siempre viaja poblado, pero esta a un refactor de distancia.
+
+### TDD Cycle Evidence
+
+| Unidad | RED | GREEN | REFACTOR |
+|---|---|---|---|
+| N1 | `test_chunks_and_sources_name_the_collection_axis_collection_id` + `test_composite_fks_survive_rename` fallan contra el esquema viejo: `Expected 'FOREIGN KEY (collection_id, org_id)...', got 'FOREIGN KEY (project_id, org_id)...'` (55 s, testcontainer real) | Migracion `20260903_0004_d7e8f9a0b1c2` + 23 sitios de SQL en `src/` y 41 en `tests/`. `28 passed` en `test_rls_multitenancy.py` | Nota de precedente de nombres en los dos docstrings de repositorio |
+| 3.1 | `test_semantic_search_signature_matches_design` y `test_retrieval_port_scope_is_not_a_scalar_collection_id` fallan: `assert 'project_id' not in mappingproxy(...)` | `ANY(CAST(:cids AS uuid[]))` + `Sequence[str]`. `14 passed` en `test_pgvector_retrieval.py` | `_uuid_scope` extraida, con el gotcha de asyncpg documentado en su docstring |
+| 3.2 | `ImportError: cannot import name 'COLLECTION_FILTER_FIELD'` — el archivo de test no colecta | `terms`/`term` por tipo de valor + rechazo + verificacion del mapping. `7 passed` unit, `12 passed` integracion | La constante se movio a `ports/search_port.py` (contrato de `lint-imports`), con el precedente de `DEFAULT_INDEX` |
+| 3.3 | 20 tests de `tests/unit/rag/` fallan al leer `state["collection_ids"]` inexistente | El scope se lee UNA vez y va a las dos ramas; `RAGState.project_id` borrado. `108 passed` | `test_retriever_passes_the_same_scope_to_both_searches` agregado: compara las ramas entre si, no contra un literal |
+| 3.6 | N/A — spec | 4 escenarios reescritos, 3 tests fantasma retirados nombrados, 1 requirement nuevo | 2 escenarios ganan la condicion que les faltaba para poder fallar |
+
+### Work Unit Evidence
+
+| Evidencia | Valor |
+|---|---|
+| Comando dirigido y resultado exacto | `KB_REQUIRE_INTEGRATION=1 TESTCONTAINERS_RYUK_DISABLED=true uv run pytest tests/unit tests/integration/{test_api_endpoints,test_b3_e2e,test_delete_source_endpoint,test_ingest_delete_race}.py --no-cov -q` -> **1533 passed** tras las correcciones (los 27 fallos intermedios eran los tests que construian el estado del grafo con `project_id`). Modulos de integracion tocados, re-corridos aparte: `test_rls_multitenancy` 28, `test_pgvector_retrieval` 14, `test_opensearch_adapter` 12, `chunks/sources/list_sources/vector/reingestion/delete_source` 82, `ingestion_pipeline+b3_e2e` 25, `query/validate/query_persists_turn` 46 |
+| Harness runtime y resultado exacto | testcontainer Postgres 16 (pgvector) con `alembic upgrade head` real, y OpenSearch de test para los 12 del adapter. Docker 28.1.1 arriba, `KB_REQUIRE_INTEGRATION=1` en toda corrida, asi que un salteo habria sido un fallo |
+| Frontera de rollback | Cuatro commits revertibles en orden inverso. `b765e9a` es el unico con migracion: revertirlo exige `alembic downgrade c6d7e8f9a0b1`, y es un rename de columna, asi que no hay perdida de datos |
+
+Guards transversales del frontend, los cinco: **43 passed / 5 archivos** — y las cinco rutas se
+verificaron con `ls` ANTES de correr, por el gotcha que este mismo archivo registra mas arriba (un
+set que no matchea se ve igual que uno que corrio). **Cero archivos de `apps/frontend/` cambiados
+en este PR**, asi que ninguno de los cinco podia romperse por este lote; se corren igual porque
+cruzan archivos. `npx tsc --noEmit` limpio.
+
+Gates del backend, los cuatro: `ruff check` **All checks passed**, `ruff format --check` **355
+files already formatted**, `mypy src` **no issues in 166 source files**, `lint-imports` **3 kept,
+0 broken**.
+
+### Mutacion — obligatoria, las dos ramas, al final
+
+Backup por `cp` con rutas ABSOLUTAS, re-tomado inmediatamente antes de cada ronda, hash verificado
+en las dos puntas. Nunca `git checkout --`.
+
+| Rama | Mutacion | Resultado | Clase de evidencia |
+|---|---|---|---|
+| Semantica | borrar `AND collection_id = ANY(CAST(:cids AS uuid[]))` de `_SQL_SEMANTIC_SEARCH` | **6 rojos**, entre ellos `test_semantic_search_filters_by_collection_set` y `test_semantic_search_sensitivity_set_changes_returned_chunks` | **FUERTE**: un chunk de otra coleccion **aparece** (`assert 'ad3d6df0-...' not in {...}`), y el scope vacio devuelve **10 chunks** en vez de 0 |
+| Lexica | reemplazar el rechazo del filtro de coleccion por `if False:` | **3 rojos**: los tres tests de rechazo | **FUERTE**: `Failed: DID NOT RAISE <class 'ValueError'>` — un fallo **distinto** del de la rama semantica |
+
+Reverts verificados por hash: semantica `c55baba971e8b071` -> `fa6cee297bd5838f` -> `c55baba971e8b071`;
+lexica `0c2f1ece059856eb` -> `274a67ba76757400` -> `0c2f1ece059856eb`.
+
+**Un eje por test, y se comprobo que se cumple.** La mutacion lexica **NO** mata
+`test_opensearch_emits_terms_for_a_list_valued_filter` ni `test_opensearch_keeps_term_for_scalar_filters`,
+que es lo correcto: si los matara, no sabria cual de los dos ejes —el rechazo o la traduccion a
+`terms`— probe realmente. Es la clase de falla que PR2b midio (una mutacion que muere en otra
+guarda) evitada por construccion.
+
+### Hallazgos que ninguna unidad pedia
+
+1. **`indices.create(ignore=400)` NO aplica el mapping a un indice existente.** Renombrar el campo
+   indexado a `collection_id` habria dejado un indice viejo sin ese campo, y un `terms` sobre un
+   campo no mapeado matchea **nada**: 0 hits lexicos, sin excepcion, sin log y sin span — el
+   atributo `rag.lexical_degraded` solo se emite si la llamada **lanza**. `ensure_index` ahora
+   verifica el mapping y falla con la remediacion. **Un despliegue existente necesita recrear el
+   indice y reindexar** (`backfill_search_index`): es un paso operativo, declarado aca en vez de
+   descubierto como "BM25 dejo de aportar".
+2. **`RAGState.project_id` quedo muerto y se borro.** Tras 3.3, un grep de `state["project_id"]`
+   sobre `src/` no devuelve nada. Dejarlo habria sido una segunda ortografia del scope —la que
+   nadie filtra— esperando al proximo lector.
+3. **`ruff check` venia ROJO en HEAD**: `conversation_repository.py:20` con E501 (115 > 100), en un
+   archivo que este lote no habia tocado. O sea que el gate estatico de PR2b no cubrio lo que se
+   commiteo. Corregido.
+4. **D6 ya estaba generalizado a TRES, no a dos.** El brief pedia generalizar el guardrail "de dos
+   a tres", pero PR2b ya habia agregado `require_admin_subject()` como tercera factory
+   (`test_require_dependency.py:707`). `require_scope()` seria la **cuarta**, y los sitios que
+   repiten el invariante son cuatro, no dos: el docstring de modulo de `rbac.py:19-29`, el de
+   `require_admin_subject` (`:285-287`), el de `require_org` (`:337-340`) y `api-endpoints`. Queda
+   anotado para cuando 3.4 se desbloquee.
+5. **El escenario imposible de D1 eran CUATRO, no tres.** El cuarto vivia en `hybrid-search-fusion`
+   (`test_lexical_search_applies_sensitivity_filter` sobre *"chunks indexados de col-1 en
+   sensibilidades P, R y C"*) y ninguna unidad lo enumeraba. Sin reescribirlo quedaba un MUST que
+   ningun test podia satisfacer.
+6. **El control de nombres de test citados encontro 2 MUSTs colgados PREEXISTENTES** y tiene un
+   tercer modo de falla propio que hay que nombrar. De 34 citas unicas en los dos deltas, 6 no
+   resuelven, y **no son 6 deudas**: 3 son retiros NOMBRADOS por este mismo PR (el delta dice
+   explicitamente "este test no se crea"), 1 es una cita historica en una nota de Migration, y 2
+   eran deuda real preexistente —`test_semantic_search_rls_org_a_cannot_see_org_b_chunks` (el real
+   es `test_rls_isolates_org_a_from_org_b`) y `test_lint_imports_ports_do_not_import_infrastructure`
+   (no existe ni deberia: un test de pytest no puede aseverar la ausencia de un import mejor que el
+   analizador que corre sobre todo el arbol — la clase de falso positivo "instrumento equivocado")—.
+   Las dos se corrigieron. **Y el control mismo fallo primero**: reporto 34/34 sin resolver porque
+   el `grep` por subprocess devolvio vacio, y un control que no resuelve nada se ve igual que un
+   corpus roto. Se le puso una asercion de no-vacuidad (`len(defined) > 500`).
+7. **Gotcha de asyncpg, medido:** el scope NO puede bindearse como literal de array `'{a,b}'`.
+   asyncpg lee el tipo esperado de `CAST($n AS uuid[])` y lanza `DataError: a sized iterable
+   container expected (got type 'str')`. El literal de pgvector dos lineas mas abajo se ve igual y
+   no lo es — `vector` es un tipo de entrada textual, `uuid[]` no.
+
+### Por que 3.4 y 3.5 NO se entregaron — probado, no deducido
+
+Van juntas: `require_scope()` no tiene ningun consumidor sin 3.5 (una factory de dependencia con
+cero call sites es codigo muerto, justo lo que `commit-guard` marca) y el test que 3.4 pide
+(`test_query_on_unauthorized_area_is_forbidden`) necesita el scope de area en `/query`.
+
+Y 3.5 no se puede entregar como esta especificada. Persistir `scope_kind='general'` deja
+`collection_id IS NULL` —PR1 ya hizo la columna nullable, la migracion esta lista— pero **las OCHO
+sentencias de `conversation_repository.py` identifican la conversacion por `(id, collection_id)`**:
+`find_own` (`:163`), `insert` (`:176`), `touch`, `list_own` (`:262`), `get_turns`, el PATCH del
+titulo, el DELETE y el share.
+
+**Medido contra Postgres con una sonda temporal, no deducido de la semantica de SQL:** con la fila
+en NULL, el predicado del par devuelve **0** filas y el predicado por `id` solo devuelve **1**
+(`PAIRED_PREDICATE=0  BY_ID_ALONE=1`). La sonda se borro despues de correr. Consecuencia exacta:
+una conversacion General se crea y **despues no se puede leer, ni continuar, ni renombrar, ni
+borrar, ni compartir** — 404 para su propio dueno, con los tests de creacion en verde. Es la
+"estructura mentirosa" en su peor forma, la misma clase que ADR-040 rechazo al descartar
+`subareas`.
+
+Arreglarlo es mover el eje de identidad de `(id, collection_id)` a `(id)` bajo la RLS de
+`owner_user_id`. Es defendible —el `id` es UUID PK y la policy ya aisla por persona y por org, asi
+que la clausula de coleccion es defensa en profundidad y no la guarda primaria, como el propio
+docstring del modulo dice (`:74-85`)— pero toca 8 sentencias, 6 firmas del puerto, los 5 endpoints
+de conversaciones (cuyo `require()` resuelve el `project_id` **del path**, asi que cambia su
+guarda), el camino de compartir y los hooks del frontend. **Es su propio PR, de escala Grande, y
+necesita una decision del usuario, no una inferencia mia.**
+
+**Costo de diferirlo: ninguno.** Sin 3.5, `/query` sigue tomando `project_id` y el conjunto
+resuelto es `{project_id}` —una tupla de un elemento que `require()` ya autorizo contra el conjunto
+sensibilidad-resuelto—, asi que nada se relaja. La unidad 3.5 reemplaza **una linea** en cada
+router, y la nota con el razonamiento completo ya esta puesta en los dos call sites
+(`query.py`, `validate.py`) para que quien la implemente no tenga que redescubrirlo.
+
+### Lo que NO se cerro en PR3, con destino
+
+| # | Que | Por que no aca | Cierra en |
+|---|---|---|---|
+| Q1 | **3.4 + 3.5**: `require_scope()`, modo General, el `SELECT 1` de `query.py:283-287` | El eje de identidad de las conversaciones es `(id, collection_id)` en 8 sentencias; con `collection_id IS NULL` la conversacion General es inalcanzable. Probado por ejecucion | Su propio PR, con la decision del usuario sobre mover el eje a `(id)` bajo RLS |
+| Q2 | El listado de conversaciones sigue keyeado por coleccion (`GET /projects/{project_id}/conversations`), mientras `ix_conversations_owner_activity` ya es por PERSONA desde PR1 | El indice y el endpoint ya se contradicen desde PR1, y `conversation-persistence` declara normativo que *"el historial del MVP1 es por persona"*. No lo introduce PR3 y arreglarlo es el mismo PR que Q1 | Junto con Q1 |
+| Q3 | El indice de OpenSearch de un despliegue existente no tiene `collection_id` en su mapping | Recrear el indice y reindexar es un paso OPERATIVO, no de codigo. `ensure_index` ahora falla ruidoso con la remediacion en vez de degradar en silencio | Runbook de despliegue de este PR |
+| Q4 | La 4.a factory de autorizacion (`require_scope`) y los **cuatro** sitios que repiten el invariante del guardrail | Depende de 3.4 | Con 3.4 |
+
+> **`.claude/settings.local.json` esta modificado y NO se commiteo** (queda fuera del alcance del
+> cambio). Es la misma alerta que dejo PR2b: **MUST commitearse aparte o guardarse antes de
+> `review-start`**, porque la mitad trackeada del target se llena con cualquier archivo modificado
+> y el manifest solo cubre los untracked.
