@@ -169,6 +169,43 @@ _CLASSIFIED_COLLECTIONS_SQL = sa.text(
 
 _AREA_NAMES_SQL = sa.text("SELECT id, name FROM areas WHERE org_id = :org")
 
+# ---------------------------------------------------------------------------
+# CERO-ACCESO: tres causas, un solo observable.
+#
+# `area_access` vacio en `/me` lo producen tres situaciones operativamente
+# DISTINTAS, y sin clasificarlas el operador no puede saber cual esta viendo:
+#
+#   `no_subject_assigned`    — el usuario todavia no tiene Area+Nivel. ESPERABLE
+#                              y masivo al principio (UC-R1 asigna el sujeto
+#                              DESPUES de crear la fila), asi que se registra a
+#                              nivel DEBUG: emitirlo como incidente entrenaria
+#                              al operador a ignorar la senal.
+#   `org_not_seeded`         — la organizacion no tiene NI UNA fila de grant:
+#                              `seed_access_matrix.py` no se corrio tras la
+#                              Migracion 2. Nadie tiene acceso, Admins
+#                              incluidos. INCIDENTE.
+#   `subject_row_invisible`  — no hay fila de `users` bajo el GUC de org, o sea
+#                              que la resolucion privilegiada vio la fila y RLS
+#                              no. INCIDENTE.
+#
+# La etiqueta viaja como campo `zero_access_cause` del record, no como subcadena
+# del mensaje: un operador filtra por campo, y la prosa la reescribe cualquiera.
+# ---------------------------------------------------------------------------
+
+ZERO_ACCESS_CAUSES: tuple[str, ...] = (
+    "no_subject_assigned",
+    "org_not_seeded",
+    "subject_row_invisible",
+)
+
+# Solo se consulta cuando el acceso resuelto ES vacio, que es lo que distingue
+# `no_subject_assigned` (org sana) de `org_not_seeded` (org sin sembrar). En el
+# camino con acceso no se paga nada, y en el camino vacio es un EXISTS sobre el
+# indice de org.
+_ORG_HAS_ANY_CONTENT_GRANT_SQL = sa.text(
+    "SELECT EXISTS (SELECT 1 FROM level_area_access WHERE org_id = :org) AS present"
+)
+
 # Self-service auto-provisioning (design D1-D3). `status='active'` directly, never
 # `pending`: the subject was already verified by the crypto layer BEFORE this row
 # exists, so `pending` — which encodes "invited, not yet proven" — does not apply.
@@ -625,7 +662,24 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         if subject is None:
             # RLS ya filtro por org, asi que "no hay fila" aca significa que el
             # usuario no pertenece a la org resuelta. Perfil vacio = sin
-            # acceso, que es la direccion segura.
+            # acceso, que es la direccion segura, y se conserva.
+            #
+            # Lo que NO se conserva es el silencio. La resolucion de identidad ya
+            # encontro la fila con el rol privilegiado; llegar aca y no verla
+            # significa que la fila y el GUC discrepan. Devuelto mudo, este
+            # incidente era indistinguible del usuario nuevo que todavia no tiene
+            # Nivel — el mismo `area_access: []` para dos causas que piden
+            # acciones opuestas.
+            logger.error(
+                "zero-access (%s): no `users` row visible for user_id=%s under "
+                "org_id=%s. The privileged resolution found the row and RLS did "
+                "not, so the access profile is EMPTY for a reason that is NOT "
+                "'this person has no Area+Level yet'.",
+                "subject_row_invisible",
+                user_id,
+                org_id,
+                extra={"zero_access_cause": "subject_row_invisible"},
+            )
             return AccessProfile()
 
         is_admin = bool(subject.is_admin)
@@ -679,6 +733,9 @@ class PostgresIdentityAdapter(IdentityResolverPort):
         level_keys = tuple(r.permission_key for r in permission_rows if r.subject_kind == "level")
         admin_keys = tuple(r.permission_key for r in permission_rows if r.subject_kind == "admin")
 
+        if not resolved.area_sensitivities:
+            await self._report_zero_access(connection, user_id=user_id, org_id=org_id)
+
         return AccessProfile(
             is_admin=is_admin,
             level=level,
@@ -698,6 +755,53 @@ class PostgresIdentityAdapter(IdentityResolverPort):
             platform_permissions=resolve_platform_permissions(granted_keys=level_keys),
             admin_permissions=resolve_admin_permissions(granted_keys=admin_keys, is_admin=is_admin),
             collection_ids=resolved.collection_ids,
+        )
+
+    @staticmethod
+    async def _report_zero_access(
+        connection: AsyncConnection, *, user_id: str, org_id: str
+    ) -> None:
+        """Clasificar y registrar un acceso resuelto VACIO. Nunca lanza.
+
+        Se llama SOLO cuando el acceso resuelto es vacio, asi que el EXISTS no
+        entra en el camino de un usuario con acceso.
+
+        La distincion es la unica razon de este metodo: sin ella, una
+        organizacion a la que nadie le corrio la semilla se ve exactamente igual
+        que doscientas cuentas nuevas esperando que un Admin les asigne un
+        Nivel, y el operador diagnostica una por una en vez de correr un script.
+
+        El caso esperable va a DEBUG a proposito: es masivo al principio, y
+        emitirlo al nivel de un incidente entrena a ignorar la senal — que es
+        como se pierde la unica que importa.
+        """
+        org_is_seeded = bool(
+            (await connection.execute(_ORG_HAS_ANY_CONTENT_GRANT_SQL, {"org": org_id})).scalar_one()
+        )
+
+        if not org_is_seeded:
+            logger.error(
+                "zero-access (%s): org_id=%s has NO rows in `level_area_access` at "
+                "all, so EVERY user of this organisation resolves with no access, "
+                "Admins included. `scripts/seed_access_matrix.py` was most likely "
+                "never run after the MVP1 access-model migration. Symptom on each "
+                "account (user_id=%s here) is identical to a user awaiting an "
+                "Area+Level assignment, which is why this line exists.",
+                "org_not_seeded",
+                org_id,
+                user_id,
+                extra={"zero_access_cause": "org_not_seeded"},
+            )
+            return
+
+        logger.debug(
+            "zero-access (%s): user_id=%s in org_id=%s resolved no area access. The "
+            "organisation IS seeded, so this is the EXPECTED state of a user who "
+            "has no Area+Level subject yet — an Admin has to assign one.",
+            "no_subject_assigned",
+            user_id,
+            org_id,
+            extra={"zero_access_cause": "no_subject_assigned"},
         )
 
     async def _lookup(self, email: str) -> tuple[str, str, str, str | None, datetime | None, str]:

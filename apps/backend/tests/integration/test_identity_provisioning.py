@@ -16,6 +16,8 @@ Every fixture skips when the Docker daemon is unreachable; with
 
 from __future__ import annotations
 
+import contextlib
+import logging
 import time
 import uuid
 from typing import TYPE_CHECKING, Any
@@ -2156,3 +2158,234 @@ async def test_me_response_reflects_the_admin_subject_grants(
     ]
     # Una fila de sujeto 'admin' NO aporta permisos de PLATAFORMA (§6.4).
     assert body["platform_permissions"] == []
+
+
+# ---------------------------------------------------------------------------
+# areas-niveles-proyectos-mvp1 (correccion C4) — el estado CERO-ACCESO emite senal.
+#
+# Tres causas operativamente distintas producen el MISMO observable
+# (`/me` con `area_access: []`) y hasta esta correccion ninguna emitia nada:
+#
+#   (a) usuario sin sujeto Area+Nivel todavia. ESPERABLE, y masivo al principio:
+#       UC-R1 asigna el sujeto DESPUES de crear la fila. No debe ser ruidoso.
+#   (b) `seed_access_matrix.py` nunca corrido tras la Migracion 2. TODA la
+#       organizacion sin acceso, Admins incluidos. Es un incidente.
+#   (c) la fila de `users` no es visible bajo el GUC de org: `_access_profile`
+#       devuelve un `AccessProfile()` MUDO. Es un incidente.
+#
+# CAPLOG ESTA PROHIBIDO EN ESTOS TESTS, por la misma razon que en
+# `tests/unit/observability/test_logging_bootstrap.py` (invariante I-LOG-1):
+# `caplog` instala su propio handler y sortea la configuracion real del proceso,
+# asi que sobrevive exactamente a la mutacion que mas importa —bajar un `.error`
+# a `.debug` deja la app muda en produccion y el test verde—. Estos tests
+# afirman sobre lo que EFECTIVAMENTE llega al logger root configurado.
+# ---------------------------------------------------------------------------
+
+
+class _RecordingHandler(logging.Handler):
+    """Guarda los records que el arbol de logging real le entrega."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.records: list[logging.LogRecord] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.records.append(record)
+
+
+@contextlib.contextmanager
+def _records_reaching_the_configured_root() -> Iterator[list[logging.LogRecord]]:
+    """Lo que llega al root REAL tras `configure_logging` en su nivel de produccion.
+
+    No se toca ningun nivel despues de configurar: que un `.debug` NO aparezca
+    aca es una propiedad afirmable, y es la que distingue el caso esperable de
+    los dos incidentes.
+    """
+    from mobeats_kb.api.logging_config import (
+        _reset_log_configured_for_tests,
+        configure_logging,
+    )
+
+    root = logging.getLogger()
+    saved_handlers = root.handlers[:]
+    saved_level = root.level
+    root.handlers.clear()
+    _reset_log_configured_for_tests()
+    configure_logging()
+    handler = _RecordingHandler()
+    root.addHandler(handler)
+    try:
+        yield handler.records
+    finally:
+        root.removeHandler(handler)
+        root.handlers[:] = saved_handlers
+        root.setLevel(saved_level)
+
+
+def _zero_access_records(records: list[logging.LogRecord], cause: str) -> list[logging.LogRecord]:
+    return [record for record in records if getattr(record, "zero_access_cause", None) == cause]
+
+
+async def _fresh_org(owner_conn: AsyncConnection, name: str) -> str:
+    """Una org NUEVA, sin ninguna fila de grant. Necesaria para el caso (b).
+
+    La org del modulo acumula grants de otros tests, asi que reutilizarla haria
+    que "esta organizacion nunca se sembro" fuera falso por contaminacion de
+    orden — y el test pasaria o no segun quien corriera antes.
+    """
+    org_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO orgs (id, name) VALUES (:id, :n)"), {"id": org_id, "n": name}
+    )
+    await owner_conn.commit()
+    return org_id
+
+
+async def test_zero_access_of_an_unseeded_org_is_logged_as_an_incident(
+    owner_conn: AsyncConnection,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """Causa (b): la organizacion no tiene NINGUNA fila de grant. Incidente.
+
+    Es el peor de los tres y el mas invisible: nadie de la organizacion tiene
+    acceso, Admins incluidos, y el sintoma en cada cuenta es identico al de un
+    usuario nuevo esperando que le asignen un Nivel. Sin esta senal, el operador
+    diagnostica 200 cuentas rotas una por una en vez de correr un script.
+    """
+    org_id = await _fresh_org(owner_conn, "Org sin sembrar")
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org_id,
+        email="unseeded-org@example.com",
+        status="active",
+        idp_subject="sub-unseeded",
+    )
+
+    with _records_reaching_the_configured_root() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    assert identity.access.area_access == ()
+
+    emitted = _zero_access_records(records, "org_not_seeded")
+    assert emitted, (
+        "un incidente que deja sin acceso a toda la organizacion no emitio nada "
+        f"al root real: {[r.getMessage() for r in records]}"
+    )
+    assert emitted[0].levelno >= logging.ERROR
+    message = emitted[0].getMessage()
+    assert org_id in message
+    assert "seed_access_matrix" in message, "la senal debe nombrar la accion del operador"
+
+
+async def test_zero_access_of_a_user_without_subject_is_not_noisy(
+    owner_conn: AsyncConnection,
+    org: str,
+    adapter: PostgresIdentityAdapter,
+) -> None:
+    """Causa (a): usuario sin Area+Nivel en una org SI sembrada. Esperable, no ruidoso.
+
+    Va a ser masivo al principio. Emitirlo al nivel de un incidente entrenaria al
+    operador a ignorar la senal, que es como se pierde la unica que importa.
+    """
+    org_id = await _fresh_org(owner_conn, "Org sembrada")
+    area_id = str(uuid.uuid4())
+    level_id = str(uuid.uuid4())
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    await owner_conn.execute(
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :o, 'Alguna')"),
+        {"id": area_id, "o": org_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :o, :a, 1)"
+        ),
+        {"id": level_id, "o": org_id, "a": area_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :o, 'level', :lvl, :a, 'publico_interno')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org_id, "lvl": level_id, "a": area_id},
+    )
+    await owner_conn.commit()
+
+    user_id = await _insert_user(
+        owner_conn,
+        org_id=org_id,
+        email="no-subject-yet@example.com",
+        status="active",
+        idp_subject="sub-no-subject",
+    )
+
+    with _records_reaching_the_configured_root() as records:
+        identity = await adapter.resolve_by_user_id(user_id=user_id, iat=_FRESH_IAT)
+
+    assert identity.access.area_access == ()
+
+    # La causa se DISTINGUE (esta clasificada), pero no llega al root en su nivel
+    # de produccion: la organizacion esta sana y esto es el flujo normal.
+    assert _zero_access_records(records, "org_not_seeded") == []
+    assert _zero_access_records(records, "subject_row_invisible") == []
+    assert _zero_access_records(records, "no_subject_assigned") == [], (
+        "el caso esperable no debe llegar al root en el nivel de produccion"
+    )
+
+
+async def test_zero_access_of_an_invisible_users_row_is_logged_as_an_incident(
+    app_sessionmaker: async_sessionmaker[AsyncSession],
+    adapter: PostgresIdentityAdapter,
+    org: str,
+) -> None:
+    """Causa (c): no hay fila de `users` bajo el GUC de org. Incidente, no silencio.
+
+    La resolucion de identidad ya encontro la fila con el rol privilegiado, asi
+    que llegar aca y NO verla significa que la fila y el GUC discrepan: RLS la
+    esta filtrando. Devolver un `AccessProfile()` mudo es la direccion segura y
+    se conserva; lo que no se puede conservar es que sea indistinguible del
+    usuario nuevo que todavia no tiene Nivel.
+    """
+    ghost_user_id = str(uuid.uuid4())
+
+    with _records_reaching_the_configured_root() as records:
+        async with app_sessionmaker() as session, session.begin():
+            connection = await session.connection()
+            await connection.execute(
+                sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
+            )
+            profile = await adapter._access_profile(connection, ghost_user_id, org)  # noqa: SLF001
+
+    assert profile.area_access == ()
+    assert profile.is_admin is False
+
+    emitted = _zero_access_records(records, "subject_row_invisible")
+    assert emitted, (
+        f"el perfil vacio por fila invisible se devolvia MUDO: {[r.getMessage() for r in records]}"
+    )
+    assert emitted[0].levelno >= logging.ERROR
+    assert ghost_user_id in emitted[0].getMessage()
+
+
+def test_the_three_zero_access_causes_have_distinct_labels() -> None:
+    """Las tres causas MUST ser distinguibles por una etiqueta estable, no por prosa.
+
+    Un operador filtra por campo, no por subcadena de un mensaje que alguien
+    reescribe. Y tres etiquetas iguales serian el mismo estado colapsado que
+    esta correccion existe para separar.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.identity_adapter import (
+        ZERO_ACCESS_CAUSES,
+    )
+
+    assert set(ZERO_ACCESS_CAUSES) == {
+        "no_subject_assigned",
+        "org_not_seeded",
+        "subject_row_invisible",
+    }
+    assert len(ZERO_ACCESS_CAUSES) == 3

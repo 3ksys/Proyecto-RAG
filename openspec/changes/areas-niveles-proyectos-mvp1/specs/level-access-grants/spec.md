@@ -286,3 +286,64 @@ de un rol embebido en el token).
 - **WHEN** consulta su identidad
 - **THEN** la respuesta es exitosa con los conjuntos de accesos y de colecciones vacíos
 - _Verificación pytest:_ `test_me_response_empty_sets_for_user_without_grants` — **a crear**
+
+### Requirement: el-estado-cero-acceso-distingue-sus-tres-causas-en-los-logs
+
+Un acceso resuelto VACIO MUST emitir una senal clasificada. Las tres causas MUST ser
+distinguibles por una etiqueta estable (`zero_access_cause`), no por una subcadena de la prosa del
+mensaje: un operador filtra por campo, y el texto lo reescribe cualquiera.
+
+- `no_subject_assigned` — el usuario todavia no tiene sujeto Area+Nivel y la organizacion SI esta
+  sembrada. Es el flujo NORMAL (UC-R1 asigna el sujeto despues de crear la fila) y va a ser masivo
+  al principio, asi que MUST NOT ser ruidoso: MUST NOT alcanzar el logger raiz en el nivel de
+  produccion.
+- `org_not_seeded` — la organizacion no tiene NI UNA fila de grant de contenido. Toda la
+  organizacion queda sin acceso, Admins incluidos. MUST registrarse como INCIDENTE (nivel `ERROR`
+  o mayor) y MUST nombrar la accion del operador (`seed_access_matrix.py`).
+- `subject_row_invisible` — no hay fila de `users` visible bajo el GUC de organizacion, o sea que
+  la resolucion privilegiada vio la fila y RLS no. El perfil vacio se CONSERVA (es la direccion
+  segura), pero MUST registrarse como INCIDENTE (nivel `ERROR` o mayor) con el identificador de
+  usuario.
+
+Sin esta clasificacion las tres producen el mismo observable —`area_access: []` en la respuesta de
+identidad— y un incidente que deja a la organizacion entera sin acceso es indistinguible de
+doscientas cuentas nuevas esperando que un Admin les asigne un Nivel.
+
+#### Scenario: una organizacion nunca sembrada se registra como incidente
+
+- **GIVEN** una organizacion sin ninguna fila de grant de contenido
+- **WHEN** un usuario activo de esa organizacion resuelve su identidad
+- **THEN** el acceso resuelto es vacio
+- **AND** llega al logger raiz un registro de nivel `ERROR` o mayor con causa `org_not_seeded`,
+  que nombra la organizacion y el script de semilla
+- _Verificacion pytest:_ `test_zero_access_of_an_unseeded_org_is_logged_as_an_incident`
+
+#### Scenario: el usuario sin sujeto todavia no genera ruido
+
+- **GIVEN** una organizacion sembrada y un usuario activo sin Area+Nivel
+- **WHEN** resuelve su identidad
+- **THEN** el acceso resuelto es vacio
+- **AND** NO llega al logger raiz ningun registro de cero-acceso en el nivel de produccion
+- _Verificacion pytest:_ `test_zero_access_of_a_user_without_subject_is_not_noisy`
+
+#### Scenario: una fila de usuario invisible bajo el GUC se registra como incidente
+
+- **GIVEN** un identificador de usuario sin fila visible bajo el GUC de organizacion
+- **WHEN** se resuelve su perfil de acceso
+- **THEN** el perfil devuelto es vacio (fail-closed, se conserva)
+- **AND** llega al logger raiz un registro de nivel `ERROR` o mayor con causa
+  `subject_row_invisible` y el identificador de usuario
+- _Verificacion pytest:_ `test_zero_access_of_an_invisible_users_row_is_logged_as_an_incident`
+
+#### Scenario: las tres etiquetas son distintas
+
+- **GIVEN** el catalogo de causas de cero-acceso
+- **WHEN** se inspecciona
+- **THEN** tiene exactamente tres etiquetas distintas
+- _Verificacion pytest:_ `test_the_three_zero_access_causes_have_distinct_labels`
+
+> Los tests de esta seccion NO PUEDEN usar `caplog` (invariante I-LOG-1): instala su propio handler
+> y sortea la configuracion real del proceso, asi que sobrevive exactamente a la mutacion que mas
+> importa — bajar un `ERROR` a `DEBUG` deja la aplicacion muda en produccion y el test verde.
+> Verificado por mutacion: las tres mutaciones de nivel (los dos incidentes a `DEBUG`, el caso
+> esperable a `WARNING`) mueren, cada una en su propio test.
