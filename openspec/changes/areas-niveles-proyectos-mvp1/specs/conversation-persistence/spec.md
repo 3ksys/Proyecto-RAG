@@ -1,7 +1,9 @@
 # Delta: conversation-persistence
 
-> **Cambio:** `areas-niveles-proyectos-mvp1`, PR1 **y PR2a** (la Migración 2 agrega el eje de
-> scope; ver los tres escenarios del final). **Este delta no estaba en el plan y es
+> **Cambio:** `areas-niveles-proyectos-mvp1`, PR1, **PR2a** (la Migración 2 agrega el eje de
+> scope; ver los tres escenarios del final) **y PR3c** (el eje de identidad de `conversations` pasa a
+> `(id)`; ver la segunda modificación de
+> `el-eje-de-coleccion-no-lo-cubre-rls-y-la-tabla-hija-no-lo-tiene`). **Este delta no estaba en el plan y es
 > obligatorio**: sin él, la Migración 1 deja un MUST vivo que es verificablemente falso, que sería
 > la **séptima** instancia de la clase MUST-colgado que `CLAUDE.md` lleva contando.
 >
@@ -92,16 +94,28 @@ La cláusula del índice se retira de este requirement y pasa a
 aislamiento por colección no es un problema que RLS deba resolver: el eje de colección no es un
 atributo de la fila hija (cada turno pertenece a UNA conversación, y esa conversación pertenece a a
 lo sumo UNA colección), así que no hay proyección de
-(`org_id`, `owner_user_id`, `collection_id`) en la tabla hija. **El eje de colección se cierra en la
-compuerta del borrado, no en la política.** Un `DELETE` de turnos por sólo `conversation_id` nunca
-puede aplicar el filtro de colección: si un `collection_id` errado llega a un `DELETE` sin compuerta
-previa, los turnos desaparecen aunque la FK no matchee ninguna colección.
+(`org_id`, `owner_user_id`, `collection_id`) en la tabla hija. Un `DELETE` de turnos por sólo
+`conversation_id` nunca puede aplicar el filtro de colección.
+
+**El eje de colección NO se cierra en el borrado — ni en la política ni en la compuerta (PR3c).** Lo
+que el borrado cierra es la identidad (`id`) bajo los dos ejes de la política
+(`org_id`, `owner_user_id`), y **las dos mitades del borrado MUST llevar el mismo predicado de
+identidad**. Esa simetría es la propiedad que impide la pérdida de datos, y es más fuerte que el eje
+que reemplaza: el bug original nunca fue la ausencia del eje en la hija, fue el **desajuste** entre una
+compuerta que lo llevaba y una hija que no puede llevarlo. Con un `collection_id` errado, los turnos se
+destruían, el padre no matcheaba, la destrucción se commiteaba y la respuesta era 404. Sin el eje en
+ninguna de las dos mitades el desajuste desaparece: la compuerta matchea, los dos `DELETE` corren sobre
+la misma fila y el 204 es veraz. Retirarlo de una sola mitad —o devolverlo a la compuerta sin poder
+devolverlo a la hija— reintroduce el bug; ver
+`conversation-endpoints/compuerta-de-identidad-con-for-update-antes-de-cualquier-statement-destructivo`.
 
 La prohibición MUST cubrir los **dos** nombres. Desde `a4b5c6d7e8f9` la palabra `project_id`
 designa el agrupador **personal** —un eje distinto, opcional y no compartible— así que una guarda
 que sólo nombre uno de los dos deja al otro libre de aparecer sin que nada lo diga.
 (Previously: el requirement hablaba del "eje de proyecto" cuando ese nombre designaba el agrupador
-de contenido, y su escenario prohibía únicamente la columna `project_id`.)
+de contenido, y su escenario prohibía únicamente la columna `project_id`. Segunda modificación en
+este mismo cambio, por **PR3c**: decía "El eje de colección se cierra en la compuerta del borrado, no
+en la política", y desde que el eje de identidad de `conversations` pasa a `(id)` eso es falso.)
 
 #### Scenario: un turno sin eje de colección es imposible por la FK compuesta
 
@@ -123,7 +137,23 @@ de contenido, y su escenario prohibía únicamente la columna `project_id`.)
 - **Precisión:** es una caracterización de la arquitectura bajo el supuesto de que `UUID v4` genera
   IDs únicos globales con probabilidad ~1, así que nunca se manifiesta en vivo. Persiste como MUST
   porque la ausencia del eje en la hija es deliberada.
+- **Reencuadre (PR3c), no retiro:** el escenario NO se borra —borrarlo sería perder la propiedad que
+  verifica— pero lo que se concluye de él cambia. Sigue siendo cierto que la hija no puede acotarse por
+  colección; lo que ya no se sigue es que la compuerta deba llevar el eje. La conclusión correcta es la
+  simétrica: **si la hija no puede llevarlo, la compuerta tampoco debe llevarlo.**
 - _Verificación pytest:_ `test_child_delete_by_conversation_id_is_not_project_scoped` — test EXISTENTE, sin cambios
+
+#### Scenario: la ausencia del eje en la hija obliga a su ausencia en la compuerta
+
+Es el escenario que convierte el reencuadre de arriba en algo verificable. Sin él, la asimetría —la
+forma exacta que tenía el bug de pérdida de datos— puede volver sin que nada se ponga rojo.
+
+- **GIVEN** los tres statements del borrado de conversación
+- **WHEN** se inspecciona su texto SQL
+- **THEN** la compuerta y el `DELETE` del padre identifican la fila por `id`, y ninguno nombra
+  `collection_id` ni `project_id`
+- **AND** el `DELETE` de turnos identifica por `conversation_id` solo
+- _Verificación pytest:_ `test_delete_gate_and_parent_delete_share_the_same_identity_predicate` — **a crear**
 
 ---
 
