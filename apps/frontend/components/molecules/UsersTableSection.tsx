@@ -35,6 +35,8 @@ export interface UsersTableSectionProps {
   pageSize: number;
   onPageChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
+  /** Passed through to `UsersTable`/`UserTableRow` (PR3b unidad 5). */
+  onEditUser?: (user: UserRecord) => void;
 }
 
 export function UsersTableSection({
@@ -44,6 +46,7 @@ export function UsersTableSection({
   pageSize,
   onPageChange,
   onPageSizeChange,
+  onEditUser,
 }: UsersTableSectionProps) {
   const filtered = filterUsersBySubject(users, subjectFilter);
   const pageCount = getPageCount(filtered.length, pageSize);
@@ -52,7 +55,7 @@ export function UsersTableSection({
 
   return (
     <div className="flex flex-col gap-4">
-      <UsersTable users={pageItems} />
+      <UsersTable users={pageItems} onEditUser={onEditUser} />
       <TablePagination
         page={currentPage}
         pageCount={pageCount}

@@ -19,17 +19,19 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 vi.mock("@/lib/api/useUsers", () => ({ useUsers: vi.fn() }));
 vi.mock("@/lib/api/useCreateUser", () => ({ useCreateUser: vi.fn() }));
 vi.mock("@/lib/api/useAreas", () => ({ useAreas: vi.fn() }));
+vi.mock("@/lib/api/useAssignUserSubject", () => ({ useAssignUserSubject: vi.fn() }));
 
 import UsersPage from "@/app/(app)/users/page";
 import { useUsers } from "@/lib/api/useUsers";
 import { useCreateUser } from "@/lib/api/useCreateUser";
 import { useAreas } from "@/lib/api/useAreas";
+import { useAssignUserSubject } from "@/lib/api/useAssignUserSubject";
 import type { Area, UserSubject } from "@/types/api";
 import type { UserRecord } from "@/types/users";
 
@@ -59,6 +61,7 @@ function memberSubject(areaId: string, areaName: string): UserSubject {
 const mockUseUsers = vi.mocked(useUsers);
 const mockUseCreateUser = vi.mocked(useCreateUser);
 const mockUseAreas = vi.mocked(useAreas);
+const mockUseAssignUserSubject = vi.mocked(useAssignUserSubject);
 
 /** El catalogo REAL de `GET /areas` — nunca derivado de la lista de usuarios. */
 const AREAS: Area[] = [
@@ -116,6 +119,7 @@ function setupMocks(overrides?: {
   createUserMutate?: ReturnType<typeof vi.fn>;
   areas?: Area[];
   areasErrorStatus?: number;
+  assignSubjectMutate?: ReturnType<typeof vi.fn>;
 }) {
   mockUseUsers.mockReturnValue({
     data: overrides?.isError ? undefined : overrides?.users ?? buildUsers(),
@@ -136,6 +140,11 @@ function setupMocks(overrides?: {
     isError: areasFailed,
     error: areasFailed ? { status: overrides?.areasErrorStatus } : null,
   } as unknown as ReturnType<typeof useAreas>);
+
+  mockUseAssignUserSubject.mockReturnValue({
+    mutateAsync: overrides?.assignSubjectMutate ?? vi.fn().mockResolvedValue(undefined),
+    isPending: false,
+  } as unknown as ReturnType<typeof useAssignUserSubject>);
 }
 
 beforeEach(() => {
@@ -424,5 +433,65 @@ describe("UsersPage — el catálogo de Áreas puede no estar disponible", () =>
       subarea_id: null,
       level_id: null,
     });
+  });
+});
+
+describe("UsersPage — Asignar acceso wired to PATCH /users/{id} (PR3b unidad 5)", () => {
+  it("test_users_page_arrow_forward_opens_asignar_acceso_for_that_row", async () => {
+    const user = userEvent.setup();
+    setupMocks({ users: buildUsers() });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+
+    const heading = screen.getByRole("heading", { name: "Asignar acceso" });
+    expect(heading).toBeInTheDocument();
+    // Scoped to the dialog: "Martín Gómez" also renders in the table row behind it.
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("martin.gomez@tekiio.com")).toBeInTheDocument();
+  });
+
+  it("test_users_page_edit_user_modal_submit_calls_use_assign_user_subject_mutate_async", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockResolvedValue(undefined);
+    setupMocks({ users: buildUsers(), assignSubjectMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
+    await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
+
+    expect(mutateAsync).toHaveBeenCalledWith({
+      userId: "user-2",
+      subject: { area_id: "a-tech", subarea_id: null, level_id: "l-tech-1" },
+    });
+  });
+
+  it("test_users_page_edit_user_modal_maps_a_403_to_a_permission_message", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn().mockRejectedValue({ status: 403 });
+    setupMocks({ users: buildUsers(), assignSubjectMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+    await user.selectOptions(screen.getByLabelText("Área"), "a-tech");
+    await user.selectOptions(screen.getByLabelText("Nivel"), "l-tech-1");
+    await user.click(screen.getByTestId("edit-user-modal-submit-btn"));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(/no tenés permisos/i);
+  });
+
+  it("test_users_page_edit_user_modal_closes_on_cancelar_without_calling_mutate", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn();
+    setupMocks({ users: buildUsers(), assignSubjectMutate: mutateAsync });
+    render(<UsersPage />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Martín Gómez" }));
+    await user.click(screen.getByRole("button", { name: "Cancelar" }));
+
+    expect(screen.queryByRole("heading", { name: "Asignar acceso" })).not.toBeInTheDocument();
+    expect(mutateAsync).not.toHaveBeenCalled();
   });
 });

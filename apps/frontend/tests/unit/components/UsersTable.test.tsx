@@ -14,8 +14,9 @@
  * columna cuyo contenido era `undefined` (celda vacia).
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { UsersTable } from "@/components/molecules/UsersTable";
 import type { UserRecord } from "@/types/users";
 import type { UserSubject } from "@/types/api";
@@ -32,16 +33,6 @@ const EMPTY_SUBJECT: UserSubject = {
 };
 
 const ADMIN_SUBJECT: UserSubject = { ...EMPTY_SUBJECT, is_admin: true };
-
-function memberSubject(areaId: string, areaName: string): UserSubject {
-  return {
-    ...EMPTY_SUBJECT,
-    area_id: areaId,
-    area_name: areaName,
-    level_id: `${areaId}-level-2`,
-    level_number: 2,
-  };
-}
 
 function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
   return {
@@ -80,6 +71,23 @@ describe("UsersTable — rows", () => {
     expect(screen.getByText("Usuario A")).toBeInTheDocument();
     expect(screen.getByText("Usuario B")).toBeInTheDocument();
     expect(screen.getByText("Usuario C")).toBeInTheDocument();
+  });
+});
+
+describe("UsersTable — onEditUser pass-through (PR3b unidad 5)", () => {
+  it("test_users_table_forwards_onEditUser_to_the_row_that_was_clicked", async () => {
+    const user = userEvent.setup();
+    const onEditUser = vi.fn();
+    const users = [
+      buildUser({ id: "1", display_name: "Usuario A" }),
+      buildUser({ id: "2", display_name: "Usuario B" }),
+    ];
+    render(<UsersTable users={users} onEditUser={onEditUser} />);
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Usuario B" }));
+
+    expect(onEditUser).toHaveBeenCalledTimes(1);
+    expect(onEditUser).toHaveBeenCalledWith(users[1]);
   });
 });
 

@@ -27,11 +27,13 @@ import type { UserRecord } from "@/types/users";
 export interface UsersTableProps {
   /** Already filtered + paginated — this component renders exactly what it is given. */
   users: UserRecord[];
+  /** Passed through to every `UserTableRow` — see its own docstring (PR3b unidad 5). */
+  onEditUser?: (user: UserRecord) => void;
 }
 
 const COLUMN_COUNT = 5;
 
-export function UsersTable({ users }: UsersTableProps) {
+export function UsersTable({ users, onEditUser }: UsersTableProps) {
   return (
     <div className="w-full overflow-hidden rounded-lg shadow-m3-1">
       <Table>
@@ -71,7 +73,9 @@ export function UsersTable({ users }: UsersTableProps) {
               </td>
             </TableRow>
           ) : (
-            users.map((user) => <UserTableRow key={user.id} user={user} />)
+            users.map((user) => (
+              <UserTableRow key={user.id} user={user} onEditUser={onEditUser} />
+            ))
           )}
         </TableBody>
       </Table>

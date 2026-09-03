@@ -23,16 +23,24 @@
  * makes deactivation harder to reverse than a switch flip, this choice should be
  * revisited alongside it.
  *
- * NOT WIRED to any trigger: `UserTableRow.tsx`'s only action control (`arrow_forward`)
- * is unconditionally disabled, and its own module docstring already lists "desactivar
- * usuario" (D.6) among the modals that are NOT the detail route it could open — no other
- * row-level control exists in this section's Figma frames. `EditUserModal` (D.4/D.5)
- * shipped the same way, for the same reason: built, reachable via props, fully tested,
- * with no caller mounting it yet. Wiring a real trigger (e.g. a row-level actions menu)
- * is a follow-up decision for whoever adds one, not invented here.
+ * NOT WIRED to any trigger (CORRECTED, PR3b unidad 5): this used to say
+ * `EditUserModal` was in the same boat, for the same reason — it no longer is.
+ * `api/routers/users.py` now has `PATCH /users/{user_id}` (commit `a44e764`),
+ * so `UsersPage` mounts `EditUserModal` and re-purposes `UserTableRow.tsx`'s
+ * only action control (`arrow_forward`) to open it. `DeactivateUserModal`
+ * stays unmounted because ITS reason still holds: no deactivate endpoint
+ * exists anywhere in `api/routers/users.py` (verified by re-reading the
+ * router file), and that same `arrow_forward` slot is now spoken for by the
+ * assign-access flow — no second, invented row-level control is added next
+ * to it. Wiring a real trigger for this modal (e.g. a row-level actions menu
+ * with more than one entry) is a follow-up decision for whoever adds the
+ * deactivate endpoint, not invented here.
  *
- * MOCK-ONLY (no `users.py` backend router exists anywhere — see `types/users.ts`):
- * `onDeactivateUser` defaults to a no-op that resolves immediately. Explicit states:
+ * MOCK-ONLY: `api/routers/users.py` exists and has four routes today (`GET
+ * /users`, `POST /users`, `PATCH /users/{user_id}`, `GET /users/directory`),
+ * but none of them deactivates a user — see `types/users.ts` for the full
+ * accounting. `onDeactivateUser` defaults to a no-op that resolves
+ * immediately. Explicit states:
  *   - closed: renders nothing (Radix Dialog unmounts its content).
  *   - open: nothing here can be half-filled, so "open" IS the ready-to-confirm state —
  *     there is no separate pristine/dirty pair like the edit modal.

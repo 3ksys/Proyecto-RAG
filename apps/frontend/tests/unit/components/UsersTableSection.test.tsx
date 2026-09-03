@@ -116,6 +116,20 @@ describe("UsersTableSection — pagination over the raw list", () => {
   });
 });
 
+describe("UsersTableSection — onEditUser pass-through (PR3b unidad 5)", () => {
+  it("test_users_table_section_forwards_onEditUser_down_to_the_row", async () => {
+    const user = userEvent.setup();
+    const onEditUser = vi.fn();
+    const users = buildUsers(2);
+    renderSection({ users, pageSize: 10, onEditUser });
+
+    await user.click(screen.getByRole("button", { name: "Asignar acceso a Usuario 1" }));
+
+    expect(onEditUser).toHaveBeenCalledTimes(1);
+    expect(onEditUser).toHaveBeenCalledWith(users[0]);
+  });
+});
+
 describe("UsersTableSection — filtering (Acceso) applied before pagination", () => {
   it("test_users_table_section_filters_by_subject_then_paginates_the_filtered_set", () => {
     const users = buildUsers(10, (i) =>

@@ -568,6 +568,14 @@ la nota puesta en el call site.
       y un Área nueva sería invisible.
 - [x] 3b.4 **La asignación**: el `PATCH` cableado para asignar, cambiar o **limpiar** el sujeto de
       una fila que ya existe — el único camino para desbloquear a un usuario auto-aprovisionado.
+- [x] 3b.5 **Montar `EditUserModal` y corregir la prosa que quedó falsa.** `page.tsx` seguía
+      justificando ambos modales sin montar con "tres rutas, no una cuarta" — dejó de ser cierto
+      para `EditUserModal` cuando `PATCH /users/{id}` (3b.4, `a44e764`) landeó. Se re-usa la ÚNICA
+      acción de fila que dibuja Figma (`arrow_forward`, antes "ver detalle", siempre deshabilitada)
+      para abrir "Asignar acceso" en vez de inventar un control nuevo al lado; deshabilitada sigue
+      la ausencia de `onEditUser`, mismo idioma que D.3. `DeactivateUserModal` se queda sin montar
+      — su razón (sin endpoint de desactivar) sigue vigente — y su docstring más el de
+      `types/users.ts` se corrigieron para no repetir el "tres rutas" que ya es falso.
 
 #### Diagnóstico de la primera pasada (2026-09-03) — SUPERADO por `9c7fd67`/`a44e764`
 

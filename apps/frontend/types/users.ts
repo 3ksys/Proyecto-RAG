@@ -11,15 +11,20 @@
  * `UserDirectoryEntry`, ...), per that file's own "do not fold these in until a
  * real backend contract exists" instruction.
  *
- * What REMAINS mock-only here, and why: `EditableUserFields`/`EditUserChanges`
- * (the "Editar usuario" modal) and `DeactivateUserTarget` (the "Desactivar
- * usuario" modal) — verified by re-reading `api/routers/users.py`: it declares
- * exactly THREE routes (GET /users, POST /users, GET /users/directory), no
- * PATCH/PUT for editing a user's role/status and no deactivate endpoint at all.
- * `EditUserModal`/`DeactivateUserModal` therefore stay UNWIRED (same mock
- * `onSaveUser`/`onDeactivateUser` no-op defaults they always had) — wiring them
- * would mean fabricating a backend endpoint that does not exist, which is out
- * of scope for a frontend task and exactly the "mock next to real, indistinguishable"
+ * CORRECTED (PR3b unidad 5): this docstring used to say `api/routers/users.py`
+ * declared exactly THREE routes and that neither "Editar usuario" nor
+ * "Desactivar usuario" could be wired for the same reason. `PATCH
+ * /users/{user_id}` (commit `a44e764`) makes that a FOURTH route, and it is
+ * exactly what "Asignar acceso" (`EditUserModal`, `AssignSubjectTarget` below)
+ * needs — `UsersPage` now mounts it, backed by `useAssignUserSubject`.
+ *
+ * `DeactivateUserTarget` (the "Desactivar usuario" modal) stays mock-only:
+ * re-verified by re-reading `api/routers/users.py` — of its four routes (GET
+ * /users, POST /users, PATCH /users/{user_id}, GET /users/directory), none
+ * deactivates a user. `DeactivateUserModal` therefore stays UNWIRED (same
+ * mock `onDeactivateUser` no-op default it always had) — wiring it would mean
+ * fabricating a backend endpoint that does not exist, which is out of scope
+ * for a frontend task and exactly the "mock next to real, indistinguishable"
  * failure mode this file's own history already warns about.
  *
  * `UserStatus` stays here (not `types/api.ts`): es vocabulario de UI —el literal

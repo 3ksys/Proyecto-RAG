@@ -19,7 +19,7 @@
  * nada todavía— es a qué tiene acceso esta persona.
  */
 
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { UserTableRow } from "@/components/molecules/UserTableRow";
@@ -60,11 +60,11 @@ function buildUser(overrides: Partial<UserRecord> = {}): UserRecord {
 }
 
 /** Every row is real tabular data — wrap it the way its UsersTable consumer will. */
-function renderRow(user: UserRecord) {
+function renderRow(user: UserRecord, onEditUser?: (user: UserRecord) => void) {
   return render(
     <table>
       <tbody>
-        <UserTableRow user={user} />
+        <UserTableRow user={user} onEditUser={onEditUser} />
       </tbody>
     </table>
   );
@@ -163,26 +163,41 @@ describe("UserTableRow", () => {
   });
 
   // ---------------------------------------------------------------------------
-  // La acción de la última columna sigue sin destino en esta unidad: la
-  // asignación se cablea en 3b.4, con `PATCH /users/{id}`.
+  // PR3b unidad 5: la acción de la última columna abre "Asignar acceso"
+  // (`EditUserModal`, `PATCH /users/{id}` ya existe desde 3b.4) — deshabilitada
+  // sólo cuando el caller no le inyecta `onEditUser` (mismo idioma que D.3:
+  // "disabled" sigue a la ausencia de handler, no a un estado fijo).
   // ---------------------------------------------------------------------------
 
-  it("test_user_table_row_detail_action_is_always_disabled: no user-detail route exists in this section's frames", () => {
-    renderRow(buildUser({ display_name: "Sin destino" }));
+  it("test_user_table_row_edit_action_is_disabled_without_a_handler", () => {
+    renderRow(buildUser({ display_name: "Sin handler" }));
 
-    const button = screen.getByRole("button", { name: /ver detalle de sin destino/i });
+    const button = screen.getByRole("button", { name: /asignar acceso a sin handler/i });
     expect(button).toBeDisabled();
   });
 
-  it("test_user_table_row_detail_action_click_has_no_effect", async () => {
+  it("test_user_table_row_edit_action_click_has_no_effect_without_a_handler", async () => {
     const user = userEvent.setup();
-    renderRow(buildUser({ display_name: "Otro Usuario" }));
+    renderRow(buildUser({ display_name: "Sin handler" }));
 
-    const button = screen.getByRole("button", { name: /ver detalle de otro usuario/i });
+    const button = screen.getByRole("button", { name: /asignar acceso a sin handler/i });
     await user.click(button);
 
-    // Still disabled — a disabled control cannot fire and there is no handler
-    // wired that would navigate even if it could.
     expect(button).toBeDisabled();
+  });
+
+  it("test_user_table_row_edit_action_is_enabled_and_calls_onEditUser_with_the_row_user", async () => {
+    const user = userEvent.setup();
+    const onEditUser = vi.fn();
+    const target = buildUser({ id: "user-9", display_name: "Con handler" });
+    renderRow(target, onEditUser);
+
+    const button = screen.getByRole("button", { name: "Asignar acceso a Con handler" });
+    expect(button).toBeEnabled();
+
+    await user.click(button);
+
+    expect(onEditUser).toHaveBeenCalledTimes(1);
+    expect(onEditUser).toHaveBeenCalledWith(target);
   });
 });
