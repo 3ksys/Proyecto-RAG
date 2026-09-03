@@ -2,7 +2,7 @@
 
 **Modo:** Strict TDD · **Carril:** Grande · **Artifact store:** hybrid
 **Rama:** `feat/areas-niveles-proyectos-mvp1-pr2a` (PR1 mergeado abajo) · **Chain strategy:** stacked a `dev`
-**Estado:** 11/35 unidades. **PR1 (1.1–1.5) y PR2a (2a.1–2a.6) COMPLETOS.** PR2b no empezado.
+**Estado:** 11/35 unidades. **PR1 (1.1–1.5) y PR2a (2a.1–2a.6) COMPLETOS**, más la transacción de corrección de los 4 CRITICAL del 4R (C1–C4, sección al final). PR2b no empezado — salvo la parte de 2b.5 que migra el gate de `authStore`, adelantada en C1 porque un PR no puede romper el login al mergearse solo.
 
 ---
 
@@ -438,3 +438,139 @@ produce un resultado que se ve exactamente igual que un hallazgo. La defensa es 
 - Lente: el plan pide **4R** por ser frontera de auth. Coincido sin salvedad — este PR retira un
   grant por default, agrega el CHECK que decide qué sujetos son expresables y cambia la única
   fuente de permisos del frontend.
+
+---
+
+## Transacción de corrección — los 4 CRITICAL del 4R sobre PR2a (2026-09-03)
+
+**UNA transacción**, cuatro unidades atómicas, un commit por unidad. Alcance cerrado en los cuatro
+hallazgos: ningún WARNING, ningún refactor de paso. Docker 28.1.1 arriba, todo corrido con
+`KB_REQUIRE_INTEGRATION=1` (cero salteos).
+
+### Diagnóstico: los cuatro estaban bien diagnosticados
+
+Verifiqué los cuatro antes de corregir. **Ninguno era un falso positivo**, y en tres de ellos la
+evidencia del hallazgo se reprodujo tal cual: el gate del frontend exige `project_ids` no vacío
+(`authStore.ts`) mientras el self-service ya no escribe ningún `role_grants`; el test de la semilla
+no tiene ni una aserción que lea el contenido de una fila; y las dos cláusulas de sujeto Admin del
+SQL no tenían cobertura — con las dos borradas el archivo entero de identidad queda en
+`1 failed, 41 passed`, y el único rojo es el test que este lote agrega.
+
+### Commits
+
+| SHA | Unidad | Alcance |
+|---|---|---|
+| `0eb9738` | C1 | Gate de `authStore` migrado al eje de Áreas + sujeto Admin; causa renombrada; copy de los dos locales; delta de `frontend-auth` |
+| `228f39b` | C2 | Verificación de CONTENIDO de la semilla (conjunto + literales), con prueba de mutación |
+| `0a8eac4` | C3 | Test de integración de la rama de sujeto Admin del SQL de grants |
+| `8932a60` | C4 | Instrumentación que distingue las tres causas de cero-acceso |
+
+### C1 — una desviación del brief, con su razón
+
+El brief pedía **migrar** el gate de `project_ids` a `area_access`. Lo implementé como **unión de
+los dos ejes más el sujeto Admin**, y la diferencia importa:
+
+| Sujeto | Tiene acceso cuando |
+|---|---|
+| Admin (`is_admin`) | siempre, con la cuenta `active`. No tiene Área ni Nivel por definición y en el arranque en frío existe ANTES de cualquier configuración de accesos |
+| Área+Nivel | `area_access` no vacío — el eje nuevo, que es lo que la asignación de un Admin puebla |
+| Eje viejo | `project_ids` no vacío. **Sobrevive hasta PR2b** |
+
+Razón de conservar el tercer disyunto: `role_grants` es todavía la autoridad de los 13 endpoints
+con `require()`, y un reemplazo puro habría dejado sin login a cualquier usuario que hoy entra con
+un grant explícito y sin Nivel asignado. El mandato del hallazgo era "un PR no puede romper el
+login al mergearse solo", y el reemplazo puro lo habría roto para otra población. La unión no es un
+agujero: este gate no es una decisión de autorización —el backend sigue siendo la autoridad final
+por endpoint— sino la respuesta a "esta persona puede usar la aplicación". El disyunto viejo muere
+en 2b.5, y el requirement nuevo lo dice normativamente.
+
+`is_admin` NO pasa por encima de `status`: un Admin inactivo sigue siendo rechazado, con su propio
+test.
+
+### TDD Cycle Evidence — transacción de corrección
+
+| Unidad | RED (test primero) | GREEN | REFACTOR |
+|---|---|---|---|
+| C1 | `3 failed | 35 passed` en `authStore.test.ts` antes de tocar el gate | `113 passed` en los 7 archivos de auth del frontend | Ninguno — el gate es una expresión |
+| C2 | El RED es el mutante: con `_level_number` invertido, `2 failed | 6 passed` | `8 passed` en `test_access_matrix_seed.py` | `ruff format` (un reajuste de envoltura) |
+| C3 | El RED es el mutante: sin las dos cláusulas, `1 failed | 41 passed` | `4 passed` en los tests de `/me` | Ninguno |
+| C4 | `3 failed | 1 passed` en `-k zero_access` antes de instrumentar | `4 passed`; archivo completo `46 passed` | `ruff format` (una envoltura) |
+
+### Evidencia de mutación — la parte que el brief exigía probar
+
+Todas revertidas por `cp` desde backup **re-tomado inmediatamente antes de cada ronda**, con hash
+verificado antes de mutar y después de revertir. Nunca `git checkout --`.
+
+| Mutación | Archivo | Resultado |
+|---|---|---|
+| `hasAnyAccess = hasProjects` (borra los dos disyuntos nuevos) | `authStore.ts` | `2 failed` — los dos tests de sujeto |
+| borra solo `hasAreaAccess` | `authStore.ts` | `1 failed` — `..._admits_a_level_subject_...` |
+| borra solo `isAdminSubject` | `authStore.ts` | `1 failed` — `..._admits_an_admin_...` |
+| `_level_number` → `return 4 - number` | `access_matrix.py` | `2 failed, 6 passed` — mueren los dos tests nuevos, los 6 viejos siguen verdes |
+| `"R"`/`"C"` intercambiados | `access.py` | `2 failed, 6 passed` — ídem |
+| borra `OR (:is_admin AND subject_kind = 'admin')` de las **dos** consultas | `identity_adapter.py` | `1 failed, 41 passed` — solo el test nuevo |
+| incidente `org_not_seeded`: `.error` → `.debug` | `identity_adapter.py` | `1 failed` — `..._unseeded_org_...` |
+| incidente `subject_row_invisible`: `.error` → `.debug` | `identity_adapter.py` | `1 failed` — `..._invisible_users_row_...` |
+| esperable `no_subject_assigned`: `.debug` → `.warning` | `identity_adapter.py` | `1 failed` — `..._is_not_noisy` |
+
+Las tres últimas son la razón por la que estos tests **no pueden usar `caplog`** (invariante
+I-LOG-1): `caplog` instala su propio handler y sortea la configuración real del proceso, así que
+sobreviviría justo a la mutación que deja la app muda en producción. Los tests afirman sobre lo que
+efectivamente llega al logger raíz tras `configure_logging()`, sin tocar ningún nivel después — y
+por eso "el caso esperable NO aparece" es una aserción con contenido y no un silencio trivial.
+
+**Y el script de mutación lleva conteo OK/MISS con `assert`.** Se ganó el lugar en la primera
+corrida: el patrón tenía `\n` y el archivo es CRLF, así que matcheó **cero** — un reemplazo que no
+matchea se ve exactamente igual que uno exitoso.
+
+### Work Unit Evidence
+
+| Unidad | Test dirigido y resultado exacto | Runtime | Límite de rollback |
+|---|---|---|---|
+| C1 | `npx vitest run` sobre los 7 archivos de auth → `113 passed`; guards transversales (`token-ledger`, `text-field`, `no-light-mode`, `no-viewport-height`, `no-hardcoded-colors`, `native-control-themed-background`) → `32 passed`; `tsc --noEmit` limpio; `next lint` limpio | N/A — no hay frontera de runtime nueva; el gate se ejercita con `fetch` stubbeado, que es la frontera real | `git revert 0eb9738`: gate, tipos, copy y delta de spec |
+| C2 | `KB_REQUIRE_INTEGRATION=1 pytest tests/integration/test_access_matrix_seed.py` → `8 passed` | testcontainer pgvector + Alembic real: la aserción se lee de Postgres, no de un mock | `git revert 228f39b`: solo tests y spec, cero producción |
+| C3 | `pytest tests/integration/test_identity_provisioning.py -k me_response` → `4 passed` | `GET /me` contra la app real con el adapter real y el contenedor | `git revert 0a8eac4`: solo tests y spec |
+| C4 | `pytest ... -k zero_access` → `4 passed`; archivo completo → `46 passed` | ídem: `resolve_by_user_id` contra los dos engines reales bajo el GUC de org | `git revert 8932a60`: `_report_zero_access` + su constante + tests |
+
+### Gates estáticos (los cuatro, al cierre)
+
+| Gate | Resultado |
+|---|---|
+| `ruff check src tests` | `All checks passed!` |
+| `ruff format --check src tests` | `349 files already formatted` |
+| `mypy src` | `Success: no issues found in 165 source files` |
+| `lint-imports` | `Contracts: 3 kept, 0 broken` |
+
+Frontend: `tsc --noEmit` limpio, `next lint` limpio sobre los tres archivos tocados.
+
+### Lo que NO se hizo, dicho
+
+- **La suite completa no se corrió**: es un gate del ciclo, no de una transacción de corrección, y
+  el brief pidió set dirigido. Falta correrla una vez antes del cierre de PR2a.
+- **La mutación de PR2a no se re-corrió entera.** Las nueve mutaciones de arriba son dirigidas a lo
+  que esta transacción tocó. La evidencia de mutación del lote 2a caduca con estos commits.
+- **`commit-guard` deja dos alertas, y ninguna es de este lote.** (1) `project_role` sigue nombrado
+  en `openspec/specs/rls-multitenancy/spec.md` — es el MUST colgado que dejó PR1, preexistente.
+  (2) `.claude/settings.local.json` y `openspec/metrics/sdd-cycle-times.jsonl` están modificados y
+  son ajenos al cambio: **hay que commitearlos o guardarlos aparte ANTES de `review-start`**, porque
+  la mitad trackeada del target se llena con cualquier archivo modificado.
+- **La copy conserva la clave `errorNoProjectAccess` y el código `no_project_access`.** Renombrarlos
+  arrastraría las claves de mensaje y los dos locales sin cambio de conducta; lo que estaba mal era
+  la acción que nombraban.
+
+### Archivos tocados en la transacción
+
+| Archivo | Acción | Qué |
+|---|---|---|
+| `apps/frontend/stores/authStore.ts` | Modificar | Gate por tipo de sujeto; causa `no_access_grants` |
+| `apps/frontend/types/api.ts` | Modificar | `is_admin`/`level`/`area_access`/`platform_permissions`/`admin_permissions` + `LevelRef` y `AreaAccessEntry` |
+| `apps/frontend/lib/auth/oidc.ts` | Modificar | Doc del código de error y el remedio que el log nombra |
+| `apps/frontend/messages/{es,en}.json` | Modificar | El remedio pasa a "asignar un Área y un Nivel" |
+| `apps/frontend/tests/unit/stores/authStore.test.ts` | Modificar | 4 tests de sujeto + 1 renombrado por la causa |
+| `apps/frontend/tests/unit/messages/login-copy.test.ts` | Modificar | La aserción pasa de `/acceso|access/` al VERBO `/asign|assign/` |
+| `apps/frontend/tests/unit/lib/auth/oidc.test.ts` | Modificar | Título del test alineado con el gate nuevo |
+| `apps/backend/tests/integration/test_access_matrix_seed.py` | Modificar | 2 tests de contenido + oráculo local; docstring del módulo corregido |
+| `apps/backend/src/.../identity_adapter.py` | Modificar | `ZERO_ACCESS_CAUSES`, `_ORG_HAS_ANY_CONTENT_GRANT_SQL`, `_report_zero_access` y el log de la rama muda |
+| `apps/backend/tests/integration/test_identity_provisioning.py` | Modificar | 1 test del sujeto Admin + 4 de cero-acceso, sin `caplog` |
+| `openspec/changes/.../specs/frontend-auth/spec.md` | Modificar | Requirement nuevo del gate + MODIFIED de la copy |
+| `openspec/changes/.../specs/level-access-grants/spec.md` | Modificar | Escenario de contenido de la semilla, del sujeto Admin, y requirement nuevo de los logs de cero-acceso |

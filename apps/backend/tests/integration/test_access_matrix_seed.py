@@ -5,13 +5,21 @@ Spec: level-access-grants
   §el-admin-es-un-sujeto-de-la-misma-tabla-de-grants
 Fuente: ``docs/requirements/matriz-roles-permisos-por-area-tekiio-v1.0.0.json``.
 
-EL CONTEO ES LA ASERCION, NO UN DETALLE
-----------------------------------------
+EL CONTEO ES NECESARIO Y NO ALCANZA
+------------------------------------
 La matriz tiene **85 accesos sobre 729 celdas**. Si la semilla escribiera 729
 filas estaria materializando el modelo DENSO que el diseño rechaza — y el
 sintoma no seria un error, seria ~88% de filas ``false`` inertes que hacen que
 "ausencia de fila" deje de significar "sin acceso". Por eso el conteo se
 asevera con un numero, no se mira a ojo.
+
+Pero ``count(*) == 85`` no distingue "85 correctas" de "85 cualesquiera", y esa
+distincion NO es teorica: dos defectos reales son biyecciones que dejan el
+conteo intacto y no colisionan con ningun indice unico —invertir la traduccion
+de ``"Nivel N"`` a numero, e intercambiar las abreviaturas ``R`` y ``C``— y los
+dos sobrevivian a la suite entera. Por eso hay tambien una asercion de CONTENIDO
+fila por fila (``test_seed_writes_the_exact_triples_the_matrix_declares`` y su
+version con literales), y su oraculo NO importa la traduccion que vigila.
 
 La otra mitad es la independencia: 25 celdas de la matriz otorgan ``R`` y/o
 ``C`` SIN ``P``. Un resolver o una semilla que rellene hacia abajo produce

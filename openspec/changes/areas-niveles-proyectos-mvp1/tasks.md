@@ -301,6 +301,42 @@ CHECK— es irrepresentable en `role_grants`, así que no hay adónde reapuntarl
       CLI gana `is_admin` (además del grant `org_admin`, que muere en PR2b): con el default
       retirado, es el único camino de arranque en frío.
 
+#### Transacción de corrección — los 4 CRITICAL del 4R sobre PR2a (2026-09-03)
+
+Los cuatro se verificaron antes de corregir y **ninguno era un falso positivo**. Una sola
+transacción, cuatro unidades atómicas, un commit por unidad. Detalle completo —evidencia TDD,
+las nueve mutaciones y los gates— en `apply-progress.md`.
+
+- [x] **C1** `authStore` bloqueaba a todo usuario self-service: el gate exigía `project_ids` no
+      vacío y 2a.6 dejó ese eje vacío por diseño, así que asignar Área y Nivel no desbloqueaba
+      nada. **Adelanta de 2b.5 la mitad que migra el gate** — un PR no puede romper el login al
+      mergearse solo. Tres sujetos con acceso: Admin siempre (no tiene Área ni Nivel y existe
+      antes de toda configuración), Área+Nivel por `area_access`, y el eje viejo por
+      `project_ids` **hasta PR2b**. `is_admin` no pasa por encima de `status`. Causa
+      `empty_project_ids` → `no_access_grants`; la copy de los dos locales pasa a nombrar la
+      acción que sí desbloquea.
+- [x] **C2** La semilla se verificaba solo por `count(*) == 85`. Se agrega verificación de
+      CONTENIDO (igualdad de conjuntos de las 85 triplas + anclajes literales con su espejo
+      ausente), y el oráculo **no importa** la traducción que vigila. Las dos mutaciones
+      —`_level_number` invertido y `R`/`C` intercambiados— mueren; los 6 tests viejos siguen
+      verdes, que es la prueba de que la suite anterior no podía verlas.
+- [x] **C3** La rama `OR (:is_admin AND subject_kind = 'admin')` de las dos consultas de grants
+      no tenía cobertura: borrarla dejaba 51 tests verdes. El test de Admin que existía verifica
+      el permiso MÍNIMO, que el resolver concede como constante sin tocar el SQL. El test nuevo
+      siembra filas de sujeto `admin` y lleva su mitad negativa (un grant de Nivel ajeno NO
+      viaja), para que un `OR true` no lo satisfaga.
+- [x] **C4** Tres causas de cero-acceso producían el mismo silencio. Se clasifican por
+      `zero_access_cause`: `org_not_seeded` y `subject_row_invisible` como incidentes (`ERROR`,
+      nombrando la acción del operador), `no_subject_assigned` a `DEBUG` porque es el flujo
+      normal y masivo. Tests **sin `caplog`** (invariante I-LOG-1): afirman sobre el logger raíz
+      real, que es lo único que sobrevive a bajar un `ERROR` a `DEBUG`.
+
+> **Antes de `review-start`**: `.claude/settings.local.json` y
+> `openspec/metrics/sdd-cycle-times.jsonl` están modificados y son **ajenos** al cambio. La mitad
+> trackeada del target se llena con cualquier archivo modificado, así que hay que commitearlos o
+> guardarlos aparte primero. Y `project_role` sigue nombrado en
+> `openspec/specs/rls-multitenancy/spec.md`: MUST colgado **preexistente**, dejado por PR1.
+
 #### Correcciones al DDL de la Migración 2 — las tres, con su razón
 
 | # | Design | Implementado | Por qué |
