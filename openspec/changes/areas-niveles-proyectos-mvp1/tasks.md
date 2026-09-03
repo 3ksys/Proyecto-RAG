@@ -432,7 +432,116 @@ decodifica en cp1252. Regla: **la salida de un script que un test lee por subpro
 | P3 | El endpoint de permisos de Admin (UC-R2b) y su rechazo 400 | Ninguna unidad lo asigna. El docstring falso YA esta corregido | La unidad que implemente UC-R2b |
 | P4 | Los 3 endpoints del hueco quedan Admin-only, **reversible** | Decision del orquestador con medicion. Abrirlo despues es un permiso y un grant | Decision de producto |
 
-### Fase 4 — PR3: eje de sensibilidad + General (unidades 3.1–3.6)
+### Fase 4 — PR3: eje de sensibilidad + General (unidades 3.1–3.6) — PARCIAL (2026-09-03)
+
+> **Cuatro unidades cerradas, dos BLOQUEADAS con la razón medida.** El brief pedía 3.1–3.6; 3.4 y
+> 3.5 no se implementaron y el motivo NO es presupuesto: es una dependencia que ninguna unidad
+> declara y que vuelve el par no entregable en este PR. Está en la nota de abajo.
+
+- [x] **N1** `chunks.project_id` / `sources.project_id` → `collection_id`
+      (`20260903_0004_d7e8f9a0b1c2`). La FK ya apuntaba a `collections` desde PR1, así que el
+      nombre viejo afirmaba una tabla inexistente — y ninguna herramienta lo veía:
+      `FOREIGN KEY (project_id, org_id) REFERENCES collections(id, org_id)` es una constraint
+      válida, así que `test_composite_fks_survive_rename` pasaba con las dos ortografías. Lo cubre
+      `test_chunks_and_sources_name_the_collection_axis_collection_id`, cuya aserción principal es
+      la NEGATIVA (que no sobreviva ninguna columna `project_id`): agregar la nueva y dejar la
+      vieja satisface todas las positivas del módulo. Las dos tablas van en la misma migración
+      porque renombrar solo una deja dos ortografías para un eje, lo que se lee como dos ejes.
+      El lado Python conserva `project_id` con el criterio que `conversation_repository` ya fijó.
+- [x] **3.1** `retrieval_adapter.py`: `project_id = :pid` → `collection_id = ANY(:cids)`, y la
+      firma del puerto de escalar a `Sequence[str]`. **Sin ninguna rama `if not collection_ids`**:
+      `= ANY` sobre array vacío ya es falso para toda fila, y una rama que saltee la cláusula es
+      cómo un filtro fail-closed se vuelve fail-open. El scope viaja como UN parámetro ligado
+      (`uuid[]`), no como lista interpolada.
+      **Gotcha medido:** el array NO puede ser un literal `'{a,b}'`. asyncpg lee el tipo esperado
+      de `CAST($n AS uuid[])` y lanza `DataError: a sized iterable container expected (got type
+      'str')`. El literal de pgvector dos líneas más abajo se ve igual y no lo es — `vector` es un
+      tipo de entrada textual, `uuid[]` no. Se bindea `list[uuid.UUID]`.
+- [x] **3.2** `opensearch_adapter.lexical_search`: `terms` para listas, `term` para escalares
+      (por TIPO DE VALOR, no por nombre de campo) **y rechazo** del filtro de colección ausente o
+      `None`, antes de construir el request. Tres casos que no se colapsan: ausente/`None`
+      rechaza; **vacío corre y no matchea nada** (§5.3); con ids emite `terms`.
+      El campo indexado se renombra a `collection_id` y vive en UNA constante en
+      `ports/search_port.py` (criterio de `DEFAULT_INDEX`: la ingesta lo escribe desde
+      `application/`, que no puede importar `infrastructure`).
+      **Hallazgo que ninguna unidad pedía:** `indices.create(ignore=400)` es un no-op sobre un
+      índice existente, así que el rename NO se aplica a un índice viejo, `collection_id` queda sin
+      mapear y un `terms` sobre un campo no mapeado matchea **nada**. Fail-closed y MUDO: 0 hits
+      léxicos sin excepción, sin log y sin span (`rag.lexical_degraded` solo se emite si la llamada
+      LANZA). `ensure_index` ahora verifica el mapping y falla con la remediación.
+      **Un despliegue existente necesita recrear el índice y reindexar** (`backfill_search_index`).
+- [x] **3.3** `retriever.py`: el invariante *"EXACTLY {org_id, project_id}"* se retira y lo
+      reemplaza uno más fuerte — **las dos ramas reciben el MISMO scope, leído UNA vez**. No "el
+      mismo valor": la misma expresión, resuelta en un lugar y entregada a las dos.
+      `RAGState.project_id` **se borra** en vez de conservarse: una vez que el retriever lee el
+      conjunto, un grep de `state["project_id"]` sobre `src/` no devuelve nada, así que dejarlo
+      habría sido una segunda ortografía del scope —la que nadie filtra— esperando al próximo
+      lector. `collection_ids` MUST estar declarado en el TypedDict: langgraph descarta en silencio
+      cualquier clave no declarada, y un scope descartado deja `[]`, o sea 0 chunks para todos.
+      El test propio compara las ramas **entre sí** con un scope de 3 elementos, no cada una contra
+      un literal: con un conjunto de uno, leer el scope de dos lugares distintos pasa igual.
+- [ ] **3.4** `require_scope()` + guardrail generalizado + docstring de `rbac.py`.
+      **BLOQUEADA — ver la nota de abajo.**
+- [ ] **3.5** Modo General: `scope_kind`/`area_id` persistidos; sale el `SELECT 1` de
+      `query.py:283-287`. **BLOQUEADA — ver la nota de abajo.**
+- [x] **3.6** Reescritura de los escenarios que D1 vuelve imposibles. Eran **cuatro**, no tres: la
+      cuarta vivía en `hybrid-search-fusion` (`test_lexical_search_applies_sensitivity_filter`
+      sobre *"chunks indexados de col-1 en sensibilidades P, R y C"*) y ninguna unidad la
+      enumeraba. Los tres tests que aseveraban el eje inexistente se retiran **nombrados**, no en
+      silencio. Se agrega el requirement
+      `la-rama-lexica-rechaza-una-consulta-sin-filtro-de-coleccion`, el único normativo que cubre
+      que OpenSearch no tiene RLS.
+      **Y dos escenarios ganan una condición cuya ausencia los hacía pasar con el mecanismo roto:**
+      el de scope vacío exige un CONTROL de que el scope no-vacío sí devuelve resultados (sobre una
+      base vacía pasa con el filtro ausente), y el del mismo scope exige comparar las ramas entre sí
+      con más de un elemento.
+
+#### Por qué 3.4 y 3.5 NO se entregaron, y por qué no es una cuestión de presupuesto
+
+**La premisa del brief ya no se sostiene, y esto cambia la urgencia pero no el trabajo.** El brief
+dice que hoy *"cualquier rol lee todos los chunks de la colección"* y que los grants P/R/C *"no
+llegan a ninguna consulta"*. Verificado contra el código: **es falso desde PR2b.**
+`rbac.authorize` rechaza si la colección pedida no está en `AccessProfile.collection_ids`
+(`rbac.py:205`, `_require_collection_in_set`), y ese conjunto lo construye `resolve_access`
+quedándose **solo** con las colecciones cuya sensibilidad el sujeto tiene concedida en esa área
+(`access_resolution.py:129-133`). Y una colección **es** una carpeta de sensibilidad. Así que leer
+todos los chunks de una colección autorizada es exactamente lo correcto bajo este modelo: la
+sensibilidad YA se aplica en `/query`.
+
+La redacción del brief venía del lado del spec de D1 —donde la sensibilidad era una columna de
+`chunks`— y con esa representación sí habría fuga. Con la del design, no. **PR3 es un corte de
+CAPACIDAD y de endurecimiento, no el cierre de una fuga viva:** habilita el conjunto de más de un
+elemento (un área = 3 carpetas, y General), y cierra el fail-open de la rama léxica, que hoy no
+está explotado porque `filters` siempre viaja poblado — pero está a un refactor de distancia.
+
+**Lo que bloquea a 3.4 + 3.5 es la identidad de las conversaciones, y son inseparables.**
+`require_scope()` no tiene ningún consumidor sin 3.5 (una factory de dependencia con cero call
+sites es código muerto, justo lo que `commit-guard` marca), y el test que 3.4 pide
+(`test_query_on_unauthorized_area_is_forbidden`) necesita el scope de área en `/query`. Así que
+van juntas.
+
+Y 3.5 no se puede entregar como está especificada. Persistir `scope_kind='general'` deja
+`collection_id IS NULL` —PR1 ya hizo la columna nullable, así que la migración está lista— pero
+**las 8 sentencias de `conversation_repository.py` identifican la conversación por
+`(id, collection_id)`**: `find_own` (`:163`), `insert` (`:176`), `touch`, `list_own` (`:262`),
+`get_turns`, el PATCH del título, el DELETE y el share. En SQL, `collection_id = :cid` contra
+`NULL` es NULL, o sea nunca verdadero. Consecuencia exacta: una conversación General se crea y
+**después no se puede leer, ni continuar, ni renombrar, ni borrar, ni compartir** — 404 para su
+propio dueño. Es la "estructura mentirosa" en su peor forma, porque los tests de creación pasarían.
+
+Arreglarlo es mover el eje de identidad de `(id, collection_id)` a `(id)` bajo RLS de
+`owner_user_id`. Es defendible —el `id` es UUID PK y la policy ya aísla por persona y por org, así
+que la cláusula de colección es defensa en profundidad y no la guarda primaria, como el propio
+docstring del módulo dice (`:74-85`)— pero toca 8 sentencias, 6 firmas del puerto, los 5 endpoints
+de conversaciones (cuyo `require()` resuelve el `project_id` **del path**, así que cambia su
+guarda), el camino de compartir, y los hooks del frontend. **Es su propio PR, del tamaño de un
+Grande, y necesita una decisión del usuario, no una inferencia mía.**
+
+**Costo de no hacerlo ahora: ninguno.** Sin 3.5, `/query` sigue tomando `project_id` y el conjunto
+resuelto es `{project_id}` —una tupla de un elemento que `require()` ya autorizó contra el conjunto
+sensibilidad-resuelto—, así que nada se relaja y el frontend sigue funcionando sin tocarlo (cero
+archivos de `apps/frontend/` en este PR). La unidad 3.5 reemplaza **una línea** en cada router, con
+la nota puesta en el call site.
 ### Fase 5 — PR4 ∥ PR5 (unidades 4.1–4.4, 5.1–5.4)
 ### Fase 6 — PR6a–6d (una pantalla por slice)
 

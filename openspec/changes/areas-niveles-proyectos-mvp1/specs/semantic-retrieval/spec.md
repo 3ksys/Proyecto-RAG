@@ -118,7 +118,13 @@ D-retrieval). `SearchPort` MUST NOT ganar un metodo cosine (ISP — Decision D-r
 - **GIVEN** el codebase con `import-linter` configurado
 - **WHEN** se ejecuta `uv run lint-imports`
 - **THEN** exit code 0 (ningun modulo en `ports/` importa `infrastructure`)
-- _Verificacion pytest:_ `test_lint_imports_ports_do_not_import_infrastructure` — test EXISTENTE, sin cambios
+- _Verificacion pytest:_ el gate `uv run lint-imports` (contrato *Hexagonal layers are respected*),
+  que es la ACEPTACION que el propio escenario declara.
+  (Corregido en PR3 unidad 3.6: citaba `test_lint_imports_ports_do_not_import_infrastructure`, un
+  nombre que **no existe**. Y no deberia: un test de pytest no puede aseverar la ausencia de un
+  import mejor que el analizador que corre sobre todo el arbol. Es la clase de falso positivo del
+  grep en la que el requirement esta verificado por OTRO instrumento — se nombra el instrumento en
+  vez de inventar el test.)
 
 ---
 
@@ -329,9 +335,14 @@ delta exigía **dos** filtros independientes; colapsan en uno — ver D1/D2.)
 - **THEN** el conjunto contiene únicamente la colección `C`
 - **AND** el resultado contiene sólo el chunk `C`, y NO los de `P` ni `R` (no hay relleno hacia
   abajo, ni hacia arriba)
-- _Verificacion pytest:_ `test_semantic_search_sensitivity_is_not_hierarchical` — **a crear**, o
-  cubierto por la segunda mitad del escenario anterior (la aserción de que `R` no aparece con
-  `{P, C}` concedidos es la misma propiedad: si hubiera jerarquía, `C` habría arrastrado `R`).
+- _Verificacion pytest:_ cubierto por la **última aserción** de
+  `test_semantic_search_sensitivity_set_changes_returned_chunks` — que `R` NO aparece con `{P, C}`
+  concedidos es exactamente esta propiedad: si hubiera jerarquía, `C` habría arrastrado `R`.
+- _Por qué no se nombra un test propio:_ la redacción anterior citaba
+  `test_semantic_search_sensitivity_is_not_hierarchical` como "a crear **o** cubierto por". Un
+  nombre citado que no existe en el código es deuda declarada como si fuera cobertura, y el grep de
+  nombres citados no puede distinguir un "a crear" que se olvidó de uno que se resolvió en otro
+  test. Se nombra la aserción que lo cubre.
 
 #### Scenario: scope vacío retorna lista vacia sin error
 

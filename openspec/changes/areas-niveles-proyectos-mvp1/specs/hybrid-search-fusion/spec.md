@@ -225,7 +225,12 @@ mapping es un no-op sobre un índice que ya existe, así que un índice viejo no
 - **WHEN** se invoca `semantic_search` con el scope de `org-a`
 - **THEN** todos los `RetrievedChunk` retornados tienen `chunk_id` perteneciente a `org-a`
 - **AND** ningun chunk de `org-b` aparece en el resultado
-- _Verificacion pytest:_ `test_semantic_search_rls_org_a_cannot_see_org_b_chunks` — test EXISTENTE, **a modificar**
+- _Verificacion pytest:_ `test_rls_isolates_org_a_from_org_b` — test EXISTENTE, **a modificar**.
+  (Corregido en PR3 unidad 3.6: este escenario citaba
+  `test_semantic_search_rls_org_a_cannot_see_org_b_chunks`, que **no existe en el codigo** — el
+  test real vive en `test_pgvector_retrieval.py:468` con el otro nombre. Era un MUST colgado
+  preexistente, y lo encontro el grep de cada nombre de test citado contra el codigo, no una
+  revision.)
 
 #### Scenario: el filtro de colección excluye chunks de otra colección del mismo org
 
