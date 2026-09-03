@@ -125,7 +125,7 @@ async def _insert_base_data(
     )
     await conn.execute(
         sa.text(
-            "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+            "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
             "VALUES (:id, :org, :proj, :name, 'manual')"
         ),
         {"id": source_id, "org": org_id, "proj": proj_id, "name": f"Source of {org_name}"},
@@ -152,7 +152,7 @@ async def _insert_chunk(
     await conn.execute(
         sa.text(
             "INSERT INTO chunks "
-            "(id, org_id, project_id, source_id, text, source_type, source_url, "
+            "(id, org_id, collection_id, source_id, text, source_type, source_url, "
             "chunk_index, language, version, embedding, deleted_at) "
             "VALUES (:id, :org, :proj, :src, :text, 'manual', :url, "
             ":cidx, 'en', 1, CAST(:emb AS vector), :deleted_at)"
@@ -426,7 +426,7 @@ async def test_semantic_search_returns_all_when_top_k_exceeds_count(
         )
         await owner_conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                 "VALUES (:id, :org, :proj, 'isolated-src', 'manual')"
             ),
             {"id": source_id_isolated, "org": ORG_A, "proj": proj_id_isolated},
@@ -611,7 +611,7 @@ async def test_semantic_search_filters_by_project_id(
         )
         await owner_conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                 "VALUES (:id, :org, :proj, 'src-y', 'manual')"
             ),
             {"id": source_y, "org": ORG_A, "proj": proj_y},
@@ -837,7 +837,7 @@ async def test_semantic_search_returns_empty_when_all_chunks_deleted(
         )
         await owner_conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                 "VALUES (:id, :org, :proj, 'src-del', 'manual')"
             ),
             {"id": source_all_deleted, "org": ORG_A, "proj": proj_all_deleted},

@@ -104,7 +104,7 @@ async def _insert_source(
     """Insert a source row. GUC must be set to org_id before calling."""
     await conn.execute(
         sa.text(
-            "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+            "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
             "VALUES (:id, :org, :proj, :name, :stype)"
         ),
         {"id": source_id, "org": org_id, "proj": project_id, "name": name, "stype": source_type},
@@ -875,7 +875,7 @@ async def test_embedding_column_rejects_wrong_dimension(
             await owner_conn.execute(
                 sa.text(
                     "INSERT INTO chunks "
-                    "(id, org_id, project_id, source_id, text, source_type, chunk_index, embedding) "
+                    "(id, org_id, collection_id, source_id, text, source_type, chunk_index, embedding) "
                     "VALUES (:id, :org, :proj, :src, :text, :stype, :cidx, "
                     "CAST(:emb AS vector))"
                 ),

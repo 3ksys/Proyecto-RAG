@@ -1013,7 +1013,7 @@ async def _count_dup_sources_named(conn: AsyncConnection, name: str) -> int:
         return (
             await conn.execute(
                 sa.text(
-                    "SELECT count(*) FROM sources WHERE project_id = :pid "
+                    "SELECT count(*) FROM sources WHERE collection_id = :pid "
                     "AND lower(btrim(name)) = lower(btrim(:name)) AND deleted_at IS NULL"
                 ),
                 {"pid": _DUP_PROJECT_ID, "name": name},

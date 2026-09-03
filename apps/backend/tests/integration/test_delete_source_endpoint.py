@@ -142,7 +142,7 @@ async def _seed_source(
         await conn.execute(
             sa.text(
                 "INSERT INTO sources "
-                "(id, org_id, project_id, name, source_type, config, status, storage_key) "
+                "(id, org_id, collection_id, name, source_type, config, status, storage_key) "
                 "VALUES (:id, :org, :proj, :name, :stype, CAST(:config AS jsonb), :status, :sk)"
             ),
             {
@@ -164,7 +164,7 @@ async def _seed_active_chunk(conn: AsyncConnection, *, chunk_id: str, source_id:
         await conn.execute(
             sa.text(
                 "INSERT INTO chunks "
-                "(id, org_id, project_id, source_id, text, source_type, chunk_index) "
+                "(id, org_id, collection_id, source_id, text, source_type, chunk_index) "
                 "VALUES (:id, :org, :proj, :src, :text, :stype, 0)"
             ),
             {

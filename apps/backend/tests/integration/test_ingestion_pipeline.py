@@ -133,7 +133,7 @@ async def _seed_tenant(
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type, status) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type, status) "
                     "VALUES (:id, :org, :proj, :name, :stype, :status) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
@@ -209,7 +209,7 @@ async def _get_chunks(owner_engine_url: str, org_id: str, source_id: str) -> lis
             rows = (
                 await conn.execute(
                     sa.text(
-                        "SELECT id, org_id, project_id, source_id, text, "
+                        "SELECT id, org_id, collection_id, source_id, text, "
                         "source_type, chunk_index, language "
                         "FROM chunks WHERE source_id = :sid "
                         "ORDER BY chunk_index"
@@ -466,7 +466,7 @@ async def test_manual_source_ingestion_produces_chunks_with_metadata(
 
     for c in chunks:
         assert str(c["org_id"]) == org_id, f"Chunk org_id mismatch: {c['org_id']!r} != {org_id!r}"
-        assert str(c["project_id"]) == project_id
+        assert str(c["collection_id"]) == project_id
         assert str(c["source_id"]) == source_id
         assert c["chunk_index"] >= 0
         assert c["language"] == "en"
@@ -1150,7 +1150,7 @@ async def test_run_ingest_source_happy_path_produces_chunks(
     assert len(chunks) >= 1, f"Expected >= 1 chunk from run_ingest_source, got {len(chunks)}"
     for c in chunks:
         assert str(c["org_id"]) == org_id
-        assert str(c["project_id"]) == project_id
+        assert str(c["collection_id"]) == project_id
         assert str(c["source_id"]) == source_id
         assert c["chunk_index"] >= 0
 

@@ -126,7 +126,7 @@ async def _insert_source(
     """Insert a source row. GUC must be set to org_id before calling."""
     await conn.execute(
         sa.text(
-            "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+            "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
             "VALUES (:id, :org, :proj, :name, :stype)"
         ),
         {
@@ -151,7 +151,7 @@ async def _insert_chunk(
     """Insert a chunk row. GUC must be set to org_id before calling."""
     await conn.execute(
         sa.text(
-            "INSERT INTO chunks (id, org_id, project_id, source_id, text, source_type, chunk_index) "
+            "INSERT INTO chunks (id, org_id, collection_id, source_id, text, source_type, chunk_index) "
             "VALUES (:id, :org, :proj, :src, :text, :stype, :cidx)"
         ),
         {
@@ -243,9 +243,15 @@ async def test_sources_table_schema_matches_domain_entity(
     """sources has ALL columns from design §8 (NO embedding).
 
     RECONCILIATION: spec §Scenario schema de sources listed a subset.
-    Design §8 is authoritative: id, org_id, project_id, name, source_type,
+    Design §8 is authoritative: id, org_id, collection_id, name, source_type,
     config, source_url, status, version, created_at, deleted_at + UNIQUE(id,org_id)
-    + composite FK (project_id, org_id).
+    + composite FK (collection_id, org_id).
+
+    PR3/N1 renamed the content axis ``project_id`` -> ``collection_id``; the FK
+    already pointed at ``collections``, so the old name asserted a table that no
+    longer exists. The absence of the old spelling is asserted in
+    ``test_chunks_and_sources_name_the_collection_axis_collection_id``
+    (``test_rls_multitenancy.py``), which is where the negative half belongs.
     """
     rows = (
         await app_conn.execute(
@@ -260,7 +266,7 @@ async def test_sources_table_schema_matches_domain_entity(
     # Required columns per design §8
     assert "id" in cols, "sources missing 'id'"
     assert "org_id" in cols, "sources missing 'org_id'"
-    assert "project_id" in cols, "sources missing 'project_id'"
+    assert "collection_id" in cols, "sources missing 'collection_id'"
     assert "name" in cols, "sources missing 'name'"
     assert "source_type" in cols, "sources missing 'source_type'"
     assert "config" in cols, "sources missing 'config'"
@@ -273,7 +279,7 @@ async def test_sources_table_schema_matches_domain_entity(
     # Type assertions
     assert cols["id"] == "uuid"
     assert cols["org_id"] == "uuid"
-    assert cols["project_id"] == "uuid"
+    assert cols["collection_id"] == "uuid"
     assert cols["name"] == "text"
     assert cols["source_type"] == "text"
     assert cols["config"] == "jsonb"
@@ -302,7 +308,7 @@ async def test_chunks_table_schema_matches_domain_entity(
     # Required columns per design §8
     assert "id" in cols, "chunks missing 'id'"
     assert "org_id" in cols, "chunks missing 'org_id'"
-    assert "project_id" in cols, "chunks missing 'project_id'"
+    assert "collection_id" in cols, "chunks missing 'collection_id'"
     assert "source_id" in cols, "chunks missing 'source_id'"
     assert "text" in cols, "chunks missing 'text'"
     assert "source_type" in cols, "chunks missing 'source_type'"
@@ -316,7 +322,7 @@ async def test_chunks_table_schema_matches_domain_entity(
     # Type assertions
     assert cols["id"] == "uuid"
     assert cols["org_id"] == "uuid"
-    assert cols["project_id"] == "uuid"
+    assert cols["collection_id"] == "uuid"
     assert cols["source_id"] == "uuid"
     assert cols["text"] == "text"
     assert cols["chunk_index"] == "integer"
@@ -455,7 +461,7 @@ async def test_foreign_key_composite_prevents_cross_tenant_chunk(
             await app_conn.execute(
                 sa.text(
                     "INSERT INTO chunks "
-                    "(id, org_id, project_id, source_id, text, source_type, chunk_index) "
+                    "(id, org_id, collection_id, source_id, text, source_type, chunk_index) "
                     "VALUES (:id, :org, :proj, :src, :text, :stype, :cidx)"
                 ),
                 {

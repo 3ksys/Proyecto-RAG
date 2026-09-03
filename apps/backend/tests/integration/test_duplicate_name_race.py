@@ -160,7 +160,7 @@ async def test_concurrent_same_name_creates_can_both_succeed(app_engine_url: str
                 count = (
                     await verify_conn.execute(
                         sa.text(
-                            "SELECT count(*) FROM sources WHERE project_id = :pid "
+                            "SELECT count(*) FROM sources WHERE collection_id = :pid "
                             "AND lower(btrim(name)) = lower(btrim(:name)) "
                             "AND deleted_at IS NULL"
                         ),

@@ -446,14 +446,17 @@ async def test_collections_table_schema(app_conn: AsyncConnection) -> None:
     ), f"the composite area FK must survive the rename; got {fk_defs!r}"
 
 
-# The four composite FKs that point at ``collections(id, org_id)`` after the
-# rename. ``project_roles`` had a fifth and was retired in the same migration.
-# The CHILD column keeps its own name: ``chunks.project_id`` and
-# ``sources.project_id`` are NOT renamed by PR1 (see the note in
-# ``test_composite_fks_survive_rename``).
+# The three composite FKs that point at ``collections(id, org_id)``.
+# ``project_roles`` had a fourth and was retired with the rename migration.
+#
+# PR3 (decision N1) finishes what PR1 started: the CHILD columns of ``chunks``
+# and ``sources`` were still named ``project_id`` while their FK already pointed
+# at ``collections``, so the name asserted a table that no longer existed. They
+# are now ``collection_id`` on both tables, which is why this tuple no longer
+# carries two different spellings of the same axis.
 _COMPOSITE_FKS_TO_COLLECTIONS: tuple[tuple[str, str], ...] = (
-    ("chunks", "project_id"),
-    ("sources", "project_id"),
+    ("chunks", "collection_id"),
+    ("sources", "collection_id"),
     ("conversations", "collection_id"),
     # `("role_grants", "collection_id")` salio con la tabla en PR2b (2b.4). Su
     # propiedad —toda FK hacia una tabla de tenant es COMPUESTA con `org_id`— la
@@ -568,6 +571,58 @@ async def test_composite_fks_survive_rename(app_conn: AsyncConnection) -> None:
         ).fetchall()
     }
     assert not stale_indexes, f"indexes still named after the old table: {stale_indexes!r}"
+
+
+async def test_chunks_and_sources_name_the_collection_axis_collection_id(
+    app_conn: AsyncConnection,
+) -> None:
+    """PR3 / decision N1: the content axis of ``chunks`` and ``sources`` is ``collection_id``.
+
+    Why this is its own test and not one more assertion inside
+    ``test_composite_fks_survive_rename``: that one proves the FK still points at
+    ``collections(id, org_id)``, and it proved exactly that BEFORE this rename
+    too, with the column called ``project_id``. A FK definition cannot detect a
+    lying column name — ``FOREIGN KEY (project_id, org_id) REFERENCES
+    collections(id, org_id)`` is a perfectly valid constraint. So the property
+    this test pins is the one the other one structurally cannot see: that no
+    column called ``project_id`` survives on either table.
+
+    The negative half is the load-bearing one. Adding ``collection_id`` while
+    leaving ``project_id`` behind would satisfy every positive assertion in this
+    module and leave two columns for one axis, which is the shape that makes a
+    later reader pick the wrong one.
+
+    ``conversations`` is deliberately NOT in this check: it carries BOTH
+    ``collection_id`` (the content axis) and a nullable ``project_id`` (the
+    PERSONAL grouper PR4 fills), and there the two names mean two different
+    things (``conversation-persistence
+    §conversations-admite-conversacion-sin-coleccion-y-agrupador-personal-opcional``).
+    """
+    rows = (
+        await app_conn.execute(
+            sa.text(
+                "SELECT table_name, column_name, is_nullable "
+                "FROM information_schema.columns "
+                "WHERE table_name IN ('chunks', 'sources') "
+                "  AND column_name IN ('collection_id', 'project_id')"
+            )
+        )
+    ).fetchall()
+    found = {(row[0], row[1]): row[2] for row in rows}
+
+    for table in ("chunks", "sources"):
+        assert (table, "collection_id") in found, (
+            f"{table} must name its content axis `collection_id`; columns found: {sorted(found)!r}"
+        )
+        assert found[(table, "collection_id")] == "NO", (
+            f"{table}.collection_id must stay NOT NULL — a chunk with no collection "
+            "would be unreachable by the retrieval filter AND invisible to any "
+            "authorization decision, which is worse than absent."
+        )
+        assert (table, "project_id") not in found, (
+            f"{table} still carries a `project_id` column. The rename left TWO "
+            "columns for one axis; drop the old one or the next reader picks it."
+        )
 
 
 async def test_rls_enabled_on_tenant_tables(app_conn: AsyncConnection) -> None:

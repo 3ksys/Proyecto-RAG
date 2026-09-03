@@ -170,7 +170,7 @@ async def _seed_source(
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type, status) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type, status) "
                     "VALUES (:id, :org, :proj, :name, :stype, :status) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
@@ -201,7 +201,7 @@ async def _get_chunks_with_embeddings(
             rows = (
                 await conn.execute(
                     sa.text(
-                        "SELECT id, org_id, project_id, source_id, chunk_index, language, "
+                        "SELECT id, org_id, collection_id, source_id, chunk_index, language, "
                         "embedding IS NOT NULL AS has_embedding, "
                         "vector_dims(embedding) AS embedding_dim, "
                         "version "

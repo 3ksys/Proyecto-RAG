@@ -220,7 +220,7 @@ async def _seed_source(
             )
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type, status) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type, status) "
                     "VALUES (:id, :org, :proj, :name, :stype, :status) "
                     "ON CONFLICT (id) DO NOTHING"
                 ),
@@ -249,7 +249,7 @@ async def _get_chunks_metadata(owner_url: str, org_id: str, source_id: str) -> l
             rows = (
                 await conn.execute(
                     sa.text(
-                        "SELECT id, org_id, project_id, source_id, chunk_index "
+                        "SELECT id, org_id, collection_id, source_id, chunk_index "
                         "FROM chunks WHERE source_id = :sid AND deleted_at IS NULL "
                         "ORDER BY chunk_index"
                     ),
@@ -797,8 +797,8 @@ async def test_e2e_post_sources_pdf_produces_chunks_in_db(
         assert str(chunk["org_id"]) == _ORG_A_ID, (
             f"chunk.org_id must be {_ORG_A_ID}, got {chunk['org_id']}"
         )
-        assert str(chunk["project_id"]) == _PROJECT_1_ID, (
-            f"chunk.project_id must be {_PROJECT_1_ID}, got {chunk['project_id']}"
+        assert str(chunk["collection_id"]) == _PROJECT_1_ID, (
+            f"chunk.collection_id must be {_PROJECT_1_ID}, got {chunk['collection_id']}"
         )
         assert str(chunk["source_id"]) == generated_source_id
 

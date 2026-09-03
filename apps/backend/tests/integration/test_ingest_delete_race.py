@@ -146,7 +146,7 @@ async def _seed_source(conn: AsyncConnection, *, source_id: str, storage_key: st
         await conn.execute(
             sa.text(
                 "INSERT INTO sources "
-                "(id, org_id, project_id, name, source_type, config, status, storage_key) "
+                "(id, org_id, collection_id, name, source_type, config, status, storage_key) "
                 "VALUES (:id, :org, :proj, 'Race Doc', 'manual', "
                 '\'{"type":"manual","content_type":"text/plain"}\'::jsonb, '
                 "'queued', :sk)"
@@ -1065,7 +1065,7 @@ async def test_overwrite_same_key_racing_committed_delete_does_not_resurrect_obj
         await assert_conn.execute(
             sa.text(
                 "INSERT INTO sources "
-                "(id, org_id, project_id, name, source_type, config, status, storage_key) "
+                "(id, org_id, collection_id, name, source_type, config, status, storage_key) "
                 "VALUES (:id, :org, :proj, :name, 'manual', "
                 "CAST(:config AS jsonb), 'completed', :sk)"
             ),

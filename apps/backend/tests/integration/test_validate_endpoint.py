@@ -110,7 +110,7 @@ async def _insert_base_data(
     )
     await conn.execute(
         sa.text(
-            "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+            "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
             "VALUES (:id, :org, :proj, :name, 'manual')"
         ),
         {"id": source_id, "org": org_id, "proj": proj_id, "name": f"Source of {org_name}"},
@@ -134,7 +134,7 @@ async def _insert_chunk(
     await conn.execute(
         sa.text(
             "INSERT INTO chunks "
-            "(id, org_id, project_id, source_id, text, source_type, source_url, "
+            "(id, org_id, collection_id, source_id, text, source_type, source_url, "
             "chunk_index, language, version, embedding) "
             "VALUES (:id, :org, :proj, :src, :text, 'manual', :url, "
             ":cidx, 'en', 1, CAST(:emb AS vector))"

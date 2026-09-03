@@ -43,7 +43,7 @@ _LIST_SOURCES = text(
 # `embedding` NO está a propósito — 1024 floats por fila que el documento no usa.
 _LIST_CHUNKS = text(
     """
-    SELECT id, org_id, project_id, source_id, text, source_url, chunk_index, language
+    SELECT id, org_id, collection_id, source_id, text, source_url, chunk_index, language
     FROM chunks
     WHERE org_id = :org_id AND source_id = :source_id AND deleted_at IS NULL
     ORDER BY chunk_index
@@ -84,7 +84,7 @@ class SQLAChunkIndexReader(ChunkIndexReaderPort):
             IndexableChunk(
                 id=str(row.id),
                 org_id=str(row.org_id),
-                project_id=str(row.project_id),
+                project_id=str(row.collection_id),
                 source_id=str(row.source_id),
                 text=row.text,
                 source_url=row.source_url,

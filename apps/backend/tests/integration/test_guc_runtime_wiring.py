@@ -226,7 +226,7 @@ def _build_test_app(app_database_url: str) -> FastAPI:
         )
         await session.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                 "VALUES (:id, :org, :proj, :name, :stype)"
             ),
             {
@@ -797,7 +797,7 @@ async def test_org_a_cannot_see_org_b_sources_via_http(
         for i in range(2):
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                     "VALUES (:id, :org, :proj, :name, :stype)"
                 ),
                 {
@@ -824,7 +824,7 @@ async def test_org_a_cannot_see_org_b_sources_via_http(
         for i in range(2):
             await conn.execute(
                 sa.text(
-                    "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                    "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                     "VALUES (:id, :org, :proj, :name, :stype)"
                 ),
                 {
@@ -887,7 +887,7 @@ async def test_session_without_guc_sees_no_rows(
         )
         await conn.execute(
             sa.text(
-                "INSERT INTO sources (id, org_id, project_id, name, source_type) "
+                "INSERT INTO sources (id, org_id, collection_id, name, source_type) "
                 "VALUES (:id, :org, :proj, :name, :stype)"
             ),
             {

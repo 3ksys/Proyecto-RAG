@@ -270,7 +270,7 @@ _LIST_SOURCES_SQL = text(
         s.config->>'content_type'
     FROM sources s
     LEFT JOIN chunks c ON c.source_id = s.id AND c.org_id = s.org_id
-    WHERE s.project_id = :pid
+    WHERE s.collection_id = :pid
       AND s.deleted_at IS NULL
     GROUP BY s.id, s.name, s.source_type, s.status
     ORDER BY s.created_at DESC
