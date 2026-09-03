@@ -113,6 +113,24 @@ resolución 1).
 - **THEN** la resolución de accesos del otro administrador refleja el mismo cambio
 - _Verificación pytest:_ `test_admin_grants_are_global_to_the_role` — **a crear**
 
+#### Scenario: las filas de sujeto Admin llegan a la respuesta de identidad
+
+- **GIVEN** filas de `subject_kind = 'admin'` en `level_area_access` y en
+  `platform_permission_grants`
+- **AND** un usuario resuelto con `is_admin` verdadero y sin Nivel asignado
+- **WHEN** consulta su propia identidad
+- **THEN** las áreas y sensibilidades de esas filas viajan en la respuesta, y el permiso de
+  administración sembrado viaja ADEMÁS del mínimo
+- **AND** un grant cuyo sujeto es un Nivel ajeno NO viaja
+- _Verificación pytest:_ `test_me_response_reflects_the_admin_subject_grants`
+
+> Este escenario existe porque la rama de sujeto Admin de las dos consultas de grants no tenía
+> ninguna cobertura: borrar `OR (:is_admin AND subject_kind = 'admin')` de ambas dejaba 51 tests
+> verdes. El único test de Admin que había no sembraba ninguna fila de sujeto `admin` — verificaba
+> el permiso MÍNIMO, que el resolver concede como constante aunque la consulta no devuelva nada.
+> La mitad negativa (el grant de Nivel ajeno que NO viaja) es lo que impide que un `OR true`
+> satisfaga el escenario.
+
 ---
 
 ### Requirement: cinco-permisos-de-plataforma-por-area-mas-nivel

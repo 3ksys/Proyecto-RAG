@@ -2055,3 +2055,104 @@ async def test_me_response_gives_an_admin_the_minimum_permission_with_no_rows(
     assert body["is_admin"] is True
     assert body["admin_permissions"] == [MINIMUM_ADMIN_PERMISSION_KEY]
     assert body["platform_permissions"] == []
+
+
+async def test_me_response_reflects_the_admin_subject_grants(
+    owner_conn: AsyncConnection,
+    org: str,
+    app_engine_url: str,
+    identity_engine_url: str,
+) -> None:
+    """Spec §7.2: el Admin es un sujeto de la MISMA tabla, y sus filas llegan a /me.
+
+    LA RAMA QUE NINGUN TEST TOCABA
+    -------------------------------
+    `_ACCESS_GRANTS_SQL` y `_PERMISSION_GRANTS_SQL` tienen cada una un
+    `OR (:is_admin AND subject_kind = 'admin')`. Verificado por mutacion: borrar
+    las dos clausulas dejaba 51 tests verdes. El unico test de Admin que existia
+    no sembraba ninguna fila de sujeto `admin` — comprobaba el permiso MINIMO,
+    que el resolver concede como CONSTANTE aunque la consulta no devuelva nada,
+    asi que pasaba igual con la rama borrada.
+
+    Con la rama rota, un Admin recibe `area_access: []` y pierde las 9 areas x 3
+    sensibilidades y los 6 permisos que la semilla escribe a proposito: la
+    pantalla de administracion se queda sin su unico consumidor real y los
+    checkboxes vuelven a ser decorativos (riesgo R2).
+
+    Y la mitad NEGATIVA importa igual: la rama de Admin MUST NOT arrastrar las
+    filas de un sujeto Nivel ajeno. Sin ella, `OR subject_kind = 'admin'`
+    reemplazado por un `OR true` pasaria.
+    """
+    from mobeats_kb.domain.value_objects.access import MINIMUM_ADMIN_PERMISSION_KEY
+
+    email = "me-admin-subject-grants@example.com"
+    suffix = uuid.uuid4().hex[:6]
+    admin_area_id, _admin_level_id, _f1 = await _seed_area_level_and_folders(
+        owner_conn, org, f"Direccion {suffix}"
+    )
+    # Un area cuyo acceso pertenece a un sujeto NIVEL ajeno: el Admin no debe
+    # heredarla por esta rama.
+    other_area_id, other_level_id, _f2 = await _seed_area_level_and_folders(
+        owner_conn, org, f"Ajena {suffix}"
+    )
+
+    for sensitivity in ("restringido", "confidencial"):
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO level_area_access "
+                "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+                "VALUES (:id, :o, 'admin', NULL, :a, :s)"
+            ),
+            {"id": str(uuid.uuid4()), "o": org, "a": admin_area_id, "s": sensitivity},
+        )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :o, 'level', :lvl, :a, 'publico_interno')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org, "lvl": other_level_id, "a": other_area_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO platform_permission_grants "
+            "(id, org_id, subject_kind, subject_level_id, permission_key) "
+            "VALUES (:id, :o, 'admin', NULL, 'vincular_carpetas_drive')"
+        ),
+        {"id": str(uuid.uuid4()), "o": org},
+    )
+
+    await _insert_user(
+        owner_conn, org_id=org, email=email, status="active", idp_subject="sub-me-admin-grants"
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET is_admin = true WHERE email = :e"), {"e": email}
+    )
+    await owner_conn.commit()
+
+    body = await _get_me(
+        email=email,
+        sub="sub-me-admin-grants",
+        app_engine_url=app_engine_url,
+        identity_engine_url=identity_engine_url,
+    )
+
+    assert body["is_admin"] is True
+    assert body["level"] is None, "un Admin no tiene Area ni Nivel"
+
+    access = {entry["area_id"]: entry for entry in body["area_access"]}
+    assert admin_area_id in access, (
+        f"las filas de sujeto 'admin' no llegan a /me: {body['area_access']}"
+    )
+    assert access[admin_area_id]["sensitivities"] == ["restringido", "confidencial"]
+    assert other_area_id not in access, (
+        "la rama de Admin arrastro el grant de un sujeto Nivel ajeno"
+    )
+
+    # El permiso sembrado llega ADEMAS del minimo, y en el orden del catalogo.
+    assert body["admin_permissions"] == [
+        "vincular_carpetas_drive",
+        MINIMUM_ADMIN_PERMISSION_KEY,
+    ]
+    # Una fila de sujeto 'admin' NO aporta permisos de PLATAFORMA (§6.4).
+    assert body["platform_permissions"] == []
