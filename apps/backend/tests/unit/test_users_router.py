@@ -32,7 +32,7 @@ from fastapi.testclient import TestClient
 from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
 from mobeats_kb.api.main import app
 from mobeats_kb.ports.auth_port import Claims
-from mobeats_kb.ports.identity_port import ResolvedIdentity
+from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
 
 _BEARER = {"Authorization": "Bearer some.valid.token"}
 _ORG_ID = str(uuid.uuid4())
@@ -43,6 +43,12 @@ _USER_B_ID = str(uuid.uuid4())
 
 _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
 _PROBLEM_CT = "application/problem+json"
+#: El permiso de administracion que los dos endpoints de gestion exigen.
+_MANAGE_USERS = "crear_editar_desactivar_usuarios"
+#: Un sujeto Area+Nivel de prueba, para el alta de un Miembro.
+_AREA_ID = str(uuid.uuid4())
+_SUBAREA_ID = str(uuid.uuid4())
+_LEVEL_ID = str(uuid.uuid4())
 
 
 # ---------------------------------------------------------------------------
@@ -125,17 +131,25 @@ def _claims(*, sub: str) -> Claims:
     )
 
 
-class _OrgRoleResolver:
-    """``get_identity_resolver`` override that returns a fixed ``org_role``.
+class _SubjectResolver:
+    """``get_identity_resolver`` override that returns a fixed ``AccessProfile``.
 
-    Unlike ``make_identity_override``'s passthrough (which never sets
-    ``org_role``), this is what lets these tests exercise ``require_org()``
-    with an actual org-scoped grant.
+    PR2b: era ``_OrgRoleResolver`` y fijaba un ``org_role`` (el rol del grant de
+    alcance ``org``, de ``role_grants``). Los dos endpoints de gestion autorizan
+    ahora contra el sujeto resuelto, asi que el doble fija ``is_admin`` y el
+    conjunto de permisos de administracion.
+
+    No es un renombre del parametro: el eje viejo era UN valor ordenado por
+    usuario, el nuevo es un booleano de tipo de sujeto MAS un conjunto disperso.
+    "Insuficiente" dejo de significar "un tier mas abajo" y pasa a significar
+    "esa clave no esta en el conjunto", que es lo que hace falsificable al test
+    negativo de abajo.
     """
 
-    def __init__(self, *, user_id: str, org_role: str | None) -> None:
+    def __init__(self, *, user_id: str, is_admin: bool, admin_permissions: tuple[str, ...]) -> None:
         self._user_id = user_id
-        self._org_role = org_role
+        self._is_admin = is_admin
+        self._admin_permissions = admin_permissions
 
     async def resolve(
         self, *, email: str, sub: str, iat: int | None, raw: dict[str, Any] | None = None
@@ -149,16 +163,21 @@ class _OrgRoleResolver:
             roles={},
             email="users-router@test.invalid",
             display_name="Users Router Test",
-            org_role=self._org_role,
+            access=AccessProfile(
+                is_admin=self._is_admin,
+                admin_permissions=self._admin_permissions,
+            ),
         )
 
 
-def _override(*, sub: str, org_role: str | None) -> None:
+def _override(
+    *, sub: str, is_admin: bool, admin_permissions: tuple[str, ...] = (_MANAGE_USERS,)
+) -> None:
     mock_auth = AsyncMock()
     mock_auth.verify_token.return_value = _claims(sub=sub)
     app.dependency_overrides[get_auth_port] = lambda: mock_auth
-    app.dependency_overrides[get_identity_resolver] = lambda: _OrgRoleResolver(
-        user_id=sub, org_role=org_role
+    app.dependency_overrides[get_identity_resolver] = lambda: _SubjectResolver(
+        user_id=sub, is_admin=is_admin, admin_permissions=admin_permissions
     )
 
 
@@ -176,10 +195,11 @@ def test_get_users_management_viewer_returns_403() -> None:
 
     No ``get_rbac_service`` override here on purpose: the REAL
     ``RbacService.authorize_org`` is pure logic (no I/O) and is exactly what
-    this test wants to exercise — org_role=None maps to Role.NONE, which has
-    no ADMIN permission.
+    this test wants to exercise — un sujeto que NO es Admin es rechazado por la
+    disyuncion de sujetos aunque la clave estuviera en su conjunto, que es por
+    lo que la tupla de permisos va POBLADA aca.
     """
-    _override(sub=_VIEWER_ID, org_role=None)
+    _override(sub=_VIEWER_ID, is_admin=False, admin_permissions=(_MANAGE_USERS,))
     try:
         client = TestClient(app, raise_server_exceptions=False)
         resp = client.get("/users", headers=_BEARER)
@@ -190,33 +210,72 @@ def test_get_users_management_viewer_returns_403() -> None:
         _cleanup()
 
 
-def test_get_users_management_admin_returns_role_and_status() -> None:
-    """spec api-endpoints §get-users-gestion-de-org-admin: org_admin ve role y status."""
-    _override(sub=_ADMIN_ID, org_role="org_admin")
+def _management_row(**overrides: Any) -> _Row:
+    """Una fila de ``_LIST_USERS_SQL``, con TODAS sus columnas.
+
+    Escrita una vez y no inline en cada test: la consulta trae doce columnas y
+    ``_subject_of`` las lee por atributo DIRECTO (sin ``getattr(..., None)``, a
+    proposito). Un test que se olvide una revienta con ``AttributeError``, que
+    es lo correcto pero ilegible si pasa en cinco lugares.
+    """
+    fields: dict[str, Any] = {
+        "id": _USER_A_ID,
+        "email": "a@example.com",
+        "display_name": "a",
+        "status": "active",
+        "is_admin": False,
+        "level_id": None,
+        "level_number": None,
+        "level_alias": None,
+        "subarea_id": None,
+        "subarea_name": None,
+        "area_id": None,
+        "area_name": None,
+    }
+    fields.update(overrides)
+    return _Row(**fields)
+
+
+def test_get_users_management_returns_subject_and_status() -> None:
+    """spec api-endpoints §get-users-gestion-de-org-admin.
+
+    REESCRITO Y RENOMBRADO desde
+    ``test_get_users_management_admin_returns_role_and_status``: el payload ya
+    no lleva ``role`` (el enum se retiro) sino el SUJETO de cada usuario.
+
+    Los dos usuarios del caso son los dos tipos de sujeto que existen, para que
+    la asercion distinga entre ellos en vez de comprobar que "hay algo": un
+    Miembro con su Area/Sub-area/Nivel, y un administrador cuyos cinco campos de
+    area MUST venir en ``null``.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
     try:
         from mobeats_kb.api.dependencies import get_sessionmaker
 
         user_rows = [
-            _Row(id=_USER_A_ID, email="a@example.com", display_name="a", status="active"),
-            _Row(id=_USER_B_ID, email="b@example.com", display_name="b", status="pending"),
-        ]
-        grant_rows = [
-            _Row(
-                user_id=_USER_A_ID,
-                scope_type="org",
-                collection_id=None,
-                area_id=None,
-                role="org_admin",
+            _management_row(
+                id=_USER_A_ID,
+                email="a@example.com",
+                display_name="a",
+                status="active",
+                is_admin=False,
+                level_id=_LEVEL_ID,
+                level_number=2,
+                level_alias="Jefatura",
+                subarea_id=_SUBAREA_ID,
+                subarea_name="Plataforma",
+                area_id=_AREA_ID,
+                area_name="Tecnologia",
             ),
-            _Row(
-                user_id=_USER_B_ID,
-                scope_type="org",
-                collection_id=None,
-                area_id=None,
-                role="viewer",
+            _management_row(
+                id=_USER_B_ID,
+                email="b@example.com",
+                display_name="b",
+                status="pending",
+                is_admin=True,
             ),
         ]
-        spy = _SpyConnection([user_rows, grant_rows])
+        spy = _SpyConnection([user_rows])
         app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
 
         client = TestClient(app, raise_server_exceptions=False)
@@ -224,52 +283,65 @@ def test_get_users_management_admin_returns_role_and_status() -> None:
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
         body = resp.json()
         assert len(body["users"]) == 2
-        for item in body["users"]:
-            assert "role" in item
-            assert "status" in item
         by_id = {item["id"]: item for item in body["users"]}
-        assert by_id[_USER_A_ID]["role"] == "org_admin"
-        assert by_id[_USER_A_ID]["status"] == "active"
-        assert by_id[_USER_B_ID]["role"] == "viewer"
-        assert by_id[_USER_B_ID]["status"] == "pending"
+
+        # El enum retirado MUST NOT reaparecer en el payload. Asercion sobre
+        # claves AUSENTES, no solo sobre las presentes: un modelo que declare
+        # `role: null` seguiria transportando el campo.
+        for item in body["users"]:
+            assert "role" not in item, f"el campo `role` se retiro del contrato: {item!r}"
+            assert "grants" not in item, f"el campo `grants` se retiro del contrato: {item!r}"
+            assert "status" in item
+
+        member = by_id[_USER_A_ID]
+        assert member["status"] == "active"
+        assert member["subject"] == {
+            "is_admin": False,
+            "area_id": _AREA_ID,
+            "area_name": "Tecnologia",
+            "subarea_id": _SUBAREA_ID,
+            "subarea_name": "Plataforma",
+            "level_id": _LEVEL_ID,
+            "level_number": 2,
+            "level_alias": "Jefatura",
+        }
+
+        administrator = by_id[_USER_B_ID]
+        assert administrator["status"] == "pending"
+        assert administrator["subject"]["is_admin"] is True
+        # Los cinco campos de area en null, no ausentes ni con residuos: un
+        # administrador no es de un area, y devolver una Sub-area residual
+        # afirmaria que si.
+        for field in ("area_id", "area_name", "subarea_id", "subarea_name", "level_id"):
+            assert administrator["subject"][field] is None, field
     finally:
         _cleanup()
 
 
-def test_get_users_management_reports_area_scoped_grant_id_not_none() -> None:
-    """An area-scoped grant (identity-authz-and-areas S4, already shipped on
-    this branch ahead of this batch) MUST surface its ``area_id`` as
-    ``scope_id`` — reading only ``collection_id`` would silently report
-    every area grant as ``scope_id: null``, since collection_id and area_id
-    are mutually exclusive per ``role_grants_scope_shape``.
+def test_get_users_management_shows_a_user_without_a_subject_instead_of_hiding_it() -> None:
+    """Un usuario SIN sujeto asignado MUST aparecer en el listado de gestion.
+
+    Es el estado normal de un alta self-service (PR2a cerro su fail-open: no
+    recibe ningun acceso hasta que un Admin le asigna Area y Nivel), y es
+    exactamente la fila sobre la que el Admin tiene que actuar. Con un INNER
+    JOIN en vez de LEFT, esa fila DESAPARECE del listado: el usuario existe, no
+    puede entrar a nada, y el unico que podria arreglarlo no lo ve. Ningun
+    contador de filas atraparia eso — la lista simplemente seria mas corta.
     """
-    _override(sub=_ADMIN_ID, org_role="org_admin")
+    _override(sub=_ADMIN_ID, is_admin=True)
     try:
         from mobeats_kb.api.dependencies import get_sessionmaker
 
-        area_id = str(uuid.uuid4())
-        user_rows = [
-            _Row(id=_USER_A_ID, email="a@example.com", display_name="a", status="active"),
-        ]
-        grant_rows = [
-            _Row(
-                user_id=_USER_A_ID,
-                scope_type="area",
-                collection_id=None,
-                area_id=area_id,
-                role="analyst",
-            ),
-        ]
-        spy = _SpyConnection([user_rows, grant_rows])
+        spy = _SpyConnection([[_management_row(id=_USER_A_ID, status="pending")]])
         app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
 
         client = TestClient(app, raise_server_exceptions=False)
         resp = client.get("/users", headers=_BEARER)
-        assert resp.status_code == 200
-        item = resp.json()["users"][0]
-        assert item["grants"] == [{"scope_type": "area", "scope_id": area_id, "role": "analyst"}]
-        # No org-scoped grant at all → the summary 'role' falls back to "none".
-        assert item["role"] == "none"
+        assert resp.status_code == 200, resp.text
+        subject = resp.json()["users"][0]["subject"]
+        assert subject["is_admin"] is False
+        assert subject["level_id"] is None
+        assert subject["area_id"] is None
     finally:
         _cleanup()
 
@@ -279,64 +351,256 @@ def test_get_users_management_reports_area_scoped_grant_id_not_none() -> None:
 # ---------------------------------------------------------------------------
 
 
+def _member_body(**overrides: Any) -> dict[str, Any]:
+    """Cuerpo valido de alta de un Miembro (UC-R1), para mutar campo por campo."""
+    body: dict[str, Any] = {
+        "first_name": "Nueva",
+        "last_name": "Persona",
+        "email": "new.person@example.com",
+        "is_admin": False,
+        "area_id": _AREA_ID,
+        "subarea_id": _SUBAREA_ID,
+        "level_id": _LEVEL_ID,
+    }
+    body.update(overrides)
+    return body
+
+
+def _coherence_row() -> _Row:
+    """La fila de ``_SUBJECT_COHERENCE_SQL`` con Nivel y Sub-area de la MISMA area."""
+    return _Row(
+        level_area_id=_AREA_ID,
+        level_number=2,
+        level_alias="Jefatura",
+        subarea_area_id=_AREA_ID,
+        subarea_name="Plataforma",
+        area_name="Tecnologia",
+    )
+
+
 def test_post_users_creates_pending_user_with_grant() -> None:
-    """spec api-endpoints §post-users-crea-usuario-pending-con-rol.
+    """spec api-endpoints §post-users-crea-usuario-pending-con-area-y-nivel-o-admin.
+
+    REESCRITO conservando el nombre (el delta lo pide asi): el alta ya no crea
+    un grant en ``role_grants`` — el sujeto son columnas de ``users``— pero la
+    propiedad que el nombre promete, "crea el usuario pending con su sujeto",
+    sobrevive intacta.
 
     NEVER 'active' at creation — asserted directly on the response body.
     """
-    _override(sub=_ADMIN_ID, org_role="org_admin")
+    _override(sub=_ADMIN_ID, is_admin=True)
     try:
         from mobeats_kb.api.dependencies import get_sessionmaker
 
-        # No existing row for this email → the pre-check SELECT returns empty;
-        # the two INSERTs return nothing read by the handler.
-        spy = _SpyConnection([[], [], []])
+        # 1) la verificacion de coherencia del sujeto, 2) el pre-check de email
+        # (vacio = no existe), 3) el INSERT, que no devuelve nada leido.
+        spy = _SpyConnection([[_coherence_row()], [], []])
         app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
 
         client = TestClient(app, raise_server_exceptions=False)
-        resp = client.post(
-            "/users", json={"email": "new.person@example.com", "role": "viewer"}, headers=_BEARER
-        )
+        resp = client.post("/users", json=_member_body(), headers=_BEARER)
         assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
         body = resp.json()
         assert body["status"] == "pending", "a freshly created user MUST NEVER be 'active'"
         assert body["email"] == "new.person@example.com"
-        assert body["role"] == "viewer"
+        assert "role" not in body, "el enum retirado MUST NOT volver en la respuesta"
+        # `display_name` se DERIVA de nombre + apellido, ya no del local-part
+        # del email: con los dos nombres a la vista, saludar con el usuario de
+        # correo seria peor.
+        assert body["display_name"] == "Nueva Persona"
+        assert body["subject"] == {
+            "is_admin": False,
+            "area_id": _AREA_ID,
+            "area_name": "Tecnologia",
+            "subarea_id": _SUBAREA_ID,
+            "subarea_name": "Plataforma",
+            "level_id": _LEVEL_ID,
+            "level_number": 2,
+            "level_alias": "Jefatura",
+        }
 
         insert_statements = [
             sql
             for sql, _ in spy.executions
             if "INSERT INTO users" in sql or "INSERT INTO role_grants" in sql
         ]
-        assert len(insert_statements) == 2, "MUST insert exactly one users row and one grant row"
+        assert len(insert_statements) == 1, (
+            "MUST insert exactly ONE row: el sujeto son columnas de `users`, asi que "
+            "las dos escrituras que podian divergir se volvieron una"
+        )
+        assert "INSERT INTO role_grants" not in insert_statements[0]
 
         # Belt-and-suspenders: the response body's "pending" and the SQL
         # literal actually sent to Postgres are two SEPARATE hardcoded
         # strings in the handler — asserting only the response would miss a
         # handler that inserts 'active' while still REPORTING 'pending'.
-        users_insert_sql = next(sql for sql in insert_statements if "INSERT INTO users" in sql)
+        users_insert_sql = insert_statements[0]
         assert "'pending'" in users_insert_sql, (
             f"the INSERT itself MUST write status='pending', got: {users_insert_sql!r}"
         )
         assert "'active'" not in users_insert_sql
+
+        # Y el sujeto tiene que VIAJAR al INSERT, no solo a la respuesta.
+        _sql, params = next((sql, prm) for sql, prm in spy.executions if "INSERT INTO users" in sql)
+        assert params["level_id"] == _LEVEL_ID
+        assert params["subarea_id"] == _SUBAREA_ID
+        assert params["is_admin"] is False
+    finally:
+        _cleanup()
+
+
+def test_post_users_admin_rejects_area_and_level() -> None:
+    """spec §Scenario: crear un administrador no acepta Area ni Nivel -> 422.
+
+    "MUST NOT aceptar" y no "ignora": un campo que el servidor recibe y descarta
+    en silencio deja al cliente creyendo que configuro algo.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/users",
+            json=_member_body(is_admin=True, subarea_id=None, level_id=None),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    finally:
+        _cleanup()
+
+
+def test_post_users_member_requires_area_subarea_and_level() -> None:
+    """spec §Scenario: crear un Miembro sin alguno de los tres campos -> 422.
+
+    Los tres se prueban por separado: con un solo caso, una validacion que solo
+    mirara ``level_id`` pasaria igual y los otros dos quedarian sin cubrir.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        client = TestClient(app, raise_server_exceptions=False)
+        for missing in ("area_id", "subarea_id", "level_id"):
+            resp = client.post("/users", json=_member_body(**{missing: None}), headers=_BEARER)
+            assert resp.status_code == 422, (
+                f"un Miembro sin {missing} MUST ser 422; got {resp.status_code}: {resp.text}"
+            )
+            assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    finally:
+        _cleanup()
+
+
+def test_post_users_rejects_a_level_and_subarea_from_different_areas() -> None:
+    """El Nivel y la Sub-area MUST pertenecer a la Area declarada -> 422.
+
+    NINGUNA constraint cubre esto: ``area_levels`` y ``subareas`` apuntan a
+    ``areas`` por separado, y las FKs compuestas solo garantizan la
+    organizacion. Sin esta verificacion, un alta con el Nivel 2 de Tecnologia y
+    la Sub-area de Marketing se acepta y queda una fila cuyo sujeto no significa
+    nada — y despues nadie sabe como interpretarla.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        foreign_area = str(uuid.uuid4())
+        incoherent = _Row(
+            level_area_id=_AREA_ID,
+            level_number=2,
+            level_alias=None,
+            subarea_area_id=foreign_area,  # la Sub-area es de OTRA area
+            subarea_name="Otra",
+            area_name="Tecnologia",
+        )
+        spy = _SpyConnection([[incoherent]])
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_member_body(), headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        # Y NO se escribio nada: la verificacion corre ANTES del INSERT.
+        assert not [sql for sql, _ in spy.executions if "INSERT INTO users" in sql]
+    finally:
+        _cleanup()
+
+
+def test_post_users_rejects_an_unknown_level_or_subarea_with_422_not_500() -> None:
+    """Cero filas de coherencia = alguno de los tres ids no existe -> 422, no 500.
+
+    422 y no 404: lo que esta mal es el CUERPO. Un 404 sobre ``POST /users``
+    diria que el endpoint no existe. Y no 500: sin esta rama, el id inexistente
+    llegaria al INSERT y saldria como violacion de FK.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[]])  # la consulta de coherencia no devuelve nada
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post("/users", json=_member_body(), headers=_BEARER)
+        assert resp.status_code == 422, f"Expected 422, got {resp.status_code}: {resp.text}"
+        assert resp.status_code != 500
+        assert not [sql for sql, _ in spy.executions if "INSERT INTO users" in sql]
+    finally:
+        _cleanup()
+
+
+def test_post_users_creates_an_administrator_without_touching_the_subject_query() -> None:
+    """Un alta de administrador NO corre la verificacion de coherencia.
+
+    No hay Area, Sub-area ni Nivel que verificar, asi que la consulta no tiene
+    sentido. Se asevera que NO se ejecuto —y no solo que la respuesta es 201—
+    porque una implementacion que la corriera con tres ``None`` devolveria cero
+    filas y convertiria todo alta de administrador en un 422.
+    """
+    _override(sub=_ADMIN_ID, is_admin=True)
+    try:
+        from mobeats_kb.api.dependencies import get_sessionmaker
+
+        spy = _SpyConnection([[], []])  # pre-check de email vacio + INSERT
+        app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
+
+        client = TestClient(app, raise_server_exceptions=False)
+        resp = client.post(
+            "/users",
+            json=_member_body(is_admin=True, area_id=None, subarea_id=None, level_id=None),
+            headers=_BEARER,
+        )
+        assert resp.status_code == 201, f"Expected 201, got {resp.status_code}: {resp.text}"
+        assert resp.json()["subject"] == {
+            "is_admin": True,
+            "area_id": None,
+            "area_name": None,
+            "subarea_id": None,
+            "subarea_name": None,
+            "level_id": None,
+            "level_number": None,
+            "level_alias": None,
+        }
+        assert not [sql for sql, _ in spy.executions if "FROM area_levels" in sql], (
+            "un alta de administrador NO debe consultar la coherencia del sujeto"
+        )
+        _sql, params = next((sql, prm) for sql, prm in spy.executions if "INSERT INTO users" in sql)
+        assert params["is_admin"] is True
+        assert params["level_id"] is None
     finally:
         _cleanup()
 
 
 def test_post_users_duplicate_email_returns_409_not_500() -> None:
-    """spec api-endpoints §post-users-crea-usuario-pending-con-rol: email existente → 409."""
-    _override(sub=_ADMIN_ID, org_role="org_admin")
+    """spec §post-users-crea-usuario-pending-con-area-y-nivel-o-admin: email existente → 409."""
+    _override(sub=_ADMIN_ID, is_admin=True)
     try:
         from mobeats_kb.api.dependencies import get_sessionmaker
 
-        existing_row = [_Row(id=_USER_A_ID)]
-        spy = _SpyConnection([existing_row])
+        # Coherencia OK primero, y recien despues el pre-check que encuentra la
+        # fila: el orden importa, porque un cuerpo incoherente Y con email
+        # duplicado tiene que responder por lo primero que se verifica.
+        spy = _SpyConnection([[_coherence_row()], [_Row(id=_USER_A_ID)]])
         app.dependency_overrides[get_sessionmaker] = lambda: _make_sessionmaker(spy)
 
         client = TestClient(app, raise_server_exceptions=False)
-        resp = client.post(
-            "/users", json={"email": "dup@example.com", "role": "viewer"}, headers=_BEARER
-        )
+        resp = client.post("/users", json=_member_body(email="dup@example.com"), headers=_BEARER)
         assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
         assert _PROBLEM_CT in resp.headers.get("content-type", "")
         assert resp.status_code != 500
@@ -351,7 +615,7 @@ def test_post_users_duplicate_email_returns_409_not_500() -> None:
 
 def test_get_users_directory_viewer_returns_200() -> None:
     """spec api-endpoints §get-users-directory-solo-autenticado-sin-datos-sensibles."""
-    _override(sub=_VIEWER_ID, org_role=None)
+    _override(sub=_VIEWER_ID, is_admin=False)
     try:
         from mobeats_kb.api.dependencies import get_sessionmaker
 
@@ -374,7 +638,7 @@ def test_get_users_directory_payload_omits_role_status_idp_subject() -> None:
     (or any model naming ``role``/``status``/``idp_subject``) instead of the
     narrow ``UserDirectoryItem`` would turn this test red.
     """
-    _override(sub=_VIEWER_ID, org_role=None)
+    _override(sub=_VIEWER_ID, is_admin=False)
     try:
         from mobeats_kb.api.dependencies import get_sessionmaker
 

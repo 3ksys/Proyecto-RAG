@@ -596,7 +596,7 @@ def _http_claims(*, email: str, sub: str) -> Any:
     )
 
 
-async def test_get_me_reflects_database_grants_not_token_claims(
+async def test_get_me_reflects_database_access_not_token_claims(
     owner_conn: AsyncConnection,
     org: str,
     app_engine_url: str,
@@ -620,20 +620,46 @@ async def test_get_me_reflects_database_grants_not_token_claims(
     user_id = await _insert_user(
         owner_conn, org_id=org, email=email, status="active", idp_subject="sub-me"
     )
+    # PR2b: el acceso se concede por el modelo nuevo. Una fila de `role_grants`
+    # ya no la lee nadie —y la tabla se dropea en 2b.4— asi que el seed ata los
+    # tres hechos que el resolver SI lee: el Nivel del usuario, la concesion de
+    # ese Nivel sobre una `(area, sensibilidad)`, y la clasificacion de la
+    # coleccion en esa misma `(area, sensibilidad)`.
     project_id = str(uuid.uuid4())
+    area_id = str(uuid.uuid4())
+    level_id = str(uuid.uuid4())
     await owner_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
-        {"id": project_id, "org": org, "n": "Me Test Project"},
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": area_id, "org": org, "n": "Me Test Area"},
     )
     await owner_conn.execute(
         sa.text(
-            "INSERT INTO role_grants (id, org_id, user_id, scope_type, collection_id, role) "
-            "VALUES (:id, :org, :uid, 'collection', :pid, 'analyst')"
+            "INSERT INTO area_levels (id, org_id, area_id, level_number, alias) "
+            "VALUES (:id, :org, :a, 2, :alias)"
         ),
-        {"id": str(uuid.uuid4()), "org": org, "uid": user_id, "pid": project_id},
+        {"id": level_id, "org": org, "a": area_id, "alias": "Jefatura"},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+            "VALUES (:id, :org, :n, :a, 'restringido')"
+        ),
+        {"id": project_id, "org": org, "n": "Me Test Project", "a": area_id},
+    )
+    await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
+        {"lvl": level_id, "uid": user_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :org, 'level', :lvl, :a, 'restringido')"
+        ),
+        {"id": str(uuid.uuid4()), "org": org, "lvl": level_id, "a": area_id},
     )
     await owner_conn.commit()
 
@@ -672,8 +698,31 @@ async def test_get_me_reflects_database_grants_not_token_claims(
     body = resp.json()
     assert body["org_id"] == org
     assert body["status"] == "active"
-    assert body["project_ids"] == [project_id]
-    assert body["roles"] == {project_id: "analyst"}
+    # PR2b: `project_ids` y `roles` SALIERON del payload de `/me`
+    # (`design.md:271`). Asercion sobre claves AUSENTES y no solo sobre las
+    # presentes: un modelo que siguiera DECLARANDO los campos con `[]` y `{}`
+    # transportaria el contrato viejo con valores vacios, y un cliente lo leeria
+    # como "esta persona no tiene acceso a nada" en vez de como "este campo ya
+    # no significa nada". Eso es exactamente lo que habria pasado tras el drop
+    # de 2b.4 si se hubieran dejado.
+    assert "project_ids" not in body, f"`project_ids` se retiro de /me: {body!r}"
+    assert "roles" not in body, f"`roles` se retiro de /me: {body!r}"
+    # Y el eje NUEVO si tiene que reflejar lo que la base dice: el Nivel
+    # resuelto y la sensibilidad concedida sobre su area. Sin estas dos, el test
+    # solo probaria que dos campos desaparecieron — no que su reemplazo funciona,
+    # que es la mitad que importa.
+    assert body["is_admin"] is False
+    assert body["level"] is not None, f"el Nivel del sujeto no se resolvio: {body!r}"
+    assert body["level"]["area_id"] == area_id
+    assert body["level"]["level_number"] == 2
+    assert body["level"]["alias"] == "Jefatura"
+    assert body["area_access"] == [
+        {
+            "area_id": area_id,
+            "area_name": "Me Test Area",
+            "sensitivities": ["restringido"],
+        }
+    ], f"el acceso resuelto no refleja la fila de `level_area_access`: {body!r}"
     # google-idp-and-backend-session: the DISPLAY source for the greeting and the
     # user menu. It has to come from the `users` ROW, because the session token the
     # backend signs carries no `email` at all (design D4) and its `sub` is
@@ -692,7 +741,7 @@ async def test_get_me_includes_display_name_from_the_database(
 ) -> None:
     """Spec identity-provisioning §GET /me devuelve el display_name real.
 
-    Same HTTP wiring as ``test_get_me_reflects_database_grants_not_token_claims``
+    Same HTTP wiring as ``test_get_me_reflects_database_access_not_token_claims``
     right above, narrowed to the field Phase 1's migration GRANT exists to
     expose. ``display_name`` is set to something the email's local part could
     never coincidentally produce — same non-vacuity reasoning as that test's own

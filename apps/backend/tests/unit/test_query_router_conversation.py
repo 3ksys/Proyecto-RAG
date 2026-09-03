@@ -754,27 +754,36 @@ async def test_the_persisted_turn_carries_both_confidence_fields_and_the_sources
 # ---------------------------------------------------------------------------
 
 
-def test_the_router_still_authorizes_with_action_read() -> None:
-    """D3: ``Action.READ`` STAYS, even though the endpoint now writes.
+def test_the_router_still_demands_no_named_permission() -> None:
+    """D3: ``POST /query`` no exige NINGUN permiso nombrado, aunque escriba.
 
-    The row written is the asker's own turn — a side effect of an action they
-    are already authorized to perform. Promoting this to ``Action.WRITE`` would
-    deny a ``viewer`` the ability to query AT ALL, a real product regression
-    pinned by the viewer scenario. The write boundary is RLS on ``owner_user_id``,
-    not the RBAC action.
+    La fila que escribe es el turno propio del que pregunta — un efecto de una
+    accion que ya esta autorizado a hacer. Exigirle una capacidad de escritura
+    dejaria sin poder consultar a un sujeto que solo puede leer, una regresion
+    de producto real. La frontera de escritura es RLS sobre ``owner_user_id``,
+    no un eje de capacidad.
+
+    PR2b: el argumento sobrevive intacto y solo cambia su vocabulario. Antes se
+    escribia ``require(Action.READ)`` —el tier mas bajo de una escalera— y ahora
+    ``require()`` sin permiso, que es la ausencia del eje.
     """
     import inspect
 
     from mobeats_kb.api.routers import query as query_router
 
     source = inspect.getsource(query_router.query_knowledge_base)
-    assert "require(Action.READ)" in source, (
-        "POST /query MUST keep Action.READ (D3). A write action would leave a viewer "
-        "unable to query, which the viewer scenario forbids."
+    assert "Depends(require())" in source, (
+        "POST /query MUST demand no named permission (D3). Any capability would "
+        "leave a read-only subject unable to query, which its scenario forbids."
     )
-    # Matched as the exact dependency expression, not as a bare word: the
-    # docstring is allowed to DISCUSS the rejected alternative.
-    assert "require(Action.WRITE)" not in source
+    # Matcheado como la EXPRESION exacta de la dependencia, no como palabra
+    # suelta: el docstring tiene permitido DISCUTIR la alternativa rechazada.
+    # El patron con parentesis-y-comilla cubre CUALQUIER permiso nombrado de una
+    # sola vez, en vez de enumerar los 11 y quedar ciego ante el 12.o.
+    assert 'Depends(require("' not in source, (
+        "POST /query MUST NOT be gated on any named permission"
+    )
+    assert "require_admin_subject()" not in source
 
 
 def test_the_resolve_read_does_not_lock_the_parent_row() -> None:

@@ -11,13 +11,13 @@ exists to kill are documented on the two tests that carry them:
 ``test_share_conversation_to_recipient_without_project_access_rejected_and_writes_nothing``
 and ``test_shared_conversation_copy_preserves_turn_index_sequence``.
 
-WHY REAL ``users``/``role_grants`` ROWS, UNLIKE ``test_conversation_endpoints.py``
+WHY REAL ``users``/``level_area_access`` ROWS, UNLIKE ``test_conversation_endpoints.py``
 -----------------------------------------------------------------------------------
 Every other conversation-endpoint test uses an arbitrary string
 (``"auth0|endpoints-owner-a"``) as ``owner_user_id`` because that column has NO
 foreign key to ``users`` (design.md §1.1, R13 — declared debt). This change adds
 ``shared_by_user_id``, which DOES carry a composite FK to ``users (id, org_id)``
-(task 5.5), and the R11 check reads real ``role_grants`` rows keyed by a real
+(task 5.5), and the R11 check reads real ``level_area_access`` rows keyed by a real
 ``users.id``. Both sharer and recipient are therefore real seeded ``users`` rows
 here, with ``claims.sub`` set to the sharer's ``users.id`` — exactly what
 production ``get_current_claims`` would produce post-identity-resolution
@@ -175,21 +175,62 @@ def client_factory(app_engine_url: str) -> Iterator[Any]:
 
 
 # ---------------------------------------------------------------------------
-# Seed helpers — real users/role_grants (unlike test_conversation_endpoints.py,
+# Seed helpers — real users/level_area_access (unlike test_conversation_endpoints.py,
 # see module docstring for why)
 # ---------------------------------------------------------------------------
 
 
+#: ``collection_id -> (area_id, level_id)``, poblado por ``_insert_project``.
+#:
+#: PR2b: el acceso del DESTINATARIO (R11) dejo de ser una fila
+#: ``role_grants(user, collection)`` y pasa a resolverse por el modelo nuevo —
+#: el Nivel del usuario, sus filas en ``level_area_access``, y la clasificacion
+#: ``(area_id, sensitivity)`` de la coleccion. O sea que conceder acceso ya no
+#: es UNA fila: hay que atar tres cosas, y las tres tienen que nombrar la MISMA
+#: area. Este registro existe para que ``_grant_collection_access`` sepa a que
+#: area y a que Nivel pertenece la coleccion que ``_insert_project`` creo, sin
+#: volver a consultarla.
+_PROJECT_SUBJECTS: dict[str, tuple[str, str]] = {}
+
+#: La sensibilidad con la que se clasifica toda coleccion de este archivo. Una
+#: sola y fija: el eje de sensibilidad es PR3, y variarlo aca probaria algo que
+#: todavia no existe.
+_SENSITIVITY = "restringido"
+
+
 async def _insert_project(owner_conn: AsyncConnection, *, name: str) -> str:
+    """Crear una coleccion CLASIFICADA, con su area y el Nivel 1 de esa area.
+
+    Una coleccion sin ``area_id`` o sin ``sensitivity`` es INALCANZABLE por
+    construccion en el modelo nuevo —ningun grant puede nombrar una sensibilidad
+    que la coleccion no tiene— asi que crearla sin clasificar dejaria a R11
+    devolviendo 403 siempre, y el test se leeria como "compartir esta roto".
+    """
     project_id = str(uuid.uuid4())
+    area_id = str(uuid.uuid4())
+    level_id = str(uuid.uuid4())
     await owner_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
     )
     await owner_conn.execute(
-        sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, :n)"),
-        {"id": project_id, "org": _ORG_ID, "n": name},
+        sa.text("INSERT INTO areas (id, org_id, name) VALUES (:id, :org, :n)"),
+        {"id": area_id, "org": _ORG_ID, "n": f"Area {name} {area_id[:8]}"},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO area_levels (id, org_id, area_id, level_number) VALUES (:id, :org, :a, 1)"
+        ),
+        {"id": level_id, "org": _ORG_ID, "a": area_id},
+    )
+    await owner_conn.execute(
+        sa.text(
+            "INSERT INTO collections (id, org_id, name, area_id, sensitivity) "
+            "VALUES (:id, :org, :n, :a, :s)"
+        ),
+        {"id": project_id, "org": _ORG_ID, "n": name, "a": area_id, "s": _SENSITIVITY},
     )
     await owner_conn.commit()
+    _PROJECT_SUBJECTS[project_id] = (area_id, level_id)
     return project_id
 
 
@@ -218,15 +259,51 @@ async def _insert_user(owner_conn: AsyncConnection, *, email: str) -> str:
 async def _insert_collection_grant(
     owner_conn: AsyncConnection, *, user_id: str, project_id: str, role: str = "analyst"
 ) -> None:
+    """Dar a ``user_id`` acceso REAL a ``project_id``, por el modelo nuevo.
+
+    PR2b: escribia UNA fila ``role_grants(user, 'collection', project)``. Ese eje
+    se dropea en 2b.4, y su reemplazo no es una fila sino tres hechos atados:
+
+    1. el usuario pertenece a un NIVEL (``users.level_id``);
+    2. ese Nivel tiene concedida una ``(area, sensibilidad)``
+       (``level_area_access``);
+    3. la coleccion esta clasificada en esa misma ``(area, sensibilidad)``
+       (lo hace ``_insert_project``).
+
+    Los tres tienen que nombrar la misma area, y por eso el area y el Nivel
+    salen de ``_PROJECT_SUBJECTS`` en vez de generarse aca: generados aparte, el
+    grant apuntaria a un area que la coleccion no tiene y R11 devolveria 403
+    — un test rojo cuya causa no seria compartir sino el seed.
+
+    ``role`` se conserva en la firma y se IGNORA. No es un descuido: los cinco
+    call sites lo pasan por default y borrarlo obligaria a tocarlos todos en un
+    diff que ya es grande. Lo que el rol decidia —la capacidad— ya no vive del
+    lado del destinatario: R11 pregunta si PUEDE VER la coleccion, no que puede
+    hacer con ella.
+    """
+    del role
+    area_id, level_id = _PROJECT_SUBJECTS[project_id]
     await owner_conn.execute(
         sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
     )
     await owner_conn.execute(
+        sa.text("UPDATE users SET level_id = :lvl WHERE id = :uid"),
+        {"lvl": level_id, "uid": user_id},
+    )
+    await owner_conn.execute(
         sa.text(
-            "INSERT INTO role_grants (id, org_id, user_id, scope_type, collection_id, role) "
-            "VALUES (:id, :org, :uid, 'collection', :pid, :role)"
+            "INSERT INTO level_area_access "
+            "(id, org_id, subject_kind, subject_level_id, area_id, sensitivity) "
+            "VALUES (:id, :org, 'level', :lvl, :area, :s) "
+            "ON CONFLICT DO NOTHING"
         ),
-        {"id": str(uuid.uuid4()), "org": _ORG_ID, "uid": user_id, "pid": project_id, "role": role},
+        {
+            "id": str(uuid.uuid4()),
+            "org": _ORG_ID,
+            "lvl": level_id,
+            "area": area_id,
+            "s": _SENSITIVITY,
+        },
     )
     await owner_conn.commit()
 
@@ -406,7 +483,8 @@ async def test_share_conversation_to_recipient_without_project_access_rejected_a
     project_id = await _insert_project(owner_conn, name="Share without access")
     sharer = await _insert_user(owner_conn, email="sharer-noaccess@example.com")
     recipient = await _insert_user(owner_conn, email="recipient-noaccess@example.com")
-    # Deliberately NO role_grants row for `recipient` on `project_id` at all.
+    # Deliberadamente NINGUN acceso para `recipient`: sin Nivel y sin fila en
+    # `level_area_access`, su conjunto resuelto es vacio. Es el negativo de R11.
 
     conversation_id = await _seed_conversation(
         owner_conn, owner_user_id=sharer, project_id=project_id, title="Not shareable"

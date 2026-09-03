@@ -256,7 +256,7 @@ def _mint_token(
     make_jwt: Callable[..., str],
     org_id: str,
     project_id: str,
-    role: str = "analyst",
+    role: str = "org_admin",
 ) -> str:
     import time as _time
 
@@ -478,7 +478,7 @@ def test_validate_endpoint_returns_422_for_non_dict_test_case(
 
     auth_adapter = _build_real_auth_adapter()
     proj_a = seeded_validate["proj_a"]
-    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="analyst")
+    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="org_admin")
     app_sm = async_sessionmaker(
         create_async_engine(app_engine_url_validate, poolclass=sa.pool.NullPool),
         expire_on_commit=False,
@@ -513,7 +513,7 @@ def test_validate_endpoint_returns_200_with_valid_result(
 
     auth_adapter = _build_real_auth_adapter()
     proj_a = seeded_validate["proj_a"]
-    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="analyst")
+    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="org_admin")
     app_sm = async_sessionmaker(
         create_async_engine(app_engine_url_validate, poolclass=sa.pool.NullPool),
         expire_on_commit=False,
@@ -557,7 +557,7 @@ def test_validate_endpoint_calls_set_tenant_guc_before_use_case(
 
     auth_adapter = _build_real_auth_adapter()
     proj_a = seeded_validate["proj_a"]
-    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="analyst")
+    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="org_admin")
     app_sm = async_sessionmaker(
         create_async_engine(app_engine_url_validate, poolclass=sa.pool.NullPool),
         expire_on_commit=False,
@@ -631,7 +631,7 @@ def test_validate_endpoint_rls_org_a_cannot_see_org_b_chunks(
     auth_adapter = _build_real_auth_adapter()
     proj_a = seeded_validate["proj_a"]
     source_url_b = seeded_validate["source_url_b"]
-    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="analyst")
+    token = _mint_token(make_jwt_token, _ORG_A, proj_a, role="org_admin")
     app_sm = async_sessionmaker(
         create_async_engine(app_engine_url_validate, poolclass=sa.pool.NullPool),
         expire_on_commit=False,

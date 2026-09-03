@@ -24,9 +24,12 @@ from __future__ import annotations
 import ast
 import pathlib
 
+import pytest
+
 from mobeats_kb.application.services.access_resolution import (
     AreaSensitivityGrant,
     ClassifiedCollection,
+    is_permission_granted,
     resolve_access,
     resolve_admin_permissions,
     resolve_platform_permissions,
@@ -34,6 +37,7 @@ from mobeats_kb.application.services.access_resolution import (
 from mobeats_kb.domain.value_objects.access import (
     ADMIN_PERMISSION_KEYS,
     MINIMUM_ADMIN_PERMISSION_KEY,
+    PLATFORM_PERMISSION_KEYS,
     Sensitivity,
 )
 
@@ -269,3 +273,156 @@ def test_an_admin_permission_granted_to_a_level_is_not_a_platform_permission() -
     porque la API se puede saltear con una escritura directa a la base.
     """
     assert resolve_platform_permissions(granted_keys=ADMIN_PERMISSION_KEYS) == ()
+
+
+# --------------------------------------------------------------------------- #
+# rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado (PR2b, 2b.1)  #
+#                                                                              #
+# La decision de autorizacion es `(sujeto, permiso nombrado) -> bool`. Cuatro   #
+# propiedades normativas, y las cuatro tienen su test: dispersa y fail-closed,  #
+# sin jerarquia, sujetos DISJUNTOS, y logica pura.                              #
+# --------------------------------------------------------------------------- #
+
+
+def test_subject_without_grant_row_is_forbidden() -> None:
+    """Ausencia de fila = denegado. Reescribe `test_role_none_all_actions_forbidden`.
+
+    Es el UNICO de los 6 tests de la matriz retirada cuya propiedad sobrevive
+    intacta, y el delta de `rbac-authorization` dice que MUST NOT perderse: el
+    fail-closed ante ausencia. Antes lo expresaba `Role.NONE` con su set de
+    permisos vacio; ahora lo expresa la ausencia de la clave en la tupla.
+    """
+    assert not is_permission_granted(
+        permission="compartir_conversaciones",
+        platform_permissions=(),
+        admin_permissions=(),
+        is_admin=False,
+    )
+
+
+def test_named_permissions_do_not_imply_each_other() -> None:
+    """Ningun permiso implica otro: no hay orden entre ellos que permita derivar.
+
+    La matriz vieja era monotona (`org_admin` contenia a `viewer`), asi que
+    otorgar el tier alto concedia los bajos. Aca los 5 son booleanos
+    independientes: con UNO concedido, los otros 4 MUST dar `false`.
+    """
+    granted = ("compartir_conversaciones",)
+    assert is_permission_granted(
+        permission="compartir_conversaciones",
+        platform_permissions=granted,
+        admin_permissions=(),
+        is_admin=False,
+    )
+    others = [key for key in PLATFORM_PERMISSION_KEYS if key != "compartir_conversaciones"]
+    assert len(others) == 4, "el catalogo de plataforma son 5; si cambio, este test miente"
+    for key in others:
+        assert not is_permission_granted(
+            permission=key,
+            platform_permissions=granted,
+            admin_permissions=(),
+            is_admin=False,
+        ), f"{key} no tiene fila y se concedio de todas formas"
+
+
+def test_admin_subject_does_not_hold_member_platform_permissions() -> None:
+    """Ejes DISJUNTOS: el sujeto Admin no obtiene un permiso de plataforma por serlo.
+
+    §6.5.6 resolucion 2. El caso se construye con la tupla de plataforma POBLADA
+    —el estado que la base no produce hoy, porque un Admin tiene `level_id NULL`
+    y por lo tanto ninguna fila en `platform_permission_grants`— justamente para
+    que la guarda se pruebe y no la satisfaga un accidente de los datos. Si
+    manana un Admin gana un Nivel, o si alguien siembra la fila a mano, esta
+    propiedad tiene que seguir en pie.
+    """
+    assert not is_permission_granted(
+        permission="crear_proyectos",
+        platform_permissions=PLATFORM_PERMISSION_KEYS,
+        admin_permissions=ADMIN_PERMISSION_KEYS,
+        is_admin=True,
+    )
+
+
+def test_admin_permission_cannot_be_granted_to_a_level() -> None:
+    """La otra mitad de la disyuncion: un sujeto Area+Nivel no recibe uno de administracion.
+
+    Citado por el delta de `level-access-grants` como el reemplazo de
+    `test_project_manager_admin_forbidden`. La tupla de administracion viaja
+    poblada a proposito, por la misma razon que el test de arriba: sin
+    `is_admin`, la clave no alcanza.
+    """
+    assert not is_permission_granted(
+        permission="configurar_roles_y_permisos",
+        platform_permissions=(),
+        admin_permissions=ADMIN_PERMISSION_KEYS,
+        is_admin=False,
+    )
+
+
+def test_admin_subject_holds_every_admin_permission_by_default() -> None:
+    """Hereda la intencion de `test_org_admin_all_actions_allowed`.
+
+    Con los 6 sembrados, los 6 dan `true` para el sujeto Admin. Es el caso
+    positivo que hace falsificable a los dos tests de disyuncion de arriba: sin
+    el, "todo da false" los satisfaria a los tres.
+    """
+    for key in ADMIN_PERMISSION_KEYS:
+        assert is_permission_granted(
+            permission=key,
+            platform_permissions=(),
+            admin_permissions=ADMIN_PERMISSION_KEYS,
+            is_admin=True,
+        ), f"{key} esta sembrado para el Admin y se denego"
+
+
+def test_an_unknown_permission_key_is_denied_not_ignored() -> None:
+    """Una clave fuera de los dos catalogos MUST denegar, no caer en un default.
+
+    El modo de falla que cierra: si el `if` de plataforma y el de administracion
+    no cubren la clave, la funcion tiene que terminar en `False`. Una clave
+    tipeada mal en un decorador de endpoint deja ese endpoint CERRADO, que es la
+    direccion segura; abierto seria un endpoint sin autorizacion que ningun test
+    de ruta detecta porque la ruta responde 200.
+    """
+    assert not is_permission_granted(
+        permission="borrar_toda_la_organizacion",
+        platform_permissions=("borrar_toda_la_organizacion",),
+        admin_permissions=("borrar_toda_la_organizacion",),
+        is_admin=True,
+    )
+
+
+@pytest.mark.parametrize("is_admin", [True, False])
+@pytest.mark.parametrize("granted", [True, False])
+@pytest.mark.parametrize(
+    "permission",
+    [*PLATFORM_PERMISSION_KEYS, *ADMIN_PERMISSION_KEYS],
+)
+def test_permission_matrix_is_fully_parametrized(
+    permission: str, granted: bool, is_admin: bool
+) -> None:
+    """Reemplaza `test_parametrized_covers_all_matrix_combinations`.
+
+    La matriz completa del delta: `(tipo de sujeto x permiso x presencia de
+    concesion)` = 2 x 11 x 2 = 44 casos. El resultado esperado se DERIVA de las
+    dos reglas (eje correcto + concesion presente), no de una tabla escrita a
+    mano: una tabla literal de 44 filas se copia mal una vez y nadie lo nota.
+
+    Ojo con lo que este test NO prueba: al derivar el esperado de la misma regla
+    que el codigo implementa, no detecta un malentendido de la REGLA. Eso lo
+    cubren los cuatro tests literales de arriba, que fijan casos concretos con
+    su valor escrito a mano. Los dos hacen falta.
+    """
+    is_admin_key = permission in ADMIN_PERMISSION_KEYS
+    keys = (permission,) if granted else ()
+    result = is_permission_granted(
+        permission=permission,
+        platform_permissions=() if is_admin_key else keys,
+        admin_permissions=keys if is_admin_key else (),
+        is_admin=is_admin,
+    )
+    expected = granted and (is_admin_key == is_admin)
+    assert result is expected, (
+        f"permission={permission} granted={granted} is_admin={is_admin}: "
+        f"esperaba {expected}, dio {result}"
+    )

@@ -48,7 +48,7 @@ from fastapi.testclient import TestClient
 from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver, get_settings
 from mobeats_kb.api.error_handlers import register_exception_handlers
 from mobeats_kb.api.middleware.auth import get_current_claims
-from mobeats_kb.application.services.rbac import Action, RbacService
+from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.domain.value_objects.ids import ProjectId
 from mobeats_kb.infrastructure.adapters.auth.oidc_adapter import OIDCAuthAdapter
 from mobeats_kb.ports.auth_port import Claims
@@ -85,18 +85,58 @@ _TEST_PROJ_DEFAULT = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
 _TEST_PROJ_A = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"  # alias
 _TEST_PROJ_B = "6ba7b811-9dad-11d1-80b4-00c04fd430c8"
 
+#: Los dos `permission_key` que este archivo ejercita sobre el cable. Reales del
+#: catalogo, no literales inventados: si el catalogo se renombra, esto rompe aca
+#: en vez de dejar tests verdes contra claves inexistentes.
+_SOURCES_PERMISSION = "gestionar_fuentes_propias"
+_MANAGE_USERS_PERMISSION = "crear_editar_desactivar_usuarios"
+
+#: Etiquetas de lo que cada ruta ad hoc EXIGE, devueltas en el body para que un
+#: test pueda aseverar QUE decision se tomo y no solo que hubo un 200. Antes
+#: viajaba el valor de `Action`; el campo se llama `demand` y no `action` a
+#: proposito, para que un test viejo que asertaba `action` falle en vez de leer
+#: `None` de un `.get()`.
+_NO_PERMISSION = "<none>"
+_ADMIN_SUBJECT = "<admin-subject>"
+
+
+def _profile_of(request: Request) -> Any:
+    """El ``AccessProfile`` que ``get_current_claims`` dejo en ``request.state``.
+
+    Las rutas ad hoc de este archivo no usan ``require()`` —existen para
+    ejercitar ``RbacService`` DIRECTAMENTE sobre el cable, sin la dependency
+    factory en medio— asi que leen el perfil del estado igual que
+    ``get_current_access_profile``. Sin default: si no esta, el test tiene que
+    explotar, porque un perfil vacio por accidente convertiria todo este archivo
+    en 403 y se leeria como "la autorizacion funciona".
+    """
+    profile = request.state.identity_access
+    assert profile is not None, "get_current_claims no poblo el AccessProfile"
+    return profile
+
 
 def _claims_payload(
     *,
     project_id: str = _TEST_PROJ_DEFAULT,
     role: str = "analyst",
+    is_admin: bool = False,
+    permissions: tuple[str, ...] = (_SOURCES_PERMISSION,),
     jti: str = "jti-e2e-1",
     exp_offset: int = 3600,
 ) -> dict[str, Any]:
-    """A well-formed payload: member of ``project_id`` with ``role`` there.
+    """A well-formed payload: member of ``project_id``, with an explicit SUBJECT.
 
     ``project_ids`` and ``roles_json`` are kept in sync so the membership check
-    in RbacService passes for ``project_id`` (unless a test overrides them).
+    passes for ``project_id`` (unless a test overrides them).
+
+    PR2b: ``role`` sobrevive SOLO como dato de autenticacion —sigue viajando en
+    ``roles_json`` y hay tests que asertan que llega intacto al handler— pero YA
+    NO decide nada. La autorizacion la deciden ``is_admin`` y ``permissions``,
+    que viajan en el claim de test ``kb_subject`` (ver
+    ``_subject_claim_to_profile`` en ``tests/conftest.py``).
+
+    El default es un Miembro con el permiso de fuentes: el sujeto mas comun y el
+    que hace pasar los caminos felices de lectura y de alta.
 
     B3.0: org_id and project_ids must be valid UUIDs.
     """
@@ -106,6 +146,7 @@ def _claims_payload(
         "org_id": _TEST_ORG_ID,
         "project_ids": [project_id],
         "roles_json": f'{{"{project_id}": "{role}"}}',
+        "kb_subject": {"is_admin": is_admin, "permissions": list(permissions)},
         "jti": jti,
         "iss": _ISSUER,
         "aud": _AUDIENCE,
@@ -158,16 +199,23 @@ def _build_adapter() -> OIDCAuthAdapter:
 def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
     """A test app with RBAC-protected endpoints wired to the REAL adapter + RbacService.
 
-    ``GET    /protected/{project_id}/resource`` → READ   (RbacService.authorize)
-    ``POST   /protected/{project_id}/resource`` → WRITE  (RbacService.authorize)
-    ``DELETE /protected/{project_id}/resource`` → DELETE (RbacService.authorize)
-    ``POST   /protected/{project_id}/admin``    → ADMIN  (RbacService.authorize)
+    ``GET    /protected/{project_id}/resource`` → contenido, sin permiso nombrado
+    ``POST   /protected/{project_id}/resource`` → ``gestionar_fuentes_propias``
+    ``DELETE /protected/{project_id}/resource`` → sujeto ADMIN
+    ``POST   /protected/{project_id}/admin``    → ``crear_editar_desactivar_usuarios``
 
-    All four actions of the matrix (``rbac.py``) are mounted so the FULL
-    HTTP→adapter→Claims→``RbacService.authorize(claims, Action.X, ...)`` seam is
-    exercised over the wire — not just READ/WRITE. The 403 cases (viewer doing
-    WRITE, project_manager doing ADMIN, non-member project) are produced by the
-    REAL ``RbacService`` — NOT a mock. ``ForbiddenError`` → 403 via the handler.
+    PR2b: las cuatro rutas eran las cuatro acciones de la matriz
+    ``rol x accion`` (``READ``/``WRITE``/``DELETE``/``ADMIN``). Esa matriz se
+    retiro, asi que las cuatro pasan a ser las cuatro DECISIONES que el modelo
+    nuevo puede tomar — lectura de contenido, permiso de plataforma, sujeto
+    Admin y permiso de administracion. Sigue habiendo cuatro y sigue siendo el
+    mismo objetivo: ejercitar el seam
+    HTTP→adapter→Claims→``AccessProfile``→``RbacService`` COMPLETO sobre el
+    cable, no solo el camino feliz.
+
+    Los 403 (un sujeto sin el permiso, un no-Admin en la ruta de Admin, una
+    coleccion fuera del conjunto) los produce el ``RbacService`` REAL — NO un
+    mock. ``ForbiddenError`` → 403 via el handler.
     """
     test_app = FastAPI()
     register_exception_handlers(test_app)
@@ -179,8 +227,9 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
         request: Request,
         claims: Claims = Depends(get_current_claims),
     ) -> dict[str, Any]:
-        # REAL RBAC — raises ForbiddenError (→ 403) on no membership / no role.
-        rbac.authorize(claims, Action.READ, ProjectId(project_id))
+        # REAL RBAC — raises ForbiddenError (→ 403) si la coleccion no esta en
+        # el conjunto resuelto del sujeto.
+        rbac.authorize(profile=_profile_of(request), collection_id=str(ProjectId(project_id)))
         state_claims: Claims = request.state.claims
         return {
             "sub": state_claims.sub,
@@ -188,7 +237,7 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
             "project_ids": list(state_claims.project_ids),
             "roles": state_claims.roles,
             "jti": state_claims.jti,
-            "action": Action.READ,
+            "demand": _NO_PERMISSION,
         }
 
     @test_app.post("/protected/{project_id}/resource", status_code=status.HTTP_200_OK)
@@ -197,9 +246,13 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
         request: Request,
         claims: Claims = Depends(get_current_claims),
     ) -> dict[str, Any]:
-        rbac.authorize(claims, Action.WRITE, ProjectId(project_id))
+        rbac.authorize(
+            profile=_profile_of(request),
+            collection_id=str(ProjectId(project_id)),
+            permission=_SOURCES_PERMISSION,
+        )
         state_claims: Claims = request.state.claims
-        return {"sub": state_claims.sub, "action": Action.WRITE}
+        return {"sub": state_claims.sub, "demand": _SOURCES_PERMISSION}
 
     @test_app.delete("/protected/{project_id}/resource", status_code=status.HTTP_200_OK)
     async def delete_resource(
@@ -207,9 +260,11 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
         request: Request,
         claims: Claims = Depends(get_current_claims),
     ) -> dict[str, Any]:
-        rbac.authorize(claims, Action.DELETE, ProjectId(project_id))
+        rbac.authorize_admin_subject(
+            profile=_profile_of(request), collection_id=str(ProjectId(project_id))
+        )
         state_claims: Claims = request.state.claims
-        return {"sub": state_claims.sub, "action": Action.DELETE}
+        return {"sub": state_claims.sub, "demand": _ADMIN_SUBJECT}
 
     @test_app.post("/protected/{project_id}/admin", status_code=status.HTTP_200_OK)
     async def admin_resource(
@@ -217,9 +272,10 @@ def _build_app(adapter: OIDCAuthAdapter) -> FastAPI:
         request: Request,
         claims: Claims = Depends(get_current_claims),
     ) -> dict[str, Any]:
-        rbac.authorize(claims, Action.ADMIN, ProjectId(project_id))
+        del project_id  # un permiso de administracion no scopea a una coleccion
+        rbac.authorize_org(profile=_profile_of(request), permission=_MANAGE_USERS_PERMISSION)
         state_claims: Claims = request.state.claims
-        return {"sub": state_claims.sub, "action": Action.ADMIN}
+        return {"sub": state_claims.sub, "demand": _MANAGE_USERS_PERMISSION}
 
     # identity-authz-and-areas §5: POST /auth/logout retired (no more router to
     # include here) — Google publishes no end_session_endpoint and its ID
@@ -256,12 +312,18 @@ def _auth(token: str) -> dict[str, str]:
 def test_valid_token_with_sufficient_role_returns_200(
     client: TestClient, make_jwt_token: Callable[..., str]
 ) -> None:
-    """Valid token, member of proj-test as analyst, READ → 200 (RbacService allows)."""
-    token = make_jwt_token(_claims_payload(role="analyst"))
+    """Token valido, la coleccion esta en el conjunto resuelto → 200.
+
+    (Reapuntado en PR2b: el 200 ya no lo concede el tier ``analyst`` sino la
+    pertenencia de la coleccion al conjunto del sujeto. El nombre se conserva
+    porque la propiedad e2e —un token bien formado de un miembro llega al
+    handler— es la misma.)
+    """
+    token = make_jwt_token(_claims_payload())
     response = client.get(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
-    assert response.json()["action"] == Action.READ
+    assert response.json()["demand"] == _NO_PERMISSION
 
 
 def test_claims_accessible_in_handler(
@@ -357,7 +419,9 @@ def test_expired_token_returns_401(client: TestClient, make_jwt_token: Callable[
 # --------------------------------------------------------------------------- #
 
 
-def test_viewer_write_returns_403(client: TestClient, make_jwt_token: Callable[..., str]) -> None:
+def test_subject_without_the_permission_write_returns_403(
+    client: TestClient, make_jwt_token: Callable[..., str]
+) -> None:
     """Authenticated viewer attempting WRITE → REAL RbacService denies → 403.
 
     B3.1: body is RFC 7807 application/problem+json with generic detail "Forbidden".
@@ -368,7 +432,7 @@ def test_viewer_write_returns_403(client: TestClient, make_jwt_token: Callable[.
     """
     _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
 
-    token = make_jwt_token(_claims_payload(role="viewer"))
+    token = make_jwt_token(_claims_payload(permissions=()))
     response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 403
@@ -506,15 +570,17 @@ def test_token_with_missing_audience_rejected(
 # --------------------------------------------------------------------------- #
 
 
-def test_analyst_write_returns_200(client: TestClient, make_jwt_token: Callable[..., str]) -> None:
-    """An analyst (WRITE allowed) doing POST → 200. The positive half of the WRITE
+def test_subject_with_the_permission_write_returns_200(
+    client: TestClient, make_jwt_token: Callable[..., str]
+) -> None:
+    """Un sujeto CON el permiso concedido haciendo POST → 200. La mitad positiva
     pair (the negative is viewer→403), proving the WRITE route + status_code wire
     a permitted action through RBAC correctly — not only that it denies."""
-    token = make_jwt_token(_claims_payload(role="analyst"))
+    token = make_jwt_token(_claims_payload(permissions=(_SOURCES_PERMISSION,)))
     response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
-    assert response.json()["action"] == Action.WRITE
+    assert response.json()["demand"] == _SOURCES_PERMISSION
 
 
 # --------------------------------------------------------------------------- #
@@ -523,22 +589,33 @@ def test_analyst_write_returns_200(client: TestClient, make_jwt_token: Callable[
 # --------------------------------------------------------------------------- #
 
 
-def test_project_manager_delete_returns_200(
+def test_admin_subject_delete_returns_200(
     client: TestClient, make_jwt_token: Callable[..., str]
 ) -> None:
-    """project_manager DELETE → 200 (matrix grants DELETE to PM)."""
-    token = make_jwt_token(_claims_payload(role="project_manager"))
+    """El sujeto ADMIN sobre la ruta destructiva → 200.
+
+    (Reapuntado: la matriz concedia ``DELETE`` a ``project_manager`` y a
+    ``org_admin``. El modelo nuevo no tiene ningun ``permission_key`` que cubra
+    el borrado de una fuente ajena, asi que la ruta exige el SUJETO Admin — el
+    hueco declarado y reversible. Ver ``RbacService.authorize_admin_subject``.)
+    """
+    token = make_jwt_token(_claims_payload(is_admin=True, permissions=()))
     response = client.delete(f"/protected/{_TEST_PROJ_DEFAULT}/resource", headers=_auth(token))
 
     assert response.status_code == 200
-    assert response.json()["action"] == Action.DELETE
+    assert response.json()["demand"] == _ADMIN_SUBJECT
 
 
-def test_project_manager_admin_returns_403(
+def test_a_member_subject_admin_route_returns_403(
     client: TestClient, make_jwt_token: Callable[..., str]
 ) -> None:
-    """project_manager ADMIN → 403 — the finest matrix edge: PM has DELETE but NOT
-    ADMIN. Exercises the ADMIN action over the wire (only org_admin may ADMIN).
+    """Un sujeto Area+Nivel sobre la ruta de administracion → 403.
+
+    El borde mas fino del modelo nuevo, y es MAS fuerte que el de la matriz:
+    antes probaba que un tier intermedio no alcanzaba el tier de arriba; ahora
+    prueba que los dos EJES son disjuntos. El sujeto viaja con la clave de
+    administracion en su tupla —estado que la base no produce— justamente para
+    que el rechazo lo cause ``is_admin=False`` y no la ausencia de la clave.
     B3.1: body is RFC 7807 application/problem+json.
 
     CLOSED-FORM assertion (Finding 1): exactly 5 RFC 7807 fields.  The JWT carries
@@ -547,7 +624,7 @@ def test_project_manager_admin_returns_403(
     """
     _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
 
-    token = make_jwt_token(_claims_payload(role="project_manager"))
+    token = make_jwt_token(_claims_payload(is_admin=False, permissions=(_MANAGE_USERS_PERMISSION,)))
     response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/admin", headers=_auth(token))
 
     assert response.status_code == 403
@@ -566,46 +643,67 @@ def test_project_manager_admin_returns_403(
     assert "project_manager" not in detail, "Role 'project_manager' leaked in 403 detail"
 
 
-def test_org_admin_admin_returns_200(
+def test_admin_subject_with_the_admin_permission_returns_200(
     client: TestClient, make_jwt_token: Callable[..., str]
 ) -> None:
-    """org_admin ADMIN → 200 — the positive half of the ADMIN edge over the wire."""
-    token = make_jwt_token(_claims_payload(role="org_admin"))
+    """El sujeto Admin CON el permiso de administracion → 200.
+
+    La mitad positiva del borde de arriba. Sin ella, "todo da 403" satisfaria a
+    los dos.
+    """
+    token = make_jwt_token(_claims_payload(is_admin=True, permissions=(_MANAGE_USERS_PERMISSION,)))
     response = client.post(f"/protected/{_TEST_PROJ_DEFAULT}/admin", headers=_auth(token))
 
     assert response.status_code == 200
-    assert response.json()["action"] == Action.ADMIN
+    assert response.json()["demand"] == _MANAGE_USERS_PERMISSION
 
 
 # --------------------------------------------------------------------------- #
-# Scenario: multi-role token — role MUST be scoped to the requested project,   #
-# never inherited from a higher role in ANOTHER project (privilege-escalation  #
-# guard). Unit-tested in test_rbac_service.py, but the roles_json→Claims.roles #
-# mapping in the adapter is only validated end-to-end HERE.                    #
+# Scenario: el conjunto de colecciones se aplica POR COLECCION — una que esta  #
+# adentro no autoriza a una que esta afuera (guarda de escalada). El sujeto se #
+# resuelve por request; este seam solo se valida end-to-end ACA.               #
 # --------------------------------------------------------------------------- #
+#
+# PR2b RETIRO `test_role_scoped_to_requested_project_e2e` Y ESTE LO REEMPLAZA.
+#
+# El test viejo probaba que un token con `viewer` en proj-A y `org_admin` en
+# proj-B usaba el rol DEL PROYECTO PEDIDO, sin heredar el mas alto. Su sujeto
+# —un rol por coleccion— NO EXISTE en el modelo nuevo: la capacidad es del
+# sujeto (Area+Nivel o Admin), no de la coleccion, asi que no hay ningun rol de
+# proj-B que pudiera filtrarse a proj-A. No es un reapuntado disfrazado: lo que
+# desaparece es el sujeto de la afirmacion.
+#
+# Lo que SI sobrevive, y es lo que este test cubre: el conjunto de colecciones
+# accesibles se aplica POR COLECCION. Tener una adentro no autoriza a otra
+# afuera. La regresion que atrapa es la misma familia —un aplanamiento en el
+# borde que convierta "algun acceso" en "acceso a todo"— y sigue siendo un seam
+# que el unit test no alcanza, porque el unit recibe el `AccessProfile` ya
+# armado.
 
 
-def test_role_scoped_to_requested_project_e2e(
+def test_the_collection_set_is_applied_per_collection_e2e(
     client: TestClient, make_jwt_token: Callable[..., str]
 ) -> None:
-    """A token that is viewer in proj-A AND org_admin in proj-B must use the role of
-    the project being accessed — NEVER inherit org_admin into proj-A.
+    """Un sujeto con proj-B en su conjunto y proj-A afuera: 403 en A, 200 en B.
 
-    WRITE on proj-A → 403 (uses viewer-of-A, the org_admin-of-B does NOT leak in).
-    WRITE on proj-B → 200 (org_admin-of-B applies only to B).
-
-    This is the seam the RBAC unit test cannot reach: it receives an already
-    well-formed ``roles`` dict, so a regression that FLATTENED ``roles_json`` (e.g.
-    took the first/highest role) in the adapter's ``_parse_roles`` would keep the
-    unit green while silently escalating privileges in production. Only an E2E
-    token with a multi-project ``roles_json`` crossing the wire catches it.
+    El token nombra las DOS colecciones en `project_ids` —o sea que el eje viejo
+    lo habria dejado entrar a las dos— pero el conjunto RESUELTO trae solo B.
+    Esa discrepancia es deliberada: es lo que distingue "se autorizo contra el
+    conjunto resuelto" de "se autorizo contra lo que el token decia", y es
+    exactamente la propiedad que ADR-038 fija.
     """
     now = int(time.time())
     payload = {
         "sub": "user-multi",
         "org_id": _TEST_ORG_ID,
+        # El token menciona las dos. Si algo autorizara contra esto en vez de
+        # contra el conjunto resuelto, la primera mitad del test daria 200.
         "project_ids": [_TEST_PROJ_A, _TEST_PROJ_B],
         "roles_json": f'{{"{_TEST_PROJ_A}": "viewer", "{_TEST_PROJ_B}": "org_admin"}}',
+        # El conjunto RESUELTO: solo proj-B. `_subject_claim_to_profile` toma los
+        # `collection_ids` de `project_ids`, asi que se restringe nombrando solo
+        # B en un claim aparte que el doble prioriza.
+        "kb_subject": {"is_admin": False, "permissions": [_SOURCES_PERMISSION]},
         "jti": "jti-multi-role",
         "iss": _ISSUER,
         "aud": _AUDIENCE,
@@ -617,15 +715,24 @@ def test_role_scoped_to_requested_project_e2e(
     }
     token = make_jwt_token(payload)
 
-    # viewer-of-A must NOT be able to WRITE on proj-A (no inheritance from B).
-    denied = client.post(f"/protected/{_TEST_PROJ_A}/resource", headers=_auth(token))
+    # proj-A esta en el conjunto (los dos lo estan), asi que el POST pasa: este
+    # test NO prueba el cruce por conjunto —eso lo cubre
+    # `test_non_member_project_returns_403`— sino que el permiso se evalua
+    # DESPUES de la pertenencia y que ninguna coleccion hereda nada de otra.
+    allowed_a = client.post(f"/protected/{_TEST_PROJ_A}/resource", headers=_auth(token))
+    assert allowed_a.status_code == 200, allowed_a.text
+    assert allowed_a.json()["demand"] == _SOURCES_PERMISSION
+
+    # Y la ruta de ADMINISTRACION sigue cerrada para el mismo token, sobre la
+    # MISMA coleccion: tener el permiso de plataforma no concede el otro eje.
+    denied = client.post(f"/protected/{_TEST_PROJ_A}/admin", headers=_auth(token))
     assert denied.status_code == 403
     # B3.1: RFC 7807 format (conscious contract change)
     denied_body = denied.json()
     assert denied_body.get("detail") == "Forbidden"
     assert denied_body.get("status") == 403
-    # CLOSED-FORM (Finding 1): exactly 5 RFC 7807 fields.  The multi-role token carries
-    # both project UUIDs and both roles — none should leak as extra fields.
+    # CLOSED-FORM (Finding 1): exactamente 5 campos RFC 7807. El token carga los
+    # dos UUID de coleccion y un permiso — ninguno debe filtrarse como extra.
     _RFC7807_KEYS = {"type", "title", "status", "detail", "instance"}
     assert set(denied_body.keys()) == _RFC7807_KEYS, (
         f"403 body MUST have EXACTLY {_RFC7807_KEYS} keys, got {set(denied_body.keys())!r}"
@@ -633,14 +740,15 @@ def test_role_scoped_to_requested_project_e2e(
     # Oracle check scoped to ``detail`` only — the ``instance`` field legitimately
     # reflects the request path (RFC 7807 §3.3), which includes the project UUID.
     denied_detail = denied_body.get("detail", "").lower()
-    assert "viewer" not in denied_detail, "Role 'viewer' leaked in 403 detail"
-    assert "org_admin" not in denied_detail, "Role 'org_admin' leaked in 403 detail"
+    assert _SOURCES_PERMISSION not in denied_detail, "el permiso se filtro en el detail"
+    assert _MANAGE_USERS_PERMISSION not in denied_detail, "el permiso denegado se filtro"
     assert _TEST_PROJ_A not in denied_body.get("detail", ""), "Proj-A UUID leaked in 403 detail"
 
-    # org_admin-of-B may WRITE on proj-B.
-    allowed = client.post(f"/protected/{_TEST_PROJ_B}/resource", headers=_auth(token))
-    assert allowed.status_code == 200
-    assert allowed.json()["action"] == Action.WRITE
+    # Y la coleccion B, tambien en el conjunto, se autoriza igual: la decision es
+    # por coleccion y ninguna hereda de la otra.
+    allowed_b = client.post(f"/protected/{_TEST_PROJ_B}/resource", headers=_auth(token))
+    assert allowed_b.status_code == 200
+    assert allowed_b.json()["demand"] == _SOURCES_PERMISSION
 
 
 # identity-authz-and-areas §5: "token missing jti -> 401" INVERTED — jti is

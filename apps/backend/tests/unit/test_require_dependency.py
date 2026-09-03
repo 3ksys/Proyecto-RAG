@@ -1,4 +1,4 @@
-"""Unit tests for the require(Action) dependency factory (B3.2, Fase 3.1).
+"""Unit tests for the require(permission) dependency factory (B3.2, Fase 3.1).
 
 Strict TDD — RED first. Tests are written before the implementation.
 All tests MUST FAIL on first run (require + get_rbac_service do not exist yet).
@@ -18,10 +18,20 @@ from unittest.mock import AsyncMock, MagicMock
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
-from mobeats_kb.application.services.rbac import Action, RbacService
+from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.domain.exceptions import ForbiddenError
 from mobeats_kb.ports.auth_port import Claims
 from tests.conftest import make_identity_override
+
+# PR2b: el enum `Action` se retiro con la matriz `rol x accion`. Los tests que
+# ejercitan `require()`/`require_org()` mockean `RbacService`, asi que el valor
+# que se le pasa a la factory es opaco para ellos: lo unico que importa es que
+# sea el TIPO que la firma declara. Se usan `permission_key` reales del catalogo
+# en vez de literales inventados para que un renombre del catalogo rompa aca
+# tambien, en vez de dejar tests verdes contra claves que ya no existen.
+_WRITE_PERMISSION = "gestionar_fuentes_propias"
+_READ_PERMISSION = None  # lectura de contenido: NINGUN permiso nombrado
+_ADMIN_PERMISSION = "crear_editar_desactivar_usuarios"
 
 # ---------------------------------------------------------------------------
 # Helpers — build Claims + mock RbacService
@@ -50,7 +60,7 @@ def _claims(
 
 def _make_app(
     *,
-    action: str,
+    action: str | None,
     claims_to_return: Claims | None,
     rbac_side_effect: Exception | None = None,
     route_path: str = "/test/{project_id}",
@@ -117,7 +127,7 @@ def _make_app(
 def test_require_write_with_sufficient_role_returns_claims() -> None:
     """analyst on a project → require(WRITE) returns the Claims to the handler."""
     c = _claims()
-    app = _make_app(action=Action.WRITE, claims_to_return=c)
+    app = _make_app(action=_WRITE_PERMISSION, claims_to_return=c)
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post(f"/test/{_VALID_PROJECT}", headers=_BEARER)
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -135,7 +145,7 @@ def test_require_write_viewer_role_raises_403() -> None:
     """viewer role → require(WRITE) must propagate ForbiddenError → 403."""
     c = _claims(roles={_VALID_PROJECT: "viewer"})
     app = _make_app(
-        action=Action.WRITE,
+        action=_WRITE_PERMISSION,
         claims_to_return=c,
         rbac_side_effect=ForbiddenError("Forbidden"),
     )
@@ -161,7 +171,7 @@ def test_require_read_viewer_allowed() -> None:
     """viewer can READ — require(READ) returns Claims without raising."""
     c = _claims(roles={_VALID_PROJECT: "viewer"})
     # No side effect → rbac.authorize returns None (authorized)
-    app = _make_app(action=Action.READ, claims_to_return=c)
+    app = _make_app(action=_READ_PERMISSION, claims_to_return=c)
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post(f"/test/{_VALID_PROJECT}", headers=_BEARER)
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -178,7 +188,7 @@ def test_require_non_member_raises_403() -> None:
     other_project = str(uuid.uuid4())
     c = _claims(project_ids=(other_project,), roles={other_project: "analyst"})
     app = _make_app(
-        action=Action.WRITE,
+        action=_WRITE_PERMISSION,
         claims_to_return=c,
         rbac_side_effect=ForbiddenError("Forbidden"),
     )
@@ -199,7 +209,7 @@ def test_require_resolves_project_id_from_path() -> None:
     from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
-    from mobeats_kb.domain.value_objects.ids import ProjectId
+    from mobeats_kb.ports.identity_port import AccessProfile
 
     pid = str(uuid.uuid4())
     captured_pid: list[Any] = []
@@ -214,8 +224,17 @@ def test_require_resolves_project_id_from_path() -> None:
 
     mock_rbac = MagicMock(spec=RbacService)
 
-    def capture_authorize(claims: Claims, action: str, project_id: ProjectId) -> None:
-        captured_pid.append(str(project_id))
+    def capture_authorize(
+        *, profile: AccessProfile, collection_id: str, permission: str | None = None
+    ) -> None:
+        # PR2b: `authorize` paso a keyword-only y sus parametros cambiaron de
+        # `(claims, action, project_id)` a `(profile, collection_id, permission)`.
+        # El doble tiene que declarar la firma NUEVA: con la vieja, el mock
+        # levantaba un TypeError que el handler de errores convertia en 500 -- o
+        # sea que el test fallaba por la forma de la llamada, no por el
+        # project_id que dice verificar.
+        del profile, permission
+        captured_pid.append(str(collection_id))
         # authorized → no exception
 
     mock_rbac.authorize.side_effect = capture_authorize
@@ -223,7 +242,7 @@ def test_require_resolves_project_id_from_path() -> None:
     @test_app.post("/test/{project_id}")
     async def ep(
         project_id: str,
-        claims: Claims = Depends(require(Action.READ)),
+        claims: Claims = Depends(require()),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -256,7 +275,7 @@ def test_require_resolves_project_id_from_body() -> None:
     from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import get_rbac_service, require
     from mobeats_kb.api.error_handlers import register_exception_handlers
-    from mobeats_kb.domain.value_objects.ids import ProjectId
+    from mobeats_kb.ports.identity_port import AccessProfile
 
     pid = str(uuid.uuid4())
     captured_pid: list[Any] = []
@@ -271,8 +290,17 @@ def test_require_resolves_project_id_from_body() -> None:
 
     mock_rbac = MagicMock(spec=RbacService)
 
-    def capture_authorize(claims: Claims, action: str, project_id: ProjectId) -> None:
-        captured_pid.append(str(project_id))
+    def capture_authorize(
+        *, profile: AccessProfile, collection_id: str, permission: str | None = None
+    ) -> None:
+        # PR2b: `authorize` paso a keyword-only y sus parametros cambiaron de
+        # `(claims, action, project_id)` a `(profile, collection_id, permission)`.
+        # El doble tiene que declarar la firma NUEVA: con la vieja, el mock
+        # levantaba un TypeError que el handler de errores convertia en 500 -- o
+        # sea que el test fallaba por la forma de la llamada, no por el
+        # project_id que dice verificar.
+        del profile, permission
+        captured_pid.append(str(collection_id))
 
     mock_rbac.authorize.side_effect = capture_authorize
 
@@ -286,7 +314,7 @@ def test_require_resolves_project_id_from_body() -> None:
     # docstring of `api/dependencies/rbac.py` was corrected to refute.
     @test_app.post("/query-body-test")
     async def ep(
-        claims: Claims = Depends(require(Action.READ)),
+        claims: Claims = Depends(require()),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -313,7 +341,7 @@ def test_require_resolves_project_id_from_body() -> None:
 
 def test_require_no_auth_header_returns_401() -> None:
     """Missing Authorization header → require must propagate 401, never 200."""
-    app = _make_app(action=Action.WRITE, claims_to_return=None)  # None → 401
+    app = _make_app(action=_WRITE_PERMISSION, claims_to_return=None)  # None → 401
     client = TestClient(app, raise_server_exceptions=False)
     # No Authorization header at all
     resp = client.post(f"/test/{_VALID_PROJECT}")
@@ -381,7 +409,7 @@ def test_require_missing_project_id_in_body_returns_403_not_422() -> None:
     @test_app.post("/query")
     async def ep(
         body: BodyWithProject,
-        claims: Claims = Depends(require(Action.READ)),
+        claims: Claims = Depends(require()),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -444,7 +472,7 @@ def test_require_empty_string_project_id_in_body_returns_403_not_500() -> None:
     @test_app.post("/query-empty-pid")
     async def ep(
         body: BodyWithProject,
-        claims: Claims = Depends(require(Action.READ)),
+        claims: Claims = Depends(require()),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -506,7 +534,7 @@ def test_require_empty_string_project_id_in_body_for_generate_returns_403() -> N
     @test_app.post("/documents/generate-test")
     async def ep(
         body: GenerateBody,
-        claims: Claims = Depends(require(Action.WRITE)),
+        claims: Claims = Depends(require(_WRITE_PERMISSION)),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -558,7 +586,7 @@ def test_require_with_project_id_none_raises_forbidden_unconditionally() -> None
     """spec api-endpoints §dependency-require-action:
     'require con project_id ausente rechaza incondicionalmente'.
 
-    An endpoint protected by ``require(Action)`` whose body has NO
+    An endpoint protected by ``require(permission)`` whose body has NO
     ``project_id`` key at all (and no ``{project_id}`` path param) resolves
     ``project_id`` to ``None``. ``require()`` MUST raise ``ForbiddenError``
     (→ 403) — it must NEVER return the claims unauthorized.
@@ -589,7 +617,7 @@ def test_require_with_project_id_none_raises_forbidden_unconditionally() -> None
     @test_app.post("/test-no-project-id-anywhere")
     async def endpoint(
         body: dict[str, Any],
-        claims: Claims = Depends(require(Action.READ)),
+        claims: Claims = Depends(require()),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -635,11 +663,12 @@ def _walk_dependant(dependant: Any) -> Any:
 def _has_dependency_qualname_prefix(route: Any, prefix: str) -> bool:
     """True if some dependency's ``__qualname__`` starts with ``prefix`` and is a ``_dep``.
 
-    ``require(Action)``/``require_org(Action)`` both return closures whose
-    ``__qualname__`` is ``"require.<locals>._dep"`` / ``"require_org.<locals>._dep"``
-    respectively. The trailing ``.`` in each prefix is deliberate: it is what
-    keeps ``"require_org.<locals>._dep"`` from matching the ``"require."``
-    prefix too.
+    Las TRES factories devuelven closures cuyo ``__qualname__`` es
+    ``"require.<locals>._dep"``, ``"require_org.<locals>._dep"`` o
+    ``"require_admin_subject.<locals>._dep"``. El ``.`` final de cada prefijo es
+    deliberado: es lo que impide que ``"require_org.<locals>._dep"`` y
+    ``"require_admin_subject.<locals>._dep"`` matcheen tambien el prefijo
+    ``"require."``, que los volveria indistinguibles del primero.
     """
     for dep in _walk_dependant(route.dependant):
         qn = getattr(getattr(dep, "call", None), "__qualname__", "")
@@ -656,12 +685,26 @@ def _uses_require_org(route: Any) -> bool:
     return _has_dependency_qualname_prefix(route, "require_org.")
 
 
+def _uses_require_admin_subject(route: Any) -> bool:
+    return _has_dependency_qualname_prefix(route, "require_admin_subject.")
+
+
 def _is_protected(route: Any) -> bool:
-    """spec §require-org-para-endpoints-de-alcance-organizacion: the REAL
-    invariant is 'require() OR require_org()' — either is a valid
-    authorization decision, neither alone is mandatory.
+    """spec §require-org-para-endpoints-de-alcance-organizacion: el invariante
+    REAL es 'una de las tres decisiones de autorizacion', ninguna obligatoria
+    por si sola.
+
+    PR2b agrega la tercera, ``require_admin_subject()``, para los 3 endpoints
+    que ningun ``permission_key`` del requerimiento cubre. El invariante NO se
+    debilita —sigue prohibiendo que un endpoint protegido no use NINGUNA— y se
+    generaliza, que es la misma operacion que S3 hizo al agregar
+    ``require_org()``.
+
+    POR QUE UNA TERCERA FACTORY Y NO UN FLAG EN ``require()``: con un booleano,
+    los 3 endpoints del hueco declarado quedarian indistinguibles del resto en
+    una auditoria. Asi, ``grep require_admin_subject`` los devuelve exactos.
     """
-    return _uses_require(route) or _uses_require_org(route)
+    return _uses_require(route) or _uses_require_org(route) or _uses_require_admin_subject(route)
 
 
 # Routes that legitimately carry NO authorization decision. This set is the
@@ -775,7 +818,7 @@ def test_no_protected_endpoint_allows_optional_project_id() -> None:
     require_protected = [r for r in protected if _uses_require(r)]
     offenders = [r.path for r in require_protected if not _requires_project_id(r)]
     assert not offenders, (
-        "FAIL-OPEN RISK (design §3): these endpoints are protected by require(Action) "
+        "FAIL-OPEN RISK (design §3): these endpoints are protected by require(permission) "
         f"but do NOT require a project_id (path param or required body field): {offenders}. "
         "require() would previously return claims WITHOUT authorizing when project_id "
         "resolved to None (now closed, 5.1/5.2) — but an endpoint like this still needs "
@@ -865,7 +908,7 @@ def test_guard_accepts_require_org_as_valid_authorization_decision() -> None:
 
     @test_app.post("/org-scoped-probe")
     async def endpoint(
-        claims: Claims = Depends(require_org(Action.ADMIN)),
+        claims: Claims = Depends(require_org(_ADMIN_PERMISSION)),
     ) -> dict[str, Any]:
         return {"ok": True}
 
@@ -895,17 +938,32 @@ def test_guard_accepts_require_org_as_valid_authorization_decision() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _app_with_require_org(*, action: str, org_role: str | None, sub: str = "user-1") -> FastAPI:
-    """Build a minimal app exercising require_org(action) via TestClient.
+def _app_with_require_org(
+    *,
+    action: str,
+    is_admin: bool,
+    admin_permissions: tuple[str, ...] = (),
+    sub: str = "user-1",
+) -> FastAPI:
+    """Build a minimal app exercising require_org(permission) via TestClient.
 
     Overrides get_identity_resolver directly (not make_identity_override's
-    passthrough, which never sets org_role) so the resolved identity carries
-    the exact org_role this test wants to exercise.
+    passthrough) so the resolved identity carries the exact ``AccessProfile``
+    this test wants to exercise.
+
+    PR2b: el sujeto pasó de ``org_role: str | None`` (el rol del grant de
+    alcance ``org``, de ``role_grants``) a ``is_admin`` + ``admin_permissions``
+    (el ``AccessProfile`` resuelto). No es un renombre del parametro: el eje
+    viejo tenia UN valor ordenado por usuario y el nuevo tiene un booleano de
+    tipo de sujeto mas un conjunto disperso de permisos, asi que
+    "insuficiente" dejo de significar "un tier mas abajo" y pasa a significar
+    "esa clave no esta en el conjunto".
     """
+    del sub
     from mobeats_kb.api.dependencies import get_auth_port, get_identity_resolver
     from mobeats_kb.api.dependencies.rbac import require_org
     from mobeats_kb.api.error_handlers import register_exception_handlers
-    from mobeats_kb.ports.identity_port import ResolvedIdentity
+    from mobeats_kb.ports.identity_port import AccessProfile, ResolvedIdentity
 
     test_app = FastAPI()
     register_exception_handlers(test_app)
@@ -914,7 +972,7 @@ def _app_with_require_org(*, action: str, org_role: str | None, sub: str = "user
     mock_auth = AsyncMock()
     mock_auth.verify_token.return_value = c
 
-    class _OrgRoleResolver:
+    class _SubjectResolver:
         async def resolve(
             self, *, email: str, sub: str, iat: int | None, raw: dict[str, Any] | None = None
         ) -> ResolvedIdentity:
@@ -927,7 +985,10 @@ def _app_with_require_org(*, action: str, org_role: str | None, sub: str = "user
                 roles={},
                 email="org-role@test.invalid",
                 display_name="Org Role Test",
-                org_role=org_role,
+                access=AccessProfile(
+                    is_admin=is_admin,
+                    admin_permissions=admin_permissions,
+                ),
             )
 
     @test_app.post("/org-only")
@@ -937,7 +998,7 @@ def _app_with_require_org(*, action: str, org_role: str | None, sub: str = "user
         return {"ok": True, "sub": claims.sub}
 
     test_app.dependency_overrides[get_auth_port] = lambda: mock_auth
-    test_app.dependency_overrides[get_identity_resolver] = lambda: _OrgRoleResolver()
+    test_app.dependency_overrides[get_identity_resolver] = lambda: _SubjectResolver()
     return test_app
 
 
@@ -945,11 +1006,21 @@ def test_require_org_authorizes_without_project_id() -> None:
     """spec api-endpoints §require-org-para-endpoints-de-alcance-organizacion:
     'require_org autoriza sin mirar project_id'.
 
-    A caller with an org-scoped 'org_admin' grant passes require_org(ADMIN)
-    with NO project_id anywhere in the request — the endpoint declares no
-    {project_id} path param and no project_id body field at all.
+    El sujeto Admin con el permiso de administracion concedido pasa
+    ``require_org(...)`` sin NINGUN project_id en el request — el endpoint no
+    declara ni path param ``{project_id}`` ni campo ``project_id`` en el body.
+
+    (Reapuntado en PR2b: el cuerpo del test cambia de sujeto —de un grant de
+    alcance ``org`` con rol ``org_admin`` al sujeto Admin con su
+    ``permission_key``— y conserva el nombre porque conserva la propiedad, tal
+    como el delta lo autoriza: "si el nombre se conserva, MUST actualizarse su
+    cuerpo".)
     """
-    app = _app_with_require_org(action=Action.ADMIN, org_role="org_admin")
+    app = _app_with_require_org(
+        action=_ADMIN_PERMISSION,
+        is_admin=True,
+        admin_permissions=(_ADMIN_PERMISSION,),
+    )
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post("/org-only", headers=_BEARER)
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -957,11 +1028,18 @@ def test_require_org_authorizes_without_project_id() -> None:
 
 
 def test_require_org_without_org_grant_raises_403() -> None:
-    """A caller with NO org-scoped grant at all (org_role is None) MUST be
-    refused by require_org(ADMIN) — None maps to Role.NONE (empty
-    permissions), never to an implicit pass.
+    """Un llamante que NO es el sujeto Admin MUST ser rechazado.
+
+    Antes: ``org_role=None`` mapeaba a ``Role.NONE`` (permisos vacios). Ahora:
+    ``is_admin=False``, y la disyuncion de sujetos de ``is_permission_granted``
+    lo rechaza aunque la clave estuviera en su conjunto. Nunca un pase
+    implicito.
     """
-    app = _app_with_require_org(action=Action.ADMIN, org_role=None)
+    app = _app_with_require_org(
+        action=_ADMIN_PERMISSION,
+        is_admin=False,
+        admin_permissions=(_ADMIN_PERMISSION,),
+    )
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post("/org-only", headers=_BEARER)
     assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
@@ -969,10 +1047,19 @@ def test_require_org_without_org_grant_raises_403() -> None:
 
 
 def test_require_org_with_insufficient_org_role_raises_403() -> None:
-    """An org-scoped 'viewer' grant does NOT satisfy require_org(ADMIN) —
-    the permission matrix is checked exactly like it is for require().
+    """Un Admin al que le falta ESE permiso no satisface ``require_org(...)``.
+
+    Antes lo probaba un grant ``viewer`` contra ``ADMIN``, o sea "un tier mas
+    abajo". Ese encuadre ya no existe: aca el sujeto es el correcto y lo que
+    falta es la CLAVE. Es una propiedad mas fuerte que la vieja, porque no
+    depende de que exista un orden entre permisos — depende de que la concesion
+    sea dispersa.
     """
-    app = _app_with_require_org(action=Action.ADMIN, org_role="viewer")
+    app = _app_with_require_org(
+        action=_ADMIN_PERMISSION,
+        is_admin=True,
+        admin_permissions=("vincular_carpetas_drive",),
+    )
     client = TestClient(app, raise_server_exceptions=False)
     resp = client.post("/org-only", headers=_BEARER)
     assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
@@ -1112,7 +1199,7 @@ def _app_with_session_spy(claims: Claims, spy: _ExplodingSessionFactory) -> Fast
     @test_app.get("/projects/{project_id}/conversations-probe")
     async def probe(
         project_id: str,
-        _claims: Claims = Depends(require(Action.READ)),
+        _claims: Claims = Depends(require()),
         sm: Any = Depends(get_sessionmaker),
     ) -> dict[str, Any]:
         sm()  # the composition root's step 2 — opening the request transaction
@@ -1121,7 +1208,7 @@ def _app_with_session_spy(claims: Claims, spy: _ExplodingSessionFactory) -> Fast
     @test_app.delete("/projects/{project_id}/conversations-probe")
     async def delete_probe(
         project_id: str,
-        _claims: Claims = Depends(require(Action.READ)),
+        _claims: Claims = Depends(require()),
         sm: Any = Depends(get_sessionmaker),
     ) -> dict[str, Any]:
         # conversation-hard-delete: the SAME guard, exercised through a DELETE

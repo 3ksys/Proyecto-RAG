@@ -1090,24 +1090,34 @@ def test_delete_conversation_translates_fk_violation_to_409_not_500() -> None:
     )
 
 
-def test_owner_scoped_conversation_handlers_all_authorize_with_action_read() -> None:
+def test_owner_scoped_conversation_handlers_all_demand_no_named_permission() -> None:
     """spec §autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones.
 
     A RULE, not three scattered per-route deviation notes (design D4): every
-    owner-scoped handler — the four conversation routes plus ``POST
-    /query`` — authorizes with ``Action.READ``. Walks the real dependency
-    tree with the SAME detection technique
-    ``test_no_protected_endpoint_allows_optional_project_id``
-    (``tests/unit/test_require_dependency.py``) uses to find a protected
-    route, extended to read WHICH action ``require()``'s returned closure was
-    built with: ``action`` is a free variable of ``_dep``, so its value is
-    read straight off the closure cell instead of re-invoking ``require()``
-    and hoping the two calls would compare equal.
+    owner-scoped handler — the four conversation routes plus ``POST /query`` —
+    authorizes WITHOUT demanding a named permission.
+
+    PR2b REEXPRESO LA REGLA SIN DEBILITARLA. Decia "todos autorizan con
+    ``Action.READ``", el tier mas bajo de una escalera monotona. Esa escalera se
+    retiro (ver ``RbacService``), asi que la misma propiedad se escribe hoy como
+    ``require()`` sin ``permission``: la decision de autorizacion de estas rutas
+    es la pertenencia de la coleccion al conjunto resuelto y nada mas. Es la
+    AUSENCIA de un eje de capacidad, no el peldano mas bajo de uno — y el borde
+    resultante es identico, porque en los dos casos lo unico que protege la fila
+    es RLS sobre ``owner_user_id``.
+
+    OJO CON EL DETALLE QUE VOLVERIA VACUO A ESTE TEST SI SE COPIA MAL: la free
+    variable del closure se llama ahora ``permission``, no ``action``. Leyendo la
+    vieja, ``_required_permission`` devolveria ``None`` para TODAS las rutas — y
+    ``None`` es justo lo que "sin permiso nombrado" esperaria, asi que el test
+    quedaria VERDE sin haber leido nada. Por eso el sentinel es explicito
+    (``_NO_PERMISSION``) y hay una asercion de que la free variable existe.
     """
     from fastapi.routing import APIRoute
 
     from mobeats_kb.api.main import app
-    from mobeats_kb.application.services.rbac import Action
+
+    _NO_PERMISSION = "<none>"
 
     def _walk(dependant: Any) -> Any:
         stack = list(dependant.dependencies)
@@ -1116,15 +1126,20 @@ def test_owner_scoped_conversation_handlers_all_authorize_with_action_read() -> 
             yield dep
             stack.extend(dep.dependencies)
 
-    def _required_action(route: APIRoute) -> str | None:
+    def _required_permission(route: APIRoute) -> str | None:
         for dep in _walk(route.dependant):
             call = getattr(dep, "call", None)
             qn = getattr(call, "__qualname__", "")
             if qn.startswith("require.") and "_dep" in qn:
                 freevars = call.__code__.co_freevars
                 closure = call.__closure__
-                if closure is not None and "action" in freevars:
-                    return closure[freevars.index("action")].cell_contents
+                assert closure is not None and "permission" in freevars, (
+                    "require()'s closure MUST expose `permission` as a free variable; "
+                    f"got freevars={freevars!r}. Without it this guard reads nothing "
+                    "and passes vacuously."
+                )
+                value = closure[freevars.index("permission")].cell_contents
+                return _NO_PERMISSION if value is None else str(value)
         return None
 
     owner_scoped = (
@@ -1145,13 +1160,13 @@ def test_owner_scoped_conversation_handlers_all_authorize_with_action_read() -> 
     for path, method in owner_scoped:
         route = routes_by_key.get((path, method))
         assert route is not None, f"{method} {path} is not a registered route"
-        action = _required_action(route)
-        if action != Action.READ:
-            offenders.append((method, path, action))
+        demand = _required_permission(route)
+        if demand != _NO_PERMISSION:
+            offenders.append((method, path, demand))
 
     assert offenders == [], (
-        f"every owner-scoped handler MUST authorize with Action.READ; these do not "
-        f"(method, path, action found): {offenders!r}"
+        f"every owner-scoped handler MUST authorize WITHOUT a named permission; these "
+        f"do not (method, path, demand found): {offenders!r}"
     )
 
 

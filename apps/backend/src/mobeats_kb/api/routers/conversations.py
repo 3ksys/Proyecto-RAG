@@ -18,7 +18,7 @@ touches no RBAC code at all.
 
 COMPOSITION ROOT, SEVEN STEPS, SAME ORDER IN ALL FOUR HANDLERS
 ---------------------------------------------------------------
-1. ``require(Action.READ)`` — authenticate, authorize, and refuse an empty
+1. ``require()`` — authenticate, authorize, and refuse an empty
    ``claims.sub`` BEFORE anything else (the guard lives in ``require``, so it
    covers these four routes and ``POST /query`` from one place).
 2. Open the session and the transaction.
@@ -34,21 +34,39 @@ COMPOSITION ROOT, SEVEN STEPS, SAME ORDER IN ALL FOUR HANDLERS
 a query string; ``project_id`` comes from the path. The adapter is never a
 singleton: it holds the live transaction's connection.
 
-ALL FOUR AUTHORIZE WITH ``Action.READ`` — A RULE, NOT A DEVIATION
--------------------------------------------------------------------
+ALL FOUR AUTHORIZE WITH NO NAMED PERMISSION -- A RULE, NOT A DEVIATION
+-----------------------------------------------------------------------
 This used to be documented as three scattered "declared deviation" notes
 (Q1/D5), one per route. After conversation-hard-delete added a fourth
 owner-scoped handler, the spec states it ONCE, as a rule with no exceptions:
 ``autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones`` (design
-D4), covering these four routes plus ``POST /query``. A fourth per-route note
-saying "declared deviation" is where a corpus starts lying about having a
-rule. See that requirement, and design D4, for the reasoning — including why
-``Action.DELETE`` is not merely inconsistent but actively wrong here: it is
-held only by ``ORG_ADMIN``/``PROJECT_MANAGER``
-(``application/services/rbac.py:25-31``) while RLS scopes every row to
-``owner_user_id``, so an analyst/qa/viewer who created a conversation through
-``POST /query`` would be left holding a permanently undeletable row —
-the exact inverse of what W2 wants.
+D4), covering these four routes plus ``POST /query``.
+
+PR2b RE-EXPRESSED THE RULE WITHOUT WEAKENING IT. It used to read "these four
+authorize with ``Action.READ``", the bottom tier of a monotone ladder. That
+ladder is gone (see ``RbacService``): the four now pass ``require()`` with NO
+named permission, which says the same thing in the new vocabulary -- the
+authorization decision for these routes is *membership of the collection in the
+caller's resolved set*, and nothing else. It is the ABSENCE of a capability
+axis, not the lowest rung of one, and that distinction is the whole point of the
+new model.
+
+Why demanding a capability here would be actively WRONG, in the terms of the new
+model: the real boundary is ``owner_user_id`` and the DATABASE enforces it
+through RLS. Gating these routes on, say, ``gestionar_fuentes_propias`` would
+leave a subject that is allowed to CREATE a conversation (anyone who can query
+can) unable to rename or delete it -- a permanently undeletable row, the exact
+inverse of what W2 wants. The old prose made this argument with
+``Action.DELETE`` and the ``org_admin``/``project_manager`` tiers; the argument
+survives, its vocabulary does not.
+
+``POST .../share`` IS THE ONE EXCEPTION, AND IT IS NEW
+-------------------------------------------------------
+Sharing is a real capability and the requirement names it, so it is the only
+route in this module gated on a ``permission_key``:
+``compartir_conversaciones``. It is also the only one of the 13 migrated
+endpoints that GAINS a gate it did not have -- under the old model
+``Action.READ`` was enough, so anyone who could read could share.
 
 AN INVISIBLE CONVERSATION IS 404, NEVER 403
 -------------------------------------------
@@ -100,11 +118,12 @@ from mobeats_kb.api.schemas.conversations import (
     ShareConversationResponse,
 )
 from mobeats_kb.api.schemas.problem import ProblemDetail
-from mobeats_kb.application.services.permission_resolution import (
-    Grant,
-    resolve_effective_grants,
+from mobeats_kb.application.services.access_resolution import (
+    AreaSensitivityGrant,
+    ClassifiedCollection,
+    resolve_access,
 )
-from mobeats_kb.application.services.rbac import Action
+from mobeats_kb.domain.value_objects.access import Sensitivity
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
     PostgresConversationRepository,
 )
@@ -140,10 +159,30 @@ _RECIPIENT_LACKS_ACCESS = "The recipient does not have access to this collection
 # call. ``role_grants`` and ``collections`` are isolated by ORG ONLY (not by
 # person), so both read fine under the SHARER's already-set GUC — no GUC
 # switch needed for this check.
+# PR2b: R11 se resuelve contra el modelo nuevo. Tres consultas donde antes
+# habia dos, y la tercera no es un costo nuevo: es el SUJETO del destinatario,
+# que antes venia implicito en sus filas de `role_grants` (cada grant llevaba su
+# `user_id`) y ahora vive en `users`, porque el sujeto de `level_area_access` es
+# un NIVEL, no una persona.
+_RECIPIENT_SUBJECT_SQL = text("SELECT is_admin, level_id FROM users WHERE id = :user_id")
+# Las dos clausulas de sujeto, con el MISMO lenguaje que
+# `identity_adapter._access_profile`. La rama de Admin no es decorativa: un
+# destinatario administrador tiene `level_id NULL` y sus accesos son las filas
+# `subject_kind='admin'`; sin ella, compartirle algo daria 403 siempre.
 _RECIPIENT_GRANTS_SQL = text(
-    "SELECT scope_type, collection_id, area_id, role FROM role_grants WHERE user_id = :user_id"
+    "SELECT area_id, sensitivity FROM level_area_access "
+    "WHERE org_id = :org_id AND ("
+    "     (subject_kind = 'level' AND subject_level_id = :level_id)"
+    "  OR (:is_admin AND subject_kind = 'admin'))"
 )
-_ORG_COLLECTIONS_FOR_SHARE_SQL = text("SELECT id, area_id FROM collections WHERE org_id = :org_id")
+# `sensitivity IS NOT NULL AND area_id IS NOT NULL`: una coleccion sin clasificar
+# o sin area es INALCANZABLE por construccion —ningun grant puede nombrar una
+# sensibilidad que la coleccion no tiene—, asi que filtrarla en el WHERE dice lo
+# mismo que el resolver y ahorra traerla. Es fail-closed y es deliberado.
+_ORG_COLLECTIONS_FOR_SHARE_SQL = text(
+    "SELECT id, area_id, sensitivity FROM collections "
+    "WHERE org_id = :org_id AND sensitivity IS NOT NULL AND area_id IS NOT NULL"
+)
 
 _AUTH_RESPONSES: dict[int | str, dict[str, object]] = {
     401: {"model": ProblemDetail, "description": "Not authenticated"},
@@ -248,7 +287,7 @@ async def list_conversations(
     limit: int = Query(
         default=LIST_CONVERSATIONS_DEFAULT_LIMIT, gt=0, le=LIST_CONVERSATIONS_MAX_LIMIT
     ),
-    claims: Claims = Depends(require(Action.READ)),
+    claims: Claims = Depends(require()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ListConversationsResponse:
     """Return the caller's OWN conversations in this project, ``updated_at`` DESC.
@@ -291,7 +330,7 @@ async def get_conversation(
             "Exclusive turn_index cursor: return turns strictly below it. turn_index is base 0."
         ),
     ),
-    claims: Claims = Depends(require(Action.READ)),
+    claims: Claims = Depends(require()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ConversationDetailResponse:
     """Return the conversation and its MOST RECENT page of turns, in ASC order.
@@ -333,26 +372,26 @@ async def rename_conversation(
     project_id: str,
     conversation_id: str,
     body: RenameConversationRequest,
-    claims: Claims = Depends(require(Action.READ)),
+    claims: Claims = Depends(require()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ConversationSummaryOut:
     """Rename the caller's own conversation and return its refreshed summary.
 
-    THIS HANDLER AUTHORIZES WITH ``Action.READ`` AND THAT IS A DECLARED DEVIATION
-    (Q1 / design D5) — READ THIS BEFORE COPYING THE LINE ELSEWHERE.
+    THIS HANDLER AUTHORIZES WITH NO NAMED PERMISSION, AND THAT IS THE RULE
+    (module docstring, design D4) — READ IT BEFORE COPYING THE LINE ELSEWHERE.
 
-    ``Action.WRITE`` in this codebase gates changes to the project's SHARED
+    A named capability in this codebase gates changes to the collection's SHARED
     knowledge: sources, generated documents. The title of your own conversation is
     not shared knowledge — nobody else can even see the conversation, because the
     real boundary is ``owner_user_id`` and the DATABASE enforces it through RLS, not
-    application code. Choosing ``Action.WRITE`` would leave a ``viewer`` holding
-    conversations it is allowed to create (a viewer can query) and not allowed to
-    title, which is an inconsistency with no security benefit: WRITE would not
-    protect anything RLS is not already protecting.
+    application code. Demanding a capability here would leave a subject holding
+    conversations it is allowed to create (anyone who can query can) and not
+    allowed to title, which is an inconsistency with no security benefit: the
+    permission would not protect anything RLS is not already protecting.
 
-    Read together with D3 (``POST /query`` keeps ``Action.READ`` even though it
-    writes). This is a decision a review lens is meant to evaluate, not a
-    convention to propagate silently.
+    Read together with D3 (``POST /query`` demands no capability either, even
+    though it writes). This is a decision a review lens is meant to evaluate, not
+    a convention to propagate silently.
 
     DECLARED CONSEQUENCE: the rename fires the ``updated_at`` trigger, so a
     renamed conversation jumps to the top of the activity-ordered list. Accepted
@@ -398,16 +437,16 @@ _DELETE_RESPONSES: dict[int | str, dict[str, object]] = {
 async def delete_conversation(
     project_id: str,
     conversation_id: str,
-    claims: Claims = Depends(require(Action.READ)),
+    claims: Claims = Depends(require()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> Response:
     """Hard-delete the caller's own conversation and ALL of its turns (spec design D1-D5).
 
-    RBAC: ``Action.READ`` — see the module docstring's "ALL FOUR AUTHORIZE
-    WITH ``Action.READ``" section. ``Action.DELETE`` is not viable here: it is
-    held only by ``ORG_ADMIN``/``PROJECT_MANAGER``, while RLS scopes this row
-    to ``owner_user_id``, so an analyst/qa/viewer would be left holding a
-    permanently undeletable conversation.
+    RBAC: no named permission — see the module docstring's "ALL FOUR
+    AUTHORIZE WITH NO NAMED PERMISSION" section. Demanding a capability is not
+    viable here: RLS scopes this row to ``owner_user_id``, so a subject without
+    that capability would be left holding a permanently undeletable
+    conversation.
 
     HARD DELETE, NOT SOFT (decided 2026-08-21): physically removes the row
     from ``conversations`` and every one of its rows from
@@ -530,42 +569,64 @@ async def _recipient_has_project_access(
     RECIPIENT's own policy validates who OWNS a row after it exists, never
     whether they DESERVED it.
 
-    Reuses ``resolve_effective_grants`` — the exact same pure resolution rule
-    identity resolution runs on every request — rather than re-deriving "does
-    this grant cover this collection" by hand. Read under the SHARER's
-    already-set GUC: ``role_grants`` and ``collections`` are isolated by ORG
-    ONLY, not by person, so this is an ordinary read of the sharer's own
-    organization's rows and needs no GUC switch.
+    Reuses ``resolve_access`` — the exact same pure resolution rule identity
+    resolution runs on every request — rather than re-deriving "does this grant
+    cover this collection" by hand. That reuse is the structural guarantee
+    behind R11: there is no second implementation of "what can this person see"
+    that could drift from the one ``/me`` and the retrieval filter share.
+
+    PR2b: la regla reusada dejo de ser ``resolve_effective_grants``
+    (most-specific-wins sobre ``role_grants``) y pasó a ser ``resolve_access``
+    (union sin jerarquia sobre ``level_area_access``). No es un renombre: la
+    regla vieja presuponia un ORDEN entre alcances para decidir cual gana, y en
+    el modelo nuevo no hay ningun orden que decidir.
+
+    Read under the SHARER's already-set GUC: ``level_area_access``,
+    ``collections`` and ``users`` are isolated by ORG ONLY, not by person, so
+    this is an ordinary read of the sharer's own organization's rows and needs
+    no GUC switch.
+
+    UN DESTINATARIO SIN FILA EN ``users`` DA ``False``, NO UNA EXCEPCION.
+    No puede pasar bajo el flujo normal —el ``user_id`` viene de una busqueda en
+    el directorio, que lee la misma tabla— pero si pasara, "no tiene acceso" es
+    la respuesta segura y produce el mismo 403 que cualquier otro destinatario
+    sin grants. Un ``AttributeError`` seria un 500 sobre una decision de
+    autorizacion, que es peor de dos maneras: no deniega explicitamente y
+    filtra que el usuario no existe.
     """
-    grant_rows = (await conn.execute(_RECIPIENT_GRANTS_SQL, {"user_id": recipient_user_id})).all()
-    grants = tuple(
-        Grant(
-            scope_type=str(scope_type),
-            # Exactly one of collection_id/area_id is non-NULL per non-org row
-            # (role_grants_scope_shape) — same "pick whichever is set" pattern
-            # identity_adapter.py's _fetch_grants already uses.
-            scope_id=str(collection_id if collection_id is not None else area_id)
-            if collection_id is not None or area_id is not None
-            else None,
-            role=str(role),
+    subject = (await conn.execute(_RECIPIENT_SUBJECT_SQL, {"user_id": recipient_user_id})).first()
+    if subject is None:
+        return False
+    is_admin = bool(subject.is_admin)
+    level_id = None if subject.level_id is None else str(subject.level_id)
+    if not is_admin and level_id is None:
+        # Sin sujeto asignado no hay ninguna fila que traer: `subject_level_id =
+        # NULL` no matchea nada y la rama de Admin esta apagada. Se corta acá
+        # para no pagar dos consultas cuyo resultado ya se conoce.
+        return False
+
+    grant_rows = (
+        await conn.execute(
+            _RECIPIENT_GRANTS_SQL,
+            {"org_id": org_id, "level_id": level_id, "is_admin": is_admin},
         )
-        for scope_type, collection_id, area_id, role in grant_rows
+    ).all()
+    grants = tuple(
+        AreaSensitivityGrant(area_id=str(area_id), sensitivity=Sensitivity(sensitivity))
+        for area_id, sensitivity in grant_rows
     )
 
     collection_rows = (await conn.execute(_ORG_COLLECTIONS_FOR_SHARE_SQL, {"org_id": org_id})).all()
-    all_collection_ids: list[str] = []
-    areas: dict[str, list[str]] = {}
-    for collection_id, area_id in collection_rows:
-        all_collection_ids.append(str(collection_id))
-        if area_id is not None:
-            areas.setdefault(str(area_id), []).append(str(collection_id))
-
-    effective = resolve_effective_grants(
-        grants=grants,
-        areas={area_id: tuple(ids) for area_id, ids in areas.items()},
-        all_collection_ids=tuple(all_collection_ids),
+    collections = tuple(
+        ClassifiedCollection(
+            collection_id=str(collection_id),
+            area_id=str(area_id),
+            sensitivity=Sensitivity(sensitivity),
+        )
+        for collection_id, area_id, sensitivity in collection_rows
     )
-    return project_id in effective
+
+    return project_id in resolve_access(grants=grants, collections=collections).collection_ids
 
 
 @router.post(
@@ -589,15 +650,22 @@ async def share_conversation(
     project_id: str,
     conversation_id: str,
     body: ShareConversationRequest,
-    claims: Claims = Depends(require(Action.READ)),
+    claims: Claims = Depends(require("compartir_conversaciones")),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ShareConversationResponse:
     """Copy the caller's own conversation into a NEW one owned by the recipient (D10, §7 S3b).
 
-    ``Action.READ`` — same rule as the other four conversation routes (module
-    docstring's "ALL FOUR AUTHORIZE WITH Action.READ", now five): the
-    boundary that matters is ``owner_user_id`` under RLS, not a WRITE grant on
-    shared project knowledge.
+    ``compartir_conversaciones`` — the ONE route in this module that demands a
+    named permission, and the only one of the 13 migrated endpoints that GAINS a
+    gate: under the old model ``Action.READ`` sufficed, so anyone who could read
+    could share. Sharing is a capability the requirement enumerates
+    (``level-access-grants`` §cinco-permisos-de-plataforma-por-area-mas-nivel),
+    which is exactly what separates it from the other four routes, where the
+    boundary that matters is ``owner_user_id`` under RLS.
+
+    The RECIPIENT's access is a separate check further down (R11) and it is NOT
+    this permission: holding ``compartir_conversaciones`` lets you share, it does
+    not decide who may receive.
 
     THREE-STEP COMPOSITION, ALL INSIDE ONE TRANSACTION UNDER THE SHARER'S GUC:
 

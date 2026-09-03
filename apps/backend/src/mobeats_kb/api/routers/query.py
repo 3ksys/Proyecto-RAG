@@ -7,7 +7,7 @@ specified requirement rather than an implementation detail.
 
 THE ORDER, AND WHY IT IS THIS ONE (design Decision 1)
 -----------------------------------------------------
-  0.   require(Action.READ) -> claims; an empty `claims.sub` is refused with 403
+  0.   require() -> claims; an empty `claims.sub` is refused with 403
        inside `require`, BEFORE the transaction is opened.
   1.   async with sm() as session: async with session.begin():
   2.   conn = await session.connection()
@@ -74,7 +74,7 @@ SECURITY INVARIANTS
   `owner_user_id` reaches no span and no log: a span leaves the process, so the same
   prohibition applies to it as to the read projections (Decision 8).
 
-`Action.READ` STAYS, even though the endpoint now writes (design D3). The row
+NO NAMED PERMISSION IS DEMANDED, even though the endpoint writes (design D3). The row
 written is the asker's OWN turn: a side effect of an action they are already
 authorized to perform. The real write boundary is RLS on `owner_user_id`, not the
 RBAC action. Promoting this endpoint to a write action would deny a `viewer` the
@@ -108,7 +108,6 @@ from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.query import QueryRequest, QueryResponse
 from mobeats_kb.api.settings import get_settings
 from mobeats_kb.application.services.conversation_title import derive_title
-from mobeats_kb.application.services.rbac import Action
 from mobeats_kb.application.use_cases.query_knowledge import QueryKnowledgeUseCase
 from mobeats_kb.domain.entities.conversation import Conversation, ConversationMessage
 from mobeats_kb.domain.value_objects.ids import (
@@ -210,7 +209,7 @@ def _failed_generation_result() -> dict[str, Any]:
 )
 async def query_knowledge_base(
     body: QueryRequest,
-    claims: Claims = Depends(require(Action.READ)),
+    claims: Claims = Depends(require()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
     llm: LLMPort = Depends(get_llm_adapter),
     fast_llm: LLMPort = Depends(get_fast_llm_adapter),
@@ -259,7 +258,7 @@ async def query_knowledge_base(
                 conversations = PostgresConversationRepository(conn)
 
                 # --- 4b: verify the project exists as a real row. ------------- #
-                # RBAC (`require(Action.READ)`) already confirmed `project_id` is
+                # RBAC (`require()`) already confirmed `project_id` is
                 # in `claims.project_ids` — token-time membership. This confirms
                 # the row itself is still there. Same query shape as
                 # `GET /projects` (api/routers/projects.py:43-44); `org_id` from

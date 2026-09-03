@@ -284,6 +284,111 @@ def make_auth_override(claims: Claims | None) -> AsyncMock:
     return mock
 
 
+def _subject_claim_to_profile(subject: Any, collection_ids: tuple[str, ...]) -> Any:
+    """Traducir el claim de TEST ``kb_subject`` a un ``AccessProfile``.
+
+    ``kb_subject`` es ``{"is_admin": bool, "permissions": [str, ...]}``. No
+    pertenece a ningun contrato de IdP: existe para que un test e2e que cruza el
+    token por la red pueda declarar el sujeto del modelo NUEVO, en vez de
+    heredarlo de la traduccion del rol retirado.
+
+    Los permisos se reparten por EJE segun ``is_admin`` en vez de aceptar dos
+    listas: la disyuncion de sujetos ya prohibe que un sujeto tenga los dos, asi
+    que dos listas harian expresable un estado que el modelo rechaza, y un test
+    escrito contra ese estado probaria algo que no puede pasar.
+    """
+    if subject is None:
+        return None
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    is_admin = bool(subject.get("is_admin", False))
+    permissions = tuple(str(k) for k in (subject.get("permissions") or ()))
+    return AccessProfile(
+        is_admin=is_admin,
+        collection_ids=collection_ids,
+        platform_permissions=() if is_admin else permissions,
+        admin_permissions=permissions if is_admin else (),
+    )
+
+
+def _legacy_access_profile(claims: Any) -> Any:
+    """Traducir los ejes VIEJOS de un `Claims` de test al `AccessProfile` nuevo.
+
+    POR QUE EXISTE, Y POR QUE ES UN DOBLE Y NO UNA REGLA
+    -----------------------------------------------------
+    PR2b movio la decision de autorizacion de `claims.project_ids`/`claims.roles`
+    (el enum `Role`) al `AccessProfile` que se resuelve en Postgres por request.
+    Decenas de tests anteriores a este cambio —uploads, sources, validate,
+    query, formats— hornean `project_ids`/`roles` en el `Claims` que le dan a
+    `verify_token` y esperan que eso alcance para autorizar. Sin esta
+    traduccion, TODOS devuelven 403 y el diff de 2b.1 se vuelve ilegible:
+    cientos de ediciones mecanicas tapando las pocas que importan.
+
+    La traduccion, y su justificacion caso por caso:
+
+    - `collection_ids = claims.project_ids`. Es la equivalencia exacta: el
+      conjunto que el token decia que el llamante podia ver.
+    - la escalera vieja se traduce por TRAMO, no por rol, porque lo que un test
+      elegia al elegir un rol era su TRAMO de capacidad:
+        * `org_admin` (el unico con `Action.ADMIN`) -> el sujeto **Admin**, con
+          sus 6 permisos de administracion y CERO de plataforma (ejes disjuntos);
+        * `analyst`/`qa`/`project_manager` (tenian `Action.WRITE`) -> un
+          **Miembro** con sus 5 permisos de plataforma;
+        * `viewer`, `none` o sin entrada (solo `Action.READ`) -> un **Miembro sin
+          ningun permiso**.
+      Ese ultimo tramo es el que hace que los tests de "un rol insuficiente
+      recibe 403" sigan probando lo que su nombre dice. Traducirlo al conjunto
+      completo los habria vuelto 200 — verdes por accidente y afirmando lo
+      contrario.
+    - `project_manager` PIERDE el borrado de fuentes, y es correcto: ese endpoint
+      ahora exige el sujeto Admin (hueco declarado), asi que los tests que lo
+      ejercitaban pasan a usar `org_admin`. Es la unica perdida de capacidad de
+      la traduccion y esta dicha, no escondida.
+
+    ESTE HELPER ES DEUDA CON FECHA. Vive mientras queden tests que hornean los
+    ejes viejos; cuando el ultimo se reescriba, se borra junto con
+    `Claims.project_ids`/`Claims.roles`.
+    """
+    from mobeats_kb.domain.value_objects.access import (
+        ADMIN_PERMISSION_KEYS,
+        PLATFORM_PERMISSION_KEYS,
+    )
+    from mobeats_kb.ports.identity_port import AccessProfile
+
+    explicit = getattr(claims, "kb_access", None)
+    if explicit is not None:
+        # Un test que quiere ejercitar el modelo NUEVO declara su sujeto y sus
+        # permisos exactos. Tiene prioridad sobre la traduccion del rol: la
+        # traduccion existe para no editar decenas de tests viejos, no para
+        # ganarle a uno que dice explicitamente que quiere probar.
+        return explicit
+    roles = {str(v) for v in (getattr(claims, "roles", None) or {}).values()}
+    collection_ids = tuple(getattr(claims, "project_ids", ()) or ())
+    if "org_admin" in roles:
+        # El tier mas alto era el unico que tenia `Action.ADMIN`, o sea el unico
+        # que podia hacer lo que hoy exige el sujeto Admin. Su traduccion es el
+        # sujeto Admin, y NO lleva permisos de plataforma (ejes disjuntos).
+        return AccessProfile(
+            is_admin=True,
+            collection_ids=collection_ids,
+            admin_permissions=ADMIN_PERMISSION_KEYS,
+        )
+    if roles & {"analyst", "qa", "project_manager"}:
+        # Los tres tiers intermedios tenian `Action.WRITE`, o sea capacidad de
+        # ejercer algo. Su traduccion es un Miembro con sus 5 permisos.
+        return AccessProfile(
+            is_admin=False,
+            collection_ids=collection_ids,
+            platform_permissions=PLATFORM_PERMISSION_KEYS,
+        )
+    # `viewer`, `none`, o sin entrada: podia LEER y nada mas. Su traduccion es un
+    # Miembro con el conjunto de contenido y CERO permisos de plataforma, que es
+    # lo que mantiene verdes los tests de "un rol insuficiente recibe 403" — con
+    # el conjunto completo se volverian 200 y probarian lo contrario de su
+    # nombre.
+    return AccessProfile(is_admin=False, collection_ids=collection_ids)
+
+
 class _PassthroughIdentityResolver:
     """Default ``get_identity_resolver`` override for pre-existing tests.
 
@@ -360,6 +465,9 @@ class _PassthroughIdentityResolver:
             # Same echo-or-marker shape as `email` just above.
             display_name=str((getattr(claims, "raw", None) or {}).get("name", ""))
             or "Passthrough User",
+            # PR2b: los 13 endpoints autorizan contra esto, no contra
+            # project_ids/roles. Ver `_legacy_access_profile`.
+            access=_legacy_access_profile(claims),
         )
 
 
@@ -401,6 +509,24 @@ class _LegacyTokenIdentityResolver:
             # called with is the right answer here too.
             email=email or "legacy@test.invalid",
             display_name=str(payload.get("name", "")) or "Legacy User",
+            access=_legacy_access_profile(
+                type(
+                    "_TokenClaims",
+                    (),
+                    {
+                        "project_ids": tuple(str(p) for p in raw_project_ids),
+                        "roles": {str(k): str(v) for k, v in roles.items()},
+                        # `kb_subject` es un claim de TEST, no del contrato de
+                        # ningun IdP: lo pone `_claims_payload` cuando el test
+                        # quiere declarar el sujeto del modelo nuevo en vez de
+                        # heredar la traduccion del rol retirado.
+                        "kb_access": _subject_claim_to_profile(
+                            payload.get("kb_subject"),
+                            tuple(str(p) for p in raw_project_ids),
+                        ),
+                    },
+                )()
+            ),
         )
 
 

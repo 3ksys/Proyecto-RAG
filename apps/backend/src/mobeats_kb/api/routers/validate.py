@@ -1,7 +1,10 @@
 """Router for POST /validate/test-case (B3.2 + F6 — real validation pipeline).
 
 F6 wires the real RAG validation pipeline via the composition root pattern (same as query.py):
-  1. Authorize WRITE on the project (require(Action.WRITE)).
+  1. Authorize the ADMIN subject on the collection (require_admin_subject()).
+     Declared hole: none of the 11 named permissions covers validating a
+     test case. Fail-closed and reversible -- see
+     ``RbacService.authorize_admin_subject``.
   2. Open a transaction, set the tenant GUC BEFORE any retrieval SQL (RLS — §0.1).
   3. Build PgVectorRetrievalAdapter from the open connection (per-request).
   4. Execute ValidateTestCaseUseCase (LangGraph RAG graph, validator node).
@@ -30,10 +33,9 @@ from mobeats_kb.api.dependencies import (
     get_llm_adapter,
     get_search_adapter,
 )
-from mobeats_kb.api.dependencies.rbac import require
+from mobeats_kb.api.dependencies.rbac import require_admin_subject
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.validate import ValidateRequest, ValidateResponse
-from mobeats_kb.application.services.rbac import Action
 from mobeats_kb.application.use_cases.validate_test_case import ValidateTestCaseUseCase
 from mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter import (
     PgVectorRetrievalAdapter,
@@ -66,7 +68,7 @@ _PIPELINE_TRACER_NAME = "mobeats_kb.rag.pipeline"
 )
 async def validate_test_case(
     body: ValidateRequest,
-    claims: Claims = Depends(require(Action.WRITE)),
+    claims: Claims = Depends(require_admin_subject()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
     llm: LLMPort = Depends(get_llm_adapter),
     fast_llm: LLMPort = Depends(get_fast_llm_adapter),

@@ -172,3 +172,68 @@ def resolve_admin_permissions(*, granted_keys: Iterable[str], is_admin: bool) ->
         return ()
     granted = set(granted_keys) | {MINIMUM_ADMIN_PERMISSION_KEY}
     return tuple(key for key in ADMIN_PERMISSION_KEYS if key in granted)
+
+
+def is_permission_granted(
+    *,
+    permission: str,
+    platform_permissions: Iterable[str],
+    admin_permissions: Iterable[str],
+    is_admin: bool,
+) -> bool:
+    """La decision de autorizacion: ``(sujeto, permiso nombrado) -> bool``.
+
+    Spec: rbac-authorization §autorizacion-por-sujeto-y-permiso-nombrado.
+    REEMPLAZA a ``RbacService._PERMISSIONS``, la matriz `rol x accion` indexada
+    por el enum ``Role``.
+
+    LO QUE CAMBIA NO ES LA TABLA, ES SU FORMA
+    -------------------------------------------
+    La matriz vieja era una ESCALERA MONOTONA: ``org_admin`` contenia a
+    ``project_manager``, que contenia a ``analyst``/``qa``, que contenian a
+    ``viewer``. O sea que conceder el tier alto concedia todos los bajos por
+    derivacion. §3 del requerimiento dice que los checkboxes de un Nivel son
+    "libres, sin restricciones cruzadas", asi que esa derivacion es exactamente
+    lo que el modelo nuevo prohibe: 11 booleanos independientes, sin orden.
+
+    Cuatro propiedades, en el orden en que el codigo las aplica:
+
+    1. **Sujetos disjuntos.** Un permiso de administracion solo lo puede tener
+       el sujeto Admin; uno de plataforma, solo un sujeto Area+Nivel. Cruzarlos
+       se rechaza (§6.4: dar "configurar roles y permisos de cualquier area" a un
+       Nivel es una escalada de privilegios). El chequeo va contra ``is_admin``,
+       NO contra "que la clave este en la tupla": hoy un Admin tiene
+       ``level_id NULL`` y por lo tanto ninguna fila en
+       ``platform_permission_grants``, asi que sin esta mitad la propiedad se
+       cumpliria por un accidente de los datos y se romperia en silencio el dia
+       que un Admin tenga Nivel.
+    2. **Dispersa y fail-closed.** Fila ausente = denegado. No hay default
+       permisivo ni atajo por condicion de administrador.
+    3. **Sin jerarquia.** Ningun permiso implica otro; no hay comparacion entre
+       claves en ningun lado de esta funcion.
+    4. **Pura.** Sin I/O: recibe las tuplas ya resueltas.
+
+    Una clave que no pertenece a ninguno de los dos catalogos cae al ``False``
+    final. Es deliberado y es la direccion segura: un ``permission_key`` mal
+    tipeado en un endpoint lo deja CERRADO, no abierto. Abierto seria un
+    endpoint sin autorizacion que ningun test de ruta detecta, porque la ruta
+    responde 200.
+
+    Args:
+        permission: el ``permission_key`` que la operacion exige.
+        platform_permissions: los 5 de plataforma vigentes del sujeto
+            (``AccessProfile.platform_permissions``).
+        admin_permissions: los de administracion vigentes
+            (``AccessProfile.admin_permissions``), que ya incluyen el minimo no
+            destildable cuando el sujeto es Admin.
+        is_admin: si el sujeto es el rol Admin.
+
+    Returns:
+        ``True`` solo si el permiso pertenece al catalogo del sujeto Y esta
+        concedido para el.
+    """
+    if permission in ADMIN_PERMISSION_KEYS:
+        return is_admin and permission in set(admin_permissions)
+    if permission in PLATFORM_PERMISSION_KEYS:
+        return not is_admin and permission in set(platform_permissions)
+    return False

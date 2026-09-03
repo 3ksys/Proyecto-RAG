@@ -65,24 +65,30 @@ class AreaAccessResponse(BaseModel):
 class MeResponse(BaseModel):
     """Response body for ``GET /me`` — everything resolved from the database.
 
-    ``project_ids``/``roles`` reflect ``role_grants`` at request time, NOT
-    whatever the token's (now-ignored) custom claims say — the whole point of
-    adelantar ``/me`` to S1 (design §7).
+    Todo sale de la base a la hora del request, NUNCA de los custom claims
+    (ahora ignorados) del token — el punto entero de adelantar ``/me`` a S1
+    (design §7) y lo que ADR-038 fija.
 
-    LOS DOS EJES CONVIVEN, Y ES DELIBERADO (PR2a)
-    ---------------------------------------------
-    ``project_ids``/``roles`` (eje viejo, ``role_grants``) siguen aca junto a
-    los campos del modelo nuevo. ``role_grants`` es todavia la autoridad de los
-    13 endpoints con ``require()`` hasta PR2b, asi que retirarlos ahora dejaria
-    al frontend sin la unica fuente de permisos que hoy consume, a cambio de
-    nada. Se retiran en PR2b, con el mismo commit que migra esos endpoints y
-    ``authStore``.
+    UN SOLO EJE: ``project_ids``/``roles`` SE RETIRARON (PR2b)
+    -----------------------------------------------------------
+    PR2a los dejo convivir a proposito con los campos del modelo nuevo, porque
+    ``role_grants`` era todavia la autoridad de los 13 endpoints con
+    ``require()`` y retirarlos entonces habria dejado al frontend sin la unica
+    fuente de permisos que consumia, a cambio de nada.
+
+    Esa razon caduco en esta unidad: los 13 endpoints ya autorizan contra el
+    ``AccessProfile``, asi que los dos campos no tenian ningun lector que los
+    necesitara — y dejarlos habria sido peor que retirarlos, porque tras el drop
+    de 2b.4 se habrian vaciado en silencio: ``project_ids: []`` con 200, que un
+    cliente lee como "esta persona no tiene acceso a nada" en vez de como "este
+    campo ya no significa nada".
+
+    Es un cambio de contrato de API, declarado en ``design.md:271``
+    ("RETIRADOS en PR2b: project_ids, roles").
     """
 
     org_id: str
     status: str
-    project_ids: list[str]
-    roles: dict[str, str]
     email: str
     display_name: str
     # areas-niveles-proyectos-mvp1 (PR2a) — el modelo de acceso nuevo.
@@ -109,8 +115,6 @@ async def get_me(
     return MeResponse(
         org_id=claims.org_id,
         status=status,
-        project_ids=list(claims.project_ids),
-        roles=dict(claims.roles),
         email=email,
         display_name=display_name,
         is_admin=access.is_admin,
