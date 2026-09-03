@@ -347,7 +347,7 @@ async def get_db_session(
          — NOT from a hidden getattr call. This makes the data flow visible to the
          FastAPI DI container and to code reviewers.
       3. If claims is not None: call set_tenant_guc(conn, claims)
-         → SET LOCAL app.current_org_id + app.current_project_ids
+         → SET LOCAL app.current_org_id + app.current_user_id
          → the GUC lives only inside this transaction (is_local=True)
          → discarded at COMMIT/ROLLBACK — never leaks to the pool
       4. yield session — the endpoint runs its queries inside this transaction

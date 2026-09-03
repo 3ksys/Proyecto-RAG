@@ -17,8 +17,7 @@ split as ``SourceRepositoryPort`` / ``SQLASourceRepository``.
 THE LIFECYCLE CONTRACT, RESTATED BECAUSE THIS IS THE FILE THAT COULD BREAK IT
 ----------------------------------------------------------------------------
 Every method runs inside a transaction the CALLER opened, on a connection whose
-three tenant GUCs (``app.current_org_id``, ``app.current_project_ids``,
-``app.current_user_id``) the CALLER already set. This class never commits,
+two tenant GUCs (``app.current_org_id``, ``app.current_user_id``) the CALLER already set. This class never commits,
 never rolls back, and never sets a GUC. Instances are built PER REQUEST from
 ``await session.connection()`` — never cached, because the object holds one live
 transaction's connection.
