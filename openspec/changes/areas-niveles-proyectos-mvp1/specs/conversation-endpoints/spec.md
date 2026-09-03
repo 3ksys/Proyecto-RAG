@@ -27,12 +27,10 @@ nombre concreto y grepeable.
 
 ## Alcance: lo que este delta NO toca (NO normativo)
 
-- **El listado** (`listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad`) conserva
-  `collection_id` como **filtro**, que es su propósito, no como identidad. Que una conversación General
-  (`collection_id IS NULL`) no aparezca en ningún listado por colección es la contradicción
-  preexistente entre `ix_conversations_owner_activity` (keyeado por persona desde PR1) y el endpoint
-  (por colección) que el Addendum 1 declara explícitamente **no resuelta acá**. Se resuelve con la
-  unidad 3.5 y necesita su propio delta.
+- ~~**El listado**~~ **RESUELTO en este mismo delta, unidad 3.5** (sección
+  `El listado pasa a ser por persona`, más abajo). El párrafo original decía que la contradicción
+  entre `ix_conversations_owner_activity` (keyeado por persona desde PR1) y el endpoint (por
+  colección) necesitaba su propio delta; un delta por capability es UNO, así que entra acá.
 - **La escritura** de `collection_id` (`_INSERT_CONVERSATION_SQL`, `_INSERT_SHARED_CONVERSATION_SQL`)
   no es identidad: puebla la columna de pertenencia y se conserva.
 - **El 403 por `project_id` fuera de `claims.project_ids`** (`api-endpoints/proyecto-invisible-retorna-403`)
@@ -53,6 +51,18 @@ referencias cruzadas vivas —ambas dentro de
 `borrado-duro-de-conversacion-propia-devuelve-204-y-elimina-sus-turnos`— se actualizan en este mismo
 delta. Las citas del slug viejo en `openspec/changes/archive/**` son registro histórico y MUST NOT
 tocarse.)
+
+### Requirement: listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad → listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
+
+(Reason: el slug afirma que el listado está particionado **por proyecto**, y eso deja de ser cierto
+—y ya era falso contra otro delta de este mismo cambio, ver `El listado pasa a ser por persona`—.
+Mismo criterio que el rename de arriba: un nombre stale que contradice el cuerpo del requirement que
+titula es la clase de defecto que este ciclo ya corrigió dos veces.)
+(Migration: bloque completo reescrito en `## MODIFIED Requirements` bajo el nombre nuevo. Las citas
+vivas del slug viejo están en tres encabezados de archivos de test
+—`tests/integration/test_conversation_endpoints.py:5`, `tests/unit/test_conversations_endpoint.py:5`,
+`src/mobeats_kb/api/schemas/conversations.py:5`— y MUST actualizarse en el mismo commit. Las citas en
+`openspec/changes/archive/**` son registro histórico y MUST NOT tocarse.)
 
 ---
 
@@ -307,3 +317,253 @@ Control positivo del anterior: sin él, una implementación que rechace todo con
 - **THEN** HTTP 404 (invisible bajo RLS, mismo criterio que
   `conversacion-invisible-por-rls-responde-404-no-403`)
 - _Verificación pytest:_ `test_share_foreign_conversation_returns_404` — test EXISTENTE, sin cambios
+
+---
+
+## El listado pasa a ser por persona (NO normativo — fundamento de los dos bloques que siguen)
+
+**La decisión de producto ya estaba tomada; lo que faltaba era escribirla en el spec.**
+`docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md` la fija tres veces:
+
+- `:99` — *"Un proyecto puede agrupar conversaciones de **distintas áreas** — no está atado a una sola."*
+- `:106-107` (UC-P4) — al eliminar un proyecto *"las conversaciones vuelven al **historial general del
+  usuario**, intactas."*
+- `:131-132` (UC-P3) — al quitar una conversación de un proyecto *"**persiste** en el historial general."*
+
+**El historial es POR PERSONA.** Y esto no es un hueco del modo General: contradice el listado actual
+para **todas** las conversaciones, porque un proyecto que agrupa conversaciones de distintas áreas no
+puede devolverlas a un historial particionado por colección.
+
+**Tres cosas que este delta encontró y que refuerzan que se resuelve del lado del listado, no del índice:**
+
+1. **La contradicción ya no es índice-vs-endpoint: es delta-vs-spec-vivo, dentro de este mismo cambio.**
+   `conversation-persistence §indices-de-actividad-en-forma-final-por-persona-y-por-proyecto-personal`
+   —requirement **ADDED por este cambio**— dice literalmente *"La clave MUST NOT incluir ningún eje de
+   agrupamiento: el historial del MVP1 es por **persona** y abarca todas las áreas y el modo General,
+   así que un índice keyeado por colección no puede servirlo"*, y su escenario
+   `test_list_conversations_plan_scans_activity_index_without_aggregate_node` afirma que **el listado**
+   camina ese índice. `conversation-endpoints:118-121` dice *"el aislamiento es por persona **y** por
+   proyecto"*. Al archivar quedaban los dos vivos y opuestos.
+2. **Medido por `apply`:** `_LIST_CONVERSATIONS_SQL` filtra `WHERE c.collection_id = :collection_id`,
+   así que una fila con `collection_id IS NULL` no aparece en **ningún** listado. Sumado a que
+   `/query` MUST NOT inventar un `collection_id` (ver el delta de `query-answering`), sin este bloque
+   la unidad 3.5 crearía conversaciones que el usuario pierde al recargar la página.
+3. **La premisa de `rutas-de-conversacion-anidadas-bajo-projects` dejó de ser cierta.** Ese
+   requirement justifica el anidado diciendo que una ruta sin `project_id` en el path daría *"403
+   sistemático salvo construyendo maquinaria RBAC nueva que consulte la base antes de autorizar"*.
+   Esa maquinaria **ya existe**: `require_scope()` resuelve el `AccessProfile` contra la base antes
+   de autorizar y MUST NOT exigir un `project_id`. Es la cuarta instancia de MUST colgado que este
+   delta cierra, y el brief no la listaba.
+
+**El filtro por colección SOBREVIVE, y deja de ser partición.** Se reencuadra en vez de borrarse: la
+pantalla de un área lo sigue necesitando, y el escenario que hoy fija la disyunción entre dos
+proyectos verifica una propiedad real —**que el filtro efectivamente filtre**— que no se puede perder
+(ADR-040 Enmienda 1 pto. 2). Lo que se pierde es sólo la afirmación de que **no existe** ninguna vista
+sin colección.
+
+`require_org()` **NO** sirve para la ruta sin colección: es admin-only (`rbac.py:491`, *"403 si el
+sujeto no es Admin"*), y encerraría el propio historial de un Miembro detrás de un permiso de
+administración. `require()` fail-cierra sin `project_id`, y relajarlo está prohibido. Queda
+`require_scope()`, que es exactamente la hermana que `general-query-scope` designó para esto.
+
+---
+
+### Requirement: rutas-de-conversacion-anidadas-bajo-projects
+
+Las rutas de conversación MUST estar anidadas bajo `/projects/{project_id}`, **salvo el listado de la
+persona**, que MUST existir además sin colección en el path:
+
+| Método y ruta | Auth |
+|---|---|
+| `GET /conversations` | `require_scope()`, sin permiso nombrado |
+| `GET /projects/{project_id}/conversations` | `Action.READ` |
+| `GET /projects/{project_id}/conversations/{conversation_id}` | `Action.READ` |
+| `PATCH /projects/{project_id}/conversations/{conversation_id}` | `Action.READ` |
+| `DELETE /projects/{project_id}/conversations/{conversation_id}` | `Action.READ` |
+
+La razón de `Action.READ` en las cuatro anidadas **no** es una nota de desvío por ruta: es una regla
+única, especificada en `autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones`.
+
+La razón del anidado sigue siendo **mecánica, no estética**: `_resolve_project_id`
+(`api/dependencies/rbac.py`) resuelve el `project_id` de path o body, y un `project_id` ausente
+produce un 403 explícito, fail-closed, garantizado por el guardrail
+`test_no_protected_endpoint_allows_optional_project_id`. Anidar reusa el precedente ya probado
+`GET /projects/{project_id}/sources` y **no toca RBAC**.
+
+**La excepción del listado por persona, y por qué ya no exige maquinaria nueva.** Una conversación en
+modo General no tiene colección, así que **ninguna** ruta anidada puede listarla: no hay valor legal
+para el segmento. Ese listado MUST autorizarse con `require_scope()`, que no resuelve ni exige un
+`project_id` en ningún lado del request y resuelve el `AccessProfile` contra la base antes de
+autorizar. `require()` MUST NOT usarse ahí (fail-cierra sin `project_id`, y relajarlo está prohibido)
+y `require_org()` MUST NOT usarse ahí (es admin-only y encerraría el historial propio de un Miembro
+detrás de un permiso de administración). La frontera del listado es RLS por `owner_user_id`, no una
+decisión de autorización sobre una colección.
+(Previously: las rutas eran **cuatro** y todas MUST empezaban con `/projects/{project_id}/`, con el
+fundamento de que una ruta sin `project_id` en el path *"daría 403 sistemático salvo construyendo
+maquinaria RBAC nueva que consulte la base antes de autorizar"* — maquinaria que `require_scope()`
+ya provee.)
+
+El router MUST cablearse con `include_router` en `api/main.py`. El guardrail de `project_id` opcional
+MUST seguir en verde sin modificarse, y el guardrail generalizado —todo endpoint protegido usa
+exactamente una de `require()` / `require_org()` / `require_admin_subject()` / `require_scope()`,
+nunca ninguna— MUST cubrir la ruta nueva.
+
+#### Scenario: las rutas anidadas siguen registradas bajo el prefijo de proyecto
+
+- **GIVEN** la app FastAPI después de este cambio
+- **WHEN** se enumeran las rutas registradas
+- **THEN** existen las cuatro rutas anidadas de conversación —incluido el `DELETE`— y todas empiezan
+  con `/projects/{project_id}/`
+- _Verificación pytest:_ `test_conversation_routes_are_nested_under_projects` — test EXISTENTE,
+  **cuerpo modificado**: enumera las cuatro anidadas y MUST NOT afirmar que son todas las rutas de
+  conversación
+
+#### Scenario: existe un listado de conversaciones sin colección en el path
+
+- **GIVEN** la app FastAPI después de este cambio
+- **WHEN** se enumeran las rutas registradas
+- **THEN** existe `GET /conversations`, sin ningún segmento de colección
+- **AND** su dependencia de autorización es `require_scope()`, no `require()` ni `require_org()`
+- _Verificación pytest:_ `test_person_scoped_conversation_list_route_exists_without_a_collection_segment`
+  — **a crear**
+
+#### Scenario: el listado por persona no exige ser administrador
+
+Este escenario existe porque el modo de falla es silencioso en la dirección equivocada: cablear la
+ruta con `require_org()` la deja verde para quien la escribe —que suele probar con un token de
+admin— y 403 para todos los demás.
+
+- **GIVEN** un JWT de un Miembro de área **sin** ningún permiso de administración, con una
+  conversación propia
+- **WHEN** `GET /conversations`
+- **THEN** HTTP 200 y la conversación aparece
+- _Verificación pytest:_ `test_person_scoped_list_does_not_require_an_admin_subject` — **a crear**
+
+#### Scenario: el guardrail de project_id opcional sigue en verde
+
+- **GIVEN** las rutas de conversación después de este cambio, incluida la no anidada
+- **WHEN** corre el guardrail existente sobre todos los endpoints protegidos
+- **THEN** pasa sin modificaciones: ninguna ruta admite `project_id` opcional
+- _Verificación pytest (existente, sin renombrar):_ `test_no_protected_endpoint_allows_optional_project_id`
+
+---
+
+### Requirement: listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
+
+`GET /conversations` MUST devolver HTTP 200 con la proyección angosta de la capacidad
+`conversation-persistence`: cada elemento con exactamente `id`, `title`, `updated_at` y
+`message_count`, ordenados por `updated_at DESC` — y el orden lo mantiene la base, no el cliente.
+
+El parámetro `limit` MUST tener default y **máximo duro**, siguiendo el precedente `top_k`
+(`gt=0, le=100`): fuera de rango MUST responder 422 en `application/problem+json`. No hay techo de
+turnos ni paginación por cursor en este lote (Q5, diferido con razón registrada).
+
+**El aislamiento es POR PERSONA.** La lista MUST contener todas las conversaciones cuyo
+`owner_user_id` es el `sub` del solicitante, **cualquiera sea su scope**: de un área concreta, del
+modo General (`collection_id IS NULL`) o agrupadas en un Proyecto personal. La respuesta MUST NOT
+incluir conversaciones de otro dueño, ni siquiera dentro de la misma organización. Es el *historial
+general del usuario* que UC-P3 y UC-P4 nombran como el lugar al que una conversación **vuelve**
+cuando sale de un proyecto.
+
+**La colección es un FILTRO OPCIONAL, no una partición.** El listado MUST aceptar un filtro de
+colección; presente, MUST devolver sólo las conversaciones de esa colección; ausente, MUST NOT
+restringir por colección. `GET /projects/{project_id}/conversations` MUST comportarse exactamente
+como el listado por persona filtrado por `{project_id}`, y MUST NOT ser una implementación distinta:
+dos caminos con la misma promesa son dos lugares donde divergir. El filtro MUST NOT tratarse como un
+eje de autorización — la frontera sigue siendo RLS por `owner_user_id`, y filtrar por una colección
+ajena no puede devolver nada que no sea del propio solicitante.
+(Previously: el aislamiento era *"por persona **y** por proyecto"*, el `project_id` del path era
+obligatorio y particionaba el resultado —*"dos proyectos ⇒ dos listas disjuntas"*—, y una
+conversación con `collection_id IS NULL` no aparecía en ningún listado de ninguna colección; el
+requirement autorizaba con `Action.READ` sobre la colección del path.)
+
+#### Scenario: listado devuelve la proyección angosta ordenada por actividad
+
+- **GIVEN** un JWT válido y tres conversaciones propias con distintos `updated_at`
+- **WHEN** `GET /conversations`
+- **THEN** HTTP 200
+- **AND** cada elemento tiene exactamente las claves `id`, `title`, `updated_at`, `message_count`
+- **AND** el orden es `updated_at` descendente
+- _Verificación pytest:_ `test_list_conversations_returns_narrow_projection_ordered_by_updated_at_desc`
+  — test EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva)
+
+#### Scenario: limit fuera de rango responde 422
+
+- **GIVEN** un JWT válido
+- **WHEN** `GET /conversations?limit=0` y luego con `limit=101`
+- **THEN** las dos respuestas son HTTP 422 en formato `application/problem+json`
+- _Verificación pytest:_ `test_list_conversations_limit_out_of_range_returns_422` — test EXISTENTE,
+  **cuerpo modificado**
+
+#### Scenario: una conversación General aparece en el listado de su dueño
+
+Es la razón por la que el eje del listado se mueve, y es el escenario que hace operable a la unidad
+3.5: sin él, `/query` en modo General crea una fila que ninguna pantalla puede volver a producir y el
+usuario la pierde en cuanto recarga.
+
+- **GIVEN** una conversación propia con `scope_kind = 'general'` y `collection_id IS NULL`
+- **WHEN** `GET /conversations`
+- **THEN** HTTP 200 y esa conversación está en la lista
+- **AND** el mismo `id` resuelve en el detalle, el `PATCH` de título y el `DELETE`
+- _Verificación pytest:_ `test_a_general_conversation_appears_in_its_owners_list` — **a crear**
+
+#### Scenario: el filtro por colección devuelve sólo las de esa colección
+
+Reemplaza a `la misma persona con dos proyectos obtiene dos listas disjuntas`. La propiedad que ese
+escenario fijaba —**que el eje de colección efectivamente acote**— se conserva; lo que deja de
+afirmarse es que sea la partición del listado. Reencuadrado, no borrado.
+
+- **GIVEN** un JWT cuyo acceso incluye `col-1` y `col-2`, y conversaciones propias en las dos
+- **WHEN** se pide el listado filtrado por `col-1` y luego por `col-2`
+- **THEN** ninguna conversación aparece en las dos respuestas
+- **AND** cada respuesta contiene exactamente las conversaciones de su propia colección
+- _Verificación pytest:_ `test_list_conversations_collection_filter_returns_only_that_collection` —
+  **reapuntado** desde `test_list_conversations_is_scoped_per_project`
+
+#### Scenario: el listado sin filtro es un superconjunto estricto del listado filtrado
+
+Control positivo del anterior: sin él, una implementación que ignore el filtro **y** una que lo
+aplique siempre pasan el escenario de arriba por caminos distintos, y ninguna de las dos se
+distingue de la correcta.
+
+- **GIVEN** conversaciones propias en `col-1`, en `col-2` y una en modo General
+- **WHEN** se pide `GET /conversations` sin filtro y luego filtrado por `col-1`
+- **THEN** la respuesta sin filtro contiene **todas**, incluida la General
+- **AND** la filtrada contiene sólo las de `col-1` y **no** la General
+- _Verificación pytest:_ `test_unfiltered_list_is_a_strict_superset_of_the_filtered_one` — **a crear**
+
+#### Scenario: la ruta anidada es el listado filtrado, no una implementación aparte
+
+- **GIVEN** las mismas conversaciones propias en `col-1`
+- **WHEN** se comparan `GET /projects/col-1/conversations` y el listado por persona filtrado por
+  `col-1`, con el mismo `limit`
+- **THEN** los dos cuerpos son idénticos
+- _Verificación pytest:_ `test_nested_route_matches_the_person_list_filtered_by_that_collection` —
+  **a crear**
+
+#### Scenario: el listado no incluye conversaciones de otro dueño de la misma organización
+
+- **GIVEN** dos personas de la misma organización con conversaciones propias
+- **WHEN** cada una hace `GET /conversations`
+- **THEN** ninguna ve los `id` de la otra
+- _Verificación pytest:_ `test_list_conversations_excludes_other_owners_same_org` — test EXISTENTE,
+  **cuerpo modificado** (misma propiedad, ruta nueva)
+
+#### Scenario: sin token responde 401
+
+- **GIVEN** una request sin header `Authorization`
+- **WHEN** `GET /conversations`
+- **THEN** HTTP 401 en formato `application/problem+json`
+- _Verificación pytest:_ `test_list_conversations_without_token_returns_401` — test EXISTENTE,
+  **cuerpo modificado**
+
+#### Scenario: el listado sin filtro sigue caminando el índice por persona
+
+- **GIVEN** al menos 200 conversaciones sembradas de una misma persona y `ANALYZE` corrido
+- **AND** `SET LOCAL enable_seqscan = off`
+- **WHEN** se pide el `EXPLAIN (FORMAT JSON)` de la consulta de listado sin filtro
+- **THEN** la cadena externa del plan es `Limit → … → Index Scan` sobre
+  `ix_conversations_owner_activity`, sin ningún nodo `Aggregate`/`HashAggregate` en el medio
+- _Verificación pytest:_ `test_list_conversations_plan_scans_activity_index_without_aggregate_node` —
+  test EXISTENTE, sin cambios (`conversation-persistence` ya lo declara así)
+
