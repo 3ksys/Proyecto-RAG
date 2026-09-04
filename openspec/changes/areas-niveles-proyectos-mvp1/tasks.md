@@ -976,3 +976,76 @@ no-oráculo que el retirado sólo insinuaba.
    NO estaba dicho es que entre este merge y esa pantalla el usuario consulta en General creyendo que
    consulta en su proyecto. **Cero archivos de `apps/frontend/` en esta tanda** (no asignados), y
    queda como decisión del usuario.
+---
+
+## Fase 4d — la siembra de los 5 permisos, y el cierre del abierto nº2
+
+### Siembra de los 5 permisos de plataforma (commit `9b1715c`)
+
+El requirement `level-access-grants` exigia *"una configuracion default pre-cargada"* y **no decia
+cual**; la matriz de Excel de Tekiio tampoco trae ese eje. Se fijo en `86210ea`: **los 5 concedidos a
+todo Nivel**, quitables por el Admin, porque ninguno de los 5 expande lo que alguien puede LEER.
+
+Se siembra el **producto completo**: 9 areas x 3 Niveles x 5 claves = **135 filas**, y no la lista de
+grants de contenido. Un Nivel sin ninguna celda concedida en la matriz igual tiene que poder crear
+proyectos y ver su consumo.
+
+**Evidencia ejecutada:**
+
+| Paso | Resultado |
+|---|---|
+| RED | `pytest -k platform_permission` -> exit **1**, 2 failed |
+| GREEN | exit **0**, 10 passed |
+| Set dirigido (9 archivos, grepeados por simbolo) | exit **0**, **195 passed**, `KB_REQUIRE_INTEGRATION=1` |
+| Docker | server 28.1.1, verificado con `docker version` |
+
+**Mutacion — 3 mutantes, un eje cada uno, las tres `rc == 1`** (no 2: el archivo quedo parseable,
+verificado con `ast.parse`):
+
+| Mutacion | Exit | Que murio |
+|---|---|---|
+| Borrar el loop de siembra | 1 | test 1 |
+| El resolvedor contesta los 5 siempre | 1 | **test 2 FAILED, test 1 PASSED** |
+| Quitar `ON CONFLICT (id) DO NOTHING` | 1 | idempotencia |
+
+**La segunda fila es el punto.** `1 failed, 1 passed` en la misma corrida prueba que el control
+positivo mata algo que el primer test **no puede** matar. Sin el, el primero pasaba con la
+implementacion correcta y con una que concede todo a todos — la forma exacta de los tres tests
+vacuos que este repo ya midio.
+
+**Dos correcciones del propio agente, ambas contra evidencia:**
+
+1. El docstring de `seed_statements` tenia una seccion *"LO QUE ESTA SEMILLA NO HACE, Y LA RAZON"*
+   que argumentaba **lo contrario** del requirement: que los 5 quedaban en cero por fail-closed. Se
+   reescribio con la decision y su fundamento, no se borro. Un docstring que contradice al
+   requirement es la misma clase de MUST colgado que este repo ya conto diez veces.
+2. Su primer comentario afirmaba que la no-idempotencia duplicaria filas en silencio. **Es falso, y
+   lo corrigio contra la salida medida**: como el id es derivado, la segunda corrida reinserta la
+   MISMA clave primaria y revienta con `duplicate key value violates unique constraint`. El modo de
+   falla es ruidoso, no silencioso.
+
+**Nota de verificacion del orquestador:** el agente reporto como riesgo que
+`test_level_exposes_exactly_five_platform_permissions` y
+`test_admin_permission_cannot_be_granted_to_a_level` seguian sin cubrir. **Grepeados: los dos
+existen.** La nota de riesgo era incorrecta y no hay deuda ahi.
+
+### El abierto nº2 de la Fase 4c queda CERRADO — con una correccion al diagnostico
+
+Decia que el frontend mandaba `project_id` sin declarar scope y que el listado no veia las
+conversaciones nuevas, y lo dejaba *"como decision del usuario"*. El usuario decidio: **declarar
+General explicito**. Cerrado en `9c493c4`.
+
+Pero el diagnostico tenia una mitad equivocada, y la correccion importa: se sospechaba que la
+**invalidacion de cache** estaba incompleta. **Estaba completa** — hay exactamente dos query keys y
+el prefijo alcanza a las dos bajo el matching no-exacto de TanStack. El defecto real es peor: como
+**toda** conversacion nace sin `collection_id` y los dos hooks leen el listado por coleccion,
+**ninguna conversacion creada desde la UI vuelve a aparecer en el sidebar, ni recargando**.
+
+Eso NO era una decision de producto: `docs/requirements/...:610` ya dice que el historial del sidebar
+lleva **una etiqueta de area por conversacion**, con una opcion que cruza todas. Un listado por
+coleccion no puede producir eso. El delta esta en `115568d`, y desbloqueo **cinco** requirements, no
+dos: dos de los tres extra —la clave de invalidacion y el stub del mock de E2E— habrian roto el
+arreglo **en silencio**.
+
+**Queda vivo, y es la unica instancia de la clase que se embarco en vez de cazarse antes:**
+`chat-query:133` exige que `QueryRequest` lleve `project_id`, y `9c493c4` ya lo saco. Delta en curso.
