@@ -4,23 +4,28 @@
  * PURE. No hooks, no store reads, no HTTP: the panel owns the mutations and
  * hands down two callbacks.
  *
- * IT IS NOT A LINK, AND THE REASON HAS CHANGED — READ THIS BEFORE RE-DERIVING
- * THE OLD ONE
+ * THE NAME IS A LINK TO `/projects/{id}` — AND THIS FILE'S HEADER USED TO
+ * ARGUE THE OPPOSITE
  * ---------------------------------------------------------------------------
- * It USED to be that no API could populate a project detail: the listing
- * projection had four fields and carried no `project_id`, and
- * `GET /conversations` filtered only by `collection_id`. THAT PREMISE IS NOW
- * FALSE. The projection carries `project_id`, and `GET /conversations` accepts
- * `?project_id=` as a second, independent filter (`conversation-endpoints`
- * §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad), so
- * "the conversations of this project" IS answerable in one bounded request.
+ * Two premises died in order, and both are worth keeping written down because
+ * each was a good reason at the time. FIRST it was that no API could populate a
+ * project detail: the listing projection had four fields and carried no
+ * `project_id`, and `GET /conversations` filtered only by `collection_id`. That
+ * fell with `el-par-que-uc-p3-necesita-viaja-en-la-respuesta` — the projection
+ * carries the grouper and the listing accepts `?project_id=` as a second,
+ * independent filter. THEN it was that the SCREEN did not exist, so linking
+ * would produce a dead route. That falls here: `app/(app)/projects/[projectId]`
+ * is that screen, and it fetches the project-scoped list rather than filtering
+ * the whole history client-side, exactly as this header demanded of it.
  *
- * The row stays text because the DETAIL SCREEN does not exist yet, not because
- * the data is unreachable. Linking to a route that has no page is still a dead
- * route. When that screen lands it MUST fetch the project-scoped list rather
- * than filter the whole history client-side: `limit` has a hard maximum of 100
- * and there is no cursor pagination, so client filtering would start omitting
- * conversations in silence.
+ * `/projects/{id}` in the FRONT is a personal project. In the API the same path
+ * means a COLLECTION (`_resolve_project_id` hands that segment to
+ * `rbac.authorize(collection_id=...)`). The two route spaces are disjoint, a
+ * decision `app/(app)/projects/page.tsx` already took and documented.
+ *
+ * THE TWO ICON BUTTONS STAY OUTSIDE THE LINK. Nesting them would make "Fijar"
+ * and "Eliminar" navigate as well as act, so pinning would leave the screen on
+ * every click. They are siblings of the link inside the row, not children of it.
  *
  * ACCESSIBLE NAMES CARRY THE PROJECT NAME. Three rows on one screen each have
  * a "pin" and a "delete" control, and controls named only "Fijar"/"Eliminar"
@@ -32,6 +37,7 @@
  *   §quitar-o-eliminar-no-destruye-conversaciones
  */
 
+import Link from "next/link";
 import { Pin, PinOff, Trash2 } from "lucide-react";
 import type { PersonalProject } from "@/types/api";
 
@@ -62,12 +68,13 @@ export function PersonalProjectRow({
 
   return (
     <li className="flex items-center justify-between gap-4 rounded-lg border border-border bg-card px-4 py-3">
-      <span
+      <Link
+        href={`/projects/${project.id}`}
         data-testid="personal-project-name"
-        className="min-w-0 truncate text-sm font-medium text-card-foreground"
+        className="min-w-0 truncate rounded-sm text-sm font-medium text-card-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         {project.name}
-      </span>
+      </Link>
 
       <div className="flex shrink-0 items-center gap-1">
         <button

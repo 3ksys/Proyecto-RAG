@@ -148,6 +148,28 @@ describe("sidebar — PROYECTOS section", () => {
     expect(listed).toEqual([PINNED_B.name, PINNED_A.name]);
   });
 
+  /**
+   * PR6. The pinned rows became links to `/projects/{id}`. Pinning exists so a
+   * project is REACHABLE from anywhere, and until the detail screen landed
+   * there was nowhere for the row to go; that premise is now false.
+   *
+   * Navigating to `/projects/{id}` from `/projects/{id}` is a NO-OP, and that
+   * is correct here rather than the "Nueva consulta" defect this repo reported
+   * twice. That bug was an ACTION whose whole job was resetting panel state a
+   * same-URL navigation never resets. This screen derives everything it shows
+   * from the route segment and its two queries, so arriving at the page you are
+   * already on leaves it in exactly the state it should be in.
+   */
+  it("links each pinned project to its detail screen", () => {
+    mockProjects([PINNED_A, UNPINNED, PINNED_B]);
+    render(<AppSidebarClient />);
+
+    const section = screen.getByRole("region", { name: /proyectos/i });
+    const link = within(section).getByRole("link", { name: PINNED_A.name });
+
+    expect(link).toHaveAttribute("href", `/projects/${PINNED_A.id}`);
+  });
+
   it("keeps the module registry at two modules — the section is not a third one", () => {
     render(<AppSidebarClient />);
 

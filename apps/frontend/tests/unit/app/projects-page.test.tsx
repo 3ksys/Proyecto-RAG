@@ -167,6 +167,44 @@ describe("Proyectos — the list", () => {
    * order the rows arrived in — the stub deliberately returns them backwards.
    * This is the client half of `el-orden-de-la-lista-viaja-en-la-respuesta`.
    */
+  /**
+   * PR6. The row's name became the entry point to `/projects/{id}` — the
+   * detail screen now exists, so the argument `PersonalProjectRow` used to
+   * carry ("linking to a route that has no page is still a dead route") no
+   * longer holds. The href is asserted, not just the presence of a link: a
+   * link to the API's `/personal-projects/{id}` would look identical in the
+   * tree and 404 in the browser, and one to `/projects` (no id) would land
+   * every row on the list it came from.
+   */
+  it("links each project row to its own detail screen", async () => {
+    renderPage();
+
+    const link = await screen.findByRole("link", { name: PINNED.name }, ASYNC_TIMEOUT);
+    expect(link).toHaveAttribute("href", `/projects/${PINNED.id}`);
+
+    expect(screen.getByRole("link", { name: UNPINNED.name })).toHaveAttribute(
+      "href",
+      `/projects/${UNPINNED.id}`
+    );
+  });
+
+  /**
+   * Negative control for the row's two icon buttons. Nesting them INSIDE the
+   * link would make "Fijar" and "Eliminar" navigate as well as act, and the
+   * pin would then leave the screen on every click.
+   */
+  it("keeps the pin and delete controls outside the row link", async () => {
+    renderPage();
+
+    const link = await screen.findByRole("link", { name: PINNED.name }, ASYNC_TIMEOUT);
+    expect(
+      within(link).queryByRole("button", { name: new RegExp(PINNED.name) })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: `Eliminar "${PINNED.name}"` })
+    ).toBeInTheDocument();
+  });
+
   it("orders the list by updated_at even when the payload arrives in another order", async () => {
     renderPage();
 

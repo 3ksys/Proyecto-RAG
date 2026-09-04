@@ -9,20 +9,29 @@
  * keeps its two entries, and turning this into a module would change the icon
  * rail on every route.
  *
- * WHY THE ROWS ARE NOT LINKS — A DECLARED GAP, AND ITS REASON HAS CHANGED
- * ------------------------------------------------------------------------
- * There is nowhere for a project row to go YET, but no longer for the reason
- * this comment used to give. It said no API could answer "that project's
- * conversations" because the listing projection had four fields and no
- * `project_id`, and `GET /conversations` filtered only by `collection_id`. That
- * is now FALSE on both counts: the projection carries the grouper and the
- * listing accepts `?project_id=` as an independent filter.
+ * THE ROWS ARE LINKS TO `/projects/{id}` — THE DECLARED GAP IS CLOSED
+ * ---------------------------------------------------------------------
+ * This block used to explain why they were plain text, and the explanation
+ * changed twice before it expired. First it said no API could answer "that
+ * project's conversations"; that became false when the projection grew
+ * `project_id` and the listing gained `?project_id=`. Then it said the SCREEN
+ * did not exist, which was true until `app/(app)/projects/[projectId]` landed.
+ * Both premises are now dead, and pinning exists precisely so a project is
+ * reachable from anywhere.
  *
- * What is still missing is the SCREEN. Until it exists the rows stay text: the
- * requirement asks that a pinned project APPEAR in the sidebar and says nothing
- * about it being navigable. And linking every row to `/projects` instead would
- * make each one a no-op the moment the user is already on that screen — the
- * "Nueva consulta" defect this repo reported twice.
+ * A same-URL navigation here is a NO-OP, and that is FINE — it is not the
+ * "Nueva consulta" defect this repo reported twice. That one was an ACTION
+ * whose entire job was resetting panel state, which a `<Link>` to the current
+ * URL never triggers. The detail screen derives everything it shows from its
+ * route segment and its two queries, so arriving at the page you are already on
+ * leaves it in exactly the state it should be in. The old comment's own
+ * counter-example was different again: linking every row to the SHARED
+ * `/projects` list, which would make all of them the same dead target.
+ *
+ * No active-route treatment is passed in, deliberately. Adding one would mean
+ * threading `usePathname()` through `AppSidebarClient` and `AppSidebar` for a
+ * highlight §7.4 does not ask for, and this component's contract is to render
+ * exactly what it is handed.
  *
  * IT DOES NOT RE-ORDER. §7.4 puts the ordering criterion BETWEEN pinned
  * projects out of scope and forbids inventing one in apply.
@@ -30,6 +39,7 @@
  * Spec: personal-projects §fijar-proyecto-es-personal-y-observable.
  */
 
+import Link from "next/link";
 import type { PersonalProject } from "@/types/api";
 
 export interface SidebarPinnedProjectsProps {
@@ -61,12 +71,13 @@ export function SidebarPinnedProjects({
       ) : (
         <ul className="flex flex-col px-3">
           {projects.map((project) => (
-            <li
-              key={project.id}
-              data-testid="sidebar-pinned-project"
-              className="truncate rounded-md px-3 py-2 text-sm text-nav-foreground"
-            >
-              {project.name}
+            <li key={project.id} data-testid="sidebar-pinned-project">
+              <Link
+                href={`/projects/${project.id}`}
+                className="block truncate rounded-md px-3 py-2 text-sm text-nav-foreground hover:bg-accent/10 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {project.name}
+              </Link>
             </li>
           ))}
         </ul>
