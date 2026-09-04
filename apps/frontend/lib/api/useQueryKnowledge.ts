@@ -29,24 +29,25 @@
  * PENDING FOR PR6a: `scope_kind` becomes a value chosen by the user, and
  * `area_id` starts travelling beside it.
  *
- * On success, invalidates ["conversations", project_id]
- * (figma-conversation-chrome, slice a — conversation-mutations-invalidate-
- * sidebar-list-query). A new conversation, or a new turn on an existing
- * one, changes the sidebar's list ordering (updated_at DESC) and the
- * ["conversations", project_id, "latest"] query (useLatestConversation.ts:28)
- * — both are reached by this one prefix invalidation under TanStack
- * Query's default non-exact key matching.
+ * On success, invalidates ["conversations"] — the COMPLETE prefix, with no
+ * second segment (conversation-mutations-invalidate-sidebar-list-query). Under
+ * TanStack Query's default non-exact key matching that one call reaches
+ * ["conversations", "me"], ["conversations", "me", "latest"] and any cached
+ * ["conversations", "collection", ...].
  *
- * THE INVALIDATION IS COMPLETE; THE ENDPOINT IT REFETCHES IS NOT (PR6a debt)
+ * WHY NO NARROWER KEY IS EVEN EXPRESSIBLE
  * ---------------------------------------------------------------------------
- * Measured, so nobody re-audits the cache keys looking for a bug that is not
- * there: the only conversation queries in this app are the two named above, and
- * the prefix reaches BOTH. What is broken is downstream of the refetch —
- * `/query` writes `collection_id IS NULL` on every conversation it creates,
- * Area or General (`api/routers/query.py`), and both listing hooks read
- * `GET /projects/{id}/conversations`, which filters on that column
- * (`collection_id = :cid` against NULL is never true). So a brand-new
- * conversation does not appear in the sidebar even after a full reload.
+ * `/query` creates the conversation WITHOUT a `collection_id`, Area mode and
+ * General mode alike (`api/routers/query.py`). The mutation therefore has no
+ * way to know which collection-filtered lists it affects: a key carrying
+ * `project_id` is not an optimization, it is an invalidation that
+ * demonstrably does not cover the case that motivates it.
+ *
+ * PR3c also fixed what the refetch READS. Both listing hooks used to call
+ * `GET /projects/{id}/conversations`, which filters on `collection_id`
+ * (`collection_id = :cid` against NULL is never true), so a brand-new
+ * conversation did not appear in the sidebar even after a full reload. They now
+ * call the non-nested `GET /conversations` — the person's own history.
  *
  * The per-person listing that DOES see it (`GET /conversations`) exists in the
  * backend and nothing in this app calls it. Repointing the two hooks there
@@ -71,8 +72,6 @@ export interface QueryInput {
    * The project this question is asked FROM. It is a CLIENT-SIDE value only.
    *
    * WHAT IT IS FOR:
-   *   - it keys this hook's cache invalidation (`["conversations", project_id]`,
-   *     which also reaches `["conversations", project_id, "latest"]`);
    *   - it identifies the issuing project for a late answer, forwarded to the
    *     caller's `onSuccess` so `ChatPanel` can announce an adoption against the
    *     project the mutation was ISSUED with rather than the current one.
@@ -153,9 +152,10 @@ export function useQueryKnowledge(options: UseQueryKnowledgeOptions = {}) {
       );
     },
     onSuccess: (data, variables) => {
-      queryClient.invalidateQueries({
-        queryKey: ["conversations", variables.project_id],
-      });
+      // The COMPLETE prefix — see the module header. `variables.project_id` is
+      // deliberately NOT part of this key: the row `/query` just created has no
+      // collection, so no narrower key can cover it.
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
       options.onSuccess?.(data, variables);
     },
   });

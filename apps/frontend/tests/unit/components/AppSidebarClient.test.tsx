@@ -235,19 +235,35 @@ describe("AppSidebarClient", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("test_sidebar_distinguishes_unresolved_project_from_empty_conversation_list", () => {
+  // PR3c reframes the THIRD state, it does not remove it. The history is per
+  // PERSON, so what must be resolved before the panel may claim "you have no
+  // conversations" is the SESSION, not the active project.
+  it("test_sidebar_distinguishes_an_unresolved_session_from_an_empty_conversation_list", () => {
     mockUsePathname.mockReturnValue("/chat");
-    // activeProjectId is deliberately left unresolved (null) — do not call
-    // setActiveProjectId. A resolved-and-empty list and an unresolved project must
-    // render distinctly: neither renders the empty state's copy.
+    // No session at all — `beforeEach` leaves the store 'anon'.
     mockConversations({ data: undefined, isLoading: false });
-    authenticateWithRecognizedRole("u-8");
 
     render(<AppSidebarClient />);
 
     expect(
       screen.queryByText(/no tenes consultas|no tenés consultas/i)
     ).not.toBeInTheDocument();
+  });
+
+  // Positive control of the test above, and the assertion that pins the gate to
+  // the session rather than the project: WITHOUT it, an implementation still
+  // gated on `activeProjectId` passes the negative check identically.
+  it("test_sidebar_renders_the_empty_state_with_a_resolved_session_and_no_active_project", () => {
+    mockUsePathname.mockReturnValue("/chat");
+    // activeProjectId deliberately left null — it is not an axis of this list.
+    mockConversations({ data: [], isLoading: false });
+    authenticateWithRecognizedRole("u-8");
+
+    render(<AppSidebarClient />);
+
+    expect(
+      screen.getByText(/no tenes consultas|no tenés consultas/i)
+    ).toBeInTheDocument();
   });
 
   it("test_sidebar_agente_de_soporte_variant_shows_no_backoffice_destinations", () => {

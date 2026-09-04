@@ -30,7 +30,7 @@
  * `test_new_param_url_is_canonicalized_after_first_answer` (answer -> pathname).
  *
  * One transient remains, and it is not the old gap: the title appears only once the
- * `["conversations", projectId]` list refetch triggered by
+ * `["conversations"]` list refetch triggered by
  * `conversation-mutations-invalidate-sidebar-list-query` lands, so there is a brief
  * window where the lookup misses and this renders nothing. Previously it rendered
  * nothing FOREVER on such a tab.
@@ -93,10 +93,13 @@ export function ConversationTitleClient() {
   const idFromPath = conversationIdFromPathname(pathname);
   const isFreshComposer = idFromPath === null && searchParams.get("new") === "1";
 
-  const conversationsQuery = useConversations(idFromPath ? activeProjectId : null);
-  const latestQuery = useLatestConversation(
-    idFromPath === null && !isFreshComposer ? activeProjectId : null
-  );
+  // PR3c: both hooks lost their `projectId` — the history is the person's, not a
+  // collection's (see `useConversations.ts`). This component reads the SAME cache
+  // entry the sidebar already populates, so the lookup below costs no extra
+  // request; which conversation is active is still decided by the route, in the
+  // derivation right underneath.
+  const conversationsQuery = useConversations();
+  const latestQuery = useLatestConversation();
 
   const conversation =
     idFromPath !== null

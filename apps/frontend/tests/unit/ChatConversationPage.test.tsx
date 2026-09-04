@@ -98,8 +98,15 @@ describe("chat/[conversationId]/page.tsx — conversation detail route (unit 11)
       isLoading: false,
       refetch: vi.fn(),
     } as unknown as ReturnType<typeof useConversationTurns>);
+    // A latest conversation that RESOLVES — a `null` here would make the
+    // "never resumes it" assertion below pass vacuously.
     vi.mocked(useLatestConversation).mockReturnValue({
-      data: null,
+      data: {
+        id: "c-latest",
+        title: "La mas reciente",
+        updated_at: "2026-08-22T10:00:00Z",
+        message_count: 1,
+      },
       isLoading: false,
     } as unknown as ReturnType<typeof useLatestConversation>);
   });
@@ -107,11 +114,15 @@ describe("chat/[conversationId]/page.tsx — conversation detail route (unit 11)
   it("test_conversation_detail_page_passes_route_param_as_conversation_id", () => {
     render(<ChatConversationPage params={{ conversationId: "c-1" }} />);
 
-    // conversationId="c-1" (a real route id) must never resume the latest conversation
-    // — useLatestConversation is disabled (called with null) and useConversationTurns
-    // receives the route id directly, so /chat/c-1 always renders c-1's own transcript.
-    expect(useLatestConversation).toHaveBeenCalledWith(null);
+    // conversationId="c-1" (a real route id) must never resume the latest
+    // conversation. PR3c removed the hook's parameter, so the property is
+    // asserted where it is observable: the route id is what the panel loads, and
+    // the resolved latest conversation is never loaded.
     expect(useConversationTurns).toHaveBeenCalledWith("proj-test", "c-1");
+    expect(useConversationTurns).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "c-latest"
+    );
   });
 
   it("test_chat_detail_page_does_not_import_two_pane_layout_or_documents_sidebar", () => {

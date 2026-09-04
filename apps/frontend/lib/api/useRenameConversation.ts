@@ -14,10 +14,15 @@
  * (proposal.md D8): the mutation resolves without calling apiClient and
  * without invalidating the list, since nothing changed server-side.
  *
- * Invalidates ["conversations", projectId] on success (conversation-
- * mutations-invalidate-sidebar-list-query) — under TanStack Query's default
- * non-exact key matching, this single call also invalidates
- * ["conversations", projectId, "latest"] (useLatestConversation.ts:28).
+ * Invalidates the COMPLETE ["conversations"] prefix on success, with no second
+ * segment (conversation-mutations-invalidate-sidebar-list-query). Under
+ * TanStack Query's default non-exact key matching that one call reaches
+ * ["conversations", "me"], ["conversations", "me", "latest"] and any cached
+ * ["conversations", "collection", ...].
+ *
+ * `projectId` addresses the PATCH route and nothing else. It MUST NOT enter the
+ * invalidation key: the sidebar history is per person, not per collection, so a
+ * key carrying it would invalidate a cache entry that no longer exists.
  *
  * Spec: use-rename-conversation-hook-commits-title-patch,
  * conversation-mutations-invalidate-sidebar-list-query.
@@ -67,7 +72,7 @@ export function useRenameConversation(projectId: string) {
     },
     onSuccess: (data) => {
       if (data === null) return;
-      queryClient.invalidateQueries({ queryKey: ["conversations", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
   });
 }

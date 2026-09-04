@@ -59,7 +59,7 @@ export interface DeleteConversationVariables {
  * Throws: ApiError on any other non-2xx — 409 (retryable: a lock timeout, or a
  * turn committed mid-delete), 500, 403, 401 — all relay through with their real
  * HTTP status; or ApiTimeoutError if the request does not settle in time.
- * Side effect: invalidates `["conversations", projectId]` on success (including
+ * Side effect: invalidates the complete `["conversations"]` prefix on success (including
  * the 404-as-success case) and on a timeout specifically. Any other error leaves
  * the list untouched.
  */
@@ -81,11 +81,11 @@ export function useDeleteConversation(projectId: string) {
       }
     },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["conversations", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["conversations"] });
     },
     onError: (error) => {
       if (isTimeoutError(error)) {
-        queryClient.invalidateQueries({ queryKey: ["conversations", projectId] });
+        queryClient.invalidateQueries({ queryKey: ["conversations"] });
       }
     },
   });

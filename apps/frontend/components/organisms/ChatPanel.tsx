@@ -266,9 +266,11 @@ export function ChatPanel({
   // conversation-chrome: the `?new=1` route intent passes it explicitly,
   // conversation-route-intent-resolves-panel-state).
   const shouldResumeLatest = conversationId === undefined;
-  const latestConversationQuery = useLatestConversation(
-    shouldResumeLatest ? projectId : null
-  );
+  // PR3c: no `projectId`. The person's most recent conversation may belong to
+  // another area or to General mode, and a collection-filtered listing makes it
+  // unresolvable. `shouldResumeLatest` still gates whether the result is ADOPTED
+  // (below) — it just no longer gates the fetch.
+  const latestConversationQuery = useLatestConversation();
   const [activeConversationId, setActiveConversationId] = useState<string | null>(
     shouldResumeLatest ? null : conversationId ?? null
   );

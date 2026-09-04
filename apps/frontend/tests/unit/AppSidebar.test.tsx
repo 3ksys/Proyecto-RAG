@@ -156,7 +156,7 @@ describe("AppSidebar", () => {
         variant="asistente-de-proyecto"
         items={items}
         activePath="/project-assistant"
-        isProjectResolved
+        isPreconditionResolved
         projectConversations={[
           {
             id: "pc-1",
@@ -186,7 +186,7 @@ describe("AppSidebar", () => {
         variant="asistente-de-proyecto"
         items={items}
         activePath="/project-assistant"
-        isProjectResolved
+        isPreconditionResolved
         projectConversations={[]}
       />
     );

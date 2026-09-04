@@ -16,7 +16,7 @@
  * never needs importing by a component directly.
  *
  * No query invalidation: the copy lands in the RECIPIENT's own conversation
- * list, never the sharer's — nothing in `["conversations", projectId]`
+ * list, never the sharer's — nothing in `["conversations"]`
  * (the sharer's own cache) changes as a result of this call.
  */
 

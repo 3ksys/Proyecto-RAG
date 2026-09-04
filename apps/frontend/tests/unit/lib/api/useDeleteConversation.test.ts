@@ -101,7 +101,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ["conversations", "p1"] })
+      expect.objectContaining({ queryKey: ["conversations"] })
     );
   });
 
@@ -123,7 +123,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
     expect(result.current.isError).toBe(false);
     expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ["conversations", "p1"] })
+      expect.objectContaining({ queryKey: ["conversations"] })
     );
   });
 
@@ -171,7 +171,7 @@ describe("useDeleteConversation — HTTP contract", () => {
     await waitFor(() => expect(result.current.isError).toBe(true));
     expect((result.current.error as { timeout?: boolean } | null)?.timeout).toBe(true);
     expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ["conversations", "p1"] })
+      expect.objectContaining({ queryKey: ["conversations"] })
     );
   });
 });

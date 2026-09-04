@@ -1049,3 +1049,111 @@ arreglo **en silencio**.
 
 **Queda vivo, y es la unica instancia de la clase que se embarco en vez de cazarse antes:**
 `chat-query:133` exige que `QueryRequest` lleve `project_id`, y `9c493c4` ya lo saco. Delta en curso.
+
+---
+
+## Fase 4e — PR3c, mitad FRONTEND: el eje de identidad de `conversations`
+
+Cierra el defecto que el abierto nº2 de la Fase 4c dejó vivo y que `115568d` especificó: **ninguna
+conversación creada desde la UI volvía a aparecer en el sidebar, ni recargando**. Cero archivos de
+`apps/backend/` en esta tanda.
+
+### Unidades
+
+- [x] **4e.1** `useConversations()` pierde `projectId` — **no queda opcional**. Clave
+  `["conversations", "me"]`, URL `/conversations`, `enabled` atado al token de `authStore`.
+- [x] **4e.2** `useLatestConversation()` pierde `projectId`. Clave `["conversations", "me", "latest"]`,
+  URL `/conversations?limit=1`.
+- [x] **4e.3** `useCollectionConversations(collectionId)` — hook NUEVO, clave
+  `["conversations", "collection", collectionId]`, URL `/conversations?collection_id={id}`. Sin
+  consumidor de producto: es el **control positivo** del listado por persona.
+- [x] **4e.4** La clave de invalidación pasa al prefijo `["conversations"]` **entero** en
+  `useQueryKnowledge`, `useRenameConversation` y —extensión declarada, ver abajo—
+  `useDeleteConversation`.
+- [x] **4e.5** Call sites: `AppSidebarClient` (`useConversations()` sin argumentos),
+  `ConversationTitleClient`, `ChatPanel`. El tercer estado del panel pasa de "proyecto sin resolver"
+  a **"sesión sin resuelta"**, y la prop de `AppSidebar` se renombra `isProjectResolved` →
+  `isPreconditionResolved`.
+- [x] **4e.6** `tests/e2e/fixtures/mock-backend.ts` intercepta `GET **/conversations*` (la ruta NO
+  anidada, con y sin query string) y honra `limit`.
+- [x] **4e.7** Los dos controles negativos de la etiqueta de área:
+  `test_conversation_list_item_renders_no_area_label_without_contract_support` y
+  `test_sidebar_history_does_not_fetch_per_row`. La etiqueta **NO se implementa** — el contrato del
+  listado no transporta el eje de scope.
+
+### El nombre del query param NO se inventó: se leyó del backend
+
+`collection_id`. `api/routers/conversations.py`, `list_person_conversations`, declara
+`collection_id: str | None = Query(default=None, ...)` con la doc *"Absent returns the caller's whole
+history, including General conversations, which belong to no collection."* El delta de
+`conversation-endpoints` decía "un filtro de colección" sin nombrarlo.
+
+### Extensión declarada sobre el delta: `useDeleteConversation`
+
+El requirement `conversation-mutations-invalidate-sidebar-list-query` nombra `useQueryKnowledge` y
+`useRenameConversation`. `useDeleteConversation` invalidaba `["conversations", projectId]` en tres
+sitios (éxito, 404-como-éxito, timeout) y esa entrada de caché **ya no existe**: dejarla habría
+hecho que borrar una conversación no la sacara del sidebar. Se corrigió con el mismo prefijo. Es una
+extensión del alcance del delta, no una desviación de su decisión.
+
+### Consecuencia aceptada: dos requests de listado por visita a `/chat`
+
+Sin parámetro, `useLatestConversation()` fetchea también en `/chat/{id}`, donde antes estaba
+deshabilitado. Son dos claves distintas, así que es un GET extra. La alternativa —un parámetro
+`enabled`— reintroduce una superficie de API que el delta acaba de cerrar, y el ahorro es un request
+cacheable. Se deja documentado en vez de resolverse en silencio.
+
+### Verificación ejecutada
+
+| Gate | Resultado |
+|---|---|
+| `npm run lint` (`next lint`) | ✔ 0 warnings, 0 errors |
+| `npm run typecheck` (`tsc --noEmit`) | exit **0** |
+| Suite completa (`npx vitest run`) | **137 archivos, 1361 passed, 2 skipped**, exit 0 |
+| Set dirigido (25 archivos, incluye los 5 guards transversales) | **200 passed, 2 skipped**, exit 0 |
+
+Los guards transversales del set dirigido: `token-ledger`, `token-contrast`, `text-field`,
+`no-light-mode-tokens`, `no-viewport-height-in-app-shell-pages`, `no-hardcoded-colors`,
+`native-control-themed-background`.
+
+### Ronda de mutación — 4 mutantes, 4 muertos
+
+Contra el código que se embarca, con backup re-tomado inmediatamente antes de cada ronda, md5
+verificado antes y después, y revertido con `cp`. Criterio de aceptación: `rc == 1` **Y**
+`failed_tests > 0` **Y** sin `Failed Suites` / `no tests` — la trampa medida en este repo es un
+`rc=1` con cero tests fallando porque las suites mueren en colección.
+
+| Mutante | Exit | Tests rojos | Qué murió |
+|---|---|---|---|
+| M1 — devolver el filtro por colección al historial | **1** | **9** | los 6 del sidebar end-to-end, 2 de `useCollectionConversations`, 1 de `useConversations` |
+| M2 — angostar la invalidación a `["conversations", "me"]` | **1** | **2** | las dos aserciones de clave de `useQueryKnowledge` |
+| M3 — volver a gatear la lista con `activeProjectId` | **1** | **1** | `test_sidebar_renders_the_empty_state_with_a_resolved_session_and_no_active_project` |
+| M4 — mandar resume-latest a la ruta anidada | **1** | **2** | los dos de `useLatestConversation` |
+
+**El stub del test end-to-end HONRA `collection_id`, y sin eso M1 sobrevivía.** Un backend mockeado
+que contesta lo mismo con filtro y sin filtro vuelve indistinguible al hook correcto del que
+re-adjunta la colección. Es la misma forma de los tres tests vacuos que este repo ya midió.
+
+**M2 mata 2 y no mata el end-to-end del sidebar, y eso es correcto:** `["conversations", "me"]`
+sigue siendo prefijo de la lista por persona. Lo que rompe es la cobertura de
+`["conversations", "collection", ...]`, que es exactamente la propiedad que la clave ancha existe
+para garantizar.
+
+### Un flake real que la ronda de mutación encontró, y se arregló
+
+`test_sidebar_renders_the_person_scoped_history_not_the_active_project_list` moría en **las tres
+primeras** corridas mutadas y pasaba en aislamiento. No era el mutante: `findBy*`/`waitFor` usan
+1000 ms por defecto, y ese archivo maneja hooks de query REALES, así que bajo la carga de 25
+archivos en paralelo el timeout se agotaba. Se subió a 5000 ms explícitos y M3 pasó a matar
+**exactamente 1** test en vez de 2. **Un test cuyo veredicto depende de la carga de la máquina no es
+señal**, y confundirlo con un mutante habría atribuido mal las tres rondas.
+
+### Lo que NO se tocó, a propósito
+
+- `useProjects`, `projectStore`, `ProjectSelector`, `ProjectTitleClient` — son de **colección**, no
+  de proyecto personal. Su shape `{id, name}` es idéntico, así que repuntarlos compila limpio y deja
+  la pantalla de fuentes ofreciendo destinos que dan 403 al subir.
+- La sección de proyectos del sidebar — es PR4.
+- La etiqueta de área por fila — el contrato del listado no la transporta
+  (`sidebar-area-label-requires-a-contract-that-today-does-not-exist`).
+- `project-selector-populado-desde-claims` — Clase B, PR6a.

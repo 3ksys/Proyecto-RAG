@@ -1,12 +1,14 @@
 /**
  * useLatestConversation.test.ts — Strict TDD (RED first).
  *
- * Mirrors useSources.ts (`lib/api/useSources.ts:24-36`). Resolves the most
- * recently updated conversation for a project via
- * GET /projects/{projectId}/conversations?limit=1 so a bare `/chat` visit
- * (no explicit conversationId) can resume it.
+ * PR3c, the conversation identity axis: the most recent conversation of a
+ * PERSON, resolved via the non-nested `GET /conversations?limit=1` and keyed
+ * `["conversations", "me", "latest"]`. It takes no `projectId`, for the same
+ * reason the history does not: the person's most recent conversation may belong
+ * to another area or to General mode, and a collection-filtered listing makes it
+ * unresolvable.
  *
- * Spec: bare-chat-resumes-latest-conversation.
+ * Spec: bare-chat-resumes-latest-conversation (chat-query delta).
  */
 
 import { describe, it, expect, vi, beforeEach } from "vitest";
@@ -15,6 +17,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import type { ReactNode } from "react";
 import type { Conversation } from "@/types/api";
+import { authStore } from "@/stores/authStore";
+import { projectStore } from "@/stores/projectStore";
 
 vi.mock("@/lib/api/client", () => ({
   apiClient: vi.fn(),
@@ -34,19 +38,23 @@ vi.mock("@/lib/api/client", () => ({
   },
 }));
 
-function makeWrapper() {
-  const queryClient = new QueryClient({
+function makeQueryClient() {
+  return new QueryClient({
     defaultOptions: {
       queries: { retry: false },
       mutations: { retry: false },
     },
   });
+}
+
+function wrapperFor(queryClient: QueryClient) {
   return function Wrapper({ children }: { children: ReactNode }) {
     return createElement(QueryClientProvider, { client: queryClient }, children);
   };
 }
 
-const MOCK_LATEST: Conversation = {
+/** C1 is older than C2 — the server orders `updated_at DESC`, so C2 comes first. */
+const C2_MOST_RECENT: Conversation = {
   id: "conv-2",
   title: "Most recent conversation",
   updated_at: "2026-08-21T12:00:00Z",
@@ -56,25 +64,65 @@ const MOCK_LATEST: Conversation = {
 describe("useLatestConversation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    authStore.setState({ accessToken: "tok", claims: null, status: "authed" });
+    projectStore.setState({ activeProjectId: null });
   });
 
-  it("test_use_latest_conversation_returns_first_item_from_limit_one_list", async () => {
+  it("test_bare_chat_resumes_the_latest_person_scoped_conversation", async () => {
     const { apiClient } = await import("@/lib/api/client");
-    vi.mocked(apiClient).mockResolvedValueOnce({ conversations: [MOCK_LATEST] });
+    vi.mocked(apiClient).mockResolvedValueOnce({ conversations: [C2_MOST_RECENT] });
 
     const { useLatestConversation } = await import(
       "@/lib/api/useLatestConversation"
     );
-    const { result } = renderHook(() => useLatestConversation("proj-1"), {
-      wrapper: makeWrapper(),
+    const queryClient = makeQueryClient();
+    const { result } = renderHook(() => useLatestConversation(), {
+      wrapper: wrapperFor(queryClient),
     });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    expect(result.current.data).toEqual(MOCK_LATEST);
-    expect(apiClient).toHaveBeenCalledWith(
-      "/projects/proj-1/conversations?limit=1"
+    expect(apiClient).toHaveBeenCalledWith("/conversations?limit=1");
+    expect(result.current.data).toEqual(C2_MOST_RECENT);
+    expect(
+      queryClient
+        .getQueryCache()
+        .getAll()
+        .map((query) => query.queryKey)
+    ).toEqual([["conversations", "me", "latest"]]);
+  });
+
+  // The scenario that fails silently today: with a collection-filtered listing a
+  // General conversation is never a candidate, and `/chat` falls into `empty`
+  // while the person demonstrably has history.
+  it("test_latest_conversation_can_be_a_general_mode_conversation", async () => {
+    const generalMode: Conversation = {
+      id: "conv-general",
+      title: "Consulta en modo General",
+      updated_at: "2026-08-22T08:00:00Z",
+      message_count: 2,
+    };
+    const { apiClient } = await import("@/lib/api/client");
+    vi.mocked(apiClient).mockResolvedValueOnce({ conversations: [generalMode] });
+
+    projectStore.setState({ activeProjectId: "proj-1" });
+
+    const { useLatestConversation } = await import(
+      "@/lib/api/useLatestConversation"
     );
+    const { result } = renderHook(() => useLatestConversation(), {
+      wrapper: wrapperFor(makeQueryClient()),
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    // Resolved even though it belongs to no collection, and the request carried
+    // no collection segment that could have excluded it.
+    expect(result.current.data).toEqual(generalMode);
+    const urls = vi.mocked(apiClient).mock.calls.map((call) => String(call[0]));
+    for (const url of urls) {
+      expect(url).not.toContain("/projects/");
+    }
   });
 
   it("test_use_latest_conversation_returns_null_when_list_is_empty", async () => {
@@ -84,8 +132,8 @@ describe("useLatestConversation", () => {
     const { useLatestConversation } = await import(
       "@/lib/api/useLatestConversation"
     );
-    const { result } = renderHook(() => useLatestConversation("proj-empty"), {
-      wrapper: makeWrapper(),
+    const { result } = renderHook(() => useLatestConversation(), {
+      wrapper: wrapperFor(makeQueryClient()),
     });
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
@@ -93,14 +141,15 @@ describe("useLatestConversation", () => {
     expect(result.current.data).toBeNull();
   });
 
-  it("test_use_latest_conversation_disabled_when_no_project_id", async () => {
+  it("test_use_latest_conversation_does_not_fetch_without_an_authenticated_session", async () => {
     const { apiClient } = await import("@/lib/api/client");
+    authStore.setState({ accessToken: null, claims: null, status: "anon" });
 
     const { useLatestConversation } = await import(
       "@/lib/api/useLatestConversation"
     );
-    const { result } = renderHook(() => useLatestConversation(null), {
-      wrapper: makeWrapper(),
+    const { result } = renderHook(() => useLatestConversation(), {
+      wrapper: wrapperFor(makeQueryClient()),
     });
 
     await new Promise((r) => setTimeout(r, 50));

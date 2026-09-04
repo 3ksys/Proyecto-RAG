@@ -31,6 +31,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { projectStore } from "@/stores/projectStore";
+import { authStore } from "@/stores/authStore";
 import { ConversationTitleClient } from "@/components/organisms/ConversationTitleClient";
 import { useConversations } from "@/lib/api/useConversations";
 import { useLatestConversation } from "@/lib/api/useLatestConversation";
@@ -99,6 +100,9 @@ const RENAME_TRIGGER_NAME = /Renombrar conversación/i;
 beforeEach(() => {
   vi.clearAllMocks();
   projectStore.setState({ activeProjectId: "p-1" });
+  // PR3c: the real `useConversations` is gated on the session token, not on the
+  // active project — the integration test below drives the real hook.
+  authStore.setState({ accessToken: "test-token", claims: null, status: "authed" });
   mockUsePathname.mockReturnValue("/chat/c-1");
   mockUseSearchParams.mockReturnValue(new URLSearchParams());
   mockConversationsList([]);
@@ -308,7 +312,8 @@ describe("ConversationTitleClient", () => {
     fireEvent.keyDown(screen.getByRole("textbox"), { key: "Enter" });
 
     await waitFor(() => {
-      const cached = queryClient.getQueryData<Conversation[]>(["conversations", "p-1"]);
+      // PR3c: the person-scoped key. `["conversations", "p-1"]` no longer exists.
+      const cached = queryClient.getQueryData<Conversation[]>(["conversations", "me"]);
       expect(cached?.[0]).toEqual(
         expect.objectContaining({ id: "c-1", title: "New title" })
       );

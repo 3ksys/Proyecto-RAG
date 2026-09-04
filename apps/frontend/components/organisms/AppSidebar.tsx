@@ -76,9 +76,19 @@ interface AppSidebarProps {
   projectConversations?: ProjectAssistantConversationRow[];
   activeConversationId?: string | null;
   isConversationsLoading?: boolean;
-  /** Whether the active project id is known yet — a THIRD state distinct from a
-   *  resolved-and-empty conversation list. */
-  isProjectResolved?: boolean;
+  /**
+   * Whether the precondition this variant's list depends on has RESOLVED — a
+   * THIRD state, distinct from a resolved-and-empty conversation list.
+   *
+   * The precondition differs per variant, which is why this prop does not name
+   * one: `agente-de-soporte` lists the person's own history, so its
+   * precondition is the SESSION; `asistente-de-proyecto` lists a project's
+   * conversations, so its precondition is the active project id. Naming it
+   * `isProjectResolved` — as it was before PR3c — would tell the next reader to
+   * re-attach the support-agent history to the active project, which is exactly
+   * the defect this change removes.
+   */
+  isPreconditionResolved?: boolean;
 }
 
 /**
@@ -119,17 +129,17 @@ export function AppSidebar({
   projectConversations = [],
   activeConversationId = null,
   isConversationsLoading = false,
-  isProjectResolved = false,
+  isPreconditionResolved = false,
 }: AppSidebarProps) {
   if (variant === "agente-de-soporte") {
-    // Resolved-and-empty and unresolved-project are two DISTINCT states (spec: an
-    // unresolved active project must not render as if it were a resolved, empty
-    // list) — neither the empty-state copy nor the list renders until the project
-    // is resolved AND the query is done loading.
+    // Resolved-and-empty and unresolved-session are two DISTINCT states (spec: an
+    // unresolved session must not render as if it were a resolved, empty list) —
+    // neither the empty-state copy nor the list renders until the session is
+    // resolved AND the query is done loading.
     const showEmptyState =
-      isProjectResolved && !isConversationsLoading && conversations.length === 0;
+      isPreconditionResolved && !isConversationsLoading && conversations.length === 0;
     const showConversations =
-      isProjectResolved && !isConversationsLoading && conversations.length > 0;
+      isPreconditionResolved && !isConversationsLoading && conversations.length > 0;
 
     return (
       <aside
@@ -205,9 +215,9 @@ export function AppSidebar({
     // each row carrying a per-row project subtitle via
     // `ProjectAssistantConversationItem` instead of `ConversationListItemClient`.
     const showEmptyState =
-      isProjectResolved && !isConversationsLoading && projectConversations.length === 0;
+      isPreconditionResolved && !isConversationsLoading && projectConversations.length === 0;
     const showConversations =
-      isProjectResolved && !isConversationsLoading && projectConversations.length > 0;
+      isPreconditionResolved && !isConversationsLoading && projectConversations.length > 0;
 
     return (
       <aside

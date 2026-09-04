@@ -166,7 +166,7 @@ function ChatPageContent() {
    *
    * BAILING LOSES NOTHING the user needs, so do not "restore" the navigation thinking
    * something was dropped: the new conversation still reaches the sidebar through
-   * `useQueryKnowledge`'s own `["conversations", projectId]` invalidation, which is
+   * `useQueryKnowledge`'s own `["conversations"]` prefix invalidation, which is
    * independent of this navigation. All that is skipped is a URL rewrite for a screen
    * nobody is looking at any more.
    */

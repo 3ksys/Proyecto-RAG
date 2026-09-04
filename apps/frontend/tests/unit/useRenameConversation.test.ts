@@ -96,7 +96,7 @@ describe("useRenameConversation", () => {
     expect(apiClient).not.toHaveBeenCalled();
   });
 
-  it("test_rename_conversation_success_invalidates_conversations_query", async () => {
+  it("test_rename_conversation_success_invalidates_the_whole_conversations_prefix", async () => {
     const { apiClient } = await import("@/lib/api/client");
     vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RENAMED);
 
@@ -117,7 +117,7 @@ describe("useRenameConversation", () => {
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
     expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ["conversations", "p1"] })
+      expect.objectContaining({ queryKey: ["conversations"] })
     );
   });
 });

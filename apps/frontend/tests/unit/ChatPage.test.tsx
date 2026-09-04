@@ -361,13 +361,26 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
 
   it("test_chat_page_new_param_passes_null_conversation_id_to_chat_panel", () => {
     searchParams = new URLSearchParams("new=1");
+    // PR3c removed `useLatestConversation`'s parameter (the history is per
+    // person, not per project), so "resume-latest is disabled" is asserted where
+    // it is OBSERVABLE instead of by the argument the hook was called with: a
+    // latest conversation that DOES resolve is still never adopted.
+    vi.mocked(useLatestConversation).mockReturnValue({
+      data: {
+        id: "c-latest",
+        title: "La mas reciente",
+        updated_at: "2026-08-22T10:00:00Z",
+        message_count: 1,
+      },
+      isLoading: false,
+    } as unknown as ReturnType<typeof useLatestConversation>);
 
     render(<ChatPage />);
 
-    // conversationId=null (the detached-composer state) disables resume-latest —
-    // useLatestConversation must be called with null, never with the active project
-    // id, so ChatPanel never resolves/renders the most-recently-updated conversation.
-    expect(useLatestConversation).toHaveBeenCalledWith(null);
+    expect(useConversationTurns).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "c-latest"
+    );
   });
 
   // -------------------------------------------------------------------------
@@ -490,7 +503,10 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
 
     render(<ChatPage />);
 
-    expect(useLatestConversation).toHaveBeenCalledWith(null);
+    expect(useConversationTurns).not.toHaveBeenCalledWith(
+      expect.anything(),
+      "c-latest"
+    );
     expect(screen.getByRole("textbox", { name: /pregunta/i })).toHaveValue("");
     expect(routerSpies.replace).not.toHaveBeenCalled();
     expect(queryClientSpies.prefetchQuery).not.toHaveBeenCalled();
@@ -514,7 +530,7 @@ describe("chat/page.tsx — single-column layout (Fase 8/WU-8)", () => {
   // went.
   //
   // Nothing the user needs is lost by bailing: the new conversation still reaches the
-  // sidebar through `useQueryKnowledge`'s own `["conversations", projectId]`
+  // sidebar through `useQueryKnowledge`'s own `["conversations"]` prefix
   // invalidation, which does not depend on this navigation.
   // -------------------------------------------------------------------------
 

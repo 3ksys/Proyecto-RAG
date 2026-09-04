@@ -113,12 +113,20 @@ export interface ConversationMockOptions {
   }>;
 }
 
-// mockConversationEndpoints — intercepts the two conversation GET routes and the
-// conversation PATCH (rename) route ChatPanel/ConversationTitleClient depend on
+// mockConversationEndpoints — intercepts the conversation routes
+// ChatPanel/ConversationTitleClient/AppSidebarClient depend on
 // (figma-conversation-domain slice b; figma-conversation-chrome slice a, unit 12):
-//   GET /projects/{id}/conversations        (useLatestConversation, resume-latest)
+//   GET /conversations                      (useConversations, person history)
+//   GET /conversations?limit=1              (useLatestConversation, resume-latest)
 //   GET /projects/{id}/conversations/{cid}  (useConversationTurns, history load)
 //   PATCH /projects/{id}/conversations/{cid} (useRenameConversation, inline rename)
+//
+// PR3c: the NON-NESTED listing is the one the product now calls, and stubbing it
+// is not optional bookkeeping. If the mock stops intercepting it, the /chat E2E
+// specs hit a backend that does not exist and the sidebar renders empty for a
+// reason that has nothing to do with the product (e2e-mock-backend-stubs-
+// conversation-routes). The nested LIST route stays stubbed too — the same
+// handler serves it, so an old URL cannot silently reach the network either.
 // Fixture shapes match ListConversationsResponse / ConversationDetail (types/api.ts).
 // Registered as ONE handler per route since Playwright matches the LAST-registered
 // handler for a given URL pattern first; a route without a query string (the detail
@@ -191,16 +199,27 @@ export async function mockConversationEndpoints(
         }),
       });
     } else {
+      // Honors `limit` the way the endpoint does: the resume-latest request is
+      // `?limit=1`, and a stub that returned the whole list for it would make a
+      // client reading `conversations[0]` look correct against a server that
+      // returns exactly one row.
+      const limitParam = url.searchParams.get("limit");
+      const limit = limitParam === null ? conversations.length : Number(limitParam);
       await route.fulfill({
         status: 200,
         contentType: "application/json",
-        body: JSON.stringify({ conversations }),
+        body: JSON.stringify({ conversations: conversations.slice(0, limit) }),
       });
     }
   };
 
-  // List route: "**/projects/*/conversations*" — "*" excludes "/", which is exactly
-  // right here since the list URL's only suffix is a query string (no more slashes).
+  // Person-scoped list route (PR3c, the one the product calls): the NON-NESTED
+  // "/conversations", with and without a query string. Registered FIRST so the
+  // more specific patterns below win where they overlap — Playwright matches the
+  // last-registered handler first.
+  await page.route("**/conversations*", handleConversationsRequest);
+  // Legacy nested list route: "*" excludes "/", which is exactly right here since
+  // the list URL's only suffix is a query string (no more slashes).
   await page.route("**/projects/*/conversations*", handleConversationsRequest);
   // Detail route: one more required path segment (the conversation id) — "*" alone
   // would NOT match past the "/" before it, so this needs its own pattern.

@@ -104,7 +104,7 @@ describe("useQueryKnowledge", () => {
   // existed only for ["sources", ...] keys anywhere in the tree
   // (useDeleteSource.ts:81,85, useUploadSource.ts:107,111); a brand-new
   // conversation never reached the sidebar without this.
-  it("test_query_knowledge_success_invalidates_conversations_query", async () => {
+  it("test_query_knowledge_success_invalidates_the_whole_conversations_prefix", async () => {
     vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
 
     const queryClient = new QueryClient({
@@ -126,8 +126,12 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
+    // The FULL prefix, with no second segment. `/query` creates the
+    // conversation without a `collection_id`, so the mutation cannot know which
+    // filtered lists it affects: any narrower key is unsound BY CONSTRUCTION,
+    // not by oversight.
     expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({ queryKey: ["conversations", "p1"] })
+      expect.objectContaining({ queryKey: ["conversations"] })
     );
   });
 
@@ -138,18 +142,24 @@ describe("useQueryKnowledge", () => {
   // never by calling invalidateQueries directly — a direct call would only
   // prove TanStack's own prefix matching and pass vacuously regardless of
   // whether useQueryKnowledge invalidates anything at all.
-  it("test_conversations_prefix_invalidation_reaches_latest_query", async () => {
+  it("test_conversations_prefix_invalidation_reaches_latest_and_filtered_lists", async () => {
     vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
 
     const queryClient = new QueryClient({
       defaultOptions: { mutations: { retry: false } },
     });
-    queryClient.setQueryData(["conversations", "p1", "latest"], {
+    const cachedConversation = {
       id: "conv-1",
       title: "Existing conversation",
       updated_at: "2026-08-21T10:00:00Z",
       message_count: 1,
-    });
+    };
+    queryClient.setQueryData(["conversations", "me"], [cachedConversation]);
+    queryClient.setQueryData(["conversations", "me", "latest"], cachedConversation);
+    queryClient.setQueryData(
+      ["conversations", "collection", "col-1"],
+      [cachedConversation]
+    );
 
     const { result } = renderHook(() => useQueryKnowledge(), {
       wrapper: makeWrapper(queryClient),
@@ -165,9 +175,13 @@ describe("useQueryKnowledge", () => {
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true));
 
-    expect(
-      queryClient.getQueryState(["conversations", "p1", "latest"])?.isInvalidated
-    ).toBe(true);
+    for (const key of [
+      ["conversations", "me"],
+      ["conversations", "me", "latest"],
+      ["conversations", "collection", "col-1"],
+    ]) {
+      expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    }
   });
 
   // Task 2.4 — /query has its own SLA-derived tier (design.md D1: 15x the
