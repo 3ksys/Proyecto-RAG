@@ -69,6 +69,8 @@ _EXPECTED_GRANTED_CELLS = 85
 _EXPECTED_TOTAL_CELLS = 729
 _EXPECTED_AREAS = 9
 _EXPECTED_LEVELS_PER_AREA = 3
+_EXPECTED_PLATFORM_PERMISSIONS = 5
+_EXPECTED_ADMIN_PERMISSIONS = 6
 
 
 @pytest.fixture(scope="module")
@@ -423,10 +425,195 @@ async def test_seeding_twice_does_not_duplicate_anything(
                 {"o": org_id},
             )
         ).scalar_one()
-        for table in ("areas", "area_levels", "level_area_access")
+        for table in ("areas", "area_levels", "level_area_access", "platform_permission_grants")
     }
     assert counts["areas"] == _EXPECTED_AREAS
     assert counts["area_levels"] == _EXPECTED_AREAS * _EXPECTED_LEVELS_PER_AREA
     assert counts["level_area_access"] == _EXPECTED_GRANTED_CELLS + _EXPECTED_AREAS * len(
         Sensitivity
     )
+    # Los 5 de plataforma por Nivel mas los 6 de administracion del sujeto Admin.
+    #
+    # Como el id es DERIVADO, la segunda corrida reinserta la MISMA clave
+    # primaria, asi que sin `ON CONFLICT (id) DO NOTHING` no duplica: revienta.
+    # Medido por mutacion —quitando esa clausula, este test muere con
+    # `duplicate key value violates unique constraint
+    # "platform_permission_grants_pkey"`— y se anota aca porque el modo de falla
+    # que uno espera de la no-idempotencia (filas de mas, en silencio) NO es el
+    # que ocurre: ese seria el de ids aleatorios, que es justamente lo que
+    # `_deterministic_id` existe para no hacer.
+    assert counts["platform_permission_grants"] == (
+        _EXPECTED_AREAS * _EXPECTED_LEVELS_PER_AREA * _EXPECTED_PLATFORM_PERMISSIONS
+        + _EXPECTED_ADMIN_PERMISSIONS
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Los 5 permisos de plataforma: el default es CONCEDIDOS a todo Nivel          #
+# --------------------------------------------------------------------------- #
+
+#: Los 5 de la tabla del requirement, escritos A MANO.
+#:
+#: NO se importa ``PLATFORM_PERMISSION_KEYS``: si el oraculo leyera la misma
+#: tupla que la semilla recorre, renombrar o perder una clave cambiaria las DOS
+#: puntas a la vez y el test seguiria verde. Es el mismo argumento que sostiene
+#: ``_SENSITIVITY_BY_CODE_IN_THE_DOCUMENT`` mas arriba.
+_PLATFORM_PERMISSIONS_IN_THE_DOCUMENT = frozenset(
+    {
+        "crear_proyectos",
+        "compartir_conversaciones",
+        "gestionar_fuentes_propias",
+        "marcar_no_relevante",
+        "ver_consumo",
+    }
+)
+
+#: Uno cualquiera de los 6 de administracion. Aparece SOLO en la mitad negativa:
+#: otorgarlo a un Nivel seria la escalada de privilegios que §6.4 prohibe.
+_AN_ADMIN_PERMISSION_IN_THE_DOCUMENT = "configurar_roles_y_permisos"
+
+#: El Nivel concreto sobre el que se prueba la revocacion. Literal y no derivado
+#: del payload: un test que elige "el primer Nivel que haya" no dice cual fallo.
+_REVOCATION_SUBJECT_AREA = "ARCOR"
+_REVOCATION_SUBJECT_LEVEL = 1
+_REVOKED_PERMISSION = "crear_proyectos"
+
+
+async def _seeded_level_permissions(
+    conn: AsyncConnection, org_id: str
+) -> set[tuple[str, int, str]]:
+    """Las filas de permiso de plataforma de sujeto Nivel, resueltas a nombres.
+
+    Los joins son lo que vuelve esto una asercion de CONTENIDO. Contar filas no
+    distinguiria "135 correctas" de "135 cualesquiera", y este repo ya pago ese
+    defecto una vez en esta misma semilla.
+    """
+    rows = (
+        await conn.execute(
+            sa.text(
+                "SELECT a.name AS area_name, al.level_number AS level_number, "
+                "       ppg.permission_key AS permission_key "
+                "FROM platform_permission_grants ppg "
+                "JOIN area_levels al ON al.id = ppg.subject_level_id "
+                "JOIN areas a ON a.id = al.area_id "
+                "WHERE ppg.org_id = :o AND ppg.subject_kind = 'level'"
+            ),
+            {"o": org_id},
+        )
+    ).fetchall()
+    return {(str(r.area_name), int(r.level_number), str(r.permission_key)) for r in rows}
+
+
+async def test_a_freshly_seeded_level_is_granted_all_five_platform_permissions(
+    owner_conn: AsyncConnection, matrix_payload: dict[str, object]
+) -> None:
+    """Spec: el default es los 5 concedidos a TODO Nivel, y el Admin los quita.
+
+    POR QUE ES EL DEFAULT, Y NO CERO
+    ---------------------------------
+    Ninguno de los 5 expande lo que alguien puede LEER —la lectura la gobierna
+    sola la matriz de sensibilidad—, asi que concederlos amplio no reabre
+    ningun fail-open. Sembrar en cero, en cambio, deja a todo Miembro en solo
+    lectura: sin crear proyectos, sin compartir, sin gestionar sus fuentes, sin
+    marcar no relevante y sin ver consumo.
+
+    LA ASERCION ES QUE CLAVES Y PARA QUE NIVEL, NO CUANTAS FILAS
+    -------------------------------------------------------------
+    ``count(*) == 135`` no distingue "135 correctas" de "135 cualesquiera": una
+    semilla que le diera los 5 a un solo Nivel 27 veces, o que otorgara una
+    clave de administracion, daria el mismo numero. La igualdad de conjuntos
+    nombra en el diff exactamente que fila sobra o falta.
+    """
+    org_id = await _seed(owner_conn, matrix_payload)
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+
+    area_names = [str(name) for name in matrix_payload["areas"]]  # type: ignore[union-attr]
+    assert len(area_names) == _EXPECTED_AREAS
+
+    expected = {
+        (area, number, key)
+        for area in area_names
+        for number in (1, 2, 3)
+        for key in _PLATFORM_PERMISSIONS_IN_THE_DOCUMENT
+    }
+    actual = await _seeded_level_permissions(owner_conn, org_id)
+    assert actual == expected
+
+    # Mitad negativa: ningun permiso de ADMINISTRACION aterriza en un Nivel.
+    # La igualdad de arriba ya lo implica; explicito nombra el riesgo cuando
+    # falla, que es escalada de privilegios y no "sobra una fila".
+    assert not any(key == _AN_ADMIN_PERMISSION_IN_THE_DOCUMENT for _, _, key in actual)
+
+
+async def test_revoking_one_platform_permission_leaves_the_other_four(
+    owner_conn: AsyncConnection, matrix_payload: dict[str, object]
+) -> None:
+    """Control positivo del test de arriba, y no es redundante.
+
+    Una semilla que concediera TODO a TODOS satisface al anterior igual que una
+    correcta, y tampoco lo distinguiria un resolvedor que ignora las
+    concesiones y contesta los 5 siempre. Sin este, el primero no puede fallar.
+
+    Por eso la lectura pasa por ``resolve_platform_permissions``, que es la
+    funcion que produce lo que viaja en ``/me``: si el resolver dejara de mirar
+    sus argumentos, aca quedarian 5 donde el requirement pide 4.
+    """
+    from mobeats_kb.application.services.access_resolution import resolve_platform_permissions
+
+    org_id = await _seed(owner_conn, matrix_payload)
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+
+    level_id = (
+        await owner_conn.execute(
+            sa.text(
+                "SELECT al.id FROM area_levels al JOIN areas a ON a.id = al.area_id "
+                "WHERE al.org_id = :o AND a.name = :area AND al.level_number = :n"
+            ),
+            {"o": org_id, "area": _REVOCATION_SUBJECT_AREA, "n": _REVOCATION_SUBJECT_LEVEL},
+        )
+    ).scalar_one()
+
+    # El Admin destilda UNO: revocar borra la fila, no la deja en ``false``
+    # (la ausencia de fila es lo que significa "sin acceso" en este modelo).
+    removed = (
+        await owner_conn.execute(
+            sa.text(
+                "DELETE FROM platform_permission_grants "
+                "WHERE org_id = :o AND subject_level_id = :lvl AND permission_key = :key"
+            ),
+            {"o": org_id, "lvl": level_id, "key": _REVOKED_PERMISSION},
+        )
+    ).rowcount
+    assert removed == 1, "la semilla no habia concedido el permiso que se iba a revocar"
+    await owner_conn.commit()
+
+    await owner_conn.execute(
+        sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": org_id}
+    )
+    granted_keys = [
+        str(row.permission_key)
+        for row in (
+            await owner_conn.execute(
+                sa.text(
+                    "SELECT permission_key FROM platform_permission_grants "
+                    "WHERE org_id = :o AND subject_kind = 'level' AND subject_level_id = :lvl"
+                ),
+                {"o": org_id, "lvl": level_id},
+            )
+        ).fetchall()
+    ]
+    resolved = resolve_platform_permissions(granted_keys=granted_keys)
+
+    assert _REVOKED_PERMISSION not in resolved
+    assert set(resolved) == _PLATFORM_PERMISSIONS_IN_THE_DOCUMENT - {_REVOKED_PERMISSION}
+
+    # Y el Nivel 2 de la misma area sigue con los 5: destildar es por SUJETO, no
+    # por organizacion. Sin esta mitad, un DELETE sin `subject_level_id` pasaria.
+    sibling = await _seeded_level_permissions(owner_conn, org_id)
+    assert {
+        key for area, number, key in sibling if area == _REVOCATION_SUBJECT_AREA and number == 2
+    } == _PLATFORM_PERMISSIONS_IN_THE_DOCUMENT

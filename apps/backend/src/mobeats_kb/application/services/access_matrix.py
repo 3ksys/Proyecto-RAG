@@ -39,6 +39,7 @@ from typing import Any
 
 from mobeats_kb.domain.value_objects.access import (
     ADMIN_PERMISSION_KEYS,
+    PLATFORM_PERMISSION_KEYS,
     SENSITIVITY_BY_MATRIX_CODE,
     Sensitivity,
 )
@@ -125,19 +126,29 @@ def seed_statements(
     los grants. Todo con ``ON CONFLICT DO NOTHING`` sobre ids derivados, asi que
     una segunda corrida no escribe nada.
 
-    LO QUE ESTA SEMILLA NO HACE, Y LA RAZON
-    -----------------------------------------
-    No siembra permisos de plataforma para los Niveles. El requerimiento pide
-    "una configuracion default pre-cargada", pero la matriz —que es la unica
-    fuente que el cliente entrego— no trae ese eje: solo trae acceso de
-    contenido. Inventar cuales de los 5 vienen tildados seria conceder
-    capacidades que nadie pidio, que es exactamente el modo de falla que el
-    resto de este cambio existe para cerrar. Quedan en cero (fail-closed,
-    reversible) y la decision se eleva.
+    LOS 5 DE PLATAFORMA VIENEN CONCEDIDOS, Y EL DEFAULT NO SALE DE LA MATRIZ
+    --------------------------------------------------------------------------
+    La matriz —la unica fuente que el cliente entrego— no trae este eje: son 27
+    filas x 27 columnas de Area x Nivel x Sensibilidad y ninguna celda habla de
+    los 5. Aca decia que por eso quedaban en cero, "fail-closed y reversible".
+    El spec resolvio la decision al reves y este parrafo se reescribio con ella:
+    **el default es los 5 concedidos a TODO Nivel**, y el Admin los quita.
 
-    Los 6 permisos de ADMINISTRACION si se siembran, porque §6.4 los declara
-    "por default todos activados" de forma explicita y sin depender de la
-    matriz.
+    El fundamento es que ninguno de los 5 expande lo que alguien puede LEER —la
+    lectura la gobierna sola la matriz de sensibilidad—, asi que concederlos
+    amplio NO reabre el fail-open del auto-aprovisionamiento que este mismo
+    cambio cerro. Incluido ``compartir_conversaciones``, el que parece riesgoso:
+    UC-R3 lo acota a coincidencia EXACTA de Area+Nivel, o sea que el receptor ya
+    alcanzaba ese contenido por sus propios grants.
+
+    Sembrar en cero, en cambio, no es "el default seguro": deja a todo Miembro
+    en solo lectura —sin crear proyectos, sin compartir, sin gestionar sus
+    fuentes, sin marcar no relevante y sin ver consumo—, y un default que apaga
+    todo no es una configuracion, es una capability apagada.
+
+    Los 6 permisos de ADMINISTRACION se siembran aparte y solo para el sujeto
+    Admin, porque §6.4 los declara "por default todos activados" y otorgarle uno
+    a un Nivel seria una escalada de privilegios.
     """
     grants = load_matrix_grants(payload)
     area_names: Sequence[str] = [str(name) for name in payload["areas"]]
@@ -205,6 +216,28 @@ def seed_statements(
                 "sensitivity": grant.sensitivity.value,
             },
         )
+
+    # Los 5 de plataforma, a TODO Nivel de TODA area (ver el docstring). El
+    # recorrido es el producto completo y NO la lista de grants de contenido: un
+    # Nivel sin ninguna celda concedida en la matriz igual tiene que poder crear
+    # proyectos y ver su consumo, porque estos 5 no gobiernan la lectura.
+    for name in area_names:
+        for number in _LEVEL_NUMBERS:
+            for permission_key in PLATFORM_PERMISSION_KEYS:
+                yield (
+                    "INSERT INTO platform_permission_grants "
+                    "(id, org_id, subject_kind, subject_level_id, permission_key) "
+                    "VALUES (:id, :org, 'level', :level, :key) "
+                    "ON CONFLICT (id) DO NOTHING",
+                    {
+                        "id": _deterministic_id(
+                            org_id, "level-permission", name, str(number), permission_key
+                        ),
+                        "org": org_id,
+                        "level": level_ids[(name, number)],
+                        "key": permission_key,
+                    },
+                )
 
     # El Admin es un sujeto de la MISMA tabla, no un `if es_admin: ver_todo`
     # (§7.2). Sin estas filas los checkboxes de la pantalla de Admin no
