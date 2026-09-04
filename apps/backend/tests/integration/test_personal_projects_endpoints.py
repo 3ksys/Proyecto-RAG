@@ -693,3 +693,215 @@ async def test_a_conversation_cannot_be_attached_to_a_colleagues_project(
         ).status_code
         == 204
     )
+
+
+# ---------------------------------------------------------------------------
+# 6 - the destruction RADIUS of the two DELETE routes
+#     (conversation-endpoints
+#      radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva)
+# ---------------------------------------------------------------------------
+
+
+async def _seed_turns(
+    conn: AsyncConnection, *, conversation_id: str, owner_user_id: str, how_many: int
+) -> None:
+    """Seed ``how_many`` turns, base 0, on an already-seeded conversation.
+
+    Turns are what makes "destroys nothing" checkable at all: the conversation
+    row surviving while its transcript was cascaded away would be the same loss
+    from the user's side, and a test that only counted conversations could not
+    tell the two apart.
+    """
+    for turn_index in range(how_many):
+        await conn.execute(
+            sa.text(
+                "INSERT INTO conversation_messages "
+                "(id, org_id, owner_user_id, conversation_id, turn_index, question, answer) "
+                "VALUES (:id, :org, :sub, :cid, :idx, :q, :a)"
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "org": _ORG_ID,
+                "sub": owner_user_id,
+                "cid": conversation_id,
+                "idx": turn_index,
+                "q": f"pregunta {turn_index}",
+                "a": f"respuesta {turn_index}",
+            },
+        )
+
+
+async def test_detaching_a_conversation_from_a_project_destroys_nothing(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    """Spec conversation-endpoints Scenario: desagrupar no destruye nada.
+
+    ``DELETE /personal-projects/{id}/conversations/{id}`` answers a DELETE and
+    destroys NOTHING - its statement is ``UPDATE conversations SET project_id =
+    NULL``. That is why the destructive-route inventory
+    (``tests/unit/test_destructive_route_authorization.py``) declares it
+    ``destroys_rows=False`` and why it MUST NOT be made to demand a deletion
+    capability. Without this test that column is prose no assertion holds up.
+
+    Distinct from ``test_removing_conversation_from_project_keeps_it_in_history``
+    (personal-projects UC-P3), which proves the conversation is REACHABLE again
+    from the general history. This one proves nothing was DESTROYED: the row
+    survives, its three turns survive, and the only change is the null
+    ``project_id``.
+    """
+    client = client_factory(_claims(sub=_USER_A))
+    project = _create_project(client, "Desagrupar no destruye")
+
+    async with app_conn.begin():
+        conversation_id = await _seed_conversation(
+            app_conn,
+            owner_user_id=_USER_A,
+            collection_id=_TECH_COLLECTION,
+            title="Con tres turnos",
+        )
+        await _seed_turns(
+            app_conn, conversation_id=conversation_id, owner_user_id=_USER_A, how_many=3
+        )
+
+    assert (
+        client.put(
+            f"/personal-projects/{project['id']}/conversations/{conversation_id}",
+            headers=_BEARER,
+        ).status_code
+        == 204
+    )
+
+    response = client.delete(
+        f"/personal-projects/{project['id']}/conversations/{conversation_id}", headers=_BEARER
+    )
+    assert response.status_code == 204, response.text
+
+    # Read AFTER the request's transaction closed, so this observes committed
+    # state and not something the handler could still roll back.
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _USER_A}
+        )
+        rows = (
+            await app_conn.execute(
+                sa.text("SELECT project_id FROM conversations WHERE id = :cid"),
+                {"cid": conversation_id},
+            )
+        ).fetchall()
+        turns = (
+            await app_conn.execute(
+                sa.text("SELECT count(*) FROM conversation_messages WHERE conversation_id = :cid"),
+                {"cid": conversation_id},
+            )
+        ).scalar_one()
+
+    assert len(rows) == 1, (
+        "the conversation row MUST still exist - un-grouping destroys nothing, and a route "
+        "that deleted it would be a destructive route the inventory declares as non-destructive"
+    )
+    assert rows[0][0] is None, "the only change MUST be the null project_id"
+    assert turns == 3, (
+        f"all three turns MUST survive: losing the transcript is the same loss to the user as "
+        f"losing the conversation; found {turns}"
+    )
+
+    history = client.get("/conversations", headers=_BEARER)
+    assert history.status_code == 200, history.text
+    assert conversation_id in {c["id"] for c in history.json()["conversations"]}, (
+        "and it MUST be reachable in the general history of its owner"
+    )
+
+
+async def test_deleting_a_personal_project_leaves_its_conversations_intact(
+    client_factory: Any, app_conn: AsyncConnection
+) -> None:
+    """Spec conversation-endpoints Scenario: eliminar un proyecto personal no
+    destruye sus conversaciones.
+
+    ``DELETE /personal-projects/{id}`` DOES destroy a row - the grouping - and
+    the inventory declares exactly that: content is never in its radius. Two
+    conversations, not one, because a cascade that took "the last one" would
+    survive a single-conversation test.
+
+    Distinct from ``test_deleting_a_project_returns_its_conversations_to_the_history``,
+    which asserts the API half of the return-to-history guarantee with one
+    conversation and no turns.
+    """
+    client = client_factory(_claims(sub=_USER_A))
+    project = _create_project(client, "Dos adentro")
+
+    async with app_conn.begin():
+        conversation_ids = [
+            await _seed_conversation(
+                app_conn,
+                owner_user_id=_USER_A,
+                collection_id=_TECH_COLLECTION,
+                title=f"Intacta {i}",
+            )
+            for i in range(2)
+        ]
+        for conversation_id in conversation_ids:
+            await _seed_turns(
+                app_conn, conversation_id=conversation_id, owner_user_id=_USER_A, how_many=2
+            )
+
+    for conversation_id in conversation_ids:
+        assert (
+            client.put(
+                f"/personal-projects/{project['id']}/conversations/{conversation_id}",
+                headers=_BEARER,
+            ).status_code
+            == 204
+        )
+
+    response = client.delete(f"/personal-projects/{project['id']}", headers=_BEARER)
+    assert response.status_code == 204, response.text
+
+    async with app_conn.begin():
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID}
+        )
+        await app_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": _USER_A}
+        )
+        projects_left = (
+            await app_conn.execute(
+                sa.text("SELECT count(*) FROM personal_projects WHERE id = :p"),
+                {"p": project["id"]},
+            )
+        ).scalar_one()
+        survivors = (
+            await app_conn.execute(
+                sa.text(
+                    "SELECT id::text, project_id FROM conversations "
+                    "WHERE id = ANY(CAST(:ids AS uuid[]))"
+                ),
+                {"ids": conversation_ids},
+            )
+        ).fetchall()
+        turns = (
+            await app_conn.execute(
+                sa.text(
+                    "SELECT count(*) FROM conversation_messages "
+                    "WHERE conversation_id = ANY(CAST(:ids AS uuid[]))"
+                ),
+                {"ids": conversation_ids},
+            )
+        ).scalar_one()
+
+    assert projects_left == 0, "the project row MUST be gone - that IS what the route destroys"
+    assert {row[0] for row in survivors} == set(conversation_ids), (
+        f"both conversations MUST survive intact; found {survivors!r}"
+    )
+    assert all(row[1] is None for row in survivors), (
+        f"and each MUST be back in the general history, with a null project_id, by the "
+        f"database's ON DELETE SET NULL and not by anything the handler does; found {survivors!r}"
+    )
+    assert turns == 4, f"and every turn of both MUST survive; found {turns}"
+
+    history = client.get("/conversations", headers=_BEARER)
+    assert history.status_code == 200, history.text
+    assert set(conversation_ids) <= {c["id"] for c in history.json()["conversations"]}
