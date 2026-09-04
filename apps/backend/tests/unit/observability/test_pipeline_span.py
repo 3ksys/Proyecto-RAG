@@ -247,18 +247,34 @@ async def test_query_router_emits_rag_pipeline_span_with_scope_and_org(
 async def test_query_router_omits_scope_area_id_in_general_mode(
     span_exporter: Any,
 ) -> None:
-    """En General el atributo NO se emite -- y no se emite en ``None``.
+    """En General el atributo NO se emite -- y la assertion es sobre la LLAMADA.
 
-    Control del test de arriba, y la parte que
-    ``set_attribute('scope.area_id', None)`` rompe: OTel rechaza un valor
-    ``None``, asi que una implementacion que lo seteara pasaria el escenario de
-    area y reventaria en runtime. Por eso se asevera TAMBIEN que el handler
-    retorno: "la clave no esta" y "la llamada exploto antes de llegar" son
-    indistinguibles mirando solo los atributos.
+    SE ASEVERA SOBRE ``set_attribute``, NO SOBRE ``span.attributes``, Y ESA
+    ELECCION ES EL TEST
+    ---------------------------------------------------------------------------
+    El delta justificaba este escenario diciendo que una implementacion que
+    seteara el atributo en ``None`` "reventaria en runtime, porque OTel rechaza
+    un valor ``None``". **Es falso, y esta medido**: el SDK NO lanza --  loguea
+    ``Invalid type NoneType for attribute ... value`` y DESCARTA el atributo.
 
-    Mismo precedente interno que ``rag.faithfulness_score``, que ya se emite por
-    ausencia en este mismo requirement.
+    La consecuencia es la que importa: ``'scope.area_id' not in
+    span.attributes`` es verdadero con la guarda Y sin ella, asi que un test
+    escrito contra los atributos NO PUEDE FALLAR. Verificado con una mutacion
+    que quita el ``if``: el test escrito de esa forma sobrevive (7 passed).
+    Es exactamente la clase de test vacuo que este repo ya midio tres veces --
+    la asercion pasa con la implementacion correcta y con la incorrecta.
+
+    Lo unico observable es la LLAMADA, asi que eso es lo que se espia. Y el
+    defecto que atrapa es real aunque no lance: un ``None`` seteado convierte
+    cada consulta en modo General en una linea de log de error, y hace que la
+    distincion entre las dos formas legales del scope dependa de que OTel las
+    limpie por su cuenta.
+
+    La assertion sobre los atributos se conserva DEBAJO, pero como documentacion
+    de la forma observable, no como la guarda: ya se sabe que no discrimina.
     """
+    from opentelemetry.sdk.trace import Span as SdkSpan
+
     from mobeats_kb.api.routers.query import query_knowledge_base
     from mobeats_kb.domain.value_objects.scope import ConversationScope
 
@@ -273,10 +289,20 @@ async def test_query_router_omits_scope_area_id_in_general_mode(
     body = _make_query_body()
     authorized = _make_authorized(scope=ConversationScope.general())
 
+    # Envuelve el ``set_attribute`` REAL en vez de reemplazarlo: el span tiene que
+    # seguir poblandose para que las assertions de abajo signifiquen algo.
+    set_calls: list[tuple[str, Any]] = []
+    real_set_attribute = SdkSpan.set_attribute
+
+    def _recording_set_attribute(self: Any, key: str, value: Any) -> Any:
+        set_calls.append((key, value))
+        return real_set_attribute(self, key, value)
+
     with (
         patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc_mock),
         patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
         patch("mobeats_kb.api.routers.query.set_tenant_guc", new=AsyncMock()),
+        patch.object(SdkSpan, "set_attribute", _recording_set_attribute),
     ):
         response = await query_knowledge_base(
             body=body,
@@ -290,14 +316,23 @@ async def test_query_router_omits_scope_area_id_in_general_mode(
 
     assert response is not None, "el handler MUST retornar, no lanzar, en modo General"
 
+    # LA ASSERTION QUE DISCRIMINA. Sin ella este test es verde con la guarda y
+    # sin ella -- medido con una mutacion que quita el `if`.
+    assert ("scope.kind", "general") in set_calls, (
+        f"el espia tiene que estar viendo las llamadas reales; vio {set_calls!r}"
+    )
+    assert not [key for key, _ in set_calls if key == "scope.area_id"], (
+        "en General el handler MUST NO LLAMAR set_attribute('scope.area_id', ...) en "
+        "absoluto. Setearlo en None no lanza -- OTel loguea un error y descarta el "
+        f"atributo -- asi que mirar span.attributes no lo detecta; llamadas: {set_calls!r}"
+    )
+
+    # Forma observable, documentada. NO discrimina por si sola (ver el docstring).
     spans = [s for s in span_exporter.get_finished_spans() if s.name == "rag.pipeline"]
     assert len(spans) == 1
     attributes = spans[0].attributes
     assert attributes["scope.kind"] == "general"
-    assert "scope.area_id" not in attributes, (
-        "en General el atributo MUST estar AUSENTE; setearlo en None es invalido "
-        f"en OTel y hace que una ausencia parezca un valor faltante: {dict(attributes)}"
-    )
+    assert "scope.area_id" not in attributes
 
 
 # ---------------------------------------------------------------------------
