@@ -88,9 +88,13 @@ CONTRATO DE ROLLBACK — SIN PERDIDA SILENCIOSA
      apuntando a filas de una tabla que el paso 3 dropea, y el proximo
      ``upgrade`` NO PUEDE recrear la FK: falla validandola contra referencias
      colgadas. Medido — el test de reversibilidad fallo exactamente asi antes
-     de que este paso existiera. Misma clase de paso explicito que el ``DELETE``
-     de ``a4b5c6d7e8f9``, y por la misma razon: una migracion que se rompe a
-     mitad de camino es peor que una perdida declarada.
+     de que este paso existiera.
+     **Este paso NO es de la misma clase que el ``DELETE`` que ``a4b5c6d7e8f9``
+     tenia** (y que ya no tiene: se reemplazo por una negativa explicita). Lo
+     que se pierde aca es el AGRUPAMIENTO —las conversaciones sobreviven
+     enteras— mientras que aquel borraba las conversaciones mismas. Que las dos
+     cosas se citaran como precedente mutuo es lo que hizo que la premisa
+     caducada de alla se leyera como respaldada; no lo estaba.
      **Efecto colateral declarado:** ese ``UPDATE`` corre a profundidad 0, asi
      que SI dispara ``conversations_set_updated_at`` y mueve el ``updated_at``
      de las conversaciones agrupadas. Se acepta: un downgrade no es una accion
@@ -227,9 +231,8 @@ def downgrade() -> None:
     # duplicado—. Sin `IF EXISTS`: un drop que no matchea nada se ve igual que
     # uno que funciono, y aca preferimos el ruido.
     op.execute(f"ALTER TABLE conversations DROP CONSTRAINT {_FK}")
-    # PERDIDA DECLARADA, Y EXPLICITA POR LA MISMA RAZON QUE EL `DELETE` DE
-    # `a4b5c6d7e8f9`: sin esto, `conversations.project_id` queda apuntando a
-    # filas de una tabla que la linea de abajo dropea, y el proximo `upgrade`
+    # PERDIDA DECLARADA, Y EXPLICITA: sin esto, `conversations.project_id` queda
+    # apuntando a filas de una tabla que la linea de abajo dropea, y el `upgrade`
     # NO PUEDE recrear la FK — falla validandola contra referencias colgadas.
     # O sea que el ciclo downgrade->upgrade dejaria de ser reversible.
     #

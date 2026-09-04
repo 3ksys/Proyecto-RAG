@@ -74,22 +74,83 @@ Los 6 tests dedicados de ``test_rls_multitenancy.py`` se reapuntan a
 CONTRATO DE ROLLBACK
 ----------------------
 ``downgrade()`` revierte los renames y recrea ``project_roles`` vacía con su
-política y sus grants. DESTRUCTIVO Y DECLARADO en dos puntos:
+política y sus grants. Tiene UNA pérdida declarada y UNA negativa explícita:
 
-  1. Las filas de ``project_roles`` no se pueden recuperar — la tabla se dropea
-     en ``upgrade()``. Es la misma clase de pérdida declarada en
-     ``20260824_0003:158-160``.
-  2. ``conversations.collection_id`` vuelve a ``NOT NULL``, así que el
-     downgrade borra primero las conversaciones sin colección. Hoy no puede
-     haber ninguna (nada las escribe hasta PR3), pero el DELETE va explícito:
-     sin él, el ``SET NOT NULL`` fallaría a mitad de camino y dejaría el
-     downgrade sin completar, que es peor que una pérdida declarada.
+  1. **Pérdida declarada.** Las filas de ``project_roles`` no se pueden
+     recuperar — la tabla se dropea en ``upgrade()``. Es la misma clase de
+     pérdida declarada en ``20260824_0003:158-160``.
+  2. **Negativa explícita.** ``conversations.collection_id`` vuelve a
+     ``NOT NULL``, y una conversación sin colección no tiene representación en
+     el esquema viejo. El downgrade **se niega**: cuenta las filas con
+     ``collection_id IS NULL`` y, si hay alguna, levanta con un mensaje que
+     dice cuántas son y qué hacer. No borra nada.
+
+POR QUE SE NIEGA Y NO BORRA — LA PREMISA VIEJA CADUCO EN ESTE MISMO CAMBIO
+----------------------------------------------------------------------------
+Este paso ejecutaba ``DELETE FROM conversations WHERE collection_id IS NULL``,
+autorizado por una premisa que decía *"hoy no puede haber ninguna (nada las
+escribe hasta PR3)"*. **Esa premisa dejó de ser cierta en esta misma rama.**
+Desde PR3c, ``api/routers/query.py`` construye toda conversación nueva con
+``project_id=None`` SIN CONDICION —ese campo del dominio es la columna
+``collection_id``— y no existe ``POST /conversations`` por diseño (D2). O sea
+que ``collection_id IS NULL`` pasó de no matchear ninguna fila a ser el estado
+de TODAS las que el producto crea. La ruta de compartir (``share_as_copy``)
+copia el ``collection_id`` del origen, así que propaga el NULL en vez de
+acotarlo.
+
+Y el argumento que autorizaba el DELETE —*"sin él, el ``SET NOT NULL`` fallaría
+a mitad de camino y dejaría el downgrade sin completar, que es peor que una
+pérdida declarada"*— no sobrevive por DOS razones independientes, las dos
+medidas y no razonadas:
+
+  * **Su premisa de atomicidad era falsa.** ``env.py`` envuelve
+    ``run_migrations()`` en UN solo ``context.begin_transaction()`` y nunca fija
+    ``transaction_per_migration``, así que la corrida ENTERA es una transacción
+    y Alembic lo dice en su propio log (*"Will assume transactional DDL"*).
+    Un ``SET NOT NULL`` que falla no puede dejar el esquema a mitad de camino:
+    Postgres revierte la corrida completa. La disyuntiva nunca fue "perder datos
+    o quedar a medias"; era "perder datos o abortar limpio".
+    ``test_a_refused_downgrade_rolls_back_the_whole_run`` lo verifica POR
+    EJECUCION, y su sonda discriminante es ``personal_projects``: la crea la
+    ULTIMA migración de la cadena, cuyo ``downgrade()`` corre ANTES que este y
+    la dropea. Que siga existiendo después de una corrida fallida es lo único
+    que distingue una transacción por corrida de una por migración.
+  * **El DELETE causaba exactamente lo que decía evitar.**
+    ``conversation_messages`` referencia ``conversations`` por FK compuesta SIN
+    ``ON DELETE CASCADE`` (``20260820_0001:165-166``), y ``/query`` persiste el
+    primer turno en la MISMA transacción que crea la conversación. Así que el
+    DELETE nunca borró nada: levantaba ``ForeignKeyViolationError`` sobre
+    ``conversation_messages_conversation_id_org_id_owner_sub_fkey`` y abortaba
+    la corrida. Medido, no deducido. El paso que existía para que el downgrade
+    completara era el que impedía que completara.
+
+LAS OTRAS DOS SALIDAS, Y POR QUE NINGUNA SIRVE
+------------------------------------------------
+* **Seguir borrando.** No es el statu quo: hoy NO funciona. Para que borrara
+  habría que AGREGAR un ``DELETE FROM conversation_messages``, es decir ampliar
+  deliberadamente el radio de daño para volver posible la destrucción total del
+  historial y de todos sus turnos. Una vía de recuperación cuya condición de
+  éxito es "no quedó nada del usuario" no es una vía de recuperación, y no hay
+  dump del que volver.
+* **Representarlas con un centinela** (una colección "sin colección" a la que
+  apuntar). Es la *fila mentirosa* que ``ADR-040`` rechazó, y este eje ya la
+  rechazó por su cuenta: el comentario de ``query.py`` sobre este mismo campo
+  dice que elegir un valor para que el predicado cierre *"would be the 'lying
+  row' ADR-040 rejected"*. Además el centinela tendría que ser una fila REAL de
+  ``collections`` (la FK es compuesta), así que el downgrade CREARIA datos para
+  satisfacer una constraint, y el próximo ``upgrade`` no tendría forma de
+  distinguir pertenencia-centinela de pertenencia real. Convierte una negativa
+  detectable en corrupción silenciosa y permanente.
+
+Un downgrade que se niega es recuperable: el operador ve cuántas filas lo
+bloquean, decide, y reintenta. Uno que borra no admite reintento.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
+import sqlalchemy as sa
 from alembic import op
 
 # Revision identifiers, used by Alembic.
@@ -111,6 +172,13 @@ _CONSTRAINT_RENAMES: tuple[tuple[str, str], ...] = (
 
 _ACTIVITY_INDEX = "ix_conversations_owner_activity"
 _PROJECT_ACTIVITY_INDEX = "ix_conversations_project_activity"
+
+#: Marcador del mensaje de negativa. Existe para que un test pueda distinguir
+#: "esta migración se negó" de "la base tiró un error cualquiera": la version
+#: anterior de este paso TAMBIEN fallaba acá (por FK), y Alembic imprime el SQL
+#: ofensor en el traceback, así que buscar el predicado ``collection_id IS
+#: NULL`` en la salida daba verde sin que existiera ninguna guarda. Medido.
+_REFUSAL_MARKER = "REFUSING TO DOWNGRADE"
 
 
 def upgrade() -> None:
@@ -161,7 +229,47 @@ def upgrade() -> None:
     op.execute("DROP TABLE project_roles")
 
 
+def _refuse_if_any_conversation_has_no_collection() -> None:
+    """Abortar el downgrade si hay conversaciones que el esquema viejo no puede representar.
+
+    Va PRIMERO y antes de tocar nada. La corrida es atómica igual (ver el
+    docstring), así que el orden no cambia la seguridad — cambia el diagnóstico:
+    fallar antes de escribir deja un log donde la causa es lo primero que se lee.
+    """
+    orphaned = (
+        op.get_bind()
+        .execute(sa.text("SELECT count(*) FROM conversations WHERE collection_id IS NULL"))
+        .scalar_one()
+    )
+    if not orphaned:
+        return
+    # El mensaje NO trae SQL listo para pegar, y es deliberado en las dos
+    # direcciones: `ruff` marca S608 sobre un literal con forma de query aunque
+    # sea prosa, y —lo que importa más— una sentencia copiable invita a
+    # ejecutarla sin leerla, que es exactamente la decisión que esta guarda
+    # existe para forzar.
+    raise RuntimeError(
+        f"{_REFUSAL_MARKER} a4b5c6d7e8f9: {orphaned} conversation(s) have no collection "
+        "and have no representation in the pre-rename schema, where that column is "
+        "NOT NULL.\n"
+        "\n"
+        "These are the General-mode conversations that /query creates; since PR3c that "
+        "is every conversation the product writes, so this is almost certainly the whole "
+        "history, not a leftover.\n"
+        "\n"
+        "This migration will NOT delete them. Nothing has been modified — the entire "
+        "downgrade run was rolled back. To proceed, decide explicitly and then re-run:\n"
+        "  * give each of those rows a collection, or\n"
+        "  * remove them yourself, their turns first — conversation_messages has no "
+        "cascade — after taking a dump."
+    )
+
+
 def downgrade() -> None:
+    # La negativa va antes que todo. No borra, no repara y no adivina: ver
+    # "POR QUE SE NIEGA Y NO BORRA" en el docstring.
+    _refuse_if_any_conversation_has_no_collection()
+
     # ---- 4'. project_roles vuelve, VACIA (pérdida declarada) --------------- #
     op.execute(
         """
@@ -196,9 +304,10 @@ def downgrade() -> None:
 
     # ---- 2'. conversations ------------------------------------------------- #
     op.execute("ALTER TABLE conversations DROP COLUMN project_id")
-    # DESTRUCTIVO Y DECLARADO: sin colección no hay fila representable en el
-    # esquema viejo. Ver el contrato de rollback en el docstring.
-    op.execute("DELETE FROM conversations WHERE collection_id IS NULL")
+    # Sin DELETE. La guarda de arriba ya garantizó que no queda ninguna fila con
+    # `collection_id IS NULL`, así que este `SET NOT NULL` no puede fallar por
+    # esa causa — y si alguna vez falla, es señal de que la guarda dejó de
+    # cubrir el predicado, no una invitación a borrar filas.
     op.execute("ALTER TABLE conversations ALTER COLUMN collection_id SET NOT NULL")
     op.execute("ALTER TABLE conversations RENAME COLUMN collection_id TO project_id")
     op.execute(
