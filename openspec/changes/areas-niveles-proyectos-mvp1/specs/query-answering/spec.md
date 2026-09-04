@@ -69,7 +69,9 @@ El handler `POST /query` en `api/routers/query.py` MUST instanciar los adaptador
 dentro de la sesión activa y MUST invocar `set_tenant_guc(conn, claims)` ANTES de construir el use
 case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
 
-1. **Autorizar por scope con `require_scope()`** —no con `require(Action.READ)`— y **rechazar un
+1. **Autorizar por scope con `require_scope()`** —de las cuatro factories vigentes, ninguna otra
+   sirve acá: `require()` fail-cierra sin `project_id`, `require_org()` y `require_admin_subject()`
+   son admin-only— y **rechazar un
    `claims.sub` vacío ANTES de abrir la transacción** (guarda de borde de D6, especificada en
    `guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion`, capacidad
    `conversation-endpoints`; `require_scope()` la lleva igual que las otras tres factories). La

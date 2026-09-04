@@ -217,8 +217,12 @@ formaba parte del predicado de identidad.)
 
 ### Requirement: compartir-conversacion-copia-verificando-acceso-del-destinatario-a-la-collection
 
-`POST /projects/{project_id}/conversations/{conversation_id}/share` MUST autorizar con `Action.READ`
-sobre la conversación propia del llamante, y MUST recibir un `recipient_user_id`.
+`POST /projects/{project_id}/conversations/{conversation_id}/share` MUST autorizar con
+`require("compartir_conversaciones")` —el permiso de plataforma que
+`conversation-sharing-area-level §sin-permiso-de-compartir-la-accion-no-existe` ya exige— sobre la
+conversación propia del llamante, y MUST recibir un `recipient_user_id`. La conversación origen la
+acota la RLS de propietario, no el permiso: sin `compartir_conversaciones` la respuesta es 403, y
+sobre una conversación ajena es 404 (ver el escenario de abajo).
 
 **La colección que gobierna el compartir MUST leerse de la FILA ORIGEN, nunca del path.** La lectura
 que resuelve la conversación propia para compartir MUST proyectar su `collection_id` junto con `id` y
@@ -253,7 +257,9 @@ copiados preservando `turn_index` (ver
 modificarse.
 (Previously: el endpoint verificaba el acceso del destinatario contra el `project_id` del **path** y la
 copia se creaba en la colección del path; el requirement no decía de dónde salía el `collection_id` de
-la copia porque el par de identidad lo hacía coincidir por construcción.)
+la copia porque el par de identidad lo hacía coincidir por construcción; y la autorización se enunciaba
+como `Action.READ`, un enum retirado por PR2b que no tiene traducción literal — el permiso nombrado que
+lo reemplaza ya estaba exigido por `conversation-sharing-area-level` y ya está en el código.)
 
 #### Scenario: compartir a un destinatario con acceso a la collection crea la copia
 
@@ -376,13 +382,23 @@ persona**, que MUST existir además sin colección en el path:
 | Método y ruta | Auth |
 |---|---|
 | `GET /conversations` | `require_scope()`, sin permiso nombrado |
-| `GET /projects/{project_id}/conversations` | `Action.READ` |
-| `GET /projects/{project_id}/conversations/{conversation_id}` | `Action.READ` |
-| `PATCH /projects/{project_id}/conversations/{conversation_id}` | `Action.READ` |
-| `DELETE /projects/{project_id}/conversations/{conversation_id}` | `Action.READ` |
+| `GET /projects/{project_id}/conversations` | `require()`, sin permiso nombrado |
+| `GET /projects/{project_id}/conversations/{conversation_id}` | `require()`, sin permiso nombrado |
+| `PATCH /projects/{project_id}/conversations/{conversation_id}` | `require()`, sin permiso nombrado |
+| `DELETE /projects/{project_id}/conversations/{conversation_id}` | `require()`, sin permiso nombrado |
 
-La razón de `Action.READ` en las cuatro anidadas **no** es una nota de desvío por ruta: es una regla
-única, especificada en `autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones`.
+**Que las cuatro anidadas no exijan permiso nombrado NO es una nota de desvío por ruta: es una regla
+única.** El vocabulario vigente de autorización son las cuatro factories —`require(permiso)`,
+`require_org(permiso)`, `require_admin_subject()`, `require_scope(permiso opcional)`— y en las cuatro
+anidadas la demanda MUST ser `require()` **sin** permiso nombrado: la pertenencia de la colección del
+path al conjunto resuelto es la decisión de autorización completa, y la frontera del recurso es la RLS
+de propietario (`org_id` + `owner_user_id`).
+
+El argumento que sostiene la regla **sobrevive entero** y sigue siendo correcto: consultar, renombrar o
+borrar **lo propio** MUST NOT exigir un permiso de escritura ni de borrado. Un sujeto que sólo puede
+leer contenido tiene conversaciones, las nombra y las borra; gatearlas con una capacidad lo dejaría con
+conversaciones imborrables e irrenombrables. Es el mismo criterio —qué acota el radio, no qué enum se
+nombra— que fija `radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva` más abajo.
 
 La razón del anidado sigue siendo **mecánica, no estética**: `_resolve_project_id`
 (`api/dependencies/rbac.py`) resuelve el `project_id` de path o body, y un `project_id` ausente
@@ -401,7 +417,12 @@ decisión de autorización sobre una colección.
 (Previously: las rutas eran **cuatro** y todas MUST empezaban con `/projects/{project_id}/`, con el
 fundamento de que una ruta sin `project_id` en el path *"daría 403 sistemático salvo construyendo
 maquinaria RBAC nueva que consulte la base antes de autorizar"* — maquinaria que `require_scope()`
-ya provee.)
+ya provee. Además, la columna **Auth** enunciaba las cuatro anidadas como `Action.READ` y delegaba el
+fundamento a `autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones`: el enum `Action` fue
+retirado por PR2b —`grep "class Action" apps/backend/src/` devuelve cero, verificado—, así que la tabla
+mezclaba vocabulario vigente en su primera fila con vocabulario inexistente en las otras cuatro. El
+requirement delegado sigue VIVO con el enum en su propio slug y necesita su propio cambio; deja de
+citarse como fuente del fundamento, que queda enunciado arriba en términos vigentes.)
 
 El router MUST cablearse con `include_router` en `api/main.py`. El guardrail de `project_id` opcional
 MUST seguir en verde sin modificarse, y el guardrail generalizado —todo endpoint protegido usa
