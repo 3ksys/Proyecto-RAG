@@ -100,9 +100,16 @@ de datos que la API ya devolvió, sin fabricarlos ni adivinarlos. Concretamente:
    una pantalla que omite sin decirlo es peor que una ausente.
 
 La UI MUST NOT derivar el proyecto de una conversación del "proyecto activo" del cliente. Es el
-mismo defecto de fila mentirosa que ya se rechazó para la etiqueta de área
-(`chat-query §sidebar-area-label-requires-a-contract-that-today-does-not-exist`): un valor de
-contexto del cliente presentado como si fuera un dato de la fila.
+mismo defecto de fila mentirosa que la etiqueta de área también rechaza
+(`chat-query §sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`): un valor de contexto
+del cliente presentado como si fuera un dato de la fila.
+
+**El nombre del proyecto SÍ se resuelve en el cliente, y no es una excepción a lo anterior.** Lo que
+se prohíbe es tomar el *proyecto activo* como si fuera el de la fila; resolver el **nombre** del
+`project_id` que la fila trae contra el catálogo de proyectos personales es otra cosa. Ese catálogo
+es completo **por construcción** —los proyectos personales son del propio solicitante— así que no
+puede quedar corto ni exige un permiso que un Miembro no tenga. Es la asimetría con `area_name`, que
+viaja resuelto desde el servidor porque su catálogo (`GET /areas`) es de Admin.
 
 **Un MUST sin este requirement es un MUST inconstruible.** Antes de este cambio la proyección del
 listado tenía exactamente cuatro campos y el único filtro era por colección —otro eje—, de modo que

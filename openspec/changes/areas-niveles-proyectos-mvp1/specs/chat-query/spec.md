@@ -145,8 +145,9 @@ requirement de 13 escenarios— es real y se paga; un delta parcial sobre él se
   `/query`**, así que no entra en este delta — pero es una brecha real de PR2b, sin delta que la
   cubra, y se reporta al orquestador.
 - **La etiqueta de área por fila** que Figma pide: ver el requirement
-  `sidebar-area-label-requires-a-contract-that-today-does-not-exist`, que fija lo único fijable hoy
-  —que no se fabrique— y nombra el cambio de contrato que falta.
+  `sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`, que fija su regla de render
+  —`General` para el modo General, el `area_name` de la fila para un área— ahora que la proyección
+  del listado transporta el eje de scope.
 
 ---
 
@@ -694,7 +695,8 @@ clave más angosta que el prefijo puede cubrir el caso que la motiva.)
 ### Requirement: types-api-includes-conversation-and-query-identity-fields (agregado por `figma-conversation-domain`)
 
 `types/api.ts` MUST definir (a mano, sin generación desde OpenAPI, per AD-B6-5) las interfaces
-`Conversation` (`id`, `title`, `updated_at`, `message_count`, `project_id: string | null`),
+`Conversation` (`id`, `title`, `updated_at`, `message_count`, `project_id: string | null`,
+`scope_kind: "area" | "general"`, `area_id: string | null`, `area_name: string | null`),
 `ConversationDetail` (`id`, `title`, `updated_at`, `turns: ConversationTurn[]`), y `ConversationTurn`
 (`id`, `turn_index`, `question`, `answer: string | null`, `confidence: number | null`,
 `retrieval_agreement: number | null`, `sources: QuerySource[]`, `usage`, `created_at`).
@@ -707,8 +709,17 @@ siempre, con `null` para una conversación no agrupada
 (`conversation-endpoints §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad`).
 Tipar el campo como opcional haría indistinguibles "no agrupada" de "el servidor no lo mandó", y esa
 es exactamente la distinción sobre la que UC-P3 decide si ofrece la acción de quitar.
-(Previously: `Conversation` se declaraba con cuatro campos —`id`, `title`, `updated_at`,
-`message_count`— espejando la proyección angosta de cuatro que el backend tenía antes de este cambio.)
+
+**`area_id` y `area_name` MUST ser `string | null` por la misma razón, y `scope_kind` MUST ser la
+unión `"area" | "general"`, no `string`.** El backend emite las tres claves siempre, con `null` en
+modo General (`conversation-endpoints §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad`).
+Declarar `area_name` opcional volvería indistinguible "esta conversación no tiene área" de "el
+servidor no mandó el campo", y la etiqueta de la fila se decide precisamente sobre esa distinción.
+Y tipar `scope_kind` como `string` dejaría pasar cualquier literal: la unión cerrada es lo que hace
+que el `switch` de la etiqueta sea exhaustivo en compilación.
+(Previously: `Conversation` se declaraba con cinco campos —`id`, `title`, `updated_at`,
+`message_count`, `project_id`— espejando la proyección angosta de cinco que el backend tenía antes
+de este cambio, sin ningún campo del eje de scope. Antes de eso eran cuatro, sin `project_id`.)
 
 #### Scenario: ConversationTurn tipa los dos campos de confianza y el answer nullable
 
@@ -726,6 +737,18 @@ es exactamente la distinción sobre la que UC-P3 decide si ofrece la acción de 
   literal con `project_id: null` y otro con `project_id: "p-1"` compilan sin error
 - _Verificación:_ `tsc --noEmit` sobre `types/api.test-types.ts` (`@ts-expect-error Conversation must
   carry project_id`)
+
+#### Scenario: `Conversation` exige el eje de scope y cierra `scope_kind`
+
+- GIVEN literales de `Conversation` en `types/api.test-types.ts`: uno **sin** `area_name`, uno con
+  `scope_kind: "todas"` y uno con `area_name: undefined`
+- WHEN `tsc --noEmit` corre
+- THEN los tres `@ts-expect-error` **se cumplen** (propiedad requerida ausente, literal fuera de la
+  unión, y `undefined` no asignable a `string | null`)
+- AND un literal con `scope_kind: "general"`, `area_id: null`, `area_name: null` y otro con
+  `scope_kind: "area"`, `area_id: "a-1"`, `area_name: "Tecnología"` compilan sin error
+- _Verificación:_ `tsc --noEmit` sobre `types/api.test-types.ts` (`@ts-expect-error Conversation must
+  carry the scope axis`)
 
 #### Scenario: el fixture del contrato transporta el agrupador
 
@@ -787,54 +810,98 @@ conversación nueva aparece" exactamente igual que el correcto.
 
 ---
 
-### Requirement: sidebar-area-label-requires-a-contract-that-today-does-not-exist
+### Requirement: sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve
 
-Figma V2 (`docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md:610`) pide **una
-etiqueta de área por fila** en el historial del sidebar, con `Todas` como opción que cruza todas.
+Figma V2 (`docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md:610`, frames
+`943:23176` y `2395:20846`) pide **una etiqueta de área por fila**, en **dos** pantallas: el historial
+del sidebar (sección CONSULTAS) y el detalle de proyecto. `ConversationListItem` MUST renderizarla.
 
-**El payload de hoy no alcanza, y la carencia es cerrada, no accidental.** El delta de
-`conversation-endpoints` fija que cada elemento del listado tiene *"exactamente `id`, `title`,
-`updated_at`, `message_count` y `project_id`"*, y `types-api-includes-conversation-and-query-identity-fields`
-declara la misma forma. No hay `collection_id`, ni `scope_kind`, ni nombre de área.
+**La etiqueta MUST derivarse de los campos de la propia fila.** `Conversation` ahora transporta
+`scope_kind`, `area_id` y `area_name`
+(`§types-api-includes-conversation-and-query-identity-fields`,
+`conversation-endpoints §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad`), así
+que la regla es total y no necesita ninguna resolución externa:
 
-**El `project_id` que este cambio agrega NO habilita la etiqueta, y leerlo así es exactamente el
-error que este requirement existe para impedir.** El proyecto personal es un agrupador del usuario;
-el área es un eje de acceso al contenido. Son ejes distintos, una conversación puede estar agrupada
-sin área y un proyecto puede cruzar áreas
-(`personal-projects §el-proyecto-es-estrictamente-personal-y-no-compartible`). Derivar una etiqueta
-de área del `project_id` sería fabricar el dato por otro camino: MUST NOT hacerse.
+| `scope_kind` | Etiqueta |
+|---|---|
+| `"general"` | el literal **`General`** |
+| `"area"` | el `area_name` de la fila, tal cual viene |
 
-Hasta que el contrato transporte ese dato, `ConversationListItem` MUST NOT renderizar ninguna
-etiqueta de área. En particular MUST NOT derivarla del proyecto activo del cliente (sería la fila
-mentirosa que Addendum 2 rechaza), MUST NOT inferirla de un valor por defecto, y MUST NOT emitir una
-request por fila para averiguarla.
+**`General` MUST ser la etiqueta del modo General, y `Todas` MUST NOT usarse.** El frame de Figma
+rotula esa fila `Todas`, y **el frame está desactualizado**: §6.2 del documento de requerimientos
+resolvió la contradicción fijando que el modo se llama **General**. Se deja escrito acá porque el
+diseño dice lo contrario y quien lo mire después va a copiar el frame.
 
-Habilitarla exige un cambio de contrato en `conversation-endpoints` —ampliar la proyección angosta
-con el eje de scope y el nombre del área, `null` para modo General— y ese cambio **no está en este
-delta**. Es un requirement de contrato, no de UI.
+**Cero requests para rotular.** El nombre del área ya viene resuelto en el payload del listado, así
+que la etiqueta MUST NOT costar ninguna petición: ni una por fila, ni una por pantalla. El cliente
+MUST NOT intentar resolver `area_id` contra `GET /areas` — está gateado contra un permiso de Admin
+(`api-endpoints §get-areas-catalogo-asignable-con-niveles-y-subareas`) y el sidebar lo usa todo
+usuario, así que ese camino da 403 para un Miembro.
 
-#### Scenario: ninguna fila renderiza una etiqueta de área fabricada
+**El `project_id` sigue sin ser el eje del área.** El proyecto personal es un agrupador del usuario;
+el área es un eje de acceso al contenido. Una conversación puede estar agrupada sin área y un
+proyecto puede cruzar áreas
+(`personal-projects §el-proyecto-es-estrictamente-personal-y-no-compartible`). La etiqueta de área
+MUST NOT derivarse del `project_id`, MUST NOT derivarse del proyecto activo del cliente (sería la
+fila mentirosa que Addendum 2 rechaza) y MUST NOT caer a un valor por defecto cuando `area_name` es
+`null`: con `scope_kind == "general"` la respuesta correcta es `General`, no el nombre de un área.
 
-- GIVEN una fila renderizada con un `Conversation` del contrato vigente —incluido su `project_id`— y
-  un proyecto activo en el store
+**El nombre del proyecto es una etiqueta SEPARADA, y sí se resuelve en el cliente.** La fila del
+sidebar muestra `área · 📁 proyecto`. El nombre del proyecto MUST resolverse contra el catálogo de
+proyectos personales que el cliente ya carga —completo **por construcción**, porque los proyectos
+personales son del propio usuario—, indexado por el `project_id` de la fila. MUST NOT mostrarse el
+nombre del proyecto **en lugar** de la etiqueta de área.
+(Previously: este requirement se llamaba
+`sidebar-area-label-requires-a-contract-that-today-does-not-exist` y prohibía renderizar cualquier
+etiqueta de área, porque la proyección del listado no transportaba el eje de scope. El contrato ya
+lo transporta, así que la prohibición se reemplaza por la regla de render; los dos MUST NOT que
+siguen vigentes —no derivar del `project_id`/proyecto activo, y no pedir por fila— se conservan.)
+
+#### Scenario: una fila de área muestra su area_name
+
+- GIVEN una fila con `scope_kind: "area"` y `area_name: "Service Delivery Management"`
 - WHEN la fila renderiza
-- THEN no aparece ningún texto de nombre de área ni la etiqueta `Todas` en la fila
-- _Verificación vitest:_ `test_conversation_list_item_renders_no_area_label_without_contract_support`
+- THEN aparece el texto `Service Delivery Management`
+- _Verificación vitest:_ `test_conversation_list_item_renders_the_area_name_from_the_row`
 
-#### Scenario: una fila agrupada tampoco fabrica la etiqueta desde su project_id
+#### Scenario: una fila General muestra `General`, nunca `Todas`
 
-Control del párrafo nuevo: el escenario de arriba usa una fila cualquiera, así que una implementación
-que derive la etiqueta **sólo cuando hay `project_id`** lo pasa igual que la correcta.
-
-- GIVEN una fila cuyo `Conversation` trae `project_id` poblado y un proyecto con nombre conocido en la
-  caché del cliente
+- GIVEN una fila con `scope_kind: "general"`, `area_id: null` y `area_name: null`
 - WHEN la fila renderiza
-- THEN sigue sin aparecer ningún nombre de área ni el nombre del proyecto como etiqueta de área
+- THEN aparece el texto `General`
+- AND **no** aparece el texto `Todas`
+- AND no aparece ningún nombre de área ni una etiqueta vacía
+- _Verificación vitest:_ `test_conversation_list_item_labels_general_scope_as_general_not_todas`
+
+#### Scenario: la etiqueta no se fabrica desde el project_id ni desde el proyecto activo
+
+Control negativo de la regla: una implementación que rotule con el proyecto pasa los dos escenarios
+de arriba en cuanto el `area_name` coincida, así que hace falta una fila donde los dos ejes difieran.
+
+- GIVEN una fila con `scope_kind: "general"`, `project_id: "p-1"`, un proyecto `p-1` llamado `Arcor`
+  en la caché del cliente, y un proyecto activo distinto en el store
+- WHEN la fila renderiza
+- THEN la etiqueta de área es `General`
+- AND `Arcor` aparece **sólo** como etiqueta de proyecto, nunca como etiqueta de área
+- AND el nombre del proyecto activo no aparece en la fila
 - _Verificación vitest:_ `test_conversation_list_item_does_not_derive_an_area_label_from_project_id`
+  — test EXISTENTE, **cuerpo modificado** (antes afirmaba que no había etiqueta alguna; ahora afirma
+  que la etiqueta es `General` y que el proyecto no la suplanta)
 
 #### Scenario: el historial no dispara una request por fila
 
-- GIVEN un historial resuelto con veinte conversaciones
+- GIVEN un historial resuelto con veinte conversaciones, con áreas distintas entre ellas
 - WHEN el sidebar renderiza
 - THEN `apiClient` fue llamado una sola vez para el historial, y ninguna vez por fila
 - _Verificación vitest:_ `test_sidebar_history_does_not_fetch_per_row`
+
+#### Scenario: y las veinte filas están rotuladas
+
+Control positivo del anterior, y **es la mitad que hace falta**: una pantalla que no pide nada
+satisface "ninguna request por fila" trivialmente, incluida una que no renderice ninguna etiqueta.
+
+- GIVEN el mismo historial de veinte conversaciones con áreas distintas
+- WHEN el sidebar renderiza
+- THEN las veinte filas muestran una etiqueta no vacía
+- AND cada etiqueta es el `area_name` de su propia fila, o `General` si su `scope_kind` lo es
+- _Verificación vitest:_ `test_sidebar_history_labels_every_row_from_its_own_payload` — **a crear**

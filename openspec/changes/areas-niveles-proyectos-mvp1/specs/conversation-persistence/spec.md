@@ -161,10 +161,32 @@ forma exacta que tenía el bug de pérdida de datos— puede volver sin que nada
 
 Las lecturas del puerto MUST devolver **dataclasses frozen angostas de proyección**, nunca la
 entidad. Aplicado a una conversación, la proyección de listado MUST exponer exactamente `id`,
-`title`, `updated_at`, `message_count` y `project_id` —el agrupador personal, **nullable**—, y MUST
-NOT exponer `owner_user_id` (el identificador de usuario de la KB; publicarlo en un listado no tiene
-necesidad de producto), `org_id`, ni `question`/`answer`. La proyección de detalle MUST exponer el
-turno y MUST NOT exponer `owner_user_id` ni `org_id` tampoco.
+`title`, `updated_at`, `message_count`, `project_id` —el agrupador personal, **nullable**—,
+`scope_kind`, `area_id` y `area_name` —los tres del eje de scope, los dos últimos **nullables**—, y
+MUST NOT exponer `owner_user_id` (el identificador de usuario de la KB; publicarlo en un listado no
+tiene necesidad de producto), `org_id`, ni `question`/`answer`. La proyección de detalle MUST exponer
+el turno y MUST NOT exponer `owner_user_id` ni `org_id` tampoco.
+
+**Por qué el eje de scope entra, y por qué el `area_name` se resuelve en la LECTURA.** El historial
+del sidebar y el detalle de proyecto muestran el área de **cada fila** (Figma `2395:20846`), y hasta
+este cambio la proyección no transportaba con qué construirla. Los tres campos salen de la propia
+fila más **un `LEFT JOIN` contra `areas`** en la consulta del listado: `scope_kind` y `area_id` son
+columnas de `conversations` (`§las-conversaciones-declaran-su-scope-con-la-forma-atada`), y
+`area_name` es el `name` del área unida.
+
+**Resolver el nombre en el join NO es denormalizar.** Denormalizar sería *persistir* el nombre en la
+fila de la conversación, y eso sí dejaría nombres rancios tras un rename. Un join se evalúa en cada
+lectura: renombrar un área se ve en el fetch siguiente, sin backfill ni invalidación. La alternativa
+—que el cliente resuelva el nombre contra un catálogo— **no es construible**: el único catálogo de
+Áreas es `GET /areas`, que `api-endpoints §get-areas-catalogo-asignable-con-niveles-y-subareas`
+gatea contra `asignar_area_subarea_nivel` (permiso de Admin) con la razón escrita —*"la lista de
+Áreas y Sub-áreas de una organización es su organigrama"*—, y el sidebar lo usa **todo** usuario.
+
+**El JOIN MUST ser `LEFT`, y esto es normativo, no una preferencia de implementación.** Una
+conversación en modo General no nombra área (`area_id IS NULL`), así que un `INNER JOIN` la
+**haría desaparecer del historial**: la fila no se rompe ni avisa, simplemente no viaja. Es omisión
+silenciosa —la misma clase de defecto que el techo de `limit` con filtrado en cliente— y el escenario
+de abajo la cierra.
 
 **Por qué `project_id` entra y `owner_user_id` sigue afuera — el criterio es el mismo, no una
 excepción.** Lo que la exclusión protege es identidad ajena y transcripción, no "campos de más". El
@@ -181,19 +203,48 @@ general de su dueño, **con `project_id` nulo**"*. Ese `THEN` es hoy inverificab
 transporta el campo que la aserción lee. Es la clase de defecto que este repo ya registró con el
 orden `created_at DESC` —un dato que el cliente no puede reconstruir porque no viaja— y cerrarla acá
 es lo que evita el MUST colgado.
-(Previamente: la proyección de listado exponía **exactamente cuatro** campos —`id`, `title`,
-`updated_at`, `message_count`— y no transportaba ningún eje de agrupamiento. Antes de eso, la columna
-excluida se llamaba `owner_sub`; tras D9 guarda el id de usuario de la KB — el nombre y la razón de
-exclusión cambiaron, la exclusión en sí no.)
+(Previamente: la proyección de listado exponía **exactamente cinco** campos —`id`, `title`,
+`updated_at`, `message_count`, `project_id`— y transportaba el agrupador personal pero **ningún eje
+de scope**, de modo que la etiqueta de área por fila que Figma pide no era construible. Antes de eso
+eran cuatro, sin ningún agrupador. Y antes, la columna excluida se llamaba `owner_sub`; tras D9
+guarda el id de usuario de la KB — el nombre y la razón de exclusión cambiaron, la exclusión en sí
+no.)
 
-#### Scenario: la proyección de listado expone exactamente cinco campos
+#### Scenario: la proyección de listado expone exactamente ocho campos
 
 - **GIVEN** la dataclass de proyección de listado del puerto
 - **WHEN** se enumeran sus campos
-- **THEN** el conjunto es exactamente `{id, title, updated_at, message_count, project_id}`
+- **THEN** el conjunto es exactamente
+  `{id, title, updated_at, message_count, project_id, scope_kind, area_id, area_name}`
 - **AND** no incluye `collection_id`
-- _Verificación pytest:_ `test_conversation_list_item_exposes_exactly_the_five_projection_fields` —
-  **reapuntado** desde `test_conversation_list_item_exposes_only_id_title_updated_at_message_count`
+- _Verificación pytest:_ `test_conversation_list_item_exposes_exactly_the_eight_projection_fields` —
+  **reapuntado** desde `test_conversation_list_item_exposes_exactly_the_five_projection_fields`
+
+#### Scenario: una conversación General aparece en el listado, con area_name nulo
+
+Control del `LEFT`: es el único escenario que un `INNER JOIN` **no** puede pasar, y su modo de falla
+es que la fila no aparezca — no que aparezca mal.
+
+- **GIVEN** dos conversaciones del mismo dueño, una con `scope_kind = 'area'` sobre un área con
+  nombre y otra con `scope_kind = 'general'` y `area_id IS NULL`
+- **WHEN** se lee el listado del puerto
+- **THEN** vienen **las dos** filas
+- **AND** la de área trae `area_id` poblado y `area_name` con el nombre real del área
+- **AND** la General trae `scope_kind == 'general'`, `area_id is None` y `area_name is None`
+- _Verificación pytest:_ `test_list_projection_keeps_general_conversations_with_a_null_area_name` —
+  **a crear** (integración, Postgres real)
+
+#### Scenario: renombrar un área se ve en la lectura siguiente, sin backfill
+
+Control positivo de que el nombre se resuelve en el join y no está persistido en la fila: una
+implementación que copie el nombre al crear la conversación pasa el escenario de arriba idéntico.
+
+- **GIVEN** una conversación con `scope_kind = 'area'` cuyo área se llama `Tecnología`
+- **WHEN** se renombra el área a `Tecnología y Datos` y se vuelve a leer el listado
+- **THEN** la misma fila trae `area_name == 'Tecnología y Datos'`
+- **AND** no se ejecutó ninguna escritura sobre `conversations`
+- _Verificación pytest:_ `test_list_projection_area_name_follows_the_area_rename_without_backfill` —
+  **a crear** (integración, Postgres real)
 
 #### Scenario: project_id es nullable y refleja la fila, no un default
 

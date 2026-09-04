@@ -15,8 +15,8 @@ Este delta toca **un solo** requirement, y sólo en lo que respecta al origen de
 estado previo. La variante de sidebar, el layout, el truncado, el estado selected y los tokens de
 contraste quedan **exactamente** como están: este delta no introduce ningún token nuevo ni ningún
 caso de contraste nuevo. La etiqueta de área por fila que Figma pide está gobernada por
-`sidebar-area-label-requires-a-contract-that-today-does-not-exist` (`chat-query`), que la bloquea
-hasta que el contrato la transporte.
+`sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve` (`chat-query`), que fija su regla de
+render ahora que la proyección del listado transporta el eje de scope.
 
 ---
 

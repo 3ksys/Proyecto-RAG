@@ -473,9 +473,29 @@ admin— y 403 para todos los demás.
 
 `GET /conversations` MUST devolver HTTP 200 con la proyección angosta de la capacidad
 `conversation-persistence`: cada elemento con exactamente `id`, `title`, `updated_at`,
-`message_count` y `project_id` —el agrupador personal, `null` cuando la conversación no está
-agrupada—, ordenados por `updated_at DESC` — y el orden lo mantiene la base, no el cliente. El mismo
+`message_count`, `project_id` —el agrupador personal, `null` cuando la conversación no está
+agrupada—, `scope_kind`, `area_id` y `area_name` —el eje de scope; los dos últimos `null` en modo
+General—, ordenados por `updated_at DESC` — y el orden lo mantiene la base, no el cliente. El mismo
 esquema es el cuerpo del renombrado (`PATCH`), que devuelve esa misma proyección.
+
+**El eje de scope viaja porque la pantalla lo muestra por fila, y sin él no es construible.** El
+historial del sidebar y el detalle de proyecto rotulan **cada** conversación con su área (Figma
+`2395:20846`). `area_name` MUST resolverse del lado del servidor, en la misma consulta, con el
+`LEFT JOIN` que fija `conversation-persistence`: el cliente **no puede** resolverlo contra un
+catálogo, porque el único que existe (`GET /areas`) está gateado contra un permiso de Admin
+(`api-endpoints §get-areas-catalogo-asignable-con-niveles-y-subareas`) y el sidebar lo usa todo
+usuario. Resolverlo acá cuesta **cero** requests extra: la etiqueta llega en la misma respuesta que
+la fila.
+
+**`area_name` MUST estar presente siempre, con `null` en modo General.** MUST NOT omitirse ni venir
+ausente: un campo ausente hace indistinguible "no tiene área" de "el servidor no lo mandó", que es
+el mismo criterio por el que `project_id` es `null` explícito y no opcional.
+
+**El nombre del PROYECTO no viaja, y es deliberado.** La fila lleva `project_id` y el cliente
+resuelve su nombre contra el catálogo que ya carga: los proyectos personales son del propio
+solicitante, así que ese catálogo es completo **por construcción** y no necesita un permiso que un
+Miembro no tenga. Es la asimetría con `area_name`, y la razón es la alcanzabilidad del catálogo, no
+una preferencia de estilo.
 
 El parámetro `limit` MUST tener default y **máximo duro**, siguiendo el precedente `top_k`
 (`gt=0, le=100`): fuera de rango MUST responder 422 en `application/problem+json`. No hay techo de
@@ -525,7 +545,9 @@ obligatorio y particionaba el resultado —*"dos proyectos ⇒ dos listas disjun
 conversación con `collection_id IS NULL` no aparecía en ningún listado de ninguna colección; el
 requirement autorizaba con `Action.READ` sobre la colección del path. Además, cada elemento llevaba
 **exactamente cuatro** campos y el único filtro aceptado era el de colección, de modo que ni el
-agrupamiento de una fila ni el detalle de un proyecto personal eran descubribles por el cliente.)
+agrupamiento de una fila ni el detalle de un proyecto personal eran descubribles por el cliente.
+Luego pasó a **cinco**, con `project_id`, pero seguía sin transportar el eje de scope, así que la
+etiqueta de área por fila no era construible desde el payload.)
 
 #### Scenario: listado devuelve la proyección angosta ordenada por actividad
 
@@ -533,10 +555,33 @@ agrupamiento de una fila ni el detalle de un proyecto personal eran descubribles
 - **WHEN** `GET /conversations`
 - **THEN** HTTP 200
 - **AND** cada elemento tiene exactamente las claves `id`, `title`, `updated_at`, `message_count`,
-  `project_id`
+  `project_id`, `scope_kind`, `area_id`, `area_name`
 - **AND** el orden es `updated_at` descendente
 - _Verificación pytest:_ `test_list_conversations_returns_narrow_projection_ordered_by_updated_at_desc`
-  — test EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva, quinta clave)
+  — test EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva, ocho claves)
+
+#### Scenario: area_name viaja resuelto y la fila General lo trae null sin desaparecer
+
+Sin esta pareja, la enumeración de claves de arriba la pasa igual un `area_name` cableado a `null`
+—y también la pasa una respuesta a la que le **falta** la fila General, porque el escenario no cuenta
+filas.
+
+- **GIVEN** dos conversaciones propias, una sobre el área `Tecnología` y otra en modo General
+- **WHEN** `GET /conversations`
+- **THEN** la respuesta trae **dos** elementos
+- **AND** el de área trae `scope_kind == "area"`, su `area_id` y `area_name == "Tecnología"`
+- **AND** el General trae `scope_kind == "general"`, `area_id: null` y `area_name: null` —la clave
+  **presente**, no ausente
+- _Verificación pytest:_ `test_list_conversations_resolves_area_name_and_keeps_general_rows_with_null`
+  — **a crear** (integración, Postgres real)
+
+#### Scenario: el JSON declara area_name incluso cuando es null
+
+- **GIVEN** una conversación propia en modo General
+- **WHEN** `GET /conversations` y se inspeccionan las claves del elemento en el JSON crudo
+- **THEN** `"area_name"` y `"area_id"` están entre las claves presentes, con valor `null`
+- _Verificación pytest:_ `test_list_conversations_emits_area_keys_as_explicit_null_not_omitted` —
+  **a crear**
 
 #### Scenario: project_id viaja por fila y distingue agrupada de no agrupada
 
