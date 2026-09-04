@@ -838,11 +838,103 @@ del conjunto vacío, el scope irresoluble, el scope persistido, el listado por p
 mutación**. La mutación se corre al final contra el código que se embarca, y no hay código
 embarcado.
 
-- [ ] **B (3.4)** `test_query_on_unauthorized_area_is_forbidden` + el guardrail. El guardrail YA se
-      puede escribir y está escrito (en el stash): `POST /query` es su primer call site, así que
-      dejó de ser verde por vacuidad. Queda bloqueado con C.
-- [ ] **C (3.5)** Modo General persistido. **BLOQUEADA** por los dos MUSTs de arriba.
-- [ ] **C.1** El listado por persona: escrito y verde a nivel unit; **falta la verificación
-      end-to-end** contra Postgres, que es la única que prueba que una fila con
-      `collection_id IS NULL` efectivamente aparece. A nivel repositorio está resuelto; a nivel
-      producto todavía no está probado.
+> **DESBLOQUEADAS Y CERRADAS** con los cuatro deltas (`8fa2c41`, `6972b01`). Commits:
+> `a6e7a19` (implementación + span), `cd8afcc` (integración + historial por persona),
+> `af5f3c0` (la cita colgada del área sin acceso), `88c38ef` (el mutante de General).
+
+- [x] **B (3.4)** `test_query_on_unauthorized_area_is_forbidden` + el guardrail. El guardrail dejó
+      de ser verde por vacuidad: `POST /query` es su primer call site. El test nuevo fija lo que
+      ningún otro decía — la diferencia entre **403 y un 200 vacío**: un resultado vacío afirma algo
+      sobre el ÁREA, el 403 afirma algo sobre el LLAMANTE, y contestar vacío volvería
+      indistinguible un área sin concesión de una concedida que no clasifica ninguna carpeta.
+- [x] **C (3.5)** Modo General persistido. `require_scope()` es el paso 1, el `SELECT 1` salió, y el
+      span deja de emitir `project.id` para emitir `scope.kind`/`scope.area_id`.
+- [x] **C.1** El listado por persona, **verificado end-to-end contra Postgres**: una fila con
+      `collection_id IS NULL` aparece de verdad en `GET /conversations` por HTTP, y NO aparece en el
+      listado filtrado por colección — ese control negativo es la mitad que importa, porque sin él
+      una implementación que ignore el filtro pasa la mitad positiva. Más el superconjunto
+      **estricto** y la igualdad byte a byte entre la ruta anidada y el listado por persona filtrado.
+
+### Verificación de la tanda final (B + C)
+
+| Gate | Resultado |
+|---|---|
+| `ruff check` | All checks passed |
+| `ruff format --check` | 363 files already formatted |
+| `mypy src` (re-corrido DESPUÉS de formatear) | Success, 169 files |
+| `lint-imports` | Contracts: 3 kept, 0 broken |
+| unit (sin memoria) | **1570 passed** |
+| unit (memoria) | **16 passed** (27,5 min) |
+| integración, `KB_REQUIRE_INTEGRATION=1` | **537 passed, 1 skipped** |
+
+El único `skipped` es un `@pytest.mark.skip` declarado y permanente
+(`test_e2e_auto_instrumentation.py:495`: no existe auto-instrumentor de OTel para `opensearch-py`
+en PyPI). NO es un salteo por Docker: con `KB_REQUIRE_INTEGRATION=1` ése habría sido un fallo.
+
+**Los 27 fallos de integración que la tanda anterior no vio.** Declaró "verde en unit + gates" y
+corrió cero integración. Los 27: **18** por `Conversation.__init__` sin `scope` (el campo pasó a
+obligatorio a propósito — General es un VALOR, nunca una ausencia, así que no lleva default), **7**
+del eje de `/query`, **1** preexistente y ajeno (ver abajo), y **1** del listado que no puede ver una
+fila General — que es exactamente el defecto que esta unidad existe para cerrar.
+
+### Ronda de mutación — 5 mutantes, 5 muertos, uno de ellos con hallazgo
+
+Corrida AL FINAL contra el código que se embarca. Backup re-tomado inmediatamente antes de cada
+ronda, hash verificado antes de mutar y después de revertir, revert por `cp` y **jamás**
+`git checkout --`. Cada mutante deja el archivo parseable (se `compile()` antes de correr) y se
+exige **exit code 1**: pytest sale **2** en error de colección, y una mutación que muere de sintaxis
+no prueba nada.
+
+| # | Mutante | Exit | Resultado |
+|---|---|---|---|
+| M1 | El rechazo del área ausente sale de `authorize_scope()` | **1** | KILLED — 3 tests |
+| M2 | `in` → `if not ...get(area)` (colapsa **ausente** con **vacío**) | **1** | KILLED — muere SÓLO el del conjunto vacío, que es la discriminación buscada |
+| M3 | El filtro del listado vuelve a ser incondicional | **1** | KILLED — 2 tests, incluido el de la conversación General |
+| M4 | La ruta anidada deja de ligar su colección (implementación aparte) | **1** | KILLED — 2 tests |
+| M5 | `scope.area_id` se emite incondicionalmente (o sea `None` en General) | **0 → 1** | **SOBREVIVIÓ primero**; ver abajo |
+
+**M5 es el hallazgo, y contradice al delta.** `custom-spans-llm-rag` justifica el escenario diciendo
+que setear el atributo en `None` *"reventaría en runtime, porque OTel rechaza un valor `None`"*.
+**Es falso, y está medido ejecutándolo**: el SDK NO lanza — loguea `Invalid type NoneType for
+attribute ... value` y DESCARTA el atributo. Entonces `'scope.area_id' not in span.attributes` es
+verdadero con la guarda Y sin ella, y el test que el delta especifica **no puede fallar**: la misma
+forma de test vacuo que este repo ya midió tres veces.
+
+Se reescribió para aseverar sobre la **LLAMADA** (espía sobre `set_attribute`) en vez de sobre los
+atributos resultantes. Con eso el mutante muere (1 failed / 6 passed). El defecto sigue siendo real
+aunque no lance: un `None` seteado convierte cada consulta en modo General en una línea de log de
+error. **La prosa del delta necesita corrección en su propio cambio** — el escenario es correcto, su
+razón no.
+
+### Lo que se retiró, y por qué no deja nada colgado
+
+Dos tests murieron con la sonda que verificaban (`SELECT 1 FROM collections`):
+`test_post_query_with_project_id_from_a_different_org_returns_403_and_writes_nothing` y
+`test_query_with_nonexistent_project_id_returns_403`. El eje dejó de venir del token, así que no
+queda un valor de token que verificar y su entrada ya no es expresable. **Ningún spec vivo los cita**
+(grepeado sobre `openspec/` fuera de `archive/` antes de borrarlos), y lo que los reemplaza es más
+fuerte: el fantasma y la ajena se comparan **byte a byte** en el mismo test, que fija la propiedad de
+no-oráculo que el retirado sólo insinuaba.
+
+### Dos cosas ABIERTAS que esta tanda encontró y NO arregló
+
+1. **MUST colgado ajeno (el séptimo de la clase).**
+   `openspec/specs/embedding-pipeline-integration/spec.md` sigue diciendo que el doc de OpenSearch
+   lleva `project_id`; el código emite `collection_id` desde el rename de PR3 (`b765e9a`), y el
+   adaptador **falla ruidosamente** si encuentra un índice viejo que todavía mapee el nombre viejo.
+   `test_embedding_pipeline.py` estaba **en rojo desde entonces** — fallo PREEXISTENTE, ajeno a B y
+   C. Se alineó el test con el código (un `assert`) porque un suite rojo bloquea el gate; **el spec
+   NO se tocó**: ningún delta de este cambio autoriza esa capacidad. Necesita su propio cambio.
+2. **El frontend manda `project_id` y ya no significa nada.**
+   `apps/frontend/lib/api/useQueryKnowledge.ts` envía `{project_id, question, top_k,
+   conversation_id}` y **no declara scope**. Pydantic descarta la clave desconocida, así que el
+   request resuelve a **General** — un scope MÁS ANCHO que el que el usuario eligió, en silencio.
+   Y `useConversations.ts` lista por `GET /projects/{projectId}/conversations`, que **no puede ver**
+   una conversación creada por `/query` (nace con `collection_id IS NULL`): el backend ya expone
+   `GET /conversations`, pero todavía nadie lo llama.
+   `tasks.md:540` decía que el costo de no hacer 3.5 era cero porque *"el frontend sigue funcionando
+   sin tocarlo"* — esa premisa **caduca con esta tanda**. `general-query-scope` ya tiene el escenario
+   vitest del selector de área como *a crear*, así que el trabajo está previsto en PR6a–6d; lo que
+   NO estaba dicho es que entre este merge y esa pantalla el usuario consulta en General creyendo que
+   consulta en su proyecto. **Cero archivos de `apps/frontend/` en esta tanda** (no asignados), y
+   queda como decisión del usuario.
