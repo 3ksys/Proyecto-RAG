@@ -455,16 +455,26 @@ async def test_deleting_a_project_does_not_reorder_the_owners_history(
     is an inference about the semantics of Postgres' internal RI triggers, NOT a
     fact, so it is MEASURED here instead of reasoned about.
 
-    Measured with the discriminating control before this test was written:
-    dropping the ``WHEN`` clause makes the same cascade DO bump ``updated_at``.
-    So this assertion attributes the property to the depth guard specifically,
-    and removing that guard turns this test red.
-
     Why it matters as product behaviour: the history is ordered by "last
     activity" and the list order is a thing the user reads. Deleting a project
     is not activity on its conversations, and if it silently reordered the
     history, every conversation that had been in the project would jump to the
     top.
+
+    THE SEED AND THE DELETE MUST BE IN SEPARATE TRANSACTIONS, AND THE FIRST
+    VERSION OF THIS TEST GOT THAT WRONG
+    -----------------------------------------------------------------------
+    ``now()`` is the TRANSACTION timestamp: it returns the same value for every
+    statement in one transaction. With the seed and the ``DELETE`` sharing a
+    transaction, a cascade that DID fire the trigger would write back the very
+    value the row already had, and ``after == before`` would hold whether or not
+    the depth guard existed. The test would be VACUOUS on the only axis it
+    exists to check — passing, and asserting that it proved something.
+
+    Not hypothetical: the mutation that removes ``WHEN (pg_trigger_depth() = 0)``
+    from ``20260820_0001`` SURVIVED the first version of this test, which is the
+    only reason the flaw was found. A ``pg_sleep`` inside the transaction did not
+    help and could not have: it moves the wall clock, not ``now()``.
     """
     del seeded_orgs
     async with app_conn.begin():
@@ -486,15 +496,15 @@ async def test_deleting_a_project_does_not_reorder_the_owners_history(
             )
         ).scalar_one()
 
-        # A real gap: `now()` is the TRANSACTION timestamp, so a cascade firing
-        # inside the same transaction would produce the SAME value and the
-        # assertion would pass without observing anything. `clock_timestamp()`
-        # is what the trigger would install if it fired, and it does move.
-        await app_conn.execute(sa.text("SELECT pg_sleep(0.05)"))
+    # A NEW transaction — see the docstring. Its `now()` is strictly later.
+    async with app_conn.begin():
+        await _set_gucs(app_conn, ORG_A, OWNER_A)
         await app_conn.execute(
             sa.text("DELETE FROM personal_projects WHERE id = :id"), {"id": project_id}
         )
 
+    async with app_conn.begin():
+        await _set_gucs(app_conn, ORG_A, OWNER_A)
         after_row = (
             await app_conn.execute(
                 sa.text("SELECT updated_at, project_id FROM conversations WHERE id = :id"),
