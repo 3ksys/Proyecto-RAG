@@ -897,6 +897,55 @@ async def test_post_query_with_phantom_area_id_returns_403_and_writes_nothing(
 
 
 @pytest.mark.asyncio
+async def test_query_on_unauthorized_area_is_forbidden(
+    client_factory: Any,
+) -> None:
+    """spec ``general-query-scope`` §pedir un area sin acceso es 403, no un resultado vacio.
+
+    THE DISTINCTION IS 403 VERSUS AN EMPTY 200, and it is not cosmetic. An empty
+    result would tell the caller "that area has nothing for you", which is a
+    statement about the AREA; 403 says "you cannot ask about that area", which is
+    a statement about the CALLER. Answering empty would also make an area the
+    subject has no grant on indistinguishable from a granted one that classifies
+    no folder -- and ``general-query-scope`` declares those two distinct and
+    forbids collapsing them (the granted-but-empty case has its own test, and it
+    MUST be 200).
+
+    ``_FOREIGN_AREA_ID`` is a REAL row of ``areas`` under the caller's own org,
+    simply absent from the resolved access map. Using a nonexistent id would
+    prove a weaker thing.
+
+    "AND no se ejecuta ninguna busqueda" is asserted with the retrieval spy, not
+    inferred from the status code.
+    """
+    retrieval_calls: list[str] = []
+
+    async def _spy_semantic_search(
+        self: Any, query_vector: Any, project_id: str, top_k: int = 10
+    ) -> list:  # type: ignore[type-arg]
+        retrieval_calls.append("semantic_search")
+        return []
+
+    client = client_factory(_claims(sub=f"auth0|unauthorized-area-{uuid.uuid4()}"))
+    with patch(
+        "mobeats_kb.infrastructure.persistence.postgres.retrieval_adapter"
+        ".PgVectorRetrievalAdapter.semantic_search",
+        new=_spy_semantic_search,
+    ):
+        resp = _post_query(client, area_id=_FOREIGN_AREA_ID)
+
+    assert resp.status_code == 403, (
+        "an area with no granted sensitivity MUST be 403, never an empty 200 -- an empty "
+        f"result would answer about the AREA instead of about the CALLER; got "
+        f"{resp.status_code}: {resp.text}"
+    )
+    assert _PROBLEM_CT in resp.headers.get("content-type", "")
+    assert retrieval_calls == [], (
+        f"no search may run for an area the caller cannot reach; got {retrieval_calls}"
+    )
+
+
+@pytest.mark.asyncio
 async def test_post_query_with_a_granted_existing_area_returns_200_and_writes_the_turn(
     client_factory: Any,
     app_conn: AsyncConnection,
