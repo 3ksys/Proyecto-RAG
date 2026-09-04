@@ -7,15 +7,14 @@ specified requirement rather than an implementation detail.
 
 THE ORDER, AND WHY IT IS THIS ONE (design Decision 1)
 -----------------------------------------------------
-  0.   require() -> claims; an empty `claims.sub` is refused with 403
-       inside `require`, BEFORE the transaction is opened.
+  0.   require_scope() -> AuthorizedScope (claims + scope + authorized set); an
+       empty `claims.sub` is refused with 403 inside the factory, and an area
+       absent from the resolved map is refused with 403 there too -- BEFORE the
+       transaction is opened.
   1.   async with sm() as session: async with session.begin():
   2.   conn = await session.connection()
   3.   await set_tenant_guc(conn, claims)      <- RLS armed before ANY business SQL
   4.   per-request adapters on that connection
-  4b.  VERIFY the project_id (body) exists as a real row in `collections`, same
-       org_id as claims; absent -> 403, before conversation resolution and
-       before a single token of generation is paid for (W8 fix)
   4c.  RESOLVE the conversation, READ ONLY: a SELECT with NO `FOR UPDATE`;
        `None` is a 404 before a single token of generation is paid for
   5.   QueryKnowledgeUseCase(...)
@@ -65,10 +64,44 @@ raises `InFailedSQLTransaction` (25P02) — the same mechanic documented in
 `api/routers/sources.py`'s `_failure_code` comment. On a database error the turn
 is LOST, and that is declared rather than hidden.
 
+THE AUTHORIZATION AXIS IS THE SCOPE, NOT A COLLECTION ID (PR3c unidad 3.5)
+--------------------------------------------------------------------------
+Step 0 is `require_scope()`, and TWO things left with the `require()` it
+replaced.
+
+`project_id` is gone from the body. It was the axis: `require()` resolved it
+from the body to authorize, and the retrieval was filtered by exactly that one
+id. A scope is 0..N collections -- one area spans its three sensitivity folders,
+and General spans every area the subject reaches -- so a scalar cannot name it.
+The authorized set now arrives on `AuthorizedScope.collection_ids` and is
+handed to the use case VERBATIM. Re-deriving it here from
+`profile.collection_ids` would be authorizing by scope in the handler, which is
+the exact axis this change separates; with the decision and the set coming out
+of the same call, they cannot disagree.
+
+The `SELECT 1 FROM collections` existence probe (the old step 4b) is gone too,
+and the cost guard it carried is NOT lost -- it moved EARLIER and to a stronger
+instrument. The probe existed because the axis came from the TOKEN
+(`claims.project_ids`), which can name a deleted row, and the failure was paid
+for late: the composite FK rejected it with a 500 AFTER a full generation.
+`require_scope()` resolves `AccessProfile` against the database on EVERY
+request, so an id that is not a row cannot enter the authorized set at all --
+the class closes by DERIVATION rather than by a later check -- and an area
+absent from the resolved map is refused with 403 in the dependency, i.e. before
+this handler opens the session, which is earlier than the probe ever ran (it
+lived inside `session.begin()`). 403 and not 404, preserving the non-oracle
+posture the probe already argued for.
+
+A conversation born here gets NO `collection_id`. An area spans N folders and
+picking one would be the "lying row" ADR-040 rejected; the honest scope is the
+persisted pair `(scope_kind, area_id)`. See design.md Addendum 2 for why the
+column stays nullable instead of being dropped.
+
 SECURITY INVARIANTS
 -------------------
   org_id ALWAYS from claims, owner_user_id ALWAYS from claims.sub — NEVER from the
-  request body. project_id comes from the body and RBAC already authorized it.
+  request body. The authorized collection set comes from the dependency that
+  authorized it, never from the body and never re-derived here.
   set_tenant_guc(conn, claims) MUST run before retrieval AND before any
   conversation SQL (the adapters do not set the GUC — this router does).
   `owner_user_id` reaches no span and no log: a span leaves the process, so the same
@@ -77,8 +110,10 @@ SECURITY INVARIANTS
 NO NAMED PERMISSION IS DEMANDED, even though the endpoint writes (design D3). The row
 written is the asker's OWN turn: a side effect of an action they are already
 authorized to perform. The real write boundary is RLS on `owner_user_id`, not the
-RBAC action. Promoting this endpoint to a write action would deny a `viewer` the
-ability to query at all — a product regression pinned by the viewer scenario.
+RBAC action. Promoting this endpoint to a write action would deny a read-only
+subject the ability to query at all — a product regression pinned by the
+read-only-subject scenario. That survived the move from `require()` to
+`require_scope()` untouched: both are called with no named permission.
 
 HEXAGONAL BOUNDARY:
   The router (api/) MAY import infrastructure adapters — it is the composition
@@ -93,7 +128,6 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from opentelemetry import trace
-from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -103,7 +137,7 @@ from mobeats_kb.api.dependencies import (
     get_llm_adapter,
     get_search_adapter,
 )
-from mobeats_kb.api.dependencies.rbac import require
+from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
 from mobeats_kb.api.schemas.problem import ProblemDetail
 from mobeats_kb.api.schemas.query import QueryRequest, QueryResponse
 from mobeats_kb.api.settings import get_settings
@@ -114,7 +148,6 @@ from mobeats_kb.domain.value_objects.ids import (
     ConversationId,
     ConversationMessageId,
     OrgId,
-    ProjectId,
 )
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
     PostgresConversationRepository,
@@ -127,7 +160,6 @@ from mobeats_kb.infrastructure.persistence.postgres.source_format_reader import 
     PostgresSourceFormatReader,
 )
 from mobeats_kb.infrastructure.persistence.postgres.tenant_guc import set_tenant_guc
-from mobeats_kb.ports.auth_port import Claims
 from mobeats_kb.ports.conversation_repository_port import (
     ConversationTurnConflictError,
 )
@@ -149,16 +181,17 @@ _CONVERSATION_NOT_FOUND = "Conversation not found."
 # turn_index and the UNIQUE constraint refused the second.
 _TURN_CONFLICT = "This turn conflicts with one already stored for this conversation."
 
-# W8 fix: claims.project_ids only proves token-time membership, never that the
-# row still exists. A stale token for a deleted or never-provisioned project
-# used to sail through to the `conversations` INSERT and violate the composite
-# FK (project_id, org_id) with a 500 raised AFTER a full LLM generation was
-# already paid for. `_http_exception_handler` (api/error_handlers.py) forces
-# every 403 body to the same generic "Forbidden" detail RBAC already uses, so
-# this string never reaches a client — it exists for the suppressed-detail log
-# line only. No dedicated `ForbiddenError` for the same reason: it would carry
-# a detail nothing downstream can surface.
-_PROJECT_NOT_FOUND = "Project not found."
+# `_PROJECT_NOT_FOUND` LIVED HERE and is retired with the probe that raised it
+# (PR3c unidad 3.5). It was the W8 fix: `claims.project_ids` proved token-time
+# membership and never that the row still existed, so a stale token for a
+# deleted collection reached the `conversations` INSERT and violated the
+# composite FK with a 500 -- after a full generation was already paid for.
+#
+# There is no replacement constant because there is no replacement 403 HERE.
+# `require_scope()` refuses an area that is absent from the resolved map, in the
+# dependency, with RbacService's own generic message; and the id-that-is-not-a-
+# row case cannot arise at all, because the set is derived from the database per
+# request instead of read out of the token.
 
 
 def _failed_generation_result() -> dict[str, Any]:
@@ -209,7 +242,7 @@ def _failed_generation_result() -> dict[str, Any]:
 )
 async def query_knowledge_base(
     body: QueryRequest,
-    claims: Claims = Depends(require()),
+    authorized: AuthorizedScope = Depends(require_scope()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
     llm: LLMPort = Depends(get_llm_adapter),
     fast_llm: LLMPort = Depends(get_fast_llm_adapter),
@@ -230,13 +263,38 @@ async def query_knowledge_base(
     * A generation failure is parked and re-raised AFTER the commit, so the
       failed turn survives with `answer = NULL` and the HTTP response is still
       an error. Database errors are excluded from that path on purpose.
+    * The authorized collection set is `authorized.collection_ids` and is used
+      as-is. An EMPTY set means 0 chunks and never "no filter" -- an area that
+      is granted but classifies no folder is a legitimate scope that answers
+      200 (`general-query-scope §general-con-conjunto-vacio…`), which is why
+      nothing here tests the set for truthiness.
 
-    Action: READ — a viewer can query, and therefore a viewer has conversations
-    (design D3). The endpoint writes, and it still authorizes with READ; the
-    write boundary is row-level security on `owner_user_id`.
+    No named permission — a read-only subject can query, and therefore has
+    conversations (design D3). The endpoint writes, and it still authorizes with
+    no capability; the write boundary is row-level security on `owner_user_id`.
     """
+    claims = authorized.claims
     with trace.get_tracer(_PIPELINE_TRACER_NAME).start_as_current_span("rag.pipeline") as span:
-        span.set_attribute("project.id", body.project_id)
+        # THE SCOPE IS THE IDENTITY DIMENSION OF THIS REQUEST, and `project.id`
+        # is GONE rather than renamed (custom-spans-llm-rag
+        # §span-raiz-rag-pipeline-en-query-router). An area spans N collections,
+        # so no single id can name it; filling the old attribute with one of the
+        # N would be telemetry that lies, and no suite can detect that.
+        #
+        # The values come from the `AuthorizedScope` -- the scope DECLARED in
+        # the request and already resolved against the database -- and NEVER
+        # from a token claim. That invariant is the one `project.id` carried;
+        # its source is now strictly stronger, because the value has passed
+        # authorization before it reaches the span.
+        #
+        # `scope.area_id` is emitted ONLY for an area scope. In General the
+        # attribute is ABSENT, not `None`: `set_attribute(key, None)` is invalid
+        # in OTel, and an absence dressed as a value would read as a missing
+        # field rather than the other legal shape. Same precedent this span
+        # already sets with `rag.faithfulness_score`.
+        span.set_attribute("scope.kind", authorized.scope.kind)
+        if authorized.scope.area_id is not None:
+            span.set_attribute("scope.area_id", authorized.scope.area_id)
         span.set_attribute("org.id", claims.org_id)  # NUNCA del body — invariante de seguridad
 
         t0 = time.perf_counter()
@@ -257,41 +315,6 @@ async def query_knowledge_base(
                 # connection, so every statement lands inside it and under its GUCs.
                 conversations = PostgresConversationRepository(conn)
 
-                # --- 4b: verify the project exists as a real row. ------------- #
-                # RBAC (`require()`) already confirmed `project_id` is
-                # in `claims.project_ids` — token-time membership. This confirms
-                # the row itself is still there. Same query shape as
-                # `GET /projects` (api/routers/projects.py:43-44); `org_id` from
-                # claims, never the body, same invariant as everywhere else here.
-                #
-                # `AND org_id` is DEFENSE IN DEPTH, not the primary guard, and is
-                # currently REDUNDANT with RLS: `collections` is in `_TENANT_TABLES`
-                # with ENABLE + FORCE ROW LEVEL SECURITY, `mobeats_app` is
-                # NOBYPASSRLS, and `set_tenant_guc` (step 3) has already set
-                # `app.current_org_id`, so Postgres re-adds the same restriction
-                # whatever this SQL text says. Measured, not assumed: the
-                # unqualified query returns 0 rows as the caller's org and 1 row
-                # as the owning org for the same existing row.
-                #
-                # Consequence for testing: NO black-box test can isolate this
-                # clause -- dropping it leaves every HTTP response identical,
-                # because RLS filters the row anyway. Do not read a green suite
-                # as evidence that removing it is safe; it would only be safe for
-                # as long as the RLS policy on `collections` stays exactly as it is.
-                # Keep both, and keep them independent.
-                project_exists = await conn.execute(
-                    text("SELECT 1 FROM collections WHERE id = :project_id AND org_id = :org_id"),
-                    {"project_id": body.project_id, "org_id": claims.org_id},
-                )
-                if project_exists.first() is None:
-                    # 403, not 404: a distinguishable "does not exist" response
-                    # would make this endpoint an existence oracle over collections,
-                    # exactly the reasoning `proyecto-invisible-retorna-403`
-                    # already applies to RBAC's own membership check. Raising
-                    # here leaves the block with an exception, so the whole
-                    # transaction rolls back before retrieval or generation ran.
-                    raise HTTPException(403, detail=_PROJECT_NOT_FOUND)
-
                 # --- 4c: resolve the conversation. READ ONLY. ----------------- #
                 # Nothing is written here, so the transaction is still virtual: no
                 # XID has been assigned and no row is locked while the model runs.
@@ -305,13 +328,24 @@ async def query_knowledge_base(
                     new_conversation = Conversation(
                         id=ConversationId.generate(),
                         org_id=OrgId(claims.org_id),
-                        project_id=ProjectId(body.project_id),
+                        # NO collection, and this is the load-bearing `None` of
+                        # unidad 3.5: an area spans N folders — its three
+                        # sensitivity levels — so choosing one to store here
+                        # would be the "lying row" ADR-040 rejected. The scope
+                        # below is the honest one.
+                        project_id=None,
                         owner_user_id=claims.sub,
                         title=derive_title(body.question),
                         # Both are DB-generated and NOT persisted from here; the
                         # entity requires them, the INSERT does not name them.
                         created_at=now,
                         updated_at=now,
+                        # THE SCOPE THAT AUTHORIZED THIS REQUEST, not a
+                        # re-derivation of it. Taken from the same object the
+                        # dependency returned, so "authorized on X, persisted
+                        # as Y" has nowhere to happen — the two halves are
+                        # observable separately and no other test compares them.
+                        scope=authorized.scope,
                     )
                     conversation_id = str(new_conversation.id)
                     conversation_created = True
@@ -343,25 +377,26 @@ async def query_knowledge_base(
 
                 # --- 6: generation. The except does NOT re-raise here. -------- #
                 try:
-                    # EL SCOPE DE RECUPERACION, HOY UN CONJUNTO DE UN ELEMENTO
+                    # EL CONJUNTO AUTORIZADO, TAL CUAL LO DEVOLVIO LA DEPENDENCIA
                     # ----------------------------------------------------------
-                    # `require()` ya verifico que `body.project_id` pertenece al
-                    # conjunto resuelto del llamante (`AccessProfile.collection_ids`,
-                    # que PR2a construyo filtrando por la sensibilidad concedida).
-                    # Asi que el conjunto autorizado para esta consulta es
-                    # exactamente `{body.project_id}` y pasarlo como tupla de un
-                    # elemento no relaja nada.
+                    # Hasta la unidad 3.5 esto era `(body.project_id,)`, y el
+                    # comentario que vivia aca advertia por que no habia que
+                    # generalizarlo a mano: derivar el conjunto en el handler
+                    # desde `profile.collection_ids` "seria autorizar por alcance
+                    # en el handler, que es el eje que el design separa a
+                    # proposito". `require_scope()` es la dependencia que
+                    # faltaba, y devuelve la decision Y el conjunto juntos, asi
+                    # que esa divergencia ya no tiene donde ocurrir.
                     #
-                    # LA UNIDAD 3.5 REEMPLAZA ESTA LINEA, NO LA GENERALIZA A MANO.
-                    # El conjunto de mas de un elemento --consultar un AREA (sus 3
-                    # carpetas) o el modo General-- necesita `require_scope()` y el
-                    # scope persistido de la conversacion. Construirlo aca desde
-                    # `profile.collection_ids` sin esa dependencia seria autorizar
-                    # por alcance en el handler, que es el eje que el design separa
-                    # a proposito.
+                    # VACIO SIGNIFICA 0 CHUNKS, NUNCA "SIN FILTRO", y por eso no
+                    # hay ningun `if` sobre la verdad del conjunto: un area
+                    # concedida cuya sensibilidad no clasifica ninguna carpeta
+                    # tiene entrada `()` y es un scope LEGITIMO que responde 200
+                    # (`general-query-scope`). El retriever ya trata `ANY('{}')`
+                    # como 0 filas.
                     result = await uc.execute(
                         question=body.question,
-                        collection_ids=(body.project_id,),
+                        collection_ids=authorized.collection_ids,
                         org_id=claims.org_id,
                         top_k=body.top_k,
                     )

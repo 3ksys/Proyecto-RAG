@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
+from pydantic import BaseModel
 
 from mobeats_kb.application.services.rbac import RbacService
 from mobeats_kb.domain.exceptions import ForbiddenError
@@ -1628,4 +1629,184 @@ def test_the_guardrail_accepts_require_scope_as_a_valid_authorization_decision()
     assert not _uses_require(route), (
         "require_scope() MUST NOT contarse como require(): el guardrail le exigiria "
         "project_id, que es justamente lo que esta factory no tiene"
+    )
+
+
+# ---------------------------------------------------------------------------
+# PR3c unidad 3.4 -- the `require_scope()` guardrail, finally writable
+#
+# Spec: `query-answering`
+#   §Scenario: el guardrail de scope declarado deja de ser verde por vacuidad
+# Spec: `conversation-endpoints` §rutas-de-conversacion-anidadas-bajo-projects
+# ---------------------------------------------------------------------------
+
+#: Routes protected by ``require_scope()`` that do NOT declare a scope in the
+#: request, each with the reason why that is correct rather than an omission.
+#:
+#: This list is the whole point of the guardrail. ``_resolve_conversation_scope``
+#: defaults an undeclared scope to General -- deliberately, and argued at length
+#: in ``api/dependencies/rbac.py``: the conversation endpoints cannot declare a
+#: scope, because a conversation's scope lives in its ROW and a dependency has no
+#: transaction with which to read it. General is the CONSERVATIVE choice there
+#: (its set is exactly ``profile.collection_ids``, i.e. what the caller already
+#: had), not a permissive one. But a default that is right for those routes is
+#: silent for a content endpoint that simply forgot to declare, so putting one
+#: here has to be a visible, reviewable act instead of an omission nobody sees.
+_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE: dict[tuple[str, str], str] = {
+    ("GET", "/conversations"): (
+        "The person-scoped conversation listing has no body to declare a scope in, and "
+        "there is nothing for it to declare: its axis is the PERSON, and its boundary is "
+        "RLS comparing owner_user_id against app.current_user_id. It uses require_scope() "
+        "because the other three factories are wrong here -- require() fail-closes without "
+        "a project_id (and relaxing it is forbidden by general-query-scope), and "
+        "require_org() is admin-only and would lock a Member's own history behind an "
+        "administration permission. The undeclared scope resolves to General, whose "
+        "authorized set this handler deliberately does not use as a filter."
+    ),
+}
+
+
+class _NoScopeBody(BaseModel):
+    """Fixture body for the positive control below. MODULE level, not local.
+
+    This file has ``from __future__ import annotations``, so a handler's
+    parameter annotation is a STRING that FastAPI resolves against the
+    function's ``__globals__``. A model defined inside the test function is not
+    there, so ``body_field`` comes out ``None`` and ``_declares_a_scope``
+    answers ``False`` for BOTH fixtures -- which is exactly the false green the
+    positive control exists to rule out. Measured, not guessed: the first
+    version of that test failed on its own accept-case for this reason.
+    """
+
+    question: str
+
+
+class _ScopedBody(BaseModel):
+    """The declaring counterpart of ``_NoScopeBody``. Same reason for living here."""
+
+    scope_kind: str | None = None
+    question: str
+
+
+def _declares_a_scope(route: Any) -> bool:
+    """True when the route's body model can carry a ``scope_kind``.
+
+    Read off the BODY MODEL and not off the handler's parameters: the scope is
+    resolved by ``_resolve_conversation_scope`` from the raw JSON body, so what
+    matters is whether a client has a documented field to declare it in. A
+    handler-signature check would pass for an endpoint whose OpenAPI never
+    mentions the field, which is the same as not being declarable.
+    """
+    model = _body_model(route)
+    return "scope_kind" in getattr(model, "model_fields", {})
+
+
+def test_require_scope_routes_declare_a_scope_or_are_allowlisted() -> None:
+    """GUARDRAIL: a ``require_scope()`` route declares its scope, or says why not.
+
+    WHY THIS COULD NOT BE WRITTEN UNTIL NOW, AND WHY WRITING IT ANYWAY WOULD HAVE
+    BEEN WORSE THAN NOT HAVING IT
+    ---------------------------------------------------------------------------
+    ``require_scope()`` had ZERO call sites from the moment unidad 3.4 created
+    it until unidad 3.5 gave it ``POST /query``. This loop would have walked an
+    EMPTY set and passed without being able to fail -- a guardrail that protects
+    nothing and additionally ASSERTS that it does. This repo has measured that
+    exact class three times (three tests that could not fail, found by mutation
+    and by a review lens, never by a green suite), so the debt was documented in
+    ``rbac.py``'s docstring instead, citing no test that did not exist.
+
+    ``query-answering`` therefore requires it in the SAME COMMIT as the first
+    call site, and its scenario requires the traversed set to be NON-EMPTY. That
+    non-vacuity assertion is the first one below and it is not ceremony: it is
+    the only thing standing between this guardrail and the defect it exists to
+    catch.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+
+    scoped = [
+        (method, r.path, r)
+        for r in app.routes
+        if isinstance(r, APIRoute) and _uses_require_scope(r)
+        for method in sorted(r.methods)
+        if method not in {"HEAD", "OPTIONS"}
+    ]
+
+    assert scoped, (
+        "NON-VACUITY: require_scope() has no call sites, so this guardrail just walked "
+        "an empty set and would pass for any implementation whatsoever. Either the "
+        "introspection broke, or the factory lost its endpoints -- do not read this "
+        "test as green until at least POST /query is in the set."
+    )
+    assert ("POST", "/query") in [(m, p) for m, p, _ in scoped], (
+        "POST /query is require_scope()'s first and defining call site "
+        f"(query-answering, unidad 3.5); the set found was {[(m, p) for m, p, _ in scoped]!r}"
+    )
+
+    offenders = [
+        (method, path)
+        for method, path, route in scoped
+        if not _declares_a_scope(route)
+        and (method, path) not in _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE
+    ]
+    assert not offenders, (
+        "these endpoints authorize with require_scope() but declare no scope in the "
+        f"request: {offenders}. An undeclared scope silently resolves to General, which "
+        "is the WIDEST set the caller can reach -- correct for the conversation routes "
+        "(their scope lives in the row) and almost certainly wrong for a content "
+        "endpoint. Declare `scope_kind` in the body model, or add the route to "
+        "_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE with the reason why."
+    )
+
+    live = {(m, p) for m, p, _ in scoped}
+    stale = sorted(
+        f"{m} {p}" for (m, p) in _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE if (m, p) not in live
+    )
+    assert not stale, (
+        f"_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE lists routes that are no longer "
+        f"protected by require_scope(): {stale}. Remove them, or the allowlist keeps "
+        "excusing something that stopped existing."
+    )
+
+
+def test_the_scope_guardrail_would_catch_an_undeclared_content_endpoint() -> None:
+    """POSITIVE CONTROL: the guardrail above can actually FAIL.
+
+    Every assertion in it is over the LIVE app, where the answer is currently
+    "clean". A guard that only ever sees a clean input is indistinguishable from
+    one whose predicate is broken -- the failure mode the non-vacuity assertion
+    guards against at the set level, applied here at the predicate level. This
+    builds the offending shape on purpose and checks the predicate refuses it.
+    """
+    from fastapi import Depends, FastAPI
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require_scope
+
+    app = FastAPI()
+
+    @app.post("/undeclared")
+    async def _undeclared(
+        body: _NoScopeBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    @app.post("/declared")
+    async def _declared(
+        body: _ScopedBody,
+        authorized: AuthorizedScope = Depends(require_scope()),
+    ) -> dict[str, str]:
+        return {}
+
+    routes = {r.path: r for r in app.routes if isinstance(r, APIRoute)}
+
+    assert not _declares_a_scope(routes["/undeclared"]), (
+        "the predicate MUST refuse a require_scope() route whose body cannot carry a "
+        "scope_kind — otherwise the guardrail is green for every input"
+    )
+    assert _declares_a_scope(routes["/declared"]), (
+        "and it MUST accept one that can, or it would be green by always failing, "
+        "which is the same uselessness with the opposite sign"
     )

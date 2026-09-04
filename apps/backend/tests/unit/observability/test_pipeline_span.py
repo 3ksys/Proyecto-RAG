@@ -1,11 +1,27 @@
 """Tests RED→GREEN para el span raíz rag.pipeline (B7 F2, tareas 2.11-2.13).
 
 Cubre:
-- query_knowledge_base emite span rag.pipeline con project.id, org.id,
-  rag.chunks_retrieved y rag.retrieval_latency_ms.
+- query_knowledge_base emite span rag.pipeline con scope.kind, scope.area_id,
+  org.id, rag.chunks_retrieved y rag.retrieval_latency_ms.
+- en modo General el span NO emite scope.area_id, ni siquiera en None.
 - rag.faithfulness_score NO se emite (RAGAS offline, R6).
-- validate_test_case emite span rag.pipeline.
+- validate_test_case emite span rag.pipeline -- y ALLI project.id NO cambia.
 - query_knowledge_base sin TracerProvider no lanza (no-op).
+
+EL ATRIBUTO DE IDENTIDAD ES POR HANDLER, NO GLOBAL (PR3c unidad 3.5)
+---------------------------------------------------------------------
+``custom-spans-llm-rag`` §span-raiz-rag-pipeline-en-query-router retira
+``project.id`` del span de ``/query`` -- no lo renombra. Despues de 3.5 un
+scope de Area abarca N carpetas, y elegir una para llenar el atributo seria
+telemetria falsa que ninguna suite puede detectar. Lo reemplazan ``scope.kind``
+y ``scope.area_id``, los dos del ``AuthorizedScope`` que devolvio
+``require_scope()`` -- o sea el scope DECLARADO en el request y ya autorizado
+contra la base, nunca un claim del token.
+
+``POST /validate/test-case`` NO esta en el alcance de 3.5: su body conserva
+``project_id`` y su span sigue emitiendo ``project.id``. Por eso
+``_make_validate_body`` conserva el campo y
+``test_validate_router_emits_rag_pipeline_span`` queda verbatim.
 
 Fixture span_exporter provisto por tests/unit/observability/conftest.py.
 """
@@ -31,9 +47,14 @@ def _make_claims(org_id: str = "org-xyz") -> Claims:
     )
 
 
-def _make_query_body(project_id: str = "proj-abc", question: str = "¿Qué es SSO?") -> MagicMock:
+def _make_query_body(question: str = "¿Qué es SSO?") -> MagicMock:
+    """El body de ``/query`` DESPUES de 3.5: sin ningun identificador de coleccion.
+
+    ``project_id`` NO se setea, y su ausencia es deliberada: ``QueryRequest`` ya
+    no lo declara, asi que un mock que siguiera ofreciendo el atributo dejaria
+    verde a un handler que todavia lo leyera.
+    """
     body = MagicMock()
-    body.project_id = project_id
     body.question = question
     body.top_k = 10
     # EXPLICIT `None`, and it has to be explicit: on a MagicMock every unset
@@ -43,6 +64,30 @@ def _make_query_body(project_id: str = "proj-abc", question: str = "¿Qué es SS
     # defaults it to None; this mock now says the same thing.
     body.conversation_id = None
     return body
+
+
+def _make_authorized(
+    *,
+    scope: Any = None,
+    org_id: str = "org-xyz",
+    collection_ids: tuple[str, ...] = ("proj-abc",),
+) -> Any:
+    """El ``AuthorizedScope`` que ``require_scope()`` le habria dado al handler.
+
+    Un ``AuthorizedScope`` REAL con un ``ConversationScope`` REAL, no un mock:
+    las dos formas ilegales -- un area que no nombra area, un General que
+    reclama una -- las rechaza ``ConversationScope.__post_init__``, asi que un
+    mock dejaria aseverar un atributo de span para un scope que el sistema no
+    puede producir.
+    """
+    from mobeats_kb.api.dependencies.rbac import AuthorizedScope
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    return AuthorizedScope(
+        claims=_make_claims(org_id=org_id),
+        scope=scope if scope is not None else ConversationScope.general(),
+        collection_ids=collection_ids,
+    )
 
 
 def _make_validate_body(project_id: str = "proj-abc") -> MagicMock:
@@ -124,17 +169,26 @@ def _make_session_mock(result: dict[str, Any]) -> tuple[MagicMock, MagicMock]:
 
 
 # ---------------------------------------------------------------------------
-# test_query_router_emits_rag_pipeline_span_with_project_and_org
+# test_query_router_emits_rag_pipeline_span_with_scope_and_org
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_query_router_emits_rag_pipeline_span_with_project_and_org(
+async def test_query_router_emits_rag_pipeline_span_with_scope_and_org(
     span_exporter: Any,
 ) -> None:
-    """query_knowledge_base emite span rag.pipeline con project.id, org.id,
-    rag.chunks_retrieved y rag.retrieval_latency_ms."""
+    """El span raiz lleva el SCOPE del request, ``org.id`` y las dos medidas RAG.
+
+    Reapuntado desde ``..._with_project_and_org``: lo que fijaba --que el span
+    raiz lleva la dimension de identidad del request y la del tenant-- sobrevive
+    intacto al cambio de eje. Lo que cambia es cual es esa dimension.
+
+    ``project.id`` se asevera AUSENTE, y esa mitad es la que un renombre
+    descuidado rompe: rellenar el atributo con una de las N carpetas del area
+    produciria telemetria falsa que ninguna otra assertion puede ver.
+    """
     from mobeats_kb.api.routers.query import query_knowledge_base
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
 
     sources = [{"source_url": "s1"}, {"source_url": "s2"}, {"source_url": "s3"}]
     uc_result = {
@@ -146,8 +200,8 @@ async def test_query_router_emits_rag_pipeline_span_with_project_and_org(
 
     sm_mock, uc_mock = _make_session_mock(uc_result)
 
-    body = _make_query_body(project_id="proj-abc")
-    claims = _make_claims(org_id="org-xyz")
+    body = _make_query_body()
+    authorized = _make_authorized(scope=ConversationScope.area("area-abc"), org_id="org-xyz")
 
     with (
         patch(
@@ -159,9 +213,10 @@ async def test_query_router_emits_rag_pipeline_span_with_project_and_org(
     ):
         await query_knowledge_base(
             body=body,
-            claims=claims,
+            authorized=authorized,
             sm=sm_mock,
             llm=MagicMock(),
+            fast_llm=MagicMock(),
             embedding=MagicMock(),
             search=MagicMock(),
         )
@@ -171,11 +226,78 @@ async def test_query_router_emits_rag_pipeline_span_with_project_and_org(
     assert len(pipeline_spans) == 1, f"Esperaba 1 span rag.pipeline, got {[s.name for s in spans]}"
 
     span = pipeline_spans[0]
-    assert span.attributes["project.id"] == "proj-abc"
+    assert span.attributes["scope.kind"] == "area"
+    assert span.attributes["scope.area_id"] == "area-abc"
     assert span.attributes["org.id"] == "org-xyz"
     assert span.attributes["rag.chunks_retrieved"] == 3
     latency = span.attributes.get("rag.retrieval_latency_ms")
     assert latency is not None and latency >= 0
+    assert "project.id" not in span.attributes, (
+        "project.id MUST NOT seguir emitiendose en /query: un area abarca N "
+        "colecciones y nombrar una seria telemetria que miente"
+    )
+
+
+# ---------------------------------------------------------------------------
+# test_query_router_omits_scope_area_id_in_general_mode
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_query_router_omits_scope_area_id_in_general_mode(
+    span_exporter: Any,
+) -> None:
+    """En General el atributo NO se emite -- y no se emite en ``None``.
+
+    Control del test de arriba, y la parte que
+    ``set_attribute('scope.area_id', None)`` rompe: OTel rechaza un valor
+    ``None``, asi que una implementacion que lo seteara pasaria el escenario de
+    area y reventaria en runtime. Por eso se asevera TAMBIEN que el handler
+    retorno: "la clave no esta" y "la llamada exploto antes de llegar" son
+    indistinguibles mirando solo los atributos.
+
+    Mismo precedente interno que ``rag.faithfulness_score``, que ya se emite por
+    ausencia en este mismo requirement.
+    """
+    from mobeats_kb.api.routers.query import query_knowledge_base
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+
+    uc_result = {
+        "answer": "respuesta",
+        "sources": [{"source_url": "s1"}],
+        "confidence": 0.8,
+        "is_valid": True,
+    }
+
+    sm_mock, uc_mock = _make_session_mock(uc_result)
+    body = _make_query_body()
+    authorized = _make_authorized(scope=ConversationScope.general())
+
+    with (
+        patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc_mock),
+        patch("mobeats_kb.api.routers.query.PgVectorRetrievalAdapter"),
+        patch("mobeats_kb.api.routers.query.set_tenant_guc", new=AsyncMock()),
+    ):
+        response = await query_knowledge_base(
+            body=body,
+            authorized=authorized,
+            sm=sm_mock,
+            llm=MagicMock(),
+            fast_llm=MagicMock(),
+            embedding=MagicMock(),
+            search=MagicMock(),
+        )
+
+    assert response is not None, "el handler MUST retornar, no lanzar, en modo General"
+
+    spans = [s for s in span_exporter.get_finished_spans() if s.name == "rag.pipeline"]
+    assert len(spans) == 1
+    attributes = spans[0].attributes
+    assert attributes["scope.kind"] == "general"
+    assert "scope.area_id" not in attributes, (
+        "en General el atributo MUST estar AUSENTE; setearlo en None es invalido "
+        f"en OTel y hace que una ausencia parezca un valor faltante: {dict(attributes)}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -199,7 +321,6 @@ async def test_query_router_does_not_emit_faithfulness_score(
 
     sm_mock, uc_mock = _make_session_mock(uc_result)
     body = _make_query_body()
-    claims = _make_claims()
 
     with (
         patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc_mock),
@@ -208,9 +329,10 @@ async def test_query_router_does_not_emit_faithfulness_score(
     ):
         await query_knowledge_base(
             body=body,
-            claims=claims,
+            authorized=_make_authorized(),
             sm=sm_mock,
             llm=MagicMock(),
+            fast_llm=MagicMock(),
             embedding=MagicMock(),
             search=MagicMock(),
         )
@@ -289,7 +411,6 @@ async def test_query_router_works_without_tracer_provider() -> None:
 
     sm_mock, uc_mock = _make_session_mock(uc_result)
     body = _make_query_body()
-    claims = _make_claims()
 
     with (
         patch("mobeats_kb.api.routers.query.QueryKnowledgeUseCase", return_value=uc_mock),
@@ -298,9 +419,10 @@ async def test_query_router_works_without_tracer_provider() -> None:
     ):
         response = await query_knowledge_base(
             body=body,
-            claims=claims,
+            authorized=_make_authorized(),
             sm=sm_mock,
             llm=MagicMock(),
+            fast_llm=MagicMock(),
             embedding=MagicMock(),
             search=MagicMock(),
         )
@@ -355,9 +477,16 @@ async def _invoke_query_router(claims: Claims, body: MagicMock) -> Any:
         patch("mobeats_kb.api.routers.query.PostgresSourceFormatReader"),
         patch("mobeats_kb.api.routers.query.set_tenant_guc", new=AsyncMock()),
     ):
+        from mobeats_kb.api.dependencies.rbac import AuthorizedScope
+        from mobeats_kb.domain.value_objects.scope import ConversationScope
+
         return await query_knowledge_base(
             body=body,
-            claims=claims,
+            authorized=AuthorizedScope(
+                claims=claims,
+                scope=ConversationScope.general(),
+                collection_ids=("proj-abc",),
+            ),
             sm=sm_mock,
             llm=MagicMock(),
             fast_llm=MagicMock(),

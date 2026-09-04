@@ -202,9 +202,28 @@ _FIND_OWN_CONVERSATION_SQL = sa.text(
 # The INSERT is subject to the policy's ``WITH CHECK`` on BOTH axes, so a row
 # whose ``org_id`` or ``owner_user_id`` disagrees with the GUCs is refused by
 # PostgreSQL rather than by a convention in this file.
+#
+# ``scope_kind``/``area_id`` ARE NAMED EXPLICITLY EVEN THOUGH THE COLUMN HAS A
+# DEFAULT (PR3c unidad 3.5). The migration gives ``scope_kind`` a
+# ``DEFAULT 'general'``, so an INSERT that omitted it would still produce a
+# legal row -- and that is exactly why omitting it would be wrong: an
+# AREA-scoped conversation would silently land as General, which is a WIDER
+# scope, and nothing would say so. Naming both columns makes the DEFAULT what
+# it is meant to be (a backfill for rows written by something older) instead of
+# a fallback this writer relies on.
+#
+# ``collection_id`` STAYS IN THE STATEMENT AND IS BOUND FROM THE ENTITY, WHICH
+# IS NOT THE SAME AS BEING THE SCOPE. It is LEGACY (design.md Addendum 2):
+# ``/query`` binds ``None`` for every row it creates, and the historical rows
+# keep whatever they had. Hard-binding ``None`` here would make those rows
+# inexpressible -- including the ones whose sensitivity ``find_own_for_share``
+# reads -- so the column is nullable, not gone.
 _INSERT_CONVERSATION_SQL = sa.text(
-    "INSERT INTO conversations (id, org_id, collection_id, owner_user_id, title) "
-    "VALUES (:id, :org_id, :collection_id, :owner_user_id, :title) "
+    "INSERT INTO conversations "
+    "(id, org_id, collection_id, owner_user_id, title, scope_kind, area_id) "
+    "VALUES (CAST(:id AS uuid), CAST(:org_id AS uuid), "
+    "CAST(:collection_id AS uuid), CAST(:owner_user_id AS text), "
+    "CAST(:title AS text), CAST(:scope_kind AS text), CAST(:area_id AS uuid)) "
     "RETURNING id::text"
 )
 
@@ -282,12 +301,35 @@ _TOUCH_CONVERSATION_SQL = sa.text(
 # assertion that only means anything with >= 200 seeded rows and
 # ``SET LOCAL enable_seqscan = off``. Neither is a performance proof and both
 # say so.
+#
+# THE COLLECTION IS AN OPTIONAL FILTER, NOT THE PARTITION (PR3c unidad 3.5,
+# ``conversation-endpoints``
+# §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad).
+#
+# It used to be ``WHERE c.collection_id = :collection_id``, unconditionally, and
+# that measured out as a hole rather than a restriction: a General conversation
+# has ``collection_id IS NULL``, so ``= NULL`` is never true and the row
+# appeared in NO listing of ANY collection. 3.5 would have created rows the
+# owner loses the moment the page reloads.
+#
+# ``:collection_id IS NULL OR ...`` and NOT two statements: the nested route
+# MUST behave EXACTLY like the person-scoped listing filtered by its path
+# collection, and two statements with the same promise are two places to
+# diverge. One statement makes that divergence impossible rather than merely
+# unlikely.
+#
+# The person axis is NOT in this WHERE and never was: the policy compares
+# ``owner_user_id`` against ``app.current_user_id``, so RLS is the boundary.
+# Filtering by somebody else's collection therefore cannot return anything that
+# is not the caller's own -- which is why the filter is not an authorization
+# axis and MUST NOT be treated as one.
 _LIST_CONVERSATIONS_SQL = sa.text(
     "SELECT c.id::text AS id, c.title, c.updated_at, "
     "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = c.id) "
     "AS message_count "
     "FROM conversations c "
-    "WHERE c.collection_id = :collection_id "
+    "WHERE (CAST(:collection_id AS uuid) IS NULL "
+    "       OR c.collection_id = CAST(:collection_id AS uuid)) "
     "ORDER BY c.updated_at DESC "
     "LIMIT :limit"
 )
@@ -544,9 +586,18 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             {
                 "id": str(conversation.id),
                 "org_id": str(conversation.org_id),
-                "collection_id": str(conversation.project_id),
+                # `None` and not `str(None)`: the legacy column is NULL for
+                # every row created after PR3c, and `str()` over a `None`
+                # project_id would bind the four characters "None" into a uuid
+                # column -- a DataError at best, and the kind of stringified
+                # absence that reads as populated at worst.
+                "collection_id": (
+                    str(conversation.project_id) if conversation.project_id is not None else None
+                ),
                 "owner_user_id": conversation.owner_user_id,
                 "title": conversation.title,
+                "scope_kind": conversation.scope.kind,
+                "area_id": conversation.scope.area_id,
             },
         )
         row = result.fetchone()
@@ -638,8 +689,16 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         )
         return result.fetchone() is not None
 
-    async def list_own(self, project_id: str, limit: int) -> tuple[ConversationSummary, ...]:
+    async def list_own(
+        self, *, collection_id: str | None, limit: int
+    ) -> tuple[ConversationSummary, ...]:
         """See ``ConversationRepositoryPort.list_own``.
+
+        ``collection_id=None`` is the PERSON-scoped listing and MUST NOT
+        restrict by collection; a value filters. Keyword-only on purpose: the
+        difference between "every conversation of this person" and "only this
+        collection's" is one positional argument away from being invisible at a
+        call site, and one of the two is a wider result than the other.
 
         ``limit`` is already bounded at the HTTP edge (``gt=0, le=100``); it is
         passed as a bound parameter so an out-of-range value could never reach
@@ -647,7 +706,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """
         result = await self._conn.execute(
             _LIST_CONVERSATIONS_SQL,
-            {"collection_id": project_id, "limit": limit},
+            {"collection_id": collection_id, "limit": limit},
         )
         return tuple(
             ConversationSummary(

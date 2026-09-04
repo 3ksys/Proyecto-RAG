@@ -426,6 +426,7 @@ _OWNER = "auth0|owner-a"
 def _a_conversation() -> object:
     from mobeats_kb.domain.entities.conversation import Conversation
     from mobeats_kb.domain.value_objects.ids import ConversationId, OrgId, ProjectId
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
 
     return Conversation(
         id=ConversationId(_CONVERSATION),
@@ -435,6 +436,7 @@ def _a_conversation() -> object:
         title="Onboarding",
         created_at=_A_DATETIME,
         updated_at=_A_DATETIME,
+        scope=ConversationScope.general(),
     )
 
 
@@ -477,7 +479,7 @@ async def _exercise_every_method(conn: _RecordingConnection) -> None:
     await repo.insert_conversation(_a_conversation())  # type: ignore[arg-type]
     await repo.insert_message(_a_message())  # type: ignore[arg-type]
     await repo.touch(_CONVERSATION)
-    await repo.list_own(_PROJECT, 20)
+    await repo.list_own(collection_id=_PROJECT, limit=20)
     await repo.get_own_detail(_CONVERSATION, 50, None)
     await repo.rename(_CONVERSATION, "New title")
     await repo.delete_own(_CONVERSATION)
@@ -968,3 +970,159 @@ async def test_find_own_returns_the_canonical_id_from_the_row() -> None:
         f"the id MUST come from the matched row, never be echoed from the caller's string; got "
         f"{ref.id!r}"
     )
+
+
+# ===========================================================================
+# PR3c unidad 3.5 — the scope is a PERSISTED value, and the listing filter is
+# OPTIONAL
+#
+# Spec: `general-query-scope` §el-scope-de-conversacion-es-un-valor-persistido
+# Spec: `conversation-endpoints`
+#   §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
+# ===========================================================================
+
+_AREA = "66666666-6666-6666-6666-666666666666"
+
+
+def _a_scoped_conversation(scope: object, project_id: object = None) -> object:
+    from mobeats_kb.domain.entities.conversation import Conversation
+    from mobeats_kb.domain.value_objects.ids import ConversationId, OrgId
+
+    return Conversation(
+        id=ConversationId(_CONVERSATION),
+        org_id=OrgId(_ORG),
+        project_id=project_id,  # type: ignore[arg-type]
+        owner_user_id=_OWNER,
+        title="Onboarding",
+        created_at=_A_DATETIME,
+        updated_at=_A_DATETIME,
+        scope=scope,  # type: ignore[arg-type]
+    )
+
+
+async def test_the_conversation_insert_persists_the_scope_of_a_general_row() -> None:
+    """A General conversation is written with ``scope_kind='general'`` and NO collection.
+
+    Reading the scope back off ``collection_id IS NULL`` would be the absence
+    ``general-query-scope`` forbids, so both halves are asserted: the scope
+    columns carry the value, and ``collection_id`` binds to ``None`` rather
+    than to an invented folder.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_CONVERSATION,)]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.insert_conversation(_a_scoped_conversation(ConversationScope.general()))
+
+    statement = conn.statements[0]
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert "scope_kind" in statement and "area_id" in statement, (
+        f"the INSERT MUST name both scope columns; got {statement!r}"
+    )
+    assert params["scope_kind"] == "general"
+    assert params["area_id"] is None
+    assert params["collection_id"] is None, (
+        "/query MUST NOT invent a collection_id: an area spans N folders and picking "
+        "one is the lying row ADR-040 rejected (design.md Addendum 2)"
+    )
+
+
+async def test_the_conversation_insert_persists_the_area_of_an_area_scoped_row() -> None:
+    """Triangulation: the AREA form writes its area, and still no collection.
+
+    Without this, an adapter that hard-coded ``'general'``/``None`` would pass
+    the test above — the exact shape of a test that goes green for a reason
+    other than its name.
+    """
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_CONVERSATION,)]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.insert_conversation(_a_scoped_conversation(ConversationScope.area(_AREA)))
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert params["scope_kind"] == "area"
+    assert params["area_id"] == _AREA
+    assert params["collection_id"] is None
+
+
+async def test_a_legacy_row_can_still_be_inserted_with_its_collection() -> None:
+    """POSITIVE CONTROL: ``collection_id`` is LEGACY, not removed from the write path.
+
+    ``_INSERT_CONVERSATION_SQL`` MUST keep binding whatever the entity carries.
+    An adapter that hard-bound ``None`` would satisfy both tests above and would
+    make the historical rows — whose populated ``collection_id`` is the only
+    scope they ever declared, and the value the share guard reads — impossible
+    to express.
+    """
+    from mobeats_kb.domain.value_objects.ids import ProjectId
+    from mobeats_kb.domain.value_objects.scope import ConversationScope
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[(_CONVERSATION,)]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.insert_conversation(
+        _a_scoped_conversation(ConversationScope.general(), project_id=ProjectId(_PROJECT))
+    )
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert params["collection_id"] == _PROJECT
+
+
+async def test_list_own_without_a_collection_filter_binds_none_and_does_not_restrict() -> None:
+    """The person-scoped listing passes ``None`` and the statement MUST accept it.
+
+    ``conversation-endpoints`` makes the collection an OPTIONAL FILTER rather
+    than the partition: a General row has ``collection_id IS NULL`` and appeared
+    in NO listing of any collection, so 3.5 would create rows the user loses on
+    reload.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.list_own(collection_id=None, limit=20)
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert params["collection_id"] is None
+    assert params["limit"] == 20
+
+
+async def test_list_own_with_a_collection_filter_binds_it() -> None:
+    """POSITIVE CONTROL: the filter still filters.
+
+    Without this, an implementation that IGNORED the argument would satisfy the
+    test above. The behavioural pair is
+    ``test_list_conversations_collection_filter_returns_only_that_collection``
+    plus its strict-superset control.
+    """
+    from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
+        PostgresConversationRepository,
+    )
+
+    conn = _RecordingConnection([[]])
+    repo = PostgresConversationRepository(conn)  # type: ignore[arg-type]
+
+    await repo.list_own(collection_id=_PROJECT, limit=5)
+
+    params = conn.params[0]
+    assert isinstance(params, dict)
+    assert params["collection_id"] == _PROJECT

@@ -22,6 +22,7 @@ from mobeats_kb.domain.value_objects.ids import (
     OrgId,
     ProjectId,
 )
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 
 
 @dataclass(frozen=True)
@@ -31,12 +32,35 @@ class Conversation:
     Isolation runs on TWO axes, organization AND person, so both ``org_id`` and
     ``owner_user_id`` are first-class fields — they are what the row-level-security
     policy compares against ``app.current_org_id`` and ``app.current_user_id``.
-    ``project_id`` here is the CONTENT grouper, persisted as
-    ``conversations.collection_id`` since migration ``a4b5c6d7e8f9`` (the field
-    keeps its name until PR4 renames the route and the port together). It is the
-    third scope, but it is NOT in the listing index any more: the MVP1 history is
-    per PERSON, so ``ix_conversations_owner_activity`` is
-    ``(org_id, owner_user_id, updated_at DESC)``.
+    ``project_id`` IS LEGACY AND IS THE ONLY NULLABLE FIELD (PR3c unidad 3.5,
+    design.md Addendum 2). It is the column ``conversations.collection_id``
+    (renamed by migration ``a4b5c6d7e8f9``; the field keeps its old name until
+    PR4 renames the route and the port together). It stopped being the identity
+    axis in PR3c unidad A, it stopped being the listing partition in 3.5, and
+    every row created from here on carries ``None``: an area spans N folders --
+    its three sensitivity levels -- so picking ONE of them to store would be the
+    "lying row" ADR-040 rejected when it discarded ``subareas``.
+
+    It is NULLABLE rather than DELETED because the historical rows still have it
+    populated, and for them that value is the only scope they ever declared --
+    it is what ``_FIND_OWN_FOR_SHARE_SQL`` reads to keep a share from
+    downgrading their sensitivity. That guard protects the OLD rows and is
+    superseded for the new ones, whose share predicate is Area+Level (PR5).
+
+    ``scope`` IS WHAT REPLACED IT, AND IT IS A VALUE, NEVER AN ABSENCE.
+    ``general-query-scope`` §el-scope-de-conversacion-es-un-valor-persistido
+    requires the scope to be persisted EXPLICITLY and to distinguish "one
+    concrete area" from "General". Deriving it from ``project_id is None`` would
+    be precisely that absence: a legacy row has a populated collection and still
+    declares no scope, so the two are not each other's complement. The pair
+    ``(scope_kind, area_id)`` lands on the row and the database's
+    ``conversations_scope_shape`` CHECK rejects the same two illegal
+    combinations ``ConversationScope`` does.
+
+    The listing index is unaffected: it has been keyed by PERSON since PR1
+    (``ix_conversations_owner_activity`` is
+    ``(org_id, owner_user_id, updated_at DESC)``), which is what makes the
+    person-scoped listing of 3.5 walkable at all.
 
     ``owner_user_id`` IS A BARE ``str``, AND THAT IS DELIBERATE (design Decision 7).
     It is an OIDC subject: an opaque, issuer-scoped string this system never
@@ -58,17 +82,21 @@ class Conversation:
     ``updated_at`` in particular is the sort key the whole activity list relies
     on.
 
-    NO DEFAULTED FIELDS. All seven are required, so the "defaults last" rule has
+    NO DEFAULTED FIELDS. All eight are required, so the "defaults last" rule has
     nothing to order here; ``ConversationMessage`` below is where it applies.
+    ``project_id`` accepts ``None`` but has NO default on purpose: a writer that
+    forgets the legacy collection and a writer that deliberately leaves it NULL
+    must not look the same at the call site.
     """
 
     id: ConversationId
     org_id: OrgId
-    project_id: ProjectId
+    project_id: ProjectId | None
     owner_user_id: str
     title: str
     created_at: datetime
     updated_at: datetime
+    scope: ConversationScope
 
 
 @dataclass(frozen=True)

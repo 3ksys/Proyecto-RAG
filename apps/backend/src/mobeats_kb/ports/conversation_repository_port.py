@@ -357,6 +357,13 @@ class ConversationRepositoryPort(abc.ABC):
         The INSERT is subject to the policy's WITH CHECK on BOTH axes, so a row
         whose ``org_id`` or ``owner_user_id`` disagrees with the GUCs is rejected by
         the database rather than by a convention.
+
+        ``conversation.scope`` IS PERSISTED, AND ``conversation.project_id`` IS
+        LEGACY (PR3c unidad 3.5, design.md Addendum 2). The implementation MUST
+        write ``(scope_kind, area_id)`` from the scope and MUST NOT derive
+        either from the collection: an area spans N folders, so no single
+        collection identifies it. A ``project_id`` of ``None`` MUST land as SQL
+        NULL, which is what every row created after PR3c carries.
         """
 
     @abc.abstractmethod
@@ -415,11 +422,31 @@ class ConversationRepositoryPort(abc.ABC):
         """
 
     @abc.abstractmethod
-    async def list_own(self, project_id: str, limit: int) -> tuple[ConversationSummary, ...]:
-        """Return the caller's own conversations in this project, most recent first.
+    async def list_own(
+        self, *, collection_id: str | None, limit: int
+    ) -> tuple[ConversationSummary, ...]:
+        """Return the caller's own conversations, most recent activity first.
 
         Runs inside an already-open transaction with the tenant GUCs already
         set; the caller owns the transaction lifecycle.
+
+        THE AXIS IS THE PERSON; THE COLLECTION IS AN OPTIONAL FILTER (PR3c
+        unidad 3.5, ``conversation-endpoints``
+        §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad).
+        ``collection_id=None`` MUST NOT restrict by collection and MUST include
+        the General rows, whose ``collection_id`` is NULL and which therefore
+        appeared in no listing of any collection at all. A value MUST return
+        only that collection's, and the nested route MUST be exactly this method
+        with its path collection -- not a second implementation.
+
+        The parameter is KEYWORD-ONLY because the two behaviours differ in how
+        MUCH they return, and a positional argument makes that difference
+        invisible at the call site.
+
+        The filter is NOT an authorization axis: the boundary is the policy
+        comparing ``owner_user_id`` against ``app.current_user_id``, so
+        filtering by a collection the caller cannot reach can only ever return
+        the caller's own rows or none.
 
         Ordered by ``updated_at DESC`` — the tuple the
         ``(org_id, owner_user_id, updated_at DESC)`` index exists for.

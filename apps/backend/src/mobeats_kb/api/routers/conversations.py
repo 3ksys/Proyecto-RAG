@@ -1,26 +1,56 @@
-"""Router for the four conversation routes (spec ``conversation-endpoints``).
+"""Router for the conversation routes (spec ``conversation-endpoints``).
 
+    GET    /conversations                                            <- per PERSON
     GET    /projects/{project_id}/conversations
     GET    /projects/{project_id}/conversations/{conversation_id}
     PATCH  /projects/{project_id}/conversations/{conversation_id}
     DELETE /projects/{project_id}/conversations/{conversation_id}
 
-WHY THE ROUTES ARE NESTED UNDER ``/projects/{project_id}`` — MECHANICAL, NOT
-AESTHETIC
+WHY THE OWNER-SCOPED ROUTES ARE NESTED UNDER ``/projects/{project_id}`` —
+MECHANICAL, NOT AESTHETIC
 --------------------------------------------------------------------------
 ``api/dependencies/rbac.py``'s ``_resolve_project_id`` reads the ``project_id``
 from the path params or from the JSON body, and the existing guardrail
 ``test_no_protected_endpoint_allows_optional_project_id`` fails the build for any
-protected route that has neither. A ``GET /conversations/{id}`` has no body, so it
-would need brand-new RBAC machinery that queries the database BEFORE authorizing.
-Nesting reuses the already-proven ``GET /projects/{project_id}/sources`` shape and
-touches no RBAC code at all.
+route protected by ``require()`` that has neither. Nesting reuses the
+already-proven ``GET /projects/{project_id}/sources`` shape and touches no
+RBAC code at all.
+
+THE LISTING IS PER PERSON, AND THE COLLECTION IS AN OPTIONAL FILTER (PR3c
+unidad 3.5)
+--------------------------------------------------------------------------
+``GET /conversations`` exists WITHOUT a collection segment, and the prose above
+used to argue it could not: *"a GET /conversations/{id} has no body, so it would
+need brand-new RBAC machinery that queries the database BEFORE authorizing"*.
+That machinery EXISTS — ``require_scope()`` resolves the ``AccessProfile``
+against the database before authorizing and demands no ``project_id`` anywhere
+in the request. The premise went false, so the route is now mechanical too.
+
+It is not a convenience. A conversation in General mode has
+``collection_id IS NULL``, and ``_LIST_CONVERSATIONS_SQL`` used to filter
+``c.collection_id = :collection_id`` unconditionally: ``= NULL`` is never true,
+so such a row appeared in NO listing of ANY collection. Without this route,
+unidad 3.5 creates conversations the owner loses the moment the page reloads.
+The product decision was already written down three times in
+``docs/requirements/casos-de-uso-…`` (a project groups conversations from
+DIFFERENT areas; deleting a project returns them to the *historial general del
+usuario*); what was missing was the spec saying so.
+
+``require_org()`` MUST NOT be used there and the reason is a silent failure in
+the wrong direction: it is admin-only, so the route would be green for whoever
+writes it — they test with an admin token — and 403 for every Member, locking a
+person's OWN history behind an administration permission.
+
+The nested list is THE SAME CALL with its path collection bound as the filter
+(``_list_conversations`` below). Two code paths with the same promise are two
+places to diverge.
 
 COMPOSITION ROOT, SEVEN STEPS, SAME ORDER IN ALL FOUR HANDLERS
 ---------------------------------------------------------------
 1. ``require()`` — authenticate, authorize, and refuse an empty
-   ``claims.sub`` BEFORE anything else (the guard lives in ``require``, so it
-   covers these four routes and ``POST /query`` from one place).
+   ``claims.sub`` BEFORE anything else (``require_scope()`` for the
+   person-scoped list; the empty-``sub`` guard lives in every factory, so all
+   of these routes and ``POST /query`` are covered from one place).
 2. Open the session and the transaction.
 3. Take the connection.
 4. ``set_tenant_guc(conn, claims)`` — BEFORE any business SQL.
@@ -121,7 +151,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from mobeats_kb.api.dependencies.rbac import require
+from mobeats_kb.api.dependencies.rbac import AuthorizedScope, require, require_scope
 from mobeats_kb.api.schemas.conversations import (
     DETAIL_TURNS_DEFAULT_LIMIT,
     DETAIL_TURNS_MAX_LIMIT,
@@ -292,11 +322,90 @@ def _to_detail(detail: ConversationDetail) -> ConversationDetailResponse:
     )
 
 
+async def _list_conversations(
+    *,
+    claims: Claims,
+    sm: async_sessionmaker[AsyncSession],
+    collection_id: str | None,
+    limit: int,
+) -> ListConversationsResponse:
+    """THE listing. Both routes are this function; only the filter differs.
+
+    ``conversation-endpoints``
+    §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad states
+    it as a MUST: *"GET /projects/{project_id}/conversations MUST comportarse
+    exactamente como el listado por persona filtrado por {project_id}, y MUST
+    NOT ser una implementacion distinta: dos caminos con la misma promesa son
+    dos lugares donde divergir."* Sharing the function is what makes that true
+    by construction instead of by two tests agreeing today.
+
+    ``collection_id=None`` does NOT restrict. It is not an authorization axis
+    either way: the boundary is RLS comparing ``owner_user_id`` against
+    ``app.current_user_id``, so filtering by a collection the caller cannot
+    reach can only ever return the caller's own rows or none at all.
+    """
+    async with sm() as session, session.begin():
+        conn = await session.connection()
+        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
+        repo = PostgresConversationRepository(conn)  # per-request: holds the txn conn
+        summaries = await repo.list_own(collection_id=collection_id, limit=limit)
+
+    return ListConversationsResponse(conversations=[_to_summary(s) for s in summaries])
+
+
+@router.get(
+    "/conversations",
+    status_code=200,
+    response_model=ListConversationsResponse,
+    summary="List the caller's own conversations, most recent activity first",
+    tags=["conversations"],
+    responses=_AUTH_RESPONSES,
+)
+async def list_person_conversations(
+    limit: int = Query(
+        default=LIST_CONVERSATIONS_DEFAULT_LIMIT, gt=0, le=LIST_CONVERSATIONS_MAX_LIMIT
+    ),
+    collection_id: str | None = Query(
+        default=None,
+        description=(
+            "Optional collection filter. Absent returns the caller's whole history, "
+            "including General conversations, which belong to no collection."
+        ),
+    ),
+    authorized: AuthorizedScope = Depends(require_scope()),
+    sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
+) -> ListConversationsResponse:
+    """Return the caller's OWN conversations, ``updated_at`` DESC. PER PERSON.
+
+    THE HISTORY IS THE PERSON'S, ACROSS EVERY SCOPE — an area, General, or
+    grouped into a personal project. It is the *historial general del usuario*
+    UC-P3 and UC-P4 name as the place a conversation RETURNS to when it leaves
+    a project, and it is what makes a General conversation reachable at all:
+    with ``collection_id IS NULL`` it appears in no listing of any collection.
+
+    ``require_scope()`` and not ``require()``/``require_org()``: the first
+    fail-closes without a ``project_id`` (and relaxing it is forbidden), the
+    second is admin-only and would lock a Member's own history behind an
+    administration permission. This route resolves no ``project_id`` at all —
+    its boundary is RLS on ``owner_user_id``.
+
+    ``authorized.collection_ids`` is deliberately NOT used to filter. The
+    authorized set is the CONTENT scope — which chunks a query may read — and
+    the caller's own conversations are not content: a conversation asked
+    against an area whose grant was later revoked is still the caller's own
+    history, and hiding it would be a different (and undeclared) product
+    decision. The filter below is the client's, not an authorization axis.
+    """
+    return await _list_conversations(
+        claims=authorized.claims, sm=sm, collection_id=collection_id, limit=limit
+    )
+
+
 @router.get(
     "/projects/{project_id}/conversations",
     status_code=200,
     response_model=ListConversationsResponse,
-    summary="List the caller's own conversations in a project, most recent activity first",
+    summary="List the caller's own conversations in a collection, most recent activity first",
     tags=["conversations"],
     responses=_AUTH_RESPONSES,
 )
@@ -308,25 +417,25 @@ async def list_conversations(
     claims: Claims = Depends(require()),
     sm: async_sessionmaker[AsyncSession] = Depends(get_sessionmaker),
 ) -> ListConversationsResponse:
-    """Return the caller's OWN conversations in this project, ``updated_at`` DESC.
+    """The person-scoped listing FILTERED by the path collection. Nothing else.
 
-    Isolation is per person AND per project: two projects mean two disjoint lists
-    for the same person. The person axis is enforced by the database (the policy
-    compares ``owner_user_id`` against ``app.current_user_id``), and the project axis
-    by the WHERE clause plus the listing index.
+    It used to be documented as a PARTITION — *"two projects mean two disjoint
+    lists for the same person"* — and PR3c unidad 3.5 retires that claim, not
+    the filter. The filter is real and the screen of an area needs it; what
+    stops being true is that it is the only way to see a conversation. A
+    project groups conversations from DIFFERENT areas, so a history partitioned
+    by collection cannot return them anywhere.
+
+    The person axis is enforced by the database (the policy compares
+    ``owner_user_id`` against ``app.current_user_id``); the collection is a
+    WHERE clause and MUST NOT be treated as an authorization axis.
 
     The ordering is maintained by the database, not by the client — a new turn
     plus the explicit parent touch is what moves a conversation up.
 
-    Action: READ (a viewer can query, so a viewer has conversations).
+    No named permission (a read-only subject can query, so it has conversations).
     """
-    async with sm() as session, session.begin():
-        conn = await session.connection()
-        await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
-        repo = PostgresConversationRepository(conn)  # per-request: holds the txn conn
-        summaries = await repo.list_own(project_id, limit)
-
-    return ListConversationsResponse(conversations=[_to_summary(s) for s in summaries])
+    return await _list_conversations(claims=claims, sm=sm, collection_id=project_id, limit=limit)
 
 
 @router.get(

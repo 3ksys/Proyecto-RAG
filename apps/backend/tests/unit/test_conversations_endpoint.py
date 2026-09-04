@@ -327,12 +327,21 @@ def test_conversation_routes_are_nested_under_projects() -> None:
     assert "patch" in paths[_DETAIL_TEMPLATE]
     assert "delete" in paths[_DETAIL_TEMPLATE]
 
-    conversation_paths = [p for p in paths if "conversations" in p]
-    offenders = [p for p in conversation_paths if not p.startswith("/projects/{project_id}/")]
-    assert offenders == [], (
-        f"every conversation route MUST be nested under /projects/{{project_id}}/; these are not: "
-        f"{offenders!r}"
-    )
+    # THE FOUR NESTED ONES, AND NOT "ALL OF THEM" (PR3c unidad 3.5).
+    #
+    # This assertion used to read "every conversation route MUST be nested",
+    # and the delta retires exactly that claim: a General conversation has no
+    # collection, so NO nested route can list it -- there is no legal value for
+    # the segment. `GET /conversations` exists alongside them, authorized with
+    # `require_scope()`, and it is not an offender. What survives is the
+    # property the scenario actually cares about: the four owner-scoped routes
+    # are still nested, which is what keeps `_resolve_project_id` and the
+    # `test_no_protected_endpoint_allows_optional_project_id` guardrail intact
+    # for them.
+    for template in (_LIST_TEMPLATE, _DETAIL_TEMPLATE):
+        assert template.startswith("/projects/{project_id}/"), (
+            f"{template!r} MUST stay nested under /projects/{{project_id}}/"
+        )
 
 
 def test_conversation_router_is_included_and_documented_in_openapi() -> None:
@@ -1141,11 +1150,19 @@ def test_owner_scoped_conversation_handlers_all_demand_no_named_permission() -> 
         for dep in _walk(route.dependant):
             call = getattr(dep, "call", None)
             qn = getattr(call, "__qualname__", "")
-            if qn.startswith("require.") and "_dep" in qn:
+            # BOTH factories, and that is not a widening of the rule -- it is
+            # what keeps the rule from going blind. PR3c unidad 3.5 moved
+            # `POST /query` from `require()` to `require_scope()`; a guard that
+            # matched only `require.` would have found no dependency at all on
+            # that route, returned `None`, and reported the endpoint as an
+            # offender OR (had the sentinel been `None`) passed vacuously. The
+            # property is "no NAMED PERMISSION", which is orthogonal to which
+            # of the four factories decides.
+            if qn.startswith(("require.", "require_scope.")) and "_dep" in qn:
                 freevars = call.__code__.co_freevars
                 closure = call.__closure__
                 assert closure is not None and "permission" in freevars, (
-                    "require()'s closure MUST expose `permission` as a free variable; "
+                    f"{qn}'s closure MUST expose `permission` as a free variable; "
                     f"got freevars={freevars!r}. Without it this guard reads nothing "
                     "and passes vacuously."
                 )
@@ -1154,6 +1171,7 @@ def test_owner_scoped_conversation_handlers_all_demand_no_named_permission() -> 
         return None
 
     owner_scoped = (
+        (_PERSON_LIST_TEMPLATE, "GET"),
         (_LIST_TEMPLATE, "GET"),
         (_DETAIL_TEMPLATE, "GET"),
         (_DETAIL_TEMPLATE, "PATCH"),
@@ -1284,3 +1302,116 @@ def test_share_request_rejects_an_empty_recipient_user_id() -> None:
         ShareConversationRequest(recipient_user_id="")
 
     assert "recipient_user_id" in str(exc_info.value)
+
+
+# ---------------------------------------------------------------------------
+# PR3c unidad 3.5 -- the person-scoped listing
+#
+# Spec: `conversation-endpoints` §rutas-de-conversacion-anidadas-bajo-projects
+#       (MODIFIED), §listado-de-conversaciones-propias-por-persona-ordenado-por-
+#       actividad (RENAMED + MODIFIED)
+# ---------------------------------------------------------------------------
+
+_PERSON_LIST_TEMPLATE = "/conversations"
+
+
+def test_person_scoped_conversation_list_route_exists_without_a_collection_segment() -> None:
+    """spec §Scenario: existe un listado de conversaciones sin coleccion en el path.
+
+    A General conversation has ``collection_id IS NULL``, so no nested route can
+    list it: there is no legal value for the ``{project_id}`` segment. Without
+    this route, unidad 3.5 creates rows the owner loses the moment the page
+    reloads -- operable if you already hold the id, and unreachable from any
+    screen. Measured, not assumed: ``_LIST_CONVERSATIONS_SQL`` filtered
+    ``c.collection_id = :collection_id`` unconditionally, and ``= NULL`` is
+    never true.
+    """
+    from mobeats_kb.api.main import app
+
+    paths = app.openapi()["paths"]
+
+    assert _PERSON_LIST_TEMPLATE in paths, (
+        f"{_PERSON_LIST_TEMPLATE!r} is not registered. Registered paths: {sorted(paths)!r}"
+    )
+    assert "get" in paths[_PERSON_LIST_TEMPLATE]
+
+
+def test_the_person_scoped_list_authorizes_with_require_scope_not_require_or_require_org() -> None:
+    """spec §Scenario …: its authorization dependency is ``require_scope()``.
+
+    All three exclusions are asserted because each fails differently and two of
+    them fail SILENTLY IN THE WRONG DIRECTION:
+
+    * ``require()`` fail-closes without a ``project_id`` -- unconditionally,
+      since S3 -- so the route would answer 403 to everybody. Relaxing it is
+      forbidden by ``general-query-scope``.
+    * ``require_org()`` is admin-only, so the route would be green for whoever
+      wrote it (they test with an admin token) and 403 for every Member,
+      locking a person's OWN history behind an administration permission.
+    * no dependency at all would leave a protected route unguarded.
+    """
+    from fastapi.routing import APIRoute
+
+    from mobeats_kb.api.main import app
+
+    route = next(
+        r
+        for r in app.routes
+        if isinstance(r, APIRoute) and r.path == _PERSON_LIST_TEMPLATE and "GET" in r.methods
+    )
+    qualnames = [
+        getattr(d.call, "__qualname__", "") for d in route.dependant.dependencies if d.call
+    ]
+
+    assert any(q.startswith("require_scope.") for q in qualnames), (
+        f"GET /conversations MUST authorize with require_scope(); got {qualnames!r}"
+    )
+    assert not any(q.startswith("require.") for q in qualnames), (
+        "require() fail-closes without a project_id, so it would 403 this route for "
+        f"everybody; got {qualnames!r}"
+    )
+    assert not any(q.startswith("require_org.") for q in qualnames), (
+        "require_org() is admin-only: it would lock a Member's own history behind an "
+        f"administration permission, green only for whoever tests with an admin token; "
+        f"got {qualnames!r}"
+    )
+
+
+def test_the_nested_list_is_the_person_list_with_a_bound_filter() -> None:
+    """spec §Scenario: la ruta anidada es el listado filtrado, no una implementacion aparte.
+
+    Asserted at the level where the property can be MADE true rather than merely
+    observed: the two routes MUST produce the SAME statement text and differ
+    only in the bound ``collection_id`` -- ``None`` for the person list, the
+    path collection for the nested one. Two statements with the same promise are
+    two places to diverge, and the behavioural twin
+    (``test_nested_route_matches_the_person_list_filtered_by_that_collection``)
+    can only catch a divergence its own fixture happens to reach.
+    """
+    person_client, person_spy = _make_client(_claims(), results=[[_SUMMARY_ROW]])
+    try:
+        person = person_client.get(f"{_PERSON_LIST_TEMPLATE}?limit=7", headers=_BEARER)
+    finally:
+        _cleanup()
+
+    nested_client, nested_spy = _make_client(_claims(), results=[[_SUMMARY_ROW]])
+    try:
+        nested = nested_client.get(f"{_LIST_PATH}?limit=7", headers=_BEARER)
+    finally:
+        _cleanup()
+
+    assert person.status_code == 200, person.text
+    assert nested.status_code == 200, nested.text
+    assert person_spy.business_statements == nested_spy.business_statements, (
+        "both routes MUST run the SAME statement — the nested one is the person list "
+        f"filtered, not a second implementation. person={person_spy.business_statements!r} "
+        f"nested={nested_spy.business_statements!r}"
+    )
+    assert person_spy.business_parameters[0] == {"collection_id": None, "limit": 7}, (
+        "the person list MUST bind collection_id=None so the statement does not "
+        f"restrict; got {person_spy.business_parameters[0]!r}"
+    )
+    assert nested_spy.business_parameters[0] == {"collection_id": _PROJECT_ID, "limit": 7}, (
+        "the nested route MUST bind its path collection as the FILTER; got "
+        f"{nested_spy.business_parameters[0]!r}"
+    )
