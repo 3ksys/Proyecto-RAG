@@ -71,6 +71,8 @@ import type { NavItem } from "@/components/molecules/AppNav";
 import { useAuth } from "@/lib/auth/useAuth";
 import { useActiveProjectId } from "@/stores/projectStore";
 import { useConversations } from "@/lib/api/useConversations";
+import { usePersonalProjects } from "@/lib/api/usePersonalProjects";
+import { pinnedOnly } from "@/lib/personalProjects";
 import { MODULE_REGISTRY, visibleModules } from "@/lib/navigation/modules";
 
 /**
@@ -94,6 +96,15 @@ export function AppSidebarClient() {
   // declared-deviation (CHANGELOG.md:39). Mirrors `isChatRoute`'s own shape.
   const isProjectAssistantRoute = pathname.startsWith("/project-assistant");
   const conversationsQuery = useConversations();
+  // PR4 — the "PROYECTOS" section. The pinned set is a FILTER over the SAME
+  // list the projects screen renders, never a second endpoint: two sources for
+  // the same rows can disagree, and the visible symptom (pinned here, unpinned
+  // there) would read as a backend bug. `undefined` while unresolved, so
+  // `AppSidebar` can tell "not known yet" from "nothing pinned".
+  const projectsQuery = usePersonalProjects();
+  const pinnedProjects = projectsQuery.data
+    ? pinnedOnly(projectsQuery.data)
+    : undefined;
 
   const items: NavItem[] = visibleModules(MODULE_REGISTRY, claims).map(
     (mod) => {
@@ -145,5 +156,11 @@ export function AppSidebarClient() {
     );
   }
 
-  return <AppSidebar items={items} activePath={pathname} />;
+  return (
+    <AppSidebar
+      items={items}
+      activePath={pathname}
+      pinnedProjects={pinnedProjects}
+    />
+  );
 }

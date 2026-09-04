@@ -1,0 +1,42 @@
+"use client";
+
+import { PersonalProjectsPanel } from "@/components/organisms/PersonalProjectsPanel";
+
+/**
+ * Proyectos — la pantalla del agrupador ESTRICTAMENTE PERSONAL (PR4).
+ *
+ * Un Proyecto agrupa conversaciones del propio usuario. NO representa un
+ * cliente ni una entidad de negocio, no se comparte con nadie, y eliminarlo no
+ * borra contenido (`openspec/.../specs/personal-projects/spec.md`).
+ *
+ * NO ES UN TERCER MÓDULO. `MODULE_REGISTRY` sigue teniendo dos entradas: el
+ * requerimiento (§6.3.5) describe los proyectos como una SECCIÓN del sidebar,
+ * bajo el rótulo "PROYECTOS", y esa sección la renderiza `AppSidebarClient`
+ * con la MISMA lista que esta pantalla — no con un segundo fetch, que podría
+ * divergir.
+ *
+ * La URL es `/projects` en el front y la API es `/personal-projects`. No es un
+ * descuido: `/projects/{id}` en la API significa COLECCIÓN (`_resolve_project_id`
+ * lo lee y lo pasa a `rbac.authorize(collection_id=...)`), mientras que el
+ * espacio de rutas del front es disjunto del de la API y "Proyectos" es el
+ * nombre del producto. Si algún día existe una pantalla de colecciones, la que
+ * se renombra es aquélla.
+ *
+ * `min-h-full` y NUNCA `min-h-screen`: no hay contenedor de scroll propio acá,
+ * así que la página crece y el `<main>` del shell sigue siendo el único
+ * scroller. Lo guarda `tests/unit/no-viewport-height-in-app-shell-pages.test.ts`.
+ */
+export default function ProjectsPage() {
+  return (
+    <main className="flex min-h-full flex-col gap-6 p-8">
+      <div>
+        <h1 className="text-2xl font-medium text-foreground">Proyectos</h1>
+        <p className="text-base text-foreground">
+          Agrupá tus conversaciones. Solo vos ves tus proyectos.
+        </p>
+      </div>
+
+      <PersonalProjectsPanel />
+    </main>
+  );
+}

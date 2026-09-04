@@ -72,6 +72,25 @@ vi.mock("next/navigation", () => ({
 
 vi.mock("@/lib/api/useConversations");
 
+// PR4: the sidebar gained the "PROYECTOS" section, which reads
+// `usePersonalProjects`. Mocked here for the same reason `useConversations`
+// already is — this file tests what the sidebar RENDERS given resolved data,
+// not the fetching. `PERSONAL_PROJECTS_QUERY_KEY` is kept real because other
+// modules import it as a value.
+vi.mock("@/lib/api/usePersonalProjects", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("@/lib/api/usePersonalProjects")
+  >();
+  return {
+    ...actual,
+    usePersonalProjects: vi.fn(() => ({
+      data: [],
+      isLoading: false,
+      isError: false,
+    })),
+  };
+});
+
 function mockConversations(overrides: Partial<ReturnType<typeof useConversations>> = {}) {
   vi.mocked(useConversations).mockReturnValue({
     data: [],

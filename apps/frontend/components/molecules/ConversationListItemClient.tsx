@@ -46,6 +46,7 @@ import { ConversationRowMenu } from "@/components/molecules/ConversationRowMenu"
 import { ConversationInlineRenameField } from "@/components/molecules/ConversationInlineRenameField";
 import { ConversationDeleteFlow } from "@/components/molecules/ConversationDeleteFlow";
 import { ShareConversationFlow } from "@/components/molecules/ShareConversationFlow";
+import { ConversationProjectPickerFlow } from "@/components/molecules/ConversationProjectPickerFlow";
 
 export interface ConversationListItemClientProps {
   /** Conversation id — used both as the route target and the selection key. */
@@ -66,6 +67,11 @@ export function ConversationListItemClient({
   const [isEditing, setIsEditing] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [isShareDialogOpen, setIsShareDialogOpen] = useState(false);
+  // PR4/UC-P2. Mounted only while open, exactly like the three flows above:
+  // `ConversationProjectPickerFlow` calls `useQueryClient()` and a list query,
+  // so keeping it out of the default render path is what lets the sidebar test
+  // files keep rendering rows without a provider.
+  const [isProjectPickerOpen, setIsProjectPickerOpen] = useState(false);
   const [optimisticTitle, setOptimisticTitle] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -139,6 +145,10 @@ export function ConversationListItemClient({
                 setMenuOpen(false);
                 setIsEditing(true);
               }}
+              onAddToProject={() => {
+                setMenuOpen(false);
+                setIsProjectPickerOpen(true);
+              }}
               onShare={() => {
                 setMenuOpen(false);
                 setIsShareDialogOpen(true);
@@ -158,6 +168,13 @@ export function ConversationListItemClient({
           conversationTitle={displayTitle}
           isActiveConversation={isSelected}
           onClose={() => setIsDeleteDialogOpen(false)}
+        />
+      )}
+      {isProjectPickerOpen && (
+        <ConversationProjectPickerFlow
+          conversationId={id}
+          conversationTitle={displayTitle}
+          onClose={() => setIsProjectPickerOpen(false)}
         />
       )}
       {isShareDialogOpen && (

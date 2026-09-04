@@ -119,6 +119,13 @@ function stubBackend() {
         conversations: collectionId ? [] : serverHistory,
       } as unknown;
     }
+    if (path.startsWith("/personal-projects")) {
+      // PR4: the sidebar's "PROYECTOS" section. Stubbed empty so this file
+      // keeps asserting the HISTORY and nothing else — an unstubbed request
+      // here would throw inside the query and leave a rejected promise whose
+      // noise is indistinguishable from a real regression.
+      return { projects: [] } as unknown;
+    }
     if (path.includes("/projects/")) {
       // The nested listing filters on the same column, so it cannot return a
       // conversation born without a collection either.

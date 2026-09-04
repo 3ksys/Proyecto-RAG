@@ -75,6 +75,27 @@ vi.mock("@/components/molecules/ShareConversationFlow", () => ({
   ),
 }));
 
+// PR4/UC-P2. Stubbed for the same reason as the three flows above: the real
+// component calls `usePersonalProjects` and `useQueryClient`, and this file
+// tests the ROW's mounting decisions, not the picker's behaviour (that is
+// `ConversationProjectPickerFlow.test.tsx`).
+vi.mock("@/components/molecules/ConversationProjectPickerFlow", () => ({
+  ConversationProjectPickerFlow: (props: {
+    conversationId: string;
+    conversationTitle: string;
+    onClose: () => void;
+  }) => (
+    <div data-testid="project-picker-flow">
+      <span data-testid="project-picker-conversation-id">
+        {props.conversationId}
+      </span>
+      <button type="button" onClick={props.onClose}>
+        close-picker-stub
+      </button>
+    </div>
+  ),
+}));
+
 beforeEach(() => {
   projectStore.setState({ activeProjectId: "p-1" });
 });
@@ -88,6 +109,7 @@ describe("ConversationListItemClient", () => {
     expect(screen.queryByTestId("inline-rename-field")).not.toBeInTheDocument();
     expect(screen.queryByTestId("delete-flow")).not.toBeInTheDocument();
     expect(screen.queryByTestId("share-flow")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("project-picker-flow")).not.toBeInTheDocument();
   });
 
   it("test_clicking_the_trigger_opens_the_menu", async () => {
@@ -203,6 +225,30 @@ describe("ConversationListItemClient", () => {
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
     expect(screen.getByTestId("share-flow")).toBeInTheDocument();
     expect(screen.getByTestId("share-flow-conversation-id").textContent).toBe("c-1");
+  });
+
+  it("test_clicking_agregar_a_proyecto_closes_the_menu_and_mounts_the_picker", async () => {
+    const user = userEvent.setup();
+    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+
+    await user.click(screen.getByRole("button", { name: /más opciones/i }));
+    await user.click(screen.getByRole("menuitem", { name: /agregar a proyecto/i }));
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByTestId("project-picker-flow")).toBeInTheDocument();
+    expect(screen.getByTestId("project-picker-conversation-id").textContent).toBe("c-1");
+  });
+
+  it("test_closing_the_project_picker_unmounts_it", async () => {
+    const user = userEvent.setup();
+    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+
+    await user.click(screen.getByRole("button", { name: /más opciones/i }));
+    await user.click(screen.getByRole("menuitem", { name: /agregar a proyecto/i }));
+    expect(screen.getByTestId("project-picker-flow")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "close-picker-stub" }));
+    expect(screen.queryByTestId("project-picker-flow")).not.toBeInTheDocument();
   });
 
   it("test_closing_the_share_flow_unmounts_it", async () => {

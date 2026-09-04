@@ -15,7 +15,17 @@
  * authorization and tests); what was missing is "Compartir", added here as
  * the second item, ahead of the destructive "Eliminar".
  *
- * Spec: F.25/F.30 conversation chevron/kebab menu.
+ * PR4 (personal-projects, UC-P2): a FOURTH item, "Agregar a proyecto", between
+ * "Renombrar" and "Compartir". The order test below is renamed rather than
+ * relaxed — its whole value is that it pins the exact set and sequence, and a
+ * test that stopped naming them would stop noticing an item appearing or
+ * vanishing. Grouping: the first two are personal operations on the caller's
+ * own row, "Compartir" is the only one that leaves the caller, and "Eliminar"
+ * stays last as the destructive one. No live requirement names the previous
+ * set (grepped across `openspec/specs` and `openspec/changes`; only archived
+ * changes mention it), so this is an addition, not a contradicted MUST.
+ *
+ * Spec: F.25/F.30 conversation chevron/kebab menu; personal-projects UC-P2.
  */
 
 import { describe, it, expect, vi } from "vitest";
@@ -27,6 +37,7 @@ function renderMenu(overrides: Partial<Parameters<typeof ConversationRowMenu>[0]
   const props = {
     title: "Una conversacion",
     onRename: vi.fn(),
+    onAddToProject: vi.fn(),
     onShare: vi.fn(),
     onDelete: vi.fn(),
     ...overrides,
@@ -43,15 +54,28 @@ describe("ConversationRowMenu", () => {
     ).toBeInTheDocument();
   });
 
-  it("test_renders_renombrar_compartir_and_eliminar_menu_items_in_that_order", () => {
+  it("test_renders_renombrar_agregar_a_proyecto_compartir_and_eliminar_menu_items_in_that_order", () => {
     renderMenu();
 
     const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
     expect(items).toEqual([
       expect.stringMatching(/renombrar/i),
+      expect.stringMatching(/agregar a proyecto/i),
       expect.stringMatching(/compartir/i),
       expect.stringMatching(/eliminar/i),
     ]);
+  });
+
+  it("test_agregar_a_proyecto_item_invokes_its_callback", async () => {
+    const user = userEvent.setup();
+    const { props } = renderMenu();
+
+    await user.click(screen.getByRole("menuitem", { name: /agregar a proyecto/i }));
+
+    expect(props.onAddToProject).toHaveBeenCalledTimes(1);
+    expect(props.onRename).not.toHaveBeenCalled();
+    expect(props.onShare).not.toHaveBeenCalled();
+    expect(props.onDelete).not.toHaveBeenCalled();
   });
 
   it("test_eliminar_item_is_styled_as_a_destructive_action", () => {

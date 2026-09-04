@@ -45,7 +45,7 @@
  * Spec: F.25/F.30 conversation chevron/kebab menu.
  */
 
-import { Pencil, Share2, Trash2 } from "lucide-react";
+import { FolderPlus, Pencil, Share2, Trash2 } from "lucide-react";
 
 export interface ConversationRowMenuProps {
   /** The conversation's title — used ONLY to label the menu for assistive tech,
@@ -54,6 +54,17 @@ export interface ConversationRowMenuProps {
   /** Called when "Renombrar" is activated. Does not close the menu itself —
    *  the caller (which owns open/closed state) decides that. */
   onRename: () => void;
+  /**
+   * Called when "Agregar a proyecto" is activated (UC-P2). Same closing
+   * contract as onRename.
+   *
+   * Sits between "Renombrar" and "Compartir" on purpose: the first two are
+   * PERSONAL operations on the caller's own row, "Compartir" is the only one
+   * that leaves the caller, and "Eliminar" stays last as the destructive one.
+   * It is an ADDITION to a Figma-designed menu whose frame predates personal
+   * projects — declared here rather than left as an unexplained fourth item.
+   */
+  onAddToProject: () => void;
   /** Called when "Compartir" is activated. Same closing contract as onRename. */
   onShare: () => void;
   /** Called when "Eliminar" is activated. Same closing contract as onRename. */
@@ -68,6 +79,7 @@ const MENU_ITEM_BASE_CLASSES =
 export function ConversationRowMenu({
   title,
   onRename,
+  onAddToProject,
   onShare,
   onDelete,
 }: ConversationRowMenuProps) {
@@ -85,6 +97,15 @@ export function ConversationRowMenu({
       >
         <Pencil className="h-4 w-4" aria-hidden="true" />
         Renombrar
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={onAddToProject}
+        className={`${MENU_ITEM_BASE_CLASSES} text-popover-foreground`}
+      >
+        <FolderPlus className="h-4 w-4" aria-hidden="true" />
+        Agregar a proyecto
       </button>
       <button
         type="button"

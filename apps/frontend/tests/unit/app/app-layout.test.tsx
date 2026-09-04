@@ -53,6 +53,18 @@ vi.mock("@/lib/api/useRenameConversation", () => ({
   useRenameConversation: () => ({ mutate: () => {}, isPending: false }),
 }));
 
+// PR4 adds the fourth: the sidebar's "PROYECTOS" section reads
+// `usePersonalProjects`. The note above says to wrap in a provider instead of
+// adding a fourth stub — that advice is INCOMPLETE, and following it alone
+// would make this file worse: a provider satisfies `useQueryClient`, but the
+// query would then RUN, and `usePersonalProjects` is `enabled` on the token
+// this file seeds. A composition test would start issuing a real `fetch`. The
+// stub is what keeps it off the network; the provider only moves the failure.
+vi.mock("@/lib/api/usePersonalProjects", () => ({
+  PERSONAL_PROJECTS_QUERY_KEY: ["personal-projects"],
+  usePersonalProjects: () => ({ data: [], isLoading: false, isError: false }),
+}));
+
 // Import AFTER the mock is set up
 import AppLayout from "@/app/(app)/layout";
 

@@ -826,3 +826,39 @@ export interface ShareConversationRequest {
 export interface ShareConversationResponse {
   id: string;
 }
+
+// ---------------------------------------------------------------------------
+// /personal-projects — el agrupador ESTRICTAMENTE PERSONAL (PR4)
+// ---------------------------------------------------------------------------
+
+/**
+ * One personal project, exactly as every `/personal-projects` route returns it.
+ *
+ * NOT `ProjectInfo`. `ProjectInfo` (above) is a COLLECTION — the content axis
+ * `GET /projects` serves and `useProjects`/`projectStore`/`ProjectSelector`
+ * consume. The two shapes overlap on `{id, name}`, so pointing a collection
+ * call site at a personal project COMPILES CLEAN and produces a screen that
+ * offers personal projects as an upload destination, each of which 403s. The
+ * distinct type is what makes that a typecheck error instead of a runtime one.
+ *
+ * `updated_at` is part of the contract, not a convenience: it is the field the
+ * list order rests on, and the requirement
+ * `el-orden-de-la-lista-viaja-en-la-respuesta` says an order the client cannot
+ * reproduce from the payload MUST NOT be considered implemented.
+ *
+ * `pinned` is a BOOLEAN and stays one. §7.4 declares the ordering criterion
+ * BETWEEN pinned projects out of scope and forbids inventing it in apply; a
+ * `pinned_at` would express that total order by construction.
+ */
+export interface PersonalProject {
+  id: string;
+  name: string;
+  pinned: boolean;
+  /** ISO-8601 timestamp. The ordering field — see the note above. */
+  updated_at: string;
+}
+
+/** Response body for `GET /personal-projects`. */
+export interface ListPersonalProjectsResponse {
+  projects: PersonalProject[];
+}

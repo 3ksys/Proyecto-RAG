@@ -1,0 +1,395 @@
+/**
+ * projects-page.test.tsx — Strict TDD (RED first). PR4, frontend.
+ *
+ * The "Proyectos" screen: the caller's own personal projects, the gated
+ * "Nuevo proyecto" control, the pin toggle and the delete confirmation.
+ *
+ * WIRED END TO END AGAINST A MOCKED `apiClient`, NOT AGAINST MOCKED HOOKS
+ * ------------------------------------------------------------------------
+ * Two of the three spec scenarios below are about REQUESTS — *"sin confirmar,
+ * no se emite ninguna petición de borrado"* and *"el endpoint responde 403 sin
+ * crear nada"*. A test that mocks the hooks cannot observe a request that was
+ * or was not emitted; it can only observe that a callback ran, which is a
+ * different claim. So the transport is the only thing stubbed here, and every
+ * assertion about "a request happened" reads `apiClient`'s own calls.
+ *
+ * Spec requirement: personal-projects
+ *   §crear-proyecto-nace-personal-y-esta-gateado-por-permiso
+ *     Scenario: crear un proyecto no ofrece opciones de compartido
+ *       _Verificación vitest:_ `new project form has no sharing configuration`
+ *     Scenario: sin el permiso, la acción no está disponible ni por API directa
+ *       (the rendered-tree half of `test_create_project_forbidden_when_permission_is_off`)
+ *   §quitar-o-eliminar-no-destruye-conversaciones
+ *     Scenario: la eliminación pide confirmación explicando el alcance
+ *       _Verificación vitest:_ `delete project asks for confirmation before issuing the request`
+ *   §el-orden-de-la-lista-viaja-en-la-respuesta
+ *   §fijar-proyecto-es-personal-y-observable
+ */
+
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { authStore } from "@/stores/authStore";
+import { apiClient } from "@/lib/api/client";
+import type { Claims, PersonalProject } from "@/types/api";
+import ProjectsPage from "@/app/(app)/projects/page";
+
+vi.mock("@/lib/api/client", () => ({
+  apiClient: vi.fn(),
+  ApiError: class ApiError extends Error {
+    status: number;
+    constructor(status: number, detail = "boom") {
+      super(`HTTP ${status}: ${detail}`);
+      this.name = "ApiError";
+      this.status = status;
+    }
+  },
+  isTimeoutError: (e: unknown) => (e as { timeout?: boolean } | null)?.timeout === true,
+  DEFAULT_TIMEOUT_MS: 10_000,
+}));
+
+/**
+ * Raised from the 1000ms default of `findBy*`/`waitFor`. Measured in this repo:
+ * under the full suite's parallelism a file driving REAL query hooks times out
+ * and the failure is indistinguishable from a surviving mutant. `CLAUDE.md`
+ * records the same fix on `sidebar-person-scoped-history.test.tsx`.
+ */
+const ASYNC_TIMEOUT = { timeout: 5000 };
+
+const PINNED: PersonalProject = {
+  id: "pp-pinned",
+  name: "Migración de datos",
+  pinned: true,
+  updated_at: "2026-09-01T10:00:00Z",
+};
+
+const UNPINNED: PersonalProject = {
+  id: "pp-unpinned",
+  name: "Onboarding",
+  pinned: false,
+  updated_at: "2026-08-01T10:00:00Z",
+};
+
+function claimsWith(platformPermissions: string[]): Claims {
+  return {
+    sub: "u-1",
+    org_id: "org-1",
+    jti: "jti-1",
+    exp: 9999999999,
+    is_admin: false,
+    platform_permissions: platformPermissions,
+    admin_permissions: [],
+  };
+}
+
+function authenticate(platformPermissions: string[]): void {
+  authStore.setState({
+    accessToken: "tok",
+    status: "authed",
+    claims: claimsWith(platformPermissions),
+  });
+}
+
+/** Answers the list and records every other call. Mutations resolve as 2xx. */
+function stubBackend(projects: PersonalProject[]) {
+  vi.mocked(apiClient).mockImplementation((async (
+    path: string,
+    init?: { method?: string }
+  ) => {
+    if (path === "/personal-projects" && !init?.method) {
+      return { projects } as unknown;
+    }
+    if (path === "/personal-projects" && init?.method === "POST") {
+      return {
+        id: "pp-created",
+        name: "Nuevo",
+        pinned: false,
+        updated_at: "2026-09-02T00:00:00Z",
+      } as unknown;
+    }
+    if (init?.method === "PATCH") {
+      return { ...projects[0], pinned: !projects[0].pinned } as unknown;
+    }
+    if (init?.method === "DELETE") {
+      return undefined as unknown;
+    }
+    throw new Error(`unstubbed request: ${init?.method ?? "GET"} ${path}`);
+  }) as unknown as typeof apiClient);
+}
+
+function Harness({ children }: { children: ReactNode }) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  return <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+}
+
+function renderPage() {
+  return render(
+    <Harness>
+      <ProjectsPage />
+    </Harness>
+  );
+}
+
+/** Every request whose method is DELETE, as `[path, method]` pairs. */
+function deleteRequests(): string[] {
+  return vi
+    .mocked(apiClient)
+    .mock.calls.filter(
+      (call) => (call[1] as { method?: string } | undefined)?.method === "DELETE"
+    )
+    .map((call) => String(call[0]));
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  authenticate(["crear_proyectos"]);
+  stubBackend([UNPINNED, PINNED]);
+});
+
+// ---------------------------------------------------------------------------
+// The list, and its ordering field
+// ---------------------------------------------------------------------------
+
+describe("Proyectos — the list", () => {
+  it("lists every project the caller owns, pinned or not", async () => {
+    renderPage();
+
+    expect(await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT)).toBeInTheDocument();
+    expect(screen.getByText(UNPINNED.name)).toBeInTheDocument();
+  });
+
+  /**
+   * The screen shows the order the payload's `updated_at` dictates, not the
+   * order the rows arrived in — the stub deliberately returns them backwards.
+   * This is the client half of `el-orden-de-la-lista-viaja-en-la-respuesta`.
+   */
+  it("orders the list by updated_at even when the payload arrives in another order", async () => {
+    renderPage();
+
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+    const names = screen
+      .getAllByTestId("personal-project-name")
+      .map((el) => el.textContent);
+
+    expect(names).toEqual([PINNED.name, UNPINNED.name]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// §crear-proyecto-nace-personal-y-esta-gateado-por-permiso
+// ---------------------------------------------------------------------------
+
+describe("Proyectos — crear", () => {
+  /**
+   * The control is a BUTTON that opens a modal, never a `<Link>` to a
+   * `/projects/new` route. A link whose href is the URL the user is already on
+   * produces no state change — the "Nueva consulta" defect this repo reported
+   * twice. Asserting the ROLE is what pins that down: a `<Link>` renders as a
+   * link, not as a button.
+   */
+  it("renders 'Nuevo proyecto' as a button, not as a link to another URL", async () => {
+    renderPage();
+
+    const control = await screen.findByRole(
+      "button",
+      { name: /nuevo proyecto/i },
+      ASYNC_TIMEOUT
+    );
+    expect(control).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: /nuevo proyecto/i })
+    ).not.toBeInTheDocument();
+  });
+
+  // Scenario: crear un proyecto no ofrece opciones de compartido
+  // _Verificación vitest:_ `new project form has no sharing configuration`
+  it("new project form has no sharing configuration", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(
+      await screen.findByRole("button", { name: /nuevo proyecto/i }, ASYNC_TIMEOUT)
+    );
+
+    const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
+
+    // The only field is the name.
+    const textboxes = within(dialog).getAllByRole("textbox");
+    expect(textboxes).toHaveLength(1);
+    expect(within(dialog).getByLabelText(/nombre/i)).toBe(textboxes[0]);
+
+    // And no sharing control of any kind: no checkbox, no switch, no combobox,
+    // no radio, and nothing named after sharing, visibility, area or level.
+    expect(within(dialog).queryAllByRole("checkbox")).toHaveLength(0);
+    expect(within(dialog).queryAllByRole("switch")).toHaveLength(0);
+    expect(within(dialog).queryAllByRole("combobox")).toHaveLength(0);
+    expect(within(dialog).queryAllByRole("radio")).toHaveLength(0);
+    expect(dialog.textContent ?? "").not.toMatch(
+      /compartir|compartid|visibilidad|destinatari|área|area|nivel|público|publico/i
+    );
+  });
+
+  it("sends only the name when the form is submitted", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(
+      await screen.findByRole("button", { name: /nuevo proyecto/i }, ASYNC_TIMEOUT)
+    );
+    const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
+    await user.type(within(dialog).getByLabelText(/nombre/i), "Migración 2");
+    await user.click(within(dialog).getByRole("button", { name: /^crear/i }));
+
+    await waitFor(() => {
+      const post = vi
+        .mocked(apiClient)
+        .mock.calls.find(
+          (call) => (call[1] as { method?: string } | undefined)?.method === "POST"
+        );
+      expect(post).toBeDefined();
+      expect(String(post?.[0])).toBe("/personal-projects");
+      expect(
+        Object.keys(JSON.parse(String((post?.[1] as { body: string }).body)))
+      ).toEqual(["name"]);
+    }, ASYNC_TIMEOUT);
+  });
+
+  // Scenario: sin el permiso, la acción no está disponible ni por API directa
+  // (the rendered-tree half; the API half is the backend's own pytest)
+  it("does not render 'Nuevo proyecto' when crear_proyectos is off", async () => {
+    authenticate([]);
+    renderPage();
+
+    // Wait for the list so this is an assertion about a RESOLVED screen and not
+    // about one that has not rendered its controls yet.
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+
+    expect(
+      screen.queryByRole("button", { name: /nuevo proyecto/i })
+    ).not.toBeInTheDocument();
+  });
+
+  /**
+   * The gate is the PERMISSION and nothing else. Deriving it from "does the
+   * user already have projects" hides the control exactly where it is needed
+   * most — the empty state — and the bug looks like an empty screen rather than
+   * like a missing button.
+   */
+  it("still renders 'Nuevo proyecto' when the caller has no projects yet", async () => {
+    stubBackend([]);
+    renderPage();
+
+    expect(
+      await screen.findByRole("button", { name: /nuevo proyecto/i }, ASYNC_TIMEOUT)
+    ).toBeInTheDocument();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// §quitar-o-eliminar-no-destruye-conversaciones
+// ---------------------------------------------------------------------------
+
+describe("Proyectos — eliminar", () => {
+  // Scenario: la eliminación pide confirmación explicando el alcance
+  // _Verificación vitest:_ `delete project asks for confirmation before issuing the request`
+  it("delete project asks for confirmation before issuing the request", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+    await user.click(
+      screen.getByRole("button", { name: `Eliminar "${PINNED.name}"` })
+    );
+
+    // A modal appeared, and it says what is and is not destroyed.
+    const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
+    expect(dialog.textContent ?? "").toMatch(/agrupamiento/i);
+    expect(dialog.textContent ?? "").toMatch(/conversaciones/i);
+
+    // And NOTHING was requested yet. This is the load-bearing half: the modal
+    // could exist and the request could still have gone out behind it.
+    expect(deleteRequests()).toEqual([]);
+
+    await user.click(within(dialog).getByRole("button", { name: /^eliminar$/i }));
+
+    await waitFor(
+      () => expect(deleteRequests()).toEqual([`/personal-projects/${PINNED.id}`]),
+      ASYNC_TIMEOUT
+    );
+  });
+
+  /**
+   * The negative control of the test above. Without it, an implementation that
+   * never issues the request at all — a dead confirm button — passes the
+   * "nothing requested before confirming" assertion perfectly.
+   */
+  it("issues no delete request when the confirmation is dismissed", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+    await user.click(
+      screen.getByRole("button", { name: `Eliminar "${PINNED.name}"` })
+    );
+    const dialog = await screen.findByRole("dialog", {}, ASYNC_TIMEOUT);
+    await user.click(within(dialog).getByRole("button", { name: /cancelar/i }));
+
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    );
+    expect(deleteRequests()).toEqual([]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// §fijar-proyecto-es-personal-y-observable
+// ---------------------------------------------------------------------------
+
+describe("Proyectos — fijar", () => {
+  it("pins an unpinned project with a PATCH carrying pinned: true", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByText(UNPINNED.name, {}, ASYNC_TIMEOUT);
+    await user.click(screen.getByRole("button", { name: `Fijar "${UNPINNED.name}"` }));
+
+    await waitFor(() => {
+      const patch = vi
+        .mocked(apiClient)
+        .mock.calls.find(
+          (call) => (call[1] as { method?: string } | undefined)?.method === "PATCH"
+        );
+      expect(String(patch?.[0])).toBe(`/personal-projects/${UNPINNED.id}`);
+      expect(JSON.parse(String((patch?.[1] as { body: string }).body))).toEqual({
+        pinned: true,
+      });
+    }, ASYNC_TIMEOUT);
+  });
+
+  /**
+   * Triangulation, and the case a truthiness check would silently drop:
+   * unpinning must put `pinned: false` on the wire, not omit the field.
+   */
+  it("unpins a pinned project with a PATCH carrying pinned: false", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await screen.findByText(PINNED.name, {}, ASYNC_TIMEOUT);
+    await user.click(screen.getByRole("button", { name: `Dejar de fijar "${PINNED.name}"` }));
+
+    await waitFor(() => {
+      const patch = vi
+        .mocked(apiClient)
+        .mock.calls.find(
+          (call) => (call[1] as { method?: string } | undefined)?.method === "PATCH"
+        );
+      expect(JSON.parse(String((patch?.[1] as { body: string }).body))).toEqual({
+        pinned: false,
+      });
+    }, ASYNC_TIMEOUT);
+  });
+});

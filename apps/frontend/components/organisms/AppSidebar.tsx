@@ -49,8 +49,9 @@ import { TekiioWordmark } from "@/components/atoms/TekiioWordmark";
 import { AppNav, type NavItem } from "@/components/molecules/AppNav";
 import { ConversationListItemClient } from "@/components/molecules/ConversationListItemClient";
 import { ProjectAssistantConversationItem } from "@/components/molecules/ProjectAssistantConversationItem";
+import { SidebarPinnedProjects } from "@/components/molecules/SidebarPinnedProjects";
 import { cn } from "@/lib/utils";
-import type { Conversation } from "@/types/api";
+import type { Conversation, PersonalProject } from "@/types/api";
 
 /**
  * B.6: a row for the `asistente-de-proyecto` variant's list. Distinct from the
@@ -89,6 +90,17 @@ interface AppSidebarProps {
    * the defect this change removes.
    */
   isPreconditionResolved?: boolean;
+  /**
+   * The caller's PINNED personal projects, already filtered and already
+   * ordered — PR4, `personal-projects` §fijar-proyecto-es-personal-y-observable.
+   *
+   * `undefined` and `[]` are DIFFERENT states and neither is defaulted here:
+   * `undefined` means the projects query has not resolved (render no section
+   * at all — an unresolved list must not read as "nothing pinned"), while `[]`
+   * means it resolved with nothing pinned. Same three-state discipline the
+   * conversation lists above already follow.
+   */
+  pinnedProjects?: PersonalProject[];
 }
 
 /**
@@ -130,6 +142,7 @@ export function AppSidebar({
   activeConversationId = null,
   isConversationsLoading = false,
   isPreconditionResolved = false,
+  pinnedProjects,
 }: AppSidebarProps) {
   if (variant === "agente-de-soporte") {
     // Resolved-and-empty and unresolved-session are two DISTINCT states (spec: an
@@ -298,6 +311,15 @@ export function AppSidebar({
         orientation="vertical"
         className="px-3"
       />
+
+      {/* PR4: the "PROYECTOS" section — a SECTION of this sidebar, never a
+          third module (§6.3.5). Rendered only once the projects query has
+          resolved: `undefined` is the unresolved state, distinct from an empty
+          pinned set, and rendering the heading over a not-yet-known list would
+          claim "nothing pinned" before knowing. */}
+      {pinnedProjects !== undefined && (
+        <SidebarPinnedProjects projects={pinnedProjects} />
+      )}
     </aside>
   );
 }
