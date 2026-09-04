@@ -2,7 +2,7 @@
 
 Spec: conversation-endpoints
   §rutas-de-conversacion-anidadas-bajo-projects
-  §listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad (bounds)
+  §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad (bounds)
   §detalle-de-conversacion-con-turnos-acotados-por-limit (bounds)
   §renombrado-autoriza-con-action-read-desvio-declarado (validation)
   §esquemas-de-conversacion-no-exponen-owner-user-id-ni-org-id

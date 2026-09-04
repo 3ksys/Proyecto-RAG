@@ -1086,7 +1086,7 @@ def test_e2e_query_returns_contract(
 
         resp = client.post(
             "/query",
-            json={"project_id": _PROJECT_1_ID, "question": "What is in the knowledge base?"},
+            json={"scope_kind": "general", "question": "What is in the knowledge base?"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:

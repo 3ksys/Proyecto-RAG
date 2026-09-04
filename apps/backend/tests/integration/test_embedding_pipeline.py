@@ -492,7 +492,23 @@ async def test_ingestion_indexes_chunks_in_opensearch_with_tenant_metadata(
     for hit in hits:
         src = hit["_source"]
         assert src.get("org_id") == _ORG_A, f"org_id mismatch: {src.get('org_id')}"
-        assert src.get("project_id") == _PROJECT_1, f"project_id mismatch: {src.get('project_id')}"
+        # EL CAMPO INDEXADO SE LLAMA `collection_id`, NO `project_id`.
+        #
+        # Lo renombro PR3 (`projects` -> `collections`) junto con el mapping del
+        # indice, y `OpenSearchSearchAdapter` falla RUIDOSAMENTE si encuentra un
+        # indice viejo que todavia mapee `project_id` -- o sea que el nombre
+        # nuevo no es una preferencia, es el unico que el adaptador acepta.
+        #
+        # MUST COLGADO, DECLARADO Y NO ARREGLADO ACA:
+        # `openspec/specs/embedding-pipeline-integration/spec.md` sigue diciendo
+        # que el doc lleva `project_id`, asi que el spec y el codigo se
+        # contradicen. Ningun delta de `areas-niveles-proyectos-mvp1` autoriza
+        # tocar esa capacidad, asi que este test se alinea con el CODIGO (que es
+        # el estado deliberado) y la contradiccion queda reportada para su
+        # propio cambio, en vez de corregirse de contrabando.
+        assert src.get("collection_id") == _PROJECT_1, (
+            f"collection_id mismatch: {src.get('collection_id')}"
+        )
         assert src.get("source_id") == source_id, f"source_id mismatch: {src.get('source_id')}"
         assert "text" in src, "doc must have 'text' field"
         assert "language" in src, "doc must have 'language' field"

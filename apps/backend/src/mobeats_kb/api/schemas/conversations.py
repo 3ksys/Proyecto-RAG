@@ -2,7 +2,7 @@
 
 Spec: conversation-endpoints
   §esquemas-de-conversacion-no-exponen-owner-user-id-ni-org-id
-  §listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad
+  §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
   §detalle-de-conversacion-con-turnos-acotados-por-limit
   §renombrado-autoriza-con-action-read-desvio-declarado
 

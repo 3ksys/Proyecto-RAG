@@ -662,7 +662,7 @@ def test_post_query_viewer_returns_200_contract(viewer_client: TestClient) -> No
     """
     resp = viewer_client.post(
         "/query",
-        json={"project_id": _PROJECT_ID, "question": "What is the project?"},
+        json={"scope_kind": "general", "question": "What is the project?"},
         headers=_BEARER,
     )
     assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
@@ -691,7 +691,7 @@ def test_post_query_no_auth_returns_401(no_auth_client: TestClient) -> None:
     """No auth → POST /query → 401 problem+json."""
     resp = no_auth_client.post(
         "/query",
-        json={"project_id": _PROJECT_ID, "question": "test"},
+        json={"scope_kind": "general", "question": "test"},
         headers=_BEARER,
     )
     _assert_problem_json(resp, 401)

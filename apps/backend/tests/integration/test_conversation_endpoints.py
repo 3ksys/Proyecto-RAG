@@ -2,7 +2,7 @@
 
 Spec: conversation-endpoints
   §guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion (connection-level half)
-  §listado-de-conversaciones-propias-por-proyecto-ordenado-por-actividad
+  §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
   §detalle-de-conversacion-con-turnos-acotados-por-limit
   §renombrado-autoriza-con-action-read-desvio-declarado
   §conversacion-invisible-por-rls-responde-404-no-403
@@ -346,6 +346,23 @@ def _list_path(project_id: str = _PROJECT_ID) -> str:
     return f"/projects/{project_id}/conversations"
 
 
+def _person_list_path(collection_id: str | None = None) -> str:
+    """The listing whose axis is the PERSON, with the collection as a FILTER.
+
+    ``collection_id=None`` returns the caller's whole history -- including the
+    General conversations, whose ``collection_id`` is NULL and which therefore
+    appear in no listing of any collection at all.
+    """
+    if collection_id is None:
+        return "/conversations"
+    return f"/conversations?collection_id={collection_id}"
+
+
+def _ids(resp: Any) -> list[str]:
+    assert resp.status_code == 200, resp.text
+    return [item["id"] for item in resp.json()["conversations"]]
+
+
 def _detail_path(conversation_id: str, project_id: str = _PROJECT_ID) -> str:
     return f"/projects/{project_id}/conversations/{conversation_id}"
 
@@ -425,37 +442,210 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
     )
 
 
-async def test_list_conversations_is_scoped_per_project(
+async def test_list_conversations_collection_filter_returns_only_that_collection(
     app_conn: AsyncConnection, client_factory: Any
 ) -> None:
-    """spec §Scenario: la misma persona con dos proyectos obtiene dos listas disjuntas (Q2).
+    """spec §Scenario: el filtro por colección devuelve sólo las de esa colección.
 
-    Isolation is per person AND per project. The same caller, two projects in the
-    claims, two disjoint lists. If ``project_id`` ever dropped out of the WHERE
-    clause, RLS alone would still pass every per-person test while merging the two
-    lists — this is the only test that notices.
+    Reapuntado desde ``test_list_conversations_is_scoped_per_project``. The
+    property it pinned -- that the collection axis ACTUALLY NARROWS -- is kept;
+    what stops being asserted is that the collection PARTITIONS the history. It
+    does not: a personal project groups conversations from different areas, and a
+    General one belongs to no collection at all, so a history partitioned by
+    collection could return neither anywhere.
+
+    A fresh owner per run: the container is module scoped and this listing is now
+    keyed by PERSON, so a shared subject would make the result depend on which
+    other tests already ran.
     """
+    owner = f"auth0|filter-{uuid.uuid4()}"
     async with app_conn.begin():
         in_first = await _seed_conversation(
-            app_conn, owner_user_id=_OWNER_A, project_id=_PROJECT_ID, title="in project one"
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="in collection one"
         )
         in_second = await _seed_conversation(
-            app_conn, owner_user_id=_OWNER_A, project_id=_OTHER_PROJECT_ID, title="in project two"
+            app_conn, owner_user_id=owner, project_id=_OTHER_PROJECT_ID, title="in collection two"
         )
 
-    client = client_factory(_claims())
-    first = client.get(_list_path(_PROJECT_ID), headers=_BEARER).json()["conversations"]
-    second = client.get(_list_path(_OTHER_PROJECT_ID), headers=_BEARER).json()["conversations"]
+    client = client_factory(_claims(sub=owner))
+    first_ids = set(_ids(client.get(_person_list_path(_PROJECT_ID), headers=_BEARER)))
+    second_ids = set(_ids(client.get(_person_list_path(_OTHER_PROJECT_ID), headers=_BEARER)))
 
-    first_ids = {item["id"] for item in first}
-    second_ids = {item["id"] for item in second}
-    assert in_first in first_ids, "project one's list must contain project one's conversation"
-    assert in_second in second_ids, "project two's list must contain project two's conversation"
-    assert first_ids & second_ids == set(), (
-        f"the two lists MUST be disjoint; both contained {sorted(first_ids & second_ids)!r}"
+    assert first_ids == {in_first}, (
+        f"the filtered list MUST contain exactly that collection's; got {sorted(first_ids)!r}"
     )
-    assert in_second not in first_ids
-    assert in_first not in second_ids
+    assert second_ids == {in_second}, (
+        f"the filtered list MUST contain exactly that collection's; got {sorted(second_ids)!r}"
+    )
+    assert first_ids & second_ids == set(), (
+        f"no conversation may appear in both; both contained {sorted(first_ids & second_ids)!r}"
+    )
+
+
+async def test_a_general_conversation_appears_in_its_owners_list(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: una conversación General aparece en el listado de su dueño.
+
+    THE TEST THAT MAKES UNIDAD 3.5 OPERABLE, AND THE ONE THAT WAS MISSING.
+    A General conversation has ``collection_id IS NULL``, and the listing used to
+    filter ``c.collection_id = :collection_id`` unconditionally -- ``= NULL`` is
+    never true in SQL, so such a row appeared in NO listing of ANY collection.
+    ``/query`` in General mode would create a conversation the owner loses the
+    moment the page reloads, and every other test in this suite would stay green
+    while that happened.
+
+    The negative control is the load-bearing half: the SAME id MUST be absent
+    from the collection-filtered listing. Without it, an implementation that
+    ignored the filter entirely would pass the positive assertion and destroy the
+    filter for everyone.
+
+    The detail, rename and delete round trip is asserted too, because the
+    requirement says the id must RESOLVE there as well and those handlers carry
+    their own copies of the identity predicate -- a listing that finds the row
+    while the detail 404s is a half-fixed feature.
+    """
+    owner = f"auth0|general-listed-{uuid.uuid4()}"
+    async with app_conn.begin():
+        general = await _seed_general_conversation(
+            app_conn, owner_user_id=owner, title="A General conversation"
+        )
+        in_collection = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="In a collection"
+        )
+
+    client = client_factory(_claims(sub=owner))
+
+    unfiltered = _ids(client.get(_person_list_path(), headers=_BEARER))
+    assert general in unfiltered, (
+        "a General conversation (collection_id IS NULL) MUST appear in its owner's history; "
+        f"got {unfiltered!r}. This is the row the owner would otherwise lose on reload"
+    )
+    assert in_collection in unfiltered, (
+        "the unfiltered history MUST also contain the collection-bound ones"
+    )
+
+    filtered = _ids(client.get(_person_list_path(_PROJECT_ID), headers=_BEARER))
+    assert general not in filtered, (
+        "the General row MUST NOT leak into a collection's list -- it belongs to no "
+        f"collection; got {filtered!r}. Without this assertion an implementation that "
+        "ignored the filter would pass the one above"
+    )
+
+    detail = client.get(_detail_path(general), headers=_BEARER)
+    assert detail.status_code == 200, (
+        f"the same id MUST resolve in the detail; got {detail.status_code}: {detail.text}"
+    )
+    renamed = client.patch(
+        _detail_path(general), json={"title": "Renamed General"}, headers=_BEARER
+    )
+    assert renamed.status_code == 200, (
+        f"the same id MUST resolve in the rename; got {renamed.status_code}: {renamed.text}"
+    )
+    deleted = client.delete(_detail_path(general), headers=_BEARER)
+    assert deleted.status_code == 204, (
+        f"the same id MUST resolve in the delete; got {deleted.status_code}: {deleted.text}"
+    )
+    assert general not in _ids(client.get(_person_list_path(), headers=_BEARER))
+
+
+async def test_unfiltered_list_is_a_strict_superset_of_the_filtered_one(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el listado sin filtro es un superconjunto estricto del filtrado.
+
+    Positive control of the filter test. Without it, an implementation that
+    IGNORES the filter and one that ALWAYS applies it both pass the disjointness
+    scenario by different routes, and neither is distinguishable from the correct
+    one. Strictness is what separates them: the unfiltered list must contain
+    something the filtered one does not.
+    """
+    owner = f"auth0|superset-{uuid.uuid4()}"
+    async with app_conn.begin():
+        in_one = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="col-1"
+        )
+        in_two = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_OTHER_PROJECT_ID, title="col-2"
+        )
+        general = await _seed_general_conversation(app_conn, owner_user_id=owner)
+
+    client = client_factory(_claims(sub=owner))
+    unfiltered = set(_ids(client.get(_person_list_path(), headers=_BEARER)))
+    filtered = set(_ids(client.get(_person_list_path(_PROJECT_ID), headers=_BEARER)))
+
+    assert unfiltered == {in_one, in_two, general}, (
+        f"the unfiltered history MUST contain ALL three, General included; got {sorted(unfiltered)!r}"
+    )
+    assert filtered == {in_one}, (
+        f"the filtered list MUST contain only col-1's; got {sorted(filtered)!r}"
+    )
+    assert filtered < unfiltered, (
+        "the filtered list MUST be a STRICT subset -- equal sets would mean the filter did "
+        f"nothing; filtered={sorted(filtered)!r} unfiltered={sorted(unfiltered)!r}"
+    )
+
+
+async def test_nested_route_matches_the_person_list_filtered_by_that_collection(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: la ruta anidada es el listado filtrado, no una implementación aparte.
+
+    The requirement is a MUST about IMPLEMENTATION and not merely about results:
+    *"MUST NOT ser una implementacion distinta: dos caminos con la misma promesa
+    son dos lugares donde divergir."* The router makes that true by construction
+    (one shared function), and this asserts it end to end, over Postgres, with the
+    SAME limit -- because two statements that agree today are exactly what
+    diverges later.
+
+    Compared as whole BODIES and not as id sets: ``message_count`` and
+    ``updated_at`` are part of the projection, and a second implementation could
+    return the same ids with a different count.
+    """
+    owner = f"auth0|nested-vs-person-{uuid.uuid4()}"
+    async with app_conn.begin():
+        first = await _seed_conversation(
+            app_conn,
+            owner_user_id=owner,
+            project_id=_PROJECT_ID,
+            title="older",
+            updated_at=datetime(2026, 8, 1, 9, 0, tzinfo=UTC),
+        )
+        await _seed_conversation(
+            app_conn,
+            owner_user_id=owner,
+            project_id=_PROJECT_ID,
+            title="newer",
+            updated_at=datetime(2026, 8, 5, 9, 0, tzinfo=UTC),
+        )
+        await _seed_turn(
+            app_conn,
+            owner_user_id=owner,
+            conversation_id=first,
+            turn_index=0,
+            question="a turn, so message_count is not uniformly zero",
+        )
+        # A row in ANOTHER collection and a General one, so "identical" is not
+        # satisfied by both routes returning the caller's entire history.
+        await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_OTHER_PROJECT_ID, title="elsewhere"
+        )
+        await _seed_general_conversation(app_conn, owner_user_id=owner)
+
+    client = client_factory(_claims(sub=owner))
+    nested = client.get(f"{_list_path(_PROJECT_ID)}?limit=7", headers=_BEARER)
+    person = client.get(f"{_person_list_path(_PROJECT_ID)}&limit=7", headers=_BEARER)
+
+    assert nested.status_code == 200, nested.text
+    assert person.status_code == 200, person.text
+    assert nested.json() == person.json(), (
+        "the nested route MUST be the person listing filtered by its path collection, "
+        f"byte for byte; nested={nested.json()} person={person.json()}"
+    )
+    assert len(nested.json()["conversations"]) == 2, (
+        "the fixture must actually exercise the filter -- otherwise the comparison above "
+        f"could pass over two empty lists; got {nested.json()}"
+    )
 
 
 async def test_list_conversations_excludes_other_owners_same_org(
@@ -1141,7 +1331,7 @@ async def test_empty_sub_claim_returns_403_before_opening_transaction(
             "delete": client.delete(_detail_path(delete_target), headers=_BEARER),
             "query": client.post(
                 "/query",
-                json={"project_id": _PROJECT_ID, "question": "anything"},
+                json={"scope_kind": "general", "question": "anything"},
                 headers=_BEARER,
             ),
         }

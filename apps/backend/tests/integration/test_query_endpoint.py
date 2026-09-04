@@ -530,7 +530,7 @@ def test_post_query_without_token_returns_401(
     try:
         resp = client.post(
             "/query",
-            json={"project_id": str(uuid.uuid4()), "question": "What?"},
+            json={"scope_kind": "general", "question": "What?"},
         )
     finally:
         app.dependency_overrides.clear()
@@ -562,7 +562,7 @@ def test_post_query_does_not_return_not_implemented_stub(
     try:
         resp = client.post(
             "/query",
-            json={"project_id": proj_a, "question": "What is in the knowledge base?"},
+            json={"scope_kind": "general", "question": "What is in the knowledge base?"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -599,7 +599,7 @@ def test_post_query_with_analyst_jwt_returns_200_with_answer_sources_confidence(
     try:
         resp = client.post(
             "/query",
-            json={"project_id": proj_a, "question": "What is in the knowledge base?"},
+            json={"scope_kind": "general", "question": "What is in the knowledge base?"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -614,13 +614,24 @@ def test_post_query_with_analyst_jwt_returns_200_with_answer_sources_confidence(
     assert body["status"] == "ok"
 
 
-def test_post_query_with_viewer_role_returns_200(
+def test_post_query_with_read_only_subject_returns_200(
     fake_jwks: dict[str, Any],
     make_jwt_token: Callable[..., str],
     seeded_query: dict[str, Any],
     app_engine_url_query: str,
 ) -> None:
-    """Viewer role has READ permission → POST /query → 200 (not 403)."""
+    """A subject with NO write permission still queries: 200, not 403.
+
+    Renombrado desde ``test_post_query_with_viewer_role_returns_200``. The
+    original spec asked explicitly that it NOT be renamed; that instruction is
+    superseded by the retirement of the ``Role`` enum -- "viewer" no longer names
+    anything in this system, and the property the test pins is about a subject
+    that can only READ.
+
+    D3 is what this protects: ``/query`` writes its own turn and still demands no
+    named write permission. Promoting it would leave a read-only subject unable
+    to query at all.
+    """
     from mobeats_kb.api.dependencies import get_auth_port
     from mobeats_kb.api.main import app
 
@@ -636,7 +647,7 @@ def test_post_query_with_viewer_role_returns_200(
     try:
         resp = client.post(
             "/query",
-            json={"project_id": proj_a, "question": "What?"},
+            json={"scope_kind": "general", "question": "What?"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -677,7 +688,7 @@ def test_rls_org_a_cannot_see_org_b_chunks_via_http_path(
     try:
         resp = client.post(
             "/query",
-            json={"project_id": proj_a, "question": "What is in the knowledge base?"},
+            json={"scope_kind": "general", "question": "What is in the knowledge base?"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -721,7 +732,7 @@ def test_rls_org_a_sees_own_chunks_correctly(
     try:
         resp = client.post(
             "/query",
-            json={"project_id": proj_a, "question": "What is in the knowledge base?"},
+            json={"scope_kind": "general", "question": "What is in the knowledge base?"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -783,7 +794,7 @@ def test_query_without_context_returns_no_info_declaration_and_zero_confidence(
     try:
         resp = client.post(
             "/query",
-            json={"project_id": empty_proj, "question": "Anything?"},
+            json={"scope_kind": "general", "question": "Anything?"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:
@@ -800,44 +811,32 @@ def test_query_without_context_returns_no_info_declaration_and_zero_confidence(
     )
 
 
-def test_query_with_nonexistent_project_id_returns_403(
-    fake_jwks: dict[str, Any],
-    make_jwt_token: Callable[..., str],
-    app_engine_url_query: str,
-) -> None:
-    """POST /query with a project_id claimed by the token but absent from `projects` → 403 (W8).
-
-    Revives the input `test_query_without_context_returns_no_info_declaration_and_zero_confidence`
-    used before #2b-1 (a fresh UUID never inserted anywhere): that input now
-    belongs here, as its own case, expecting 403 — not the 500 W8 produced, nor
-    the 200 the even older pre-#2b-1 shortcut returned. No `seeded_query`
-    fixture: the project_id must NOT exist as a row, and org-A's other seeded
-    fixtures are irrelevant to that.
-    """
-    from mobeats_kb.api.dependencies import get_auth_port
-    from mobeats_kb.api.main import app
-
-    auth_adapter = _build_real_auth_adapter()
-    nonexistent_proj = str(uuid.uuid4())
-    token = _mint_token(make_jwt_token, _ORG_A, nonexistent_proj)
-    app_sm = async_sessionmaker(
-        create_async_engine(app_engine_url_query, poolclass=sa.pool.NullPool),
-        expire_on_commit=False,
-    )
-
-    client = _make_test_client(auth_adapter=auth_adapter, app_sm=app_sm)
-    try:
-        resp = client.post(
-            "/query",
-            json={"project_id": nonexistent_proj, "question": "Anything?"},
-            headers={"Authorization": f"Bearer {token}"},
-        )
-    finally:
-        app.dependency_overrides.clear()
-        get_auth_port.cache_clear()
-
-    assert resp.status_code == 403, f"Expected 403, got {resp.status_code}: {resp.text}"
-    assert "application/problem+json" in resp.headers.get("content-type", "")
+# `test_query_with_nonexistent_project_id_returns_403` LIVED HERE and is retired
+# with the check it pinned (PR3c unidad 3.5).
+#
+# It asserted that a `project_id` present in `claims.project_ids` but ABSENT from
+# `collections` is refused with 403, by the `SELECT 1 FROM collections` probe
+# that step 6 used to run. That probe existed because the axis came from the
+# TOKEN, which can name a deleted row.
+#
+# THE INPUT IT DESCRIBED CANNOT REACH AUTHORIZATION ANY MORE. The axis is the
+# declared SCOPE, and the set is derived from the database on every request
+# (`AccessProfile`), so an id that is not a row cannot enter the authorized set
+# at all -- the class closes by DERIVATION rather than by a later check. The
+# body no longer carries a collection identifier for the endpoint to verify, so
+# there is no input that reproduces the scenario: the same request today is a
+# General query, which UC-A5 declares always available and which answers 200
+# with whatever the resolved set retrieves.
+#
+# WHAT REPLACED ITS COVERAGE, and it is strictly more:
+#   * `test_query_persists_turn.py::test_post_query_with_phantom_area_id_returns_403_and_writes_nothing`
+#     -- the 403 plus the non-oracle property (an area that is a row without a
+#     grant answers BYTE-IDENTICALLY to one that is not a row);
+#   * `..._persists_turn.py::test_phantom_area_id_rejected_before_retrieval_and_llm`
+#     -- the cost guard, refused before a search or a generated token is spent.
+#
+# NO LIVE SPEC CITES THIS TEST BY NAME (grepped across `openspec/` outside
+# `archive/` before removing it), so nothing is left dangling.
 
 
 def test_set_tenant_guc_called_before_semantic_search(
@@ -893,7 +892,7 @@ def test_set_tenant_guc_called_before_semantic_search(
         ):
             resp = client.post(
                 "/query",
-                json={"project_id": proj_a, "question": "Order test?"},
+                json={"scope_kind": "general", "question": "Order test?"},
                 headers={"Authorization": f"Bearer {token}"},
             )
     finally:
@@ -984,7 +983,7 @@ def test_aggregate_query_over_tabular_source_declines_via_http(
     try:
         resp = client.post(
             "/query",
-            json={"project_id": proj_id, "question": "¿Cuál es el total de débitos del período?"},
+            json={"scope_kind": "general", "question": "¿Cuál es el total de débitos del período?"},
             headers={"Authorization": f"Bearer {token}"},
         )
     finally:

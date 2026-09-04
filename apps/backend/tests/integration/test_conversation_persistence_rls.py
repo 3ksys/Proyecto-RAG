@@ -80,6 +80,7 @@ from mobeats_kb.domain.value_objects.ids import (
     OrgId,
     ProjectId,
 )
+from mobeats_kb.domain.value_objects.scope import ConversationScope
 from mobeats_kb.infrastructure.persistence.postgres.conversation_repository import (
     _LIST_CONVERSATIONS_SQL,
     PostgresConversationRepository,
@@ -237,6 +238,19 @@ async def _set_gucs(conn: AsyncConnection, org_id: str, owner_user_id: str | Non
 
 
 def _a_conversation(org_id: str, project_id: str, owner_user_id: str, title: str) -> Conversation:
+    """A LEGACY-shaped row: a populated collection and the General scope.
+
+    ``scope`` became a REQUIRED field of the entity in PR3c unidad 3.5 -- it has
+    no default on purpose, because ``general-query-scope`` makes General a VALUE
+    and never an absence, and a default would let a writer forget to say which
+    of the two legal shapes it meant.
+
+    ``general()`` and not an area is the honest choice for this file: these rows
+    carry a ``collection_id``, exactly like every row written before 3.5, and
+    the migration backfills precisely that pair (``scope_kind = 'general'``,
+    ``area_id IS NULL``) for them. This suite is about RLS and the constraints,
+    not about the scope axis, so it seeds the shape the database already holds.
+    """
     return Conversation(
         id=ConversationId.generate(),
         org_id=OrgId(org_id),
@@ -245,6 +259,7 @@ def _a_conversation(org_id: str, project_id: str, owner_user_id: str, title: str
         title=title,
         created_at=_A_STAMP,
         updated_at=_A_STAMP,
+        scope=ConversationScope.general(),
     )
 
 
@@ -867,7 +882,9 @@ async def test_list_orders_by_activity_after_new_turn_on_older_conversation(
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
-        initial = await PostgresConversationRepository(app_conn).list_own(project, 20)
+        initial = await PostgresConversationRepository(app_conn).list_own(
+            collection_id=project, limit=20
+        )
     assert [s.id for s in initial] == [conv_b, conv_a], (
         f"before any activity the newest conversation is on top; got {[s.id for s in initial]!r}"
     )
@@ -881,7 +898,9 @@ async def test_list_orders_by_activity_after_new_turn_on_older_conversation(
 
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
-        reordered = await PostgresConversationRepository(app_conn).list_own(project, 20)
+        reordered = await PostgresConversationRepository(app_conn).list_own(
+            collection_id=project, limit=20
+        )
 
     assert [s.id for s in reordered] == [conv_a, conv_b], (
         f"a new turn plus the explicit touch must lift A to the top; got "
@@ -1000,6 +1019,7 @@ async def test_insert_conversation_returns_id_from_returning_clause(
         title="returning clause",
         created_at=_A_STAMP,
         updated_at=_A_STAMP,
+        scope=ConversationScope.general(),
     )
 
     async with app_conn.begin():
