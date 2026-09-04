@@ -148,8 +148,41 @@ entre sí y completamente editables (§6.2, contradicción 2 — el Figma muestr
 | `ver_consumo` | Ver información de consumo (tokens/costo) |
 
 Los permisos MUST venir con una configuración default pre-cargada y MUST ser editables para
-cualquier Nivel de cualquier Área. Los 6 permisos de **administración** MUST NOT aparecer en la
+cualquier Nivel de cualquier Área. **El default es: los 5 concedidos a TODO Nivel**, y el Admin los
+quita. La matriz de Excel de Tekiio no trae este eje —tiene 27 filas × 27 columnas de
+Área × Nivel × Sensibilidad y ninguna celda habla de estos 5— así que el default lo fija este
+requirement y no la fuente.
+
+**El fundamento es que ninguno de los 5 expande lo que alguien puede LEER.** La lectura la gobierna
+sola la matriz de sensibilidad, así que concederlos amplio NO reabre el fail-open del
+auto-aprovisionamiento que este mismo cambio cerró. Incluido `compartir_conversaciones`, que es el
+que parece riesgoso: UC-R3 lo acota a coincidencia EXACTA de Área+Nivel, o sea que el receptor ya
+alcanzaba ese contenido por sus propios grants.
+
+La alternativa —sembrar en cero— deja a **todo Miembro en solo lectura**: sin crear proyectos, sin
+compartir, sin gestionar sus fuentes, sin marcar no relevante y sin ver consumo. Eso contradice que
+estos 5 sean los permisos *configurables*: un default que apaga todo no es una configuración, es una
+capability apagada. Los 6 permisos de **administración** MUST NOT aparecer en la
 pantalla de Área+Nivel (§6.4, resuelto): otorgarlos a un Nivel sería una escalada de privilegios.
+
+#### Scenario: un Nivel recién sembrado trae los 5 permisos concedidos
+
+- **GIVEN** una organización recién sembrada
+- **WHEN** se consulta la configuración de permisos de plataforma de CUALQUIER Nivel
+- **THEN** los 5 están concedidos
+- _Verificación pytest:_ `test_a_freshly_seeded_level_is_granted_all_five_platform_permissions` — **a crear**
+
+#### Scenario: quitar un permiso deja los otros cuatro concedidos
+
+Este escenario es el **control positivo** del anterior y no es redundante: una siembra que concede
+TODO a TODOS satisface el primero igual que una correcta, y tampoco lo distinguiría un resolvedor que
+ignora las concesiones y contesta los 5 siempre. Sin este, el primero no puede fallar.
+
+- **GIVEN** un Nivel con los 5 concedidos por default
+- **WHEN** el Admin le quita `crear_proyectos`
+- **THEN** ese permiso queda denegado
+- **AND** los otros 4 siguen concedidos
+- _Verificación pytest:_ `test_revoking_one_platform_permission_leaves_the_other_four` — **a crear**
 
 #### Scenario: la configuración de un Nivel expone exactamente 5 permisos de plataforma
 
