@@ -13,6 +13,15 @@
 > base.
 >
 > **Secciones NO normativas de este delta:** `Qué se preserva` y `Alcance: lo que este delta NO toca`.
+>
+> **Ampliación posterior a `8fa2c41`.** Este archivo cubría UN requirement
+> (`router-composition-root-set-tenant-guc-antes-de-retrieval`). La pasada de spec que desbloqueó las
+> unidades 3.4/3.5 encontró que esta capacidad describe `/query` en **dos** requirements: el segundo,
+> `contrato-completo-post-query-json-schema`, fija el **schema del request** y nombra `project_id`
+> como campo obligatorio. Su bloque `MODIFIED` está al final. La `Lección de proceso` de `tasks.md`
+> Fase 4c queda **corregida**: no alcanza con grepear la ruta y tratar cada *capacidad* como
+> candidata a delta — hay que tratar cada **requirement** que la nombre, porque una capacidad con
+> delta puede tener otro requirement sin él, que es exactamente lo que pasó acá.
 
 ## Qué se preserva, y no sólo se reemplaza (NO normativo)
 
@@ -329,3 +338,100 @@ así que MUST escribirse en el mismo commit.
 - **THEN** pasa sin modificaciones: `require()` no se relajó para aceptar un scope ausente
 - _Verificación pytest:_ `test_no_protected_endpoint_allows_optional_project_id` — test EXISTENTE,
   MUST NOT relajarse ni borrarse
+
+---
+
+### Requirement: contrato-completo-post-query-json-schema
+
+> **Segundo requirement de ESTA capacidad, agregado en la pasada de spec de la unidad 3.5.** El delta
+> original (`8fa2c41`) cerró `router-composition-root-…` y dio la capacidad por cubierta. No lo
+> estaba: `query-answering` describe `/query` en **dos** requirements, y éste es el que fija el
+> **schema del request**, nombrando `project_id: str` como campo obligatorio. Es el **cuarto** sitio
+> normativo de `/query` y ninguno de los tres bloqueos anteriores lo grepeó — la pregunta correcta no
+> es "¿esta capacidad tiene delta?" sino "¿este *requirement* tiene delta?".
+>
+> **Sus dos tests citados no existen** (`test_query_request_validates_required_fields`,
+> `test_query_response_sources_contain_source_url_and_chunk_index`): son citas colgadas
+> **preexistentes**, de la clase que este repo mide en ~10%. No las hereda este delta — se reapuntan
+> abajo a los tests que sí existen y que la unidad 3.5 falsifica de verdad.
+
+El endpoint `POST /query` MUST aceptar `QueryRequest` con los campos `question: str`, el **scope
+declarado** (`scope_kind: str` y `area_id: str | None`) y `top_k: int` (con default razonable, MAY ser
+10), más `conversation_id: str | None`. El campo `project_id` MUST NOT formar parte del schema del
+request: el eje de autorización y de filtrado es el scope, y un campo residual de colección escalar
+sería un segundo eje vivo y no observado.
+
+`scope_kind` MUST admitir exactamente `'area'` y `'general'`. `area_id` MUST estar presente cuando
+`scope_kind = 'area'` y MUST estar ausente cuando `scope_kind = 'general'`. Una combinación
+irresoluble MUST resolverse en **403**, no en 422 ni en 500 — la autorización de scope es la que
+decide, y un 422 delataría la forma del scope antes de autorizar (regla fijada en
+`router-composition-root-set-tenant-guc-antes-de-retrieval`, escenario del scope irresoluble).
+
+MUST retornar `QueryResponse` con al menos `answer: str`, `sources: list[dict]`, `confidence: float |
+None`, `retrieval_agreement: float | None`, `status: str`, `conversation_id` y `message_id`. Los
+campos de `sources` MUST incluir `source_url: str` y `chunk_index: int` en cada elemento (D-citas).
+MUST NOT incluir campos privados como `org_id` en la respuesta (el org_id viene del claim JWT, no del
+body ni de la respuesta), y MUST NOT incluir ningún identificador de colección escalar: un scope de
+Área abarca N carpetas y devolver una sería la fila mentirosa que ADR-040 rechaza.
+
+(Previously: el schema exigía `project_id: str` como campo requerido junto a `question` y `top_k`, sin
+mencionar el scope ni `conversation_id`; la respuesta se describía sin `retrieval_agreement`,
+`conversation_id` ni `message_id`, que requirements posteriores ya habían agregado sin actualizar este
+bloque.)
+
+#### Scenario: QueryRequest exige question y el scope declarado, y ya no acepta project_id como requerido
+
+- **GIVEN** la clase `QueryRequest`
+- **WHEN** se construye sin `question`
+- **THEN** lanza `ValidationError`
+- **AND** construida con `question` y `scope_kind = 'general'` no lanza y los campos son accesibles
+- **AND** construida con `question` y `scope_kind = 'area'` **sin** `area_id`, el request no resuelve
+  a un scope válido
+- **AND** la ausencia de `project_id` NO es un error de validación
+- _Verificación pytest:_ `test_query_request_requires_question_and_declared_scope` — **reapuntado**
+  desde `test_query_request_requires_project_id_and_question`
+  (`tests/unit/test_endpoint_schemas.py:80`), que hoy asevera lo contrario: que omitir `project_id`
+  lanza `ValidationError`. Es el test que la unidad 3.5 falsifica de frente
+
+#### Scenario: el campo de la pregunta se llama question, no query_text
+
+- **GIVEN** la clase `QueryRequest`
+- **WHEN** se construye con `question` y un scope declarado
+- **THEN** `req.question` es el valor enviado
+- **AND** el modelo NO tiene atributo `query_text`
+- **AND** el modelo NO tiene atributo `project_id`
+- _Verificación pytest:_ `test_query_request_field_is_question_not_query_text` — test EXISTENTE
+  (`tests/unit/test_endpoint_schemas.py:93`), **cuerpo modificado**: hoy asevera
+  `req.project_id == "proj-1"`. El `AND` de `project_id` ausente es el control que impide que el eje
+  viejo sobreviva como campo residual aceptado y silenciosamente ignorado
+
+#### Scenario: top_k conserva su default y sus cotas
+
+- **GIVEN** la clase `QueryRequest`
+- **WHEN** se construye con `question` y un scope declarado, sin `top_k`
+- **THEN** `req.top_k == 10`
+- **AND** `top_k = 0` y `top_k = 101` lanzan `ValidationError` — la cota existe para que un valor
+  inválido se rechace en el borde (422) y no llegue al `LIMIT :k` de Postgres como un 500
+- _Verificación pytest:_ `test_query_request_default_top_k` — test EXISTENTE
+  (`tests/unit/test_endpoint_schemas.py:104`), **cuerpo modificado** (el constructor declara scope)
+
+#### Scenario: sources en QueryResponse contiene source_url y chunk_index
+
+- **GIVEN** `QueryResponse` con `sources=[{"source_url": "s3://b/f.pdf", "chunk_index": 3, ...}]`
+- **WHEN** `r.model_dump()`
+- **THEN** cada elemento de `sources` contiene `source_url` y `chunk_index`
+- _Verificación pytest:_ `test_query_response_sources_contain_source_url_and_chunk_index` — **cita
+  colgada preexistente, a crear**. El nombre se conserva porque describe exactamente la propiedad; lo
+  que falta es el test, no el nombre
+
+#### Scenario: la respuesta no filtra org_id ni ningún identificador de colección
+
+Control positivo-por-ausencia del párrafo de campos privados. Sin él, la prohibición no tiene ningún
+test que la sostenga y es un MUST que sólo existe en prosa.
+
+- **GIVEN** un `POST /query` exitoso en modo Área y otro en modo General
+- **WHEN** se inspecciona el JSON de las dos respuestas
+- **THEN** ninguna contiene `org_id`
+- **AND** ninguna contiene `project_id` ni ningún otro identificador de colección escalar en el nivel
+  superior de la respuesta
+- _Verificación pytest:_ `test_query_response_omits_org_id_and_collection_identifiers` — **a crear**

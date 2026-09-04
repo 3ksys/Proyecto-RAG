@@ -1,6 +1,15 @@
 # Delta: api-endpoints
 
-> **Cambio:** `areas-niveles-proyectos-mvp1`. Delta obligatorio por el retiro del enum `Role`.
+> **Cambio:** `areas-niveles-proyectos-mvp1`. Delta obligatorio por **dos** motivos independientes.
+>
+> **Motivo 2 (agregado por la unidad 3.5, PR3):** `post-query` es un requirement de **contrato** del
+> endpoint `POST /query`, vivo y sin delta hasta ahora. La unidad 3.5 falsifica **cinco** de sus
+> cláusulas —el payload que nombra `project_id`, las **dos** menciones de `Action.READ`, el 403 por
+> `project_id` fuera de `claims.project_ids`, y el 403 del `project_id` fantasma que **cita el paso 6
+> por número**, justo el que `8fa2c41` retiró—. Su bloque `MODIFIED` está abajo y entra **completo**:
+> un delta parcial dejaría colgada exactamente la cláusula que no se copió.
+>
+> **Motivo 1 (original):** el retiro del enum `Role`.
 > **Clasifiqué las 13 menciones en dos clases**, porque no todas son el mismo defecto:
 > **normativas** (el texto del requirement define comportamiento en función de los valores del
 > enum, o el contrato de la API los transporta) y **de fixture** (un escenario dice "un JWT con rol
@@ -22,6 +31,217 @@ de ser válido.)
 ---
 
 ## MODIFIED Requirements
+
+### Requirement: post-query
+
+`POST /query` MUST validar el payload (`question`, el **scope declarado** —`scope_kind` y, cuando
+`scope_kind = 'area'`, `area_id`—, `top_k`, y `conversation_id` **opcional**), autorizar con
+`require_scope()` **sin permiso nombrado**, y retornar HTTP 200 con `QueryResponse`.
+
+**El eje de autorización de este endpoint deja de ser un identificador de colección escalar.** El
+payload MUST NOT transportar `project_id`, y el endpoint MUST NOT tomar ninguna decisión de
+autorización ni de filtrado de retrieval a partir de un identificador de colección escalar del body.
+El conjunto de colecciones sobre el que se recupera lo devuelve `require_scope()` en el
+`AuthorizedScope`; el handler MUST NOT rearmarlo por su cuenta. La secuencia normativa completa es de
+`query-answering`, requirement `router-composition-root-set-tenant-guc-antes-de-retrieval`; este
+requirement fija el **contrato HTTP**, no el orden interno.
+
+**Entrada.** `conversation_id` MUST ser opcional y, cuando viene, MUST ser un UUID válido; un valor
+mal formado MUST responder 422 en `application/problem+json`. Ausente ⇒ la conversación **nace con
+esta pregunta** y el endpoint devuelve su id (D2: **no hay `POST /conversations`**, para no elegir
+entre un endpoint de escritura que dejaría a un sujeto de sólo lectura sin conversaciones y un
+segundo endpoint READ-que-escribe, y para no producir conversaciones fantasma sin turnos). Presente ⇒
+el turno se agrega a esa conversación. Un `conversation_id` invisible bajo RLS —de otro dueño o
+inexistente— MUST responder **404, no 403** (ver `conversacion-invisible-por-rls-responde-404-no-403`
+en `conversation-endpoints`).
+
+**Un scope declarado que no está en el mapa de acceso resuelto MUST responder 403**, en
+`application/problem+json`, **ANTES de invocar retrieval o generación**. Esto cubre en un solo
+mecanismo los dos casos que antes eran distintos: el área **ajena** (existe, pero el sujeto no tiene
+grants) y el área **fantasma** (no es fila de `areas`). Los dos son 403 y son indistinguibles desde
+afuera, preservando la propiedad de **no-oráculo** que las cláusulas retiradas ya argumentaban: una
+respuesta distinguible convertiría al endpoint en un oráculo de existencia sobre áreas y colecciones.
+
+**Quién lo rechaza, y en qué punto.** Lo rechaza `require_scope()` en el **paso 1** de la secuencia.
+Por ser una dependencia de FastAPI corre **antes de que el handler abra la sesión y la transacción**
+— o sea **más temprano** que el chequeo retirado, que corría dentro de `session.begin()`. La clase de
+defecto se cierra **por derivación, no por chequeo posterior**: `AccessProfile` se resuelve contra la
+base en cada request, así que un id que no es fila **no puede entrar** al conjunto autorizado. El
+`SELECT 1` existía porque el eje viejo venía de `claims.project_ids` —un valor del **token**, que
+puede nombrar una fila borrada—; con el conjunto derivado no queda un valor de token que verificar.
+
+**La guarda de costo se preserva, no sólo se reemplaza.** El control retirado no era sólo de
+autorización: verificaba que un scope inalcanzable **no cuesta ni una búsqueda ni un token de
+generación**. Esa propiedad MUST seguir verificada y tiene escenario propio abajo, con el test
+**reapuntado y no borrado**.
+
+**`ausente` y `vacío` MUST NOT colapsarse.** Un área concedida cuyo conjunto resuelto de colecciones
+es vacío es un scope **legítimo**: responde 200 con 0 chunks, nunca 403 (ver
+`general-query-scope`). Sólo el scope **ausente del mapa resuelto** es 403.
+
+**Salida.** `QueryResponse` MUST agregar `conversation_id` y `message_id`, los dos UUID en formato
+string generados por el servidor. MUST seguir emitiendo `answer`, `sources`, `status`, `usage` y
+**los dos** campos de confianza: `confidence` **y** `retrieval_agreement`. `confidence` está
+deprecado pero **no se puede dejar de emitir** — `api/schemas/query.py` documenta la cadena de fallo
+exacta (el campo ausente llega como `undefined` a una pestaña ya abierta, la guarda
+`confidence !== null` es verdadera y `confidence.toFixed(2)` revienta) y
+`apps/frontend/tests/unit/ChatPanel.test.tsx` la fija.
+
+**El endpoint MUST seguir siendo de lectura de contenido aunque escriba (D3), y eso es una decisión
+declarada, no una omisión.** La fila que se escribe es el turno propio de quien pregunta: un efecto
+colateral de una acción que ya está autorizado a ejecutar. Exigir un **permiso nombrado de
+escritura** le negaría a un sujeto que sólo puede leer la posibilidad de consultar, una regresión real
+de producto fijada por escenario en `query-answering`. La frontera real de la escritura la impone RLS
+por `owner_user_id`, no el código de aplicación. `require_scope()` MUST NOT recibir un permiso
+nombrado. MUST evaluarse como decisión por la lente de review.
+
+(Previously: el payload incluía `project_id` y el endpoint autorizaba con `require(Action.READ)` —la
+decisión D3 se enunciaba como "conserva `Action.READ` aunque ahora escriba"—; un `project_id` fuera
+de `claims.project_ids` respondía 403 por `proyecto-invisible-retorna-403`, y un `project_id`
+presente en `claims.project_ids` **pero ausente como fila real en `projects`** respondía 403 por un
+`SELECT 1 FROM projects` que este cambio retira, cláusula que citaba **por número** el "paso 6" de
+`query-answering`, paso que ya no existe.)
+
+> **Reconciliado con design §2.1 (B3.2) — nota histórica, se conserva:** campo `question` (no
+> `query_text`); respuesta con `status: "not_implemented_until_b5"` (no `job_id: null`). El status
+> explícito le dio a B6 una forma estable contra la cual desarrollar.
+>
+> **Reconciliación con el árbol vigente:** la forma stub de B3 ya **no** es lo que el endpoint
+> responde — `query-answering` la reemplazó por completo (`stub-not-implemented-reemplazado`,
+> `contrato-completo-post-query-json-schema`) y el handler real devuelve `status: "ok"`.
+> `not_implemented_until_b5` sobrevive únicamente como **default del modelo Pydantic**, nunca como
+> respuesta del endpoint.
+
+(Previamente: la columna se llamaba `owner_sub` y el GUC `app.current_user_sub`. El reset total de
+datos de D1 hace el rename gratuito ahora: sin backfill y sin migracion de datos previos. La
+conducta que este requirement fija no cambia; cambia el nombre de la columna y del GUC que nombra.)
+
+#### Scenario: POST /query con un sujeto de sólo lectura retorna 200 con el contrato ampliado
+
+- **GIVEN** un JWT de un sujeto con acceso de contenido y sin ningún permiso de escritura
+- **AND** body `{"question": "¿qué es X?", "scope_kind": "area", "area_id": A}` con `A` concedida, sin `conversation_id`
+- **WHEN** se hace `POST /query`
+- **THEN** la response es HTTP 200 con `status: "ok"`
+- **AND** el body contiene `answer`, `sources`, `confidence`, `retrieval_agreement`,
+  `conversation_id` y `message_id`
+- **AND** `conversation_id` y `message_id` son UUID en formato string
+- _Verificación pytest:_ `test_post_query_returns_200_with_conversation_and_message_ids` — test
+  EXISTENTE, **cuerpo modificado** (el body declara scope en vez de `project_id`); el nombre se
+  conserva porque la propiedad que asevera no cambió
+
+#### Scenario: POST /query sin auth retorna 401
+
+- **GIVEN** una request sin token
+- **WHEN** se hace `POST /query`
+- **THEN** la response es HTTP 401 problem+json
+- _Verificación pytest (existente, sin renombrar):_ `test_post_query_no_auth_returns_401`
+
+#### Scenario: POST /query sin conversation_id crea la conversación y devuelve su id
+
+- **GIVEN** un JWT válido y ninguna conversación previa del solicitante
+- **WHEN** se hace `POST /query` declarando un scope autorizado y sin `conversation_id`
+- **THEN** HTTP 200 con `conversation_id` y `message_id`
+- **AND** el listado de conversaciones del solicitante devuelve exactamente una conversación, con ese
+  `id`, `message_count == 1` y el título derivado de la pregunta
+- _Verificación pytest:_ `test_post_query_without_conversation_id_creates_one_and_returns_ids` — test
+  EXISTENTE, **cuerpo modificado** (el body declara scope; el listado ya no se pide por proyecto, ver
+  el delta de `conversation-endpoints`)
+
+#### Scenario: POST /query con conversation_id agrega el turno a la misma conversación
+
+- **GIVEN** una conversación propia creada por un `POST /query` anterior
+- **WHEN** se hace un segundo `POST /query` con ese `conversation_id`
+- **THEN** HTTP 200 y el `conversation_id` devuelto es el mismo
+- **AND** el `message_id` devuelto es distinto del anterior
+- **AND** el detalle de la conversación devuelve dos turnos con `turn_index` 0 y 1
+- _Verificación pytest:_ `test_post_query_with_conversation_id_appends_turn_to_same_conversation` —
+  test EXISTENTE, **cuerpo modificado** (el body declara scope)
+
+#### Scenario: POST /query con conversation_id de otro dueño retorna 404 y no escribe nada
+
+- **GIVEN** dos personas de la misma organización y una conversación del dueño B
+- **WHEN** el dueño A hace `POST /query` con el `conversation_id` de B
+- **THEN** HTTP 404 en formato `application/problem+json`
+- **AND** no se creó ninguna conversación nueva para A
+- **AND** la conversación de B no ganó ningún turno
+- _Verificación pytest:_ `test_post_query_with_foreign_conversation_id_returns_404_and_writes_nothing`
+  — test EXISTENTE, **cuerpo modificado** (el body declara scope)
+
+#### Scenario: POST /query con conversation_id mal formado retorna 422
+
+- **GIVEN** un JWT válido
+- **WHEN** se hace `POST /query` con `conversation_id` que no es un UUID
+- **THEN** HTTP 422 en formato `application/problem+json`
+- _Verificación pytest:_ `test_post_query_with_malformed_conversation_id_returns_422` — test
+  EXISTENTE, **cuerpo modificado** (el body declara scope)
+
+#### Scenario: un sujeto de sólo lectura conserva la consulta y por lo tanto puede tener conversaciones
+
+- **GIVEN** un JWT de un sujeto sin ningún permiso nombrado de escritura y con acceso de contenido
+- **WHEN** se hace `POST /query` sin `conversation_id`
+- **THEN** HTTP 200 — D3: el endpoint escribe su propio turno pero MUST NOT exigir un permiso
+  nombrado de escritura
+- **AND** la conversación creada le pertenece y aparece en su listado
+- _Verificación pytest:_ `test_post_query_with_viewer_role_persists_its_own_turn` — test EXISTENTE,
+  **cuerpo modificado**; el nombre se conserva deliberadamente (ver `Destino de cada test citado`)
+
+#### Scenario: la respuesta conserva los dos campos de confianza junto a los ids nuevos
+
+- **GIVEN** un pipeline RAG que produce `confidence = 0.78`
+- **WHEN** se hace `POST /query`
+- **THEN** el body trae `confidence == 0.78` y `retrieval_agreement == 0.78`
+- **AND** además `conversation_id` y `message_id`
+- _Verificación pytest:_ `test_post_query_keeps_confidence_and_retrieval_agreement_with_conversation_ids`
+  — test EXISTENTE, **cuerpo modificado** (el body declara scope)
+
+#### Scenario: POST /query con un area_id fantasma responde 403 y no escribe nada
+
+Reemplaza a `POST /query con project_id fantasma en projects responde 403 y no escribe nada`. El
+escenario se **reapunta** al eje nuevo, no se borra: lo que fijaba no era la existencia de una fila de
+`projects`, era que **un scope inalcanzable se rechaza con 403 y no deja rastro escrito**, y esa
+propiedad sobrevive intacta al cambio de eje. Es un escenario **distinto** del de `query-answering`
+(`test_phantom_area_id_rejected_before_retrieval_and_llm`), que verifica la guarda de **costo** con un
+LLM que revienta; éste verifica el **contrato HTTP** y la ausencia de escrituras.
+
+- **GIVEN** un JWT válido y un `area_id` que **no es fila** de `areas`
+- **WHEN** `POST /query` con `scope_kind = 'area'`, ese `area_id` y sin `conversation_id`
+- **THEN** HTTP 403 en `application/problem+json`
+- **AND** no se creó ninguna fila en `conversations` ni en `conversation_messages`
+- **AND** repetido con un `area_id` que **sí es fila** pero sobre la que el sujeto no tiene grants, la
+  respuesta es **idéntica** — mismo status y mismo cuerpo, sin campo que distinga los dos casos
+- _Verificación pytest:_ `test_post_query_with_phantom_area_id_returns_403_and_writes_nothing` —
+  **reapuntado** desde `test_post_query_with_phantom_project_id_returns_403_and_writes_nothing`
+  (`tests/integration/test_query_persists_turn.py:754`)
+
+#### Scenario: un área concedida y existente responde 200 y SÍ escribe el turno
+
+Control positivo del anterior, y la parte que una implementación degenerada rompe. Sin él, un handler
+que responda 403 a **todo** scope de área satisface el escenario del fantasma y su cláusula de
+"no escribió nada" — el negativo pasa solo. Este escenario obliga a que el 403 discrimine.
+
+- **GIVEN** un JWT de un sujeto con el área `A` concedida y `A` existente como fila, con al menos una
+  colección clasificada
+- **WHEN** `POST /query` con `scope_kind = 'area'` y `area_id = A`, sin `conversation_id`
+- **THEN** HTTP 200 con `conversation_id` y `message_id`
+- **AND** quedó exactamente una fila nueva en `conversations` y una en `conversation_messages`
+- _Verificación pytest:_ `test_post_query_with_a_granted_existing_area_returns_200_and_writes_the_turn`
+  — **a crear**
+
+#### Scenario: el payload MUST NOT aceptar project_id como eje de autorización
+
+Sin este escenario, una implementación que **siga aceptando** `project_id` y lo use para filtrar
+—además del scope— pasaría todos los escenarios de arriba: el eje viejo seguiría vivo y nadie lo
+vería, que es exactamente la forma del defecto que este cambio existe para cerrar.
+
+- **GIVEN** un JWT de un sujeto con el área `A` concedida
+- **WHEN** `POST /query` con un scope válido **y además** un `project_id` de una colección que el
+  sujeto NO puede leer
+- **THEN** el `project_id` no tiene ningún efecto sobre la autorización ni sobre el conjunto
+  recuperado — la respuesta es la misma que sin ese campo
+- **AND** en ninguna respuesta el `project_id` enviado aparece reflejado
+- _Verificación pytest:_ `test_post_query_ignores_a_project_id_in_the_body` — **a crear**
+
+---
 
 ### Requirement: delete-source-action-delete-tier
 
@@ -612,3 +832,8 @@ imposibles de construir:
 | `test_require_org_authorizes_without_project_id` | **Reapuntado**; si se conserva el nombre, MUST actualizarse el cuerpo |
 | `test_guard_accepts_require_org_as_valid_authorization_decision` | **Sin cambios** |
 | `test_post_query_with_viewer_role_returns_200` (citado desde `query-answering:331` como "existente, sin renombrar") | **Renombrar** a `test_post_query_with_read_only_subject_returns_200`. El spec original pedía explícitamente NO renombrarlo; esa instrucción queda superada por el retiro del enum, y el delta de `query-answering` lo declara |
+| `test_post_query_with_phantom_project_id_returns_403_and_writes_nothing` (`tests/integration/test_query_persists_turn.py:754`) | **Reapuntado** a `test_post_query_with_phantom_area_id_returns_403_and_writes_nothing`. **No se borra**: fija que un scope inalcanzable es 403 y no deja rastro escrito, propiedad que sobrevive al cambio de eje. Es un test **distinto** de `test_phantom_area_id_rejected_before_retrieval_and_llm` (`query-answering`), que cubre la guarda de costo; los dos MUST existir |
+| `test_post_query_with_viewer_role_persists_its_own_turn` (`:618`) | **Cuerpo modificado, nombre conservado.** El inventario de fixture de este mismo delta (`:311`) pide reescribir el GIVEN a "un sujeto que sólo puede leer"; eso no obliga a renombrar, y renombrarlo agregaría churn sin cambiar la propiedad aseverada |
+| `test_post_query_returns_200_with_conversation_and_message_ids`, `..._without_conversation_id_creates_one_and_returns_ids`, `..._with_conversation_id_appends_turn_to_same_conversation`, `..._with_foreign_conversation_id_returns_404_and_writes_nothing`, `..._with_malformed_conversation_id_returns_422`, `..._keeps_confidence_and_retrieval_agreement_with_conversation_ids` | **Cuerpo modificado, nombre conservado** — el body pasa a declarar scope en vez de `project_id`. Ninguno cambia la propiedad que asevera |
+| `test_post_query_with_a_granted_existing_area_returns_200_and_writes_the_turn` | **A crear** — control positivo del 403 fantasma |
+| `test_post_query_ignores_a_project_id_in_the_body` | **A crear** — cierra el eje viejo |
