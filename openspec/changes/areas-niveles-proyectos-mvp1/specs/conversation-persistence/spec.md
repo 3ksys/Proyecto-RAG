@@ -157,6 +157,71 @@ forma exacta que tenía el bug de pérdida de datos— puede volver sin que nada
 
 ---
 
+### Requirement: proyecciones-frozen-angostas-sin-exponer-identidad-ni-transcripcion
+
+Las lecturas del puerto MUST devolver **dataclasses frozen angostas de proyección**, nunca la
+entidad. Aplicado a una conversación, la proyección de listado MUST exponer exactamente `id`,
+`title`, `updated_at`, `message_count` y `project_id` —el agrupador personal, **nullable**—, y MUST
+NOT exponer `owner_user_id` (el identificador de usuario de la KB; publicarlo en un listado no tiene
+necesidad de producto), `org_id`, ni `question`/`answer`. La proyección de detalle MUST exponer el
+turno y MUST NOT exponer `owner_user_id` ni `org_id` tampoco.
+
+**Por qué `project_id` entra y `owner_user_id` sigue afuera — el criterio es el mismo, no una
+excepción.** Lo que la exclusión protege es identidad ajena y transcripción, no "campos de más". El
+`project_id` de una fila del listado es **del propio solicitante**: la RLS de propietario ya garantiza
+que toda fila devuelta es suya, y un proyecto personal no es compartible
+(`personal-projects §el-proyecto-es-estrictamente-personal-y-no-compartible`), así que el valor no
+puede referirse a nada que el llamante no posea. `collection_id` **NO** entra: nada de este ciclo lo
+necesita en el listado, y agregarlo por simetría sería estructura inerte.
+
+**Sin este campo, UC-P3 no es construible, y hay un escenario de este mismo cambio que ya lo asume.**
+`conversation-endpoints §radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva` afirma,
+en su escenario de desagrupar, que la conversación *"aparece en `GET /conversations`, el historial
+general de su dueño, **con `project_id` nulo**"*. Ese `THEN` es hoy inverificable: la proyección no
+transporta el campo que la aserción lee. Es la clase de defecto que este repo ya registró con el
+orden `created_at DESC` —un dato que el cliente no puede reconstruir porque no viaja— y cerrarla acá
+es lo que evita el MUST colgado.
+(Previamente: la proyección de listado exponía **exactamente cuatro** campos —`id`, `title`,
+`updated_at`, `message_count`— y no transportaba ningún eje de agrupamiento. Antes de eso, la columna
+excluida se llamaba `owner_sub`; tras D9 guarda el id de usuario de la KB — el nombre y la razón de
+exclusión cambiaron, la exclusión en sí no.)
+
+#### Scenario: la proyección de listado expone exactamente cinco campos
+
+- **GIVEN** la dataclass de proyección de listado del puerto
+- **WHEN** se enumeran sus campos
+- **THEN** el conjunto es exactamente `{id, title, updated_at, message_count, project_id}`
+- **AND** no incluye `collection_id`
+- _Verificación pytest:_ `test_conversation_list_item_exposes_exactly_the_five_projection_fields` —
+  **reapuntado** desde `test_conversation_list_item_exposes_only_id_title_updated_at_message_count`
+
+#### Scenario: project_id es nullable y refleja la fila, no un default
+
+Control positivo del anterior: un campo declarado pero siempre nulo —o siempre poblado— pasa la
+enumeración de campos exactamente igual que la implementación correcta.
+
+- **GIVEN** una conversación agrupada en un proyecto personal y otra sin agrupar, ambas del mismo dueño
+- **WHEN** se leen las dos proyecciones de listado
+- **THEN** la agrupada trae el `project_id` de su proyecto y la otra lo trae en `None`
+- _Verificación pytest:_ `test_list_projection_project_id_is_null_when_ungrouped_and_set_when_grouped`
+  — **a crear**
+
+#### Scenario: ninguna proyección expone owner_user_id ni org_id
+
+- **GIVEN** todas las dataclasses de proyección del puerto de conversación
+- **WHEN** se enumeran sus campos
+- **THEN** ninguna declara `owner_user_id` ni `org_id`
+- _Verificación pytest:_ `test_conversation_projections_never_expose_owner_user_id_or_org_id`
+
+#### Scenario: las proyecciones son inmutables
+
+- **GIVEN** una instancia de cada dataclass de proyección
+- **WHEN** se intenta reasignar un campo
+- **THEN** lanza `dataclasses.FrozenInstanceError`
+- _Verificación pytest:_ `test_conversation_projections_are_frozen`
+
+---
+
 ## ADDED Requirements
 
 ### Requirement: indices-de-actividad-en-forma-final-por-persona-y-por-proyecto-personal

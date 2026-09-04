@@ -16,6 +16,11 @@
 > `chat-query:133` y el delta de `api-endpoints` de este mismo cambio se contradicen dentro del
 > repositorio.
 >
+> **Tercera unidad, agregada después:** el **espejo de `Conversation`**. La proyección del listado
+> deja de tener cuatro campos y gana `project_id`, sin lo cual UC-P3 no es construible desde el
+> historial (ver `conversation-persistence §proyecciones-frozen-angostas…`). El espejo de tipos entra
+> en el mismo delta que el contrato, por la regla de este repo: si se toca el schema, el espejo entra.
+>
 > **Secciones NO normativas:** `Nota de detección`, `Por qué el eje se mueve`, `La decisión sobre
 > projectId y la query key`, `Inventario del eje project_id en el contrato de /query`,
 > `Lo que este delta NO toca`.
@@ -686,6 +691,57 @@ clave más angosta que el prefijo puede cubrir el caso que la motiva.)
 
 ---
 
+### Requirement: types-api-includes-conversation-and-query-identity-fields (agregado por `figma-conversation-domain`)
+
+`types/api.ts` MUST definir (a mano, sin generación desde OpenAPI, per AD-B6-5) las interfaces
+`Conversation` (`id`, `title`, `updated_at`, `message_count`, `project_id: string | null`),
+`ConversationDetail` (`id`, `title`, `updated_at`, `turns: ConversationTurn[]`), y `ConversationTurn`
+(`id`, `turn_index`, `question`, `answer: string | null`, `confidence: number | null`,
+`retrieval_agreement: number | null`, `sources: QuerySource[]`, `usage`, `created_at`).
+`QueryRequest` MUST ganar `conversation_id: string | null`; `QueryResponse` MUST ganar
+`conversation_id: string` y `message_id: string`. MUST NOT omitir `confidence` ni
+`retrieval_agreement` de `ConversationTurn` (el turno persistido emite ambos).
+
+**`project_id` MUST ser `string | null`, no `string | undefined` ni opcional.** El backend lo emite
+siempre, con `null` para una conversación no agrupada
+(`conversation-endpoints §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad`).
+Tipar el campo como opcional haría indistinguibles "no agrupada" de "el servidor no lo mandó", y esa
+es exactamente la distinción sobre la que UC-P3 decide si ofrece la acción de quitar.
+(Previously: `Conversation` se declaraba con cuatro campos —`id`, `title`, `updated_at`,
+`message_count`— espejando la proyección angosta de cuatro que el backend tenía antes de este cambio.)
+
+#### Scenario: ConversationTurn tipa los dos campos de confianza y el answer nullable
+
+- GIVEN la interfaz `ConversationTurn` en `types/api.ts`
+- WHEN `tsc --noEmit` corre sobre el proyecto
+- THEN exit code 0 y la interfaz contiene `answer: string | null`, `confidence: number | null`,
+  `retrieval_agreement: number | null`
+- _Verificación:_ `tsc --noEmit` (`npm run typecheck`, gate de CI en `.gitlab/ci/lint.yml`)
+
+#### Scenario: `Conversation` exige `project_id` y admite `null`
+
+- GIVEN un literal de `Conversation` **sin** `project_id` en `types/api.test-types.ts`
+- WHEN `tsc --noEmit` corre
+- THEN el `@ts-expect-error` sobre ese literal **se cumple** (falta una propiedad requerida), y un
+  literal con `project_id: null` y otro con `project_id: "p-1"` compilan sin error
+- _Verificación:_ `tsc --noEmit` sobre `types/api.test-types.ts` (`@ts-expect-error Conversation must
+  carry project_id`)
+
+#### Scenario: el fixture del contrato transporta el agrupador
+
+La mitad de runtime, no redundante con la anterior: `tsc` se borra en compilación, así que sólo un
+`in` ejecutado prueba que el **fixture** dejó de espejar la forma vieja de cuatro campos.
+
+- GIVEN el fixture de `Conversation` de `types/api.test-types.ts`
+- WHEN se inspecciona en runtime
+- THEN `"project_id" in conversation === true`
+- _Verificación vitest:_ `types/api.test.ts`, caso
+  `Conversation carries the personal project grouping id`
+
+> **El instrumento de los escenarios de forma es el typecheck, NO vitest.** Sus cláusulas `THEN` afirman la forma de una interfaz de TypeScript, y las interfaces se borran en compilación: un test de vitest no puede leerlas en runtime. Las citas anteriores nombraban tres tests de vitest que nunca existieron — no por un olvido, sino porque no podían hacer el trabajo. Este repo no usa `expectTypeOf` ni `assertType` en ninguna parte. Los requirements SÍ están verificados: `tsc --noEmit` corre en cada pipeline. Si alguna vez hace falta afirmar una forma de tipo desde la suite, eso exige adoptar el testeo de tipos de vitest primero, y esa es una decisión aparte.
+
+---
+
 ## ADDED Requirements
 
 ### Requirement: collection-scoped-conversations-hook-is-a-separate-hook
@@ -738,8 +794,15 @@ etiqueta de área por fila** en el historial del sidebar, con `Todas` como opci�
 
 **El payload de hoy no alcanza, y la carencia es cerrada, no accidental.** El delta de
 `conversation-endpoints` fija que cada elemento del listado tiene *"exactamente `id`, `title`,
-`updated_at` y `message_count`"*, y `types/api.ts:129-134` declara la misma forma. No hay
-`collection_id`, ni `scope_kind`, ni nombre de área.
+`updated_at`, `message_count` y `project_id`"*, y `types-api-includes-conversation-and-query-identity-fields`
+declara la misma forma. No hay `collection_id`, ni `scope_kind`, ni nombre de área.
+
+**El `project_id` que este cambio agrega NO habilita la etiqueta, y leerlo así es exactamente el
+error que este requirement existe para impedir.** El proyecto personal es un agrupador del usuario;
+el área es un eje de acceso al contenido. Son ejes distintos, una conversación puede estar agrupada
+sin área y un proyecto puede cruzar áreas
+(`personal-projects §el-proyecto-es-estrictamente-personal-y-no-compartible`). Derivar una etiqueta
+de área del `project_id` sería fabricar el dato por otro camino: MUST NOT hacerse.
 
 Hasta que el contrato transporte ese dato, `ConversationListItem` MUST NOT renderizar ninguna
 etiqueta de área. En particular MUST NOT derivarla del proyecto activo del cliente (sería la fila
@@ -752,11 +815,22 @@ delta**. Es un requirement de contrato, no de UI.
 
 #### Scenario: ninguna fila renderiza una etiqueta de área fabricada
 
-- GIVEN una fila renderizada con un `Conversation` del contrato vigente y un proyecto activo en el
-  store
+- GIVEN una fila renderizada con un `Conversation` del contrato vigente —incluido su `project_id`— y
+  un proyecto activo en el store
 - WHEN la fila renderiza
 - THEN no aparece ningún texto de nombre de área ni la etiqueta `Todas` en la fila
 - _Verificación vitest:_ `test_conversation_list_item_renders_no_area_label_without_contract_support`
+
+#### Scenario: una fila agrupada tampoco fabrica la etiqueta desde su project_id
+
+Control del párrafo nuevo: el escenario de arriba usa una fila cualquiera, así que una implementación
+que derive la etiqueta **sólo cuando hay `project_id`** lo pasa igual que la correcta.
+
+- GIVEN una fila cuyo `Conversation` trae `project_id` poblado y un proyecto con nombre conocido en la
+  caché del cliente
+- WHEN la fila renderiza
+- THEN sigue sin aparecer ningún nombre de área ni el nombre del proyecto como etiqueta de área
+- _Verificación vitest:_ `test_conversation_list_item_does_not_derive_an_area_label_from_project_id`
 
 #### Scenario: el historial no dispara una request por fila
 

@@ -82,6 +82,63 @@ intactas. Las dos acciones MUST pedir confirmación explícita en la UI.
 
 ---
 
+### Requirement: el-par-que-uc-p3-necesita-viaja-en-la-respuesta
+
+UC-P3 exige ofrecer "quitar del proyecto" sobre una conversación, y esa acción necesita **dos**
+identificadores: el de la conversación y el del proyecto que la agrupa. Los dos MUST ser derivables
+de datos que la API ya devolvió, sin fabricarlos ni adivinarlos. Concretamente:
+
+1. **Desde el historial general.** Cada elemento del listado de conversaciones MUST transportar el
+   proyecto que lo agrupa, o la ausencia de agrupamiento
+   (`conversation-endpoints §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad`).
+   La UI MUST ofrecer "quitar" **sólo** sobre una conversación agrupada, y MUST NOT ofrecerla sobre
+   una que no lo está.
+2. **Desde el detalle de un proyecto.** El conjunto de conversaciones de un proyecto MUST ser
+   obtenible en **una** petición acotada por ese proyecto, y MUST NOT depender de pedir el historial
+   completo y filtrarlo en el cliente. El listado tiene un máximo duro de página y no tiene
+   paginación por cursor, así que un filtrado en cliente omitiría conversaciones **en silencio** —y
+   una pantalla que omite sin decirlo es peor que una ausente.
+
+La UI MUST NOT derivar el proyecto de una conversación del "proyecto activo" del cliente. Es el
+mismo defecto de fila mentirosa que ya se rechazó para la etiqueta de área
+(`chat-query §sidebar-area-label-requires-a-contract-that-today-does-not-exist`): un valor de
+contexto del cliente presentado como si fuera un dato de la fila.
+
+**Un MUST sin este requirement es un MUST inconstruible.** Antes de este cambio la proyección del
+listado tenía exactamente cuatro campos y el único filtro era por colección —otro eje—, de modo que
+`quitar-o-eliminar-no-destruye-conversaciones` exigía una acción que ninguna pantalla podía ofrecer.
+
+#### Scenario: una conversación agrupada ofrece quitar y una no agrupada no
+
+- **GIVEN** un historial con una conversación agrupada en un proyecto propio y otra sin agrupar
+- **WHEN** se abren las acciones de cada fila
+- **THEN** la agrupada ofrece "quitar del proyecto" y la no agrupada no la ofrece
+- **AND** la acción de la agrupada se emite con el par (proyecto, conversación) leído de la fila, sin
+  usar el proyecto activo del cliente
+- _Verificación vitest:_ `remove from project is offered only for a grouped conversation` — **a crear**
+
+#### Scenario: el detalle del proyecto pide sus conversaciones acotadas, no el historial entero
+
+Control del punto 2: sin él, una implementación que pida todo y filtre en cliente se ve idéntica en
+pantalla mientras el usuario tenga pocas conversaciones, y empieza a omitir recién en producción.
+
+- **GIVEN** la pantalla de detalle de un proyecto propio
+- **WHEN** se monta y sus datos resuelven
+- **THEN** la petición del listado va acotada a ese proyecto
+- **AND** ninguna petición del listado se emite sin ese acotamiento
+- _Verificación vitest:_ `project detail requests the project-scoped list, not the whole history` —
+  **a crear**
+
+#### Scenario: quitar desde el historial deja la fila sin proyecto en la misma pantalla
+
+- **GIVEN** una conversación agrupada visible en el historial
+- **WHEN** la dueña confirma "quitar del proyecto"
+- **THEN** tras refrescarse el historial, esa fila sigue presente y ya no está agrupada
+- **AND** deja de ofrecer la acción de quitar
+- _Verificación vitest:_ `removing from a project leaves the row ungrouped in the history` — **a crear**
+
+---
+
 ### Requirement: crear-proyecto-nace-personal-y-esta-gateado-por-permiso
 
 Crear un proyecto MUST requerir únicamente un nombre y MUST NOT tener paso de configuración de

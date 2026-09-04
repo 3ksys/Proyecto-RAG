@@ -472,8 +472,10 @@ admin— y 403 para todos los demás.
 ### Requirement: listado-de-conversaciones-propias-por-persona-ordenado-por-actividad
 
 `GET /conversations` MUST devolver HTTP 200 con la proyección angosta de la capacidad
-`conversation-persistence`: cada elemento con exactamente `id`, `title`, `updated_at` y
-`message_count`, ordenados por `updated_at DESC` — y el orden lo mantiene la base, no el cliente.
+`conversation-persistence`: cada elemento con exactamente `id`, `title`, `updated_at`,
+`message_count` y `project_id` —el agrupador personal, `null` cuando la conversación no está
+agrupada—, ordenados por `updated_at DESC` — y el orden lo mantiene la base, no el cliente. El mismo
+esquema es el cuerpo del renombrado (`PATCH`), que devuelve esa misma proyección.
 
 El parámetro `limit` MUST tener default y **máximo duro**, siguiendo el precedente `top_k`
 (`gt=0, le=100`): fuera de rango MUST responder 422 en `application/problem+json`. No hay techo de
@@ -493,20 +495,111 @@ como el listado por persona filtrado por `{project_id}`, y MUST NOT ser una impl
 dos caminos con la misma promesa son dos lugares donde divergir. El filtro MUST NOT tratarse como un
 eje de autorización — la frontera sigue siendo RLS por `owner_user_id`, y filtrar por una colección
 ajena no puede devolver nada que no sea del propio solicitante.
+
+**El agrupador personal es un SEGUNDO filtro opcional, independiente del de colección.** El listado
+MUST aceptar un filtro por proyecto personal; presente, MUST devolver sólo las conversaciones
+agrupadas en ese proyecto; ausente, MUST NOT restringir por proyecto. Los dos filtros son ejes
+distintos y MUST poder combinarse sin que uno anule al otro. Tampoco éste es un eje de autorización:
+un proyecto ajeno no puede devolver nada, porque toda fila alcanzable ya está acotada por
+`owner_user_id`.
+
+**Por qué el filtro es necesario y filtrar del lado del cliente NO es equivalente.** Dos razones,
+las dos verificables en el corpus:
+
+1. **Este mismo cambio ya creó el índice que lo sirve, y hoy no hay consulta que lo camine.**
+   `conversation-persistence §indices-de-actividad-en-forma-final-por-persona-y-por-proyecto-personal`
+   ADDED `ix_conversations_project_activity` sobre `(org_id, owner_user_id, project_id,
+   updated_at DESC)` parcial, y dice textualmente que *"sirve el detalle de un Proyecto personal, que
+   es una consulta distinta"*. Sin este filtro esa consulta no existe en ninguna ruta: es estructura
+   inerte, el mismo defecto que el repo ya registró como R1.
+2. **El techo duro de `limit` hace que el filtrado en cliente omita en silencio.** `limit` tiene
+   máximo duro 100 y no hay paginación por cursor (Q5, diferido). Una persona con más de 100
+   conversaciones que abra el detalle de un proyecto vería sólo las que entraron en la página, sin
+   nada que lo indique. Una pantalla que omite en silencio es peor que una ausente.
+
+**Fuera de alcance, declarado para que apply no lo invente:** no hay filtro de "sin agrupar". Las
+conversaciones que salen de un proyecto ya vuelven al listado sin filtro, que es lo que UC-P3 y UC-P4
+piden; un tercer modo de filtro no lo pide ningún requirement.
 (Previously: el aislamiento era *"por persona **y** por proyecto"*, el `project_id` del path era
 obligatorio y particionaba el resultado —*"dos proyectos ⇒ dos listas disjuntas"*—, y una
 conversación con `collection_id IS NULL` no aparecía en ningún listado de ninguna colección; el
-requirement autorizaba con `Action.READ` sobre la colección del path.)
+requirement autorizaba con `Action.READ` sobre la colección del path. Además, cada elemento llevaba
+**exactamente cuatro** campos y el único filtro aceptado era el de colección, de modo que ni el
+agrupamiento de una fila ni el detalle de un proyecto personal eran descubribles por el cliente.)
 
 #### Scenario: listado devuelve la proyección angosta ordenada por actividad
 
 - **GIVEN** un JWT válido y tres conversaciones propias con distintos `updated_at`
 - **WHEN** `GET /conversations`
 - **THEN** HTTP 200
-- **AND** cada elemento tiene exactamente las claves `id`, `title`, `updated_at`, `message_count`
+- **AND** cada elemento tiene exactamente las claves `id`, `title`, `updated_at`, `message_count`,
+  `project_id`
 - **AND** el orden es `updated_at` descendente
 - _Verificación pytest:_ `test_list_conversations_returns_narrow_projection_ordered_by_updated_at_desc`
-  — test EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva)
+  — test EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva, quinta clave)
+
+#### Scenario: project_id viaja por fila y distingue agrupada de no agrupada
+
+Sin esta pareja, un `project_id` cableado a `null` pasa el escenario de arriba exactamente igual que
+la implementación correcta, y UC-P3 sigue sin poder ofrecer "quitar" desde el historial.
+
+- **GIVEN** dos conversaciones propias, una agrupada en el proyecto personal `p-1` y otra sin agrupar
+- **WHEN** `GET /conversations`
+- **THEN** la fila de la agrupada trae `project_id == "p-1"` y la de la otra trae `project_id: null`
+- **AND** el renombrado de la agrupada (`PATCH`) devuelve un cuerpo con el mismo `project_id`
+- _Verificación pytest:_ `test_list_rows_carry_project_id_null_when_ungrouped_and_set_when_grouped` —
+  **a crear**
+
+#### Scenario: el filtro por proyecto personal devuelve sólo las de ese proyecto
+
+- **GIVEN** conversaciones propias en el proyecto `p-1`, en `p-2` y una sin agrupar
+- **WHEN** se pide el listado filtrado por `p-1` y luego por `p-2`
+- **THEN** cada respuesta contiene exactamente las de su propio proyecto
+- **AND** la conversación sin agrupar no aparece en ninguna de las dos
+- _Verificación pytest:_ `test_list_conversations_project_filter_returns_only_that_project` — **a crear**
+
+#### Scenario: el listado sin filtro de proyecto es superconjunto estricto del filtrado
+
+Control positivo del anterior: sin él, una implementación que ignore el filtro y una que lo aplique
+siempre pasan el escenario de arriba por caminos distintos, y ninguna se distingue de la correcta.
+
+- **GIVEN** las mismas conversaciones
+- **WHEN** se pide `GET /conversations` sin filtro de proyecto y luego filtrado por `p-1`
+- **THEN** la respuesta sin filtro contiene **todas**, incluidas las de `p-2` y la sin agrupar
+- **AND** la filtrada contiene sólo las de `p-1`
+- _Verificación pytest:_ `test_unfiltered_list_is_a_strict_superset_of_the_project_filtered_one` —
+  **a crear**
+
+#### Scenario: los dos filtros son ejes independientes y componen
+
+- **GIVEN** una conversación propia en la colección `col-1` agrupada en `p-1`, otra en `col-1` sin
+  agrupar, y una tercera en `col-2` agrupada en `p-1`
+- **WHEN** se pide el listado filtrado por `col-1` **y** por `p-1` a la vez
+- **THEN** la respuesta contiene exactamente la primera
+- _Verificación pytest:_ `test_collection_and_project_filters_compose_without_cancelling_each_other`
+  — **a crear**
+
+#### Scenario: filtrar por un proyecto ajeno devuelve vacío, no contenido ajeno
+
+- **GIVEN** un proyecto personal de otra persona de la misma organización, con conversaciones
+  agrupadas en él
+- **WHEN** el solicitante pide el listado filtrado por el id de ese proyecto
+- **THEN** HTTP 200 con cero elementos — nunca 403, y nunca una fila ajena
+- _Verificación pytest:_ `test_filtering_by_a_foreign_project_returns_an_empty_list` — **a crear**
+
+#### Scenario: el listado filtrado por proyecto camina el índice parcial
+
+Sin este escenario, `ix_conversations_project_activity` sigue siendo estructura inerte: existe, su
+definición se verifica, y ninguna consulta lo usa.
+
+- **GIVEN** al menos 200 conversaciones sembradas de una misma persona, una parte agrupada en `p-1`,
+  y `ANALYZE` corrido
+- **AND** `SET LOCAL enable_seqscan = off`
+- **WHEN** se pide el `EXPLAIN (FORMAT JSON)` de la consulta de listado filtrada por `p-1`
+- **THEN** la cadena externa del plan es `Limit → … → Index Scan` sobre
+  `ix_conversations_project_activity`, sin ningún nodo `Aggregate`/`HashAggregate` en el medio
+- _Verificación pytest:_ `test_project_filtered_list_plan_scans_the_partial_project_activity_index` —
+  **a crear**
 
 #### Scenario: limit fuera de rango responde 422
 
