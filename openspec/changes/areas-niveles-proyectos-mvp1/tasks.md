@@ -542,6 +542,44 @@ resuelto es `{project_id}` —una tupla de un elemento que `require()` ya autori
 sensibilidad-resuelto—, así que nada se relaja y el frontend sigue funcionando sin tocarlo (cero
 archivos de `apps/frontend/` en este PR). La unidad 3.5 reemplaza **una línea** en cada router, con
 la nota puesta en el call site.
+
+> **ESA PREMISA CADUCÓ CUANDO 3.5 SE EJECUTÓ (2026-09-04).** *"El frontend sigue funcionando sin
+> tocarlo"* era verdad **mientras 3.5 estaba diferida**, y dejó de serlo el día que se hizo. Lo que
+> efectivamente pasó, verificado contra el código:
+>
+> 1. **La consulta se ensanchó en silencio.** `useQueryKnowledge.ts` mandaba `{project_id, question,
+>    top_k, conversation_id}` y no declaraba scope. Pydantic descarta la clave desconocida, así que
+>    **toda consulta de la UI resolvía a General** — más ancha que la que el usuario eligió. **No es
+>    una fuga** (General se acota igual a los grants del usuario), es una regresión silenciosa: un
+>    General accidental era indistinguible de uno correcto.
+> 2. **El listado quedó ciego, y esto es PEOR que lo anterior.** `/query` escribe `collection_id
+>    IS NULL` en **toda** conversación nueva, sea Área o General (`api/routers/query.py:95`), y en
+>    SQL `collection_id = :cid` contra NULL nunca es verdadero. Los dos hooks de listado
+>    (`useConversations.ts`, `useLatestConversation.ts`) pegan a
+>    `GET /projects/{id}/conversations`, que filtra por esa columna. **Ninguna conversación creada
+>    desde la UI vuelve a aparecer jamás en la barra lateral, ni recargando.** El listado por
+>    persona `GET /conversations` —el que sí las ve— existe en el backend y **nadie lo llama desde
+>    el frontend**.
+>
+> **Lo que se cerró en este pase (`apps/frontend/`)**: (1). El hook manda `scope_kind: "general"`
+> **a propósito** y deja de mandar el `project_id` que se descartaba en silencio; `QueryRequest`
+> refleja el contrato nuevo (`scope_kind` + `area_id`, sin `project_id`) con un `@ts-expect-error`
+> que impide que vuelva. Convierte un bug que parecía funcionar en una decisión declarada.
+>
+> **Lo que NO se cerró, y queda para PR6a**: (a) **restaurar la intención del usuario** — hace
+> falta el selector "Área de consulta" (`general-query-scope`, escenario *"el selector de área no
+> ofrece áreas sin ninguna carpeta habilitada"*, marcado *a crear*), que es el que hace que
+> `scope_kind` sea un valor elegido y que `area_id` viaje; (b) **el listado ciego de (2)** —
+> repuntar `useConversations`/`useLatestConversation` a `GET /conversations` cambia el eje de la
+> barra lateral de por-proyecto a por-persona, que es una decisión de producto y no una corrección
+> de invalidación de caché. Ver el registro de `apply` del 2026-09-04 para la evidencia.
+>
+> **La invalidación de caché NO era el problema, y conviene dejarlo escrito para que nadie la
+> vuelva a mirar.** `useQueryKnowledge` invalida `["conversations", project_id]`; los únicos
+> queries de conversaciones que existen en el frontend son `["conversations", projectId]` y
+> `["conversations", projectId, "latest"]`, así que el prefijo los alcanza a los dos bajo el
+> matching no-exacto de TanStack. La invalidación está **completa**; lo que está roto es el
+> endpoint que refetchea.
 ### Fase 4b — PR3b: `GET /areas` + la pantalla de Usuarios (unidades 3b.1–3b.4)
 
 > **El bloqueo de la primera pasada quedó cerrado, y no por el frontend.** El diagnóstico de

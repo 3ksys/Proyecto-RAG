@@ -17,9 +17,40 @@
 // POST /query
 // ---------------------------------------------------------------------------
 
-/** Request body for POST /query (mirrors QueryRequest Pydantic schema). */
+/**
+ * Request body for POST /query (mirrors QueryRequest Pydantic schema).
+ *
+ * THE AXIS IS THE SCOPE, NOT A COLLECTION ID (PR3c unidad 3.5)
+ * ---------------------------------------------------------------------------
+ * `project_id` was REMOVED from the backend schema. It used to be the whole
+ * axis — `require()` authorized from it and retrieval filtered by exactly
+ * `{project_id}` — and it cannot survive, because a scope is 0..N collections
+ * (one area spans its sensitivity folders) and a scalar cannot name that.
+ *
+ * It is removed here rather than kept-and-ignored: Pydantic drops unknown keys,
+ * so a client still sending it gets a valid request that silently resolves to
+ * General — a WIDER scope than intended, with nothing saying so. A field that
+ * looks like it decides something and does not is worse than an absent one.
+ */
 export interface QueryRequest {
-  project_id: string;
+  /**
+   * The declared query scope: `"area"` (with `area_id`) or `"general"`.
+   *
+   * ABSENT RESOLVES TO GENERAL, server-side. `useQueryKnowledge` sends
+   * `"general"` EXPLICITLY anyway, so an accidental General and a chosen one
+   * are distinguishable in the request itself.
+   */
+  scope_kind?: "area" | "general";
+  /**
+   * The area to scope this query to. Required if and only if
+   * `scope_kind === "area"`. The two illegal shapes — an area naming no area, a
+   * General claiming one — are refused with 403 (an unresolvable scope is a
+   * negative AUTHORIZATION decision), NOT 422.
+   *
+   * Nothing sends this yet: it needs the "Área de consulta" selector
+   * (`general-query-scope`), which is PR6a.
+   */
+  area_id?: string;
   question: string;
   /** Number of source chunks to retrieve. Default 10, bounded 1..100. */
   top_k?: number;

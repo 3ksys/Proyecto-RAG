@@ -39,19 +39,40 @@ import type {
 // QueryRequest — correct shape
 // ---------------------------------------------------------------------------
 const queryReq: QueryRequest = {
-  project_id: "proj-123",
+  scope_kind: "general",
   question: "What is the project status?",
   top_k: 10,
   conversation_id: null,
 };
 
+// An area-scoped request carries its area beside the kind.
+const queryReqArea: QueryRequest = {
+  scope_kind: "area",
+  area_id: "area-1",
+  question: "What is the project status?",
+  conversation_id: null,
+};
+void queryReqArea;
+
 // QueryRequest minimal (top_k is optional; conversation_id is required —
 // explicit null for a brand-new conversation, figma-conversation-domain 1.1/1.2)
+// `scope_kind` is optional too: absent resolves to General server-side.
 const queryReqMinimal: QueryRequest = {
-  project_id: "proj-abc",
   question: "Hello",
   conversation_id: null,
 };
+
+// PR3c unidad 3.5 — `project_id` is NOT a POST /query body field. Same guard as
+// CreateSourceRequest below: the whole point of removing it is that a leftover
+// would be dropped in silence, so nothing at runtime can catch a regression here.
+const _badQueryRequest: QueryRequest = {
+  scope_kind: "general",
+  question: "Hello",
+  conversation_id: null,
+  // @ts-expect-error project_id must not be a QueryRequest body field
+  project_id: "proj-abc",
+};
+void _badQueryRequest;
 
 // ---------------------------------------------------------------------------
 // QuerySource — correct shape
@@ -118,14 +139,14 @@ const queryRespLowConf: QueryResponse = {
 // QueryRequest / QueryResponse — conversation identity fields (figma-conversation-domain 1.1/1.2)
 // ---------------------------------------------------------------------------
 const queryReqWithConversation: QueryRequest = {
-  project_id: "proj-123",
+  scope_kind: "general",
   question: "What is the project status?",
   top_k: 10,
   conversation_id: null,
 };
 
 const queryReqFollowUp: QueryRequest = {
-  project_id: "proj-123",
+  scope_kind: "general",
   question: "And after that?",
   conversation_id: "conv-1",
 };

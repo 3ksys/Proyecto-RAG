@@ -89,7 +89,7 @@ describe("useQueryKnowledge", () => {
       {
         method: "POST",
         body: JSON.stringify({
-          project_id: "p1",
+          scope_kind: "general",
           question: "¿qué es un acorde?",
           top_k: 10,
           conversation_id: null,
@@ -249,7 +249,7 @@ describe("useQueryKnowledge", () => {
       {
         method: "POST",
         body: JSON.stringify({
-          project_id: "p1",
+          scope_kind: "general",
           question: "¿qué es un acorde?",
           top_k: 10,
           conversation_id: null,
@@ -281,7 +281,7 @@ describe("useQueryKnowledge", () => {
       {
         method: "POST",
         body: JSON.stringify({
-          project_id: "p1",
+          scope_kind: "general",
           question: "¿y después?",
           top_k: 10,
           conversation_id: "conv-1",
@@ -357,6 +357,76 @@ describe("useQueryKnowledge", () => {
     expect(seen[0].renderMarker).toBe("render-after-switch");
     // Fact 2 — the variables are still the ones the mutation was issued with.
     expect(seen[0].issuedProjectId).toBe("p-issuing");
+  });
+
+  // -------------------------------------------------------------------------
+  // PR3c follow-up — THE SCOPE IS DECLARED, NOT INFERRED.
+  //
+  // PR3c moved POST /query's axis from a scalar collection id to the authorized
+  // SCOPE (`apps/backend/src/mobeats_kb/api/schemas/query.py`): `scope_kind` is
+  // "area" | "general" | absent, and ABSENT RESOLVES TO GENERAL. Pydantic drops
+  // unknown keys, so the old `{project_id, ...}` body kept returning 200 while
+  // silently resolving to General — a WIDER scope than the one the user picked,
+  // with nothing anywhere saying so.
+  //
+  // These two tests pin the declaration itself, and they are deliberately a PAIR:
+  //   - the first asserts the value that IS sent;
+  //   - the second asserts the key that is NOT.
+  // Only the first would still pass if `project_id` were left in the payload
+  // beside `scope_kind`, and a leftover `project_id` is exactly the shape that
+  // looks like it decides something and does not.
+  //
+  // This declares General ON PURPOSE. It does NOT restore the user's intent —
+  // that needs the "Área de consulta" selector (`general-query-scope`
+  // §"el selector de área no ofrece áreas sin ninguna carpeta habilitada",
+  // marked *a crear*), which is PR6a. What it buys is that an accidental General
+  // and a correct one stop being indistinguishable.
+  it("test_query_body_declares_general_scope_explicitly", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "q",
+        conversation_id: null,
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
+    const body = JSON.parse(init.body as string);
+    expect(body.scope_kind).toBe("general");
+  });
+
+  it("test_query_body_does_not_carry_a_scalar_collection_id", async () => {
+    vi.mocked(apiClient).mockResolvedValueOnce(MOCK_RESPONSE);
+
+    const { result } = renderHook(() => useQueryKnowledge(), {
+      wrapper: makeWrapper(),
+    });
+
+    await act(async () => {
+      result.current.mutate({
+        project_id: "p1",
+        question: "q",
+        conversation_id: null,
+      });
+    });
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    const [, init] = vi.mocked(apiClient).mock.calls[0] as [string, RequestInit, number];
+    const body = JSON.parse(init.body as string);
+    // `project_id` is still a mutation INPUT (it keys the cache and identifies the
+    // issuing project for a late answer) — it is not a request FIELD.
+    expect(Object.keys(body).sort()).toEqual(
+      ["conversation_id", "question", "scope_kind", "top_k"].sort()
+    );
   });
 
   it("test_no_component_imports_api_client_directly", async () => {

@@ -32,9 +32,20 @@ import {
  */
 describe("types/api.ts — fixture runtime checks (task 0.4)", () => {
   it("QueryRequest has required fields", () => {
-    expect(queryReq.project_id).toBe("proj-123");
     expect(queryReq.question).toBeTruthy();
     expect(queryReq.top_k).toBe(10);
+  });
+
+  // PR3c follow-up. `project_id` used to be the whole axis of POST /query; the
+  // backend removed it (`api/schemas/query.py`) because a scope is 0..N
+  // collections and a scalar cannot name one. The runtime assertion below is
+  // NOT redundant with the typecheck: `tsc` erases at build time, so only an
+  // executed `in` check proves the FIXTURE — the thing this file exists to keep
+  // honest — actually stopped carrying the field. The compile-time half is the
+  // `@ts-expect-error` in api.test-types.ts.
+  it("QueryRequest declares a scope and carries no scalar collection id", () => {
+    expect(queryReq.scope_kind).toBe("general");
+    expect("project_id" in queryReq).toBe(false);
   });
 
   it("QueryResponse with answer and sources", () => {
