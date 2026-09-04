@@ -1665,6 +1665,37 @@ _REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE: dict[tuple[str, str], str] = {
     ),
 }
 
+#: areas-niveles-proyectos-mvp1 PR4 — the personal grouping. Same reason on all
+#: seven routes, written once and applied by the loop below rather than pasted
+#: seven times: a copied paragraph is where one of them would quietly acquire a
+#: DIFFERENT reason nobody re-read.
+_PERSONAL_PROJECT_REASON = (
+    "A personal project has no content scope to declare. Its axis is the PERSON, and its "
+    "boundary is RLS comparing owner_user_id against app.current_user_id -- the same shape "
+    "as GET /conversations, which is why it lands in the same allowlist. The other three "
+    "factories are mechanically wrong here: require() fail-closes without a project_id (and "
+    "relaxing it is forbidden by general-query-scope); require_org() demands the ADMIN "
+    "subject, and is_permission_granted() returns `not is_admin and ...` for a platform key, "
+    "so an Admin can never hold crear_proyectos and a Member is not an Admin -- 403 in both "
+    "directions; require_admin_subject() is admin + collection. The undeclared scope resolves "
+    "to General, whose authorized set NONE of these handlers uses as a filter: a personal "
+    "project has no collection_id at all, so there is nothing for that set to filter."
+)
+_REQUIRE_SCOPE_WITHOUT_A_DECLARED_SCOPE.update(
+    dict.fromkeys(
+        (
+            ("POST", "/personal-projects"),
+            ("GET", "/personal-projects"),
+            ("GET", "/personal-projects/{project_id}"),
+            ("PATCH", "/personal-projects/{project_id}"),
+            ("DELETE", "/personal-projects/{project_id}"),
+            ("PUT", "/personal-projects/{project_id}/conversations/{conversation_id}"),
+            ("DELETE", "/personal-projects/{project_id}/conversations/{conversation_id}"),
+        ),
+        _PERSONAL_PROJECT_REASON,
+    )
+)
+
 
 class _NoScopeBody(BaseModel):
     """Fixture body for the positive control below. MODULE level, not local.

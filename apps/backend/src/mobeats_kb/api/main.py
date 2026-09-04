@@ -172,6 +172,7 @@ from mobeats_kb.api.routers import (  # noqa: E402
     conversations,
     generate,
     identity,
+    personal_projects,
     projects,
     query,
     sources,
@@ -239,6 +240,17 @@ app.include_router(
 app.include_router(
     areas.router,
     tags=["areas"],
+)
+# areas-niveles-proyectos-mvp1, PR4: el agrupador ESTRICTAMENTE PERSONAL de
+# conversaciones. Prefijo propio `/personal-projects` y NO `/projects/...`:
+# `_resolve_project_id` lee ese segmento como COLECCION y se lo pasa a
+# `rbac.authorize(collection_id=...)`, asi que un proyecto personal montado ahi
+# daria URLs que se ven legales y 403 sistematico. Ver el docstring del router.
+# Crear esta gateado con `require_scope("crear_proyectos")`; el resto de las
+# rutas van sin permiso nombrado y su frontera es RLS por `owner_user_id`.
+app.include_router(
+    personal_projects.router,
+    tags=["personal-projects"],
 )
 
 
