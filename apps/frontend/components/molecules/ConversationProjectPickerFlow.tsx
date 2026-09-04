@@ -11,12 +11,16 @@
  * THE OPTIONS ARE `usePersonalProjects()` — EVERY project the caller owns
  * ------------------------------------------------------------------------
  * Not the projects appearing in the conversations already loaded. That
- * derivation yields an EMPTY picker for every user who has not grouped
- * anything yet, with the exact signature of working, and it is not even
- * expressible: `ConversationSummaryOut` has four fields and none of them is
- * the project. A FILTER over the history could legitimately be derived from
- * loaded rows; an assignable picker cannot. `users/page.tsx` carries the same
- * distinction for areas.
+ * derivation yields an EMPTY picker for every user who has not grouped anything
+ * yet, with the exact signature of working.
+ *
+ * It USED to also be inexpressible — the listing projection had four fields and
+ * none was the project — and that half of the argument is now FALSE:
+ * `Conversation` carries `project_id`. The argument that survives is the one
+ * that always did the work: a FILTER over the history can legitimately be
+ * derived from loaded rows, an ASSIGNABLE picker cannot, because the set of
+ * projects you may assign TO is not a function of the projects you have
+ * already used. `users/page.tsx` carries the same distinction for areas.
  *
  * THE TOAST IS IN THE PER-CALL `onSuccess`, NEVER IN THE HOOK'S — AND NOT IN
  * AN `await mutateAsync` EITHER

@@ -36,8 +36,13 @@ import { ConversationRowMenu } from "@/components/molecules/ConversationRowMenu"
 function renderMenu(overrides: Partial<Parameters<typeof ConversationRowMenu>[0]> = {}) {
   const props = {
     title: "Una conversacion",
+    // UNGROUPED by default. `null` is a real state, not a placeholder: most
+    // rows in the history are not in any personal project, so the default
+    // fixture is the common case and every grouped assertion has to say so.
+    projectId: null as string | null,
     onRename: vi.fn(),
     onAddToProject: vi.fn(),
+    onRemoveFromProject: vi.fn(),
     onShare: vi.fn(),
     onDelete: vi.fn(),
     ...overrides,
@@ -55,6 +60,9 @@ describe("ConversationRowMenu", () => {
   });
 
   it("test_renders_renombrar_agregar_a_proyecto_compartir_and_eliminar_menu_items_in_that_order", () => {
+    // An UNGROUPED row: exactly four items, and "Quitar del proyecto" is NOT
+    // one of them. Asserted as an EQUALITY so an item appearing or vanishing is
+    // noticed, which is the only reason this test exists.
     renderMenu();
 
     const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
@@ -116,5 +124,58 @@ describe("ConversationRowMenu", () => {
 
     await user.click(screen.getByRole("menuitem", { name: /eliminar/i }));
     expect(props.onDelete).toHaveBeenCalledOnce();
+  });
+});
+
+/**
+ * personal-projects §el-par-que-uc-p3-necesita-viaja-en-la-respuesta.
+ *
+ * The offer is a function of THE ROW's `project_id` and of nothing else. The
+ * previous contract made this unbuildable: the listing projection had four
+ * fields and none was the grouper, so a menu could only have guessed — and the
+ * guess available was the client's "active project", which is the lying-row
+ * defect already rejected for the area label.
+ */
+describe("ConversationRowMenu — UC-P3, remove from project", () => {
+  it("remove from project is offered only for a grouped conversation", () => {
+    // THE PAIR IS THE TEST. Each half alone is satisfied by a wrong
+    // implementation: "always render it" passes the grouped case, "never render
+    // it" passes the ungrouped one. Only both together pin the condition.
+    const { unmount } = renderMenu({ projectId: "pp-1" });
+    expect(
+      screen.getByRole("menuitem", { name: /quitar del proyecto/i })
+    ).toBeInTheDocument();
+    unmount();
+
+    renderMenu({ projectId: null });
+    expect(
+      screen.queryByRole("menuitem", { name: /quitar del proyecto/i })
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_quitar_del_proyecto_item_invokes_its_callback", async () => {
+    const user = userEvent.setup();
+    const { props } = renderMenu({ projectId: "pp-1" });
+
+    await user.click(screen.getByRole("menuitem", { name: /quitar del proyecto/i }));
+
+    expect(props.onRemoveFromProject).toHaveBeenCalledTimes(1);
+  });
+
+  it("test_a_grouped_row_renders_the_five_items_in_order", () => {
+    // The grouped counterpart of the four-item order test. "Quitar del
+    // proyecto" sits next to "Agregar a proyecto" because they are the same
+    // axis — grouping — and both stay ahead of "Compartir", the only item that
+    // leaves the caller, and of the destructive "Eliminar".
+    renderMenu({ projectId: "pp-1" });
+
+    const items = screen.getAllByRole("menuitem").map((item) => item.textContent);
+    expect(items).toEqual([
+      expect.stringMatching(/renombrar/i),
+      expect.stringMatching(/agregar a proyecto/i),
+      expect.stringMatching(/quitar del proyecto/i),
+      expect.stringMatching(/compartir/i),
+      expect.stringMatching(/eliminar/i),
+    ]);
   });
 });

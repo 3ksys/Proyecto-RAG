@@ -161,15 +161,38 @@ class InsertedMessageRef:
 class ConversationSummary:
     """One row of the activity-ordered list, and of a rename's response.
 
-    Exactly four fields. ``question``/``answer`` are absent on purpose: a list
+    Exactly FIVE fields. ``question``/``answer`` are absent on purpose: a list
     needs the title, not the transcript, and returning the bodies would put the
     full content of every conversation in a listing payload.
+
+    ``project_id`` IS THE PERSONAL GROUPER, AND IT IS NOT AN EXCEPTION TO THE
+    EXCLUSION RULE THAT KEEPS ``owner_user_id``/``org_id`` OUT
+    ---------------------------------------------------------------------------
+    What the exclusion protects is somebody else's identity and the transcript,
+    not "extra fields". This value is the CALLER'S OWN: owner RLS already
+    guarantees every row returned here belongs to the caller, and a personal
+    project is not shareable (``personal-projects``
+    §el-proyecto-es-estrictamente-personal-y-no-compartible), so it cannot name
+    anything the caller does not own.
+
+    Without it UC-P3 -- "quitar del proyecto" -- is INCONSTRUCTIBLE: the action
+    needs the pair (project, conversation) and the client has no way to
+    reconstruct the first half. Same defect class as the ``created_at DESC``
+    ordering the client could not rebuild because the field did not travel.
+
+    ``project_id: str | None`` and NEVER optional/defaulted. A default would
+    make "not grouped" indistinguishable from "this code path forgot to read
+    the column", which is exactly the distinction the UI decides on.
+
+    ``collection_id`` deliberately does NOT enter. Nothing in this cycle reads
+    it from the listing, and adding it for symmetry would be inert structure.
     """
 
     id: str
     title: str
     updated_at: datetime
     message_count: int
+    project_id: str | None
 
 
 @dataclass(frozen=True)
@@ -423,7 +446,7 @@ class ConversationRepositoryPort(abc.ABC):
 
     @abc.abstractmethod
     async def list_own(
-        self, *, collection_id: str | None, limit: int
+        self, *, collection_id: str | None, project_id: str | None, limit: int
     ) -> tuple[ConversationSummary, ...]:
         """Return the caller's own conversations, most recent activity first.
 
@@ -447,6 +470,34 @@ class ConversationRepositoryPort(abc.ABC):
         comparing ``owner_user_id`` against ``app.current_user_id``, so
         filtering by a collection the caller cannot reach can only ever return
         the caller's own rows or none.
+
+        THE PERSONAL PROJECT IS A SECOND, INDEPENDENT, OPTIONAL FILTER
+        --------------------------------------------------------------
+        ``project_id=None`` MUST NOT restrict by project; a value MUST return
+        only the conversations grouped in it. The two filters are DIFFERENT
+        AXES and MUST compose without one cancelling the other -- a collection
+        is where the content lives, a personal project is how the owner grouped
+        the conversation, and a project crosses collections by design.
+
+        Both parameters are KEYWORD-ONLY and neither has a default. They are
+        two ``str | None`` values one position apart, so a positional call is
+        one transposition away from silently filtering the wrong axis, and a
+        default would let a call site forget an axis while still compiling.
+
+        This one is not an authorization axis either: every reachable row is
+        already bounded by ``owner_user_id``, so a foreign project can only
+        ever return nothing -- an empty list, never a 403 and never a foreign
+        row.
+
+        A present ``project_id`` is what makes
+        ``ix_conversations_project_activity`` -- partial on
+        ``project_id IS NOT NULL``, ADDED by this same change -- walkable.
+        Without this filter that index is inert structure, which this repo
+        already registered as a defect once.
+
+        There is deliberately NO "ungrouped" filter mode. Conversations leaving
+        a project return to the unfiltered history, which is what UC-P3 and
+        UC-P4 ask for; no requirement asks for a third mode.
 
         Ordered by ``updated_at DESC`` — the tuple the
         ``(org_id, owner_user_id, updated_at DESC)`` index exists for.

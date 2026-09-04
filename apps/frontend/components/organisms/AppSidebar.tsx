@@ -211,6 +211,11 @@ export function AppSidebar({
                   id={conversation.id}
                   title={conversation.title}
                   isSelected={conversation.id === activeConversationId}
+                  // UC-P3: the row's OWN grouper, forwarded verbatim from the
+                  // contract. Passing anything else here — the active project,
+                  // a derived value — is the lying row the spec forbids, and
+                  // `AppSidebar` stays pure by only forwarding it.
+                  projectId={conversation.project_id}
                 />
               ))}
           </div>

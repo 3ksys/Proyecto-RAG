@@ -125,12 +125,38 @@ export interface QueryResponse {
 // GET /projects/{project_id}/conversations, GET .../conversations/{id}
 // ---------------------------------------------------------------------------
 
-/** One conversation summary returned by GET /projects/{project_id}/conversations. */
+/**
+ * One conversation summary returned by `GET /conversations` (and by the
+ * collection-filtered `GET /projects/{project_id}/conversations`). It is also
+ * the body of a successful rename (`PATCH`) — the same projection on both.
+ *
+ * `project_id` IS THE PERSONAL PROJECT THAT GROUPS THE CONVERSATION, AND IT IS
+ * `string | null`, NEVER OPTIONAL
+ * ---------------------------------------------------------------------------
+ * The backend emits it ALWAYS, with `null` for a conversation that is not
+ * grouped (`conversation-endpoints`
+ * §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad).
+ * Typing it `string | undefined` or optional would make "not grouped"
+ * indistinguishable from "the server did not send it", and that is exactly the
+ * distinction UC-P3 uses to decide whether to OFFER the remove-from-project
+ * action. Same defect family as reading an absent `confidence` as
+ * `undefined` and then calling `.toFixed()` on it.
+ *
+ * It is NOT an area, and it MUST NOT be used to derive one. A personal project
+ * is the owner's grouper and can span several areas; the area is an access axis
+ * over the content. Deriving an area label from this field would fabricate the
+ * datum by another route — explicitly forbidden by `chat-query`
+ * §sidebar-area-label-requires-a-contract-that-today-does-not-exist.
+ *
+ * There is deliberately no `collection_id` here: nothing reads it from a list
+ * row, and adding it for symmetry would be inert structure.
+ */
 export interface Conversation {
   id: string;
   title: string;
   updated_at: string;
   message_count: number;
+  project_id: string | null;
 }
 
 /**

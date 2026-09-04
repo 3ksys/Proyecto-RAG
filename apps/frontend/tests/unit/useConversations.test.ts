@@ -58,12 +58,14 @@ const MOCK_CONVERSATIONS: Conversation[] = [
     title: "Acordes de guitarra",
     updated_at: "2026-08-21T12:00:00Z",
     message_count: 3,
+    project_id: null,
   },
   {
     id: "conv-2",
     title: "Untitled conversation",
     updated_at: "2026-08-20T09:00:00Z",
     message_count: 1,
+    project_id: null,
   },
 ];
 

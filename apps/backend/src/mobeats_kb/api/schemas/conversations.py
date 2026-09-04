@@ -63,15 +63,42 @@ DETAIL_TURNS_MAX_LIMIT = 100
 class ConversationSummaryOut(BaseModel):
     """One row of the activity-ordered list, and the body of a successful rename.
 
-    Exactly four fields. ``question``/``answer`` are absent on purpose: a list
+    Exactly FIVE fields. ``question``/``answer`` are absent on purpose: a list
     needs the title, not the transcript, and returning the bodies would put the
     full content of every conversation into a listing payload.
+
+    ``project_id`` IS THE PERSONAL GROUPER, AND IT IS NOT AN EXCEPTION TO THE
+    MODULE-WIDE EXCLUSION ABOVE
+    ---------------------------------------------------------------------------
+    What that rule protects is somebody ELSE'S identity and the transcript. This
+    value is the caller's own: owner RLS already bounds every row in this
+    payload to the caller, and a personal project is not shareable, so it cannot
+    name anything the caller does not own.
+
+    It travels because UC-P3 -- "quitar una conversacion de un proyecto" --
+    needs the PAIR (project, conversation) and the client cannot reconstruct the
+    first half. The delta of ``conversation-endpoints`` already asserts a
+    detached conversation *"aparece en GET /conversations con project_id nulo"*,
+    a THEN that reads a field the contract did not transport.
+
+    ``str | None`` AND NEVER OPTIONAL. Pydantic would happily accept
+    ``project_id: str | None = None``, and that default is the defect: an absent
+    key reads as ``undefined`` on the client, which makes "not grouped"
+    indistinguishable from "the server did not send it" -- exactly the
+    distinction the UI uses to decide whether to OFFER the remove action. The
+    field is required so the server can never answer without it.
+
+    ``collection_id`` deliberately does NOT enter. Nothing in this cycle reads
+    it here, and adding it for symmetry would be inert structure. It is the same
+    projection on BOTH routes that use this model -- the listing row and the
+    rename body -- so the two cannot drift.
     """
 
     id: str
     title: str
     updated_at: datetime
     message_count: int
+    project_id: str | None
 
 
 class ListConversationsResponse(BaseModel):

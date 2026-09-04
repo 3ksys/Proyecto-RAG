@@ -4,15 +4,23 @@
  * PURE. No hooks, no store reads, no HTTP: the panel owns the mutations and
  * hands down two callbacks.
  *
- * IT IS NOT A LINK, AND THAT IS DELIBERATE
- * ------------------------------------------
- * There is no project DETAIL surface to link to, because no API today can
- * populate one: `ConversationSummaryOut` has exactly four fields (`id`,
- * `title`, `updated_at`, `message_count`) and carries no `project_id`, and
- * `GET /conversations` filters only by `collection_id`. So "the conversations
- * of this project" is not derivable client-side, and a card linking to a
- * screen that cannot show its own content would be a dead route. This is
- * recorded as a declared gap, not solved by inventing one.
+ * IT IS NOT A LINK, AND THE REASON HAS CHANGED — READ THIS BEFORE RE-DERIVING
+ * THE OLD ONE
+ * ---------------------------------------------------------------------------
+ * It USED to be that no API could populate a project detail: the listing
+ * projection had four fields and carried no `project_id`, and
+ * `GET /conversations` filtered only by `collection_id`. THAT PREMISE IS NOW
+ * FALSE. The projection carries `project_id`, and `GET /conversations` accepts
+ * `?project_id=` as a second, independent filter (`conversation-endpoints`
+ * §listado-de-conversaciones-propias-por-persona-ordenado-por-actividad), so
+ * "the conversations of this project" IS answerable in one bounded request.
+ *
+ * The row stays text because the DETAIL SCREEN does not exist yet, not because
+ * the data is unreachable. Linking to a route that has no page is still a dead
+ * route. When that screen lands it MUST fetch the project-scoped list rather
+ * than filter the whole history client-side: `limit` has a hard maximum of 100
+ * and there is no cursor pagination, so client filtering would start omitting
+ * conversations in silence.
  *
  * ACCESSIBLE NAMES CARRY THE PROJECT NAME. Three rows on one screen each have
  * a "pin" and a "delete" control, and controls named only "Fijar"/"Eliminar"

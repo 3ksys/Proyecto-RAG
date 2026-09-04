@@ -66,7 +66,10 @@ _LIST_TEMPLATE = "/projects/{project_id}/conversations"
 _DETAIL_TEMPLATE = "/projects/{project_id}/conversations/{conversation_id}"
 
 #: Row shapes the adapter reads, so the fake connection can answer like Postgres.
-_SUMMARY_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, 3)
+#: The listing/rename row as the adapter reads it. FIVE columns since the
+#: personal grouper joined the projection; the trailing `None` is a conversation
+#: that is not grouped, which is a real state and not a placeholder.
+_SUMMARY_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP, 3, None)
 _HEADER_ROW = (_CONVERSATION_ID, "Onboarding RRHH", _STAMP)
 _TURN_ROW = (
     _MESSAGE_ID,
@@ -512,7 +515,9 @@ def test_patch_conversation_title_is_trimmed_before_persisting() -> None:
     ``_strip_title`` left this test green — verified by mutation — and no other
     test in the backend covers the trim.
     """
-    client, spy = _make_client(_claims(), results=[[(_CONVERSATION_ID, "Onboarding", _STAMP, 3)]])
+    client, spy = _make_client(
+        _claims(), results=[[(_CONVERSATION_ID, "Onboarding", _STAMP, 3, None)]]
+    )
     try:
         resp = client.patch(_DETAIL_PATH, json={"title": "  Onboarding  "}, headers=_BEARER)
         assert resp.status_code == 200, resp.text
@@ -1407,11 +1412,26 @@ def test_the_nested_list_is_the_person_list_with_a_bound_filter() -> None:
         f"filtered, not a second implementation. person={person_spy.business_statements!r} "
         f"nested={nested_spy.business_statements!r}"
     )
-    assert person_spy.business_parameters[0] == {"collection_id": None, "limit": 7}, (
-        "the person list MUST bind collection_id=None so the statement does not "
-        f"restrict; got {person_spy.business_parameters[0]!r}"
+    assert person_spy.business_parameters[0] == {
+        "collection_id": None,
+        "project_id": None,
+        "limit": 7,
+    }, (
+        "the person list with no query filters MUST bind BOTH axes as None so the statement "
+        f"does not restrict on either; got {person_spy.business_parameters[0]!r}"
     )
-    assert nested_spy.business_parameters[0] == {"collection_id": _PROJECT_ID, "limit": 7}, (
-        "the nested route MUST bind its path collection as the FILTER; got "
-        f"{nested_spy.business_parameters[0]!r}"
+    # The nested route binds its PATH segment as the COLLECTION filter and the
+    # PERSONAL grouper as None. The two are distinct axes that happen to share
+    # the word "project" in this codebase's history -- the path segment
+    # `/projects/{project_id}` names a collection, the column `project_id` names
+    # a personal project -- so binding the path value into the personal slot
+    # would compile, typecheck, and filter the wrong thing. This assertion is
+    # what makes that a red test instead of a silent behaviour change.
+    assert nested_spy.business_parameters[0] == {
+        "collection_id": _PROJECT_ID,
+        "project_id": None,
+        "limit": 7,
+    }, (
+        "the nested route MUST bind its path collection as the COLLECTION filter and leave the "
+        f"personal grouper unfiltered; got {nested_spy.business_parameters[0]!r}"
     )

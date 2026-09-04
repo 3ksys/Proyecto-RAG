@@ -84,6 +84,31 @@ WRITE the membership column. ``_LIST_CONVERSATIONS_SQL`` FILTERS by it, which is
 the entire purpose of a per-collection listing. ``_LIST_TURNS_SQL`` never had it
 at all.
 
+AND NOW THERE IS A SECOND ``project_id``, WHICH IS A REAL COLUMN AGAIN — READ
+THIS BEFORE TOUCHING ANY BIND DICTIONARY
+------------------------------------------------------------------------------
+The section above warned that PR4 would introduce a REAL ``projects`` table.
+It did (``personal_projects``, migration ``e8f9a0b1c2d3``), and
+``conversations.project_id`` is now the PERSONAL grouper — not the old content
+grouper that got renamed to ``collection_id``. So inside this module the name
+``project_id`` has TWO live meanings and they are one keyword argument apart:
+
+* the PYTHON PARAMETER ``project_id`` in the INSERT paths and in the nested
+  route's plumbing is still the ``/projects/{project_id}`` path segment, i.e. a
+  COLLECTION, and it binds ``{"collection_id": project_id}``;
+* the BIND ``:project_id`` in ``_LIST_CONVERSATIONS_SQL`` and the COLUMN
+  ``c.project_id`` are the PERSONAL project.
+
+That is exactly the "two live meanings inside one module" this docstring said
+was worse than one stale name, and it is now the state of the world because the
+column came back before the rename did. The mitigations are mechanical, not
+vigilance: ``list_own`` takes BOTH filters as KEYWORD-ONLY arguments with no
+defaults, so a positional call cannot transpose them and a forgotten one cannot
+silently mean "unfiltered"; and
+``test_list_own_binds_the_two_filters_as_independent_axes`` fails if either
+value lands in the other's slot. Renaming the path segment and the Python
+parameter to ``collection_*`` remains the real fix and is still Decisión 5.
+
 THE DECLARED COST: the ``collection_id`` of the request path no longer
 authorizes anything about the row it names. An owner can read, rename, continue
 and delete THEIR OWN conversation through the path of any collection they are a
@@ -323,13 +348,49 @@ _TOUCH_CONVERSATION_SQL = sa.text(
 # Filtering by somebody else's collection therefore cannot return anything that
 # is not the caller's own -- which is why the filter is not an authorization
 # axis and MUST NOT be treated as one.
+#
+# THE PERSONAL PROJECT IS PROJECTED *AND* IS A SECOND, INDEPENDENT FILTER
+# (`personal-projects` §el-par-que-uc-p3-necesita-viaja-en-la-respuesta).
+#
+# Projected because UC-P3 -- "quitar del proyecto" -- needs the PAIR (project,
+# conversation) and the client cannot reconstruct the first half from anything
+# else the API returned. The delta of `conversation-endpoints` already contains
+# a `THEN` that reads it ("aparece en GET /conversations con project_id nulo"),
+# so before this column travelled that assertion was unverifiable.
+#
+# Filtered because this same change ADDED
+# `ix_conversations_project_activity (org_id, owner_user_id, project_id,
+# updated_at DESC) WHERE project_id IS NOT NULL`, and no other query in the
+# codebase can walk it. Client-side filtering is NOT equivalent: `limit` has a
+# HARD maximum of 100 and there is no cursor pagination, so a project detail
+# built by filtering the whole history starts OMITTING conversations with
+# nothing to indicate it.
+#
+# `CAST(:project_id AS uuid)` and never the bindparam followed by the cast
+# operator: `sa.text()` cannot parse the latter -- the operator after a
+# bindparam is handed to the driver verbatim. Measured gotcha, pinned by a test.
+#
+# The two predicates are ANDed in ONE statement, not branched into a second
+# constant. They are independent axes that MUST compose (a personal project
+# crosses collections by design), and the NULL-tolerant form keeps the
+# unfiltered history a STRICT SUPERSET of either filtered one instead of making
+# that true only by two tests agreeing today.
+#
+# For the partial index to be usable the planner must see the predicate imply
+# `project_id IS NOT NULL`. It does: with a bound non-null parameter the
+# `CAST(:project_id AS uuid) IS NULL` arm folds to false during planning and the
+# OR collapses to the equality. The EXPLAIN test is what proves that rather
+# than assuming it.
 _LIST_CONVERSATIONS_SQL = sa.text(
     "SELECT c.id::text AS id, c.title, c.updated_at, "
     "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = c.id) "
-    "AS message_count "
+    "AS message_count, "
+    "c.project_id::text AS project_id "
     "FROM conversations c "
     "WHERE (CAST(:collection_id AS uuid) IS NULL "
     "       OR c.collection_id = CAST(:collection_id AS uuid)) "
+    "AND (CAST(:project_id AS uuid) IS NULL "
+    "     OR c.project_id = CAST(:project_id AS uuid)) "
     "ORDER BY c.updated_at DESC "
     "LIMIT :limit"
 )
@@ -373,15 +434,23 @@ _LIST_TURNS_SQL = sa.text(
 # than reporting a stale timestamp. That re-ordering is an ACCEPTED consequence
 # (the trigger cannot tell which column changed) and is pinned by a scenario, so
 # a later change does not read it as a defect.
+#
+# `project_id` comes out of the CTE's own RETURNING, not from a second read and
+# not from anything the handler assumed: the rename body IS the listing
+# projection (`conversation-endpoints`: *"El mismo esquema es el cuerpo del
+# renombrado (PATCH), que devuelve esa misma proyeccion"*). A PATCH answering
+# with four fields while the listing answers with five would put two shapes
+# behind one response model.
 _RENAME_CONVERSATION_SQL = sa.text(
     "WITH renamed AS ( "
     "UPDATE conversations SET title = :title "
     "WHERE id = :conversation_id "
-    "RETURNING id, title, updated_at "
+    "RETURNING id, title, updated_at, project_id "
     ") "
     "SELECT r.id::text AS id, r.title, r.updated_at, "
     "(SELECT count(*) FROM conversation_messages m WHERE m.conversation_id = r.id) "
-    "AS message_count "
+    "AS message_count, "
+    "r.project_id::text AS project_id "
     "FROM renamed r"
 )
 
@@ -690,15 +759,23 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         return result.fetchone() is not None
 
     async def list_own(
-        self, *, collection_id: str | None, limit: int
+        self, *, collection_id: str | None, project_id: str | None, limit: int
     ) -> tuple[ConversationSummary, ...]:
         """See ``ConversationRepositoryPort.list_own``.
 
         ``collection_id=None`` is the PERSON-scoped listing and MUST NOT
-        restrict by collection; a value filters. Keyword-only on purpose: the
+        restrict by collection; a value filters. ``project_id`` is the SECOND,
+        independent axis -- the owner's personal grouper -- with the same
+        None-does-not-restrict rule. Both keyword-only on purpose: they are two
+        ``str | None`` values one position apart, so a positional call is one
+        transposition away from silently filtering the wrong axis, and the
         difference between "every conversation of this person" and "only this
-        collection's" is one positional argument away from being invisible at a
-        call site, and one of the two is a wider result than the other.
+        project's" would be invisible at the call site.
+
+        ``project_id`` is read OFF THE ROW, never defaulted. A hardcoded
+        ``None`` here would satisfy every field-enumeration and SQL-shape guard
+        while making every conversation look ungrouped, which is exactly the
+        state in which UC-P3 offers no action at all.
 
         ``limit`` is already bounded at the HTTP edge (``gt=0, le=100``); it is
         passed as a bound parameter so an out-of-range value could never reach
@@ -706,7 +783,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
         """
         result = await self._conn.execute(
             _LIST_CONVERSATIONS_SQL,
-            {"collection_id": collection_id, "limit": limit},
+            {"collection_id": collection_id, "project_id": project_id, "limit": limit},
         )
         return tuple(
             ConversationSummary(
@@ -714,6 +791,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
                 title=row[1],
                 updated_at=row[2],
                 message_count=int(row[3]),
+                project_id=row[4],
             )
             for row in result.fetchall()
         )
@@ -786,6 +864,7 @@ class PostgresConversationRepository(ConversationRepositoryPort):
             title=row[1],
             updated_at=row[2],
             message_count=int(row[3]),
+            project_id=row[4],
         )
 
     async def delete_own(self, conversation_id: str) -> DeletedConversationRef | None:

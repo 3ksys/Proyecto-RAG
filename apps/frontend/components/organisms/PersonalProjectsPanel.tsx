@@ -22,13 +22,14 @@
  *
  * NO NAVIGATION IN ANY MUTATION CALLBACK, AND NOT BY OMISSION
  * -------------------------------------------------------------
- * Create and delete both stay on this screen. There is nowhere to navigate TO:
- * a per-project detail cannot be built today because no endpoint returns a
- * project's conversations and no conversation payload carries its project (see
- * `PersonalProjectRow.tsx`). Component-scoped effects that DO exist — closing
- * the modal, clearing the pending row — go in the PER-CALL `onSuccess` of
- * `mutate()`, which dies with this component, never in the hooks' own
- * `onSuccess`, which outlives it.
+ * Create and delete both stay on this screen. There is nowhere to navigate TO
+ * because the per-project detail SCREEN does not exist yet — no longer because
+ * the data is unreachable: `GET /conversations?project_id=` now answers exactly
+ * that question in one bounded request, and the conversation payload carries
+ * its grouper (see `PersonalProjectRow.tsx` for the full correction).
+ * Component-scoped effects that DO exist — closing the modal, clearing the
+ * pending row — go in the PER-CALL `onSuccess` of `mutate()`, which dies with
+ * this component, never in the hooks' own `onSuccess`, which outlives it.
  *
  * Spec: personal-projects (list, create, pin, delete).
  */

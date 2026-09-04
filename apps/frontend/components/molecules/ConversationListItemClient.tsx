@@ -47,6 +47,7 @@ import { ConversationInlineRenameField } from "@/components/molecules/Conversati
 import { ConversationDeleteFlow } from "@/components/molecules/ConversationDeleteFlow";
 import { ShareConversationFlow } from "@/components/molecules/ShareConversationFlow";
 import { ConversationProjectPickerFlow } from "@/components/molecules/ConversationProjectPickerFlow";
+import { ConversationRemoveFromProjectFlow } from "@/components/molecules/ConversationRemoveFromProjectFlow";
 
 export interface ConversationListItemClientProps {
   /** Conversation id — used both as the route target and the selection key. */
@@ -55,12 +56,27 @@ export interface ConversationListItemClientProps {
   title: string;
   /** Whether this row's id matches the active route's conversation id. */
   isSelected: boolean;
+  /**
+   * The personal project grouping this conversation, straight from the row's
+   * own `Conversation.project_id`. `null` means NOT GROUPED.
+   *
+   * REQUIRED, not optional, and deliberately NOT read from `projectStore` here.
+   * `useActiveProjectId()` is already read in this component for the three
+   * COLLECTION-scoped flows (rename/delete/share are nested under
+   * `/projects/{collection}`), and reaching for it here instead would be the
+   * lying row: *"La UI MUST NOT derivar el proyecto de una conversacion del
+   * 'proyecto activo' del cliente"* — the same defect already rejected for the
+   * area label. The two are not even the same kind of thing; one is a
+   * collection, the other a personal grouper.
+   */
+  projectId: string | null;
 }
 
 export function ConversationListItemClient({
   id,
   title,
   isSelected,
+  projectId,
 }: ConversationListItemClientProps) {
   const activeProjectId = useActiveProjectId();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -72,6 +88,8 @@ export function ConversationListItemClient({
   // so keeping it out of the default render path is what lets the sidebar test
   // files keep rendering rows without a provider.
   const [isProjectPickerOpen, setIsProjectPickerOpen] = useState(false);
+  // PR3c/UC-P3. Same mount-only-while-open rule as the four flows above.
+  const [isRemoveFromProjectOpen, setIsRemoveFromProjectOpen] = useState(false);
   const [optimisticTitle, setOptimisticTitle] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -141,6 +159,11 @@ export function ConversationListItemClient({
           {menuOpen && (
             <ConversationRowMenu
               title={displayTitle}
+              projectId={projectId}
+              onRemoveFromProject={() => {
+                setMenuOpen(false);
+                setIsRemoveFromProjectOpen(true);
+              }}
               onRename={() => {
                 setMenuOpen(false);
                 setIsEditing(true);
@@ -175,6 +198,22 @@ export function ConversationListItemClient({
           conversationId={id}
           conversationTitle={displayTitle}
           onClose={() => setIsProjectPickerOpen(false)}
+        />
+      )}
+      {/*
+        `projectId !== null` is re-checked here and it is NOT redundant with the
+        menu's own condition. The menu decides what to OFFER; this decides what
+        to MOUNT, and the flow's `projectId` prop is non-nullable precisely so
+        the "is it grouped?" question is answered before the flow exists rather
+        than defended inside it. Without the narrowing this would not typecheck,
+        which is the point.
+      */}
+      {isRemoveFromProjectOpen && projectId !== null && (
+        <ConversationRemoveFromProjectFlow
+          projectId={projectId}
+          conversationId={id}
+          conversationTitle={displayTitle}
+          onClose={() => setIsRemoveFromProjectOpen(false)}
         />
       )}
       {isShareDialogOpen && (

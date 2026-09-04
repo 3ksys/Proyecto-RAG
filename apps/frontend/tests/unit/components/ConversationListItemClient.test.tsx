@@ -96,13 +96,42 @@ vi.mock("@/components/molecules/ConversationProjectPickerFlow", () => ({
   ),
 }));
 
+// PR3c/UC-P3. Stubbed like the four flows above, and for the same reason: the
+// real flow calls `useQueryClient()` and a mutation hook.
+vi.mock("@/components/molecules/ConversationRemoveFromProjectFlow", () => ({
+  ConversationRemoveFromProjectFlow: (props: {
+    projectId: string;
+    conversationId: string;
+    conversationTitle: string;
+    onClose: () => void;
+  }) => (
+    <div data-testid="remove-from-project-flow">
+      <span data-testid="remove-from-project-conversation-id">
+        {props.conversationId}
+      </span>
+      <span data-testid="remove-from-project-project-id">{props.projectId}</span>
+      <button type="button" onClick={props.onClose}>
+        close-remove-stub
+      </button>
+    </div>
+  ),
+}));
+
 beforeEach(() => {
+  // `activeProjectId` is set to a value DELIBERATELY DIFFERENT from any row's
+  // own `projectId` below. It is the value a wrong implementation would reach
+  // for, so the tests can tell "read from the row" from "read from the store".
   projectStore.setState({ activeProjectId: "p-1" });
 });
 
 describe("ConversationListItemClient", () => {
   it("test_closed_by_default_renders_the_row_and_no_menu_or_flows", () => {
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     expect(screen.getByRole("link", { name: "Una conversacion" })).toBeInTheDocument();
     expect(screen.queryByRole("menu")).not.toBeInTheDocument();
@@ -114,7 +143,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_clicking_the_trigger_opens_the_menu", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
 
@@ -126,7 +160,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_escape_closes_the_open_menu", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
     expect(screen.getByRole("menu")).toBeInTheDocument();
@@ -139,7 +178,12 @@ describe("ConversationListItemClient", () => {
     const user = userEvent.setup();
     render(
       <div>
-        <ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />
+        <ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />
         <button type="button">outside</button>
       </div>
     );
@@ -153,7 +197,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_clicking_renombrar_closes_the_menu_and_mounts_the_rename_field", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
     await user.click(screen.getByRole("menuitem", { name: /renombrar/i }));
@@ -168,7 +217,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_committing_a_rename_shows_the_new_title_and_restores_the_default_row", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
     await user.click(screen.getByRole("menuitem", { name: /renombrar/i }));
@@ -180,7 +234,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_cancelling_a_rename_restores_the_original_title", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
     await user.click(screen.getByRole("menuitem", { name: /renombrar/i }));
@@ -192,7 +251,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_clicking_eliminar_closes_the_menu_and_mounts_the_delete_flow_with_active_state", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
     await user.click(screen.getByRole("menuitem", { name: /eliminar/i }));
@@ -205,7 +269,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_closing_the_delete_flow_unmounts_it", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
     await user.click(screen.getByRole("menuitem", { name: /eliminar/i }));
@@ -217,7 +286,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_clicking_compartir_closes_the_menu_and_mounts_the_share_flow", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
     await user.click(screen.getByRole("menuitem", { name: /compartir/i }));
@@ -229,7 +303,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_clicking_agregar_a_proyecto_closes_the_menu_and_mounts_the_picker", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
     await user.click(screen.getByRole("menuitem", { name: /agregar a proyecto/i }));
@@ -241,7 +320,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_closing_the_project_picker_unmounts_it", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
     await user.click(screen.getByRole("menuitem", { name: /agregar a proyecto/i }));
@@ -253,7 +337,12 @@ describe("ConversationListItemClient", () => {
 
   it("test_closing_the_share_flow_unmounts_it", async () => {
     const user = userEvent.setup();
-    render(<ConversationListItemClient id="c-1" title="Una conversacion" isSelected={false} />);
+    render(<ConversationListItemClient
+        id="c-1"
+        title="Una conversacion"
+        isSelected={false}
+        projectId={null}
+      />);
 
     await user.click(screen.getByRole("button", { name: /más opciones/i }));
     await user.click(screen.getByRole("menuitem", { name: /compartir/i }));
@@ -261,5 +350,103 @@ describe("ConversationListItemClient", () => {
 
     await user.click(screen.getByRole("button", { name: "close-share-stub" }));
     expect(screen.queryByTestId("share-flow")).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * personal-projects §el-par-que-uc-p3-necesita-viaja-en-la-respuesta —
+ * the WIRING half: the row hands the flow the pair it read from its own props.
+ */
+describe("ConversationListItemClient — UC-P3, remove from project", () => {
+  it("test_a_grouped_row_offers_quitar_and_an_ungrouped_one_does_not", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(
+      <ConversationListItemClient
+        id="c-1"
+        title="Agrupada"
+        isSelected={false}
+        projectId="pp-9"
+      />
+    );
+    await user.click(screen.getByRole("button", { name: /más opciones/i }));
+    expect(
+      screen.getByRole("menuitem", { name: /quitar del proyecto/i })
+    ).toBeInTheDocument();
+    unmount();
+
+    render(
+      <ConversationListItemClient
+        id="c-2"
+        title="Sin agrupar"
+        isSelected={false}
+        projectId={null}
+      />
+    );
+    await user.click(screen.getByRole("button", { name: /más opciones/i }));
+    expect(
+      screen.queryByRole("menuitem", { name: /quitar del proyecto/i })
+    ).not.toBeInTheDocument();
+  });
+
+  it("test_the_flow_receives_the_pair_from_the_row_not_the_active_project", async () => {
+    // `projectStore.activeProjectId` is "p-1" (see beforeEach) and this row's
+    // own grouper is "pp-9". If the wrapper read the store instead of the row,
+    // this assertion would report "p-1" — which is the exact lying-row defect
+    // `chat-query` §sidebar-area-label-... rejects, and the reason the spec
+    // requires the pair to be READ FROM THE ROW.
+    const user = userEvent.setup();
+    render(
+      <ConversationListItemClient
+        id="c-1"
+        title="Agrupada"
+        isSelected={false}
+        projectId="pp-9"
+      />
+    );
+
+    await user.click(screen.getByRole("button", { name: /más opciones/i }));
+    await user.click(screen.getByRole("menuitem", { name: /quitar del proyecto/i }));
+
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByTestId("remove-from-project-project-id")).toHaveTextContent(
+      "pp-9"
+    );
+    expect(
+      screen.getByTestId("remove-from-project-conversation-id")
+    ).toHaveTextContent("c-1");
+  });
+
+  it("test_closing_the_remove_from_project_flow_unmounts_it", async () => {
+    const user = userEvent.setup();
+    render(
+      <ConversationListItemClient
+        id="c-1"
+        title="Agrupada"
+        isSelected={false}
+        projectId="pp-9"
+      />
+    );
+
+    await user.click(screen.getByRole("button", { name: /más opciones/i }));
+    await user.click(screen.getByRole("menuitem", { name: /quitar del proyecto/i }));
+    await user.click(screen.getByRole("button", { name: "close-remove-stub" }));
+
+    expect(screen.queryByTestId("remove-from-project-flow")).not.toBeInTheDocument();
+  });
+
+  it("test_the_remove_flow_is_not_mounted_by_default", () => {
+    render(
+      <ConversationListItemClient
+        id="c-1"
+        title="Agrupada"
+        isSelected={false}
+        projectId="pp-9"
+      />
+    );
+
+    // Same reason the other four flows stay unmounted: it calls
+    // `useQueryClient()`, so mounting it on every row would make a
+    // `QueryClientProvider` mandatory for every sidebar test file.
+    expect(screen.queryByTestId("remove-from-project-flow")).not.toBeInTheDocument();
   });
 });

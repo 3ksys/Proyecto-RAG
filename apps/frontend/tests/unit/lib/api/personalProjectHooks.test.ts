@@ -51,6 +51,7 @@ import { useCreatePersonalProject } from "@/lib/api/useCreatePersonalProject";
 import { useUpdatePersonalProject } from "@/lib/api/useUpdatePersonalProject";
 import { useDeletePersonalProject } from "@/lib/api/useDeletePersonalProject";
 import { useAssignConversationToProject } from "@/lib/api/useAssignConversationToProject";
+import { useRemoveConversationFromProject } from "@/lib/api/useRemoveConversationFromProject";
 
 // The class is declared INSIDE the factory, not above it: `vi.mock` is hoisted
 // to the top of the module, so a top-level class referenced from the factory is
@@ -381,6 +382,64 @@ describe("useAssignConversationToProject", () => {
     vi.mocked(apiClient).mockRejectedValueOnce(await apiError(404));
 
     const { result } = renderHook(() => useAssignConversationToProject(), {
+      wrapper: wrapperFor(makeQueryClient()),
+    });
+    await act(async () => {
+      await result.current
+        .mutateAsync({ projectId: "nope", conversationId: "conv-1" })
+        .catch(() => undefined);
+    });
+
+    await waitFor(() => expect(result.current.isError).toBe(true));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// useRemoveConversationFromProject — UC-P3
+// ---------------------------------------------------------------------------
+
+describe("useRemoveConversationFromProject", () => {
+  it("DELETEs the membership on /personal-projects/{projectId}/conversations/{conversationId}", async () => {
+    const { apiClient } = await import("@/lib/api/client");
+    vi.mocked(apiClient).mockResolvedValueOnce(undefined);
+    const queryClient = makeQueryClient();
+    const invalidate = vi.spyOn(queryClient, "invalidateQueries");
+
+    const { result } = renderHook(() => useRemoveConversationFromProject(), {
+      wrapper: wrapperFor(queryClient),
+    });
+    await act(async () => {
+      await result.current.mutateAsync({
+        projectId: "pp-new",
+        conversationId: "conv-1",
+      });
+    });
+
+    // The exact URL, for the same reason as every other hook in this file: the
+    // `/projects` prefix means COLLECTION, so a drift would 403 systematically
+    // and read as a permissions problem.
+    expect(apiClient).toHaveBeenCalledWith(
+      "/personal-projects/pp-new/conversations/conv-1",
+      { method: "DELETE" }
+    );
+    // BOTH keys, and the second one is the load-bearing half of UC-P3: the row
+    // stays in the history with `project_id: null`, and until the history is
+    // refetched the row keeps offering a remove that would now 404.
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: PERSONAL_PROJECTS_QUERY_KEY,
+    });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["conversations"] });
+  });
+
+  it("relays a 404 as an error instead of swallowing it", async () => {
+    // NOT symmetric with `useDeletePersonalProject`, which treats 404 as
+    // success. There, "the project you deleted is already gone" IS the outcome
+    // the user wanted. Here a 404 means the UNGROUPING DID NOT HAPPEN — the
+    // pair did not resolve — and the caller has to say so.
+    const { apiClient } = await import("@/lib/api/client");
+    vi.mocked(apiClient).mockRejectedValueOnce(await apiError(404));
+
+    const { result } = renderHook(() => useRemoveConversationFromProject(), {
       wrapper: wrapperFor(makeQueryClient()),
     });
     await act(async () => {

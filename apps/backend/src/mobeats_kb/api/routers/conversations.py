@@ -16,9 +16,15 @@ route protected by ``require()`` that has neither. Nesting reuses the
 already-proven ``GET /projects/{project_id}/sources`` shape and touches no
 RBAC code at all.
 
-THE LISTING IS PER PERSON, AND THE COLLECTION IS AN OPTIONAL FILTER (PR3c
-unidad 3.5)
+THE LISTING IS PER PERSON, AND IT HAS TWO OPTIONAL, INDEPENDENT FILTERS (PR3c
+unidad 3.5; the personal one added with UC-P3's contract)
 --------------------------------------------------------------------------
+``collection_id`` is where the content lives; ``project_id`` is how the OWNER
+grouped the conversation, and a personal project spans collections by design.
+Neither is an authorization axis — the boundary is RLS on ``owner_user_id`` —
+and they COMPOSE, so filtering by both narrows to the intersection rather than
+one silently winning. Both are query parameters on THIS route; the nested route
+below binds only the collection one, from its path.
 ``GET /conversations`` exists WITHOUT a collection segment, and the prose above
 used to argue it could not: *"a GET /conversations/{id} has no body, so it would
 need brand-new RBAC machinery that queries the database BEFORE authorizing"*.
@@ -289,13 +295,17 @@ def _to_summary(summary: ConversationSummary) -> ConversationSummaryOut:
 
     A ``model_validate`` over the dataclass would silently start emitting any
     field a future projection gained — including one that should never leave the
-    process. Naming the four fields makes that impossible by construction.
+    process. Naming the five fields makes that impossible by construction, and
+    the fact that this function had to be EDITED to let ``project_id`` through is
+    the property being bought: a widened projection is a decision, not a
+    side effect.
     """
     return ConversationSummaryOut(
         id=summary.id,
         title=summary.title,
         updated_at=summary.updated_at,
         message_count=summary.message_count,
+        project_id=summary.project_id,
     )
 
 
@@ -327,6 +337,7 @@ async def _list_conversations(
     claims: Claims,
     sm: async_sessionmaker[AsyncSession],
     collection_id: str | None,
+    project_id: str | None,
     limit: int,
 ) -> ListConversationsResponse:
     """THE listing. Both routes are this function; only the filter differs.
@@ -343,12 +354,20 @@ async def _list_conversations(
     either way: the boundary is RLS comparing ``owner_user_id`` against
     ``app.current_user_id``, so filtering by a collection the caller cannot
     reach can only ever return the caller's own rows or none at all.
+
+    ``project_id`` is the SECOND filter — the caller's own personal grouper —
+    with the same two rules: ``None`` does not restrict, and it is not an
+    authorization axis (a foreign project can only ever return an empty page,
+    never a 403 and never a foreign row). The two axes COMPOSE: a personal
+    project crosses collections by design, so neither may cancel the other.
     """
     async with sm() as session, session.begin():
         conn = await session.connection()
         await set_tenant_guc(conn, claims)  # RLS — BEFORE any business SQL
         repo = PostgresConversationRepository(conn)  # per-request: holds the txn conn
-        summaries = await repo.list_own(collection_id=collection_id, limit=limit)
+        summaries = await repo.list_own(
+            collection_id=collection_id, project_id=project_id, limit=limit
+        )
 
     return ListConversationsResponse(conversations=[_to_summary(s) for s in summaries])
 
@@ -370,6 +389,16 @@ async def list_person_conversations(
         description=(
             "Optional collection filter. Absent returns the caller's whole history, "
             "including General conversations, which belong to no collection."
+        ),
+    ),
+    project_id: str | None = Query(
+        default=None,
+        description=(
+            "Optional personal-project filter — the caller's own grouper, a DIFFERENT axis "
+            "from collection_id, which the two compose over. Present returns only the "
+            "conversations grouped in that project; absent does not restrict. There is "
+            "deliberately no 'ungrouped' mode: conversations leaving a project return to the "
+            "unfiltered history, which is what UC-P3 and UC-P4 ask for."
         ),
     ),
     authorized: AuthorizedScope = Depends(require_scope()),
@@ -397,7 +426,11 @@ async def list_person_conversations(
     decision. The filter below is the client's, not an authorization axis.
     """
     return await _list_conversations(
-        claims=authorized.claims, sm=sm, collection_id=collection_id, limit=limit
+        claims=authorized.claims,
+        sm=sm,
+        collection_id=collection_id,
+        project_id=project_id,
+        limit=limit,
     )
 
 
@@ -435,7 +468,17 @@ async def list_conversations(
 
     No named permission (a read-only subject can query, so it has conversations).
     """
-    return await _list_conversations(claims=claims, sm=sm, collection_id=project_id, limit=limit)
+    # READ THE TWO ARGUMENTS BELOW TOGETHER. This handler's own `project_id`
+    # parameter is the PATH SEGMENT of `/projects/{project_id}`, which names a
+    # COLLECTION -- the column was renamed to `collection_id` and the path was
+    # not. So it binds `collection_id=`, and the PERSONAL grouper is
+    # `project_id=None`: this nested route filters by its path collection and
+    # nothing else. Writing `project_id=project_id` would compile, typecheck,
+    # and silently filter the wrong axis, which is exactly why the port makes
+    # both parameters keyword-only.
+    return await _list_conversations(
+        claims=claims, sm=sm, collection_id=project_id, project_id=None, limit=limit
+    )
 
 
 @router.get(

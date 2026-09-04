@@ -20,6 +20,7 @@ import {
   queryReqFollowUp,
   queryRespWithIdentity,
   conversation,
+  conversationUngrouped,
   conversationDetail,
   conversationTurnAnswered,
   conversationTurnNullAnswer,
@@ -174,5 +175,31 @@ describe("types/api.ts — fixture runtime checks (task 0.4)", () => {
     expect(getConfigDetail(transcriptConfig)).toBe(transcriptConfig.meeting_id);
     expect(getConfigDetail(videoConfig)).toBe(videoConfig.video_url);
     expect(getConfigDetail(manualConfig)).toContain(manualConfig.filename);
+  });
+});
+
+describe("Conversation — the personal grouper travels in the row", () => {
+  /**
+   * The RUNTIME half, and it is NOT redundant with the typecheck.
+   *
+   * `tsc` erases at build time, so the `@ts-expect-error` fixtures prove the
+   * INTERFACE requires `project_id` and nothing more. Only an executed `in`
+   * check proves the FIXTURE — the thing this file exists to keep honest —
+   * actually stopped mirroring the old four-field shape. This repo already paid
+   * for that distinction once, with `project_id` on `QueryRequest` just above.
+   */
+  it("Conversation carries the personal project grouping id", () => {
+    expect("project_id" in conversation).toBe(true);
+    expect(conversation.project_id).toBe("pp-1");
+  });
+
+  it("an ungrouped Conversation carries an explicit null, not an absent key", () => {
+    // Both halves are load-bearing. `=== null` alone passes for a fixture that
+    // omits the key (`undefined === null` is false, but `toBeNull` on a missing
+    // property would already have failed) — asserting the key's PRESENCE is what
+    // distinguishes "the server said not grouped" from "the server said
+    // nothing", which is the state UC-P3 decides on.
+    expect("project_id" in conversationUngrouped).toBe(true);
+    expect(conversationUngrouped.project_id).toBeNull();
   });
 });

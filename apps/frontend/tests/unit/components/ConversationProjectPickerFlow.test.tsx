@@ -72,16 +72,30 @@ const PROJECTS: PersonalProject[] = [
 ];
 
 /**
- * The history the user already has: three conversations, NONE of them grouped —
- * and the payload could not say so even if they were, since
- * `ConversationSummaryOut` has four fields and `project_id` is not one. This is
- * the fixture that makes the "derive the picker from the loaded rows" defect
- * observable instead of theoretical.
+ * The history the user already has, with NONE of it grouped — and the payload
+ * now SAYS so, explicitly, with `project_id: null` on every row. It used to be
+ * unable to: the projection had four fields and the grouper was not one of
+ * them. Keeping the rows ungrouped is what makes the "derive the picker from
+ * the loaded rows" defect observable instead of theoretical — that derivation
+ * would produce an empty picker here, while the correct implementation offers
+ * every project the caller owns.
  */
 const HISTORY = {
   conversations: [
-    { id: "conv-1", title: "Acordes", updated_at: "2026-09-01T00:00:00Z", message_count: 2 },
-    { id: "conv-2", title: "Facturas", updated_at: "2026-08-30T00:00:00Z", message_count: 1 },
+    {
+      id: "conv-1",
+      title: "Acordes",
+      updated_at: "2026-09-01T00:00:00Z",
+      message_count: 2,
+      project_id: null,
+    },
+    {
+      id: "conv-2",
+      title: "Facturas",
+      updated_at: "2026-08-30T00:00:00Z",
+      message_count: 1,
+      project_id: null,
+    },
   ],
 };
 

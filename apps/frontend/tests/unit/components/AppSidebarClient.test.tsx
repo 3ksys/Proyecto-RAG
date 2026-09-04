@@ -214,6 +214,7 @@ describe("AppSidebarClient", () => {
         title: "Como configuro una nota de credito",
         updated_at: "2026-08-20T00:00:00Z",
         message_count: 2,
+        project_id: null,
       },
     ];
     mockConversations({ data: conversations, isLoading: false });
@@ -348,12 +349,14 @@ describe("AppSidebarClient", () => {
         title: "Primera conversacion",
         updated_at: "2026-08-19T00:00:00Z",
         message_count: 1,
+        project_id: null,
       },
       {
         id: "c-2",
         title: "Segunda conversacion",
         updated_at: "2026-08-20T00:00:00Z",
         message_count: 3,
+        project_id: null,
       },
     ];
     mockConversations({ data: conversations, isLoading: false });

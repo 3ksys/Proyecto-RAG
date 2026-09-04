@@ -59,6 +59,7 @@ const C2_MOST_RECENT: Conversation = {
   title: "Most recent conversation",
   updated_at: "2026-08-21T12:00:00Z",
   message_count: 4,
+  project_id: null,
 };
 
 describe("useLatestConversation", () => {
@@ -101,6 +102,7 @@ describe("useLatestConversation", () => {
       title: "Consulta en modo General",
       updated_at: "2026-08-22T08:00:00Z",
       message_count: 2,
+      project_id: null,
     };
     const { apiClient } = await import("@/lib/api/client");
     vi.mocked(apiClient).mockResolvedValueOnce({ conversations: [generalMode] });

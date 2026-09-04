@@ -19,6 +19,7 @@
 
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { render, screen, waitFor, act } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 
 /**
  * `findBy*`/`waitFor` default to 1000ms, which this file exceeded when the whole
@@ -71,18 +72,39 @@ const AREA_A_CONVERSATION: Conversation = {
   title: "Consulta del area Comercial",
   updated_at: "2026-08-22T10:00:00Z",
   message_count: 2,
+  project_id: null,
 };
 const AREA_B_CONVERSATION: Conversation = {
   id: "c-area-b",
   title: "Consulta del area Legal",
   updated_at: "2026-08-21T10:00:00Z",
   message_count: 1,
+  project_id: null,
 };
 const GENERAL_CONVERSATION: Conversation = {
   id: "c-general",
   title: "Consulta en modo General",
   updated_at: "2026-08-20T10:00:00Z",
   message_count: 4,
+  project_id: null,
+};
+/**
+ * A conversation the owner GROUPED into a personal project. `project_id` is a
+ * value here and `null` on every other fixture in this file, which is what lets
+ * the two UC-P3 assertions below tell a correct implementation from one that
+ * hardwires the offer on or off.
+ *
+ * The project it names crosses areas by construction — the fixture above it is
+ * an AREA conversation and this one is General, and the spec is explicit that a
+ * personal project spans areas. That is why an area label MUST NOT be derived
+ * from this field.
+ */
+const GROUPED_CONVERSATION: Conversation = {
+  id: "c-grouped",
+  title: "Consulta agrupada en un proyecto",
+  updated_at: "2026-08-23T10:00:00Z",
+  message_count: 3,
+  project_id: "pp-1",
 };
 
 const QUERY_RESPONSE: QueryResponse = {
@@ -97,6 +119,8 @@ const QUERY_RESPONSE: QueryResponse = {
 
 /** The server's current history. Mutated by the `/query` stub, like the real one. */
 let serverHistory: Conversation[] = [];
+/** Every `DELETE /personal-projects/.../conversations/...` the UI issued. */
+let removeCalls: string[] = [];
 
 function stubBackend() {
   vi.mocked(apiClient).mockImplementation((async (
@@ -120,11 +144,32 @@ function stubBackend() {
       } as unknown;
     }
     if (path.startsWith("/personal-projects")) {
-      // PR4: the sidebar's "PROYECTOS" section. Stubbed empty so this file
-      // keeps asserting the HISTORY and nothing else — an unstubbed request
-      // here would throw inside the query and leave a rejected promise whose
-      // noise is indistinguishable from a real regression.
-      return { projects: [] } as unknown;
+      // UC-P3's DELETE hangs off this prefix too, so the method is what
+      // separates them. The write records itself in `removeCalls` and mutates
+      // `serverHistory`, exactly as the endpoint does: it clears the row's
+      // `project_id` and leaves the conversation itself intact in the general
+      // history (`personal-projects` §quitar-o-eliminar-no-destruye-conversaciones).
+      if (init?.method === "DELETE") {
+        removeCalls.push(path);
+        const conversationId = path.split("/conversations/")[1];
+        serverHistory = serverHistory.map((c) =>
+          c.id === conversationId ? { ...c, project_id: null } : c
+        );
+        return undefined as unknown;
+      }
+      // The sidebar's "PROYECTOS" section. `pp-1` is NAMED so the area-label
+      // test can prove the label is not derived from a project the client can
+      // resolve to a name — an empty list would make that test vacuous.
+      return {
+        projects: [
+          {
+            id: "pp-1",
+            name: "Proyecto personal de prueba",
+            pinned: false,
+            updated_at: "2026-08-23T10:00:00Z",
+          },
+        ],
+      } as unknown;
     }
     if (path.includes("/projects/")) {
       // The nested listing filters on the same column, so it cannot return a
@@ -169,6 +214,7 @@ function QueryEmitter() {
 beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
+  removeCalls = [];
   mockUsePathname.mockReturnValue("/chat");
   authStore.setState({
     accessToken: "test-token",
@@ -272,6 +318,7 @@ describe("sidebar person-scoped history", () => {
         title: "Consulta recien creada",
         updated_at: "2026-08-23T10:00:00Z",
         message_count: 1,
+        project_id: null,
       },
       ...serverHistory,
     ];
@@ -306,6 +353,7 @@ describe("sidebar person-scoped history", () => {
         title: "Consulta General recien creada",
         updated_at: "2026-08-23T11:00:00Z",
         message_count: 1,
+        project_id: null,
       },
     ];
 
@@ -328,6 +376,7 @@ describe("sidebar person-scoped history", () => {
       title: `Conversacion ${index}`,
       updated_at: "2026-08-22T10:00:00Z",
       message_count: 1,
+      project_id: null,
     }));
 
     render(
@@ -345,10 +394,14 @@ describe("sidebar person-scoped history", () => {
   });
 
   it("test_conversation_list_item_renders_no_area_label_without_contract_support", async () => {
-    // The listing projection is exactly {id, title, updated_at, message_count}
-    // (conversation-endpoints). There is no collection_id, no scope_kind and no
-    // area name, so a row MUST NOT render an area label — deriving one from the
-    // active project would be the lying row Addendum 2 rejects.
+    // The listing projection is exactly
+    // {id, title, updated_at, message_count, project_id} (conversation-endpoints).
+    // There is still no collection_id, no scope_kind and no area name, so a row
+    // MUST NOT render an area label — deriving one from the active project would
+    // be the lying row Addendum 2 rejects. `project_id` does NOT close this gap
+    // and MUST NOT be read as if it did: a personal project spans areas, so it
+    // is a different axis, not a cheaper way to name one. The grouped
+    // counterpart of this test is what pins that.
     serverHistory = [AREA_A_CONVERSATION];
     projectStore.setState({ activeProjectId: "p-1" });
 
@@ -366,5 +419,110 @@ describe("sidebar person-scoped history", () => {
     expect(row.textContent).toBe(AREA_A_CONVERSATION.title);
     expect(screen.queryByText("Todas")).not.toBeInTheDocument();
     expect(screen.queryByText("p-1")).not.toBeInTheDocument();
+  });
+});
+
+/**
+ * personal-projects §el-par-que-uc-p3-necesita-viaja-en-la-respuesta and
+ * chat-query §sidebar-area-label-requires-a-contract-that-today-does-not-exist.
+ *
+ * The END-TO-END half: the REAL `useConversations` reading a REAL stubbed
+ * `GET /conversations`, so what is asserted is the row the CONTRACT produced
+ * rather than a fixture handed to a component.
+ */
+describe("sidebar history — UC-P3 over the real contract", () => {
+  it("test_conversation_list_item_does_not_derive_an_area_label_from_project_id", async () => {
+    // The CONTROL the previous area-label test lacked. That one renders any row,
+    // so an implementation deriving the label ONLY when `project_id` is set
+    // passes it exactly like the correct one. This row IS grouped, and the
+    // project resolves to a KNOWN NAME in the client's cache, so if the row
+    // fabricated a label from either the id or the name it would show here.
+    //
+    // A personal project is not an area: it is the owner's grouper and it spans
+    // areas, so there is no area to derive. MUST NOT do it.
+    serverHistory = [GROUPED_CONVERSATION];
+    projectStore.setState({ activeProjectId: "p-1" });
+
+    render(
+      <Harness queryClient={makeQueryClient()}>
+        <AppSidebarClient />
+      </Harness>
+    );
+
+    const row = await screen.findByRole(
+      "link",
+      { name: GROUPED_CONVERSATION.title },
+      ASYNC_TIMEOUT
+    );
+    expect(row.textContent).toBe(GROUPED_CONVERSATION.title);
+    expect(screen.queryByText("Todas")).not.toBeInTheDocument();
+    expect(screen.queryByText("pp-1")).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("Proyecto personal de prueba", {
+        selector: "a *, a",
+      })
+    ).not.toBeInTheDocument();
+  });
+
+  it("removing from a project leaves the row ungrouped in the history", async () => {
+    const user = userEvent.setup();
+    serverHistory = [GROUPED_CONVERSATION];
+
+    render(
+      <Harness queryClient={makeQueryClient()}>
+        <AppSidebarClient />
+      </Harness>
+    );
+
+    await screen.findByRole(
+      "link",
+      { name: GROUPED_CONVERSATION.title },
+      ASYNC_TIMEOUT
+    );
+
+    await user.click(
+      screen.getByRole("button", {
+        name: new RegExp(`más opciones para "${GROUPED_CONVERSATION.title}"`, "i"),
+      })
+    );
+    await user.click(screen.getByRole("menuitem", { name: /quitar del proyecto/i }));
+
+    // The confirmation is REQUIRED, and this assertion is the half that proves
+    // it: *"Las dos acciones MUST pedir confirmación explícita en la UI"*. Before
+    // confirming, NO request may have been issued.
+    expect(removeCalls).toEqual([]);
+
+    await user.click(screen.getByRole("button", { name: /^quitar$/i }));
+
+    await waitFor(
+      () =>
+        expect(removeCalls).toEqual([
+          `/personal-projects/pp-1/conversations/${GROUPED_CONVERSATION.id}`,
+        ]),
+      ASYNC_TIMEOUT
+    );
+
+    // The conversation SURVIVES — it is still in the general history, which is
+    // the whole point of UC-P3 being non-destructive.
+    const stillThere = await screen.findByRole(
+      "link",
+      { name: GROUPED_CONVERSATION.title },
+      ASYNC_TIMEOUT
+    );
+    expect(stillThere).toBeInTheDocument();
+
+    // And it stops offering the action, because the refreshed row says
+    // `project_id: null`. Without the invalidation the menu would keep offering
+    // a remove that now 404s.
+    await waitFor(async () => {
+      await user.click(
+        screen.getByRole("button", {
+          name: new RegExp(`más opciones para "${GROUPED_CONVERSATION.title}"`, "i"),
+        })
+      );
+      expect(
+        screen.queryByRole("menuitem", { name: /quitar del proyecto/i })
+      ).not.toBeInTheDocument();
+    }, ASYNC_TIMEOUT);
   });
 });

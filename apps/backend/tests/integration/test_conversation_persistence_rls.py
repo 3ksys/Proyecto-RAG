@@ -122,6 +122,11 @@ _A_STAMP = datetime(2026, 8, 20, 12, 0, tzinfo=UTC)
 
 #: The index the listing query exists for; asserted by name in the plan test.
 _ACTIVITY_INDEX = "ix_conversations_owner_activity"
+#: The PARTIAL index (`WHERE project_id IS NOT NULL`) this change's project
+#: filter exists to walk. Named here because `test_..._plan_scans_the_partial_
+#: project_activity_index` is the only thing in the repo that can prove the
+#: index is not inert structure.
+_PROJECT_ACTIVITY_INDEX = "ix_conversations_project_activity"
 
 #: Enough rows that the planner has a real choice. With three fixture rows every
 #: plan is fast and the plan assertion would be vacuous.
@@ -883,7 +888,7 @@ async def test_list_orders_by_activity_after_new_turn_on_older_conversation(
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
         initial = await PostgresConversationRepository(app_conn).list_own(
-            collection_id=project, limit=20
+            collection_id=project, project_id=None, limit=20
         )
     assert [s.id for s in initial] == [conv_b, conv_a], (
         f"before any activity the newest conversation is on top; got {[s.id for s in initial]!r}"
@@ -899,7 +904,7 @@ async def test_list_orders_by_activity_after_new_turn_on_older_conversation(
     async with app_conn.begin():
         await set_tenant_guc(app_conn, claims)
         reordered = await PostgresConversationRepository(app_conn).list_own(
-            collection_id=project, limit=20
+            collection_id=project, project_id=None, limit=20
         )
 
     assert [s.id for s in reordered] == [conv_a, conv_b], (
@@ -1185,7 +1190,7 @@ async def test_list_conversations_plan_scans_activity_index_without_aggregate_no
         raw_plan = (
             await app_conn.execute(
                 sa.text("EXPLAIN (FORMAT JSON) " + str(_LIST_CONVERSATIONS_SQL)),
-                {"collection_id": project, "limit": 20},
+                {"collection_id": project, "project_id": None, "limit": 20},
             )
         ).scalar_one()
 
@@ -1290,3 +1295,237 @@ async def test_set_tenant_guc_sets_current_user_id_as_set_local(
             await app_conn.execute(sa.text("SELECT current_setting('app.current_user_id', true)"))
         ).scalar_one()
     assert value == OWNER_A
+
+
+# ---------------------------------------------------------------------------
+# conversation-endpoints §Scenario: el listado filtrado por proyecto camina el
+# indice parcial. Without this the change ADDS a filter whose only stated
+# justification -- that `ix_conversations_project_activity` becomes walkable --
+# is unverified, and the index stays what the repo calls inert structure (R1).
+# ---------------------------------------------------------------------------
+
+
+async def test_project_filtered_list_plan_scans_the_partial_project_activity_index(
+    app_conn: AsyncConnection, owner_conn: AsyncConnection
+) -> None:
+    """The project-filtered listing MUST be answerable by walking the PARTIAL index.
+
+    Both fixture conditions are load-bearing, exactly as in the collection-axis
+    plan test above, and this one has a THIRD requirement of its own:
+
+    * ``_PLAN_SEED_ROWS`` rows plus ``ANALYZE``. On a handful of rows every plan
+      is a sequential scan and the planner never has a reason to prefer an index.
+    * ``SET LOCAL enable_seqscan = off``. The question being asked is "CAN this
+      query be answered by walking the index in order?", not "does the planner
+      happen to today".
+    * The index is PARTIAL on ``project_id IS NOT NULL``, so the planner may only
+      use it if the query's predicate IMPLIES that. It does -- with a non-null
+      bound parameter the ``CAST(:project_id AS uuid) IS NULL`` arm folds to
+      false during planning and the OR collapses to the equality -- but that is
+      a claim about parameter folding, which is precisely the kind of claim this
+      repo does not accept without executing it. If the assertion below fails,
+      the NULL-tolerant single-statement form is what has to change, not this
+      test.
+
+    NOT a performance proof, and it does not claim to be: it is an assertion
+    about plan SHAPE. What makes it non-vacuous is the ``Aggregate`` exclusion
+    plus the index NAME -- walking the non-partial ``ix_conversations_owner_activity``
+    and filtering ``project_id`` afterwards would also be an "Index Scan", and
+    would leave the partial index inert.
+    """
+    project = str(uuid.uuid4())
+    personal_project = str(uuid.uuid4())
+    owner = f"auth0|project-plan-probe-{uuid.uuid4()}"
+    grouped_rows = _PLAN_SEED_ROWS // 2
+
+    async with owner_conn.begin():
+        await owner_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        await owner_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
+        )
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'Plan collection')"
+            ),
+            {"id": project, "org": ORG_A},
+        )
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO personal_projects (id, org_id, owner_user_id, name) "
+                "VALUES (:id, :org, :sub, 'Plan personal project')"
+            ),
+            {"id": personal_project, "org": ORG_A, "sub": owner},
+        )
+        # HALF grouped, half loose. A fully-grouped table would make the partial
+        # index cover every row, and "the planner used the index" would then say
+        # nothing about the predicate having narrowed anything.
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO conversations "
+                "(id, org_id, collection_id, project_id, owner_user_id, title, updated_at) "
+                "SELECT gen_random_uuid(), :org, :proj, "
+                "       CASE WHEN g <= :grouped THEN CAST(:pp AS uuid) ELSE NULL END, "
+                "       :sub, 'plan row ' || g, now() - (g || ' minutes')::interval "
+                "FROM generate_series(1, :n) AS g"
+            ),
+            {
+                "org": ORG_A,
+                "proj": project,
+                "pp": personal_project,
+                "sub": owner,
+                "grouped": grouped_rows,
+                "n": _PLAN_SEED_ROWS,
+            },
+        )
+        await owner_conn.execute(sa.text("ANALYZE conversations"))
+        await owner_conn.execute(sa.text("ANALYZE conversation_messages"))
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, owner, project))
+        await app_conn.execute(sa.text("SET LOCAL enable_seqscan = off"))
+        seeded = (
+            await app_conn.execute(
+                sa.text("SELECT count(*) FROM conversations WHERE project_id = :p"),
+                {"p": personal_project},
+            )
+        ).scalar_one()
+        raw_plan = (
+            await app_conn.execute(
+                sa.text("EXPLAIN (FORMAT JSON) " + str(_LIST_CONVERSATIONS_SQL)),
+                {"collection_id": None, "project_id": personal_project, "limit": 20},
+            )
+        ).scalar_one()
+
+    assert seeded == grouped_rows, (
+        f"the plan assertion needs {grouped_rows} visible GROUPED rows to be meaningful; the "
+        f"caller could only see {seeded}"
+    )
+
+    plan = raw_plan[0]["Plan"] if isinstance(raw_plan, list) else raw_plan["Plan"]
+    chain = _outer_chain(plan)
+    node_types = [node.get("Node Type") for node in chain]
+    index_names = [n.get("Index Name") for n in chain if "Index Name" in n]
+
+    assert node_types[0] == "Limit", (
+        f"the top of the plan must be the LIMIT — the listing is a bounded page. Chain: "
+        f"{node_types!r}"
+    )
+    aggregates = [t for t in node_types if t in ("Aggregate", "GroupAggregate", "HashAggregate")]
+    assert aggregates == [], (
+        f"there must be NO aggregation node between the LIMIT and the scan. Chain: {node_types!r}"
+    )
+    index_nodes = [
+        node
+        for node in chain
+        if node.get("Node Type") in ("Index Scan", "Index Only Scan")
+        and node.get("Index Name") == _PROJECT_ACTIVITY_INDEX
+    ]
+    assert index_nodes, (
+        f"the project-filtered page MUST be readable by walking {_PROJECT_ACTIVITY_INDEX} in "
+        f"order — that index is ADDED by this change and this filter is the only query that can "
+        f"walk it. The plan chain was {node_types!r} with index names {index_names!r}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# conversation-persistence
+# §proyecciones-frozen-angostas-sin-exponer-identidad-ni-transcripcion —
+# §Scenario: project_id es nullable y refleja la fila, no un default.
+#
+# The PORT-level control of the field-enumeration test. That one counts fields;
+# a field declared but always NULL — or always populated — passes it exactly
+# like the correct implementation. This one reads TWO projections that differ
+# only in whether the conversation is grouped, so the only implementation that
+# satisfies it is one that reads the column.
+# ---------------------------------------------------------------------------
+
+
+async def test_list_projection_project_id_is_null_when_ungrouped_and_set_when_grouped(
+    app_conn: AsyncConnection, owner_conn: AsyncConnection
+) -> None:
+    """Read through the PORT, not the HTTP route, and that is the point.
+
+    ``test_list_rows_carry_project_id_null_when_ungrouped_and_set_when_grouped``
+    (in ``test_conversation_endpoints.py``) asserts the same property over the
+    RESPONSE. This one asserts it over the ``ConversationSummary`` the adapter
+    builds, which is where a hardcoded ``project_id=None`` would live. The two
+    are not redundant: a router that dropped the field on the way out would pass
+    this one, and an adapter that never read the column would pass neither —
+    which is how a failure here localises the defect instead of merely reporting
+    it.
+
+    A fresh owner per run: the container is module scoped and this listing is
+    keyed by PERSON, so a shared subject would make the result depend on which
+    other tests already ran.
+    """
+    collection = str(uuid.uuid4())
+    personal_project = str(uuid.uuid4())
+    owner = f"auth0|projection-{uuid.uuid4()}"
+    grouped = str(uuid.uuid4())
+    loose = str(uuid.uuid4())
+
+    async with owner_conn.begin():
+        await owner_conn.execute(
+            sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": ORG_A}
+        )
+        await owner_conn.execute(
+            sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner}
+        )
+        await owner_conn.execute(
+            sa.text("INSERT INTO collections (id, org_id, name) VALUES (:id, :org, 'Projection')"),
+            {"id": collection, "org": ORG_A},
+        )
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO personal_projects (id, org_id, owner_user_id, name) "
+                "VALUES (:id, :org, :sub, 'Projection project')"
+            ),
+            {"id": personal_project, "org": ORG_A, "sub": owner},
+        )
+        # The GROUPED one is newer, so the assertion below can be written
+        # against the activity order the port promises rather than against a
+        # dict lookup that would hide an ordering regression.
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO conversations "
+                "(id, org_id, collection_id, project_id, owner_user_id, title, updated_at) "
+                "VALUES (:id, :org, :col, :pp, :sub, 'grouped', now())"
+            ),
+            {
+                "id": grouped,
+                "org": ORG_A,
+                "col": collection,
+                "pp": personal_project,
+                "sub": owner,
+            },
+        )
+        await owner_conn.execute(
+            sa.text(
+                "INSERT INTO conversations "
+                "(id, org_id, collection_id, project_id, owner_user_id, title, updated_at) "
+                "VALUES (:id, :org, :col, NULL, :sub, 'ungrouped', now() - interval '1 hour')"
+            ),
+            {"id": loose, "org": ORG_A, "col": collection, "sub": owner},
+        )
+
+    async with app_conn.begin():
+        await set_tenant_guc(app_conn, _claims(ORG_A, owner, collection))
+        rows = await PostgresConversationRepository(app_conn).list_own(
+            collection_id=None, project_id=None, limit=20
+        )
+
+    by_id = {row.id: row for row in rows}
+    assert set(by_id) == {grouped, loose}, (
+        f"both of this owner's conversations MUST be visible in the unfiltered listing; got "
+        f"{sorted(by_id)!r}"
+    )
+    assert by_id[grouped].project_id == personal_project, (
+        f"the grouped projection MUST carry the project of its row, not a default; got "
+        f"{by_id[grouped].project_id!r}"
+    )
+    assert by_id[loose].project_id is None, (
+        f"the ungrouped projection MUST carry None — the field is NULLABLE and reflects the row; "
+        f"got {by_id[loose].project_id!r}"
+    )

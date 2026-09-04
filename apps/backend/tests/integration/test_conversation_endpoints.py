@@ -346,16 +346,24 @@ def _list_path(project_id: str = _PROJECT_ID) -> str:
     return f"/projects/{project_id}/conversations"
 
 
-def _person_list_path(collection_id: str | None = None) -> str:
-    """The listing whose axis is the PERSON, with the collection as a FILTER.
+def _person_list_path(collection_id: str | None = None, project_id: str | None = None) -> str:
+    """The listing whose axis is the PERSON, with TWO optional, independent filters.
 
-    ``collection_id=None`` returns the caller's whole history -- including the
-    General conversations, whose ``collection_id`` is NULL and which therefore
-    appear in no listing of any collection at all.
+    Both ``None`` returns the caller's whole history -- including the General
+    conversations, whose ``collection_id`` is NULL and which therefore appear in
+    no listing of any collection at all.
+
+    The query string is assembled from whichever filters were asked for rather
+    than emitting empty parameters: ``?project_id=`` is a present-but-blank
+    value, which is a different request from an absent filter and would let a
+    422 or a silent no-op masquerade as "no filter".
     """
-    if collection_id is None:
-        return "/conversations"
-    return f"/conversations?collection_id={collection_id}"
+    params = [
+        f"{name}={value}"
+        for name, value in (("collection_id", collection_id), ("project_id", project_id))
+        if value is not None
+    ]
+    return "/conversations" + ("?" + "&".join(params) if params else "")
 
 
 def _ids(resp: Any) -> list[str]:
@@ -379,8 +387,12 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
 
     Three conversations with EXPLICIT, distinct ``updated_at`` values, so the
     expected order is unambiguous rather than a function of insert timing. Each
-    element must carry exactly the four projection keys — no more, which is where
+    element must carry exactly the FIVE projection keys — no more, which is where
     an identity leak would show up, and no fewer, which is what #2b-2 depends on.
+
+    Body modified (same property, fifth key): the projection grew ``project_id``,
+    the personal grouper UC-P3 needs. The equality is what makes this a contract
+    assertion instead of a smoke test, so it had to move with the contract.
     """
     project = str(uuid.uuid4())
     async with app_conn.begin():
@@ -432,8 +444,12 @@ async def test_list_conversations_returns_narrow_projection_ordered_by_updated_a
         f"newest={newest!r} middle={middle!r} oldest={oldest!r}"
     )
     for item in body["conversations"]:
-        assert set(item) == {"id", "title", "updated_at", "message_count"}, (
-            f"each element MUST carry exactly the four projection keys; got {sorted(item)!r}"
+        assert set(item) == {"id", "title", "updated_at", "message_count", "project_id"}, (
+            f"each element MUST carry exactly the five projection keys; got {sorted(item)!r}"
+        )
+        assert "collection_id" not in item, (
+            "collection_id is declared OUT OF SCOPE for this projection; adding it for symmetry "
+            "with project_id would be inert structure"
         )
     counts = {item["id"]: item["message_count"] for item in body["conversations"]}
     assert counts[middle] == 1, f"the middle conversation has one turn; got {counts[middle]}"
@@ -970,7 +986,10 @@ async def test_patch_conversation_title_returns_200_with_new_title(
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["title"] == "Onboarding RRHH"
-    assert set(body) == {"id", "title", "updated_at", "message_count"}
+    # The rename body is THE SAME projection as a listing row, so it carries the
+    # fifth key too. Asserted as an EQUALITY, not a superset: a rename that
+    # started emitting a field the listing does not is the drift this pins.
+    assert set(body) == {"id", "title", "updated_at", "message_count", "project_id"}
     assert body["updated_at"] > "2026-08-01T09:00:00", (
         f"the trigger must have advanced updated_at; got {body['updated_at']!r}"
     )
@@ -1969,3 +1988,221 @@ async def test_delete_conversation_gate_miss_emits_no_audit_line(
         f"a 404 (gate miss) MUST NOT emit any audit line; found "
         f"{[r.getMessage() for r in audit_records]!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# personal-projects §el-par-que-uc-p3-necesita-viaja-en-la-respuesta —
+# the pair UC-P3 needs travels in the response, and the project is a second,
+# independent filter.
+# ---------------------------------------------------------------------------
+
+
+async def _seed_personal_project(
+    conn: AsyncConnection, *, owner_user_id: str, name: str = "Personal project"
+) -> str:
+    """Insert one row of ``personal_projects`` owned by ``owner_user_id``.
+
+    Raw SQL rather than the endpoint: this file's fixtures seed state, and going
+    through ``POST /personal-projects`` would make every assertion below depend
+    on that route's own permission gate (``crear_proyectos``) as well as on the
+    property under test.
+    """
+    project_id = str(uuid.uuid4())
+    await conn.execute(sa.text("SELECT set_config('app.current_org_id', :o, true)"), {"o": _ORG_ID})
+    await conn.execute(
+        sa.text("SELECT set_config('app.current_user_id', :s, true)"), {"s": owner_user_id}
+    )
+    await conn.execute(
+        sa.text(
+            "INSERT INTO personal_projects (id, org_id, owner_user_id, name) "
+            "VALUES (:id, :org, :sub, :name)"
+        ),
+        {"id": project_id, "org": _ORG_ID, "sub": owner_user_id, "name": name},
+    )
+    return project_id
+
+
+async def _group_into(conn: AsyncConnection, *, conversation_id: str, project_id: str) -> None:
+    """Set the personal grouper on an already-seeded conversation."""
+    await conn.execute(
+        sa.text("UPDATE conversations SET project_id = :pid WHERE id = :cid"),
+        {"pid": project_id, "cid": conversation_id},
+    )
+
+
+def _rows(resp: Any) -> dict[str, dict[str, Any]]:
+    assert resp.status_code == 200, resp.text
+    return {item["id"]: item for item in resp.json()["conversations"]}
+
+
+async def test_list_rows_carry_project_id_null_when_ungrouped_and_set_when_grouped(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: project_id viaja por fila y distingue agrupada de no agrupada.
+
+    THE PAIR IS THE POINT. Without both rows, a ``project_id`` hardwired to
+    ``null`` passes the projection-keys assertion exactly like the correct
+    implementation, and UC-P3 still cannot offer "quitar" from the history: an
+    always-null field is indistinguishable from no field at all as far as the
+    decision the UI makes.
+
+    The PATCH half is asserted in the same test on purpose. The rename body is
+    THE SAME projection, so verifying it elsewhere would let the two drift.
+    """
+    owner = f"auth0|pair-{uuid.uuid4()}"
+    async with app_conn.begin():
+        project = await _seed_personal_project(app_conn, owner_user_id=owner)
+        grouped = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="grouped"
+        )
+        loose = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="ungrouped"
+        )
+        await _group_into(app_conn, conversation_id=grouped, project_id=project)
+
+    client = client_factory(_claims(sub=owner))
+
+    rows = _rows(client.get(_person_list_path(), headers=_BEARER))
+    assert rows[grouped]["project_id"] == project, (
+        f"the grouped row MUST carry its personal project; got {rows[grouped]['project_id']!r}"
+    )
+    assert rows[loose]["project_id"] is None, (
+        f"the ungrouped row MUST carry an EXPLICIT null — omitting the key would make "
+        f"'not grouped' indistinguishable from 'the server did not send it', which is exactly "
+        f"the distinction UC-P3 decides on. Got: {rows[loose]!r}"
+    )
+
+    renamed = client.patch(
+        _detail_path(grouped),
+        json={"title": "renamed while grouped"},
+        headers=_BEARER,
+    )
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()["project_id"] == project, (
+        f"the PATCH body is the SAME projection and MUST carry the same grouper; got "
+        f"{renamed.json()!r}"
+    )
+
+
+async def test_list_conversations_project_filter_returns_only_that_project(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el filtro por proyecto personal devuelve sólo las de ese proyecto."""
+    owner = f"auth0|pfilter-{uuid.uuid4()}"
+    async with app_conn.begin():
+        first = await _seed_personal_project(app_conn, owner_user_id=owner, name="p-1")
+        second = await _seed_personal_project(app_conn, owner_user_id=owner, name="p-2")
+        in_first = await _seed_conversation(app_conn, owner_user_id=owner, title="in p-1")
+        in_second = await _seed_conversation(app_conn, owner_user_id=owner, title="in p-2")
+        loose = await _seed_conversation(app_conn, owner_user_id=owner, title="ungrouped")
+        await _group_into(app_conn, conversation_id=in_first, project_id=first)
+        await _group_into(app_conn, conversation_id=in_second, project_id=second)
+
+    client = client_factory(_claims(sub=owner))
+
+    assert _ids(client.get(_person_list_path(project_id=first), headers=_BEARER)) == [in_first]
+    assert _ids(client.get(_person_list_path(project_id=second), headers=_BEARER)) == [in_second]
+    for project in (first, second):
+        assert loose not in _ids(
+            client.get(_person_list_path(project_id=project), headers=_BEARER)
+        ), "an ungrouped conversation MUST NOT appear in ANY project's filtered list"
+
+
+async def test_unfiltered_list_is_a_strict_superset_of_the_project_filtered_one(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: el listado sin filtro de proyecto es superconjunto estricto del filtrado.
+
+    POSITIVE CONTROL, and the test above is vacuous without it: an
+    implementation that IGNORES the filter and one that applies it always pass
+    the previous test by different routes when each project holds exactly one
+    row. Here the unfiltered call MUST return strictly more.
+    """
+    owner = f"auth0|superset-{uuid.uuid4()}"
+    async with app_conn.begin():
+        first = await _seed_personal_project(app_conn, owner_user_id=owner, name="p-1")
+        second = await _seed_personal_project(app_conn, owner_user_id=owner, name="p-2")
+        in_first = await _seed_conversation(app_conn, owner_user_id=owner, title="in p-1")
+        in_second = await _seed_conversation(app_conn, owner_user_id=owner, title="in p-2")
+        loose = await _seed_conversation(app_conn, owner_user_id=owner, title="ungrouped")
+        await _group_into(app_conn, conversation_id=in_first, project_id=first)
+        await _group_into(app_conn, conversation_id=in_second, project_id=second)
+
+    client = client_factory(_claims(sub=owner))
+
+    unfiltered = set(_ids(client.get(_person_list_path(), headers=_BEARER)))
+    filtered = set(_ids(client.get(_person_list_path(project_id=first), headers=_BEARER)))
+
+    assert {in_first, in_second, loose} <= unfiltered, (
+        f"the unfiltered history MUST contain every conversation of this owner, grouped or not; "
+        f"got {unfiltered!r}"
+    )
+    assert filtered == {in_first}
+    assert filtered < unfiltered, (
+        f"the filtered list MUST be a STRICT subset — an implementation that ignored the filter "
+        f"would make these equal. filtered={filtered!r} unfiltered={unfiltered!r}"
+    )
+
+
+async def test_collection_and_project_filters_compose_without_cancelling_each_other(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: los dos filtros son ejes independientes y componen."""
+    owner = f"auth0|compose-{uuid.uuid4()}"
+    async with app_conn.begin():
+        project = await _seed_personal_project(app_conn, owner_user_id=owner, name="p-1")
+        both = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="col-1 and p-1"
+        )
+        collection_only = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_PROJECT_ID, title="col-1, ungrouped"
+        )
+        other_collection = await _seed_conversation(
+            app_conn, owner_user_id=owner, project_id=_OTHER_PROJECT_ID, title="col-2 and p-1"
+        )
+        await _group_into(app_conn, conversation_id=both, project_id=project)
+        await _group_into(app_conn, conversation_id=other_collection, project_id=project)
+
+    client = client_factory(_claims(sub=owner))
+
+    composed = _ids(
+        client.get(
+            _person_list_path(collection_id=_PROJECT_ID, project_id=project), headers=_BEARER
+        )
+    )
+    assert composed == [both], (
+        f"both filters MUST apply — neither may cancel the other. Expected only the row that is "
+        f"in BOTH the collection and the project; got {composed!r} "
+        f"(collection_only={collection_only!r}, other_collection={other_collection!r})"
+    )
+
+
+async def test_filtering_by_a_foreign_project_returns_an_empty_list(
+    app_conn: AsyncConnection, client_factory: Any
+) -> None:
+    """spec §Scenario: filtrar por un proyecto ajeno devuelve vacío, no contenido ajeno.
+
+    200 with zero elements, NEVER 403: the filter is not an authorization axis.
+    A 403 would confirm the foreign project exists, and the real boundary is RLS
+    on ``owner_user_id``, which already makes a foreign row unreachable.
+    """
+    owner = f"auth0|mine-{uuid.uuid4()}"
+    stranger = f"auth0|theirs-{uuid.uuid4()}"
+    async with app_conn.begin():
+        foreign_project = await _seed_personal_project(
+            app_conn, owner_user_id=stranger, name="not yours"
+        )
+        theirs = await _seed_conversation(
+            app_conn, owner_user_id=stranger, title="the stranger's own"
+        )
+        await _group_into(app_conn, conversation_id=theirs, project_id=foreign_project)
+        await _seed_conversation(app_conn, owner_user_id=owner, title="mine, ungrouped")
+
+    client = client_factory(_claims(sub=owner))
+    resp = client.get(_person_list_path(project_id=foreign_project), headers=_BEARER)
+
+    assert resp.status_code == 200, (
+        f"a foreign project id MUST be an empty page, never a 403 — a 403 would confirm it "
+        f"exists. Got {resp.status_code}: {resp.text}"
+    )
+    assert resp.json()["conversations"] == [], f"MUST NOT return a foreign row; got {resp.json()!r}"

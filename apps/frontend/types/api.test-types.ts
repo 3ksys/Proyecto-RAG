@@ -164,12 +164,38 @@ const queryRespWithIdentity: QueryResponse = {
 // ---------------------------------------------------------------------------
 // Conversation / ConversationDetail / ConversationTurn — figma-conversation-domain 1.1/1.2
 // ---------------------------------------------------------------------------
+// A GROUPED conversation: `project_id` names the personal project the owner put
+// it in. UC-P3 ("quitar del proyecto") needs this half of the pair and the
+// client cannot reconstruct it from anything else the API returned.
 const conversation: Conversation = {
   id: "conv-1",
   title: "First conversation",
   updated_at: "2026-08-21T00:00:00Z",
   message_count: 2,
+  project_id: "pp-1",
 };
+
+// An UNGROUPED conversation carries an EXPLICIT null, not an absent key. That is
+// the whole point of typing the field `string | null` rather than optional:
+// `undefined` would collapse "not grouped" into "the server did not send it",
+// and that is exactly the distinction the row's menu decides on.
+const conversationUngrouped: Conversation = {
+  id: "conv-2",
+  title: "Not in any project",
+  updated_at: "2026-08-21T00:02:00Z",
+  message_count: 0,
+  project_id: null,
+};
+
+// NEGATIVE fixture — `project_id` is REQUIRED. Kept on ONE line so the type
+// error lands on the line immediately after the directive.
+// @ts-expect-error Conversation must carry project_id
+const _badConversationWithoutProjectId: Conversation = { id: "conv-3", title: "x", updated_at: "2026-08-21T00:00:00Z", message_count: 0 };
+
+// NEGATIVE fixture — `project_id` must be `string | null`, never `undefined`.
+// An optional field would accept this and make the two states indistinguishable.
+// @ts-expect-error project_id must not be undefined
+const _badConversationUndefinedProjectId: Conversation = { id: "conv-4", title: "x", updated_at: "2026-08-21T00:00:00Z", message_count: 0, project_id: undefined };
 
 // ConversationTurn — answer is nullable (RAG failure), both confidence fields present.
 const conversationTurnAnswered: ConversationTurn = {
@@ -460,6 +486,9 @@ export {
   queryReqFollowUp,
   queryRespWithIdentity,
   conversation,
+  conversationUngrouped,
+  _badConversationWithoutProjectId,
+  _badConversationUndefinedProjectId,
   conversationDetail,
   conversationTurnAnswered,
   conversationTurnNullAnswer,

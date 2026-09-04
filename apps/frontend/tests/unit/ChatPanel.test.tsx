@@ -1086,6 +1086,7 @@ describe("ChatPanel", () => {
     title: "conversación retomada",
     updated_at: "2026-08-21T00:00:00Z",
     message_count: 1,
+    project_id: null,
   };
 
   it("test_prop_change_from_resume_latest_to_null_clears_history", () => {

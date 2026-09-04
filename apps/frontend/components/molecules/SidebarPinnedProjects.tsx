@@ -9,18 +9,20 @@
  * keeps its two entries, and turning this into a module would change the icon
  * rail on every route.
  *
- * WHY THE ROWS ARE NOT LINKS — A DECLARED GAP, NOT AN OVERSIGHT
- * ---------------------------------------------------------------
- * There is nowhere for a project row to go today. A project view would list
- * that project's conversations, and no API can answer that:
- * `ConversationSummaryOut` has exactly four fields (`id`, `title`,
- * `updated_at`, `message_count`) and carries no `project_id`, while
- * `GET /conversations` filters only by `collection_id` (the COLLECTION axis,
- * a different thing). Linking every row to `/projects` instead would make each
- * one a no-op the moment the user is already on that screen — the "Nueva
- * consulta" defect this repo reported twice. So the rows are text: the
- * requirement asks that a pinned project APPEAR in the sidebar, and it says
- * nothing about it being navigable.
+ * WHY THE ROWS ARE NOT LINKS — A DECLARED GAP, AND ITS REASON HAS CHANGED
+ * ------------------------------------------------------------------------
+ * There is nowhere for a project row to go YET, but no longer for the reason
+ * this comment used to give. It said no API could answer "that project's
+ * conversations" because the listing projection had four fields and no
+ * `project_id`, and `GET /conversations` filtered only by `collection_id`. That
+ * is now FALSE on both counts: the projection carries the grouper and the
+ * listing accepts `?project_id=` as an independent filter.
+ *
+ * What is still missing is the SCREEN. Until it exists the rows stay text: the
+ * requirement asks that a pinned project APPEAR in the sidebar and says nothing
+ * about it being navigable. And linking every row to `/projects` instead would
+ * make each one a no-op the moment the user is already on that screen — the
+ * "Nueva consulta" defect this repo reported twice.
  *
  * IT DOES NOT RE-ORDER. §7.4 puts the ordering criterion BETWEEN pinned
  * projects out of scope and forbids inventing one in apply.

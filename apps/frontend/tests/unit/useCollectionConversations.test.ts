@@ -60,18 +60,21 @@ const IN_COL_1: Conversation = {
   title: "En la colección 1",
   updated_at: "2026-08-21T12:00:00Z",
   message_count: 3,
+  project_id: null,
 };
 const IN_COL_2: Conversation = {
   id: "conv-col-2",
   title: "En la colección 2",
   updated_at: "2026-08-20T12:00:00Z",
   message_count: 1,
+  project_id: null,
 };
 const GENERAL_MODE: Conversation = {
   id: "conv-general",
   title: "Modo General, sin colección",
   updated_at: "2026-08-22T12:00:00Z",
   message_count: 2,
+  project_id: null,
 };
 
 /**

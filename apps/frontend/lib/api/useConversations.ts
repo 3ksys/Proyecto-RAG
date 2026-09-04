@@ -29,6 +29,16 @@
  *
  * The collection-filtered listing lives in `useCollectionConversations.ts`.
  *
+ * `GET /conversations` also accepts a `project_id` filter — the PERSONAL
+ * grouper, a different axis that composes with the collection one. This hook
+ * does NOT expose it, and that is a scope decision, not an omission: the
+ * sidebar shows the WHOLE history, and the only screen that would want the
+ * filtered list (a personal project's detail) does not exist yet. Adding an
+ * optional parameter here in advance would repeat the mistake this hook's own
+ * header documents — an optional filter lets a call site keep narrowing the
+ * sidebar and the bug survives the fix. When that screen lands it gets its own
+ * hook with its own key, exactly like `useCollectionConversations`.
+ *
  * Spec: use-conversations-list-hook-for-sidebar.
  */
 
