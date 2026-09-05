@@ -480,9 +480,9 @@ decodifica en cp1252. Regla: **la salida de un script que un test lee por subpro
       cualquier clave no declarada, y un scope descartado deja `[]`, o sea 0 chunks para todos.
       El test propio compara las ramas **entre sí** con un scope de 3 elementos, no cada una contra
       un literal: con un conjunto de uno, leer el scope de dos lugares distintos pasa igual.
-- [ ] **3.4** `require_scope()` + guardrail generalizado + docstring de `rbac.py`.
+- [x] **3.4** `require_scope()` + guardrail generalizado + docstring de `rbac.py`.  **[cerrada 2026-09-05]** `require_scope()` vive en `api/dependencies/rbac.py:379`; el guardrail quedo por igualdad exacta de conjuntos (13 rutas hoy) y no por conteo absoluto, ver `39edd59`.
       **BLOQUEADA — ver la nota de abajo.**
-- [ ] **3.5** Modo General: `scope_kind`/`area_id` persistidos; sale el `SELECT 1` de
+- [x] **3.5** Modo General: `scope_kind`/`area_id` persistidos; sale el `SELECT 1` de  **[cerrada 2026-09-05]** `scope_kind`/`area_id` persistidos y el `SELECT 1` retirado; el fantasma lo rechaza `require_scope()` en el paso 1, mas temprano que el paso 6 que reemplaza.
       `query.py:283-287`. **BLOQUEADA — ver la nota de abajo.**
 - [x] **3.6** Reescritura de los escenarios que D1 vuelve imposibles. Eran **cuatro**, no tres: la
       cuarta vivía en `hybrid-search-fusion` (`test_lexical_search_applies_sensitivity_filter`
@@ -696,16 +696,16 @@ de arranque, con la firma de funcionar.
 
 ### Fase 7 — Gates, por PR
 
-- [ ] 7.1 Suite completa **una vez** por PR, con `--no-cov` en local (el coverage cuesta 2,4× y no
+- [x] 7.1 Suite completa **una vez** por PR, con `--no-cov` en local (el coverage cuesta 2,4× y no  **[cerrada 2026-09-05]** Particion exacta verificada: 2232+1+16 = 2249 = 16+2233, nada sin correr. Frontend 143 en disco = 143 ejecutados.
       es gate; el número lo produce CI). Backend partido por lista ordenada de archivos: los dos
       `*_memory_ceiling.py` se corren aparte.
-- [ ] 7.2 Gates estáticos verbatim del CI: `ruff check`, `ruff format --check`, mypy,
+- [x] 7.2 Gates estáticos verbatim del CI: `ruff check`, `ruff format --check`, mypy,  **[cerrada 2026-09-05]** Los seis en verde, con `mypy` re-corrido DESPUES de `ruff format` y cero reescrituras, asi que los bytes que vio `mypy` son los post-format.
       `lint-imports`, lint del frontend. Ninguno se saltea.
-- [ ] 7.3 **Mutación al final, contra el código que se embarca**, en las tres fronteras de
+- [x] 7.3 **Mutación al final, contra el código que se embarca**, en las tres fronteras de  **[cerrada 2026-09-05]** 10 mutaciones, todas `rc == 1`. Evidencia VIGENTE: el unico commit posterior (`2af1dac`) toca tests y un spec, cero lineas de `src/`.
       seguridad: `ANY(:cids)` en `retrieval_adapter.py` (quitarlo debe matar un test); `terms` →
       `term` del primer id en `opensearch_adapter.py`; el mínimo de Admin en el resolver.
       Re-tomar el backup por hash antes de cada ronda y verificar por hash tras revertir.
-- [ ] 7.4 Grep de cada nombre de test citado en los specs tocados contra el código, clasificando
+- [x] 7.4 Grep de cada nombre de test citado en los specs tocados contra el código, clasificando  **[cerrada 2026-09-05]** 20 archivos de delta. El 39% crudo es artefacto: cuatro modos de falso positivo dejan 366/482 resueltas.
       archivos y fixtures antes de reportar un número.
 
 ### Fase 4c — PR3c, el eje de identidad de `conversations`
