@@ -11,7 +11,14 @@
 
 ## Alcance (NO normativo)
 
-Este delta toca **un solo** requirement, y sólo en lo que respecta al origen de la lista y al tercer
+**Actualizado por el Addendum 3 de `conversation-endpoints`: este delta toca DOS requirements.** El
+segundo, `navbar-inline-rename-commits-on-enter-or-blur-cancels-on-escape`, cita normativamente
+`PATCH /projects/{pid}/conversations/{cid}` — una ruta que A3 retira. Entra porque la unidad es el
+requirement, y porque el barrido de `openspec/specs/**` lo encontró como la única cita viva de ruta
+anidada de conversación fuera de `chat-query` y `conversation-endpoints` (el inventario completo, por
+requirement, está en el delta de `chat-query`). Dejarlo sería otra instancia de MUST colgado.
+
+El primero se toca sólo en lo que respecta al origen de la lista y al tercer
 estado previo. La variante de sidebar, el layout, el truncado, el estado selected y los tokens de
 contraste quedan **exactamente** como están: este delta no introduce ningún token nuevo ni ningún
 caso de contraste nuevo. La etiqueta de área por fila que Figma pide está gobernada por
@@ -120,3 +127,94 @@ Reencuadrado, no borrado.
 - THEN ni la lista de conversaciones ni el empty state de "cero conversaciones" renderiza como si la
   lista estuviera resolved-and-empty
 - _Verificacion vitest:_ `test_sidebar_distinguishes_unresolved_session_from_empty_conversation_list`
+
+---
+
+### Requirement: navbar-inline-rename-commits-on-enter-or-blur-cancels-on-escape (agregado por `figma-conversation-chrome`)
+
+La variante `tipo=editar nombre` del navbar (Figma `1875:20292`, 1572×54: un bordered input con
+text cursor, sin confirm/cancel buttons) MUST ser built en la shared `components/ui/text-field.tsx`
+primitive. Presionando `Enter` o blur del input MUST commit la edit vía `useRenameConversation`
+(`PATCH /conversations/{cid}`, `chat-query`). Presionando `Escape` MUST cancelar
+la edit y revert a `tipo=solo nombre` con el pre-edit title, sin mandar una request. Submitting
+un empty o whitespace-only title MUST cancelar la edit el same way Escape lo hace — MUST NOT ser
+mandado al servidor (el endpoint responde 422 para ello, `schemas/conversations.py:153-158`, y un
+422 el usuario no puede interpretar es peor que un silent no-op). El input MUST cap a 80
+caracteres, mirroring `CONVERSATION_TITLE_MAX_LEN` (`conversation_title.py:41`), así un pasted
+long title nunca puede producir una request el endpoint itself rechazaría.
+
+**El navbar MUST NOT necesitar ningún proyecto activo para renombrar.** `useRenameConversation()` ya
+no recibe un `projectId` (`chat-query §use-rename-conversation-hook-commits-title-patch`), y el
+navbar MUST NOT reintroducirlo por su cuenta: para el titular cuyo conjunto autorizado es vacío
+(`conversation-endpoints` A3.2) no existe ningún valor que pasar, y exigirlo dejaría el renombrado de
+lo propio detrás de un proyecto que ese usuario no tiene.
+(Previously: la cita normativa de la ruta era `PATCH /projects/{pid}/conversations/{cid}`, que A3
+retira.)
+
+**Declared consequence, not a bug to fix.** Un committed rename executa `UPDATE conversations SET
+title = :title` (`conversation_repository.py:255`); la tabla `conversations` lleva un `updated_at`
+trigger (migration `20260820_0001`), y el sidebar list ordena por `updated_at DESC`. Un rename
+por lo tanto cuenta como activity a nivel base de datos, y la renamed conversation's row MUST
+mover al top del sidebar list una vez `conversation-mutations-invalidate-sidebar-list-query`
+(`chat-query`) refetch lo. El UI MUST NOT compensar por u suppress ese reordering.
+
+#### Scenario: Enter commitea el rename
+
+- GIVEN el navbar en `tipo=editar nombre` con el input conteniendo "New title"
+- WHEN el usuario presiona `Enter`
+- THEN `useRenameConversation` es llamado con `title: "New title"`, y el navbar retorna a
+  `tipo=solo nombre` mostrando el nuevo título
+- _Verificacion vitest:_ `test_navbar_rename_enter_commits_new_title` — test EXISTENTE, sin cambios
+
+#### Scenario: blur commitea el rename
+
+- GIVEN el navbar en `tipo=editar nombre` con texto editado
+- WHEN el input pierde focus sin presionar `Enter` o `Escape`
+- THEN `useRenameConversation` es llamado con el edited title
+- _Verificacion vitest:_ `test_navbar_rename_blur_commits_edited_title` — test EXISTENTE, sin cambios
+
+#### Scenario: Escape cancelea sin mandar una request
+
+- GIVEN el navbar en `tipo=editar nombre` con texto editado
+- WHEN el usuario presiona `Escape`
+- THEN `useRenameConversation` nunca es llamado, y el navbar reverts a `tipo=solo nombre` con el
+  título original
+- _Verificacion vitest:_ `test_navbar_rename_escape_cancels_without_request` — test EXISTENTE, sin
+  cambios
+
+#### Scenario: un empty title cancelea en vez de ser mandado
+
+- GIVEN el navbar en `tipo=editar nombre` con el input cleared a solo whitespace
+- WHEN el usuario presiona `Enter` o blur del input
+- THEN `useRenameConversation` nunca es llamado, y el navbar reverts a `tipo=solo nombre` con el
+  título original
+- _Verificacion vitest:_ `test_navbar_rename_empty_title_cancels_instead_of_erroring` — test
+  EXISTENTE, sin cambios
+
+#### Scenario: el input capea a 80 caracteres
+
+- GIVEN el navbar en `tipo=editar nombre`
+- WHEN el usuario pasta una string más larga que 80 caracteres
+- THEN el input's value capea a 80 caracteres
+- _Verificacion vitest:_ `test_navbar_rename_input_caps_at_eighty_characters` — test EXISTENTE, sin
+  cambios
+
+#### Scenario: un committed rename mueve la conversación's row al top del sidebar list
+
+- GIVEN una conversación ranked tercera en el sidebar list antes de renaming
+- WHEN el usuario lo renombra y el rename commitea successfully
+- THEN, una vez la invalidated list query refetch, esa conversación's row es ahora primero, y el
+  UI no intenta preservar su prior position
+- _Verificacion vitest:_ `test_committed_rename_reorders_conversation_to_top_of_sidebar_list` — test
+  EXISTENTE, sin cambios
+
+#### Scenario: el rename funciona sin ningún proyecto activo (A3)
+
+Sin este escenario el desanidado del navbar no tiene matador: con un proyecto activo disponible, una
+implementación que lo siga leyendo pasa los seis escenarios de arriba.
+
+- GIVEN un usuario cuyo catálogo de proyectos está vacío, con el navbar en `tipo=editar nombre` sobre
+  una conversación propia
+- WHEN el usuario presiona `Enter` con un título válido
+- THEN `useRenameConversation` es llamado y el navbar retorna a `tipo=solo nombre` con el nuevo título
+- _Verificacion vitest:_ `test_navbar_rename_commits_with_no_active_project` — **a crear**

@@ -57,7 +57,10 @@ No es una decisión de producto abierta; ya está escrita.
 ## La decisión sobre `projectId` y la query key (NO normativo — argumento de los MUST de abajo)
 
 **Decisión: los dos hooks del sidebar pierden el parámetro `projectId`. No queda opcional: se va.**
-El filtro por colección sobrevive como **hook aparte**, `useCollectionConversations(collectionId)`.
+~~El filtro por colección sobrevive como hook aparte~~ — **corregido por el Addendum 3 de
+`conversation-endpoints`**: el filtro por colección se **retira del contrato**, así que no hay hook
+que lo consuma. El control positivo que ese hook iba a dar lo da `useProjectConversations`, el filtro
+por proyecto personal, que sí tiene consumidor (UC-P3). Ver `conversation-endpoints` A3.4.
 
 Tres razones, en orden de peso:
 
@@ -83,7 +86,7 @@ invalidación:
 |---|---|
 | Historial por persona (sidebar) | `["conversations", "me"]` |
 | Conversación más reciente | `["conversations", "me", "latest"]` |
-| Listado filtrado por colección (pantalla de proyecto) | `["conversations", "collection", collectionId]` |
+| Listado filtrado por proyecto personal (detalle de proyecto, UC-P3) | `["conversations", "project", projectId]` |
 | Invalidación tras cualquier mutación | `["conversations"]` (prefijo) |
 
 ## Inventario del eje `project_id` en el contrato de `/query` (NO normativo)
@@ -313,23 +316,30 @@ latest-conversation`, extendida al tercer consumidor que la nueva forma de clave
 
 ### Requirement: e2e-mock-backend-stubs-conversation-routes (agregado por `figma-conversation-domain`)
 
-`tests/e2e/fixtures/mock-backend.ts` MUST interceptar `GET **/conversations` (la ruta no anidada,
-con y sin query string), `GET **/projects/*/conversations/*`, y
-`PATCH **/projects/*/conversations/*` (además de las rutas ya stubeadas `**/query` y
-`**/projects/*/sources`), devolviendo respuestas fijas consistentes con el contrato de
+`tests/e2e/fixtures/mock-backend.ts` MUST interceptar `GET **/conversations` (con y sin query
+string), `GET **/conversations/*` y `PATCH **/conversations/*` (además de las rutas ya stubeadas
+`**/query` y `**/projects/*/sources`), devolviendo respuestas fijas consistentes con el contrato de
 `conversation-endpoints`, para que los E2E de `/chat` no dependan de un backend real para el
 historial o el renombrado.
 
-El stub de `GET **/conversations` MUST NOT exigir un segmento de proyecto en la URL. Si el mock deja
-de interceptar el listado por persona, los E2E de `/chat` pasan a pegarle a un backend inexistente y
-el sidebar queda vacío en E2E por una razón distinta a la del producto.
-(Previously: interceptaba `GET **/projects/*/conversations`, la ruta anidada.)
+Ningún stub de conversación MUST llevar un segmento de proyecto en su patrón. Si el mock deja de
+interceptar alguna de las tres, los E2E de `/chat` pasan a pegarle a un backend inexistente y el
+sidebar —o el renombrado— falla en E2E por una razón distinta a la del producto.
+
+**El patrón `**/conversations/*` MUST NOT solaparse con `**/conversations`.** Con las rutas
+desanidadas los dos patrones comparten prefijo, cosa que no pasaba cuando el detalle vivía bajo
+`/projects/*/`. Un glob demasiado ancho hace que el stub del detalle atienda el listado y devuelva la
+forma equivocada, y el E2E falla con un error de render en vez de con un error de ruteo.
+(Previously: interceptaba `GET **/projects/*/conversations` —la ruta anidada—, y luego
+`GET **/conversations` para el listado pero `GET|PATCH **/projects/*/conversations/*` para el detalle
+y el renombrado, rutas que A3 retira.)
 
 #### Scenario: el mock intercepta el listado por persona y el detalle
 
 - GIVEN `mock-backend.ts` configurado para un test E2E de `/chat`
-- WHEN el navegador hace `GET /conversations` y luego `GET /projects/proj-1/conversations/{id}`
+- WHEN el navegador hace `GET /conversations` y luego `GET /conversations/{id}`
 - THEN ambas requests son interceptadas por el mock, sin llegar a un backend real
+- **AND** la primera devuelve una lista y la segunda un detalle — los patrones no se solapan
 - _Verificación playwright:_ `mock-backend.ts` (fixture, verificado por los specs de `/chat` que lo
   usan)
 
@@ -337,13 +347,13 @@ el sidebar queda vacío en E2E por una razón distinta a la del producto.
 
 - GIVEN el mismo mock
 - WHEN el navegador hace `GET /conversations?limit=1` (el resume de `/chat` sin id)
-- THEN la request es interceptada y devuelve a lo sumo una conversación
+- THEN la request es interceptada y devuelve a lo sumo una conversación — la lista, no un detalle
 - _Verificación playwright:_ `mock-backend.ts`
 
 #### Scenario: el mock intercepta la ruta PATCH de renombrado
 
 - GIVEN `mock-backend.ts` configurado para un test E2E de `/chat` que renombra una conversación
-- WHEN el navegador hace `PATCH /projects/proj-1/conversations/{id}` con un body `title`
+- WHEN el navegador hace `PATCH /conversations/{id}` con un body `title`
 - THEN la request es interceptada por el mock y devuelve una respuesta fija de conversación con el
   nuevo título
 - _Verificación playwright:_ `mock-backend.ts` (fixture, verificado por el spec de renombrado de
@@ -765,48 +775,180 @@ La mitad de runtime, no redundante con la anterior: `tsc` se borra en compilaci�
 
 ---
 
+## MODIFIED Requirements (Addendum 3 — las rutas de conversación pierden el segmento de proyecto)
+
+Estos dos requirements **no estaban en este delta** y construyen a mano una URL que
+`conversation-endpoints` A3 retira. Entran porque la unidad es el requirement.
+
+**Barrido, para que se pueda auditar en vez de creer.** Se grepeó `/conversations` sobre
+`openspec/specs/**` entero: matchean cinco capabilities —`conversation-endpoints`, `chat-query`,
+`api-endpoints`, `query-answering` y `frontend-app-shell`—. Inventario **por requirement**, que es la
+unidad:
+
+| Requirement | Capability | Estado |
+|---|---|---|
+| `use-conversations-list-hook-for-sidebar` | `chat-query` | Ya MODIFIED en este delta |
+| `bare-chat-resumes-latest-conversation` | `chat-query` | Ya MODIFIED en este delta |
+| `e2e-mock-backend-stubs-conversation-routes` | `chat-query` | Ya MODIFIED, **actualizado por A3** |
+| `use-rename-conversation-hook-commits-title-patch` | `chat-query` | **Entra acá** |
+| `conversation-turns-load-from-server-on-mount` | `chat-query` | **Entra acá** |
+| `navbar-inline-rename-commits-on-enter-or-blur-cancels-on-escape` | `frontend-app-shell` | **Entra en el delta de esa capability** |
+| las que nombran ruta en `conversation-endpoints` | `conversation-endpoints` | Cubiertas por su propio delta y su Addendum 3 |
+| `turn-conflict-shows-generic-toast-and-refetches` | `chat-query` | **NO** necesita cambio: cita `GET .../conversations/{id}` sin prefijo (texto verificado, no asumido) |
+| `post-query` | `api-endpoints` | **NO** necesita cambio: su delta ya dice *"el listado de conversaciones del solicitante"*, sin nombrar ruta |
+| `router-composition-root-set-tenant-guc-antes-de-retrieval` | `query-answering` | **NO** necesita cambio: el main spec cita `GET /projects/{project_id}/conversations/{conversation_id}` (`:351`) pero su MODIFIED en este mismo cambio ya lo reescribió a *"se consulta el detalle de esa conversación"* |
+
+### Requirement: use-rename-conversation-hook-commits-title-patch (agregado por `figma-conversation-chrome`)
+
+`lib/api/useRenameConversation.ts` MUST exportar un hook `useRenameConversation()` **sin
+parámetros**, modelado en `useDeleteSource.ts:69-89`, usando `useMutation` de TanStack Query. MUST
+llamar `apiClient('/conversations/{conversationId}', { method: 'PATCH', body: { title } })`
+(`PATCH /conversations/{cid}`,
+`conversation-endpoints §renombrado-de-conversacion-propia-no-exige-permiso-nombrado`). El argumento
+`title` MUST ser trimmed y acotado a 1..80 caracteres antes de que la request sea enviada (bound en
+server: `api/schemas/conversations.py:153`, `application/services/conversation_title.py:41`); el hook
+MUST NOT enviar una request para un title que sea vacío o whitespace-only después de trimming.
+
+**El parámetro `projectId` se va, no queda opcional**, por la misma razón que ya se aplicó a los dos
+hooks del sidebar: quitarlo convierte cada call site viejo en un error de compilación, y dejarlo
+opcional deja el arreglo sobreviviendo al defecto. Es la palanca más barata que hay acá.
+(Previously: el hook era `useRenameConversation(projectId: string)` y construía
+`/projects/{projectId}/conversations/{conversationId}`, una ruta que A3 retira.)
+
+#### Scenario: el hook envía un PATCH con el título trimmed
+
+- GIVEN `vi.mock('../../lib/api/client')` capturando la request
+- AND el hook montado con `renderHook(() => useRenameConversation())`
+- WHEN `result.current.mutate({ conversationId: 'c-1', title: '  New title  ' })`
+- THEN `apiClient` es llamado con method `PATCH` con `/conversations/c-1` y body
+  `{ title: 'New title' }`
+- **AND** la URL no contiene el segmento `projects`
+- _Verificación vitest:_ `test_use_rename_conversation_sends_patch_with_trimmed_title` — test
+  EXISTENTE, **cuerpo modificado**
+
+#### Scenario: el hook rechaza un title vacío
+
+- GIVEN el hook montado como arriba
+- WHEN `result.current.mutate({ conversationId: 'c-1', title: '   ' })`
+- THEN `apiClient` nunca es llamado
+- _Verificación vitest:_ `test_use_rename_conversation_rejects_blank_title_without_a_request` — test
+  EXISTENTE, **cuerpo modificado** (misma propiedad, firma nueva)
+
+#### Scenario: la firma del hook no acepta un projectId
+
+Control negativo. Sin él, dejar el parámetro y **también** construir la URL nueva pasa los dos
+escenarios de arriba, y el call site viejo sigue compilando.
+
+- GIVEN el módulo `useRenameConversation.ts`
+- WHEN se intenta invocar `useRenameConversation('proj-1')`
+- THEN el typecheck falla
+- _Verificación:_ `task typecheck:frontend` — la propiedad la impone el compilador, no un test de
+  runtime; un test de vitest no puede verificar la ausencia de un parámetro de TypeScript porque el
+  tipo se borra en compilación
+
+---
+
+### Requirement: conversation-turns-load-from-server-on-mount (agregado por `figma-conversation-domain`)
+
+`ChatPanel` MUST aceptar un `conversationId?: string | null` opcional. Al montar (o cuando
+`conversationId` resuelto cambia), MUST cargar los turnos vía `GET /conversations/{conversationId}` y
+usarlos como historial inicial en lugar de `useState<ChatMessage[]>([])`. Cada turno persistido MUST
+mapearse a un `ChatMessage` con `id: string` (el `id` de turno del servidor, ya NO
+`Date.now(): number`); `openSourcesForMessageId` y las claves de `feedback` MUST ser
+`string | null` / `Record<string, ...>` consistentemente.
+
+**El `projectId` requerido se retira de la carga de turnos.** La ruta ya no lo lleva y no hay valor
+que pasarle: para el titular de conjunto vacío (`conversation-endpoints` A3.2) no existe ninguno. Si
+`ChatPanel` conserva un `projectId` por otra razón —clave de caché de la mutación, identidad del
+contexto emisor de una respuesta tardía (`§new-chat-url-is-canonicalized-after-first-answer`
+`:867`)— MUST NOT usarse para construir esta URL.
+(Previously: `ChatPanel` MUST aceptaba un `projectId` **requerido** y cargaba los turnos vía
+`GET /projects/{projectId}/conversations/{conversationId}`, una ruta que A3 retira.)
+
+#### Scenario: recargar la página mantiene el mismo transcript
+
+- GIVEN una conversación con dos turnos persistidos en el servidor
+- WHEN `ChatPanel` se monta con el `conversationId` de esa conversación
+- THEN el historial mostrado contiene los dos turnos, con `id` de tipo string igual al `id` del
+  servidor
+- **AND** la request de carga fue a `/conversations/{id}`, sin segmento `projects`
+- _Verificación vitest:_ `ChatPanel.test.tsx` —
+  `test_chat_panel_loads_turns_from_the_unnested_conversation_route`, **a crear** (el escenario
+  existente no aserta la URL, así que hoy pasa con la ruta vieja y con la nueva)
+
+#### Scenario: abrir el drawer de una fuente usa el id string del turno
+
+- GIVEN un turno cargado del servidor con `id: 'turn-uuid-1'`
+- WHEN el usuario abre su pill "Fundamentado en N fuentes"
+- THEN `openSourcesForMessageId === 'turn-uuid-1'` y el drawer muestra las fuentes de ese turno
+- _Verificación vitest:_ `ChatPanel.test.tsx` — escenario EXISTENTE, sin cambios
+
+#### Scenario: el transcript carga sin ningún proyecto activo
+
+Es el escenario del titular de conjunto vacío del lado del cliente, y sin él el desanidado del
+frontend no tiene matador: con un `projectId` disponible, la ruta vieja y la nueva se comportan igual.
+
+- GIVEN un usuario cuyo catálogo de proyectos está vacío y una conversación propia con dos turnos
+- WHEN `ChatPanel` se monta con ese `conversationId`
+- THEN el transcript muestra los dos turnos — no queda vacío ni muestra un error
+- _Verificación vitest:_ `test_chat_panel_loads_the_transcript_with_no_active_project` — **a crear**
+
+---
+
 ## ADDED Requirements
 
-### Requirement: collection-scoped-conversations-hook-is-a-separate-hook
+### Requirement: project-scoped-conversations-hook-is-a-separate-hook
 
-El listado filtrado por colección MUST vivir en un hook propio,
-`useCollectionConversations(collectionId: string)`, con clave
-`["conversations", "collection", collectionId]`, llamando al listado con el filtro de colección del
-contrato de `conversation-endpoints`. MUST NOT fetchear con `collectionId` nulo o vacío.
+El listado filtrado por **proyecto personal** MUST vivir en un hook propio,
+`useProjectConversations(projectId: string)`, con clave `["conversations", "project", projectId]`,
+llamando al listado con el filtro por proyecto personal del contrato de `conversation-endpoints`.
+MUST NOT fetchear con `projectId` nulo o vacío.
 
 MUST NOT compartir implementación de clave con `useConversations()`: el discriminador literal
-`"collection"` existe para que un `collectionId` no pueda ocupar la posición del historial por
-persona.
+`"project"` existe para que un `projectId` no pueda ocupar la posición del historial por persona.
 
-Este hook no tiene consumidor en este cambio — la pantalla de proyecto llega después. Se especifica
-igual porque el filtro es la mitad que **acota**, y sin fijarla ahora la implementación del listado
-por persona no tiene control positivo: un hook que ignore el filtro satisface el escenario de "la
-conversación nueva aparece" exactamente igual que el correcto.
+**MUST NOT existir ningún hook de conversaciones filtrado por colección ni por área.** El contrato no
+acepta esos filtros (`conversation-endpoints` A3.4), y un hook que los mande produce un listado
+idéntico al sin filtrar — el modo de falla más caro, porque parece funcionar.
 
-#### Scenario: el hook filtrado devuelve sólo las de esa colección
+Este hook es además el **control positivo del historial por persona**: sin un filtro que acote, un
+hook que ignore el filtrado satisface el escenario de "la conversación nueva aparece" exactamente
+igual que el correcto. A diferencia del filtro por colección que reemplaza, éste tiene consumidor
+—el detalle de proyecto de UC-P3— e índice que lo sirve.
+
+#### Scenario: el hook filtrado devuelve sólo las de ese proyecto
 
 **Control positivo del historial por persona.**
 
-- GIVEN un backend mockeado con conversaciones en `col-1`, en `col-2` y una de modo General
-- WHEN `renderHook(() => useCollectionConversations('col-1'))` resuelve
-- THEN la request lleva el filtro por `col-1`, y el resultado contiene sólo las de `col-1`, sin la
-  General
-- _Verificación vitest:_ `test_use_collection_conversations_returns_only_that_collection`
+- GIVEN un backend mockeado con conversaciones agrupadas en `p-1`, en `p-2` y una sin agrupar
+- WHEN `renderHook(() => useProjectConversations('p-1'))` resuelve
+- THEN la request lleva el filtro por `p-1`, y el resultado contiene sólo las de `p-1`, sin la sin
+  agrupar
+- _Verificación vitest:_ `test_use_project_conversations_returns_only_that_project`
 
 #### Scenario: el historial por persona es superconjunto estricto del filtrado
 
 - GIVEN el mismo backend mockeado
-- WHEN se resuelven `useConversations()` y `useCollectionConversations('col-1')`
-- THEN el primero contiene todas, incluida la General, y el segundo es un subconjunto propio
-- _Verificación vitest:_ `test_person_history_is_a_strict_superset_of_the_collection_filtered_list`
+- WHEN se resuelven `useConversations()` y `useProjectConversations('p-1')`
+- THEN el primero contiene todas, incluida la sin agrupar, y el segundo es un subconjunto propio
+- _Verificación vitest:_ `test_person_history_is_a_strict_superset_of_the_project_filtered_list`
 
 #### Scenario: las dos claves no colisionan
 
 - GIVEN los dos hooks montados en el mismo `QueryClient`
 - WHEN se inspeccionan las claves cacheadas
-- THEN existen `["conversations", "me"]` y `["conversations", "collection", "col-1"]` como entradas
+- THEN existen `["conversations", "me"]` y `["conversations", "project", "p-1"]` como entradas
   distintas, y ninguna sobrescribe a la otra
-- _Verificación vitest:_ `test_person_and_collection_conversation_keys_do_not_collide`
+- _Verificación vitest:_ `test_person_and_project_conversation_keys_do_not_collide`
+
+#### Scenario: ningún hook de conversaciones manda un filtro de colección o de área
+
+Control negativo. Sin él, dejar el hook viejo en el árbol pasa los tres escenarios de arriba.
+
+- GIVEN el módulo de hooks de conversación del frontend
+- WHEN se enumeran las URLs que sus hooks construyen
+- THEN ninguna lleva un parámetro de colección ni de área
+- _Verificación vitest:_ `test_no_conversation_hook_sends_a_collection_or_area_filter`
 
 ---
 

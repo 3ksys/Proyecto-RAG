@@ -9,7 +9,16 @@
 > requirements normativos vigentes dicen lo contrario. `apply` se bloqueó en vez de ejecutar: escribir
 > el código antes que el spec habría dejado el **séptimo** MUST colgado de este repo.
 >
-> **Secciones NO normativas de este delta:** `Nota de detección` y `Alcance: lo que este delta NO toca`.
+> **Addendum 3 (4R sobre los 74 commits) — el eje se desanida del todo.** Dos hallazgos CRITICAL
+> verificados mostraron que mover la identidad a `(id)` sin mover la RUTA deja el trabajo a mitad de
+> camino: el listado por colección sólo puede devolver filas legadas, y un titular de conversaciones
+> cuyo conjunto autorizado es **vacío** no tiene ningún valor legal para el segmento `{project_id}`,
+> así que acumula historial que no puede leer, renombrar ni borrar. Ver
+> `Addendum 3 — las cinco rutas propias se desanidan y el filtro de colección se retira`, más abajo.
+>
+> **Secciones NO normativas de este delta:** `Nota de detección`, `Alcance: lo que este delta NO toca`,
+> `El listado pasa a ser por persona`, `El invariante de las rutas destructivas se reencuadra` y
+> `Addendum 3`.
 
 ## Nota de detección (NO normativo)
 
@@ -33,8 +42,125 @@ nombre concreto y grepeable.
   colección) necesitaba su propio delta; un delta por capability es UNO, así que entra acá.
 - **La escritura** de `collection_id` (`_INSERT_CONVERSATION_SQL`, `_INSERT_SHARED_CONVERSATION_SQL`)
   no es identidad: puebla la columna de pertenencia y se conserva.
-- **El 403 por `project_id` fuera de `claims.project_ids`** (`api-endpoints/proyecto-invisible-retorna-403`)
-  no cambia: se resuelve antes de tocar la base y sigue siendo la frontera de membresía.
+- ~~**El 403 por `project_id`**~~ **CORREGIDO por el Addendum 3.** El párrafo original decía que ese
+  403 "no cambia: sigue siendo la frontera de membresía". Sigue siendo la frontera de membresía **para
+  las rutas de CONTENIDO** (`api-endpoints/proyecto-invisible-retorna-403`, `GET|POST
+  /projects/{project_id}/sources`), y ahí no se toca. Deja de aplicarse a las rutas de **conversación
+  propia**, que ya no llevan ese segmento — ver el Addendum 3.
+
+---
+
+## Addendum 3 — las cinco rutas propias se desanidan y el filtro de colección se retira (NO normativo)
+
+Fundamento de los bloques normativos de este delta que llevan la marca **(A3)**. Los dos hallazgos
+que lo abren vienen del 4R sobre los 74 commits; los dos se verificaron de primera mano contra el
+código, y **uno de los dos corrigió la premisa con la que llegó**.
+
+### A3.1 — El listado por colección sólo puede devolver filas legadas
+
+`_LIST_CONVERSATIONS_SQL` ya tolera el filtro ausente desde la unidad 3.5
+(`conversation_repository.py:390-391`, `CAST(:collection_id AS uuid) IS NULL OR …`), así que el
+listado **por persona** no está roto. Lo que está roto es el filtro cuando se lo BINDEA, que es
+exactamente lo único que hace `GET /projects/{project_id}/conversations`: `/query` es el único
+llamador de `insert_conversation` (`query.py:423`) y una conversación nacida ahí no recibe **ningún**
+`collection_id` (`query.py:95-98`, Addendum 2). `collection_id = <uuid>` contra `NULL` nunca es
+verdadero, así que esa ruta devuelve 200 con lista vacía para **toda fila nueva** y sólo puede
+acertar sobre filas legadas.
+
+### A3.2 — Un conjunto autorizado vacío deja al dueño sin ninguna ruta a lo suyo
+
+Con `profile.collection_ids == ()`:
+
+1. `POST /query` **pasa**: `require_scope()` resuelve General por default (`rbac.py:319`, `:366`),
+   General siempre pasa la puerta de pertenencia (`rbac.py:205-207`) y `authorize_scope` devuelve el
+   conjunto vacío, que es un scope **legítimo** (§`general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error`).
+   Responde 200 con 0 chunks y **persiste** la conversación.
+2. Esa fila aparece en `GET /conversations`, que autoriza con `require_scope()` y se acota por RLS
+   de propietario.
+3. Abrirla, renombrarla, borrarla o compartirla exige hoy el segmento `{project_id}`, y `require()`
+   llama `rbac.authorize(profile, collection_id=…)`, que rechaza con 403 cualquier colección fuera
+   del conjunto resuelto (`rbac.py:259-273`). Con el conjunto vacío **ningún valor puede pasar**, y
+   `GET /projects` no devuelve ninguno para poner en la URL.
+
+**El resultado es el estado que `api/routers/conversations.py:90-97` declara textualmente como
+"actively WRONG"** — *"a permanently undeletable row, the exact inverse of what W2 wants"*—, alcanzado
+por el eje de **pertenencia a colección** en vez del de permiso nombrado.
+
+**Y no es un caso de borde de aprovisionamiento: es una clase de usuario que este mismo cambio
+declara de primera.** §`general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error` nombra al
+*"Miembro de área cuyo Nivel no tenga ninguna carpeta habilitada en ninguna área (§5.3)"*. Ese sujeto
+**tiene** Área y Nivel, está correctamente aprovisionado, y su conjunto es vacío igual. Por eso el
+defecto **no se puede cerrar aprovisionando** —ni con un Área+Nivel por default, ni bloqueando al
+usuario sin área—: la configuración que lo produce es legal y está especificada.
+
+### A3.3 — Qué se decidió, y por qué el segmento no defiende nada
+
+**Las cinco rutas de conversación propia MUST dejar de llevar una colección en el path.** El
+segmento `{project_id}` ya perdió las tres funciones que alguna vez tuvo, cada una en un lugar
+distinto de este mismo delta:
+
+| Función que tenía | Dónde se perdió |
+|---|---|
+| Identificar la fila | `compuerta-de-identidad…` — el adaptador identifica por `id` bajo la RLS de propietario |
+| Ser la frontera de sensibilidad | `compartir-conversacion…` — la colección la lee de la **fila origen**, nunca del path |
+| Particionar el listado | `listado-…-por-persona…` — el listado es por persona |
+
+Lo que quedaba era un chequeo de pertenencia a una colección **ajena al recurso**, gateando el
+acceso de una persona a **lo suyo**. Retirarlo **no ensancha nada**, y el argumento es de conjuntos,
+no de estilo:
+
+- **El conjunto de filas alcanzables no cambia.** Antes y después es *las propias*, y lo impone
+  `tenant_owner_isolation_conversations` (`org_id` + `owner_user_id`, `FORCE`) en la base, no el
+  handler. Es la misma contención sobre la que `GET /conversations` ya se apoya y la que el
+  inventario de `radio-de-destruccion…` ya declara para el `DELETE`.
+- **El chequeo que se retira no excluía a ningún atacante.** Cualquiera con token válido y **una**
+  colección lo pasaba eligiendo esa colección en el path — el propio delta lo declaró como costo
+  aceptado (*"el dueño puede borrar su conversación desde el path de cualquier colección de la que
+  sea miembro"*). Un chequeo que todo atacante pasa y que sólo excluye a titulares legítimos no es
+  una defensa: es un filtro con el signo invertido.
+- **El único conjunto que crece es el de CALLERS que llegan a lo propio**, y crece exactamente en la
+  clase que A3.2 identifica.
+
+**Mantener el path e ignorarlo NO es una alternativa.** Un segmento que no autoriza ni identifica
+sigue exigiendo que el cliente ponga *algo* ahí, y el sujeto de A3.2 no tiene ningún valor que poner.
+El desanidado no es cosmético: es lo que hace operable el arreglo.
+
+### A3.4 — El filtro por colección se RETIRA, y NO lo reemplaza un filtro por área
+
+Acá el delta corrige la premisa con la que llegó la decisión. **La premisa de que "la pantalla de un
+área necesita el filtro" es falsa dos veces**, y la segunda no estaba en el hallazgo:
+
+1. Es falsa para la **colección**, como decía el hallazgo: la colección es la carpeta de
+   sensibilidad dentro de un área (`P`/`R`/`C`), y ninguna pantalla se organiza por sensibilidad.
+   Sumado a A3.1, el filtro es estructura que envejece hacia cero — la clase R1 que este repo ya
+   registró.
+2. **Y también es falsa para el ÁREA**, que es la conclusión que se sigue del corpus y no de la
+   intuición. Se barrieron `openspec/specs/**`, `openspec/changes/areas-niveles-proyectos-mvp1/**`
+   y `docs/requirements/casos-de-uso-areas-proyectos-roles-tekiio-v1.0.0.md`: **no existe ningún
+   requirement, caso de uso ni frame que pida un historial filtrado por área.** El área viaja como
+   **etiqueta por fila**, no como filtro, y en las dos pantallas que la muestran
+   (`chat-query §sidebar-area-label-se-lee-de-la-fila-y-general-no-se-resuelve`: sidebar y detalle de
+   proyecto). La cita `casos-de-uso…:610` que parecía pedir un selector —`Todas`— está en la tabla
+   *"Vocabulario que no coincide entre la UI y este documento"* y resuelve que **`Todas` es la
+   etiqueta del modo General**, no una opción de filtro.
+
+Agregar hoy un filtro por área sería **reemplazar un eje inerte por otro con nombre nuevo**: sin
+consumidor, sin índice que lo sirva, y con el mismo defecto R1. Cuando aparezca la pantalla que lo
+pida, entra con ella y con su índice.
+
+**El control positivo no se pierde, y por eso el filtro se puede retirar sin dejar el listado sin
+matador.** El argumento que sostenía al filtro de colección era que sin él *"un listado que ignore
+el filtro satisface el escenario de 'la conversación nueva aparece' exactamente igual que el
+correcto"*. Ese control lo da entero el **filtro por proyecto personal**, que es real, tiene
+consumidor (UC-P3, el detalle de proyecto), tiene índice propio
+(`ix_conversations_project_activity`), y ya trae en este delta su par de escenarios
+—`test_list_conversations_project_filter_returns_only_that_project` y
+`test_unfiltered_list_is_a_strict_superset_of_the_project_filtered_one`—. El listado queda con
+**un** eje de filtro, y ese eje se usa.
+
+**Lo que NO se pierde con el retiro:** ninguna fila. Las filas legadas con `collection_id` poblado
+siguen apareciendo en el historial por persona, que no filtra. Lo único que se retira es la
+capacidad de acotar por un eje que ninguna pantalla pide.
 
 ---
 
@@ -63,6 +189,37 @@ vivas del slug viejo están en tres encabezados de archivos de test
 —`tests/integration/test_conversation_endpoints.py:5`, `tests/unit/test_conversations_endpoint.py:5`,
 `src/mobeats_kb/api/schemas/conversations.py:5`— y MUST actualizarse en el mismo commit. Las citas en
 `openspec/changes/archive/**` son registro histórico y MUST NOT tocarse.)
+
+### Requirement: rutas-de-conversacion-anidadas-bajo-projects → rutas-de-conversacion-propia-sin-coleccion-en-el-path (A3)
+
+(Reason: el slug afirma el anidado como la propiedad, y el anidado es exactamente lo que se retira.
+Dejarlo sería el mismo defecto que los dos renames de arriba —un nombre que contradice el cuerpo que
+titula— y el peor de los tres, porque este slug es el que un lector consulta para saber qué forma
+tienen las rutas.)
+(Migration: bloque completo reescrito en `## MODIFIED Requirements` bajo el nombre nuevo. Las citas
+vivas del slug viejo están en `tests/unit/test_conversation_routes.py` y en el docstring de módulo de
+`api/routers/conversations.py:9-17`, y MUST actualizarse en el mismo commit. Las citas en
+`openspec/changes/archive/**` son registro histórico y MUST NOT tocarse.)
+
+### Requirement: renombrado-autoriza-con-action-read-desvio-declarado → renombrado-de-conversacion-propia-no-exige-permiso-nombrado (A3)
+
+(Reason: el slug nombra `Action.READ`, un enum **retirado por PR2b** (`grep "class Action"
+apps/backend/src/` devuelve cero), y además declara un "desvío" que
+`autorizacion-owner-scoped-…` ya convirtió en regla. Dos afirmaciones falsas en un nombre.)
+(Migration: bloque completo reescrito en `## MODIFIED Requirements` bajo el nombre nuevo. Las citas
+vivas del slug viejo MUST actualizarse en el mismo commit; las de `openspec/changes/archive/**` son
+registro histórico y MUST NOT tocarse.)
+
+### Requirement: autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones → autorizacion-owner-scoped-sin-permiso-nombrado-una-regla-sin-excepciones (A3)
+
+(Reason: mismo enum retirado en el slug. **Este delta ya lo había diferido por escrito**
+—`rutas-de-conversacion-…` dice *"sigue VIVO con el enum en su propio slug y necesita su propio
+cambio"*— y ese diferimiento deja de ser sostenible: A3 cambia la factory de las cinco rutas que este
+requirement gobierna, así que su cuerpo pasa a ser falso por dos razones en vez de una. Sería la
+novena instancia de MUST colgado de este ciclo, y la primera declarada a sabiendas.)
+(Migration: bloque completo reescrito en `## MODIFIED Requirements` bajo el nombre nuevo. La cita
+viva del slug viejo está en `api/routers/conversations.py:78`, y MUST actualizarse en el mismo
+commit.)
 
 ---
 
@@ -96,11 +253,13 @@ por el caller es **suya** (ver `conversacion-invisible-por-rls-responde-404-no-4
 `test_other_owner_conversation_delete_returns_404_and_leaves_it_intact` pasa a ser la cobertura
 principal de esa frontera).
 
-**Costo aceptado, declarado explícitamente.** El `collection_id` del path deja de ser un eje de
-autorización del borrado: el dueño puede borrar su conversación desde el path de cualquier colección de
-la que sea miembro. Se acepta porque el recurso es propio y porque es la única forma de que una
-conversación General —que no tiene colección— sea borrable. La membresía en `claims.project_ids` sigue
-gateando el acceso a la ruta con 403.
+**El costo aceptado se volvió el argumento para retirar el path (A3).** Este párrafo declaraba que el
+dueño podía borrar su conversación *"desde el path de cualquier colección de la que sea miembro"*, y
+que la membresía seguía gateando la ruta con 403. Las dos mitades juntas dicen que el segmento no
+excluye a nadie que tenga **una** colección y excluye por completo a quien no tenga **ninguna** —el
+Miembro de §5.3—. Por eso la ruta pasa a `DELETE /conversations/{conversation_id}`, sin colección en
+el path (ver A3.3 y `rutas-de-conversacion-propia-sin-coleccion-en-el-path`). Lo que gatea el borrado
+es la política de propietario, y era lo único que lo gateaba de verdad.
 
 **¿Por qué `FOR UPDATE` acá?** El puerto no ejecuta el generador de LLM, así que no hay wait extenso.
 La compuerta aterrizaría el delete side por cinco segundos mientras el `/query` en otra conexión
@@ -149,19 +308,20 @@ retirado. Un futuro que devuelva `collection_id` a la compuerta sin devolverlo a
 - **AND** el `DELETE` de turnos identifica por `conversation_id` solo
 - _Verificación pytest:_ `test_delete_gate_and_parent_delete_share_the_same_identity_predicate` — **a crear**
 
-#### Scenario: borrar la propia conversación desde el path de otra colección devuelve 204 y destruye sólo esa fila
+#### Scenario: el borrado destruye la fila nombrada y sólo esa, sin importar la colección de ninguna otra (A3)
 
 Reemplaza a `compuerta con project_id errado no destruye nada y responde 404`: bajo el eje nuevo ese
-`DELETE` ya no es un miss, es un acierto. El escenario se **reapunta** al comportamiento nuevo en vez de
-borrarse, para que el eje siga teniendo un matador.
+`DELETE` ya no es un miss, es un acierto. El escenario se **reapunta** al comportamiento nuevo en vez
+de borrarse, para que el eje siga teniendo un matador. **(A3)**: sin colección en el path, la propiedad
+que hay que matar es que el borrado no arrastre filas vecinas.
 
-- **GIVEN** un caller miembro de `col-1` y de `col-2`, con una conversación propia en `col-1` con tres
-  turnos, y otra conversación propia en `col-2`
-- **WHEN** `DELETE /projects/col-2/conversations/{id-de-col-1}`
+- **GIVEN** un caller con una conversación propia en `col-1` con tres turnos, otra propia en `col-2`, y
+  una tercera propia en modo General
+- **WHEN** `DELETE /conversations/{id-de-col-1}`
 - **THEN** HTTP 204 sin cuerpo
 - **AND** después de que la transacción cerró, la conversación de `col-1` y sus tres turnos no existen
-- **AND** la conversación de `col-2` sigue existiendo intacta
-- _Verificación pytest:_ `test_delete_own_conversation_from_another_collection_path_returns_204_and_destroys_only_that_row`
+- **AND** las de `col-2` y la General siguen existiendo intactas
+- _Verificación pytest:_ `test_delete_destroys_only_the_named_conversation_regardless_of_collection`
   — **reapuntado** desde `test_delete_with_wrong_project_id_destroys_nothing_and_returns_404`
 
 #### Scenario: una conversación General sin colección es borrable por su dueño
@@ -171,16 +331,30 @@ Es la razón por la que el eje se mueve: bajo el par `(id, collection_id)` ningu
 propia conversación.
 
 - **GIVEN** una conversación propia con `scope_kind = 'general'` y `collection_id IS NULL`, con dos turnos
-- **WHEN** `DELETE /projects/{cualquier-colección-del-caller}/conversations/{id}`
+- **WHEN** `DELETE /conversations/{id}`
 - **THEN** HTTP 204 sin cuerpo
 - **AND** la conversación y sus dos turnos no existen
 - _Verificación pytest:_ `test_delete_a_general_conversation_with_null_collection_returns_204` — **a crear**
+
+#### Scenario: el dueño sin ninguna colección autorizada puede borrar lo suyo (A3)
+
+Es el escenario de A3.2 sobre el borrado, y sin él el desanidado queda sin matador: con **una** sola
+colección en el conjunto, la ruta anidada y la desanidada se comportan igual y ningún escenario las
+distingue.
+
+- **GIVEN** un Miembro de área cuyo Nivel no habilita ninguna carpeta —`profile.collection_ids` es
+  vacío— con una conversación propia de dos turnos nacida de `POST /query` en modo General
+- **WHEN** `DELETE /conversations/{id}`
+- **THEN** HTTP 204 sin cuerpo — nunca 403
+- **AND** la conversación y sus dos turnos no existen
+- _Verificación pytest (integración, Postgres real):_
+  `test_owner_with_an_empty_authorized_set_can_delete_their_own_conversation` — **a crear**
 
 ---
 
 ### Requirement: borrado-duro-de-conversacion-propia-devuelve-204-y-elimina-sus-turnos
 
-`DELETE /projects/{project_id}/conversations/{conversation_id}` MUST realizar borrado duro —sin
+`DELETE /conversations/{conversation_id}` MUST realizar borrado duro —sin
 `deleted_at`— de la conversación propia y todos sus turnos en una transacción única, responder HTTP
 **204 sin cuerpo**, y responder **404 para desconocida/ajena/ya borrada** (indistinguible) e
 **indistinguible** de inexistente.
@@ -191,42 +365,77 @@ razón en `compuerta-de-identidad…`). La compuerta ejecuta un `SELECT … FOR 
 visibles si hay desacuerdo. El `RETURNING id::text` MUST devolver el id leído de la fila, no el
 parámetro del cliente.
 
-La conversación se identifica por `conversation_id` bajo la RLS de propietario. El `project_id` del
-path MUST seguir usándose para autorizar la ruta (membresía en `claims.project_ids` ⇒ 403 si falta),
-pero MUST NOT participar del predicado de identidad del borrado.
-(Previously: el borrado MUST era "acotado por compuerta de tres ejes", y el `project_id` del path
-formaba parte del predicado de identidad.)
+La conversación se identifica por `conversation_id` bajo la RLS de propietario. **La ruta MUST NOT
+llevar ninguna colección en el path (A3)** y MUST autorizarse con `require_scope()` sin permiso
+nombrado: exigir una colección le negaba el borrado de lo propio al titular cuyo conjunto autorizado
+es vacío, y no se lo negaba a nadie más.
+(Previously: la ruta era `DELETE /projects/{project_id}/conversations/{conversation_id}`, el borrado
+MUST era "acotado por compuerta de tres ejes", y el `project_id` del path formaba parte del predicado
+de identidad. Luego dejó de identificar la fila pero MUST seguía autorizando la ruta con 403 por
+membresía; A3 retira también eso.)
 
 #### Scenario: borrado de conversación propia devuelve 204 y la elimina junto a sus turnos
 
 - **GIVEN** un JWT con rol `analyst` y una conversación propia con tres turnos
-- **WHEN** `DELETE /projects/proj-1/conversations/{id}`
+- **WHEN** `DELETE /conversations/{id}`
 - **THEN** HTTP 204 sin cuerpo
 - **AND** después de que la transacción cerró, la conversación y sus tres turnos no existen
 - _Verificación pytest:_ `test_delete_own_conversation_returns_204_and_removes_it_from_list_and_detail`
-  — test EXISTENTE, sin cambios
+  — test EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva)
 
 #### Scenario: borrado de conversación inexistente responde 404
 
 - **GIVEN** un JWT válido y un UUID que no corresponde a ninguna fila
-- **WHEN** `DELETE /projects/proj-1/conversations/{uuid-inexistente}`
+- **WHEN** `DELETE /conversations/{uuid-inexistente}`
 - **THEN** HTTP 404 en formato `application/problem+json`
-- _Verificación pytest:_ `test_second_delete_of_same_conversation_returns_404` — test EXISTENTE, sin cambios
+- _Verificación pytest:_ `test_second_delete_of_same_conversation_returns_404` — test EXISTENTE,
+  **cuerpo modificado**
+
+#### Scenario: la ruta anidada de borrado ya no existe (A3)
+
+Control negativo del desanidado. Sin él, agregar la ruta nueva y **dejar** la vieja pasa todos los
+escenarios de arriba, y el segmento que A3 declara retirado sigue vivo y sigue devolviendo 403 al
+titular de §5.3.
+
+- **GIVEN** la app FastAPI de producción
+- **WHEN** se enumeran las rutas registradas
+- **THEN** ninguna ruta de conversación propia lleva el prefijo `/projects/{project_id}/`
+- **AND** `DELETE /projects/{project_id}/conversations/{conversation_id}` responde 404 de ruta no
+  registrada
+- _Verificación pytest:_ `test_the_nested_conversation_routes_are_gone` — **a crear**
 
 ---
 
 ### Requirement: compartir-conversacion-copia-verificando-acceso-del-destinatario-a-la-collection
 
-`POST /projects/{project_id}/conversations/{conversation_id}/share` MUST autorizar con
-`require("compartir_conversaciones")` —el permiso de plataforma que
+`POST /conversations/{conversation_id}/share` MUST autorizar con
+`require_scope("compartir_conversaciones")` —el permiso de plataforma que
 `conversation-sharing-area-level §sin-permiso-de-compartir-la-accion-no-existe` ya exige— sobre la
 conversación propia del llamante, y MUST recibir un `recipient_user_id`. La conversación origen la
 acota la RLS de propietario, no el permiso: sin `compartir_conversaciones` la respuesta es 403, y
 sobre una conversación ajena es 404 (ver el escenario de abajo).
 
-**La colección que gobierna el compartir MUST leerse de la FILA ORIGEN, nunca del path.** La lectura
-que resuelve la conversación propia para compartir MUST proyectar su `collection_id` junto con `id` y
-`title`. Con ese valor, y **no** con el `project_id` del path, el endpoint MUST:
+**Por qué `require_scope(…)` y no `require(…)`, y por qué la puerta del permiso NO se debilita (A3).**
+`require()` fail-cierra sin `project_id` y relajarlo está prohibido
+(`general-query-scope §la-autorizacion-de-scope-es-explicita-y-fail-closed`), así que una ruta sin
+colección en el path sólo puede usar la hermana explícita. La puerta del permiso sobrevive entera:
+`authorize_scope` evalúa **dos** puertas en orden —pertenencia del scope, y después el
+`permission_key` si la operación exige uno— y esta operación lo exige. Lo que cambia es **contra qué**
+se resuelve el permiso: antes contra la colección del **path**, ahora contra el scope. Eso no
+ensancha nada, porque la colección del path la elegía el llamante: un sharer con el permiso concedido
+en cualquier colección de su conjunto ya podía nombrar esa colección en el path para satisfacer la
+puerta. La resolución por scope dice en voz alta lo que ya era cierto y elimina el oráculo.
+
+**Alternativa más estricta, evaluada y NO adoptada:** resolver el permiso del sharer contra la
+colección de la **fila origen**, simétrico con el acceso del destinatario. Se descarta porque no es
+expresable para una conversación General —`collection_id IS NULL`, no hay contra qué resolver—, y una
+regla con un agujero en el modo que este cambio hace de primera clase es peor que una regla uniforme.
+Si más adelante se quiere endurecer, es un cambio propio con su propio delta.
+
+**La colección que gobierna el compartir MUST leerse de la FILA ORIGEN, y de ningún otro lado.** La
+lectura que resuelve la conversación propia para compartir MUST proyectar su `collection_id` junto con
+`id` y `title`. Con ese valor —y MUST NOT con ninguna colección tomada del request, del conjunto
+autorizado del sharer ni del destinatario— el endpoint MUST:
 
 1. verificar que el destinatario tenga acceso efectivo a la colección de la fila origen (resuelto vía
    `identity-provisioning`); si no lo tiene, MUST rechazar con 403 y **no insertar ninguna fila**;
@@ -236,18 +445,24 @@ Esta comprobación es de autorización, no de forma: la FK `(collection_id, org_
 cualquier colección del org, así que sin ella compartir sería una escalada de privilegio silenciosa
 (R11).
 
-**Por qué el path deja de servir, y por qué esto es una frontera de sensibilidad.** Bajo el eje viejo,
-la lectura por el par `(id, collection_id)` forzaba que el path fuera igual a la colección de la fila,
-y usar el path era seguro por accidente. Con la identidad en `id` solo, ese acople desaparece: un
-sharer con acceso a `HIGH` y a `LOW`, y un destinatario con acceso sólo a `LOW`, podrían hacer
-`POST /projects/LOW/conversations/{id-que-vive-en-HIGH}/share` — la lectura matchearía por `id`, el
-chequeo del destinatario se haría contra `LOW`, y la copia aterrizaría en `LOW` **con el contenido de
-`HIGH`**. Es una **degradación de sensibilidad**: contenido de una colección que el destinatario nunca
-tuvo concedida. Leer la colección de la fila origen la cierra en las dos puntas —autorización y
-destino— con un solo valor.
+**Por qué esto es una frontera de sensibilidad, y por qué el desanidado la CIERRA POR DERIVACIÓN
+(A3).** Bajo el eje viejo, la lectura por el par `(id, collection_id)` forzaba que el path fuera igual
+a la colección de la fila, y usar el path era seguro por accidente. Con la identidad en `id` solo, ese
+acople desaparecía: un sharer con acceso a `HIGH` y a `LOW`, y un destinatario con acceso sólo a
+`LOW`, podían hacer `POST /projects/LOW/conversations/{id-que-vive-en-HIGH}/share` — la lectura
+matcheaba por `id`, el chequeo del destinatario se hacía contra `LOW`, y la copia aterrizaba en `LOW`
+**con el contenido de `HIGH`**. Es una **degradación de sensibilidad**: contenido de una colección que
+el destinatario nunca tuvo concedida.
+
+Al retirar el segmento, esa sustitución deja de ser expresable: **no hay ninguna colección en el
+request que se pueda usar en lugar de la de la fila.** La clase se cierra por derivación, igual que
+`require_scope()` cerró la clase de la colección borrada. El MUST se conserva igual —y con su
+escenario— porque el defecto sigue siendo alcanzable por otra vía: usar el conjunto autorizado del
+sharer, o el del destinatario, en lugar de la colección de la fila.
 
 Una conversación General (`collection_id IS NULL`) no tiene colección que verificar; su compartir lo
-gobierna `conversation-sharing-area-level` y MUST NOT resolverse tomando el path como sustituto.
+gobierna `conversation-sharing-area-level` y MUST NOT resolverse tomando ninguna otra colección como
+sustituto.
 
 Al éxito: MUST crear una conversación nueva con `owner_user_id` = destinatario, `shared_by_user_id` =
 dueño original, `title` verbatim, `collection_id` = el de la fila origen, y todos los turnos existentes
@@ -255,11 +470,14 @@ copiados preservando `turn_index` (ver
 `compartir-copia-preserva-la-secuencia-de-turn-index-sin-reusar-el-writer-normal` en
 `conversation-persistence`). MUST responder HTTP 201 con el `id` de la copia. El original MUST NOT
 modificarse.
-(Previously: el endpoint verificaba el acceso del destinatario contra el `project_id` del **path** y la
-copia se creaba en la colección del path; el requirement no decía de dónde salía el `collection_id` de
-la copia porque el par de identidad lo hacía coincidir por construcción; y la autorización se enunciaba
-como `Action.READ`, un enum retirado por PR2b que no tiene traducción literal — el permiso nombrado que
-lo reemplaza ya estaba exigido por `conversation-sharing-area-level` y ya está en el código.)
+(Previously: la ruta era `POST /projects/{project_id}/conversations/{conversation_id}/share`; el
+endpoint verificaba el acceso del destinatario contra el `project_id` del **path** y la copia se creaba
+en la colección del path; el requirement no decía de dónde salía el `collection_id` de la copia porque
+el par de identidad lo hacía coincidir por construcción; y la autorización se enunciaba como
+`Action.READ`, un enum retirado por PR2b que no tiene traducción literal — el permiso nombrado que lo
+reemplaza ya estaba exigido por `conversation-sharing-area-level` y ya está en el código. Luego la
+autorización pasó a `require("compartir_conversaciones")` sobre la colección del path; A3 retira el
+path y la mueve a `require_scope("compartir_conversaciones")`.)
 
 #### Scenario: compartir a un destinatario con acceso a la collection crea la copia
 
@@ -280,31 +498,32 @@ lo reemplaza ya estaba exigido por `conversation-sharing-area-level` y ya está 
   `test_share_conversation_to_recipient_without_project_access_rejected_and_writes_nothing` — test
   EXISTENTE, sin cambios
 
-#### Scenario: compartir desde el path de una colección más baja no degrada la sensibilidad de la copia
+#### Scenario: compartir no degrada la sensibilidad cuando el sharer alcanza más que el destinatario (A3)
 
 Frontera de sensibilidad. Este escenario existe porque el defecto que fija es invisible para toda la
-suite actual: los dos escenarios de arriba usan un path que coincide con la colección de la fila, así
-que pasan igual con la implementación correcta y con la incorrecta.
+suite actual: los dos escenarios de arriba usan una fila cuya colección el destinatario **sí** tiene,
+así que pasan igual con la implementación correcta y con una que evalúe contra el conjunto del sharer.
 
 - **GIVEN** A con acceso a `HIGH` y a `LOW`, una conversación propia de A **en `HIGH`**, y B con acceso
   efectivo **sólo a `LOW`**
-- **WHEN** A hace `POST /projects/LOW/conversations/{id-en-HIGH}/share` con `recipient_user_id = B`
+- **WHEN** A hace `POST /conversations/{id-en-HIGH}/share` con `recipient_user_id = B`
 - **THEN** HTTP 403 — el acceso del destinatario se evaluó contra `HIGH`, la colección de la fila
-  origen, no contra `LOW`
+  origen
 - **AND** cero filas nuevas en `conversations` y `conversation_messages`
 - _Verificación pytest (integración, frontera de seguridad — cubierta también por mutación):_
-  `test_share_from_a_lower_collection_path_does_not_downgrade_the_copy` — **a crear**
+  `test_share_does_not_downgrade_the_copy_when_the_recipient_reaches_less_than_the_sharer` — **a crear**
 
-#### Scenario: el collection_id de la copia sale de la fila origen, no del path
+#### Scenario: el collection_id de la copia sale de la fila origen (A3)
 
-Control positivo del anterior: sin él, una implementación que rechace todo con 403 lo pasaría.
+Control positivo del anterior: sin él, una implementación que rechace todo con 403 lo pasaría, y una
+que escriba `NULL` en la copia también.
 
 - **GIVEN** A con acceso a `col-1` y `col-2`, una conversación propia de A **en `col-1`**, y B con
   acceso efectivo a `col-1` y a `col-2`
-- **WHEN** A hace `POST /projects/col-2/conversations/{id-en-col-1}/share` con `recipient_user_id = B`
+- **WHEN** A hace `POST /conversations/{id-en-col-1}/share` con `recipient_user_id = B`
 - **THEN** HTTP 201
-- **AND** la copia de B tiene `collection_id = col-1` — el de la fila origen, **no** `col-2`
-- _Verificación pytest (integración):_ `test_share_copy_takes_collection_id_from_the_source_row_not_the_path`
+- **AND** la copia de B tiene `collection_id = col-1` — el de la fila origen, y **no** `NULL` ni `col-2`
+- _Verificación pytest (integración):_ `test_share_copy_takes_collection_id_from_the_source_row`
   — **a crear**
 
 #### Scenario: el destinatario puede continuar su copia sin afectar el original
@@ -361,11 +580,12 @@ puede devolverlas a un historial particionado por colección.
    de autorizar y MUST NOT exigir un `project_id`. Es la cuarta instancia de MUST colgado que este
    delta cierra, y el brief no la listaba.
 
-**El filtro por colección SOBREVIVE, y deja de ser partición.** Se reencuadra en vez de borrarse: la
-pantalla de un área lo sigue necesitando, y el escenario que hoy fija la disyunción entre dos
-proyectos verifica una propiedad real —**que el filtro efectivamente filtre**— que no se puede perder
-(ADR-040 Enmienda 1 pto. 2). Lo que se pierde es sólo la afirmación de que **no existe** ninguna vista
-sin colección.
+~~**El filtro por colección SOBREVIVE**~~ **RETIRADO por el Addendum 3, y la premisa que lo sostenía
+era falsa.** El párrafo original decía *"la pantalla de un área lo sigue necesitando"*. La colección
+**es** la carpeta de sensibilidad dentro del área, no el área, y el barrido del corpus no encontró
+ninguna pantalla organizada por sensibilidad — ni por área. La propiedad que este párrafo quería
+conservar (ADR-040 Enmienda 1 pto. 2: *que el filtro efectivamente filtre*) **no se pierde**: la
+sostiene el filtro por **proyecto personal**, que sí tiene consumidor e índice. Ver A3.4.
 
 `require_org()` **NO** sirve para la ruta sin colección: es admin-only (`rbac.py:491`, *"403 si el
 sujeto no es Admin"*), y encerraría el propio historial de un Miembro detrás de un permiso de
@@ -374,79 +594,90 @@ administración. `require()` fail-cierra sin `project_id`, y relajarlo está pro
 
 ---
 
-### Requirement: rutas-de-conversacion-anidadas-bajo-projects
+### Requirement: rutas-de-conversacion-propia-sin-coleccion-en-el-path
 
-Las rutas de conversación MUST estar anidadas bajo `/projects/{project_id}`, **salvo el listado de la
-persona**, que MUST existir además sin colección en el path:
+**Ninguna ruta de conversación propia MUST llevar una colección en el path.** Las cinco rutas son:
 
 | Método y ruta | Auth |
 |---|---|
 | `GET /conversations` | `require_scope()`, sin permiso nombrado |
-| `GET /projects/{project_id}/conversations` | `require()`, sin permiso nombrado |
-| `GET /projects/{project_id}/conversations/{conversation_id}` | `require()`, sin permiso nombrado |
-| `PATCH /projects/{project_id}/conversations/{conversation_id}` | `require()`, sin permiso nombrado |
-| `DELETE /projects/{project_id}/conversations/{conversation_id}` | `require()`, sin permiso nombrado |
+| `GET /conversations/{conversation_id}` | `require_scope()`, sin permiso nombrado |
+| `PATCH /conversations/{conversation_id}` | `require_scope()`, sin permiso nombrado |
+| `DELETE /conversations/{conversation_id}` | `require_scope()`, sin permiso nombrado |
+| `POST /conversations/{conversation_id}/share` | `require_scope("compartir_conversaciones")` |
 
-**Que las cuatro anidadas no exijan permiso nombrado NO es una nota de desvío por ruta: es una regla
-única.** El vocabulario vigente de autorización son las cuatro factories —`require(permiso)`,
+`GET /projects/{project_id}/conversations` MUST NOT existir. No se renombra a `/areas/{area_id}/…`
+ni a ninguna otra forma anidada: ver A3.4 (no hay pantalla que lo pida) y, aunque la hubiera, un
+listado anidado sería la misma promesa que el listado por persona con un filtro, y **dos caminos con
+la misma promesa son dos lugares donde divergir**.
+
+**Que las cuatro sin permiso nombrado no exijan capacidad NO es una nota de desvío por ruta: es una
+regla única.** El vocabulario vigente de autorización son las cuatro factories —`require(permiso)`,
 `require_org(permiso)`, `require_admin_subject()`, `require_scope(permiso opcional)`— y en las cuatro
-anidadas la demanda MUST ser `require()` **sin** permiso nombrado: la pertenencia de la colección del
-path al conjunto resuelto es la decisión de autorización completa, y la frontera del recurso es la RLS
-de propietario (`org_id` + `owner_user_id`).
+la demanda MUST ser `require_scope()` **sin** permiso nombrado. El argumento **sobrevive entero**:
+consultar, renombrar o borrar **lo propio** MUST NOT exigir un permiso de escritura ni de borrado. Un
+sujeto que sólo puede leer contenido tiene conversaciones, las nombra y las borra; gatearlas con una
+capacidad lo dejaría con conversaciones imborrables e irrenombrables. Es el mismo criterio —qué acota
+el radio, no qué palabra se nombra— que fija
+`radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva` más abajo.
 
-El argumento que sostiene la regla **sobrevive entero** y sigue siendo correcto: consultar, renombrar o
-borrar **lo propio** MUST NOT exigir un permiso de escritura ni de borrado. Un sujeto que sólo puede
-leer contenido tiene conversaciones, las nombra y las borra; gatearlas con una capacidad lo dejaría con
-conversaciones imborrables e irrenombrables. Es el mismo criterio —qué acota el radio, no qué enum se
-nombra— que fija `radio-de-destruccion-acotado-y-declarado-en-toda-ruta-destructiva` más abajo.
+**Por qué `require_scope()` y por qué las otras tres factories MUST NOT usarse acá.** `require()`
+fail-cierra sin `project_id` y relajarlo está **prohibido**
+(`general-query-scope §la-autorizacion-de-scope-es-explicita-y-fail-closed`), así que una ruta sin
+colección en el path no puede usarla. `require_org()` es admin-only y encerraría el propio historial
+de un Miembro detrás de un permiso de administración — modo de falla silencioso en la dirección peor,
+porque queda verde para quien lo escribe (que prueba con token de admin) y 403 para todos los demás.
+`require_admin_subject()` es la misma objeción, más fuerte. Queda `require_scope()`, que resuelve el
+`AccessProfile` contra la base antes de autorizar, no exige ningún `project_id` en ningún lado del
+request, y **acepta un scope que resuelve vacío** — que es la propiedad de la que depende A3.2.
 
-La razón del anidado sigue siendo **mecánica, no estética**: `_resolve_project_id`
-(`api/dependencies/rbac.py`) resuelve el `project_id` de path o body, y un `project_id` ausente
-produce un 403 explícito, fail-closed, garantizado por el guardrail
-`test_no_protected_endpoint_allows_optional_project_id`. Anidar reusa el precedente ya probado
-`GET /projects/{project_id}/sources` y **no toca RBAC**.
-
-**La excepción del listado por persona, y por qué ya no exige maquinaria nueva.** Una conversación en
-modo General no tiene colección, así que **ninguna** ruta anidada puede listarla: no hay valor legal
-para el segmento. Ese listado MUST autorizarse con `require_scope()`, que no resuelve ni exige un
-`project_id` en ningún lado del request y resuelve el `AccessProfile` contra la base antes de
-autorizar. `require()` MUST NOT usarse ahí (fail-cierra sin `project_id`, y relajarlo está prohibido)
-y `require_org()` MUST NOT usarse ahí (es admin-only y encerraría el historial propio de un Miembro
-detrás de un permiso de administración). La frontera del listado es RLS por `owner_user_id`, no una
-decisión de autorización sobre una colección.
+**La frontera del recurso es la RLS de propietario** (`org_id` + `owner_user_id`, `FORCE`), no una
+decisión de autorización sobre una colección. `require_scope()` decide si el sujeto puede operar;
+la política decide sobre qué filas.
 (Previously: las rutas eran **cuatro** y todas MUST empezaban con `/projects/{project_id}/`, con el
 fundamento de que una ruta sin `project_id` en el path *"daría 403 sistemático salvo construyendo
 maquinaria RBAC nueva que consulte la base antes de autorizar"* — maquinaria que `require_scope()`
-ya provee. Además, la columna **Auth** enunciaba las cuatro anidadas como `Action.READ` y delegaba el
-fundamento a `autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones`: el enum `Action` fue
-retirado por PR2b —`grep "class Action" apps/backend/src/` devuelve cero, verificado—, así que la tabla
-mezclaba vocabulario vigente en su primera fila con vocabulario inexistente en las otras cuatro. El
-requirement delegado sigue VIVO con el enum en su propio slug y necesita su propio cambio; deja de
-citarse como fuente del fundamento, que queda enunciado arriba en términos vigentes.)
+ya provee. La columna **Auth** enunciaba las cuatro como `Action.READ`, un enum retirado por PR2b.
+Luego el listado se desanidó y quedaron **cinco** rutas, cuatro anidadas con `require()` más
+`GET /conversations` con `require_scope()`; A3 desanida las cuatro restantes, retira el listado por
+colección y unifica la factory. El requirement
+`autorizacion-owner-scoped-es-action-read-una-regla-sin-excepciones`, que este bloque había dejado
+para "su propio cambio", entra en este delta bajo su nombre nuevo.)
 
 El router MUST cablearse con `include_router` en `api/main.py`. El guardrail de `project_id` opcional
 MUST seguir en verde sin modificarse, y el guardrail generalizado —todo endpoint protegido usa
 exactamente una de `require()` / `require_org()` / `require_admin_subject()` / `require_scope()`,
-nunca ninguna— MUST cubrir la ruta nueva.
+nunca ninguna— MUST cubrir las cinco rutas.
 
-#### Scenario: las rutas anidadas siguen registradas bajo el prefijo de proyecto
-
-- **GIVEN** la app FastAPI después de este cambio
-- **WHEN** se enumeran las rutas registradas
-- **THEN** existen las cuatro rutas anidadas de conversación —incluido el `DELETE`— y todas empiezan
-  con `/projects/{project_id}/`
-- _Verificación pytest:_ `test_conversation_routes_are_nested_under_projects` — test EXISTENTE,
-  **cuerpo modificado**: enumera las cuatro anidadas y MUST NOT afirmar que son todas las rutas de
-  conversación
-
-#### Scenario: existe un listado de conversaciones sin colección en el path
+#### Scenario: las cinco rutas de conversación existen sin ningún segmento de colección (A3)
 
 - **GIVEN** la app FastAPI después de este cambio
 - **WHEN** se enumeran las rutas registradas
-- **THEN** existe `GET /conversations`, sin ningún segmento de colección
-- **AND** su dependencia de autorización es `require_scope()`, no `require()` ni `require_org()`
-- _Verificación pytest:_ `test_person_scoped_conversation_list_route_exists_without_a_collection_segment`
-  — **a crear**
+- **THEN** existen `GET /conversations`, `GET|PATCH|DELETE /conversations/{conversation_id}` y
+  `POST /conversations/{conversation_id}/share`
+- **AND** ninguna de las cinco contiene el segmento `{project_id}`
+- _Verificación pytest:_ `test_conversation_routes_carry_no_collection_segment` — **reapuntado** desde
+  `test_conversation_routes_are_nested_under_projects`
+
+#### Scenario: no queda ninguna ruta de conversación anidada bajo projects (A3)
+
+Control negativo del anterior. Sin él, **agregar** las cinco rutas y **dejar** las anidadas pasa el
+escenario de arriba entero, y el 403 que A3.2 cierra sigue vivo por la ruta vieja.
+
+- **GIVEN** la app FastAPI después de este cambio
+- **WHEN** se enumeran las rutas cuyo path empieza con `/projects/{project_id}/`
+- **THEN** ninguna de ellas es de conversación — sólo quedan las de `sources`
+- _Verificación pytest:_ `test_no_conversation_route_remains_under_the_projects_prefix` — **a crear**
+
+#### Scenario: las cinco autorizan con require_scope y ninguna con require (A3)
+
+- **GIVEN** la app FastAPI después de este cambio
+- **WHEN** se lee la factory de autorización de cada una de las cinco rutas de conversación
+- **THEN** las cinco usan `require_scope`
+- **AND** cuatro de ellas no declaran ningún `permission_key`, y `POST …/share` declara
+  `compartir_conversaciones`
+- **AND** ninguna usa `require`, `require_org` ni `require_admin_subject`
+- _Verificación pytest:_ `test_conversation_routes_all_authorize_with_require_scope` — **a crear**
 
 #### Scenario: el listado por persona no exige ser administrador
 
@@ -462,7 +693,7 @@ admin— y 403 para todos los demás.
 
 #### Scenario: el guardrail de project_id opcional sigue en verde
 
-- **GIVEN** las rutas de conversación después de este cambio, incluida la no anidada
+- **GIVEN** las rutas de conversación después de este cambio
 - **WHEN** corre el guardrail existente sobre todos los endpoints protegidos
 - **THEN** pasa sin modificaciones: ninguna ruta admite `project_id` opcional
 - _Verificación pytest (existente, sin renombrar):_ `test_no_protected_endpoint_allows_optional_project_id`
@@ -508,22 +739,28 @@ incluir conversaciones de otro dueño, ni siquiera dentro de la misma organizaci
 general del usuario* que UC-P3 y UC-P4 nombran como el lugar al que una conversación **vuelve**
 cuando sale de un proyecto.
 
-**La colección es un FILTRO OPCIONAL, no una partición.** El listado MUST aceptar un filtro de
-colección; presente, MUST devolver sólo las conversaciones de esa colección; ausente, MUST NOT
-restringir por colección. `GET /projects/{project_id}/conversations` MUST comportarse exactamente
-como el listado por persona filtrado por `{project_id}`, y MUST NOT ser una implementación distinta:
-dos caminos con la misma promesa son dos lugares donde divergir. El filtro MUST NOT tratarse como un
-eje de autorización — la frontera sigue siendo RLS por `owner_user_id`, y filtrar por una colección
-ajena no puede devolver nada que no sea del propio solicitante.
+**La colección MUST NOT ser un filtro del listado, ni una partición (A3).** El listado MUST NOT
+aceptar ningún parámetro de colección. Dos razones, y la primera basta:
 
-**El agrupador personal es un SEGUNDO filtro opcional, independiente del de colección.** El listado
-MUST aceptar un filtro por proyecto personal; presente, MUST devolver sólo las conversaciones
-agrupadas en ese proyecto; ausente, MUST NOT restringir por proyecto. Los dos filtros son ejes
-distintos y MUST poder combinarse sin que uno anule al otro. Tampoco éste es un eje de autorización:
-un proyecto ajeno no puede devolver nada, porque toda fila alcanzable ya está acotada por
-`owner_user_id`.
+1. **Sólo podría acertar sobre filas legadas.** `/query` es el único llamador de
+   `insert_conversation` y no escribe `collection_id` (Addendum 2), así que el filtro es un eje que
+   envejece hacia cero — la clase R1 de estructura inerte que este repo ya registró.
+2. **No tiene consumidor.** Ninguna pantalla del corpus se organiza por carpeta de sensibilidad. La
+   premisa *"la pantalla de un área lo necesita"* era falsa; ver A3.4.
 
-**Por qué el filtro es necesario y filtrar del lado del cliente NO es equivalente.** Dos razones,
+**El área tampoco es un filtro en este cambio, y se declara para que apply no lo invente (A3).** El
+listado MUST NOT aceptar un parámetro de área. El área viaja como **etiqueta por fila**
+(`scope_kind`, `area_id`, `area_name`, arriba), que es lo único que el corpus pide; no hay ningún
+requirement, caso de uso ni frame que pida un historial filtrado por área. Agregarlo ahora sería
+sustituir un eje inerte por otro. Cuando llegue la pantalla que lo pida, entra con ella y con el
+índice que lo sirva.
+
+**El agrupador personal es el ÚNICO filtro del listado.** MUST aceptar un filtro por proyecto
+personal; presente, MUST devolver sólo las conversaciones agrupadas en ese proyecto; ausente, MUST
+NOT restringir por proyecto. MUST NOT tratarse como un eje de autorización: un proyecto ajeno no
+puede devolver nada, porque toda fila alcanzable ya está acotada por `owner_user_id`.
+
+**Por qué ese filtro es necesario y filtrar del lado del cliente NO es equivalente.** Dos razones,
 las dos verificables en el corpus:
 
 1. **Este mismo cambio ya creó el índice que lo sirve, y hoy no hay consulta que lo camine.**
@@ -537,9 +774,9 @@ las dos verificables en el corpus:
    conversaciones que abra el detalle de un proyecto vería sólo las que entraron en la página, sin
    nada que lo indique. Una pantalla que omite en silencio es peor que una ausente.
 
-**Fuera de alcance, declarado para que apply no lo invente:** no hay filtro de "sin agrupar". Las
-conversaciones que salen de un proyecto ya vuelven al listado sin filtro, que es lo que UC-P3 y UC-P4
-piden; un tercer modo de filtro no lo pide ningún requirement.
+**Fuera de alcance, declarado para que apply no lo invente:** no hay filtro de "sin agrupar", no hay
+filtro por colección y no hay filtro por área. Las conversaciones que salen de un proyecto ya vuelven
+al listado sin filtro, que es lo que UC-P3 y UC-P4 piden.
 (Previously: el aislamiento era *"por persona **y** por proyecto"*, el `project_id` del path era
 obligatorio y particionaba el resultado —*"dos proyectos ⇒ dos listas disjuntas"*—, y una
 conversación con `collection_id IS NULL` no aparecía en ningún listado de ninguna colección; el
@@ -547,7 +784,9 @@ requirement autorizaba con `Action.READ` sobre la colección del path. Además, 
 **exactamente cuatro** campos y el único filtro aceptado era el de colección, de modo que ni el
 agrupamiento de una fila ni el detalle de un proyecto personal eran descubribles por el cliente.
 Luego pasó a **cinco**, con `project_id`, pero seguía sin transportar el eje de scope, así que la
-etiqueta de área por fila no era construible desde el payload.)
+etiqueta de área por fila no era construible desde el payload. Y hasta A3 el listado aceptaba **dos**
+filtros —colección y proyecto personal— y `GET /projects/{project_id}/conversations` MUST se
+comportaba como el listado filtrado por su path; A3 retira el filtro de colección y esa ruta.)
 
 #### Scenario: listado devuelve la proyección angosta ordenada por actividad
 
@@ -615,14 +854,16 @@ siempre pasan el escenario de arriba por caminos distintos, y ninguna se disting
 - _Verificación pytest:_ `test_unfiltered_list_is_a_strict_superset_of_the_project_filtered_one` —
   **a crear**
 
-#### Scenario: los dos filtros son ejes independientes y componen
+#### Scenario: el listado no acepta ningún parámetro de colección ni de área (A3)
 
-- **GIVEN** una conversación propia en la colección `col-1` agrupada en `p-1`, otra en `col-1` sin
-  agrupar, y una tercera en `col-2` agrupada en `p-1`
-- **WHEN** se pide el listado filtrado por `col-1` **y** por `p-1` a la vez
-- **THEN** la respuesta contiene exactamente la primera
-- _Verificación pytest:_ `test_collection_and_project_filters_compose_without_cancelling_each_other`
-  — **a crear**
+Control negativo del retiro. Sin él, dejar el parámetro de colección cableado y sin documentar pasa
+todos los escenarios de arriba, y el eje inerte sobrevive.
+
+- **GIVEN** el esquema de la ruta `GET /conversations` después de este cambio
+- **WHEN** se enumeran sus parámetros de query
+- **THEN** están `limit` y el filtro por proyecto personal, y **ninguno más**
+- **AND** una request que envíe un parámetro de colección o de área MUST NOT alterar el resultado
+- _Verificación pytest:_ `test_list_conversations_accepts_no_collection_or_area_parameter` — **a crear**
 
 #### Scenario: filtrar por un proyecto ajeno devuelve vacío, no contenido ajeno
 
@@ -666,39 +907,19 @@ usuario la pierde en cuanto recarga.
 - **AND** el mismo `id` resuelve en el detalle, el `PATCH` de título y el `DELETE`
 - _Verificación pytest:_ `test_a_general_conversation_appears_in_its_owners_list` — **a crear**
 
-#### Scenario: el filtro por colección devuelve sólo las de esa colección
+#### Scenario: el listado devuelve filas de toda colección y de ninguna, sin partición (A3)
 
-Reemplaza a `la misma persona con dos proyectos obtiene dos listas disjuntas`. La propiedad que ese
-escenario fijaba —**que el eje de colección efectivamente acote**— se conserva; lo que deja de
-afirmarse es que sea la partición del listado. Reencuadrado, no borrado.
+Reemplaza a `la misma persona con dos proyectos obtiene dos listas disjuntas` y a
+`el filtro por colección devuelve sólo las de esa colección`. La propiedad que aquellos fijaban —que
+el eje de colección acotara— se retira con el eje; lo que queda es la propiedad opuesta y verificable:
+que la colección **no** acote nada.
 
-- **GIVEN** un JWT cuyo acceso incluye `col-1` y `col-2`, y conversaciones propias en las dos
-- **WHEN** se pide el listado filtrado por `col-1` y luego por `col-2`
-- **THEN** ninguna conversación aparece en las dos respuestas
-- **AND** cada respuesta contiene exactamente las conversaciones de su propia colección
-- _Verificación pytest:_ `test_list_conversations_collection_filter_returns_only_that_collection` —
+- **GIVEN** un JWT cuyo acceso incluye `col-1` y `col-2`, con una conversación propia legada en
+  `col-1`, otra legada en `col-2` y una tercera en modo General con `collection_id IS NULL`
+- **WHEN** `GET /conversations`
+- **THEN** HTTP 200 y las **tres** están en la respuesta
+- _Verificación pytest:_ `test_list_conversations_returns_rows_of_every_collection_and_of_none` —
   **reapuntado** desde `test_list_conversations_is_scoped_per_project`
-
-#### Scenario: el listado sin filtro es un superconjunto estricto del listado filtrado
-
-Control positivo del anterior: sin él, una implementación que ignore el filtro **y** una que lo
-aplique siempre pasan el escenario de arriba por caminos distintos, y ninguna de las dos se
-distingue de la correcta.
-
-- **GIVEN** conversaciones propias en `col-1`, en `col-2` y una en modo General
-- **WHEN** se pide `GET /conversations` sin filtro y luego filtrado por `col-1`
-- **THEN** la respuesta sin filtro contiene **todas**, incluida la General
-- **AND** la filtrada contiene sólo las de `col-1` y **no** la General
-- _Verificación pytest:_ `test_unfiltered_list_is_a_strict_superset_of_the_filtered_one` — **a crear**
-
-#### Scenario: la ruta anidada es el listado filtrado, no una implementación aparte
-
-- **GIVEN** las mismas conversaciones propias en `col-1`
-- **WHEN** se comparan `GET /projects/col-1/conversations` y el listado por persona filtrado por
-  `col-1`, con el mismo `limit`
-- **THEN** los dos cuerpos son idénticos
-- _Verificación pytest:_ `test_nested_route_matches_the_person_list_filtered_by_that_collection` —
-  **a crear**
 
 #### Scenario: el listado no incluye conversaciones de otro dueño de la misma organización
 
@@ -804,7 +1025,7 @@ MUST agregarse acá en el mismo cambio que la crea.
 | Ruta | ¿Destruye filas? | Qué acota su radio |
 |---|---|---|
 | `DELETE /projects/{project_id}/sources/{source_id}` | Sí — soft-delete de la fuente y sus chunks, purga de OpenSearch y del objeto raw | **Capacidad**: el permiso nombrado de borrado de fuentes (hoy, el sujeto Admin — hueco declarado en `api-endpoints/delete-source-action-delete-tier`) |
-| `DELETE /projects/{project_id}/conversations/{conversation_id}` | Sí — **borrado duro e irreversible** de la fila y de todos sus turnos | **Propiedad bajo RLS**: `tenant_owner_isolation_conversations` (`org_id` + `owner_user_id`). Sin capacidad **por diseño**: exigir una dejaría al dueño con una conversación imborrable |
+| `DELETE /conversations/{conversation_id}` | Sí — **borrado duro e irreversible** de la fila y de todos sus turnos | **Propiedad bajo RLS**: `tenant_owner_isolation_conversations` (`org_id` + `owner_user_id`). Sin capacidad **por diseño**: exigir una dejaría al dueño con una conversación imborrable. Sin colección en el path **por diseño (A3)**: exigirla dejaba al dueño de conjunto vacío con una conversación imborrable por el otro eje |
 | `DELETE /personal-projects/{project_id}` | Sí, pero **sólo el agrupamiento** — nunca contenido | **Propiedad bajo RLS**: la política de `personal_projects` (`org_id` + `owner_user_id`, `FORCE`). Las conversaciones vuelven al historial general por `ON DELETE SET NULL (project_id)`, garantía de la base y no del handler |
 | `DELETE /personal-projects/{project_id}/conversations/{conversation_id}` | **No** — desagrupa: nulea `conversations.project_id` | **Propiedad bajo RLS** sobre las dos tablas. Al no destruir, MUST NOT exigir una capacidad de borrado |
 
@@ -899,4 +1120,457 @@ prosa que ninguna aserción sostiene.
 - **AND** las dos conversaciones siguen existiendo intactas y aparecen en `GET /conversations`
 - _Verificación pytest (integración):_ `test_deleting_a_personal_project_leaves_its_conversations_intact` —
   **a crear**
+
+---
+
+## MODIFIED Requirements (tercer bloque — Addendum 3)
+
+Estos cinco requirements **no estaban en este delta** y nombran la ruta anidada o el enum retirado en
+su cuerpo normativo. Entran porque **la unidad es el requirement, no la capability**: dejarlos sería
+la novena a la decimotercera instancia de MUST colgado de este ciclo, y tres de ellos viven en una
+capability que ya tenía delta — exactamente el modo de falla que este ciclo ya pagó cuatro veces.
+
+### Requirement: guarda-de-sub-vacio-en-el-borde-antes-de-abrir-la-transaccion
+
+RLS filtra 0 filas cuando el GUC de usuario está vacío (fail-closed correcto para contención), pero
+el **fallo ruidoso corresponde al borde**. Por lo tanto MUST existir una guarda explícita, en un
+único lugar de la capa `api/`, que rechace un `claims.sub` vacío **ANTES de abrir la transacción**,
+con el mismo criterio fail-closed que `_resolve_project_id` le da a `project_id=""`.
+
+La guarda MUST aplicarse a los **seis** handlers que leen, escriben o borran conversaciones: las
+**cinco** rutas de conversación y `POST /query`. MUST responder 403 en `application/problem+json` y
+MUST NOT ejecutar ningún SQL de negocio antes de rechazar. Así "una política que raje donde su
+hermana filtra" deja de ser posible: el caso ruidoso nunca llega a la base.
+
+**La guarda MUST vivir en las factories, no en los routers, y por eso el desanidado no la mueve.**
+Las cuatro factories la tienen —`require_scope()` incluida (`rbac.py:436-437`)—, así que cambiar de
+`require()` a `require_scope()` conserva la cobertura sin copiarla. Copiarla por router serían N
+copias mañana, y quien se olvide de una embarca un artefacto de RLS en vez de un 403.
+(Previously: la guarda cubría **cinco** handlers —las **cuatro** rutas anidadas más `POST /query`— y
+el escenario positivo invocaba `GET /projects/{project_id}/conversations`, una ruta que A3 retira.)
+
+Para el borrado la guarda es además lo que evita el peor caso: un `sub` vacío que llegara a la base
+haría que la compuerta del borrado no matcheara y el caller recibiría un 404 sobre una conversación
+que **sí** es suya.
+
+#### Scenario: un sub vacío es rechazado con 403 antes de tocar la base
+
+- **GIVEN** un JWT válido cuyo claim `sub` es la cadena vacía
+- **WHEN** se invoca cada una de las seis rutas (las cinco de conversación y `POST /query`)
+- **THEN** la respuesta es HTTP 403 en formato `application/problem+json`
+- **AND** no se ejecutó ningún statement de negocio contra PostgreSQL (verificado con un espía de
+  statements: sólo pudo correr, como máximo, el arranque de la conexión)
+- **AND** en el caso del `DELETE`, ninguna fila de `conversations` ni de `conversation_messages` fue
+  eliminada
+- _Verificación pytest:_ `test_empty_sub_claim_returns_403_before_opening_transaction` — test
+  EXISTENTE, **cuerpo modificado** (misma propiedad, seis rutas, rutas nuevas)
+
+#### Scenario: un sub presente no es afectado por la guarda
+
+Control positivo, sin el cual una guarda que rechace **todo** pasa el escenario de arriba entero.
+
+- **GIVEN** un JWT válido con `sub` no vacío
+- **WHEN** se invoca `GET /conversations`
+- **THEN** la respuesta es HTTP 200
+- _Verificación pytest:_ `test_non_empty_sub_claim_passes_the_edge_guard` — test EXISTENTE,
+  **cuerpo modificado** (misma propiedad, ruta nueva)
+
+---
+
+### Requirement: detalle-de-conversacion-con-turnos-acotados-por-limit
+
+`GET /conversations/{conversation_id}` MUST autorizar con `require_scope()` sin permiso nombrado y
+devolver HTTP 200 con la conversación y sus turnos ordenados por `turn_index ASC`. MUST aceptar
+`limit` (con default y máximo duro, mismo criterio que el listado) y `before` para acotar la
+ventana; fuera de rango MUST responder 422.
+(Previously: la ruta era `GET /projects/{project_id}/conversations/{conversation_id}` y autorizaba
+con `Action.READ` —enum retirado por PR2b—; A3 retira el segmento de colección y fija la factory
+vigente.)
+
+Cada turno MUST emitir **los dos** campos de confianza —`confidence` y `retrieval_agreement`— con el
+mismo valor: `confidence` está deprecado pero **no se puede dejar de emitir**
+(`api/schemas/query.py:84-103` documenta la cadena de fallo exacta y
+`apps/frontend/tests/unit/ChatPanel.test.tsx` la fija). Un turno fallido MUST aparecer con
+`answer: null` en vez de omitirse (Q4).
+
+El detalle MUST devolver la ventana **más reciente** de turnos, no la más vieja. El orden de
+SALIDA es `turn_index ASC`, pero la ventana que se acota con `limit` MUST ser la del final de la
+conversación: abrir una conversación larga por sus turnos más viejos obliga al usuario a paginar
+hasta donde estaba.
+
+#### Scenario: el detalle devuelve los turnos en orden ascendente
+
+- **GIVEN** una conversación propia con tres turnos
+- **WHEN** `GET /conversations/{id}`
+- **THEN** HTTP 200 y los turnos vienen ordenados por `turn_index` ascendente
+- _Verificación pytest:_ `test_get_conversation_detail_returns_turns_ordered_by_turn_index_asc` —
+  test EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva)
+
+#### Scenario: la ventana acotada es la más reciente, no la más vieja
+
+Este escenario existe porque el anterior **no puede fallar por la razón que importa**. Con tres
+turnos sembrados y un `limit` por default mayor que tres, `ORDER BY turn_index ASC LIMIT` y
+`ORDER BY turn_index DESC LIMIT` seguido de invertir la tupla devuelven exactamente lo mismo. La
+propiedad que distingue las dos implementaciones es `turnos > limit`, y ningún escenario la
+ejercitaba.
+
+Se pasa un `limit` explícito y pequeño en vez de sembrar `limit + 1` turnos con el default: una
+fixture de 51 filas es lenta y la propiedad que hace falta es la relación entre las dos
+cantidades, no un conteo absoluto.
+
+- **GIVEN** una conversación propia con **tres** turnos, `turn_index` **0, 1 y 2**
+- **WHEN** `GET /conversations/{id}?limit=2`
+- **THEN** la respuesta trae los turnos `turn_index` **1 y 2**, en ese orden — los **dos últimos**
+  de los tres sembrados
+- **AND** MUST NOT traer el turno `turn_index` 0
+- _Verificación pytest:_ `test_detail_window_is_the_most_recent_turns_not_the_oldest` — test
+  EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva)
+- _Nota:_ una implementación con `ORDER BY turn_index ASC LIMIT 2` devolvería los turnos 0 y 1 y
+  fallaría este escenario, que es exactamente su propósito
+- _Numeración:_ `turn_index` es **base 0** — el agregado del `INSERT` es
+  `COALESCE(MAX(m.turn_index) + 1, 0)`, así que el primer turno de una conversación es 0. El
+  escenario se enuncia además de forma posicional ("los dos últimos de los tres sembrados") para que
+  la intención sobreviva si la base cambiara. Si la fixture siembra a través del adaptador obtiene
+  0/1/2 sola; si siembra por SQL crudo MUST fijar esos valores explícitamente
+
+#### Scenario: cada turno emite confidence y retrieval_agreement
+
+- **GIVEN** una conversación con un turno persistido con `confidence = 0.78`
+- **WHEN** se consulta el detalle
+- **THEN** el turno trae `confidence` y `retrieval_agreement`, los dos presentes y con el mismo valor
+- _Verificación pytest:_ `test_detail_turn_emits_both_confidence_and_retrieval_agreement` — test
+  EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva)
+
+#### Scenario: un turno fallido aparece con answer nulo
+
+- **GIVEN** una conversación con un turno persistido con `answer = NULL`
+- **WHEN** se consulta el detalle
+- **THEN** ese turno aparece en la lista con `answer: null` y su `turn_index` en la secuencia
+- _Verificación pytest:_ `test_detail_includes_failed_turn_with_null_answer` — test EXISTENTE,
+  **cuerpo modificado** (misma propiedad, ruta nueva)
+
+#### Scenario: limit fuera de rango en el detalle responde 422
+
+- **GIVEN** un JWT válido y una conversación propia
+- **WHEN** se consulta el detalle con `limit=0` y luego con un `limit` por encima del máximo duro
+- **THEN** las dos respuestas son HTTP 422 en formato `application/problem+json`
+- _Verificación pytest:_ `test_detail_limit_out_of_range_returns_422` — test EXISTENTE,
+  **cuerpo modificado** (misma propiedad, ruta nueva)
+
+#### Scenario: el dueño sin ninguna colección autorizada puede abrir lo suyo (A3)
+
+- **GIVEN** un Miembro de área cuyo Nivel no habilita ninguna carpeta —`profile.collection_ids` es
+  vacío— con una conversación propia de dos turnos nacida en modo General
+- **WHEN** `GET /conversations/{id}`
+- **THEN** HTTP 200 con los dos turnos — nunca 403
+- _Verificación pytest (integración, Postgres real):_
+  `test_owner_with_an_empty_authorized_set_can_open_their_own_conversation` — **a crear**
+
+---
+
+### Requirement: renombrado-de-conversacion-propia-no-exige-permiso-nombrado
+
+`PATCH /conversations/{conversation_id}` MUST aceptar `{ "title": ... }` y devolver HTTP 200 con la
+conversación actualizada.
+
+**Autoriza con `require_scope()` SIN permiso nombrado, y eso ya no es un desvío: es la regla.**
+Razón: un permiso de escritura en este código gatea cambios al **conocimiento compartido** (fuentes,
+documentos); el título de la conversación propia no es conocimiento compartido. La frontera real es
+`owner_user_id` y la impone la base con RLS, no el código de aplicación. Exigir un permiso de
+escritura dejaría a un sujeto de sólo lectura con conversaciones que no puede titular. Se lee junto a
+`autorizacion-owner-scoped-sin-permiso-nombrado-una-regla-sin-excepciones`, que lo enuncia para las
+cinco rutas más `POST /query`.
+(Previously: la ruta era `PATCH /projects/{project_id}/conversations/{conversation_id}`, y el
+requirement decía *"Autoriza con `Action.READ`, y esto es un desvío declarado (Q1/D5)"* nombrando
+`Action.WRITE` y el rol `viewer`. El enum `Action` fue retirado por PR2b —`grep "class Action"
+apps/backend/src/` devuelve cero, verificado— y la escalera monótona que lo sostenía no existe: el
+desvío por ruta ya había sido reemplazado por una regla única. A3 retira además el segmento de
+colección del path.)
+
+`title` MUST validarse: no vacío después de recortar espacios y con el mismo máximo de largo que el
+título derivado; violarlo MUST responder 422 en `application/problem+json`. El renombrado MUST
+actualizar `updated_at` por el trigger, sin que el escritor lo mencione. El cuerpo de la respuesta
+MUST ser la misma proyección angosta del listado.
+
+#### Scenario: renombrar la conversación propia devuelve 200 con el título nuevo
+
+- **GIVEN** un JWT con rol `analyst` y una conversación propia
+- **WHEN** `PATCH /conversations/{id}` con `{"title": "Onboarding RRHH"}`
+- **THEN** HTTP 200 y el body trae `title == "Onboarding RRHH"`
+- **AND** `updated_at` quedó mayor que su valor anterior
+- _Verificación pytest:_ `test_patch_conversation_title_returns_200_with_new_title` — test EXISTENTE,
+  **cuerpo modificado** (misma propiedad, ruta nueva)
+
+#### Scenario: renombrar sube la conversación al tope de la lista — efecto aceptado, no bug
+
+El trigger `BEFORE UPDATE` no distingue qué columna cambió, así que el `PATCH` de título mueve
+`updated_at` igual que un turno nuevo y la conversación renombrada pasa al tope del orden
+`updated_at DESC`. **Se acepta y se fija por escenario.**
+
+Se acepta porque suprimirlo exigiría deshabilitar el trigger en ese statement — exactamente la
+clase de cosa que cada escritor tendría que recordar, que es la razón textual por la que el
+precedente (`sources_set_updated_at`) eligió un trigger en vez de un `SET` por statement.
+
+Se fija por escenario porque sin él el comportamiento parece un defecto: quien mire la lista del
+sidebar va a ver una conversación vieja saltar al tope tras un renombrado y no va a tener forma de
+saber si es intencional.
+
+- **GIVEN** dos conversaciones propias, la A con `updated_at` más viejo que la B
+- **AND** el listado devuelve `[B, A]`
+- **WHEN** `PATCH` del título de **A**
+- **AND** se vuelve a pedir el listado
+- **THEN** el orden es `[A, B]`
+- _Verificación pytest:_ `test_rename_lifts_conversation_to_top_of_activity_order` — test EXISTENTE,
+  **cuerpo modificado** (misma propiedad, ruta nueva)
+
+#### Scenario: un sujeto sin ningún permiso de escritura puede renombrar su propia conversación
+
+- **GIVEN** un JWT de un Miembro de área sin ningún `permission_key` de gestión de contenido, y una
+  conversación propia
+- **WHEN** `PATCH /conversations/{id}` con un título válido
+- **THEN** HTTP 200 — esta es exactamente la capacidad que la ausencia de permiso nombrado preserva
+  y que exigir una capacidad habría negado
+- _Verificación pytest:_ `test_patch_conversation_title_without_any_write_permission_returns_200` —
+  **reapuntado** desde `test_patch_conversation_title_with_viewer_role_returns_200`
+
+#### Scenario: un título vacío o sólo espacios responde 422
+
+- **GIVEN** un JWT válido y una conversación propia
+- **WHEN** `PATCH` con `{"title": "   "}` y luego con un título por encima del máximo de largo
+- **THEN** las dos respuestas son HTTP 422 en formato `application/problem+json`
+- **AND** el título persistido no cambió
+- _Verificación pytest:_ `test_patch_conversation_invalid_title_returns_422_and_does_not_change_row`
+  — test EXISTENTE, **cuerpo modificado** (misma propiedad, ruta nueva)
+
+#### Scenario: el dueño sin ninguna colección autorizada puede renombrar lo suyo (A3)
+
+- **GIVEN** un Miembro de área cuyo Nivel no habilita ninguna carpeta —`profile.collection_ids` es
+  vacío— con una conversación propia nacida en modo General
+- **WHEN** `PATCH /conversations/{id}` con un título válido
+- **THEN** HTTP 200 — nunca 403
+- _Verificación pytest (integración, Postgres real):_
+  `test_owner_with_an_empty_authorized_set_can_rename_their_own_conversation` — **a crear**
+
+---
+
+### Requirement: autorizacion-owner-scoped-sin-permiso-nombrado-una-regla-sin-excepciones
+
+Los handlers de conversación propia MUST autorizarse con `require_scope()` **sin permiso nombrado**
+—la regla es única, no una desviación por ruta— y `POST /query` MUST hacer lo mismo. La única
+excepción es `POST /conversations/{conversation_id}/share`, que exige
+`compartir_conversaciones` porque compartir **sí** es una capacidad y
+`conversation-sharing-area-level` la nombra.
+
+Razón: el título y el contenido de la conversación propia no son conocimiento compartido de la
+organización; la frontera real es `owner_user_id` y la impone la base con RLS. Un sujeto puede crear
+conversaciones en `POST /query`, y si los handlers de lectura, renombrado o borrado exigieran una
+capacidad de escritura o de borrado quedaría con filas que no puede ni titular ni eliminar.
+
+**Y la regla MUST NOT reintroducirse por el eje de la colección.** Exigir que el llamante pertenezca
+a una colección para llegar a **lo suyo** produce el mismo estado —una fila permanentemente
+inalcanzable— por un eje distinto, y para el sujeto de §5.3 lo produce siempre. Ver A3.
+(Previously: *"Los cuatro handlers de conversación (las cuatro rutas) MUST autorizarse con
+**`Action.READ`**"*, con el fundamento enunciado contra `Action.WRITE`, `Action.DELETE` y el rol
+`viewer`. El enum `Action` fue retirado por PR2b —`grep "class Action" apps/backend/src/` devuelve
+cero, verificado—, así que el requirement gobernaba con vocabulario inexistente; el escenario
+`test_conversation_handlers_all_authorize_with_action_read` no podía expresar la propiedad que decía
+verificar. Además eran **cuatro** rutas y ahora son **cinco**, `share` no figuraba, y A3 cambia la
+factory de `require()` a `require_scope()`.)
+
+#### Scenario: las cinco rutas de conversación y POST /query autorizan sin permiso nombrado
+
+- **GIVEN** la app FastAPI de producción
+- **WHEN** se lee la demanda de autorización del closure de la factory que protege cada una de las
+  seis rutas
+- **THEN** las cinco sin capacidad —`GET /conversations`, `GET|PATCH|DELETE
+  /conversations/{conversation_id}` y `POST /query`— devuelven `None` como `permission_key`
+- **AND** `POST /conversations/{conversation_id}/share` devuelve `compartir_conversaciones`
+- **AND** ninguna de las seis reporta "ninguna decisión de autorización"
+- _Verificación pytest:_ `test_owner_scoped_handlers_demand_no_named_permission` — **reapuntado**
+  desde `test_conversation_handlers_all_authorize_with_action_read`
+
+#### Scenario: un sujeto sin ninguna capacidad de contenido ejerce las cinco rutas
+
+Control positivo del anterior, y el que hace fallar una implementación que gatee cualquiera de las
+cinco: leer la firma de una dependencia no prueba que el request llegue.
+
+- **GIVEN** un JWT de un Miembro de área con **cero** `permission_key` de gestión de contenido y una
+  conversación propia
+- **WHEN** invoca el listado, el detalle, el renombrado y el borrado de esa conversación
+- **THEN** las cuatro responden 2xx, nunca 403
+- _Verificación pytest (integración):_ `test_a_subject_with_no_content_capability_can_use_all_own_conversation_routes`
+  — **a crear**
+
+---
+
+### Requirement: rastro-de-auditoria-del-borrado-en-una-sola-linea-de-log
+
+Después de que la transacción de `DELETE /conversations/{conversation_id}` cierra **exitosamente**,
+MUST emitirse **exactamente una** línea de log en nivel **INFO**, espejando la línea de auditoría de
+`delete_source`. El log MUST portar `org_id`, `conversation_id`, `turns_deleted` (el conteo exacto de
+turnos que desaparecieron) y el **scope de la fila borrada** (`scope_kind`, y `area_id` cuando el
+scope es de área). MUST NOT portar `owner_user_id` (se barró de projections y spans por privacidad).
+
+**El `project_id` sale del log y lo reemplaza el scope de la fila (A3).** La línea vieja lo tomaba
+del path, y ese segmento ya no existe. Reemplazarlo por el `collection_id` de la fila sería peor que
+omitirlo: es `NULL` en toda fila nueva, así que la línea de auditoría diría `None` para el 100 % de
+los borrados futuros — una columna de auditoría constante es ruido que aparenta ser dato. El
+`(scope_kind, area_id)` de la fila es el eje honesto (Addendum 2) y está poblado siempre.
+(Previously: la ruta era `DELETE /projects/{id}/conversations/{id}` y la línea MUST portaba
+`project_id`, tomado del path.)
+
+Esta línea se adopta como una **STATED ASSUMPTION** — el usuario **NO HA DECIDIDO** sobre este
+punto (D6). El log no puede responder la pregunta *"quién la borró?"* porque `owner_user_id` está
+explícitamente barrado de projections/spans. Y una operación que persiste las preguntas del usuario,
+aunque sea de corta duración, puede llevar una **obligación de retención** que una línea de log no
+satisface. Si el usuario descubre una necesidad de auditoría que nombre al actor o que persista el
+contexto, la línea se modifica en un solo sitio (`api/routers/conversations.py`), reversible en una
+línea.
+
+#### Scenario: delete exitoso emite exactamente una línea de auditoría
+
+- **GIVEN** un espía de logs en nivel INFO
+- **WHEN** `DELETE /conversations/{id}` de una conversación propia de área con dos turnos
+- **THEN** se captura exactamente una línea INFO
+- **AND** contiene `org_id`, `conversation_id`, `scope_kind`, `area_id` y `turns_deleted=2`
+- **AND** MUST NOT contener `project_id` ni `owner_user_id`
+- _Verificación pytest:_ `test_delete_conversation_logs_one_audit_line_with_org_scope_and_turn_count`
+  — **reapuntado** desde `test_delete_conversation_logs_one_audit_line_with_org_project_id_and_turn_count`
+
+#### Scenario: el borrado de una conversación General audita scope general sin área
+
+Control positivo del anterior: sin él, una línea con `area_id` cableado a un valor fijo pasa el
+escenario de arriba igual que la correcta.
+
+- **GIVEN** un espía de logs en nivel INFO y una conversación propia con `scope_kind = 'general'`
+- **WHEN** `DELETE /conversations/{id}`
+- **THEN** la línea trae `scope_kind = "general"` y `area_id` nulo
+- _Verificación pytest:_ `test_delete_of_a_general_conversation_audits_general_scope_with_no_area` —
+  **a crear**
+
+#### Scenario: fallo en gate emite cero líneas de auditoría
+
+- **GIVEN** un espía de logs
+- **WHEN** `DELETE` sobre un `conversation_id` inexistente (gate miss)
+- **THEN** no se captura ninguna línea de auditoría
+- _Verificación pytest:_ `test_delete_conversation_gate_miss_emits_no_audit_line` — test EXISTENTE,
+  **cuerpo modificado** (misma propiedad, ruta nueva)
+
+---
+
+## ADDED Requirements (Addendum 3)
+
+### Requirement: el-titular-de-conjunto-vacio-alcanza-su-propio-historial
+
+**Un titular cuyo conjunto autorizado de colecciones es vacío MUST poder ejercer las cinco rutas de
+conversación propia sobre sus propias filas.** Ninguna ruta de conversación propia MUST exigir
+pertenencia a una colección: si `POST /query` persiste una conversación para ese sujeto —y MUST
+hacerlo, `general-query-scope §general-con-conjunto-vacio-degrada-a-cero-chunks-sin-error`—, entonces
+esa fila MUST ser legible, continuable, renombrable, borrable y compartible por su dueño.
+
+**La propiedad es de cierre, no de ruta:** todo estado que el sistema le permite CREAR a un sujeto,
+el sistema MUST permitirle LEERLO y DESTRUIRLO. Una fila creable e inalcanzable es el estado que
+`api/routers/conversations.py` ya declara *"actively WRONG"* —*"a permanently undeletable row"*— y
+que este cambio cerró por el eje del permiso nombrado; A3 lo cierra por el eje de la colección.
+
+**El conjunto vacío es una configuración LEGAL, no un error de aprovisionamiento**, y por eso el
+defecto MUST NOT cerrarse aprovisionando ni rechazando: §5.3 admite un Miembro de área cuyo Nivel no
+habilita ninguna carpeta, y `authorize_scope` tiene prohibido colapsar *scope vacío* con *scope
+irresoluble*.
+
+Este requirement MUST NOT leerse como permiso para relajar ninguna otra frontera: la frontera del
+recurso sigue siendo la RLS de propietario, y las rutas de **contenido** (`/projects/{project_id}/…`)
+conservan su 403 por membresía sin cambios.
+
+#### Scenario: el ciclo completo de una conversación con conjunto autorizado vacío
+
+Escenario de extremo a extremo, y es el que reproduce el defecto: cada paso por separado ya está
+cubierto arriba, pero lo que estaba roto era la **secuencia** —se podía crear y listar, y no se podía
+abrir ni borrar—.
+
+- **GIVEN** un Miembro de área correctamente aprovisionado cuyo Nivel no habilita ninguna carpeta, de
+  modo que `profile.collection_ids` es vacío
+- **WHEN** hace `POST /query` en modo General, y luego, con el `conversation_id` que la respuesta
+  devolvió: `GET /conversations`, `GET /conversations/{id}`, `PATCH /conversations/{id}` y
+  `DELETE /conversations/{id}`
+- **THEN** el `POST /query` responde 200 con 0 chunks y la conversación queda persistida
+- **AND** las cuatro operaciones siguientes responden 2xx — **ninguna** responde 403
+- **AND** después del `DELETE`, la fila y sus turnos no existen
+- _Verificación pytest (integración, Postgres real):_
+  `test_owner_with_an_empty_authorized_set_completes_the_full_conversation_lifecycle` — **a crear**
+
+#### Scenario: control positivo — un titular con colecciones sigue teniendo el mismo ciclo
+
+Sin este control, una implementación que rompa el caso normal para arreglar el vacío pasa el
+escenario de arriba entero.
+
+- **GIVEN** un Miembro con dos colecciones habilitadas
+- **WHEN** ejecuta la misma secuencia sobre una conversación de área
+- **THEN** las cinco operaciones responden 2xx y el borrado destruye la fila
+- _Verificación pytest (integración):_ `test_owner_with_collections_completes_the_same_lifecycle` —
+  **a crear**
+
+#### Scenario: la frontera de propietario NO se relaja
+
+Control negativo, y el que impide leer este requirement como una apertura.
+
+- **GIVEN** dos personas de la misma organización, la segunda con `profile.collection_ids` vacío
+- **WHEN** la segunda invoca `GET`, `PATCH` y `DELETE` sobre el `conversation_id` de la primera
+- **THEN** las tres responden 404 —invisible bajo RLS, mismo criterio que
+  `conversacion-invisible-por-rls-responde-404-no-403`— y nunca 200
+- **AND** la conversación de la primera sigue existiendo intacta
+- _Verificación pytest (integración, frontera de seguridad — cubierta también por mutación):_
+  `test_an_empty_set_subject_still_cannot_reach_another_owners_conversation` — **a crear**
+
+---
+
+### Requirement: toda-ruta-de-require-scope-declara-su-scope-o-esta-en-una-lista-razonada
+
+`_resolve_conversation_scope` cae a **General** cuando el request no declara `scope_kind`, y su
+propio docstring declara que la guarda contra el abuso de ese default *"todavía no existe"* y que la
+DEBE escribir la unidad 3.5, *"en el mismo commit que le da a esta factory su primer endpoint"*. A3
+lleva los endpoints de `require_scope()` de uno a **seis**, así que MUST existir el guardrail
+`test_require_scope_routes_declare_a_scope_or_are_allowlisted`.
+
+El guardrail MUST enumerar toda ruta protegida por `require_scope()` y exigir que cada una **declare
+un scope en su request** o **esté en una lista razonada**, con una razón escrita por entrada — el
+mismo mecanismo que `_NO_AUTHORIZATION_DECISION`. Poner un endpoint de contenido en esta factory sin
+declarar scope MUST ser un acto visible y revisable, nunca una omisión silenciosa.
+
+**Las cinco rutas de conversación propia MUST estar en la lista razonada, con esta razón:** el scope
+de una conversación vive en su FILA (`scope_kind`/`area_id`), no en la URL ni en el body, y a la
+altura de una dependencia todavía no hay transacción con la que leerlo; su frontera es la RLS de
+propietario, no el scope. `POST /query` MUST NOT estar en la lista: declara su scope en el body.
+
+**El guardrail MUST NOT poder pasar por vacuidad.** Un guardrail que recorre un conjunto vacío pasa
+sin poder fallar y además afirma que sí protege — la clase que este repo ya midió tres veces. Por eso
+el guardrail MUST aseverar además que el conjunto recorrido no está vacío y que su tamaño coincide
+con el inventario declarado.
+
+#### Scenario: toda ruta de require_scope declara scope o está allowlisteada con razón
+
+- **GIVEN** la app FastAPI de producción
+- **WHEN** se enumeran las rutas protegidas por `require_scope()`
+- **THEN** el conjunto no está vacío y tiene exactamente seis entradas
+- **AND** cada una declara `scope_kind` en su request o figura en la lista razonada con una razón no
+  vacía
+- _Verificación pytest:_ `test_require_scope_routes_declare_a_scope_or_are_allowlisted` — **a crear**
+
+#### Scenario: una ruta de require_scope sin scope y sin entrada en la lista falla el guardrail
+
+Control positivo sin el cual la lista puede crecer sola: si el guardrail se implementa leyendo la
+lista como fuente de verdad en vez de la app, nunca falla.
+
+- **GIVEN** una app fixture con una ruta protegida por `require_scope()` que no declara `scope_kind`
+  y **no** está en la lista razonada
+- **WHEN** se corre el guardrail
+- **THEN** falla, nombrando el método y el path de la ruta
+- _Verificación pytest:_ `test_an_undeclared_require_scope_route_fails_the_guardrail` — **a crear**
+
+#### Scenario: una entrada de la lista con razón vacía falla el guardrail
+
+- **GIVEN** una app fixture cuya ruta de `require_scope()` figura en la lista con razón vacía
+- **WHEN** se corre el guardrail
+- **THEN** falla
+- _Verificación pytest:_ `test_an_allowlist_entry_without_a_reason_fails_the_guardrail` — **a crear**
 
