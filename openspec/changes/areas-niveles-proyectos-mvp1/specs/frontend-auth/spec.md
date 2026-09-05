@@ -6,6 +6,14 @@
 > después de `rbac-authorization`: si el backend retira la matriz y este espejo queda, el frontend
 > autoriza contra una tabla que ya no existe, y el requirement se contradice a sí mismo.
 > **Secciones NO normativas:** `Destino de cada test citado`.
+>
+> **Ampliación de la pasada de specs del bloque 5.** El 4R encontró que el requirement ADDED del
+> gate de acceso conservaba el disyunto del eje viejo —que la unidad 2b.5 ya había retirado del
+> código— y citaba un test que hoy asevera lo contrario. Al grepear por **requirement** y no por
+> capacidad apareció un tercero que ningún delta tocaba: `jwt-decodificado-a-claims`, que exige
+> poblar en `claims` dos campos retirados en 2b.4. Los tres van en este delta: uno parcial habría
+> dejado el spec principal contradiciéndose consigo mismo, que es el estado que `CLAUDE.md` ya
+> registra como inusable de línea base.
 
 ## REMOVED Requirements
 
@@ -90,57 +98,84 @@ final (403), el frontend oculta los controles por UX.
 ### Requirement: el-gate-de-acceso-del-frontend-define-acceso-por-tipo-de-sujeto
 
 `authStore.setSession` MUST decidir si la identidad resuelta por `GET /me` puede usar la
-aplicacion mirando **el eje de Areas y el sujeto Admin**, no unicamente `project_ids`.
+aplicacion mirando **el eje de Areas y el sujeto Admin**, y nada mas.
 
-La cuenta MUST estar `active` en todos los casos. Con la cuenta activa, MUST considerarse **con
-acceso** cualquiera de estos tres sujetos:
+**Definicion de "tiene acceso".** La cuenta MUST estar `active`, Y ADEMAS el sujeto MUST caer en uno
+de estos **dos** casos:
 
 1. **Admin** (`is_admin` verdadero). Siempre. El Admin no tiene Area ni Nivel por definicion, y en
    el arranque en frio existe ANTES de que exista cualquier configuracion de accesos: exigirle
    `area_access` no vacio dejaria afuera a la unica persona que puede otorgarselo a los demas.
-2. **Sujeto Area+Nivel**: `area_access` no vacio.
-3. **Sujeto del eje viejo**: `project_ids` no vacio. Este disyunto sobrevive SOLO mientras
-   `role_grants` siga siendo la autoridad de los endpoints con `require()`, y MUST retirarse en el
-   mismo cambio que los migra (unidad 2b.5).
+2. **Sujeto Area+Nivel**: `area_access` presente y no vacio.
 
-MUST NOT exigir `project_ids` no vacio como condicion unica. Ese gate, combinado con el retiro del
-grant por default del aprovisionamiento self-service, deja a **todo** usuario auto-aprovisionado
-con `project_ids: []`: la sesion se borra y rebota a `/login` de forma permanente, y el remedio que
-el modelo nuevo ofrece —un Admin le asigna Area y Nivel— no lo desbloquea porque el gate no mira
-ese eje. El gate no es una decision de autorizacion (el backend sigue siendo la autoridad final por
-endpoint) sino la respuesta a "esta persona puede usar la aplicacion".
+Formalmente: `active AND (is_admin OR area_access no vacio)`. La conjuncion con `active` MUST
+evaluarse en los dos casos: `is_admin` MUST NOT pasar por encima del ciclo de vida de la cuenta.
+Un `area_access` **ausente** de la respuesta MUST tratarse como vacio (denegado), no como
+desconocido: fail-closed es la unica lectura segura de un campo que no llego.
+
+**No hay un tercer disyunto, y su retiro es la unidad 2b.5 de este mismo cambio.** Existio uno
+—"sujeto del eje viejo", con el conjunto de colecciones del token no vacio— y era deuda con fecha:
+sobrevivio solo para que nadie perdiera el login mientras `role_grants` seguia siendo la autoridad de
+los endpoints con `require()`. Con `role_grants` dropeada (2b.4) ese conjunto dejo de poblarse y de
+viajar en la respuesta de identidad, asi que el disyunto se habria vuelto un **eje muerto decidiendo
+el login**: su modo de falla no es un error sino un `[]` que el gate lee como "sin acceso", o sea la
+misma expulsion total que el disyunto se agrego para evitar, esta vez sin que nada lo diga. Por eso
+el gate MUST NOT leer ningun conjunto de colecciones del sujeto para decidir el acceso, ni siquiera
+como disyunto adicional.
+
+Que queden dos disyuntos y no tres NO abre un agujero: este gate no es una decision de autorizacion
+—el backend sigue siendo la autoridad final por endpoint, con 403— sino la respuesta a "esta persona
+puede usar la aplicacion".
 
 La causa de `no_access` para "sin grant en ningun eje" MUST llamarse `no_access_grants`.
 `empty_project_ids` MUST considerarse retirada: nombraba un solo eje y describia un remedio
 (`role_grants`) que el modelo nuevo no puebla.
 
-#### Scenario: un Admin sin areas ni colecciones entra igual
+#### Scenario: un Admin sin areas entra igual (control positivo del disyunto 1)
 
-- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: true`, `area_access: []` y `project_ids: []`
+- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: true`, `level: null` y `area_access: []`
 - **WHEN** `authStore.setSession(jwt)`
 - **THEN** resuelve `{ ok: true }` y `status` es `'authed'`
-- _Verificacion vitest:_ `test_set_session_admits_an_admin_without_areas_or_projects`
+- _Verificacion vitest:_ `test_set_session_admits_an_admin_without_areas_or_projects` — test
+  EXISTENTE (`apps/frontend/tests/unit/stores/authStore.test.ts:237`), sin cambios
 
-#### Scenario: asignar Area y Nivel desbloquea a un usuario sin colecciones
+#### Scenario: asignar Area y Nivel desbloquea al sujeto (control positivo del disyunto 2)
 
-- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: false`, `project_ids: []` y `area_access` con al menos un area
+- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: false` y `area_access` con al menos un area
 - **WHEN** `authStore.setSession(jwt)`
 - **THEN** resuelve `{ ok: true }` y `status` es `'authed'`
-- _Verificacion vitest:_ `test_set_session_admits_a_level_subject_with_area_access_and_no_projects`
+- _Verificacion vitest:_ `test_set_session_admits_a_level_subject_with_area_access_and_no_projects` —
+  test EXISTENTE (`:256`), sin cambios. El nombre conserva `_and_no_projects` a proposito: nombra el
+  caso de negocio —"el sujeto no tiene ninguna coleccion asignada"— que es exactamente el que el gate
+  viejo expulsaba
 
-#### Scenario: un usuario del eje viejo no pierde el login
+#### Scenario: un Miembro sin `area_access` y que no es Admin NO tiene acceso
 
-- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: false`, `area_access: []` y `project_ids` no vacio
+Este escenario **invierte** al que decia "un usuario del eje viejo no pierde el login". La inversion
+es el punto de la unidad 2b.5: dejar el escenario viejo verde habria exigido conservar un eje muerto
+decidiendo el login.
+
+- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: false`, `level: null` y `area_access: []`
 - **WHEN** `authStore.setSession(jwt)`
-- **THEN** resuelve `{ ok: true }`
-- _Verificacion vitest:_ `test_set_session_still_admits_a_legacy_role_grants_user_without_area_access`
+- **THEN** resuelve `{ ok: false, reason: 'no_access', cause: 'no_access_grants' }`
+- **AND** `status` es `'anon'` y `claims` queda en `null` (la sesion se limpia, no se degrada)
+- _Verificacion vitest:_ `test_set_session_denies_a_member_without_area_access` — test EXISTENTE
+  (`:273`), **reapuntado** desde
+  `test_set_session_still_admits_a_legacy_role_grants_user_without_area_access`, cuya asercion es
+  exactamente la que se invierte
 
-#### Scenario: sin grant en ningun eje sigue siendo sin acceso
+#### Scenario: `is_admin` ausente en la respuesta se lee como denegado, no como desconocido
 
-- **GIVEN** `GET /me` que responde `status: 'active'`, `is_admin: false`, `area_access: []` y `project_ids: []`
+Control del fail-closed del campo faltante, y distinto del anterior: ahi `is_admin` llega en `false`
+explicito; aca **no llega**. Sin este escenario, una lectura truthy laxa (`me.is_admin` en vez de
+`me.is_admin === true`) o un default optimista pasan el escenario de arriba y dejan entrar a
+cualquiera contra una api que todavia no emite el campo.
+
+- **GIVEN** `GET /me` que responde `status: 'active'` y `area_access: []`, **sin** la clave `is_admin`
 - **WHEN** `authStore.setSession(jwt)`
 - **THEN** resuelve `{ ok: false, reason: 'no_access', cause: 'no_access_grants' }` y `status` es `'anon'`
-- _Verificacion vitest:_ `test_set_session_no_access_when_no_axis_grants_anything`
+- _Verificacion vitest:_ `test_set_session_no_access_when_no_axis_grants_anything` — test EXISTENTE
+  (`:213`), sin cambios
 
 #### Scenario: `is_admin` no pasa por encima del ciclo de vida de la cuenta
 
@@ -152,6 +187,94 @@ La causa de `no_access` para "sin grant en ningun eje" MUST llamarse `no_access_
 ---
 
 ## MODIFIED Requirements
+
+### Requirement: jwt-decodificado-a-claims
+
+> **Agregado en la pasada de specs del bloque 5.** Ningun delta de este cambio tocaba este
+> requirement, y la unidad 2b.4 lo falsifico de frente: exigia poblar
+> `authStore.claims.project_ids`/`roles` desde `GET /me`, y los dos campos se retiraron de la
+> respuesta de identidad Y del tipo `Claims` (`apps/frontend/types/api.ts:320-361`, verificado por
+> lectura). Sin este bloque, al archivar queda un MUST que ningun codigo puede satisfacer — la
+> septima instancia de la clase MUST-colgado que `CLAUDE.md` cuenta.
+
+`authStore` MUST dejar de derivar del payload decodificado del JWT cualquier campo que no sea
+identidad. En su lugar, tras `setSession(token)`, MUST llamar `GET /me` y poblar `authStore.claims`
+con la respuesta del backend: `org_id`, el **sujeto** (`is_admin`) y los **conjuntos de permisos
+nombrados** ya resueltos (plataforma y administracion), mas el Nivel como dato de DISPLAY. `sub`,
+`jti` y `exp` siguen decodificandose del token (identidad y expiracion), pero MUST NOT considerarse
+fuente de permisos.
+
+MUST NOT poblar —ni tipar— un conjunto de colecciones del sujeto ni un mapa de sujeto a rol en
+`claims`: los dos se retiraron con `role_grants` y volver a leerlos seria reabrir el eje que este
+cambio cierra. El conjunto de colecciones accesibles vive en el backend, es lo que filtra el
+retrieval, y deliberadamente NO viaja al frontend (design D7).
+
+(Previously: exigia poblar `authStore.claims.org_id`/`project_ids`/`roles` con la respuesta de `/me`,
+y su escenario de camino feliz aseveraba que los tres reflejaban `/me` y no el payload del JWT. Antes
+de eso, los campos se leian todos del JWT decodificado con `jwt-decode`, con validacion de forma del
+conjunto de colecciones.)
+
+Si `GET /me` falla (401/403/network), MUST llamar `authStore.clear()` y NO marcar
+`status: 'authed'` — el mismo criterio fail-closed que el guard de claims ausentes.
+
+La llamada a `GET /me` MUST tener un **timeout acotado** via `AbortController`. Un `fetch` pelado no
+tiene cota propia: si el backend acepta la conexion y no responde nunca, la promesa nunca resuelve,
+el store queda en `resolving` para siempre y `AuthGuard` —que trata `resolving` como
+`authenticating`— muestra un spinner sin cota ni reintento. Al expirar, el timeout MUST tratarse
+como el fallo de `/me` que ya esta manejado (limpiar sesion, fail-closed), **nunca** como un
+`authed` optimista. El timer MUST limpiarse en el camino feliz, para que un timeout viejo no
+desarme una sesion sana.
+
+#### Scenario: un GET /me colgado se aborta y falla cerrado
+
+- **GIVEN** un JWT valido y un `GET /me` que acepta la conexion y no responde nunca
+- **WHEN** `authStore.setSession(jwt)` y transcurre `ME_REQUEST_TIMEOUT_MS`
+- **THEN** la promesa resuelve `{ ok: false, reason: 'me_request_failed' }`, `status` es `'anon'`,
+  y `accessToken`/`claims`/`sessionStorage` quedan limpios
+- **AND** antes de que expire, `status` MUST seguir siendo `'resolving'` (la cota no dispara antes)
+- **AND** una resolucion exitosa MUST NOT ser abortada por un timer viejo
+- _Verificacion vitest (fake timers, sin temporizadores reales):_
+  `aborts a hung GET /me and fails closed instead of pending forever` (`:460`),
+  `passes an AbortSignal to fetch` (`:483`),
+  `does not abort a request that already succeeded` (`:495`) — los tres EXISTENTES, sin cambios
+
+#### Scenario: setSession decodifica identidad y puebla el sujeto desde GET /me
+
+- **GIVEN** un JWT valido con `sub`, `jti` y `exp`, cuyo payload ademas trae un `org_id` senuelo y un
+  mapa de roles senuelo (los campos que la version anterior de este requirement mandaba leer)
+- **AND** `GET /me` que responde `status: 'active'` con otro `org_id`, el sujeto y sus permisos
+  nombrados
+- **WHEN** `authStore.setSession(jwt)`
+- **THEN** `authStore.claims.org_id` refleja la respuesta de `/me`, no el senuelo del JWT
+- **AND** `sub`, `jti` y `exp` salen del token
+- **AND** `claims` NO expone un conjunto de colecciones ni un mapa de roles — el senuelo del JWT no
+  aparece por ninguna via
+- _Verificacion vitest:_ `test_set_session_populates_permissions_from_get_me_not_jwt_payload` — test
+  EXISTENTE (`:131`), sin cambios; su token senuelo es lo que hace que la asercion no pueda pasar por
+  coincidencia
+
+#### Scenario: un token sin org_id ni conjunto de colecciones se acepta igual
+
+Control positivo del parrafo de MUST NOT: sin el, una implementacion que siguiera exigiendo esos
+campos en el payload pasaria el escenario de arriba (donde el senuelo SI los trae) y rechazaria en
+produccion todo token real, que ya no los lleva.
+
+- **GIVEN** un JWT valido que trae unicamente `sub`, `jti` y `exp`
+- **AND** `GET /me` que resuelve con acceso
+- **WHEN** `authStore.setSession(jwt)`
+- **THEN** resuelve `{ ok: true }` y `status` es `'authed'`
+- _Verificacion vitest:_ `accepts a token WITHOUT org_id or project_ids at all` — test EXISTENTE
+  (`:156`), sin cambios
+
+#### Scenario: GET /me fallando limpia la sesion
+
+- **GIVEN** un JWT valido pero `GET /me` responde 401
+- **WHEN** `authStore.setSession(jwt)`
+- **THEN** `authStore.clear()` es llamado y `status` no es `'authed'`
+- _Verificacion vitest:_ `test_set_session_clears_store_when_get_me_fails` — test EXISTENTE, en sus
+  tres variantes (`network error` `:330`, `HTTP 401` `:342`, `HTTP 403` `:351`), sin cambios
+
+---
 
 ### Requirement: copy-de-login-refleja-google-y-el-modelo-de-acceso-post-s1
 
@@ -191,10 +314,15 @@ el conjunto de accesos por `(área, sensibilidad)` y el conjunto de **permisos n
 
 MUST NOT existir un tipo, unión de literales ni constante que enumere los valores del enum `Role`
 retirado (`org_admin`, `project_manager`, `analyst`, `qa`, `viewer`, `none`). El mapa
-`claims.roles: Record<string, string>` MUST retirarse del contrato de identidad.
+`claims.roles: Record<string, string>` MUST retirarse del contrato de identidad, **y con él el campo
+que tipaba el conjunto de colecciones del sujeto**: los dos se retiraron juntos con `role_grants` en
+la unidad 2b.4, y dejar uno tipado mientras el otro se va deja un campo que ninguna respuesta puebla
+y que el próximo lector va a tomar por vigente.
 (Previously: la nota de reconciliación declaraba que los valores posibles de `Claims.roles` eran
 los literales de `Role` y que `useCan` normalizaba contra ellos; los puntos 3 y 4 de esa nota
-justificaban `DELETE` para `org_admin`/`project_manager` y `WRITE` para `qa`.)
+justificaban `DELETE` para `org_admin`/`project_manager` y `WRITE` para `qa`. El bloque de tipos
+listaba `Claims` con seis campos, dos de ellos el mapa de roles y el conjunto de colecciones, y una
+nota de reconciliación afirmaba que ese espejo "SIGUE siendo exacto".)
 
 > Las notas de reconciliación 2, 3 y 4 del archivo original quedan **obsoletas** con este delta:
 > las tres razonan sobre la tabla de tiers. Se retiran junto con el requirement que las sostenía.

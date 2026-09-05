@@ -82,8 +82,14 @@ case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
    MUST ser 403, nunca 422 ni 500.
 2. Abrir sesión y transacción (`async with sm() as session: async with session.begin():`).
 3. Obtener la conexión (`conn = await session.connection()`).
-4. Llamar `await set_tenant_guc(conn, claims)` — que setea **tres** GUCs: `app.current_org_id`,
-   `app.current_project_ids` y `app.current_user_id`.
+4. Llamar `await set_tenant_guc(conn, claims)`, que arma los **dos** GUCs de RLS vigentes:
+   `app.current_org_id` y `app.current_user_id`. MUST ser exactamente esos dos. El helper MUST NOT
+   armar ningún GUC derivado del eje de colecciones del token: ese tercer GUC se retiró en PR2b
+   (unidad 2b.4) por decorativo —ninguna política lo leía— y dos guards vigentes fallan si vuelve
+   (`test_set_tenant_guc_sets_current_user_id_as_set_local`,
+   `tests/unit/test_require_dependency.py:1120`;
+   `test_conversation_handlers_set_guc_before_any_conversation_sql`,
+   `tests/unit/test_conversations_endpoint.py:884`).
 5. Instanciar los adaptadores por-request sobre esa conexión: `PgVectorRetrievalAdapter(conn)`, el
    lector de formato de fuente (`PostgresSourceFormatReader(conn)`, ya vigente por
    `tabular-aggregation-guard` D2) y el repositorio de conversación.
@@ -110,7 +116,9 @@ case, invocar el grafo o ejecutar cualquier SQL de negocio. El orden MUST ser:
 (Previously: el paso 1 autorizaba con `require(Action.READ)`; había un paso 6 —hoy retirado— que
 verificaba con `SELECT 1 FROM projects WHERE id = :project_id AND org_id = :org_id` que el
 `project_id` del body existiera como fila real, respondiendo 403 si faltaba; la secuencia tenía 12
-pasos y el retrieval se filtraba por un identificador de colección escalar del body.)
+pasos y el retrieval se filtraba por un identificador de colección escalar del body. El paso 4 decía
+que `set_tenant_guc` seteaba **tres** GUCs y nombraba `app.current_project_ids` como el segundo:
+esa lista quedó stale cuando PR2b/2b.4 lo retiró, y este bloque la corrige a dos.)
 
 **El eje de autorización de este endpoint deja de ser un identificador de colección escalar.** El
 request MUST declarar su scope —un área concreta o General— y el endpoint MUST NOT tomar ninguna
@@ -205,6 +213,25 @@ conducta que este requirement fija no cambia; cambia el nombre de la columna y d
 - **WHEN** `POST /query` exitoso
 - **THEN** `set_tenant_guc` se llama ANTES que `semantic_search`
 - _Verificación pytest:_ `test_set_tenant_guc_called_before_semantic_search` — test EXISTENTE, sin cambios
+
+#### Scenario: se arman exactamente los dos GUCs vigentes y el tercero retirado no vuelve
+
+El negativo va con su control positivo en el MISMO escenario a propósito: "ninguna sentencia nombra
+el GUC retirado" lo satisface también un helper que no arma NADA, y esa lectura deja las políticas de
+conversaciones devolviendo 0 filas con el test verde. La aserción de conteo y de identidad es la que
+lo impide.
+
+- **GIVEN** un spy sobre las sentencias ejecutadas en la conexión del request
+- **WHEN** `set_tenant_guc(conn, claims)` corre en `POST /query` y en las cuatro rutas de conversación
+- **THEN** (control positivo) se ejecutan **exactamente dos** `set_config`, y son `app.current_org_id`
+  y `app.current_user_id`, las dos en la forma `set_config(..., true)` (SET LOCAL) y con el valor
+  como parámetro ligado
+- **AND** (negativo) ninguna de las dos nombra el GUC de colecciones retirado en PR2b
+- _Verificación pytest:_ `test_set_tenant_guc_sets_current_user_id_as_set_local`
+  (`tests/unit/test_require_dependency.py:1120`) y
+  `test_conversation_handlers_set_guc_before_any_conversation_sql`
+  (`tests/unit/test_conversations_endpoint.py:884`) — los dos EXISTENTES y verdes; MUST NOT
+  relajarse ni borrarse
 
 #### Scenario: el GUC se setea antes de cualquier SQL de conversación
 
